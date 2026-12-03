@@ -64,8 +64,11 @@ build() {
       exit "$status"' cargo "$@"
 }
 # Linked against, then dropped as unused (--as-needed): Rune loads libxkbcommon at run time.
+# Built sequentially so two fat-LTO links do not peak RAM together on 16 GB arm64 runners.
 build "$builder" 'dnf install -y -q libxkbcommon-devel' \
-  build --locked --profile "$PROFILE" -p reader-desktop -p "reader-cli" --target-dir target/linux/gnu
+  build --locked --profile "$PROFILE" -p reader-desktop --target-dir target/linux/gnu
+build "$builder" 'dnf install -y -q libxkbcommon-devel' \
+  build --locked --profile "$PROFILE" -p reader-cli --target-dir target/linux/gnu
 # The app without its optional GPU renderer still builds: nothing else compiles that feature
 # set (the stubs in apps/desktop/src/gpu.rs fall behind otherwise).
 build "$builder" 'dnf install -y -q libxkbcommon-devel' \

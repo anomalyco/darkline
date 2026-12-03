@@ -32,6 +32,7 @@ on:
       - "**/*.md"
       - "site/**"
       - ".github/site/**"
+      - ".github/workflows/ci.yml"
       - ".github/workflows/deploy.yml"
       - ".github/workflows/release-ios.yml"
       - ".github/workflows/release-android.yml"
