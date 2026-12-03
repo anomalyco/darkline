@@ -1,0 +1,7 @@
+{
+  "name": "darkline-site-deploy",
+  "private": true,
+  "dependencies": {
+    "wrangler": "4.153.0"
+  }
+}

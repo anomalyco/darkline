@@ -1,0 +1,132 @@
+name: Deploy site
+
+on:
+  push:
+    branches: [dev, production]
+    paths:
+      - "site/**"
+      - ".github/site/**"
+      - ".github/workflows/deploy.yml"
+      - "apps/desktop/assets/icon/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: darkline-site-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SITE_URL: ${{ github.ref_name == 'production' && 'https://anoma.ly/darkline' || 'https://dev.anoma.ly/darkline' }}
+
+jobs:
+  build:
+    if: &site-branch github.repository == 'anomalyco/darkline' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/production')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      page-digest: ${{ steps.build.outputs.page-digest }}
+    steps:
+      - uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build static files
+        id: build
+        run: |
+          bash site/build.sh
+          echo "page-digest=$(sha256sum site/dist/darkline/index.md | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: darkline-site-${{ github.ref_name }}
+          path: site/dist/darkline/
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    if: *site-branch
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ github.ref_name }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: .github/site
+    steps:
+      - uses: *checkout
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/site/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact || 'missing' }}
+          digest-mismatch: error
+          path: .github/site/dist/darkline
+      - name: Check target and pages
+        id: target
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/dev) printf '/*\n  X-Robots-Tag: noindex, nofollow\n' > dist/_headers ;;
+            refs/heads/production) ;;
+            *) exit 1 ;;
+          esac
+          for file in index.html privacy/index.html index.md; do test -s "dist/darkline/$file"; done
+          account=$(jq -er --arg stage "$GITHUB_REF_NAME" '.env[$stage].account_id' wrangler.json)
+          echo "account=$account" >> "$GITHUB_OUTPUT"
+      - name: Assume the branch's site role
+        id: aws
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::604439173067:role/github/darkline-${{ github.ref_name }}
+          role-session-name: darkline-site-${{ github.run_id }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+          output-env-credentials: false
+          output-credentials: true
+      - name: Mint and verify the short-lived Cloudflare token
+        id: cloudflare
+        env:
+          CLOUDFLARE_TOKEN_URL: ${{ vars.CLOUDFLARE_TOKEN_URL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ steps.target.outputs.account }}
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: bash cloudflare-token.sh
+      - name: Deploy static assets
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ steps.target.outputs.account }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
+        run: node_modules/.bin/wrangler deploy --config wrangler.json --env "$GITHUB_REF_NAME" --no-autoconfig
+
+  verify:
+    if: *site-branch
+    needs: [build, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Verify live pages and build digest
+        env:
+          PAGE_DIGEST: ${{ needs.build.outputs.page-digest }}
+        run: |
+          for path in / /privacy/; do
+            curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 20 \
+              "$SITE_URL$path?check=$GITHUB_RUN_ID" -o page.html
+            grep -Fq "rel=\"canonical\" href=\"$SITE_URL$path\"" page.html
+          done
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 20 \
+            "$SITE_URL/index.md?check=$GITHUB_RUN_ID" -o index.md
+          printf '%s  index.md\n' "$PAGE_DIGEST" | sha256sum --check --status

@@ -1,5 +1,7 @@
 target/
 /dist/
+/site/dist/
+/.github/site/dist/
 .DS_Store
 /corpus/
 *.profraw

@@ -1,59 +1,48 @@
 name: Release
 
-# Builds the desktop app and the CLI for macOS, Linux and Windows from one commit, signs what the
-# release environment has keys for, and publishes a GitHub release with every file and their
-# SHA256SUMS. These are Deadbolt's and Hex's release workflows, split the
-# same way, but publishing to GitHub releases instead of the Anomaly release service:
+# Builds Darkline desktop and CLI for macOS, Linux and Windows from one exact commit of dev,
+# signs them in the isolated release environment using AWS Secrets Manager over GitHub OIDC
+# (role/github/darkline-release, anomalyco/secrets), publishes every channel to Anomaly's
+# release service (https://anoma.ly/release/darkline), and mirrors stable releases to GitHub.
 #
-# - build jobs run repository code (cargo, build.rs, scripts/release-*.sh) with no environment
-#   and no secrets. They make files signed ad hoc or unsigned: the same files the scripts make
-#   on our machines.
-# - sign-macos and publish run in the release environment. They check out only .github/release/
-#   (plus, as data, the files that name the product) and run only those scripts and SHA-pinned
-#   actions, on artifacts they treat as data. Each secret reaches only the step that uses it.
-# - every artifact carries a SHA256SUMS whose digest the job that made it reports as an output;
-#   every job that downloads it checks that digest (.github/release/verify-artifacts.sh), so
-#   nothing swapped in between jobs is signed or published.
-#
-# Channels (.github/release/plan.sh):
-# - dev: a push to dev (except docs- or Markdown-only ones), or a dispatch from dev, publishes
-#   0.0.0-dev-<run number> as the prerelease v0.0.0-dev-<run number>.
-# - check: a dispatch from dev or main builds, signs and verifies, and publishes nothing.
-# - stable: a push of tag v<version>, or a dispatch from main, publishes the app crates' version
-#   as the latest release v<version>.
-# Without the Apple values a dev build's macOS ships signed ad hoc, and Windows ships unsigned
-# (Hex signs through Azure Artifact Signing); a stable release (or check) refuses either
-# (require-signed.sh). With RELEASE_SIGNING_KEY, SHA256SUMS is signed for install.sh. A known
-# vulnerability in Cargo.lock (the audit job) stops publishing.
-# The release environment's values, none in the repository: secrets APPLE_SIGNING_CERTIFICATE
-# (the Developer ID Application .p12, base64, no password), APPLE_NOTARY_KEY (an App Store
-# Connect API key) and RELEASE_SIGNING_KEY (ed25519 PEM; its public half is
-# .github/release/signing.pub, and once that's there every release must be signed: SHA256SUMS.sig
-# for OpenSSL, SHA256SUMS.sshsig for ssh-keygen); variables APPLE_TEAM_ID, APPLE_NOTARY_KEY_ID
-# and APPLE_NOTARY_ISSUER_ID.
-# A dev build: a push to dev (the default branch) or a dispatch from dev. A stable one: tag v<version>. Locally, each
-# scripts/release-*.sh builds what its job builds.
+# - build-* and verify-macos run repository code with read-only contents, no environment, no
+#   secrets and no id-token.
+# - sign-* and publish run in the release environment (dev only). They check out only
+#   .github/release/ (plus brand/Cargo data files), verify every artifact SHA256SUMS digest,
+#   and pass AWS credentials as step outputs only to .github/release/with-secrets.sh.
+# - No secrets live in GitHub Actions: Apple signing credentials come from shared/* and the
+#   ed25519 release key comes from darkline/release/RELEASE_SIGNING_KEY in AWS Secrets Manager.
 on:
   workflow_dispatch:
     inputs:
       channel:
-        description: check (build, sign and verify; publish nothing), dev (run from dev) or stable (run from main)
+        description: check (build, sign and verify; publish nothing), dev (dev channel) or stable (public release from dev)
         type: choice
         options: [check, dev, stable]
         default: check
+      bump:
+        description: Stable only. Which part of the latest vX.Y.Z tag to raise.
+        type: choice
+        options: [patch, minor, major]
+        default: patch
   push:
     branches: [dev]
-    tags: ["v*"]
-    # Docs alone cut no build (tag pushes ignore paths).
-    paths-ignore: ["docs/**", "**/*.md"]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "site/**"
+      - ".github/site/**"
+      - ".github/workflows/deploy.yml"
+      - ".github/workflows/release-ios.yml"
+      - ".github/workflows/release-android.yml"
+      - "apps/ios/**"
+      - "apps/android/**"
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.channel || github.ref_type == 'tag' && 'stable' || 'dev' }}
-  # Releases never cancel each other (as Deadbolt's and Hex's): the running one finishes, and of
-  # the pushes that land meanwhile only the newest waits.
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'dev' }}
   cancel-in-progress: false
 
 defaults:
@@ -65,12 +54,16 @@ env:
 
 jobs:
   plan:
+    if: github.repository == 'anomalyco/darkline' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       channel: ${{ steps.plan.outputs.channel }}
       tag: ${{ steps.plan.outputs.tag }}
       notes: ${{ steps.plan.outputs.notes }}
+      notes-url: ${{ steps.plan.outputs.notes-url }}
+      service: ${{ steps.plan.outputs.service }}
       release-channel: ${{ steps.plan.outputs.release-channel }}
       release-version: ${{ steps.plan.outputs.release-version }}
     steps:
@@ -91,13 +84,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
-          CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || github.ref_type == 'tag' && 'stable' || 'dev' }}
+          CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'dev' }}
+          BUMP: ${{ inputs.bump || 'patch' }}
           GH_TOKEN: ${{ github.token }}
 
-  # ---- Build: repository code; no environment or secrets ----------------------
+  # ---- Build: repository code; no environment, secrets or id-token ------------
 
-  # The tarball (the CLI with the app beside it, glibc 2.28+), the static musl CLI, the .deb,
-  # .rpm and AppImage, built in Docker and checked by scripts/release-linux.sh.
   build-linux-x64:
     name: Build Linux x64
     needs: plan
@@ -111,7 +103,7 @@ jobs:
     steps: &build-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -138,8 +130,6 @@ jobs:
       digest: ${{ steps.upload.outputs.digest }}
     steps: *build-steps
 
-  # The universal app (zip and DMG) and the CLI per architecture, signed ad hoc, then checked
-  # as a Mac would (scripts/verify-macos-release.sh).
   build-macos:
     name: Build macOS
     needs: plan
@@ -152,7 +142,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -169,9 +159,6 @@ jobs:
           name: build-macos
           path: ${{ runner.temp }}/dist
 
-  # The per-user setup with the app and CLI inside (apps/setup), the portable app and the CLI alone,
-  # unsigned; the setup is installed and uninstalled on the runner (scripts/verify-windows-release.ps1)
-  # where it runs.
   build-windows-x64:
     name: Build Windows x64
     needs: plan
@@ -198,11 +185,8 @@ jobs:
       digest: ${{ steps.upload.outputs.digest }}
     steps: *build-steps
 
-  # ---- Sign: release environment; only .github/release/ is checked out -------
+  # ---- Sign: release environment; only .github/release/ is checked out --------
 
-  # Signs the app and CLI with the Developer ID, notarizes and staples them, and remakes the
-  # zip and DMG (.github/release/sign-macos.sh). Without the Apple values the release ships the
-  # build's ad hoc signed files, on every channel.
   sign-macos:
     name: Sign macOS
     needs: [plan, build-macos]
@@ -210,18 +194,21 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 90
     environment: release
+    permissions:
+      contents: read
+      id-token: write
     env:
       RELEASE_VERSION: ${{ needs.plan.outputs.release-version }}
       RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
     outputs:
-      signed: ${{ steps.credentials.outputs.available }}
+      signed: "true"
       digest: ${{ steps.upload.outputs.digest }}
     steps:
       - &checkout-release
         name: Check out the release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.sha }}
           sparse-checkout: |
             /.github/release/
             /apps/desktop/src/brand.rs
@@ -232,67 +219,143 @@ jobs:
             /docs/releases/
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - id: credentials
-        name: Look for the Apple values
-        env:
-          CERTIFICATE: ${{ secrets.APPLE_SIGNING_CERTIFICATE != '' }}
-          KEY: ${{ secrets.APPLE_NOTARY_KEY != '' }}
-          TEAM: ${{ vars.APPLE_TEAM_ID }}
-          KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
-          ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
-        run: |
-          missing=
-          [ "$CERTIFICATE" = true ] || missing="$missing APPLE_SIGNING_CERTIFICATE"
-          [ "$KEY" = true ] || missing="$missing APPLE_NOTARY_KEY"
-          [ -n "$TEAM" ] || missing="$missing APPLE_TEAM_ID"
-          [ -n "$KEY_ID" ] || missing="$missing APPLE_NOTARY_KEY_ID"
-          [ -n "$ISSUER" ] || missing="$missing APPLE_NOTARY_ISSUER_ID"
-          if [ -z "$missing" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "macOS ships signed ad hoc: the release environment lacks$missing." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          # A stable release, or a check of one, never ships macOS unsigned.
-          MACOS_SIGNED=$([ -z "$missing" ] && echo true || echo false) bash .github/release/require-signed.sh macos
       - name: Download
-        if: steps.credentials.outputs.available == 'true'
         uses: ./.github/release/download
         with:
           pattern: build-macos
           digests: build-macos=${{ needs.build-macos.outputs.digest }}
-      - name: Import the certificate and notary key
-        if: steps.credentials.outputs.available == 'true'
+      - &aws-release
+        id: aws
+        name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::604439173067:role/github/darkline-release
+          role-session-name: darkline-release-${{ github.run_id }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+          output-env-credentials: false
+          output-credentials: true
+      - name: Import Apple credentials on the isolated runner
         env:
-          APPLE_SIGNING_CERTIFICATE: ${{ secrets.APPLE_SIGNING_CERTIFICATE }}
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-        run: bash .github/release/macos-credentials.sh "$RUNNER_TEMP/credentials"
+        run: |
+          bash .github/release/with-secrets.sh \
+            APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE \
+            APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY \
+            -- bash .github/release/macos-credentials.sh "$RUNNER_TEMP/credentials"
       - name: Sign, notarize and staple
-        if: steps.credentials.outputs.available == 'true'
         env:
           RELEASE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           RELEASE_NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
         run: bash .github/release/sign-macos.sh "$RUNNER_TEMP/in/build-macos" "$RUNNER_TEMP/out"
       - name: Remove the credentials
-        if: always() && steps.credentials.outputs.available == 'true'
+        if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/credentials/signing.keychain-db" 2>/dev/null || true
           rm -rf "$RUNNER_TEMP/credentials"
       - id: upload
-        if: steps.credentials.outputs.available == 'true'
         uses: ./.github/release/upload
         with:
           name: sign-macos
           path: ${{ runner.temp }}/out
 
+  # Signs Windows executables via Azure Artifact Signing once AZURE_SIGNING_ENABLED=true is set
+  # on the release environment (after the Azure OIDC federated credential is added for this repo).
+  sign-windows-x64:
+    name: Sign Windows x64
+    needs: [plan, build-windows-x64]
+    if: ${{ !cancelled() && needs.build-windows-x64.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PLATFORM: windows-x64
+      BUILD_DIGEST: ${{ needs.build-windows-x64.outputs.digest }}
+    outputs:
+      signed: ${{ steps.mode.outputs.enabled }}
+      digest: ${{ steps.upload.outputs.digest }}
+    steps: &sign-windows-steps
+      - *checkout-release
+      - id: mode
+        run: |
+          if [ "${{ vars.AZURE_SIGNING_ENABLED }}" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Windows $PLATFORM ships unsigned on dev: set AZURE_SIGNING_ENABLED=true once Azure OIDC is configured." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Download
+        if: steps.mode.outputs.enabled == 'true'
+        uses: ./.github/release/download
+        with:
+          pattern: build-${{ env.PLATFORM }}
+          digests: build-${{ env.PLATFORM }}=${{ env.BUILD_DIGEST }}
+      - name: Azure login
+        if: steps.mode.outputs.enabled == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Windows executables
+        if: steps.mode.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ runner.temp }}\in\build-${{ env.PLATFORM }}
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          description: Darkline
+          description-url: https://anoma.ly/darkline
+      - name: Verify Authenticode signatures
+        if: steps.mode.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          .github/release/verify-authenticode.ps1 -Folders "$env:RUNNER_TEMP/in/build-$env:PLATFORM"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/out" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/in/build-$env:PLATFORM/*.exe" "$env:RUNNER_TEMP/out/"
+      - id: upload
+        if: steps.mode.outputs.enabled == 'true'
+        uses: ./.github/release/upload
+        with:
+          name: sign-${{ env.PLATFORM }}
+          path: ${{ runner.temp }}/out
+
+  sign-windows-arm64:
+    name: Sign Windows arm64
+    needs: [plan, build-windows-arm64]
+    if: ${{ !cancelled() && needs.build-windows-arm64.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PLATFORM: windows-arm64
+      BUILD_DIGEST: ${{ needs.build-windows-arm64.outputs.digest }}
+    outputs:
+      signed: ${{ steps.mode.outputs.enabled }}
+      digest: ${{ steps.upload.outputs.digest }}
+    steps: *sign-windows-steps
+
   # ---- Verify: repository code on the signed files; no secrets ----------------
 
-  # What a user's Mac checks (notarized, stapled, Gatekeeper), and a launch.
   verify-macos:
     name: Verify macOS
     needs: [plan, sign-macos]
-    if: ${{ !cancelled() && needs.sign-macos.result == 'success' && needs.sign-macos.outputs.signed == 'true' }}
+    if: ${{ !cancelled() && needs.sign-macos.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 30
     env:
@@ -300,7 +363,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/release/download
         with:
@@ -308,10 +371,8 @@ jobs:
           digests: sign-macos=${{ needs.sign-macos.outputs.digest }}
       - run: scripts/verify-macos-release.sh "$RUNNER_TEMP/in/sign-macos" "$READER_VERSION"
 
-  # ---- Publish: release environment; only .github/release/ is checked out ----
+  # ---- Audit & Publish --------------------------------------------------------
 
-  # Known vulnerabilities in Cargo.lock (RustSec's database): one stops the release. Unmaintained
-  # crates are reported, not fatal (scripts/deny.sh checks the same on our machines).
   audit:
     name: cargo audit
     needs: plan
@@ -320,62 +381,84 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
-      # Installed outside the checkout (its rust-toolchain.toml pins another toolchain), and run
-      # as itself rather than through that toolchain's cargo.
       - run: |
           (cd "$RUNNER_TEMP" && cargo install --locked cargo-audit --version 0.23.0)
           "$HOME/.cargo/bin/cargo-audit" audit
 
-  # Every platform's files, install.sh, install.ps1 and SHA256SUMS (signed with RELEASE_SIGNING_KEY when the
-  # environment has it), as the GitHub release.
   publish:
-    name: GitHub release
-    needs: [plan, audit, build-linux-x64, build-linux-arm64, build-macos, sign-macos, verify-macos, build-windows-x64, build-windows-arm64]
+    name: Publish release
+    needs: [plan, audit, build-linux-x64, build-linux-arm64, build-macos, sign-macos, verify-macos, build-windows-x64, build-windows-arm64, sign-windows-x64, sign-windows-arm64]
     if: >-
-      ${{ !cancelled() && needs.plan.outputs.channel != 'check' && needs.audit.result == 'success'
+      ${{ !cancelled() && needs.audit.result == 'success'
       && needs.build-linux-x64.result == 'success' && needs.build-linux-arm64.result == 'success'
       && needs.build-windows-x64.result == 'success' && needs.build-windows-arm64.result == 'success'
+      && needs.sign-windows-x64.result == 'success' && needs.sign-windows-arm64.result == 'success'
       && needs.build-macos.result == 'success' && needs.sign-macos.result == 'success'
-      && (needs.sign-macos.outputs.signed != 'true' || needs.verify-macos.result == 'success') }}
+      && needs.verify-macos.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: release
     permissions:
       contents: write
+      id-token: write
     env:
+      RELEASE: ${{ needs.plan.outputs.service }}
       RELEASE_VERSION: ${{ needs.plan.outputs.release-version }}
       RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.plan.outputs.sha }}
       RELEASE_NOTES: ${{ needs.plan.outputs.notes }}
+      NOTES_URL: ${{ needs.plan.outputs.notes-url }}
     steps:
       - *checkout-release
       - name: A stable release is signed
         env:
           MACOS_SIGNED: ${{ needs.sign-macos.outputs.signed }}
-          # No job signs Windows yet; when one does, its output goes here.
-          WINDOWS_SIGNED: "false"
+          WINDOWS_SIGNED: ${{ needs.sign-windows-x64.outputs.signed == 'true' && needs.sign-windows-arm64.outputs.signed == 'true' && 'true' || 'false' }}
         run: bash .github/release/require-signed.sh macos windows
-      - name: Download
+      - name: Download verified artifacts
         uses: ./.github/release/download
         with:
-          pattern: ${{ needs.sign-macos.outputs.signed == 'true' && '{build-linux-*,build-windows-*,sign-macos}' || '{build-linux-*,build-windows-*,build-macos}' }}
+          pattern: >-
+            ${{ needs.sign-windows-x64.outputs.signed == 'true' && needs.sign-windows-arm64.outputs.signed == 'true'
+            && '{build-linux-*,sign-windows-*,sign-macos}'
+            || '{build-linux-*,build-windows-*,sign-macos}' }}
           digests: >-
             build-linux-x64=${{ needs.build-linux-x64.outputs.digest }}
             build-linux-arm64=${{ needs.build-linux-arm64.outputs.digest }}
-            build-windows-x64=${{ needs.build-windows-x64.outputs.digest }}
-            build-windows-arm64=${{ needs.build-windows-arm64.outputs.digest }}
-            ${{ needs.sign-macos.outputs.signed == 'true' && format('sign-macos={0}', needs.sign-macos.outputs.digest) || format('build-macos={0}', needs.build-macos.outputs.digest) }}
-      - name: Gather and sign the release files
+            ${{ needs.sign-windows-x64.outputs.signed == 'true' && format('sign-windows-x64={0}', needs.sign-windows-x64.outputs.digest) || format('build-windows-x64={0}', needs.build-windows-x64.outputs.digest) }}
+            ${{ needs.sign-windows-arm64.outputs.signed == 'true' && format('sign-windows-arm64={0}', needs.sign-windows-arm64.outputs.digest) || format('build-windows-arm64={0}', needs.build-windows-arm64.outputs.digest) }}
+            sign-macos=${{ needs.sign-macos.outputs.digest }}
+      - *aws-release
+      - name: Gather and sign release files
         env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: bash .github/release/assemble.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/dist"
-      - name: Publish
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: |
+          bash .github/release/with-secrets.sh \
+            RELEASE_SIGNING_KEY=darkline/release/RELEASE_SIGNING_KEY \
+            -- bash .github/release/assemble.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/dist"
+      - name: Publish desktop and CLI to Anomaly Release service
+        if: needs.plan.outputs.channel != 'check'
+        run: |
+          bash .github/release/release-service.sh publish desktop "$RUNNER_TEMP/dist" "$NOTES_URL"
+          bash .github/release/release-service.sh publish cli "$RUNNER_TEMP/dist" "$NOTES_URL"
+      - name: Mirror stable release to GitHub Releases
+        if: needs.plan.outputs.channel == 'stable'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/release/publish-github-release.sh "$RUNNER_TEMP/dist"
+      - name: Verify tagging on check run
+        if: needs.plan.outputs.channel == 'check'
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_TAG_TEST: "1"
+        run: |
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "${{ github.token }}" | base64 -w0)"
+          bash .github/release/tag-release.sh

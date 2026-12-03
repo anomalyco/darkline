@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Darkline — fast, native PDF reader</title>
+    <meta name="description" content="Darkline is a free, native PDF reader and CLI built in Rust on Rune by Anomaly. Fast rendering, search, OCR, editing, forms and signatures, completely on your device." />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <link rel="canonical" href="%SITE_URL%/" />
+    <link rel="icon" href="%SITE_URL%/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="%SITE_URL%/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="%SITE_URL%/apple-touch-icon.png" />
+    <link rel="manifest" href="%SITE_URL%/site.webmanifest" />
+    <link rel="describedby" href="%SITE_URL%/llms.txt" type="text/plain" />
+    <link rel="alternate" href="%SITE_URL%/index.md" type="text/markdown" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Darkline" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="%SITE_URL%/" />
+    <meta property="og:title" content="Darkline — fast, native PDF reader" />
+    <meta property="og:description" content="A free, native PDF reader and CLI built in Rust on Rune. Fast rendering, search, OCR, editing, forms and signatures, completely local." />
+    <meta property="og:image" content="%SITE_URL%/icon-512.png" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:site" content="@anomalyco" />
+    <meta name="twitter:title" content="Darkline — fast, native PDF reader" />
+    <meta name="twitter:description" content="A free, native PDF reader and CLI built in Rust on Rune by Anomaly." />
+    <meta name="twitter:image" content="%SITE_URL%/icon-512.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Darkline",
+        "url": "%SITE_URL%/",
+        "description": "A free, native PDF reader and CLI built in Rust on Rune by Anomaly.",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "macOS, Windows, Linux, iOS, Android",
+        "publisher": { "@type": "Organization", "name": "Anomaly", "url": "https://anoma.ly" }
+      }
+    </script>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: #0a0a0a;
+        color: #f3f3f1;
+        font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        display: flex;
+        min-height: 100vh;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 40px 24px;
+        max-width: 680px;
+        margin: 0 auto;
+      }
+      header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+      .brand { display: inline-flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; font-weight: 600; letter-spacing: -0.01em; }
+      nav { display: flex; gap: 20px; font-size: 14px; }
+      a { color: #a1a1aa; text-decoration: none; }
+      a:hover { color: #f3f3f1; }
+      main { padding: 72px 0; }
+      h1 { font-size: clamp(36px, 6vw, 52px); line-height: 1.08; letter-spacing: -0.03em; margin: 0 0 20px; font-weight: 600; }
+      p { font-size: 17px; line-height: 1.6; color: #a1a1aa; margin: 0 0 18px; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; color: #e4e4e7; }
+      .status {
+        display: inline-block;
+        font-size: 12px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #d4d4d8;
+        border: 1px solid #27272a;
+        border-radius: 999px;
+        padding: 5px 12px;
+        margin-bottom: 24px;
+      }
+      h2 { font-size: 15px; font-weight: 600; color: #e4e4e7; margin: 36px 0 12px; }
+      ul { margin: 0; padding-left: 18px; color: #a1a1aa; line-height: 1.7; font-size: 15px; }
+      footer { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; color: #71717a; border-top: 1px solid #18181b; padding-top: 20px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="%SITE_URL%/">
+        <img src="%SITE_URL%/icon.svg" width="24" height="24" alt="" />
+        <span>Darkline</span>
+      </a>
+      <nav aria-label="Site">
+        <a href="%SITE_URL%/privacy/">Privacy</a>
+        <a href="https://anoma.ly">Anomaly</a>
+      </nav>
+    </header>
+    <main>
+      <span class="status">Coming soon</span>
+      <h1>A fast, native PDF reader.</h1>
+      <p>Darkline is a free, native PDF reader built in Rust on Rune for macOS, Windows, Linux, iOS and Android. Fast rendering, tabs, text selection and search, OCR for scans, page editing, markup, forms and signatures.</p>
+      <p>Everything it does is also a command (<code>darkline</code>) for scripts and agents. Everything stays on your device. No accounts, no telemetry, no AI features.</p>
+      <h2>What it includes</h2>
+      <ul>
+        <li>Desktop app for macOS, Windows and Linux</li>
+        <li>Native mobile apps for iOS and Android</li>
+        <li>Headless <code>darkline</code> CLI for automation and agents</li>
+      </ul>
+    </main>
+    <footer>
+      <span>Made by <a href="https://anoma.ly">Anomaly</a></span>
+      <a href="%SITE_URL%/privacy/">Privacy</a>
+    </footer>
+  </body>
+</html>

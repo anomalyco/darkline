@@ -1,0 +1,54 @@
+name: Release iOS (TestFlight)
+
+# Cuts an ios-beta-<sha12> prerelease tag on dev to trigger Xcode Cloud, which
+# builds, signs and distributes the iOS app to TestFlight.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0,17,18,23 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-ios
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'anomalyco/darkline' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check release window
+        id: window
+        run: |
+          hour=$(TZ=America/Chicago date +%H)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$hour" == 12 || "$hour" == 18 ]]; then
+            echo "cut=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.window.outputs.cut == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Cut iOS TestFlight prerelease tag
+        if: steps.window.outputs.cut == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(git describe --tags --match 'ios-beta-*' --abbrev=0 HEAD 2>/dev/null || :)
+          if [[ "$GITHUB_EVENT_NAME" == schedule && -n "$previous" ]] && git diff --quiet "$previous" HEAD -- apps/ios crates apps/desktop/src/brand.rs apps/sample scripts/build-ios-xcframework.sh scripts/ios-about.sh Cargo.lock Cargo.toml rust-toolchain.toml; then
+            echo "No iOS or core changes since $previous." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          sha=$(git rev-parse HEAD)
+          tag="ios-beta-${sha:0:12}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already exists." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$sha" \
+            --title "Darkline iOS · ${sha:0:12}" --prerelease --latest=false \
+            --notes "Internal iOS beta from \`$sha\`. Xcode Cloud builds and distributes it to TestFlight."
+          echo "Cut $tag at $sha." >> "$GITHUB_STEP_SUMMARY"

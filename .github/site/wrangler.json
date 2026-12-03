@@ -1,0 +1,28 @@
+{
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "env": {
+    "dev": {
+      "name": "darkline-dev-site",
+      "account_id": "d8e944f537ceef3f06a5bd3aec1d7a53",
+      "routes": [
+        { "pattern": "dev.anoma.ly/darkline", "zone_id": "77f0606f3940695f194f6471aeb06b33" },
+        { "pattern": "dev.anoma.ly/darkline/*", "zone_id": "77f0606f3940695f194f6471aeb06b33" }
+      ]
+    },
+    "production": {
+      "name": "darkline-production-site",
+      "account_id": "15d29c8639fd3733b1b5486a2acfd968",
+      "routes": [
+        { "pattern": "anoma.ly/darkline", "zone_id": "e939e38afc3433ef27214cc087dc5ba3" },
+        { "pattern": "anoma.ly/darkline/*", "zone_id": "e939e38afc3433ef27214cc087dc5ba3" }
+      ]
+    }
+  }
+}

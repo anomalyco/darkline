@@ -13,8 +13,8 @@ android {
     buildFeatures.resValues = true
     defaultConfig {
         applicationId = brandConst("BUNDLE_ID")
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = System.getenv("READER_ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("READER_ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
         resValue("string", "app_name", brandConst("NAME"))
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -32,8 +32,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Signed with the debug key until there's a release key and a pipeline to hold it.
-            signingConfig = signingConfigs.getByName("debug")
+            // CI builds unsigned artifacts in an unprivileged job (READER_UNSIGNED_RELEASE=1);
+            // the release environment signs them with the upload and sideload keys.
+            if (System.getenv("READER_UNSIGNED_RELEASE") != "1") {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

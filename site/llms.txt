@@ -1,0 +1,8 @@
+# Darkline
+
+> A free, native PDF reader and CLI built in Rust on Rune by Anomaly.
+
+## Docs
+
+- [Homepage as Markdown](%SITE_URL%/index.md): overview of Darkline
+- [Privacy policy](%SITE_URL%/privacy/): local-only document handling
