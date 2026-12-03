@@ -116,6 +116,37 @@
     <string name="next_match">अगला मिलान</string>
     <string name="match_count">%2$d में से %1$d</string>
     <string name="no_matches">कोई मिलान नहीं</string>
+    <string name="replace_toggle">बदलें</string>
+    <string name="replace_with">इससे बदलें</string>
+    <string name="replace_match">बदलें</string>
+    <string name="replace_all">सभी बदलें</string>
+    <string name="replaced">बदले गए: %1$d</string>
+    <string name="not_replaced">नहीं बदले गए: %1$d</string>
+    <string name="show_details">विवरण दिखाएँ</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">पंक्ति का लेआउट बदले बिना नहीं बदले जा सके: %1$d</item>
+        <item quantity="other">पंक्ति का लेआउट बदले बिना नहीं बदले जा सके: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">दो पंक्तियों में फैले हैं: %1$d</item>
+        <item quantity="other">दो पंक्तियों में फैले हैं: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">कई टेक्स्ट शैलियाँ मिली हैं: %1$d</item>
+        <item quantity="other">कई टेक्स्ट शैलियाँ मिली हैं: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">ऐसे टेक्स्ट में हैं जिसे अभी संपादित नहीं किया जा सकता: %1$d</item>
+        <item quantity="other">ऐसे टेक्स्ट में हैं जिसे अभी संपादित नहीं किया जा सकता: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">ठीक से नहीं बदले जा सके: %1$d</item>
+        <item quantity="other">ठीक से नहीं बदले जा सके: %1$d</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">पृष्ठ %2$s</item>
+        <item quantity="other">पृष्ठ %2$s</item>
+    </plurals>
     <string name="searching">खोजा जा रहा है…</string>
     <string name="contents">सामग्री</string>
     <string name="pages">पृष्ठ</string>

@@ -994,6 +994,38 @@ mobile-previous-match = Vorheriger Treffer
 mobile-next-match = Nächster Treffer
 mobile-match-count = { $current } von { $count }
 mobile-no-matches = Keine Treffer
+mobile-replace-toggle = Ersetzen
+mobile-replace-with = Ersetzen durch
+mobile-replace-match = Ersetzen
+mobile-replace-all = Alle ersetzen
+mobile-replaced = Ersetzt: { $count }
+mobile-not-replaced = Nicht ersetzt: { $count }
+mobile-show-details = Details zeigen
+mobile-replace-skipped-layout = { $count ->
+    [one] { $count } Treffer ließ sich nicht ersetzen, ohne das Layout seiner Zeile zu ändern
+   *[other] { $count } Treffer ließen sich nicht ersetzen, ohne das Layout ihrer Zeilen zu ändern
+}
+mobile-replace-skipped-lines = { $count ->
+    [one] { $count } Treffer reicht über zwei Zeilen
+   *[other] { $count } Treffer reichen über zwei Zeilen
+}
+mobile-replace-skipped-styles = { $count ->
+    [one] { $count } Treffer mischt Textstile
+   *[other] { $count } Treffer mischen Textstile
+}
+mobile-replace-skipped-text = { $count ->
+    [one] { $count } Treffer steht in Text, der sich noch nicht bearbeiten lässt
+   *[other] { $count } Treffer stehen in Text, der sich noch nicht bearbeiten lässt
+}
+mobile-replace-skipped-other = { $count ->
+    [one] { $count } Treffer ließ sich nicht sauber ersetzen
+   *[other] { $count } Treffer ließen sich nicht sauber ersetzen
+}
+mobile-replace-pages = { $count ->
+    [one] Seite { $pages }
+   *[other] Seiten { $pages }
+}
+mobile-replace-menu = Ersetzen …
 mobile-searching = Wird gesucht …
 mobile-finding = Wird gesucht …
 mobile-contents = Inhalt

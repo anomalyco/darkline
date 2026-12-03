@@ -113,6 +113,31 @@
     <string name="next_match">다음 일치</string>
     <string name="match_count">%1$d/%2$d</string>
     <string name="no_matches">일치 항목 없음</string>
+    <string name="replace_toggle">바꾸기</string>
+    <string name="replace_with">바꿀 내용</string>
+    <string name="replace_match">바꾸기</string>
+    <string name="replace_all">모두 바꾸기</string>
+    <string name="replaced">%1$d개 바꿈</string>
+    <string name="not_replaced">%1$d개 바꾸지 못함</string>
+    <string name="show_details">세부 정보 보기</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="other">%1$d개는 줄의 레이아웃을 바꾸지 않고는 바꿀 수 없음</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="other">%1$d개는 두 줄에 걸쳐 있음</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="other">%1$d개는 여러 텍스트 스타일이 섞여 있음</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="other">%1$d개는 아직 편집할 수 없는 텍스트에 있음</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="other">%1$d개는 깔끔하게 바꾸지 못함</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="other">%2$s페이지</item>
+    </plurals>
     <string name="searching">검색 중…</string>
     <string name="contents">목차</string>
     <string name="pages">페이지</string>

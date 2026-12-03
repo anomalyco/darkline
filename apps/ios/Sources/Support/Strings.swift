@@ -255,6 +255,50 @@ enum Strings {
     }
     /// Both apps, when a search found nothing.
     static var noMatches: String { NSLocalizedString("mobile-no-matches", comment: "") }
+    /// Both apps, the search bar's chevron before the field: shows or hides the replace row (its label).
+    static var replaceToggle: String { NSLocalizedString("mobile-replace-toggle", comment: "") }
+    /// Both apps, the replace row's field: the text each match becomes (its placeholder and label).
+    static var replaceWith: String { NSLocalizedString("mobile-replace-with", comment: "") }
+    /// Both apps, the replace row's button: replaces the match stepped to.
+    static var replaceMatch: String { NSLocalizedString("mobile-replace-match", comment: "") }
+    /// Both apps, the replace row's button: replaces every match.
+    static var replaceAll: String { NSLocalizedString("mobile-replace-all", comment: "") }
+    /// Both apps, after a replace: how many matches were replaced ("Replaced 3").
+    static func replaced(_ count: Int) -> String {
+        String(format: NSLocalizedString("mobile-replaced", comment: ""), locale: locale, count)
+    }
+    /// Both apps, after a replace, after "Replaced 3 ·": how many matches couldn't be replaced.
+    static func notReplaced(_ count: Int) -> String {
+        String(format: NSLocalizedString("mobile-not-replaced", comment: ""), locale: locale, count)
+    }
+    /// Both apps, the replace notice's button: lists why matches weren't replaced, by reason, with their pages.
+    static var showDetails: String { NSLocalizedString("mobile-show-details", comment: "") }
+    /// Both apps, why matches weren't replaced: replacing them would have moved the rest of their line.
+    static func replaceSkippedLayout(_ count: Int) -> String {
+        String(format: NSLocalizedString("mobile-replace-skipped-layout", comment: ""), locale: locale, count)
+    }
+    /// Both apps, why matches weren't replaced: they start on one line and end on the next.
+    static func replaceSkippedLines(_ count: Int) -> String {
+        String(format: NSLocalizedString("mobile-replace-skipped-lines", comment: ""), locale: locale, count)
+    }
+    /// Both apps, why matches weren't replaced: they're partly in one text style, partly in another.
+    static func replaceSkippedStyles(_ count: Int) -> String {
+        String(format: NSLocalizedString("mobile-replace-skipped-styles", comment: ""), locale: locale, count)
+    }
+    /// Both apps, why matches weren't replaced: they're in text the editor can't change yet.
+    static func replaceSkippedText(_ count: Int) -> String {
+        String(format: NSLocalizedString("mobile-replace-skipped-text", comment: ""), locale: locale, count)
+    }
+    /// Both apps, why matches weren't replaced: another reason.
+    static func replaceSkippedOther(_ count: Int) -> String {
+        String(format: NSLocalizedString("mobile-replace-skipped-other", comment: ""), locale: locale, count)
+    }
+    /// Both apps, after a reason and " · ": the pages those matches are on ("pages 4, 5").
+    static func replacePages(_ count: Int, _ pages: String) -> String {
+        String(format: NSLocalizedString("mobile-replace-pages", comment: ""), locale: locale, count, pages)
+    }
+    /// iOS (iPad), the menu bar's Edit menu: shows the search field with its replace row.
+    static var replaceMenu: String { NSLocalizedString("mobile-replace-menu", comment: "") }
     /// Android, while a search runs.
     static var searching: String { NSLocalizedString("mobile-searching", comment: "") }
     /// iOS, while a search runs.

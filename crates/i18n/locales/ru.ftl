@@ -1044,6 +1044,32 @@ mobile-previous-match = Предыдущее совпадение
 mobile-next-match = Следующее совпадение
 mobile-match-count = { $current } из { $count }
 mobile-no-matches = Нет совпадений
+mobile-replace-toggle = Заменить
+mobile-replace-with = Заменить на
+mobile-replace-match = Заменить
+mobile-replace-all = Заменить все
+mobile-replaced = Заменено: { $count }
+mobile-not-replaced = Не заменено: { $count }
+mobile-show-details = Показать подробности
+mobile-replace-skipped-layout = { $count ->
+   *[other] Не заменить, не изменив вёрстку строки: { $count }
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] Переходят на следующую строку: { $count }
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] Смешивают стили текста: { $count }
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] В тексте, который пока нельзя изменить: { $count }
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] Не удалось аккуратно заменить: { $count }
+}
+mobile-replace-pages = { $count ->
+   *[other] стр. { $pages }
+}
+mobile-replace-menu = Заменить…
 mobile-searching = Поиск…
 mobile-finding = Поиск…
 mobile-contents = Содержание

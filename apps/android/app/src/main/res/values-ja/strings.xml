@@ -113,6 +113,31 @@
     <string name="next_match">次を検索</string>
     <string name="match_count">%1$d／%2$d</string>
     <string name="no_matches">該当なし</string>
+    <string name="replace_toggle">置換</string>
+    <string name="replace_with">置換後の文字列</string>
+    <string name="replace_match">置換</string>
+    <string name="replace_all">すべて置換</string>
+    <string name="replaced">%1$d 件を置換</string>
+    <string name="not_replaced">%1$d 件は置換できません</string>
+    <string name="show_details">詳細を表示</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="other">%1$d 件は行のレイアウトを変えずに置換できません</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="other">%1$d 件は 2 行にまたがっています</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="other">%1$d 件は複数の文字スタイルが混在しています</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="other">%1$d 件はまだ編集できないテキスト内にあります</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="other">%1$d 件はきれいに置換できませんでした</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="other">%2$s ページ</item>
+    </plurals>
     <string name="searching">検索中…</string>
     <string name="contents">目次</string>
     <string name="pages">ページ</string>

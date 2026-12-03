@@ -119,6 +119,43 @@
     <string name="next_match">Résultat suivant</string>
     <string name="match_count">%1$d sur %2$d</string>
     <string name="no_matches">Aucun résultat</string>
+    <string name="replace_toggle">Remplacer</string>
+    <string name="replace_with">Remplacer par</string>
+    <string name="replace_match">Remplacer</string>
+    <string name="replace_all">Tout remplacer</string>
+    <string name="replaced">Remplacées : %1$d</string>
+    <string name="not_replaced">Non remplacées : %1$d</string>
+    <string name="show_details">Afficher les détails</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">%1$d occurrence n’a pas pu être remplacée sans modifier la mise en page de sa ligne</item>
+        <item quantity="many">%1$d occurrences n’ont pas pu être remplacées sans modifier la mise en page de leurs lignes</item>
+        <item quantity="other">%1$d occurrences n’ont pas pu être remplacées sans modifier la mise en page de leurs lignes</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">%1$d occurrence s’étend sur deux lignes</item>
+        <item quantity="many">%1$d occurrences s’étendent sur deux lignes</item>
+        <item quantity="other">%1$d occurrences s’étendent sur deux lignes</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">%1$d occurrence mêle plusieurs styles de texte</item>
+        <item quantity="many">%1$d occurrences mêlent plusieurs styles de texte</item>
+        <item quantity="other">%1$d occurrences mêlent plusieurs styles de texte</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">%1$d occurrence se trouve dans un texte qu’on ne peut pas encore modifier</item>
+        <item quantity="many">%1$d occurrences se trouvent dans un texte qu’on ne peut pas encore modifier</item>
+        <item quantity="other">%1$d occurrences se trouvent dans un texte qu’on ne peut pas encore modifier</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">%1$d occurrence n’a pas pu être remplacée proprement</item>
+        <item quantity="many">%1$d occurrences n’ont pas pu être remplacées proprement</item>
+        <item quantity="other">%1$d occurrences n’ont pas pu être remplacées proprement</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">page %2$s</item>
+        <item quantity="many">pages %2$s</item>
+        <item quantity="other">pages %2$s</item>
+    </plurals>
     <string name="searching">Recherche…</string>
     <string name="contents">Sommaire</string>
     <string name="pages">Pages</string>

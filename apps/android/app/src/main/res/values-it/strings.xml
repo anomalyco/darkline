@@ -119,6 +119,43 @@
     <string name="next_match">Risultato successivo</string>
     <string name="match_count">%1$d di %2$d</string>
     <string name="no_matches">Nessun risultato</string>
+    <string name="replace_toggle">Sostituisci</string>
+    <string name="replace_with">Sostituisci con</string>
+    <string name="replace_match">Sostituisci</string>
+    <string name="replace_all">Sostituisci tutto</string>
+    <string name="replaced">Sostituite: %1$d</string>
+    <string name="not_replaced">Non sostituite: %1$d</string>
+    <string name="show_details">Mostra dettagli</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">%1$d occorrenza non si è potuta sostituire senza cambiare l’impaginazione della sua riga</item>
+        <item quantity="many">%1$d occorrenze non si sono potute sostituire senza cambiare l’impaginazione delle loro righe</item>
+        <item quantity="other">%1$d occorrenze non si sono potute sostituire senza cambiare l’impaginazione delle loro righe</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">%1$d occorrenza occupa due righe</item>
+        <item quantity="many">%1$d occorrenze occupano due righe</item>
+        <item quantity="other">%1$d occorrenze occupano due righe</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">%1$d occorrenza mescola stili di testo</item>
+        <item quantity="many">%1$d occorrenze mescolano stili di testo</item>
+        <item quantity="other">%1$d occorrenze mescolano stili di testo</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">%1$d occorrenza è in un testo che non si può ancora modificare</item>
+        <item quantity="many">%1$d occorrenze sono in un testo che non si può ancora modificare</item>
+        <item quantity="other">%1$d occorrenze sono in un testo che non si può ancora modificare</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">%1$d occorrenza non si è potuta sostituire in modo pulito</item>
+        <item quantity="many">%1$d occorrenze non si sono potute sostituire in modo pulito</item>
+        <item quantity="other">%1$d occorrenze non si sono potute sostituire in modo pulito</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">pagina %2$s</item>
+        <item quantity="many">pagine %2$s</item>
+        <item quantity="other">pagine %2$s</item>
+    </plurals>
     <string name="searching">Ricerca in corso…</string>
     <string name="contents">Contenuti</string>
     <string name="pages">Pagine</string>

@@ -113,6 +113,31 @@
     <string name="next_match">下一個符合項目</string>
     <string name="match_count">第 %1$d 個，共 %2$d 個</string>
     <string name="no_matches">沒有符合項目</string>
+    <string name="replace_toggle">取代</string>
+    <string name="replace_with">取代為</string>
+    <string name="replace_match">取代</string>
+    <string name="replace_all">全部取代</string>
+    <string name="replaced">已取代 %1$d 處</string>
+    <string name="not_replaced">%1$d 處未取代</string>
+    <string name="show_details">顯示詳細資料</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="other">%1$d 處無法在不改變該行版面的情況下取代</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="other">%1$d 處跨越兩行</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="other">%1$d 處混用了多種文字樣式</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="other">%1$d 處位於尚無法編輯的文字中</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="other">%1$d 處無法乾淨地取代</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="other">第 %2$s 頁</item>
+    </plurals>
     <string name="searching">正在搜尋…</string>
     <string name="contents">目錄</string>
     <string name="pages">頁面</string>

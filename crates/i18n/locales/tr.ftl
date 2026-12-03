@@ -979,6 +979,33 @@ mobile-previous-match = Önceki eşleşme
 mobile-next-match = Sonraki eşleşme
 mobile-match-count = { $current } / { $count }
 mobile-no-matches = Eşleşme yok
+mobile-replace-toggle = Değiştir
+mobile-replace-with = Şununla değiştir
+mobile-replace-match = Değiştir
+mobile-replace-all = Tümünü değiştir
+mobile-replaced = Değiştirilen: { $count }
+mobile-not-replaced = Değiştirilemeyen: { $count }
+mobile-show-details = Ayrıntıları göster
+mobile-replace-skipped-layout = { $count ->
+   *[other] Satır düzeni değişmeden değiştirilemeyen: { $count }
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] İki satıra yayılan: { $count }
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] Metin stilleri karışık olan: { $count }
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] Henüz düzenlenemeyen metinde olan: { $count }
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] Düzgün değiştirilemeyen: { $count }
+}
+mobile-replace-pages = { $count ->
+    [one] sayfa { $pages }
+   *[other] sayfalar { $pages }
+}
+mobile-replace-menu = Değiştir…
 mobile-searching = Aranıyor…
 mobile-finding = Aranıyor…
 mobile-contents = İçindekiler

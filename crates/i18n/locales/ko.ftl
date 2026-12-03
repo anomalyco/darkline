@@ -918,6 +918,32 @@ mobile-previous-match = 이전 일치
 mobile-next-match = 다음 일치
 mobile-match-count = { $current }/{ $count }
 mobile-no-matches = 일치 항목 없음
+mobile-replace-toggle = 바꾸기
+mobile-replace-with = 바꿀 내용
+mobile-replace-match = 바꾸기
+mobile-replace-all = 모두 바꾸기
+mobile-replaced = { $count }개 바꿈
+mobile-not-replaced = { $count }개 바꾸지 못함
+mobile-show-details = 세부 정보 보기
+mobile-replace-skipped-layout = { $count ->
+   *[other] { $count }개는 줄의 레이아웃을 바꾸지 않고는 바꿀 수 없음
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] { $count }개는 두 줄에 걸쳐 있음
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] { $count }개는 여러 텍스트 스타일이 섞여 있음
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] { $count }개는 아직 편집할 수 없는 텍스트에 있음
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] { $count }개는 깔끔하게 바꾸지 못함
+}
+mobile-replace-pages = { $count ->
+   *[other] { $pages }페이지
+}
+mobile-replace-menu = 바꾸기…
 mobile-searching = 검색 중…
 mobile-finding = 찾는 중…
 mobile-contents = 목차

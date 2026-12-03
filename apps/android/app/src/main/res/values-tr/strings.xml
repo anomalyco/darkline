@@ -116,6 +116,37 @@
     <string name="next_match">Sonraki eşleşme</string>
     <string name="match_count">%1$d / %2$d</string>
     <string name="no_matches">Eşleşme yok</string>
+    <string name="replace_toggle">Değiştir</string>
+    <string name="replace_with">Şununla değiştir</string>
+    <string name="replace_match">Değiştir</string>
+    <string name="replace_all">Tümünü değiştir</string>
+    <string name="replaced">Değiştirilen: %1$d</string>
+    <string name="not_replaced">Değiştirilemeyen: %1$d</string>
+    <string name="show_details">Ayrıntıları göster</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">Satır düzeni değişmeden değiştirilemeyen: %1$d</item>
+        <item quantity="other">Satır düzeni değişmeden değiştirilemeyen: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">İki satıra yayılan: %1$d</item>
+        <item quantity="other">İki satıra yayılan: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">Metin stilleri karışık olan: %1$d</item>
+        <item quantity="other">Metin stilleri karışık olan: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">Henüz düzenlenemeyen metinde olan: %1$d</item>
+        <item quantity="other">Henüz düzenlenemeyen metinde olan: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">Düzgün değiştirilemeyen: %1$d</item>
+        <item quantity="other">Düzgün değiştirilemeyen: %1$d</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">sayfa %2$s</item>
+        <item quantity="other">sayfalar %2$s</item>
+    </plurals>
     <string name="searching">Aranıyor…</string>
     <string name="contents">İçindekiler</string>
     <string name="pages">Sayfalar</string>

@@ -1027,6 +1027,38 @@ mobile-previous-match = Risultato precedente
 mobile-next-match = Risultato successivo
 mobile-match-count = { $current } di { $count }
 mobile-no-matches = Nessun risultato
+mobile-replace-toggle = Sostituisci
+mobile-replace-with = Sostituisci con
+mobile-replace-match = Sostituisci
+mobile-replace-all = Sostituisci tutto
+mobile-replaced = Sostituite: { $count }
+mobile-not-replaced = Non sostituite: { $count }
+mobile-show-details = Mostra dettagli
+mobile-replace-skipped-layout = { $count ->
+    [one] { $count } occorrenza non si è potuta sostituire senza cambiare l’impaginazione della sua riga
+   *[other] { $count } occorrenze non si sono potute sostituire senza cambiare l’impaginazione delle loro righe
+}
+mobile-replace-skipped-lines = { $count ->
+    [one] { $count } occorrenza occupa due righe
+   *[other] { $count } occorrenze occupano due righe
+}
+mobile-replace-skipped-styles = { $count ->
+    [one] { $count } occorrenza mescola stili di testo
+   *[other] { $count } occorrenze mescolano stili di testo
+}
+mobile-replace-skipped-text = { $count ->
+    [one] { $count } occorrenza è in un testo che non si può ancora modificare
+   *[other] { $count } occorrenze sono in un testo che non si può ancora modificare
+}
+mobile-replace-skipped-other = { $count ->
+    [one] { $count } occorrenza non si è potuta sostituire in modo pulito
+   *[other] { $count } occorrenze non si sono potute sostituire in modo pulito
+}
+mobile-replace-pages = { $count ->
+    [one] pagina { $pages }
+   *[other] pagine { $pages }
+}
+mobile-replace-menu = Sostituisci…
 mobile-searching = Ricerca in corso…
 mobile-finding = Ricerca in corso…
 mobile-contents = Contenuti

@@ -918,6 +918,32 @@ mobile-previous-match = 上一个匹配项
 mobile-next-match = 下一个匹配项
 mobile-match-count = { $current }/{ $count }
 mobile-no-matches = 无匹配项
+mobile-replace-toggle = 替换
+mobile-replace-with = 替换为
+mobile-replace-match = 替换
+mobile-replace-all = 全部替换
+mobile-replaced = 已替换 { $count } 处
+mobile-not-replaced = { $count } 处未替换
+mobile-show-details = 显示详情
+mobile-replace-skipped-layout = { $count ->
+   *[other] { $count } 处无法在不改变该行版式的情况下替换
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] { $count } 处跨越两行
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] { $count } 处混用了多种文字样式
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] { $count } 处位于暂不能编辑的文字中
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] { $count } 处无法干净地替换
+}
+mobile-replace-pages = { $count ->
+   *[other] 第 { $pages } 页
+}
+mobile-replace-menu = 替换…
 mobile-searching = 正在搜索…
 mobile-finding = 正在查找…
 mobile-contents = 目录

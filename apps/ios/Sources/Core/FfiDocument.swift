@@ -202,17 +202,20 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
             let rects = reader_search_rects(s, &nr)
             var page = -1
             var current: [[CGRect]] = []
+            var spans: [Range<Int>] = []
             var batch: [SearchPage] = []
             for i in 0..<nh {
                 guard let h = hits?[i], let rects else { continue }
                 if Int(h.page) != page {
-                    if !current.isEmpty { batch.append(SearchPage(page: page, hits: current)) }
+                    if !current.isEmpty { batch.append(SearchPage(page: page, hits: current, spans: spans)) }
                     page = Int(h.page)
                     current = []
+                    spans = []
                 }
                 current.append((0..<Int(h.rect_count)).map { Self.rect(rects[Int(h.first_rect) + $0]) })
+                spans.append(Int(h.start)..<Int(max(h.end, h.start)))
             }
-            if !current.isEmpty { batch.append(SearchPage(page: page, hits: current)) }
+            if !current.isEmpty { batch.append(SearchPage(page: page, hits: current, spans: spans)) }
             reader_search_free(s)
             if !batch.isEmpty { found(batch) }
             first += 16

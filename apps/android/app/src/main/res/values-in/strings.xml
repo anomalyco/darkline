@@ -113,6 +113,31 @@
     <string name="next_match">Hasil berikutnya</string>
     <string name="match_count">%1$d dari %2$d</string>
     <string name="no_matches">Tidak ada hasil</string>
+    <string name="replace_toggle">Ganti</string>
+    <string name="replace_with">Ganti dengan</string>
+    <string name="replace_match">Ganti</string>
+    <string name="replace_all">Ganti semua</string>
+    <string name="replaced">Diganti: %1$d</string>
+    <string name="not_replaced">Tidak diganti: %1$d</string>
+    <string name="show_details">Tampilkan detail</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="other">%1$d tidak bisa diganti tanpa mengubah tata letak barisnya</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="other">%1$d melintasi dua baris</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="other">%1$d mencampur gaya teks</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="other">%1$d ada di teks yang belum bisa diedit</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="other">%1$d tidak bisa diganti dengan rapi</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="other">halaman %2$s</item>
+    </plurals>
     <string name="searching">Mencari…</string>
     <string name="contents">Daftar isi</string>
     <string name="pages">Halaman</string>

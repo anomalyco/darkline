@@ -165,6 +165,8 @@ struct SearchPage: Sendable {
     let page: Int
     /// Each match, as one rectangle a line it spans.
     let hits: [[CGRect]]
+    /// Each match's caret range on the page (what replacing just it names).
+    let spans: [Range<Int>]
 }
 
 enum Documents {

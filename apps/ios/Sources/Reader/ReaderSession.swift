@@ -311,7 +311,17 @@ final class ReaderSession: Hashable, Identifiable {
     var searchShown = false {
         didSet { if !searchShown, oldValue { clearSearch() } }
     }
-    var query = ""
+    var query = "" {
+        didSet { if query != oldValue { replaceNotice = nil } }
+    }
+    /// The replace row shows over the search bar (its chevron, ⌘⌥F), for the session.
+    var replaceShown = false
+    /// The text matches become.
+    var replacement = ""
+    /// A replace running: of every match (true) or the current one (false).
+    private(set) var replacing: Bool?
+    /// What the last replace did, over the bars until it goes (`ReplaceNotice`).
+    var replaceNotice: ReplaceNotice?
     private(set) var results: [SearchPage] = []
     /// Where each page with hits is in `results`, and how many hits there are in all.
     @ObservationIgnored private var resultIndex: [Int: Int] = [:]
@@ -1004,7 +1014,8 @@ final class ReaderSession: Hashable, Identifiable {
         searched = true
         let cancel = Cancel()
         searchCancel = cancel
-        let doc = document
+        // The document as edited (a replace's own changes found as they are now).
+        let doc = pagesDocument
         let from = currentPage
         DispatchQueue.global(qos: .userInitiated).async {
             doc.search(q, cancel: cancel) { batch in
@@ -1047,6 +1058,7 @@ final class ReaderSession: Hashable, Identifiable {
 
     func clearSearch() {
         searchCancel?.cancel()
+        replaceNotice = nil
         query = ""
         resultIndex = [:]
         hitCount = 0
@@ -1088,10 +1100,79 @@ final class ReaderSession: Hashable, Identifiable {
         if let n = currentNumber { announce(Strings.matchCount(n, hitCount)) }
     }
 
+    // MARK: Replace
+
+    /// What a replace did, over the bars: how many were replaced and how many weren't, and why, a
+    /// line a reason with its count and pages (none: everything was, and it goes by itself).
+    struct ReplaceNotice: Identifiable, Equatable {
+        let id = UUID()
+        let title: String
+        let details: [String]
+    }
+
+    /// The current match (`all`: every match) replaced with `replacement`, as the desktop's find bar
+    /// does, one step to undo; then the search again, and what it did said.
+    func replace(all: Bool) {
+        guard replacing == nil, editing != nil else { return }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        var hit: (page: Int, span: Range<Int>)?
+        if !all {
+            guard let c = current, results[c.result].spans.indices.contains(c.hit) else { return }
+            hit = (results[c.result].page, results[c.result].spans[c.hit])
+        }
+        let with = replacement
+        let box = ReplacedBox()
+        replacing = all
+        edit({ e in
+            let (c, r) = try e.replace(q, hit: hit, with: with)
+            box.value = r
+            return c
+        }) { [weak self] result in
+            guard let self else { return }
+            self.replacing = nil
+            guard case .success = result, let r = box.value else { return }
+            self.replaceNotice = Self.notice(r)
+            self.announce(self.replaceNotice?.title ?? "")
+            self.runSearch()
+        }
+    }
+
+    private static func notice(_ r: DocumentEdit.Replaced) -> ReplaceNotice {
+        var title = Strings.replaced(r.replaced)
+        if !r.refused.isEmpty { title += " · " + Strings.notReplaced(r.refused.count) }
+        // By kind, in the order they first came, each with its pages.
+        var kinds: [(kind: UInt32, n: Int, pages: [Int])] = []
+        for x in r.refused {
+            if let i = kinds.firstIndex(where: { $0.kind == x.kind }) {
+                kinds[i].n += 1
+                if !kinds[i].pages.contains(x.page) { kinds[i].pages.append(x.page) }
+            } else {
+                kinds.append((x.kind, 1, [x.page]))
+            }
+        }
+        let details = kinds.map { k in
+            let why = switch Int32(k.kind) {
+            case READER_REFUSED_LAYOUT: Strings.replaceSkippedLayout(k.n)
+            case READER_REFUSED_LINES: Strings.replaceSkippedLines(k.n)
+            case READER_REFUSED_STYLES: Strings.replaceSkippedStyles(k.n)
+            case READER_REFUSED_TEXT: Strings.replaceSkippedText(k.n)
+            default: Strings.replaceSkippedOther(k.n)
+            }
+            return why + " · " + Strings.replacePages(k.pages.count, k.pages.sorted().map { String($0 + 1) }.joined(separator: ", "))
+        }
+        return ReplaceNotice(title: title, details: details)
+    }
+
     /// Said to VoiceOver (only when it's on).
     private func announce(_ s: String) {
         if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .announcement, argument: s) }
     }
+}
+
+/// A replace's answer, carried out of the editing session's queue.
+private final class ReplacedBox: @unchecked Sendable {
+    var value: DocumentEdit.Replaced?
 }
 
 /// The page surface in SwiftUI.

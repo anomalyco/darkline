@@ -41,6 +41,12 @@ struct ReaderCommands: Commands {
                     .keyboardShortcut("g")
                 Button(Strings.findPrevious) { session?.step(-1) }
                     .keyboardShortcut("g", modifiers: [.command, .shift])
+                // The desktop's key; pressed again with the row open, it closes it.
+                Button(Strings.replaceMenu) {
+                    guard let s = session, s.editing != nil else { return }
+                    if s.searchShown, s.replaceShown { s.replaceShown = false } else { s.searchShown = true; s.replaceShown = true }
+                }
+                .keyboardShortcut("f", modifiers: [.command, .option])
             }
             .disabled(session == nil)
         }

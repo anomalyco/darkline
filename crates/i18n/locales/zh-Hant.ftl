@@ -918,6 +918,32 @@ mobile-previous-match = 上一個符合項目
 mobile-next-match = 下一個符合項目
 mobile-match-count = 第 { $current } 個，共 { $count } 個
 mobile-no-matches = 沒有符合項目
+mobile-replace-toggle = 取代
+mobile-replace-with = 取代為
+mobile-replace-match = 取代
+mobile-replace-all = 全部取代
+mobile-replaced = 已取代 { $count } 處
+mobile-not-replaced = { $count } 處未取代
+mobile-show-details = 顯示詳細資料
+mobile-replace-skipped-layout = { $count ->
+   *[other] { $count } 處無法在不改變該行版面的情況下取代
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] { $count } 處跨越兩行
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] { $count } 處混用了多種文字樣式
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] { $count } 處位於尚無法編輯的文字中
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] { $count } 處無法乾淨地取代
+}
+mobile-replace-pages = { $count ->
+   *[other] 第 { $pages } 頁
+}
+mobile-replace-menu = 取代…
 mobile-searching = 正在搜尋…
 mobile-finding = 正在尋找…
 mobile-contents = 目錄

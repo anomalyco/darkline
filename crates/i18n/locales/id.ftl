@@ -918,6 +918,32 @@ mobile-previous-match = Hasil sebelumnya
 mobile-next-match = Hasil berikutnya
 mobile-match-count = { $current } dari { $count }
 mobile-no-matches = Tidak ada hasil
+mobile-replace-toggle = Ganti
+mobile-replace-with = Ganti dengan
+mobile-replace-match = Ganti
+mobile-replace-all = Ganti semua
+mobile-replaced = Diganti: { $count }
+mobile-not-replaced = Tidak diganti: { $count }
+mobile-show-details = Tampilkan detail
+mobile-replace-skipped-layout = { $count ->
+   *[other] { $count } tidak bisa diganti tanpa mengubah tata letak barisnya
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] { $count } melintasi dua baris
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] { $count } mencampur gaya teks
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] { $count } ada di teks yang belum bisa diedit
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] { $count } tidak bisa diganti dengan rapi
+}
+mobile-replace-pages = { $count ->
+   *[other] halaman { $pages }
+}
+mobile-replace-menu = Ganti…
 mobile-searching = Mencari…
 mobile-finding = Mencari…
 mobile-contents = Daftar isi

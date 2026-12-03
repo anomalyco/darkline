@@ -976,6 +976,32 @@ mobile-previous-match = पिछला मिलान
 mobile-next-match = अगला मिलान
 mobile-match-count = { $count } में से { $current }
 mobile-no-matches = कोई मिलान नहीं
+mobile-replace-toggle = बदलें
+mobile-replace-with = इससे बदलें
+mobile-replace-match = बदलें
+mobile-replace-all = सभी बदलें
+mobile-replaced = बदले गए: { $count }
+mobile-not-replaced = नहीं बदले गए: { $count }
+mobile-show-details = विवरण दिखाएँ
+mobile-replace-skipped-layout = { $count ->
+   *[other] पंक्ति का लेआउट बदले बिना नहीं बदले जा सके: { $count }
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] दो पंक्तियों में फैले हैं: { $count }
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] कई टेक्स्ट शैलियाँ मिली हैं: { $count }
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] ऐसे टेक्स्ट में हैं जिसे अभी संपादित नहीं किया जा सकता: { $count }
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] ठीक से नहीं बदले जा सके: { $count }
+}
+mobile-replace-pages = { $count ->
+   *[other] पृष्ठ { $pages }
+}
+mobile-replace-menu = बदलें…
 mobile-searching = खोजा जा रहा है…
 mobile-finding = ढूंढा जा रहा है…
 mobile-contents = सामग्री

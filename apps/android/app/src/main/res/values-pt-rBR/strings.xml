@@ -119,6 +119,43 @@
     <string name="next_match">Próxima ocorrência</string>
     <string name="match_count">%1$d de %2$d</string>
     <string name="no_matches">Sem resultados</string>
+    <string name="replace_toggle">Substituir</string>
+    <string name="replace_with">Substituir por</string>
+    <string name="replace_match">Substituir</string>
+    <string name="replace_all">Substituir tudo</string>
+    <string name="replaced">Substituídas: %1$d</string>
+    <string name="not_replaced">Não substituídas: %1$d</string>
+    <string name="show_details">Mostrar detalhes</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">%1$d ocorrência não pôde ser substituída sem mudar o layout da linha</item>
+        <item quantity="many">%1$d ocorrências não puderam ser substituídas sem mudar o layout das linhas</item>
+        <item quantity="other">%1$d ocorrências não puderam ser substituídas sem mudar o layout das linhas</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">%1$d ocorrência ocupa duas linhas</item>
+        <item quantity="many">%1$d ocorrências ocupam duas linhas</item>
+        <item quantity="other">%1$d ocorrências ocupam duas linhas</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">%1$d ocorrência mistura estilos de texto</item>
+        <item quantity="many">%1$d ocorrências misturam estilos de texto</item>
+        <item quantity="other">%1$d ocorrências misturam estilos de texto</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">%1$d ocorrência está em um texto que ainda não pode ser editado</item>
+        <item quantity="many">%1$d ocorrências estão em um texto que ainda não pode ser editado</item>
+        <item quantity="other">%1$d ocorrências estão em um texto que ainda não pode ser editado</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">%1$d ocorrência não pôde ser substituída de forma limpa</item>
+        <item quantity="many">%1$d ocorrências não puderam ser substituídas de forma limpa</item>
+        <item quantity="other">%1$d ocorrências não puderam ser substituídas de forma limpa</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">página %2$s</item>
+        <item quantity="many">páginas %2$s</item>
+        <item quantity="other">páginas %2$s</item>
+    </plurals>
     <string name="searching">Pesquisando…</string>
     <string name="contents">Sumário</string>
     <string name="pages">Páginas</string>

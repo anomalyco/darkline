@@ -918,6 +918,32 @@ mobile-previous-match = 前を検索
 mobile-next-match = 次を検索
 mobile-match-count = { $current }／{ $count }
 mobile-no-matches = 該当なし
+mobile-replace-toggle = 置換
+mobile-replace-with = 置換後の文字列
+mobile-replace-match = 置換
+mobile-replace-all = すべて置換
+mobile-replaced = { $count } 件を置換
+mobile-not-replaced = { $count } 件は置換できません
+mobile-show-details = 詳細を表示
+mobile-replace-skipped-layout = { $count ->
+   *[other] { $count } 件は行のレイアウトを変えずに置換できません
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] { $count } 件は 2 行にまたがっています
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] { $count } 件は複数の文字スタイルが混在しています
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] { $count } 件はまだ編集できないテキスト内にあります
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] { $count } 件はきれいに置換できませんでした
+}
+mobile-replace-pages = { $count ->
+   *[other] { $pages } ページ
+}
+mobile-replace-menu = 置換…
 mobile-searching = 検索中…
 mobile-finding = 検索中…
 mobile-contents = 目次

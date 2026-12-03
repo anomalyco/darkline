@@ -359,6 +359,36 @@ final class DocumentEdit: @unchecked Sendable {
         return Self.setting(s)
     }
 
+    /// What a replace did: how many matches it replaced, and the matches it didn't, each with its
+    /// page and why, in kind (READER_REFUSED_*).
+    struct Replaced: Sendable {
+        let replaced: Int
+        let refused: [Refusal]
+    }
+
+    struct Refusal: Sendable {
+        let page: Int
+        let kind: UInt32
+    }
+
+    /// `query`'s matches, as search finds them, replaced with `with` as the desktop does (a paragraph
+    /// set anew, else the match's run; refused, with its kind, what can't be edited cleanly), one step
+    /// to undo: every match, or with `hit` only that one (its page and caret range).
+    func replace(_ query: String, hit: (page: Int, span: Range<Int>)?, with: String) throws -> (Change, Replaced) {
+        var n: UInt32 = 0
+        var count = 0
+        var refused = [ReaderRefusal](repeating: ReaderRefusal(), count: 2000)
+        let c = try change { s in
+            query.withCString { q in
+                with.withCString { w in
+                    reader_edit_replace(handle, q, UInt32(READER_SEARCH_IGNORE_DIACRITICS), Int32(hit?.page ?? -1), UInt32(hit?.span.lowerBound ?? 0), UInt32(hit?.span.upperBound ?? 0), w, &n, &refused, refused.count, &count, &s)
+                }
+            }
+        }
+        let list = refused.prefix(min(count, refused.count)).map { Refusal(page: Int($0.page), kind: $0.kind) }
+        return (c, Replaced(replaced: Int(n), refused: Array(list)))
+    }
+
     /// Run `run` of `page` set to `text`: one step to undo. READER_STATUS_UNSUPPORTED, nothing
     /// changed, when a letter is in no font.
     func setText(page: Int, run: Int, _ text: String) throws -> Change {

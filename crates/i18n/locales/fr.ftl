@@ -1027,6 +1027,38 @@ mobile-previous-match = Résultat précédent
 mobile-next-match = Résultat suivant
 mobile-match-count = { $current } sur { $count }
 mobile-no-matches = Aucun résultat
+mobile-replace-toggle = Remplacer
+mobile-replace-with = Remplacer par
+mobile-replace-match = Remplacer
+mobile-replace-all = Tout remplacer
+mobile-replaced = Remplacées : { $count }
+mobile-not-replaced = Non remplacées : { $count }
+mobile-show-details = Afficher les détails
+mobile-replace-skipped-layout = { $count ->
+    [one] { $count } occurrence n’a pas pu être remplacée sans modifier la mise en page de sa ligne
+   *[other] { $count } occurrences n’ont pas pu être remplacées sans modifier la mise en page de leurs lignes
+}
+mobile-replace-skipped-lines = { $count ->
+    [one] { $count } occurrence s’étend sur deux lignes
+   *[other] { $count } occurrences s’étendent sur deux lignes
+}
+mobile-replace-skipped-styles = { $count ->
+    [one] { $count } occurrence mêle plusieurs styles de texte
+   *[other] { $count } occurrences mêlent plusieurs styles de texte
+}
+mobile-replace-skipped-text = { $count ->
+    [one] { $count } occurrence se trouve dans un texte qu’on ne peut pas encore modifier
+   *[other] { $count } occurrences se trouvent dans un texte qu’on ne peut pas encore modifier
+}
+mobile-replace-skipped-other = { $count ->
+    [one] { $count } occurrence n’a pas pu être remplacée proprement
+   *[other] { $count } occurrences n’ont pas pu être remplacées proprement
+}
+mobile-replace-pages = { $count ->
+    [one] page { $pages }
+   *[other] pages { $pages }
+}
+mobile-replace-menu = Remplacer…
 mobile-searching = Recherche…
 mobile-finding = Recherche…
 mobile-contents = Sommaire

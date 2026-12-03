@@ -160,7 +160,12 @@ struct ReaderScreen: View {
                 } else if session.closeUp != nil {
                     CloseUpBar(session: session).frame(maxWidth: 640)
                 } else {
-                    if session.searchShown, session.searched { SearchBar(session: session) }
+                    if session.searchShown, session.searched {
+                        // What a replace did, the replace row (its chevron opens it), then the count.
+                        if let n = session.replaceNotice { ReplaceNoticePill(notice: n, session: session).frame(maxWidth: 640) }
+                        if session.replaceShown, session.editing != nil { ReplaceBar(session: session).frame(maxWidth: 640) }
+                        SearchBar(session: session)
+                    }
                     if !session.chromeHidden {
                         if session.drawing {
                             DrawPill(session: session).frame(maxWidth: regular ? 480 : .infinity)
@@ -586,6 +591,11 @@ private struct SearchBar: View {
 
     var body: some View {
         HStack(spacing: 4) {
+            // The replace row's chevron first, as the desktop's find bar, where the document can be edited.
+            if session.editing != nil {
+                StepButton(label: Strings.replaceToggle, symbol: session.replaceShown ? "chevron.down" : "chevron.right") { session.replaceShown.toggle() }
+                    .accessibilityIdentifier("replace-toggle")
+            }
             Group {
                 if let n = session.currentNumber {
                     // The hit's page beside it (the design's search decision): "3 of 27 · Page 7";
@@ -602,7 +612,7 @@ private struct SearchBar: View {
             }
             .monospacedDigit()
             .font(.subheadline)
-            .padding(.leading, 16)
+            .padding(.leading, session.editing != nil ? 0 : 16)
             .accessibilityIdentifier("search-count")
             .accessibilityAddTraits(.updatesFrequently)
             .accessibilityShowsLargeContentViewer()
@@ -614,10 +624,137 @@ private struct SearchBar: View {
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .frame(minHeight: 44)
+        .padding(.leading, session.editing != nil ? 4 : 0)
         .padding(.trailing, session.hitCount > 0 ? 4 : 16)
         // Taps anywhere on the bar stay on it; none fall through to the page (which hides the bars).
         .contentShape(.capsule)
         .surface(in: .capsule)
+    }
+}
+
+/// The replace row, over the search bar while its chevron is open: the text matches become, and
+/// once there's a match, Replace and Replace all at its trailing end, the app's bordered buttons as
+/// capsules one inset in from the pill's edge (DESIGN.md: bars and pills). A running one keeps its
+/// width, with a spinner.
+private struct ReplaceBar: View {
+    @Bindable var session: ReaderSession
+
+    var body: some View {
+        HStack(spacing: 4) {
+            TextField(Strings.replaceWith, text: $session.replacement)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.done)
+                .padding(.leading, 12)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("replace-field")
+            if session.hitCount > 0 {
+                button(Strings.replaceMatch, all: false).accessibilityIdentifier("replace-one")
+                button(Strings.replaceAll, all: true).accessibilityIdentifier("replace-all")
+            }
+        }
+        .font(.subheadline)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(4)
+        .contentShape(.capsule)
+        .surface(in: .capsule)
+    }
+
+    private func button(_ title: String, all: Bool) -> some View {
+        let busy = session.replacing == all
+        return Button { session.replace(all: all) } label: {
+            Text(title).fontWeight(.medium).opacity(busy ? 0 : 1).overlay { if busy { ProgressView() } }.frame(minHeight: 36)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .tint(.primary)
+    }
+}
+
+/// What a replace did, over the replace row: "Replaced 87 · 10 not replaced", close, and with
+/// matches not replaced Show details (each reason once, its count and pages) and the warning's sign:
+/// it stays until closed (DESIGN.md: an error stays until dismissed). With everything replaced it
+/// goes after five seconds, a thin bar along its foot draining over them, held while a finger or
+/// VoiceOver is on it, as Home's Undo pill (DESIGN.md: a pill that leaves on its own; under Reduce
+/// Motion no bar, only the time). It appears whole.
+private struct ReplaceNoticePill: View {
+    let notice: ReaderSession.ReplaceNotice
+    let session: ReaderSession
+    private static let life: TimeInterval = 5
+    @State private var left = life
+    @State private var since = Date.now
+    @State private var held = false
+    @State private var detailsShown = false
+    @AccessibilityFocusState private var onText: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var timed: Bool { notice.details.isEmpty }
+    private var paused: Bool { held || onText || detailsShown }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if !timed {
+                Image(systemName: "exclamationmark.triangle").padding(.leading, 12).accessibilityHidden(true)
+            }
+            Text(notice.title)
+                .lineLimit(2)
+                .padding(.leading, timed ? 16 : 4)
+                .accessibilityFocused($onText)
+            Spacer(minLength: 4)
+            if !timed {
+                Button(Strings.showDetails) { detailsShown = true }
+                    .fontWeight(.semibold)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(.primary)
+                    .accessibilityIdentifier("replace-details")
+            }
+            StepButton(label: Strings.close, symbol: "xmark") { session.replaceNotice = nil }
+                .accessibilityIdentifier("replace-notice-close")
+        }
+        .font(.subheadline)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .frame(minHeight: 44)
+        .padding(4)
+        .overlay(alignment: .bottom) { if timed, !reduceMotion { bar } }
+        .contentShape(.capsule)
+        .surface(in: .capsule)
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in held = true }.onEnded { _ in held = false })
+        .accessibilityIdentifier("replace-notice")
+        .sheet(isPresented: $detailsShown) { details }
+        .onChange(of: paused) { _, now in
+            if now { left = max(left - Date.now.timeIntervalSince(since), 0) } else { since = .now }
+        }
+        .task(id: paused) {
+            guard timed, !paused else { return }
+            try? await Task.sleep(for: .seconds(left))
+            if !Task.isCancelled, session.replaceNotice?.id == notice.id { session.replaceNotice = nil }
+        }
+    }
+
+    /// What's left of its time, draining linearly (still while it's paused).
+    private var bar: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: paused)) { context in
+            let remaining = paused ? left : max(left - context.date.timeIntervalSince(since), 0)
+            GeometryReader { g in
+                Capsule().fill(Color(.accent)).frame(width: g.size.width * remaining / Self.life, height: 2)
+            }
+        }
+        .frame(height: 2)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 4)
+        .accessibilityHidden(true)
+    }
+
+    /// Why matches weren't replaced, a line a reason.
+    private var details: some View {
+        NavigationStack {
+            List(notice.details, id: \.self) { Text($0) }
+                .navigationTitle(notice.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(Strings.done) { detailsShown = false } } }
+        }
+        .presentationDetents([.medium])
     }
 }
 

@@ -1109,6 +1109,33 @@ mobile-previous-match = المطابقة السابقة
 mobile-next-match = المطابقة التالية
 mobile-match-count = { $current } من { $count }
 mobile-no-matches = لا توجد مطابقات
+mobile-replace-toggle = استبدال
+mobile-replace-with = استبدال بـ
+mobile-replace-match = استبدال
+mobile-replace-all = استبدال الكل
+mobile-replaced = تم الاستبدال: { $count }
+mobile-not-replaced = لم يُستبدل: { $count }
+mobile-show-details = عرض التفاصيل
+mobile-replace-skipped-layout = { $count ->
+   *[other] تعذّر الاستبدال دون تغيير تخطيط السطر: { $count }
+}
+mobile-replace-skipped-lines = { $count ->
+   *[other] تمتد على سطرين: { $count }
+}
+mobile-replace-skipped-styles = { $count ->
+   *[other] تمزج أنماط نص مختلفة: { $count }
+}
+mobile-replace-skipped-text = { $count ->
+   *[other] في نص لا يمكن تحريره بعد: { $count }
+}
+mobile-replace-skipped-other = { $count ->
+   *[other] تعذّر الاستبدال بشكل سليم: { $count }
+}
+mobile-replace-pages = { $count ->
+    [one] صفحة { $pages }
+   *[other] الصفحات { $pages }
+}
+mobile-replace-menu = استبدال…
 mobile-searching = جارٍ البحث…
 mobile-finding = جارٍ البحث…
 mobile-contents = المحتويات

@@ -1027,6 +1027,38 @@ mobile-previous-match = Coincidencia anterior
 mobile-next-match = Coincidencia siguiente
 mobile-match-count = { $current } de { $count }
 mobile-no-matches = Sin coincidencias
+mobile-replace-toggle = Reemplazar
+mobile-replace-with = Reemplazar por
+mobile-replace-match = Reemplazar
+mobile-replace-all = Reemplazar todo
+mobile-replaced = Reemplazadas: { $count }
+mobile-not-replaced = Sin reemplazar: { $count }
+mobile-show-details = Mostrar detalles
+mobile-replace-skipped-layout = { $count ->
+    [one] { $count } coincidencia no se pudo reemplazar sin cambiar el diseño de su línea
+   *[other] { $count } coincidencias no se pudieron reemplazar sin cambiar el diseño de sus líneas
+}
+mobile-replace-skipped-lines = { $count ->
+    [one] { $count } coincidencia ocupa dos líneas
+   *[other] { $count } coincidencias ocupan dos líneas
+}
+mobile-replace-skipped-styles = { $count ->
+    [one] { $count } coincidencia mezcla estilos de texto
+   *[other] { $count } coincidencias mezclan estilos de texto
+}
+mobile-replace-skipped-text = { $count ->
+    [one] { $count } coincidencia está en texto que aún no se puede editar
+   *[other] { $count } coincidencias están en texto que aún no se puede editar
+}
+mobile-replace-skipped-other = { $count ->
+    [one] { $count } coincidencia no se pudo reemplazar limpiamente
+   *[other] { $count } coincidencias no se pudieron reemplazar limpiamente
+}
+mobile-replace-pages = { $count ->
+    [one] página { $pages }
+   *[other] páginas { $pages }
+}
+mobile-replace-menu = Reemplazar…
 mobile-searching = Buscando…
 mobile-finding = Buscando…
 mobile-contents = Contenido

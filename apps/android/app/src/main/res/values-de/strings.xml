@@ -116,6 +116,37 @@
     <string name="next_match">Nächster Treffer</string>
     <string name="match_count">%1$d von %2$d</string>
     <string name="no_matches">Keine Treffer</string>
+    <string name="replace_toggle">Ersetzen</string>
+    <string name="replace_with">Ersetzen durch</string>
+    <string name="replace_match">Ersetzen</string>
+    <string name="replace_all">Alle ersetzen</string>
+    <string name="replaced">Ersetzt: %1$d</string>
+    <string name="not_replaced">Nicht ersetzt: %1$d</string>
+    <string name="show_details">Details zeigen</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">%1$d Treffer ließ sich nicht ersetzen, ohne das Layout seiner Zeile zu ändern</item>
+        <item quantity="other">%1$d Treffer ließen sich nicht ersetzen, ohne das Layout ihrer Zeilen zu ändern</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">%1$d Treffer reicht über zwei Zeilen</item>
+        <item quantity="other">%1$d Treffer reichen über zwei Zeilen</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">%1$d Treffer mischt Textstile</item>
+        <item quantity="other">%1$d Treffer mischen Textstile</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">%1$d Treffer steht in Text, der sich noch nicht bearbeiten lässt</item>
+        <item quantity="other">%1$d Treffer stehen in Text, der sich noch nicht bearbeiten lässt</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">%1$d Treffer ließ sich nicht sauber ersetzen</item>
+        <item quantity="other">%1$d Treffer ließen sich nicht sauber ersetzen</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">Seite %2$s</item>
+        <item quantity="other">Seiten %2$s</item>
+    </plurals>
     <string name="searching">Wird gesucht …</string>
     <string name="contents">Inhalt</string>
     <string name="pages">Seiten</string>

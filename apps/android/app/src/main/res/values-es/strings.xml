@@ -119,6 +119,43 @@
     <string name="next_match">Coincidencia siguiente</string>
     <string name="match_count">%1$d de %2$d</string>
     <string name="no_matches">Sin coincidencias</string>
+    <string name="replace_toggle">Reemplazar</string>
+    <string name="replace_with">Reemplazar por</string>
+    <string name="replace_match">Reemplazar</string>
+    <string name="replace_all">Reemplazar todo</string>
+    <string name="replaced">Reemplazadas: %1$d</string>
+    <string name="not_replaced">Sin reemplazar: %1$d</string>
+    <string name="show_details">Mostrar detalles</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">%1$d coincidencia no se pudo reemplazar sin cambiar el diseño de su línea</item>
+        <item quantity="many">%1$d coincidencias no se pudieron reemplazar sin cambiar el diseño de sus líneas</item>
+        <item quantity="other">%1$d coincidencias no se pudieron reemplazar sin cambiar el diseño de sus líneas</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">%1$d coincidencia ocupa dos líneas</item>
+        <item quantity="many">%1$d coincidencias ocupan dos líneas</item>
+        <item quantity="other">%1$d coincidencias ocupan dos líneas</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">%1$d coincidencia mezcla estilos de texto</item>
+        <item quantity="many">%1$d coincidencias mezclan estilos de texto</item>
+        <item quantity="other">%1$d coincidencias mezclan estilos de texto</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">%1$d coincidencia está en texto que aún no se puede editar</item>
+        <item quantity="many">%1$d coincidencias están en texto que aún no se puede editar</item>
+        <item quantity="other">%1$d coincidencias están en texto que aún no se puede editar</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">%1$d coincidencia no se pudo reemplazar limpiamente</item>
+        <item quantity="many">%1$d coincidencias no se pudieron reemplazar limpiamente</item>
+        <item quantity="other">%1$d coincidencias no se pudieron reemplazar limpiamente</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">página %2$s</item>
+        <item quantity="many">páginas %2$s</item>
+        <item quantity="other">páginas %2$s</item>
+    </plurals>
     <string name="searching">Buscando…</string>
     <string name="contents">Contenido</string>
     <string name="pages">Páginas</string>

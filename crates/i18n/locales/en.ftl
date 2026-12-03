@@ -1725,6 +1725,52 @@ mobile-next-match = Next match
 mobile-match-count = { $current } of { $count }
 # Both apps, when a search found nothing.
 mobile-no-matches = No matches
+# Both apps, the search bar's chevron before the field: shows or hides the replace row (its label).
+mobile-replace-toggle = Replace
+# Both apps, the replace row's field: the text each match becomes (its placeholder and label).
+mobile-replace-with = Replace with
+# Both apps, the replace row's button: replaces the match stepped to.
+mobile-replace-match = Replace
+# Both apps, the replace row's button: replaces every match.
+mobile-replace-all = Replace all
+# Both apps, after a replace: how many matches were replaced ("Replaced 3").
+mobile-replaced = Replaced { $count }
+# Both apps, after a replace, after "Replaced 3 ·": how many matches couldn't be replaced.
+mobile-not-replaced = { $count } not replaced
+# Both apps, the replace notice's button: lists why matches weren't replaced, by reason, with their pages.
+mobile-show-details = Show details
+# Both apps, why matches weren't replaced: replacing them would have moved the rest of their line.
+mobile-replace-skipped-layout = { $count ->
+    [one] { $count } match couldn’t be replaced without changing its line’s layout
+   *[other] { $count } matches couldn’t be replaced without changing their lines’ layout
+}
+# Both apps, why matches weren't replaced: they start on one line and end on the next.
+mobile-replace-skipped-lines = { $count ->
+    [one] { $count } match runs across two lines
+   *[other] { $count } matches run across two lines
+}
+# Both apps, why matches weren't replaced: they're partly in one text style, partly in another.
+mobile-replace-skipped-styles = { $count ->
+    [one] { $count } match mixes text styles
+   *[other] { $count } matches mix text styles
+}
+# Both apps, why matches weren't replaced: they're in text the editor can't change yet.
+mobile-replace-skipped-text = { $count ->
+    [one] { $count } match is in text that can’t be edited yet
+   *[other] { $count } matches are in text that can’t be edited yet
+}
+# Both apps, why matches weren't replaced: another reason.
+mobile-replace-skipped-other = { $count ->
+    [one] { $count } match couldn’t be replaced cleanly
+   *[other] { $count } matches couldn’t be replaced cleanly
+}
+# Both apps, after a reason and " · ": the pages those matches are on ("pages 4, 5").
+mobile-replace-pages = { $count ->
+    [one] page { $pages }
+   *[other] pages { $pages }
+}
+# iOS (iPad), the menu bar's Edit menu: shows the search field with its replace row.
+mobile-replace-menu = Replace…
 # Android, while a search runs.
 mobile-searching = Searching…
 # iOS, while a search runs.

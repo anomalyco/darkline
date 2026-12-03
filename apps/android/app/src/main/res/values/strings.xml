@@ -222,6 +222,50 @@
     <string name="match_count">%1$d of %2$d</string>
     <!-- Both apps, when a search found nothing. -->
     <string name="no_matches">No matches</string>
+    <!-- Both apps, the search bar's chevron before the field: shows or hides the replace row (its label). -->
+    <string name="replace_toggle">Replace</string>
+    <!-- Both apps, the replace row's field: the text each match becomes (its placeholder and label). -->
+    <string name="replace_with">Replace with</string>
+    <!-- Both apps, the replace row's button: replaces the match stepped to. -->
+    <string name="replace_match">Replace</string>
+    <!-- Both apps, the replace row's button: replaces every match. -->
+    <string name="replace_all">Replace all</string>
+    <!-- Both apps, after a replace: how many matches were replaced ("Replaced 3"). -->
+    <string name="replaced">Replaced %1$d</string>
+    <!-- Both apps, after a replace, after "Replaced 3 ·": how many matches couldn't be replaced. -->
+    <string name="not_replaced">%1$d not replaced</string>
+    <!-- Both apps, the replace notice's button: lists why matches weren't replaced, by reason, with their pages. -->
+    <string name="show_details">Show details</string>
+    <!-- Both apps, why matches weren't replaced: replacing them would have moved the rest of their line. -->
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">%1$d match couldn’t be replaced without changing its line’s layout</item>
+        <item quantity="other">%1$d matches couldn’t be replaced without changing their lines’ layout</item>
+    </plurals>
+    <!-- Both apps, why matches weren't replaced: they start on one line and end on the next. -->
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">%1$d match runs across two lines</item>
+        <item quantity="other">%1$d matches run across two lines</item>
+    </plurals>
+    <!-- Both apps, why matches weren't replaced: they're partly in one text style, partly in another. -->
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">%1$d match mixes text styles</item>
+        <item quantity="other">%1$d matches mix text styles</item>
+    </plurals>
+    <!-- Both apps, why matches weren't replaced: they're in text the editor can't change yet. -->
+    <plurals name="replace_skipped_text">
+        <item quantity="one">%1$d match is in text that can’t be edited yet</item>
+        <item quantity="other">%1$d matches are in text that can’t be edited yet</item>
+    </plurals>
+    <!-- Both apps, why matches weren't replaced: another reason. -->
+    <plurals name="replace_skipped_other">
+        <item quantity="one">%1$d match couldn’t be replaced cleanly</item>
+        <item quantity="other">%1$d matches couldn’t be replaced cleanly</item>
+    </plurals>
+    <!-- Both apps, after a reason and " · ": the pages those matches are on ("pages 4, 5"). -->
+    <plurals name="replace_pages">
+        <item quantity="one">page %2$s</item>
+        <item quantity="other">pages %2$s</item>
+    </plurals>
     <!-- Android, while a search runs. -->
     <string name="searching">Searching…</string>
     <!-- Both apps, the sheet with the document's outline and page thumbnails, and its button; also reading mode's Contents (the outline, or the headings found). -->

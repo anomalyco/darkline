@@ -113,6 +113,31 @@
     <string name="next_match">下一个匹配项</string>
     <string name="match_count">%1$d/%2$d</string>
     <string name="no_matches">无匹配项</string>
+    <string name="replace_toggle">替换</string>
+    <string name="replace_with">替换为</string>
+    <string name="replace_match">替换</string>
+    <string name="replace_all">全部替换</string>
+    <string name="replaced">已替换 %1$d 处</string>
+    <string name="not_replaced">%1$d 处未替换</string>
+    <string name="show_details">显示详情</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="other">%1$d 处无法在不改变该行版式的情况下替换</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="other">%1$d 处跨越两行</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="other">%1$d 处混用了多种文字样式</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="other">%1$d 处位于暂不能编辑的文字中</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="other">%1$d 处无法干净地替换</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="other">第 %2$s 页</item>
+    </plurals>
     <string name="searching">正在搜索…</string>
     <string name="contents">目录</string>
     <string name="pages">页面</string>

@@ -122,6 +122,49 @@
     <string name="next_match">Следующее совпадение</string>
     <string name="match_count">%1$d из %2$d</string>
     <string name="no_matches">Нет совпадений</string>
+    <string name="replace_toggle">Заменить</string>
+    <string name="replace_with">Заменить на</string>
+    <string name="replace_match">Заменить</string>
+    <string name="replace_all">Заменить все</string>
+    <string name="replaced">Заменено: %1$d</string>
+    <string name="not_replaced">Не заменено: %1$d</string>
+    <string name="show_details">Показать подробности</string>
+    <plurals name="replace_skipped_layout">
+        <item quantity="one">Не заменить, не изменив вёрстку строки: %1$d</item>
+        <item quantity="few">Не заменить, не изменив вёрстку строки: %1$d</item>
+        <item quantity="many">Не заменить, не изменив вёрстку строки: %1$d</item>
+        <item quantity="other">Не заменить, не изменив вёрстку строки: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_lines">
+        <item quantity="one">Переходят на следующую строку: %1$d</item>
+        <item quantity="few">Переходят на следующую строку: %1$d</item>
+        <item quantity="many">Переходят на следующую строку: %1$d</item>
+        <item quantity="other">Переходят на следующую строку: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_styles">
+        <item quantity="one">Смешивают стили текста: %1$d</item>
+        <item quantity="few">Смешивают стили текста: %1$d</item>
+        <item quantity="many">Смешивают стили текста: %1$d</item>
+        <item quantity="other">Смешивают стили текста: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_text">
+        <item quantity="one">В тексте, который пока нельзя изменить: %1$d</item>
+        <item quantity="few">В тексте, который пока нельзя изменить: %1$d</item>
+        <item quantity="many">В тексте, который пока нельзя изменить: %1$d</item>
+        <item quantity="other">В тексте, который пока нельзя изменить: %1$d</item>
+    </plurals>
+    <plurals name="replace_skipped_other">
+        <item quantity="one">Не удалось аккуратно заменить: %1$d</item>
+        <item quantity="few">Не удалось аккуратно заменить: %1$d</item>
+        <item quantity="many">Не удалось аккуратно заменить: %1$d</item>
+        <item quantity="other">Не удалось аккуратно заменить: %1$d</item>
+    </plurals>
+    <plurals name="replace_pages">
+        <item quantity="one">стр. %2$s</item>
+        <item quantity="few">стр. %2$s</item>
+        <item quantity="many">стр. %2$s</item>
+        <item quantity="other">стр. %2$s</item>
+    </plurals>
     <string name="searching">Поиск…</string>
     <string name="contents">Содержание</string>
     <string name="pages">Страницы</string>

@@ -1027,6 +1027,38 @@ mobile-previous-match = Ocorrência anterior
 mobile-next-match = Próxima ocorrência
 mobile-match-count = { $current } de { $count }
 mobile-no-matches = Sem resultados
+mobile-replace-toggle = Substituir
+mobile-replace-with = Substituir por
+mobile-replace-match = Substituir
+mobile-replace-all = Substituir tudo
+mobile-replaced = Substituídas: { $count }
+mobile-not-replaced = Não substituídas: { $count }
+mobile-show-details = Mostrar detalhes
+mobile-replace-skipped-layout = { $count ->
+    [one] { $count } ocorrência não pôde ser substituída sem mudar o layout da linha
+   *[other] { $count } ocorrências não puderam ser substituídas sem mudar o layout das linhas
+}
+mobile-replace-skipped-lines = { $count ->
+    [one] { $count } ocorrência ocupa duas linhas
+   *[other] { $count } ocorrências ocupam duas linhas
+}
+mobile-replace-skipped-styles = { $count ->
+    [one] { $count } ocorrência mistura estilos de texto
+   *[other] { $count } ocorrências misturam estilos de texto
+}
+mobile-replace-skipped-text = { $count ->
+    [one] { $count } ocorrência está em um texto que ainda não pode ser editado
+   *[other] { $count } ocorrências estão em um texto que ainda não pode ser editado
+}
+mobile-replace-skipped-other = { $count ->
+    [one] { $count } ocorrência não pôde ser substituída de forma limpa
+   *[other] { $count } ocorrências não puderam ser substituídas de forma limpa
+}
+mobile-replace-pages = { $count ->
+    [one] página { $pages }
+   *[other] páginas { $pages }
+}
+mobile-replace-menu = Substituir…
 mobile-searching = Pesquisando…
 mobile-finding = Localizando…
 mobile-contents = Sumário
