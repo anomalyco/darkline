@@ -17,7 +17,7 @@
     <string name="appearance_light">Terang</string>
     <string name="appearance_dark">Gelap</string>
     <string name="theme_colour">Warna tema</string>
-    <string name="theme_colour_auto">Otomatis</string>
+    <string name="theme_colour_black_and_white">Hitam putih</string>
     <string name="theme_colour_verdigris">Karat tembaga</string>
     <string name="theme_colour_harbor">Pelabuhan</string>
     <string name="theme_colour_lagoon">Laguna</string>

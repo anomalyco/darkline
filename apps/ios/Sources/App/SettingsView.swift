@@ -191,7 +191,7 @@ private struct PaneSection: View {
     }
 }
 
-/// The theme colour: Auto (the main button's colour without one), then msg-bot's palette, a 44 pt
+/// The theme colour: Black and white (the main button's colour without one), then Verdigris and msg-bot's palette, a 44 pt
 /// swatch each, the one chosen ringed in the text colour. It applies at once, through the window's root.
 private struct ThemeColorRow: View {
     @AppStorage(ThemeColor.key) private var chosen: String?
@@ -211,9 +211,9 @@ private struct ThemeColorRow: View {
     }
 
     private func swatch(_ c: ThemeColor?) -> some View {
-        let on = c?.rawValue == chosen || (c == nil && ThemeColor(rawValue: chosen ?? "") == nil)
+        let on = c == ThemeColor.from(chosen)
         return Button {
-            chosen = c?.rawValue
+            chosen = c?.rawValue ?? ThemeColor.blackAndWhite
         } label: {
             Circle()
                 .fill(Color(c?.fill ?? Palette.contrast))
@@ -225,7 +225,7 @@ private struct ThemeColorRow: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(c?.name ?? Strings.themeColourAuto)
+        .accessibilityLabel(c?.name ?? Strings.themeColourBlackAndWhite)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

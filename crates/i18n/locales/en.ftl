@@ -1527,8 +1527,8 @@ mobile-appearance-light = Light
 mobile-appearance-dark = Dark
 # Both apps, a Settings row under Appearance: the colour of primary buttons and switches.
 mobile-theme-colour = Theme colour
-# Both apps, that row's first choice: no colour, the text colour as now.
-mobile-theme-colour-auto = Auto
+# Both apps, that row's first choice: no theme colour, the main button and switches in the text colour (black in light, white in dark).
+mobile-theme-colour-black-and-white = Black and white
 # Both apps, a theme colour's name (the brand's own, the green patina on copper), as a screen reader names its swatch.
 mobile-theme-colour-verdigris = Verdigris
 # Both apps, a theme colour's name (msg-bot's palette), as a screen reader names its swatch.
@@ -2645,8 +2645,8 @@ theme-colour = Theme colour
 theme-colour-about = Primary buttons, switches and checkboxes, and the focus, the selection, the current page and the active tool, in this colour.
 # The command palette's command that sets one ($colour: a theme colour's name, below).
 theme-colour-named = Theme colour: { $colour }
-# The theme colours, as their swatches' tooltips and a screen reader name them: Auto is the text colour, as without one; Verdigris is the brand's own, the green patina on copper; the others are msg-bot's palette, named after things of their colour.
-theme-colour-auto = Auto
+# The theme colours, as their swatches' tooltips and a screen reader name them: Black and white is the text colour, as without one; Verdigris is the brand's own, the green patina on copper; the others are msg-bot's palette, named after things of their colour.
+theme-colour-black-and-white = Black and white
 theme-colour-verdigris = Verdigris
 theme-colour-harbor = Harbor
 theme-colour-lagoon = Lagoon

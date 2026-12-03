@@ -45,8 +45,8 @@ enum Strings {
     static var appearanceDark: String { NSLocalizedString("mobile-appearance-dark", comment: "") }
     /// Both apps, a Settings row under Appearance: the colour of primary buttons and switches.
     static var themeColour: String { NSLocalizedString("mobile-theme-colour", comment: "") }
-    /// Both apps, that row's first choice: no colour, the text colour as now.
-    static var themeColourAuto: String { NSLocalizedString("mobile-theme-colour-auto", comment: "") }
+    /// Both apps, that row's first choice: no theme colour, the main button and switches in the text colour (black in light, white in dark).
+    static var themeColourBlackAndWhite: String { NSLocalizedString("mobile-theme-colour-black-and-white", comment: "") }
     /// Both apps, a theme colour's name (the brand's own, the green patina on copper), as a screen reader names its swatch.
     static var themeColourVerdigris: String { NSLocalizedString("mobile-theme-colour-verdigris", comment: "") }
     /// Both apps, a theme colour's name (msg-bot's palette), as a screen reader names its swatch.

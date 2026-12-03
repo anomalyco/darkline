@@ -170,7 +170,7 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
     }
     private val rendering = HashMap<String, Cancel>()
 
-    /** The app's accent (its theme colour's, blue in Auto): the selection's colour. */
+    /** The app's accent (its theme colour's, blue in Black and white): the selection's colour. */
     var accent = MARK
         set(v) {
             if (field == v) return
@@ -997,7 +997,7 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
             val (a, b) = selected() ?: return
             val ra = rowOf(a.key)
             val rb = rowOf(b.key)
-            // The theme's accent (blue in Auto, the theme colour's when one's chosen), light enough under each reading theme's text.
+            // The theme's accent (blue in Black and white, the theme colour's when one's chosen), light enough under each reading theme's text.
             paint.color = (accent and 0xFFFFFF) or ((if (style.dark(systemDark)) 0.38f else 0.28f) * 255).roundToInt().shl(24)
             for (j in 0 until parent.childCount) {
                 val v = parent.getChildAt(j)

@@ -11,7 +11,7 @@ use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconBut
 use reader_i18n::t;
 use rune_theme_opencode::icons as ic;
 
-/// Kits by theme colour (Auto first), appearance and blending, each built when first asked for.
+/// Kits by theme colour (Black and white first), appearance and blending, each built when first asked for.
 type Kits = [[[std::sync::OnceLock<Kit>; 2]; 2]; 1 + crate::theme_color::ALL.len()];
 
 const fn kits() -> Kits {
@@ -27,7 +27,7 @@ pub fn kit(dark: bool) -> &'static Kit {
     KITS[colour][dark as usize][srgb as usize].get_or_init(|| {
         let mut k = rune_theme_opencode::kit(dark).clone();
         // A theme colour in place of the primary button's (OpenCode's Submit: near-black in light,
-        // near-white in dark), white on it; Auto keeps it. Its sheen is light's 20% white in dark
+        // near-white in dark), white on it; Black and white keeps it. Its sheen is light's 20% white in dark
         // too: dark's 60%, made for a near-white fill, washed the colour out under the white words.
         if let Some((fill, ink)) = crate::theme_color::primary(colour, dark) {
             let c = &mut k.c;
@@ -72,7 +72,7 @@ pub fn switch_kit(dark: bool) -> &'static Kit {
 }
 
 /// The kit a toggle that's on is built with (the active tool, reading mode): with a theme colour,
-/// its accent's words and icon over a wash of it (msg-bot's checked option); Auto, `kit` itself.
+/// its accent's words and icon over a wash of it (msg-bot's checked option); Black and white, `kit` itself.
 pub fn on_kit(dark: bool) -> &'static Kit {
     static KITS: Kits = kits();
     let colour = crate::theme_color::chosen();

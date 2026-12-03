@@ -17,7 +17,7 @@
     <string name="appearance_light">라이트</string>
     <string name="appearance_dark">다크</string>
     <string name="theme_colour">테마 색상</string>
-    <string name="theme_colour_auto">자동</string>
+    <string name="theme_colour_black_and_white">흑백</string>
     <string name="theme_colour_verdigris">녹청</string>
     <string name="theme_colour_harbor">하버</string>
     <string name="theme_colour_lagoon">라군</string>

@@ -17,7 +17,7 @@
     <string name="appearance_light">Açık</string>
     <string name="appearance_dark">Koyu</string>
     <string name="theme_colour">Tema rengi</string>
-    <string name="theme_colour_auto">Otomatik</string>
+    <string name="theme_colour_black_and_white">Siyah beyaz</string>
     <string name="theme_colour_verdigris">Jengâr</string>
     <string name="theme_colour_harbor">Liman</string>
     <string name="theme_colour_lagoon">Lagün</string>

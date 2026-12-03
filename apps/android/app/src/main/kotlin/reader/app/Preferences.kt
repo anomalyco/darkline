@@ -69,7 +69,7 @@ object AppAppearance {
 }
 
 /**
- * The theme colour (Settings ▸ Theme colour): one of [ThemeColor], or none for Auto (no key). Read
+ * The theme colour (Settings ▸ Theme colour): one of [ThemeColor], Verdigris by default (no key), or none for Black and white. Read
  * the first time a screen needs it, as the appearance before Android 12 is; a change recomposes
  * every screen showing at once.
  */
@@ -80,15 +80,18 @@ internal object AppThemeColor {
 
     fun set(context: Context, c: ThemeColor?) {
         state(context).value = c
-        Prefs.prefs(context, Prefs.APP).edit { if (c == null) remove(Prefs.THEME_COLOR) else putString(Prefs.THEME_COLOR, c.id) }
+        Prefs.prefs(context, Prefs.APP).edit { putString(Prefs.THEME_COLOR, c?.id ?: BLACK_AND_WHITE) }
     }
 
     private fun state(context: Context) = chosen ?: mutableStateOf(read(context)).also { chosen = it }
 
     private fun read(context: Context): ThemeColor? {
         val id = Prefs.prefs(context, Prefs.APP).getString(Prefs.THEME_COLOR, null)
-        return ThemeColor.entries.firstOrNull { it.id == id }
+        return if (id == BLACK_AND_WHITE) null else ThemeColor.entries.firstOrNull { it.id == id } ?: ThemeColor.VERDIGRIS
     }
+
+    /** The setting's value for Black and white, no theme colour; none (a fresh install) or an unknown one is Verdigris. */
+    private const val BLACK_AND_WHITE = "black-and-white"
 }
 
 /** Which app opens PDF files: this one, another, or none yet (Android asks). */

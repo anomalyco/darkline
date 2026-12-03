@@ -104,7 +104,7 @@ val DarkTokens = RuneDark.run {
 val LocalTokens = staticCompositionLocalOf { LightTokens }
 
 /**
- * [base] in the theme colour [c] (Settings ▸ Theme colour; none: Auto, as it is): its primary fills
+ * [base] in the theme colour [c] (Settings ▸ Theme colour; none: Black and white, as it is): its primary fills
  * the main action and the checked switches, white on it; its accent marks meaning (the selection,
  * focus, the current page, reading mode on, the load bar) in place of Rune's blue.
  */
@@ -170,7 +170,7 @@ fun ReaderTheme(content: @Composable () -> Unit) {
     val colour = AppThemeColor.current(LocalContext.current)
     val t = themed(if (dark) DarkTokens else LightTokens, colour, dark)
     MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, typography = typography, shapes = shapes) {
-        // A text field's handles and selection in the colour's accent; Auto keeps Material's.
+        // A text field's handles and selection in the colour's accent; Black and white keeps Material's.
         val selection = if (colour == null) LocalTextSelectionColors.current else TextSelectionColors(handleColor = t.textAccent, backgroundColor = t.textAccent.copy(alpha = 0.4f))
         CompositionLocalProvider(LocalTokens provides t, LocalTextSelectionColors provides selection, content = content)
     }

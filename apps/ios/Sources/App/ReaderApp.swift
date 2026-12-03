@@ -116,6 +116,6 @@ struct WindowRoot: View {
             if p == .background { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Perf.memory("window-background") } }
         }
         // Outermost, so its sheets and covers have it too.
-        .environment(\.themeColor, themeColor.flatMap(ThemeColor.init(rawValue:)))
+        .environment(\.themeColor, ThemeColor.from(themeColor))
     }
 }

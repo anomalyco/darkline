@@ -33,8 +33,8 @@
     <string name="appearance_dark">Dark</string>
     <!-- Both apps, a Settings row under Appearance: the colour of primary buttons and switches. -->
     <string name="theme_colour">Theme colour</string>
-    <!-- Both apps, that row's first choice: no colour, the text colour as now. -->
-    <string name="theme_colour_auto">Auto</string>
+    <!-- Both apps, that row's first choice: no theme colour, the main button and switches in the text colour (black in light, white in dark). -->
+    <string name="theme_colour_black_and_white">Black and white</string>
     <!-- Both apps, a theme colour's name (the brand's own, the green patina on copper), as a screen reader names its swatch. -->
     <string name="theme_colour_verdigris">Verdigris</string>
     <!-- Both apps, a theme colour's name (msg-bot's palette), as a screen reader names its swatch. -->

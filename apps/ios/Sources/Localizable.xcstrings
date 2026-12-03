@@ -49993,98 +49993,98 @@
         }
       }
     },
-    "mobile-theme-colour-auto" : {
-      "comment" : "Both apps, that row's first choice: no colour, the text colour as now.",
+    "mobile-theme-colour-black-and-white" : {
+      "comment" : "Both apps, that row's first choice: no theme colour, the main button and switches in the text colour (black in light, white in dark).",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "تلقائي"
+            "value" : "أبيض وأسود"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Automatisch"
+            "value" : "Schwarz-Weiß"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auto"
+            "value" : "Black and white"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Automático"
+            "value" : "Blanco y negro"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auto"
+            "value" : "Noir et blanc"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "स्वचालित"
+            "value" : "श्वेत-श्याम"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Otomatis"
+            "value" : "Hitam putih"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Automatico"
+            "value" : "Bianco e nero"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自動"
+            "value" : "白黒"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "자동"
+            "value" : "흑백"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Automático"
+            "value" : "Preto e branco"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Авто"
+            "value" : "Чёрно-белый"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Otomatik"
+            "value" : "Siyah beyaz"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自动"
+            "value" : "黑白"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自動"
+            "value" : "黑白"
           }
         }
       }

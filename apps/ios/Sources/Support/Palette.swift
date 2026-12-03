@@ -12,7 +12,7 @@ enum Palette {
     static var accent: UIColor { accent(ThemeColor.chosen) }
     static func accent(_ c: ThemeColor?) -> UIColor { c.map { ThemeColor.rgb($0.accentLight) } ?? UIColor(named: "RuneAccent")! }
     /// The accent where light or dark can differ from the app's (reading mode's themes): the theme
-    /// colour's light or dark accent, Rune's blue in Auto.
+    /// colour's light or dark accent, Rune's blue in Black and white.
     static var adaptiveAccent: UIColor { ThemeColor.chosen.map { c in UIColor { $0.userInterfaceStyle == .dark ? ThemeColor.rgb(c.accentDark) : ThemeColor.rgb(c.accentLight) } } ?? accent }
     /// The current page's ring: the app's tint (Rune's text), or the theme colour's accent.
     static var current: UIColor { ThemeColor.chosen.map { c in UIColor { $0.userInterfaceStyle == .dark ? ThemeColor.rgb(c.accentDark) : ThemeColor.rgb(c.accentLight) } } ?? .tintColor }
@@ -100,15 +100,22 @@ enum Palette {
     static var handle: UIColor { accent }
 }
 
-/// The theme colour (Settings ▸ Theme colour, `theme-color`; none: Auto, as without one): its
+/// The theme colour (Settings ▸ Theme colour, `theme-color`; Verdigris by default, none for Black and
+/// white, as without one): its
 /// primary fills the main actions and the switches (`primaryTint()`, `controlTint()`, white on it);
 /// its accent marks the selection, focus and the current page (`Palette.accent`). Each window's root
 /// reads the setting into the environment, so a change shows at once, in its sheets too.
 extension ThemeColor {
     static let key = "theme-color"
+    /// The setting's value for Black and white, no theme colour.
+    static let blackAndWhite = "black-and-white"
 
     /// The colour chosen, read now.
-    static var chosen: ThemeColor? { UserDefaults.standard.string(forKey: key).flatMap(ThemeColor.init(rawValue:)) }
+    static var chosen: ThemeColor? { from(UserDefaults.standard.string(forKey: key)) }
+
+    /// The colour a setting's value means: Verdigris for none (a fresh install) or one this version
+    /// doesn't know, no colour for Black and white.
+    static func from(_ id: String?) -> ThemeColor? { id == blackAndWhite ? nil : id.flatMap(ThemeColor.init(rawValue:)) ?? .verdigris }
 
     /// Posted on the main thread when the colour chosen changes, so the UIKit views that drew with
     /// its accent recolour on the next frame (without an implicit fade).
@@ -188,6 +195,6 @@ extension View {
     func primaryBackground(in shape: some Shape) -> some View { WithThemeColor { self.background(Palette.primary($0), in: shape) } }
     func controlTint() -> some View { WithThemeColor { self.tint(Palette.control($0)) } }
     /// The accent as ink on the chrome: a theme colour's in the appearance's tone (its light accent,
-    /// made for paper, is under 3:1 on the dark sheets), Rune's blue in Auto.
+    /// made for paper, is under 3:1 on the dark sheets), Rune's blue in Black and white.
     func accentInk() -> some View { WithThemeColor { self.foregroundStyle(Color($0 == nil ? Palette.accent(nil) : Palette.adaptiveAccent)) } }
 }

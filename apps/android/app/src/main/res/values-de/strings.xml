@@ -17,7 +17,7 @@
     <string name="appearance_light">Hell</string>
     <string name="appearance_dark">Dunkel</string>
     <string name="theme_colour">Designfarbe</string>
-    <string name="theme_colour_auto">Automatisch</string>
+    <string name="theme_colour_black_and_white">Schwarz-Weiß</string>
     <string name="theme_colour_verdigris">Grünspan</string>
     <string name="theme_colour_harbor">Hafen</string>
     <string name="theme_colour_lagoon">Lagune</string>

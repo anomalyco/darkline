@@ -364,7 +364,7 @@ private fun SwitchRow(title: String, about: String?, checked: Boolean, onChange:
 }
 
 /**
- * The theme colour: Auto (the main button's colour without one), then msg-bot's palette, a 48 dp
+ * The theme colour: Black and white (the main button's colour without one), then Verdigris and msg-bot's palette, a 48 dp
  * swatch each, the one chosen ringed in the text colour. Applies at once, every screen with it.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -380,7 +380,7 @@ private fun ThemeColorRow() {
         FlowRow(Modifier.padding(top = 6.dp).offset(x = (-6).dp).selectableGroup().semantics { contentDescription = title }) {
             for (c in listOf(null) + ThemeColor.entries) {
                 val on = c == chosen
-                val name = stringResource(c?.title ?: R.string.theme_colour_auto)
+                val name = stringResource(c?.title ?: R.string.theme_colour_black_and_white)
                 val fill = c?.let { if (dark) it.dark else it.light } ?: (if (dark) DarkTokens else LightTokens).contrast
                 Box(
                     Modifier.size(48.dp).clip(CircleShape).selectable(on, role = Role.RadioButton) { if (!on) AppThemeColor.set(context, c) }
