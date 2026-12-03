@@ -432,6 +432,7 @@ pub fn open_search(s: &mut App, tx: &mut Tx) {
 
 pub fn close_search(s: &mut App) {
     s.search_open = false;
+    s.edit.rp.note.clear();
     if let Some(tab) = s.tab_mut() {
         tab.search.stop();
         tab.search = Default::default();

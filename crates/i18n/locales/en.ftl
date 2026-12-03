@@ -77,6 +77,16 @@ find-hit-page = page { $page }
 previous-match = Previous match
 # Find bar tooltip.
 next-match = Next match
+# The find bar's second field, the text each match becomes: its placeholder and label.
+replace-with = Replace with
+# Find bar button: replace the match stepped to with the replace field's text.
+replace-match = Replace
+# Find bar button: replace every match.
+replace-all = Replace all
+# The find bar after a replace: how many matches were replaced ("Replaced 3").
+replace-done = Replaced { $count }
+# The find bar after a replace, after "Replaced 3 ·": how many matches couldn't be replaced; each reason follows on its own line.
+replace-refused = { $count } not replaced
 # The sidebar's outline (bookmarks) panel: its heading and the segmented control's choice.
 outline = Outline
 # Tooltip and Bookmarks menu item.

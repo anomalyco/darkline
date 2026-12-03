@@ -15,6 +15,11 @@ pub mod page_commands;
 pub mod pages;
 pub mod picture;
 pub mod redact;
+#[cfg(feature = "agents")]
+pub mod replace;
+#[cfg(not(feature = "agents"))]
+#[path = "../off/replace.rs"]
+pub mod replace;
 pub mod sign;
 pub mod stamping;
 pub mod stamps;
@@ -154,6 +159,8 @@ pub struct Edit {
     pub ol: bookmarks::State,
     /// Crop mode and the Page Size dialog.
     pub cr: crop::State,
+    /// The find bar's replace field, and what the last replace did.
+    pub rp: replace::State,
     /// The keyboard is on the page sidebar's thumbnails (Select All selects pages there).
     pub pages_focused: bool,
 }
@@ -161,7 +168,7 @@ pub struct Edit {
 /// Work finished off the main thread (a compressed copy, a stamp's preview, the fonts a text edit
 /// can use). True when the view changed.
 pub fn poll(s: &mut App) -> bool {
-    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s)
+    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s)
 }
 
 /// The document dialogs, over everything else.

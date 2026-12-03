@@ -686,23 +686,15 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .on_edit(|s: &mut App| &mut s.search_edit)
         .on_input_change(|s: &mut App, _tx: &mut Tx| {
             let q = s.search_edit.text.clone();
+            s.edit.rp.note.clear();
             s.start_search(q);
         });
-    let bar = row()
-        .key("find-bar")
-        .role("search")
-        // Closed, focus goes back to Find (it fell to the window's last control).
-        .focus_return("find")
-        .pin(None, Some(INSET), Some(INSET), None)
+    let find = row()
         .h(32.0)
         .pl(10.0)
         .pr(4.0)
         .gap(6.0)
         .center_y()
-        .radius(k.radius.md)
-        .fill(c.bg_base)
-        .border(1.0, c.border_base)
-        .hit()
         .child(icon(&ic::MAGNIFYING_GLASS, 14.0).color(c.icon_muted))
         .child(input)
         .child(row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate()))
@@ -717,6 +709,18 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
                 .build(k)
                 .key("find-close").preserve_focus_on_press(true),
         );
+    let bar = col()
+        .key("find-bar")
+        .role("search")
+        // Closed, focus goes back to Find (it fell to the window's last control).
+        .focus_return("find")
+        .pin(None, Some(INSET), Some(INSET), None)
+        .radius(k.radius.md)
+        .fill(c.bg_base)
+        .border(1.0, c.border_base)
+        .hit()
+        .child(find)
+        .children(crate::edit::replace::rows(s, k, hits));
     Some(k.elevate(bar, &k.elevation.floating))
 }
 

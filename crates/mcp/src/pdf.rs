@@ -1589,6 +1589,12 @@ fn match_id(rev: u32, page: usize, start: usize, end: usize) -> String {
     format!("{rev:08x}.{}.{start}.{end}", page + 1)
 }
 
+/// The id find gives the match at characters `r` of `page`, in the document at the host's
+/// revision `rev`: for an app acting on a match it shows.
+pub fn id_of(rev: u64, page: usize, r: std::ops::Range<usize>) -> String {
+    match_id(fold(rev), page, r.start, r.end)
+}
+
 /// Match `id` (from find) in `view`, the document at revision `rev` ([`revision_of`] where the
 /// host has none): its page and characters there; refused when it's of another revision.
 pub fn match_of(view: &Document, rev: u64, id: &str) -> Result<(usize, std::ops::Range<usize>), String> {
