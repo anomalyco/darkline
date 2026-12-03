@@ -231,9 +231,15 @@
     <!-- Both apps, the replace row's button: replaces every match. -->
     <string name="replace_all">Replace all</string>
     <!-- Both apps, after a replace: how many matches were replaced ("Replaced 3"). -->
-    <string name="replaced">Replaced %1$d</string>
+    <plurals name="replaced">
+        <item quantity="one">Replaced %1$d</item>
+        <item quantity="other">Replaced %1$d</item>
+    </plurals>
     <!-- Both apps, after a replace, after "Replaced 3 ·": how many matches couldn't be replaced. -->
-    <string name="not_replaced">%1$d not replaced</string>
+    <plurals name="not_replaced">
+        <item quantity="one">%1$d not replaced</item>
+        <item quantity="other">%1$d not replaced</item>
+    </plurals>
     <!-- Both apps, the replace notice's button: lists why matches weren't replaced, by reason, with their pages. -->
     <string name="show_details">Show details</string>
     <!-- Both apps, why matches weren't replaced: replacing them would have moved the rest of their line. -->

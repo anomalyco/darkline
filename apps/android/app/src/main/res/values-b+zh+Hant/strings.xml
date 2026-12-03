@@ -117,8 +117,12 @@
     <string name="replace_with">取代為</string>
     <string name="replace_match">取代</string>
     <string name="replace_all">全部取代</string>
-    <string name="replaced">已取代 %1$d 處</string>
-    <string name="not_replaced">%1$d 處未取代</string>
+    <plurals name="replaced">
+        <item quantity="other">已取代 %1$d 處</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="other">%1$d 處未取代</item>
+    </plurals>
     <string name="show_details">顯示詳細資料</string>
     <plurals name="replace_skipped_layout">
         <item quantity="other">%1$d 處無法在不改變該行版面的情況下取代</item>

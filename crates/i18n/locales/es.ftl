@@ -1031,8 +1031,13 @@ mobile-replace-toggle = Reemplazar
 mobile-replace-with = Reemplazar por
 mobile-replace-match = Reemplazar
 mobile-replace-all = Reemplazar todo
-mobile-replaced = Reemplazadas: { $count }
-mobile-not-replaced = Sin reemplazar: { $count }
+mobile-replaced = { $count ->
+    [one] Reemplazada: { $count }
+   *[other] Reemplazadas: { $count }
+}
+mobile-not-replaced = { $count ->
+   *[other] Sin reemplazar: { $count }
+}
 mobile-show-details = Mostrar detalles
 mobile-replace-skipped-layout = { $count ->
     [one] { $count } coincidencia no se pudo reemplazar sin cambiar el diseño de su línea

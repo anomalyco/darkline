@@ -117,8 +117,12 @@
     <string name="replace_with">置換後の文字列</string>
     <string name="replace_match">置換</string>
     <string name="replace_all">すべて置換</string>
-    <string name="replaced">%1$d 件を置換</string>
-    <string name="not_replaced">%1$d 件は置換できません</string>
+    <plurals name="replaced">
+        <item quantity="other">%1$d 件を置換</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="other">%1$d 件は置換できません</item>
+    </plurals>
     <string name="show_details">詳細を表示</string>
     <plurals name="replace_skipped_layout">
         <item quantity="other">%1$d 件は行のレイアウトを変えずに置換できません</item>

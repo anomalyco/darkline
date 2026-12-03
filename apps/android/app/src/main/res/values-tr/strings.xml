@@ -120,8 +120,14 @@
     <string name="replace_with">Şununla değiştir</string>
     <string name="replace_match">Değiştir</string>
     <string name="replace_all">Tümünü değiştir</string>
-    <string name="replaced">Değiştirilen: %1$d</string>
-    <string name="not_replaced">Değiştirilemeyen: %1$d</string>
+    <plurals name="replaced">
+        <item quantity="one">Değiştirilen: %1$d</item>
+        <item quantity="other">Değiştirilen: %1$d</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="one">Değiştirilemeyen: %1$d</item>
+        <item quantity="other">Değiştirilemeyen: %1$d</item>
+    </plurals>
     <string name="show_details">Ayrıntıları göster</string>
     <plurals name="replace_skipped_layout">
         <item quantity="one">Satır düzeni değişmeden değiştirilemeyen: %1$d</item>

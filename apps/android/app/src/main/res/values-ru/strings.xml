@@ -126,8 +126,18 @@
     <string name="replace_with">Заменить на</string>
     <string name="replace_match">Заменить</string>
     <string name="replace_all">Заменить все</string>
-    <string name="replaced">Заменено: %1$d</string>
-    <string name="not_replaced">Не заменено: %1$d</string>
+    <plurals name="replaced">
+        <item quantity="one">Заменено: %1$d</item>
+        <item quantity="few">Заменено: %1$d</item>
+        <item quantity="many">Заменено: %1$d</item>
+        <item quantity="other">Заменено: %1$d</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="one">Не заменено: %1$d</item>
+        <item quantity="few">Не заменено: %1$d</item>
+        <item quantity="many">Не заменено: %1$d</item>
+        <item quantity="other">Не заменено: %1$d</item>
+    </plurals>
     <string name="show_details">Показать подробности</string>
     <plurals name="replace_skipped_layout">
         <item quantity="one">Не заменить, не изменив вёрстку строки: %1$d</item>

@@ -922,8 +922,12 @@ mobile-replace-toggle = Ganti
 mobile-replace-with = Ganti dengan
 mobile-replace-match = Ganti
 mobile-replace-all = Ganti semua
-mobile-replaced = Diganti: { $count }
-mobile-not-replaced = Tidak diganti: { $count }
+mobile-replaced = { $count ->
+   *[other] Diganti: { $count }
+}
+mobile-not-replaced = { $count ->
+   *[other] Tidak diganti: { $count }
+}
 mobile-show-details = Tampilkan detail
 mobile-replace-skipped-layout = { $count ->
    *[other] { $count } tidak bisa diganti tanpa mengubah tata letak barisnya

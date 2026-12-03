@@ -132,8 +132,22 @@
     <string name="replace_with">استبدال بـ</string>
     <string name="replace_match">استبدال</string>
     <string name="replace_all">استبدال الكل</string>
-    <string name="replaced">تم الاستبدال: ⁨%1$d⁩</string>
-    <string name="not_replaced">لم يُستبدل: ⁨%1$d⁩</string>
+    <plurals name="replaced">
+        <item quantity="zero">تم الاستبدال: ⁨%1$d⁩</item>
+        <item quantity="one">تم الاستبدال: ⁨%1$d⁩</item>
+        <item quantity="two">تم الاستبدال: ⁨%1$d⁩</item>
+        <item quantity="few">تم الاستبدال: ⁨%1$d⁩</item>
+        <item quantity="many">تم الاستبدال: ⁨%1$d⁩</item>
+        <item quantity="other">تم الاستبدال: ⁨%1$d⁩</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="zero">لم يُستبدل: ⁨%1$d⁩</item>
+        <item quantity="one">لم يُستبدل: ⁨%1$d⁩</item>
+        <item quantity="two">لم يُستبدل: ⁨%1$d⁩</item>
+        <item quantity="few">لم يُستبدل: ⁨%1$d⁩</item>
+        <item quantity="many">لم يُستبدل: ⁨%1$d⁩</item>
+        <item quantity="other">لم يُستبدل: ⁨%1$d⁩</item>
+    </plurals>
     <string name="show_details">عرض التفاصيل</string>
     <plurals name="replace_skipped_layout">
         <item quantity="zero">تعذّر الاستبدال دون تغيير تخطيط السطر: ⁨%1$d⁩</item>

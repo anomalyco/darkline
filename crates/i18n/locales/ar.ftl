@@ -1113,8 +1113,12 @@ mobile-replace-toggle = استبدال
 mobile-replace-with = استبدال بـ
 mobile-replace-match = استبدال
 mobile-replace-all = استبدال الكل
-mobile-replaced = تم الاستبدال: { $count }
-mobile-not-replaced = لم يُستبدل: { $count }
+mobile-replaced = { $count ->
+   *[other] تم الاستبدال: { $count }
+}
+mobile-not-replaced = { $count ->
+   *[other] لم يُستبدل: { $count }
+}
 mobile-show-details = عرض التفاصيل
 mobile-replace-skipped-layout = { $count ->
    *[other] تعذّر الاستبدال دون تغيير تخطيط السطر: { $count }

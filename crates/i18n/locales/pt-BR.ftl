@@ -1031,8 +1031,14 @@ mobile-replace-toggle = Substituir
 mobile-replace-with = Substituir por
 mobile-replace-match = Substituir
 mobile-replace-all = Substituir tudo
-mobile-replaced = Substituídas: { $count }
-mobile-not-replaced = Não substituídas: { $count }
+mobile-replaced = { $count ->
+    [one] Substituída: { $count }
+   *[other] Substituídas: { $count }
+}
+mobile-not-replaced = { $count ->
+    [one] Não substituída: { $count }
+   *[other] Não substituídas: { $count }
+}
 mobile-show-details = Mostrar detalhes
 mobile-replace-skipped-layout = { $count ->
     [one] { $count } ocorrência não pôde ser substituída sem mudar o layout da linha

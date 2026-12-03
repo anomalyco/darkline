@@ -120,8 +120,14 @@
     <string name="replace_with">इससे बदलें</string>
     <string name="replace_match">बदलें</string>
     <string name="replace_all">सभी बदलें</string>
-    <string name="replaced">बदले गए: %1$d</string>
-    <string name="not_replaced">नहीं बदले गए: %1$d</string>
+    <plurals name="replaced">
+        <item quantity="one">बदले गए: %1$d</item>
+        <item quantity="other">बदले गए: %1$d</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="one">नहीं बदले गए: %1$d</item>
+        <item quantity="other">नहीं बदले गए: %1$d</item>
+    </plurals>
     <string name="show_details">विवरण दिखाएँ</string>
     <plurals name="replace_skipped_layout">
         <item quantity="one">पंक्ति का लेआउट बदले बिना नहीं बदले जा सके: %1$d</item>

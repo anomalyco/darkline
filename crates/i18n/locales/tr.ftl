@@ -983,8 +983,12 @@ mobile-replace-toggle = Değiştir
 mobile-replace-with = Şununla değiştir
 mobile-replace-match = Değiştir
 mobile-replace-all = Tümünü değiştir
-mobile-replaced = Değiştirilen: { $count }
-mobile-not-replaced = Değiştirilemeyen: { $count }
+mobile-replaced = { $count ->
+   *[other] Değiştirilen: { $count }
+}
+mobile-not-replaced = { $count ->
+   *[other] Değiştirilemeyen: { $count }
+}
 mobile-show-details = Ayrıntıları göster
 mobile-replace-skipped-layout = { $count ->
    *[other] Satır düzeni değişmeden değiştirilemeyen: { $count }

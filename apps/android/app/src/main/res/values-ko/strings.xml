@@ -117,8 +117,12 @@
     <string name="replace_with">바꿀 내용</string>
     <string name="replace_match">바꾸기</string>
     <string name="replace_all">모두 바꾸기</string>
-    <string name="replaced">%1$d개 바꿈</string>
-    <string name="not_replaced">%1$d개 바꾸지 못함</string>
+    <plurals name="replaced">
+        <item quantity="other">%1$d개 바꿈</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="other">%1$d개 바꾸지 못함</item>
+    </plurals>
     <string name="show_details">세부 정보 보기</string>
     <plurals name="replace_skipped_layout">
         <item quantity="other">%1$d개는 줄의 레이아웃을 바꾸지 않고는 바꿀 수 없음</item>

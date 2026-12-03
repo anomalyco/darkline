@@ -922,8 +922,12 @@ mobile-replace-toggle = 取代
 mobile-replace-with = 取代為
 mobile-replace-match = 取代
 mobile-replace-all = 全部取代
-mobile-replaced = 已取代 { $count } 處
-mobile-not-replaced = { $count } 處未取代
+mobile-replaced = { $count ->
+   *[other] 已取代 { $count } 處
+}
+mobile-not-replaced = { $count ->
+   *[other] { $count } 處未取代
+}
 mobile-show-details = 顯示詳細資料
 mobile-replace-skipped-layout = { $count ->
    *[other] { $count } 處無法在不改變該行版面的情況下取代

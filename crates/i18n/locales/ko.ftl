@@ -922,8 +922,12 @@ mobile-replace-toggle = 바꾸기
 mobile-replace-with = 바꿀 내용
 mobile-replace-match = 바꾸기
 mobile-replace-all = 모두 바꾸기
-mobile-replaced = { $count }개 바꿈
-mobile-not-replaced = { $count }개 바꾸지 못함
+mobile-replaced = { $count ->
+   *[other] { $count }개 바꿈
+}
+mobile-not-replaced = { $count ->
+   *[other] { $count }개 바꾸지 못함
+}
 mobile-show-details = 세부 정보 보기
 mobile-replace-skipped-layout = { $count ->
    *[other] { $count }개는 줄의 레이아웃을 바꾸지 않고는 바꿀 수 없음

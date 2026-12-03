@@ -922,8 +922,12 @@ mobile-replace-toggle = 置換
 mobile-replace-with = 置換後の文字列
 mobile-replace-match = 置換
 mobile-replace-all = すべて置換
-mobile-replaced = { $count } 件を置換
-mobile-not-replaced = { $count } 件は置換できません
+mobile-replaced = { $count ->
+   *[other] { $count } 件を置換
+}
+mobile-not-replaced = { $count ->
+   *[other] { $count } 件は置換できません
+}
 mobile-show-details = 詳細を表示
 mobile-replace-skipped-layout = { $count ->
    *[other] { $count } 件は行のレイアウトを変えずに置換できません

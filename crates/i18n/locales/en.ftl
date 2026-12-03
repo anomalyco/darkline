@@ -1734,9 +1734,15 @@ mobile-replace-match = Replace
 # Both apps, the replace row's button: replaces every match.
 mobile-replace-all = Replace all
 # Both apps, after a replace: how many matches were replaced ("Replaced 3").
-mobile-replaced = Replaced { $count }
+mobile-replaced = { $count ->
+    [one] Replaced { $count }
+   *[other] Replaced { $count }
+}
 # Both apps, after a replace, after "Replaced 3 ·": how many matches couldn't be replaced.
-mobile-not-replaced = { $count } not replaced
+mobile-not-replaced = { $count ->
+    [one] { $count } not replaced
+   *[other] { $count } not replaced
+}
 # Both apps, the replace notice's button: lists why matches weren't replaced, by reason, with their pages.
 mobile-show-details = Show details
 # Both apps, why matches weren't replaced: replacing them would have moved the rest of their line.

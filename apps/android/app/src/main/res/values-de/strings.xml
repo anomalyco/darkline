@@ -120,8 +120,14 @@
     <string name="replace_with">Ersetzen durch</string>
     <string name="replace_match">Ersetzen</string>
     <string name="replace_all">Alle ersetzen</string>
-    <string name="replaced">Ersetzt: %1$d</string>
-    <string name="not_replaced">Nicht ersetzt: %1$d</string>
+    <plurals name="replaced">
+        <item quantity="one">Ersetzt: %1$d</item>
+        <item quantity="other">Ersetzt: %1$d</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="one">Nicht ersetzt: %1$d</item>
+        <item quantity="other">Nicht ersetzt: %1$d</item>
+    </plurals>
     <string name="show_details">Details zeigen</string>
     <plurals name="replace_skipped_layout">
         <item quantity="one">%1$d Treffer ließ sich nicht ersetzen, ohne das Layout seiner Zeile zu ändern</item>

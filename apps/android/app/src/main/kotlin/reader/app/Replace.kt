@@ -51,7 +51,8 @@ internal fun ReplaceNoticePill(notice: ReaderModel.ReplaceNotice, modifier: Modi
     // Only with everything replaced does it go by itself (one notice a composition: the caller keys it).
     val time = if (notice.kinds.isEmpty()) rememberCountdown(NOTICE_MS, onClose) else null
     var details by remember { mutableStateOf(false) }
-    val title = stringResource(R.string.replaced, notice.replaced) + if (notice.refused > 0) " · " + stringResource(R.string.not_replaced, notice.refused) else ""
+    val title = pluralStringResource(R.plurals.replaced, notice.replaced, notice.replaced) +
+        if (notice.refused > 0) " · " + pluralStringResource(R.plurals.not_replaced, notice.refused, notice.refused) else ""
     Box(Modifier.fillMaxSize().then(modifier), contentAlignment = Alignment.BottomCenter) {
         Pill(
             Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.then(if (time != null) Modifier.holding(time) else Modifier),

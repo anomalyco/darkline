@@ -123,8 +123,16 @@
     <string name="replace_with">Substituir por</string>
     <string name="replace_match">Substituir</string>
     <string name="replace_all">Substituir tudo</string>
-    <string name="replaced">Substituídas: %1$d</string>
-    <string name="not_replaced">Não substituídas: %1$d</string>
+    <plurals name="replaced">
+        <item quantity="one">Substituída: %1$d</item>
+        <item quantity="many">Substituídas: %1$d</item>
+        <item quantity="other">Substituídas: %1$d</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="one">Não substituída: %1$d</item>
+        <item quantity="many">Não substituídas: %1$d</item>
+        <item quantity="other">Não substituídas: %1$d</item>
+    </plurals>
     <string name="show_details">Mostrar detalhes</string>
     <plurals name="replace_skipped_layout">
         <item quantity="one">%1$d ocorrência não pôde ser substituída sem mudar o layout da linha</item>

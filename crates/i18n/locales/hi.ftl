@@ -980,8 +980,12 @@ mobile-replace-toggle = बदलें
 mobile-replace-with = इससे बदलें
 mobile-replace-match = बदलें
 mobile-replace-all = सभी बदलें
-mobile-replaced = बदले गए: { $count }
-mobile-not-replaced = नहीं बदले गए: { $count }
+mobile-replaced = { $count ->
+   *[other] बदले गए: { $count }
+}
+mobile-not-replaced = { $count ->
+   *[other] नहीं बदले गए: { $count }
+}
 mobile-show-details = विवरण दिखाएँ
 mobile-replace-skipped-layout = { $count ->
    *[other] पंक्ति का लेआउट बदले बिना नहीं बदले जा सके: { $count }

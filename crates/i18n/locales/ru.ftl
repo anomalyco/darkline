@@ -1048,8 +1048,12 @@ mobile-replace-toggle = Заменить
 mobile-replace-with = Заменить на
 mobile-replace-match = Заменить
 mobile-replace-all = Заменить все
-mobile-replaced = Заменено: { $count }
-mobile-not-replaced = Не заменено: { $count }
+mobile-replaced = { $count ->
+   *[other] Заменено: { $count }
+}
+mobile-not-replaced = { $count ->
+   *[other] Не заменено: { $count }
+}
 mobile-show-details = Показать подробности
 mobile-replace-skipped-layout = { $count ->
    *[other] Не заменить, не изменив вёрстку строки: { $count }

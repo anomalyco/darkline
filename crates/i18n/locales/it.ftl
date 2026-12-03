@@ -1031,8 +1031,14 @@ mobile-replace-toggle = Sostituisci
 mobile-replace-with = Sostituisci con
 mobile-replace-match = Sostituisci
 mobile-replace-all = Sostituisci tutto
-mobile-replaced = Sostituite: { $count }
-mobile-not-replaced = Non sostituite: { $count }
+mobile-replaced = { $count ->
+    [one] Sostituita: { $count }
+   *[other] Sostituite: { $count }
+}
+mobile-not-replaced = { $count ->
+    [one] Non sostituita: { $count }
+   *[other] Non sostituite: { $count }
+}
 mobile-show-details = Mostra dettagli
 mobile-replace-skipped-layout = { $count ->
     [one] { $count } occorrenza non si è potuta sostituire senza cambiare l’impaginazione della sua riga

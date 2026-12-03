@@ -123,8 +123,16 @@
     <string name="replace_with">Remplacer par</string>
     <string name="replace_match">Remplacer</string>
     <string name="replace_all">Tout remplacer</string>
-    <string name="replaced">Remplacées : %1$d</string>
-    <string name="not_replaced">Non remplacées : %1$d</string>
+    <plurals name="replaced">
+        <item quantity="one">Remplacée : %1$d</item>
+        <item quantity="many">Remplacées : %1$d</item>
+        <item quantity="other">Remplacées : %1$d</item>
+    </plurals>
+    <plurals name="not_replaced">
+        <item quantity="one">Non remplacée : %1$d</item>
+        <item quantity="many">Non remplacées : %1$d</item>
+        <item quantity="other">Non remplacées : %1$d</item>
+    </plurals>
     <string name="show_details">Afficher les détails</string>
     <plurals name="replace_skipped_layout">
         <item quantity="one">%1$d occurrence n’a pas pu être remplacée sans modifier la mise en page de sa ligne</item>

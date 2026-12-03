@@ -998,8 +998,12 @@ mobile-replace-toggle = Ersetzen
 mobile-replace-with = Ersetzen durch
 mobile-replace-match = Ersetzen
 mobile-replace-all = Alle ersetzen
-mobile-replaced = Ersetzt: { $count }
-mobile-not-replaced = Nicht ersetzt: { $count }
+mobile-replaced = { $count ->
+   *[other] Ersetzt: { $count }
+}
+mobile-not-replaced = { $count ->
+   *[other] Nicht ersetzt: { $count }
+}
 mobile-show-details = Details zeigen
 mobile-replace-skipped-layout = { $count ->
     [one] { $count } Treffer ließ sich nicht ersetzen, ohne das Layout seiner Zeile zu ändern
