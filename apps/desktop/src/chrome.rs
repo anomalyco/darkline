@@ -4,7 +4,7 @@
 //! components on the theme both use; quiet, small and out of the way.
 
 use crate::app::App;
-use crate::tab::Fit;
+use crate::tab::{Fit, Tab};
 use rune::{Color, El, Icon, PointerPress, TextStyle, Tx, col, el, icon, row, text, text_input};
 use rune_kit::shell::{Sidebar, SidebarRow, TabDensity, TabItem, TabItemStatus, TabOrientation, TabStrip, TabWords, WindowTitlebar};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl};
@@ -703,7 +703,7 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .hit()
         .child(icon(&ic::MAGNIFYING_GLASS, 14.0).color(c.icon_muted))
         .child(input)
-        .child(row().key("find-count").min_w(80.0).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate()))
+        .child(row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate()))
         // Shown once there's a hit to step to (DESIGN.md: no greyed-out buttons).
         .children(hits.then(|| step(&CHEVRON_UP, t::previous_match(), crate::keymap::label("find-previous"), false).key("find-prev").preserve_focus_on_press(true)))
         .children(hits.then(|| step(&ic::CHEVRON_DOWN, t::next_match(), crate::keymap::label("find-next"), true).key("find-next").preserve_focus_on_press(true)))
@@ -716,6 +716,16 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
                 .key("find-close").preserve_focus_on_press(true),
         );
     Some(k.elevate(bar, &k.elevation.floating))
+}
+
+/// The find count's room: the widest count the tab's document shows (five-digit counts, still
+/// searching, on its last page), in its tabular figures, so the bar keeps its width as the count
+/// grows during a search and from one query to the next (DESIGN.md: nothing jumps). Sized to its
+/// text, the bar widened, and its field moved, each time the count passed 80 pt.
+fn count_room(tab: &Tab, k: &Kit) -> f32 {
+    let pages = tab.doc.as_ref().map_or(1, |d| d.page_count());
+    let widest = format!("88888/88888+ · {}", t::find_hit_page("8".repeat(pages.to_string().len())));
+    rune::text::measure(&widest, &[], k.ty.small.features(TNUM), None).0.ceil().clamp(80.0, 180.0)
 }
 
 /// Quiet notes over the bottom of the pages, stacked: the first lowest, each later one above it
