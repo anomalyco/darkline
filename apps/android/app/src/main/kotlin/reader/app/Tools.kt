@@ -457,11 +457,16 @@ internal fun placeable(resolver: ContentResolver, uri: Uri): Triple<ByteArray, I
 /** A picture's longest side, in pixels, when it's drawn anew for a page (about 300 to the inch across half a page). */
 private const val IMAGE_SIDE = 2400
 
-/** A tool's one line of help near the top of the pages (Highlight's, a note's place), said once to a screen reader. */
+/**
+ * A tool's one line of help near the top of the pages (Highlight's, a note's place), said once to a screen reader; its
+ * [time] draining along its foot, held while it's touched.
+ */
 @Composable
-internal fun ToolHint(text: String, modifier: Modifier) {
+internal fun ToolHint(text: String, modifier: Modifier, time: Countdown?) {
     val t = LocalTokens.current
-    Box(modifier.clip(RoundedCornerShape(18.dp)).background(t.contrast).semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 9.dp)) {
+    // The line under its words: in as far as they are, a third of that off its foot.
+    val drain = time?.let { Modifier.holding(it, keep = true).drain(it, t.onContrast, inset = 16.dp) } ?: Modifier
+    Box(modifier.clip(RoundedCornerShape(18.dp)).background(t.contrast).then(drain).semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 9.dp)) {
         Text(text, color = t.onContrast, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }

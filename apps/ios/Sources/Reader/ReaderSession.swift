@@ -55,6 +55,8 @@ final class ReaderSession: Hashable, Identifiable {
     }
     /// The help shown for a moment over the pages as a tool comes on.
     private(set) var hint: String?
+    /// The hint's time, drained along its foot.
+    private(set) var hintTime: Countdown?
     @ObservationIgnored private var hintShown = 0
 
     /// Draw on (the pill), or off.
@@ -87,13 +89,26 @@ final class ReaderSession: Hashable, Identifiable {
         show(hint: t == .note ? Strings.noteHint : Strings.textBoxHint)
     }
 
-    /// Shows `hint` at once, for a couple of seconds.
+    /// Shows `hint` at once, for a couple of seconds (longer while a finger or VoiceOver is on it),
+    /// its time draining along its foot.
     func show(hint h: String) {
         hint = h
         hintShown += 1
-        let shown = hintShown
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
-            guard let self, self.hintShown == shown else { return }
+        hintTime = Countdown(2.4)
+        expireHint(hintShown, after: 2.4)
+    }
+
+    /// A finger or VoiceOver on the hint (`on`) or off it: its time held till then.
+    func holdHint(_ on: Bool) {
+        hintTime?.hold(on)
+    }
+
+    private func expireHint(_ shown: Int, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.hintShown == shown, let t = self.hintTime else { return }
+            let left = t.remaining()
+            if left > 0 { return self.expireHint(shown, after: t.held ? 0.25 : left) }
+            self.hintTime = nil
             withAnimation(.easeOut(duration: 0.2)) { self.hint = nil }
         }
     }

@@ -67,29 +67,6 @@ final class ScanModel: Identifiable {
         var action: Action = .none
     }
 
-    /// A pill's time when it goes on its own: its life, what was left when it last ran or stopped,
-    /// and since when it's run (nil: held, a finger or VoiceOver on the pill).
-    struct Countdown: Equatable {
-        let life: TimeInterval
-        var left: TimeInterval
-        var since: CFTimeInterval?
-
-        var held: Bool { since == nil }
-
-        func remaining(_ now: CFTimeInterval) -> TimeInterval {
-            since.map { max(left - (now - $0), 0) } ?? left
-        }
-
-        mutating func hold(_ on: Bool, _ now: CFTimeInterval) {
-            if on, since != nil {
-                left = remaining(now)
-                since = nil
-            } else if !on, since == nil {
-                since = now
-            }
-        }
-    }
-
     let id = UUID()
     let draft: ScanDraft
     private(set) var access = Access.asking
@@ -367,9 +344,8 @@ final class ScanModel: Identifiable {
 
     /// A time of `life` starting now, held if the pill is.
     private func timed(_ life: TimeInterval) -> Countdown {
-        let now = CACurrentMediaTime()
-        var c = Countdown(life: life, left: life, since: now)
-        c.hold(held, now)
+        var c = Countdown(life)
+        c.hold(held)
         return c
     }
 

@@ -529,18 +529,15 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         if (wide || book) pane = !pane else contents = true
     }
     // A line of help for a moment: where Highlight marks, where a note or a text box goes as the
-    // tool comes on; that there's nothing to undo. Each new one shows its full time.
+    // tool comes on; that there's nothing to undo. Each new one shows its full time, draining along
+    // its foot (held while it's touched).
     var hint by remember { mutableStateOf<Int?>(null) }
     var hinted by remember { mutableIntStateOf(0) }
     val showHint: (Int?) -> Unit = {
         hint = it
         hinted++
     }
-    LaunchedEffect(hinted) {
-        if (hint == null) return@LaunchedEffect
-        delay(HINT_MS)
-        hint = null
-    }
+    val hintTime = hint?.let { key(hinted) { rememberCountdown(HINT_MS.toInt()) { hint = null } } }
     LaunchedEffect(mode) {
         showHint(
             when (mode) {
@@ -1267,7 +1264,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                     }
                 }
                 // A tool's help, under the top bar for a moment.
-                hint?.let { h -> Box(Modifier.fillMaxWidth().padding(top = with(density) { top.toDp() } + 12.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) { ToolHint(stringResource(h), Modifier) } }
+                hint?.let { h -> Box(Modifier.fillMaxWidth().padding(top = with(density) { top.toDp() } + 12.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) { ToolHint(stringResource(h), Modifier, hintTime) } }
                 // After scanned pages were added: how many, and the way back (one step).
                 added?.let { a -> AddedPill(a.count, above.padding(bottom = 56.dp + dockGap), onUndo = model::undoScans) }
             }

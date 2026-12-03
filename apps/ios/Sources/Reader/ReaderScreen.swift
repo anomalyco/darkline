@@ -200,7 +200,7 @@ struct ReaderScreen: View {
                 if session.recoverable > 0 { RecoveryBanner(session: session) }
                 else if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
                 if session.certifiedNotice, session.certification > 0, !session.chromeHidden { CertifiedPill(level: session.certification) }
-                if let h = session.hint, !session.chromeHidden { HintPill(text: h) }
+                if let h = session.hint, !session.chromeHidden { HintPill(text: h, time: session.hintTime, hold: session.holdHint) }
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
@@ -507,16 +507,28 @@ private struct SearchPanel: View {
     }
 }
 
-/// What the tool just turned on does, over the pages for a moment; it goes with a short fade.
+/// What the tool just turned on does, over the pages for a moment, its time draining along its foot
+/// (held while a finger or VoiceOver is on it); it goes with a short fade.
 private struct HintPill: View {
     let text: String
+    let time: Countdown?
+    let hold: (Bool) -> Void
+    @State private var touched = false
+    @AccessibilityFocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Text(text)
             .font(.subheadline)
             .padding(.horizontal, 16)
             .frame(minHeight: 36)
+            .overlay(alignment: .bottom) {
+                if let c = time, !reduceMotion { Drain(life: c.life, paused: c.held) { c.remaining() } }
+            }
             .surface(in: .capsule)
+            .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touched = true }.onEnded { _ in touched = false })
+            .accessibilityFocused($focused)
+            .onChange(of: touched || focused) { _, on in hold(on) }
             .transition(.asymmetric(insertion: .identity, removal: .opacity))
             .accessibilityAddTraits(.isStaticText)
             .onAppear { UIAccessibility.post(notification: .announcement, argument: text) }

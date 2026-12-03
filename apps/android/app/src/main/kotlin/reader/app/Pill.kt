@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -168,11 +169,15 @@ internal fun rememberCountdown(millis: Int, onGone: () -> Unit): Countdown {
     return c
 }
 
-/** [c] held while a finger, a screen reader's or a pointer is on what this modifies. */
-internal fun Modifier.holding(c: Countdown) = pointerInput(c) {
+/**
+ * [c] held while a finger, a screen reader's or a pointer is on what this modifies. [keep]: the touches are its own too, not
+ * the pages' under it (a pill with no buttons over the pages, which would take a held finger for a long press).
+ */
+internal fun Modifier.holding(c: Countdown, keep: Boolean = false) = pointerInput(c) {
     awaitPointerEventScope {
         while (true) {
             val e = awaitPointerEvent(PointerEventPass.Initial)
+            if (keep) e.changes.forEach { it.consume() }
             c.held = when (e.type) {
                 PointerEventType.Press, PointerEventType.Enter -> true
                 PointerEventType.Release, PointerEventType.Exit -> e.changes.any { it.pressed }
@@ -184,14 +189,17 @@ internal fun Modifier.holding(c: Countdown) = pointerInput(c) {
 
 /**
  * [c]'s time left over what this modifies: a 2 dp line in [color] along its foot, draining from its end (the start's side
- * keeps it, mirrored right to left). Drawn only, no layout each frame; clipped by whatever clips before it.
+ * keeps it, mirrored right to left). Drawn only, no layout each frame; clipped by whatever clips before it. [inset] lifts it
+ * off the foot and in from the sides, its ends rounded (on a filled pill, where a line at the edge would read as a bite).
  */
-internal fun Modifier.drain(c: Countdown, color: Color) = drawWithContent {
+internal fun Modifier.drain(c: Countdown, color: Color, inset: Dp = 0.dp) = drawWithContent {
     drawContent()
     if (!c.still) {
-        val w = size.width * (c.left.coerceAtLeast(0).toFloat() / c.millis)
+        val i = inset.toPx()
+        val w = (size.width - 2 * i) * (c.left.coerceAtLeast(0).toFloat() / c.millis)
         val h = 2.dp.toPx()
-        drawRect(color, topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - w else 0f, size.height - h), size = Size(w, h))
+        val at = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - i - w else i, size.height - h - i / 3)
+        if (i == 0f) drawRect(color, topLeft = at, size = Size(w, h)) else drawRoundRect(color, topLeft = at, size = Size(w, h), cornerRadius = CornerRadius(h / 2))
     }
 }
 

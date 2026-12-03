@@ -1,4 +1,34 @@
+import QuartzCore
 import SwiftUI
+
+/// A pill's time when it goes on its own: its life, what was left when it last ran or stopped, and
+/// since when it's run (nil: held, a finger or VoiceOver on the pill). Times are CACurrentMediaTime's.
+struct Countdown: Equatable {
+    let life: TimeInterval
+    var left: TimeInterval
+    var since: CFTimeInterval?
+
+    init(_ life: TimeInterval) {
+        self.life = life
+        left = life
+        since = CACurrentMediaTime()
+    }
+
+    var held: Bool { since == nil }
+
+    func remaining(_ now: CFTimeInterval = CACurrentMediaTime()) -> TimeInterval {
+        since.map { max(left - (now - $0), 0) } ?? left
+    }
+
+    mutating func hold(_ on: Bool, _ now: CFTimeInterval = CACurrentMediaTime()) {
+        if on, since != nil {
+            left = remaining(now)
+            since = nil
+        } else if !on, since == nil {
+            since = now
+        }
+    }
+}
 
 /// A pill's time left when it goes on its own (DESIGN.md: a thin line along its foot, draining
 /// linearly): the accent, from its end, each frame while it runs, still while it's `paused` (a finger
