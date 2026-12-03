@@ -67,9 +67,10 @@ struct Prefs {
 }
 
 impl Default for Prefs {
-    /// On: each sound is rare, and the owner asked for it.
+    /// Off until Play sounds is switched on in Settings (the owner's call: the apps make no sound
+    /// unless asked); then each sound plays unless its own switch is off.
     fn default() -> Self {
-        Self { all: true, agent: true }
+        Self { all: false, agent: true }
     }
 }
 

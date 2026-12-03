@@ -78,8 +78,8 @@ private struct PaneSection: View {
     @AppStorage("dim-pages") private var dim = false
     @AppStorage("fit-page") private var fitPage = false
     @AppStorage(ScreenOn.key) private var screenOn = false
-    // Missing means on (Feedback's).
-    @AppStorage(Feedback.soundsKey) private var sounds = true
+    // Missing means on, but Play sounds (Feedback's).
+    @AppStorage(Feedback.soundsKey) private var sounds = false
     @AppStorage(Feedback.pageAddedSoundKey) private var pageAddedSound = true
     @AppStorage(Feedback.hapticsKey) private var haptics = true
     @AppStorage(DebugLog.key) private var debugLogs = false

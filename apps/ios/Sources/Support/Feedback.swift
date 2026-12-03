@@ -12,13 +12,14 @@ import UIKit
 @MainActor
 enum Feedback {
     /// Settings' keys in `UserDefaults.standard` (the desktop and Android use the same keys). A key
-    /// that isn't set is on.
+    /// that isn't set is on, but Play sounds: off until switched on in Settings (the owner's call:
+    /// the apps make no sound unless asked).
     static let soundsKey = "sounds"
     static let pageAddedSoundKey = "sound-page-added"
     static let hapticsKey = "haptics"
 
     /// Any sound at all. Off, the camera's shutter click is silenced too, where iOS allows it.
-    static var sounds: Bool { on(soundsKey) }
+    static var sounds: Bool { UserDefaults.standard.bool(forKey: soundsKey) }
     private static var pageAddedSound: Bool { sounds && on(pageAddedSoundKey) }
     private static var haptics: Bool { on(hapticsKey) }
 

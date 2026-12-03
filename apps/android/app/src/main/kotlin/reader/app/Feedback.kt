@@ -22,7 +22,11 @@ import kotlin.concurrent.thread
  * first ([warm]), so reading them afterwards doesn't touch the disk.
  */
 object Feedback {
-    /** Settings' store and its keys (the desktop and iOS use the same keys). A key that isn't set is on. */
+    /**
+     * Settings' store and its keys (the desktop and iOS use the same keys). A key that isn't set is
+     * on, but Play sounds: off until switched on in Settings (the owner's call: the apps make no
+     * sound unless asked).
+     */
     const val PREFS = "feedback"
     const val SOUNDS = "sounds"
     const val SOUND_PAGE_ADDED = "sound-page-added"
@@ -33,9 +37,9 @@ object Feedback {
     @Volatile private var ready = false
     private var last = 0L
 
-    private fun on(context: Context, key: String) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(key, true)
+    private fun on(context: Context, key: String, unset: Boolean = true) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(key, unset)
 
-    private fun soundOn(context: Context) = on(context, SOUNDS) && on(context, SOUND_PAGE_ADDED)
+    private fun soundOn(context: Context) = on(context, SOUNDS, unset = false) && on(context, SOUND_PAGE_ADDED)
 
     /** An activity opened: the switches read into memory on a thread of their own. */
     fun warm(context: Context) {

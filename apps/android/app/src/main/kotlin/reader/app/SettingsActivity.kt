@@ -148,8 +148,8 @@ private fun read(context: Context): Values {
         fitPage = reader.getBoolean(Prefs.FIT_PAGE, false),
         keepOn = reader.getBoolean(Prefs.KEEP_ON, false),
         signatures = SignatureLibrary(File(context.filesDir, "signatures")).load(),
-        // A key that isn't set is on (Feedback).
-        sounds = feedback.getBoolean(Feedback.SOUNDS, true),
+        // A key that isn't set is on, but Play sounds (Feedback).
+        sounds = feedback.getBoolean(Feedback.SOUNDS, false),
         soundPageAdded = feedback.getBoolean(Feedback.SOUND_PAGE_ADDED, true),
         haptics = feedback.getBoolean(Feedback.HAPTICS, true),
         cacheBytes = cacheSize(context),
