@@ -996,9 +996,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                     },
                     update = { frame ->
                         val v = frame.getChildAt(0) as PageView
-                        v.padTop = top
+                        // The replace row, while it shows, is one bar more over the pages: a match stepped to stays under it.
+                        val row = if (searching && replaceShown && edits != null) with(density) { bar.roundToPx() } else 0
+                        v.padTop = top + row
                         v.padBottom = bottom + dockRoom
-                        v.edgeTop = if (chrome || searching) top else 0
+                        v.edgeTop = if (chrome || searching) top + row else 0
                         v.setColors(t.surround.toArgb(), t.border.toArgb(), t.hit.toArgb(), t.currentHit.toArgb(), t.selection.toArgb())
                         v.setHits(search.hits, search.current)
                         v.dim = if (dim) DIM_AMOUNT else 0f
