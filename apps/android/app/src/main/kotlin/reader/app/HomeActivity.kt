@@ -32,6 +32,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -600,7 +601,8 @@ private fun Tabs(chosen: Int, onChoose: (Int) -> Unit) {
     val t = LocalTokens.current
     val labels = listOf(stringResource(R.string.tab_recents), stringResource(R.string.scans), stringResource(R.string.tab_all_pdfs))
     Column {
-        Row(Modifier.padding(horizontal = 12.dp).selectableGroup().semantics { collectionInfo = CollectionInfo(1, labels.size) }) {
+        // Each tab as wide as its words; where they can't all fit (German or French at the largest font sizes), they scroll.
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).selectableGroup().semantics { collectionInfo = CollectionInfo(1, labels.size) }) {
             for ((i, label) in labels.withIndex()) {
                 val on = i == chosen
                 Column(Modifier.selectable(on, role = Role.Tab) { onChoose(i) }.semantics { collectionItemInfo = CollectionItemInfo(0, 1, i, 1) }.padding(horizontal = 8.dp).width(IntrinsicSize.Max)) {

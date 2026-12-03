@@ -160,7 +160,12 @@ struct HomeView: View {
                 .controlSize(.large)
                 if sizeClass == .regular, !empty || tab != 0 { openButton }
             }
-            HomeTabs(titles: [Strings.tabRecents, Strings.scans, Strings.tabAllPdfs], selected: Binding(get: { [0, 2, 1][min(max(tab, 0), 2)] }, set: { tab = [0, 2, 1][$0] }))
+            // The tabs fit the width; where even title-wide segments can't (German at the largest text
+            // sizes on an iPhone SE), they scroll.
+            ViewThatFits(in: .horizontal) {
+                tabs
+                ScrollView(.horizontal) { tabs.fixedSize() }.scrollIndicators(.hidden)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
@@ -173,6 +178,10 @@ struct HomeView: View {
         .background(alignment: .topLeading) {
             Color.clear.frame(width: 1, height: 1).accessibilityElement().accessibilityLabel(About.name).accessibilityAddTraits(.isHeader)
         }
+    }
+
+    private var tabs: some View {
+        HomeTabs(titles: [Strings.tabRecents, Strings.scans, Strings.tabAllPdfs], selected: Binding(get: { [0, 2, 1][min(max(tab, 0), 2)] }, set: { tab = [0, 2, 1][$0] }))
     }
 
     private var list: some View {
@@ -395,6 +404,21 @@ private struct HomeTabs: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(selected: $selected) }
+
+    /// The width Home gives it, never its own: equal segments while every title fits them, else each
+    /// as wide as its title ("Zuletzt verwendet"). Left to its intrinsic width, three equal segments of
+    /// the longest title outgrew the screen and widened the header, the search with it. Asked for its
+    /// ideal width (`header`'s ViewThatFits, or the scroll that follows), the narrowest with every
+    /// title whole: each segment as wide as its title.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView c: UISegmentedControl, context: Context) -> CGSize? {
+        c.apportionsSegmentWidthsByContent = false
+        guard let width = proposal.width, width.isFinite else {
+            c.apportionsSegmentWidthsByContent = true
+            return c.intrinsicContentSize
+        }
+        c.apportionsSegmentWidthsByContent = c.intrinsicContentSize.width > width
+        return CGSize(width: width, height: c.intrinsicContentSize.height)
+    }
 
     private static func font(_ c: UISegmentedControl) {
         let size = min(c.traitCollection.preferredContentSizeCategory, .extraExtraExtraLarge)
