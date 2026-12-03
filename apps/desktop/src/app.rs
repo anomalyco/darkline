@@ -135,7 +135,9 @@ pub struct App {
     /// Input to the other pane is running as if it were focused (`split::with_other`), and
     /// whether it changed what the session keeps.
     pub in_other: Option<bool>,
-    pub edit: crate::edit::Edit,
+    /// Boxed: at 17 KB it was most of `App`, which a debug build copies by value through Rune's
+    /// window setup, overflowing Windows' 1 MB main thread at launch.
+    pub edit: Box<crate::edit::Edit>,
     pub settings: crate::settings::Settings,
     /// The offer to be the default PDF reader: its pacing.
     #[cfg(feature = "fs")]
