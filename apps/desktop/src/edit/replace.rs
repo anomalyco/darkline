@@ -11,8 +11,8 @@ use reader_i18n::t;
 use reader_mcp::pdf::{self, Done, Kind};
 use reader_ops::edit::EditDoc;
 use rune::time::Instant;
-use rune::{El, LineCap, Shape, TextEdit, Transition, Tween, Tx, canvas, el, row, text_input};
-use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Toast};
+use rune::{Direction, El, LineCap, Shape, TextEdit, Transition, Tween, Tx, canvas, el, row, text_input};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Toast};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -53,27 +53,27 @@ struct Said {
     timer: Option<Timer>,
 }
 
-/// A toast's time left: running until `until`, or held while the pointer is on it; the ring
-/// draining with it.
+/// A toast's time left: running until `until`, or held while the pointer is on it; the line
+/// along its foot draining with it.
 struct Timer {
     until: Option<Instant>,
     left: Duration,
-    ring: Tween<[f32; 2]>,
+    line: Tween<[f32; 2]>,
 }
 
 impl Timer {
     fn new(left: Duration, now: Instant) -> Self {
-        // The ring's drawn span, from the share of the time left down to nothing, linearly
+        // The line's drawn span, from the share of the time left down to nothing, linearly
         // (DESIGN.md: progress moves linearly).
         let share = left.as_secs_f32() / SHOWN.as_secs_f32();
-        Timer { until: Some(now + left), left, ring: Tween::linear([0.0, share], [0.0, 0.0], left) }
+        Timer { until: Some(now + left), left, line: Tween::linear([0.0, share], [0.0, 0.0], left) }
     }
 
     fn hold(&mut self, now: Instant) {
         if let Some(until) = self.until.take() {
             self.left = until.saturating_duration_since(now);
             let share = self.left.as_secs_f32() / SHOWN.as_secs_f32();
-            self.ring = Tween::linear([0.0, share], [0.0, share], Duration::ZERO);
+            self.line = Tween::linear([0.0, share], [0.0, share], Duration::ZERO);
         }
     }
 }
@@ -278,7 +278,8 @@ pub fn rows(s: &App, k: &Kit, hits: bool) -> Vec<El> {
         .color(c.text_base)
         .caret(c.text_base, k.selection())
         .on_edit(|s: &mut App| &mut s.edit.rp.with);
-    let button = |label: &str, all: bool| Button::new(label).variant(ButtonVariant::GhostMuted).on_press(move |s: &mut App| run(s, all)).build(k).preserve_focus_on_press(true);
+    // The app's secondary buttons, as in its other bars and dialogs: a shape at rest, both one height.
+    let button = |label: &str, all: bool| Button::new(label).variant(ButtonVariant::Neutral).control_size(ControlSize::Small).on_press(move |s: &mut App| run(s, all)).build(k).preserve_focus_on_press(true);
     vec![
         row()
             .key("replace-row")
@@ -300,7 +301,8 @@ pub fn rows(s: &App, k: &Kit, hits: bool) -> Vec<El> {
 /// What the last replace did: the kit's toast under the bar, at its right edge, over the pages
 /// (nothing moves). Whole on its first frame, it fades as it goes, as the app's other toasts do
 /// (DESIGN.md: nothing fades in; leaving may fade). With nothing left to fix it goes by itself,
-/// a ring draining its time, held while the pointer is on it; with matches not replaced it stays
+/// a thin line along its foot draining its time, held while the pointer is on it (DESIGN.md: a
+/// pill or toast that leaves on its own shows the time left so); with matches not replaced it stays
 /// until it's closed (DESIGN.md: an error stays until it's dismissed), the matches left still
 /// found and stepped to in the bar.
 pub fn toast(s: &App, k: &Kit) -> Option<El> {
@@ -312,11 +314,10 @@ pub fn toast(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let mut toast = Toast::new("replace-toast", said.title.clone()).on_close(dismiss);
-    // Its time left as a ring; else something to look at, the warning's sign.
-    toast = match &said.timer {
-        Some(timer) => toast.lead(ring(timer, k)),
-        None => toast.icon(k, &ic::WARNING),
-    };
+    // Something to look at: the warning's sign.
+    if said.timer.is_none() {
+        toast = toast.icon(k, &ic::WARNING);
+    }
     if !said.details.is_empty() {
         if said.shown {
             let lines = said.details.join("\n");
@@ -334,6 +335,7 @@ pub fn toast(s: &App, k: &Kit) -> Option<El> {
     Some(
         toast
             .build(k)
+            .children(said.timer.as_ref().map(|timer| line(timer, k)))
             .on_hover_change(|s: &mut App, over: bool, tx: &mut Tx| {
                 let Some(timer) = s.edit.rp.toast.as_mut().and_then(|t| t.timer.as_mut()) else { return };
                 let now = Instant::now();
@@ -349,18 +351,15 @@ pub fn toast(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
-/// The time left as a ring in the toast's 16 pt lead, drawn from the top clockwise.
-fn ring(timer: &Timer, k: &Kit) -> El {
-    let (size, r) = (16.0, 6.5);
-    let points: Vec<[f32; 2]> = (0..=48)
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / 48.0;
-            [size / 2.0 + r * a.cos(), size / 2.0 + r * a.sin()]
-        })
-        .collect();
-    let track = Shape::new().stroke_with(points.clone(), false, 2.0, LineCap::Round, k.c.border_muted);
-    let left = Shape::new().stroke_with(points, false, 2.0, LineCap::Round, k.c.icon_base);
-    el().size(size, size)
-        .child(canvas(track).size(size, size).absolute(0.0, 0.0))
-        .child(canvas(left).size(size, size).absolute(0.0, 0.0).live_trim(&timer.ring))
+/// The time left as a thin line along the toast's foot, 2 pt in the accent, draining from its end
+/// (the start's side keeps it, mirrored right to left), as the phones' Undo pills: drawn only, its
+/// trim moving with no layout each frame, and kept inside the toast's rounded corners.
+fn line(timer: &Timer, k: &Kit) -> El {
+    // The kit's toast is 320 pt wide, its corners 8.
+    let (w, ends) = (320.0, if crate::i18n::direction() == Direction::Rtl { [320.0, 0.0] } else { [0.0, 320.0] });
+    let shape = Shape::new().stroke_with(vec![[ends[0], 1.0], [ends[1], 1.0]], false, 2.0, LineCap::Butt, k.c.bg_accent);
+    el().key("replace-toast-time")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .clip_rounded(8.0)
+        .child(canvas(shape).size(w, 2.0).pin(Some(0.0), None, None, Some(0.0)).live_trim(&timer.line))
 }

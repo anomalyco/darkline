@@ -20,6 +20,7 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 - Animate transform and opacity only, never layout. *(abattoir Motion; opencode.ai)*
 - Under Reduce Motion: no travel or scale; a close is a short fade (.15–.2 s) or nothing; loops stop. *(abattoir Motion)*
 - Progress moves linearly and stops when done or off screen; nothing pulses that isn't loading. *(abattoir Motion)*
+- A pill or toast that leaves on its own shows the time left as a thin line along its foot, draining linearly; hover pauses it. *(owner)*
 
 ### Speed and stability
 
