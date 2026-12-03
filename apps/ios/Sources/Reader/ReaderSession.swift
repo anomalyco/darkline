@@ -1116,8 +1116,10 @@ final class ReaderSession: Hashable, Identifiable {
         guard replacing == nil, editing != nil else { return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        var hit: (page: Int, span: Range<Int>)?
-        if !all {
+        let hit: (page: Int, span: Range<Int>)?
+        if all {
+            hit = nil
+        } else {
             guard let c = current, results[c.result].spans.indices.contains(c.hit) else { return }
             hit = (results[c.result].page, results[c.result].spans[c.hit])
         }
