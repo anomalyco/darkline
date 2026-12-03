@@ -12,7 +12,6 @@ struct AllPDFsView: View {
     /// Add folder: Home's importer, in folder mode (one importer a view chain).
     let addFolder: () -> Void
     @State private var sorted: [PdfIndex.Item] = []
-    @State private var foldersShown = false
     @AppStorage("all-pdfs-sort") private var sort = Order.date
     @AppStorage("all-pdfs-ascending") private var ascending = false
     @Environment(\.scenePhase) private var phase
@@ -50,16 +49,6 @@ struct AllPDFsView: View {
                 list(shown)
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { sortMenu }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu(Strings.allPdfsFoldersTitle, systemImage: "folder") {
-                    Button(Strings.allPdfsAddFolder, systemImage: "folder.badge.plus") { addFolder() }
-                    Button(Strings.allPdfsFolders, systemImage: "list.bullet") { foldersShown = true }
-                }
-            }
-        }
-        .sheet(isPresented: $foldersShown) { FoldersSheet(pdfs: pdfs, add: addFolder) }
         .onAppear {
             order()
             pdfs.refresh()
@@ -95,22 +84,6 @@ struct AllPDFsView: View {
             }
         }
         .listStyle(.plain)
-    }
-
-    /// Sort: by name, date, size or folder, either way; said to VoiceOver as it stands.
-    private var sortMenu: some View {
-        Menu {
-            Picker(Strings.allPdfsSort, selection: $sort) {
-                ForEach(Order.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            Picker(Strings.allPdfsSort, selection: $ascending) {
-                Text(Strings.sortAscending).tag(true)
-                Text(Strings.sortDescending).tag(false)
-            }
-        } label: {
-            Label(Strings.allPdfsSort, systemImage: "arrow.up.arrow.down")
-        }
-        .accessibilityValue("\(sort.title), \(ascending ? Strings.sortAscending : Strings.sortDescending)")
     }
 
     /// The list in the order chosen, made again only when the list or the order changes (a search
@@ -213,6 +186,42 @@ private struct PdfRow: View {
         }
         .frame(minHeight: 56)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// All PDFs' sort and folders: in Home's top row, beside Settings (Home shows no navigation bar).
+struct AllPDFsControls: View {
+    let pdfs: PdfIndex
+    let addFolder: () -> Void
+    @State private var foldersShown = false
+    @AppStorage("all-pdfs-sort") private var sort = AllPDFsView.Order.date
+    @AppStorage("all-pdfs-ascending") private var ascending = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            sortMenu
+            Menu(Strings.allPdfsFoldersTitle, systemImage: "folder") {
+                Button(Strings.allPdfsAddFolder, systemImage: "folder.badge.plus") { addFolder() }
+                Button(Strings.allPdfsFolders, systemImage: "list.bullet") { foldersShown = true }
+            }
+        }
+        .sheet(isPresented: $foldersShown) { FoldersSheet(pdfs: pdfs, add: addFolder) }
+    }
+
+    /// Sort: by name, date, size or folder, either way; said to VoiceOver as it stands.
+    private var sortMenu: some View {
+        Menu {
+            Picker(Strings.allPdfsSort, selection: $sort) {
+                ForEach(AllPDFsView.Order.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Picker(Strings.allPdfsSort, selection: $ascending) {
+                Text(Strings.sortAscending).tag(true)
+                Text(Strings.sortDescending).tag(false)
+            }
+        } label: {
+            Label(Strings.allPdfsSort, systemImage: "arrow.up.arrow.down")
+        }
+        .accessibilityValue("\(sort.title), \(ascending ? Strings.sortAscending : Strings.sortDescending)")
     }
 }
 

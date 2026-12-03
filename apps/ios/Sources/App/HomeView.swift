@@ -84,8 +84,7 @@ struct HomeView: View {
             }
             .padding(.bottom, 16)
         }
-        // Under the title, which stays as it was (a bar's soft edge would blur it, iOS 26's large title
-        // being part of the scrolled content).
+        // At the top, where the title was: the screen shows none (`header`).
         .safeAreaInset(edge: .top, spacing: 0) { header }
         // VoiceOver hears how many match once typing stops, not at every key.
         .task(id: needle) {
@@ -93,7 +92,10 @@ struct HomeView: View {
             try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled { AccessibilityNotification.Announcement(Strings.searchResults(matches)).post() }
         }
+        // The app's name names the window (the app switcher) unshown: no navigation bar, its buttons
+        // in the search's row.
         .navigationTitle(About.name)
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             window.loadDrafts()
             library.readThumbnails()
@@ -137,11 +139,27 @@ struct HomeView: View {
         }
     }
 
-    /// The search field, then the tabs, under the title, on the list's background; ⌘F comes back to the
-    /// field.
+    /// The search field with Settings (and All PDFs' sort and folders, the iPad's Scan and Open) beside
+    /// it, then the tabs, on the list's background; ⌘F comes back to the field. VoiceOver hears the app's
+    /// name first, as the screen's heading, though it isn't shown.
     private var header: some View {
         VStack(spacing: 10) {
-            HomeSearch(query: $query, focused: $searching)
+            HStack(spacing: 8) {
+                HomeSearch(query: $query, focused: $searching)
+                HStack(spacing: 8) {
+                    Button(Strings.settings, systemImage: "gearshape") { settings = true }
+                    if tab == 1 { AllPDFsControls(pdfs: pdfs) { pickingFolder = true; importing = true } }
+                    if sizeClass == .regular, !empty || tab != 0 {
+                        Button(Strings.scanDocument, systemImage: "doc.viewfinder") { window.scan(ScanTarget()) }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .menuStyle(.button)
+                .controlSize(.large)
+                if sizeClass == .regular, !empty || tab != 0 { openButton }
+            }
             HomeTabs(titles: [Strings.tabRecents, Strings.scans, Strings.tabAllPdfs], selected: Binding(get: { [0, 2, 1][min(max(tab, 0), 2)] }, set: { tab = [0, 2, 1][$0] }))
         }
         .padding(.horizontal, 16)
@@ -152,6 +170,9 @@ struct HomeView: View {
         // Its own height only: a colour reaching into the safe area would cover the large title.
         .background(Color(.systemBackground), ignoresSafeAreaEdges: [])
         .background { Button(Strings.allPdfsSearch) { searching = true }.keyboardShortcut("f").hidden().accessibilityHidden(true) }
+        .background(alignment: .topLeading) {
+            Color.clear.frame(width: 1, height: 1).accessibilityElement().accessibilityLabel(About.name).accessibilityAddTraits(.isHeader)
+        }
     }
 
     private var list: some View {
@@ -291,17 +312,10 @@ struct HomeView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button(Strings.settings, systemImage: "gearshape") { settings = true }
-        }
-        // Open and Scan: beside the list, on Scans and All PDFs too (the first run has its own).
+        // Open and Scan: beside the list, on Scans and All PDFs too (the first run has its own); on the
+        // iPad in the search's row (`header`).
         if !empty || tab != 0 {
-            if sizeClass == .regular {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(Strings.scanDocument, systemImage: "doc.viewfinder") { window.scan(ScanTarget()) }
-                }
-                ToolbarItem(placement: .topBarTrailing) { openButton }
-            } else {
+            if sizeClass != .regular {
                 ToolbarItem(placement: .bottomBar) { openButton }
                 ToolbarSpacer(.fixed, placement: .bottomBar)
                 ToolbarItem(placement: .bottomBar) {

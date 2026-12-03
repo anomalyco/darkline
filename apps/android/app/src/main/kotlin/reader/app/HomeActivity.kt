@@ -126,6 +126,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -359,9 +360,12 @@ private fun Home() {
     val stacked = LocalDensity.current.fontScale > 1.3f
     val clear = if (wide) 24.dp else if (stacked) 200.dp else 96.dp
     Box(Modifier.fillMaxSize().background(t.bgBase)) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.app_name), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text)
+        val name = stringResource(R.string.app_name)
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).semantics { paneTitle = name }) {
+            // The search where the title was, Settings beside it; the app's name stays the screen's
+            // (its window title, and the pane's for TalkBack), unshown.
+            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SearchField(query, searchFocus, Modifier.weight(1f).padding(end = 4.dp)) { query = it }
                 if (wide && any) {
                     NeutralButton(stringResource(R.string.scan_document), scan, icon = R.drawable.ic_scan)
                     Spacer(Modifier.width(8.dp))
@@ -369,9 +373,6 @@ private fun Home() {
                     Spacer(Modifier.width(4.dp))
                 }
                 IconButton(onClick = settings) { Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.settings), Modifier.size(22.dp), tint = t.icon) }
-            }
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                SearchField(query, searchFocus, Modifier.widthIn(max = COLUMN).padding(horizontal = 16.dp, vertical = 4.dp)) { query = it }
             }
             Tabs(tab) { tab = it }
             when {
