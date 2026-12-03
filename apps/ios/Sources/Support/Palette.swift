@@ -187,5 +187,7 @@ extension View {
     func onPrimaryInk() -> some View { WithThemeColor { self.foregroundStyle(Palette.onPrimary($0)) } }
     func primaryBackground(in shape: some Shape) -> some View { WithThemeColor { self.background(Palette.primary($0), in: shape) } }
     func controlTint() -> some View { WithThemeColor { self.tint(Palette.control($0)) } }
-    func accentInk() -> some View { WithThemeColor { self.foregroundStyle(Color(Palette.accent($0))) } }
+    /// The accent as ink on the chrome: a theme colour's in the appearance's tone (its light accent,
+    /// made for paper, is under 3:1 on the dark sheets), Rune's blue in Auto.
+    func accentInk() -> some View { WithThemeColor { self.foregroundStyle(Color($0 == nil ? Palette.accent(nil) : Palette.adaptiveAccent)) } }
 }
