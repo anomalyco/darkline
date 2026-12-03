@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.format.DateUtils
@@ -83,25 +82,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -141,7 +134,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import reader.app.ui.LocalTokens
@@ -796,46 +788,11 @@ private fun Row(r: Recent, thumb: ImageBitmap?, swiped: Boolean, onSwiped: (Bool
 private fun RemovedPill(modifier: Modifier, text: String, millis: Int, onUndo: () -> Unit, onGone: () -> Unit) {
     // Kept 16 from the window's sides, as every pill.
     val t = LocalTokens.current
-    val context = LocalContext.current
-    val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
-    var held by remember { mutableStateOf(false) }
-    var left by remember { mutableLongStateOf(millis.toLong()) }
-    LaunchedEffect(Unit) {
-        var last = SystemClock.uptimeMillis()
-        while (left > 0) {
-            // Each frame while the bar shows; with animations off, a few times a second.
-            if (still) delay(100) else withFrameMillis { }
-            val now = SystemClock.uptimeMillis()
-            if (!held) left -= now - last
-            last = now
-        }
-        onGone()
-    }
+    val time = rememberCountdown(millis, onGone)
     Pill(
-        modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val e = awaitPointerEvent(PointerEventPass.Initial)
-                    held = when (e.type) {
-                        PointerEventType.Press, PointerEventType.Enter -> true
-                        PointerEventType.Release, PointerEventType.Exit -> e.changes.any { it.pressed }
-                        else -> held
-                    }
-                }
-            }
-        },
-        overlay = {
-            // The time left along its foot, draining from the end (drawn only: no layout each frame; the pill as wide as its words).
-            if (!still) {
-                Box(
-                    Modifier.matchParentSize().drawBehind {
-                        val w = size.width * (left.coerceAtLeast(0).toFloat() / millis)
-                        val h = 2.dp.toPx()
-                        drawRect(t.accent, topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - w else 0f, size.height - h), size = Size(w, h))
-                    },
-                )
-            }
-        },
+        modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.holding(time),
+        // The time left along its foot, clipped to the pill (as wide as its words).
+        overlay = { Box(Modifier.matchParentSize().drain(time, t.accent)) },
     ) {
         PillText(text)
         PillButton(stringResource(R.string.undo), onUndo)

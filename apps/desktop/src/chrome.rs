@@ -5,7 +5,9 @@
 
 use crate::app::App;
 use crate::tab::{Fit, Tab};
-use rune::{Color, El, Icon, PointerPress, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::time::Instant;
+use rune::{Color, Direction, El, Icon, LineCap, PointerPress, Shape, TextStyle, Tween, Tx, canvas, col, el, icon, row, text, text_input};
+use std::time::Duration;
 use rune_kit::shell::{Sidebar, SidebarRow, TabDensity, TabItem, TabItemStatus, TabOrientation, TabStrip, TabWords, WindowTitlebar};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl};
 use reader_i18n::t;
@@ -744,12 +746,68 @@ pub fn pills(notes: &[String], below: Vec<El>, foot: f32, k: &Kit) -> Option<El>
     if notes.is_empty() && below.is_empty() {
         return None;
     }
-    let c = &k.c;
-    let pill = |i: usize, words: &str| {
-        let p = row().key(if i == 0 { "pill".to_string() } else { format!("pill-{i}") }).h(24.0).px(10.0).radius(12.0).center().fill(c.bg_base).child(text(words.to_string()).font(k.ty.small_medium).color(c.text_muted));
-        row().justify_center().child(k.elevate(p, &k.elevation.floating))
-    };
+    let pill = |i: usize, words: &str| lifted(note(if i == 0 { "pill".to_string() } else { format!("pill-{i}") }, words, k), k);
     Some(col().key("pill-row").pin(Some(0.0), None, Some(0.0), Some(foot)).gap(6.0).children(notes.iter().enumerate().rev().map(|(i, w)| pill(i, w))).children(below))
+}
+
+/// A note's pill: its words, small and muted, on the base, a capsule 24 pt high.
+pub fn note(key: String, words: &str, k: &Kit) -> El {
+    let c = &k.c;
+    row().key(key).h(24.0).px(10.0).radius(12.0).center().fill(c.bg_base).child(text(words.to_string()).font(k.ty.small_medium).color(c.text_muted))
+}
+
+/// A pill centred in the stack and lifted, as every note.
+pub fn lifted(pill: El, k: &Kit) -> El {
+    row().justify_center().child(k.elevate(pill, &k.elevation.floating))
+}
+
+/// The time of a pill or toast that leaves on its own (DESIGN.md: its time left as a thin line along
+/// its foot, draining linearly; hover pauses it): running until `until`, or held while the pointer is
+/// on it, the line draining with it. (Replace's toast and printing's pill: neither in the browser.)
+#[cfg_attr(not(any(feature = "agents", feature = "printing")), allow(dead_code))]
+pub struct Countdown {
+    pub until: Option<Instant>,
+    life: Duration,
+    left: Duration,
+    line: Tween<[f32; 2]>,
+}
+
+#[cfg_attr(not(any(feature = "agents", feature = "printing")), allow(dead_code))]
+impl Countdown {
+    pub fn new(life: Duration, now: Instant) -> Self {
+        Self::run(life, life, now)
+    }
+
+    fn run(life: Duration, left: Duration, now: Instant) -> Self {
+        // The line's drawn span, from the share of the time left down to nothing, linearly
+        // (DESIGN.md: progress moves linearly).
+        let share = left.as_secs_f32() / life.as_secs_f32();
+        Countdown { until: Some(now + left), life, left, line: Tween::linear([0.0, share], [0.0, 0.0], left) }
+    }
+
+    /// The pointer on it (held) or off it (running on from what was left, a wake when it's due).
+    pub fn hover(&mut self, over: bool, tx: &mut Tx) {
+        let now = Instant::now();
+        if over {
+            if let Some(until) = self.until.take() {
+                self.left = until.saturating_duration_since(now);
+                let share = self.left.as_secs_f32() / self.life.as_secs_f32();
+                self.line = Tween::linear([0.0, share], [0.0, share], Duration::ZERO);
+            }
+        } else if self.until.is_none() {
+            *self = Self::run(self.life, self.left, now);
+            tx.wake_after(self.left);
+        }
+    }
+
+    /// The time left along the foot of a pill or toast `w` wide with `radius` corners, 2 pt in the
+    /// accent, draining from its end (the start's side keeps it, mirrored right to left), as the
+    /// phones' pills: drawn only, its trim moving with no layout each frame, kept inside the corners.
+    pub fn line(&self, key: &str, w: f32, radius: f32, k: &Kit) -> El {
+        let ends = if crate::i18n::direction() == Direction::Rtl { [w, 0.0] } else { [0.0, w] };
+        let shape = Shape::new().stroke_with(vec![[ends[0], 1.0], [ends[1], 1.0]], false, 2.0, LineCap::Butt, k.c.bg_accent);
+        el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).clip_rounded(radius).child(canvas(shape).size(w, 2.0).pin(Some(0.0), None, None, Some(0.0)).live_trim(&self.line))
+    }
 }
 
 /// The sidebar beside the frame: the pages (the editor's), or the outline, rune-kit's sidebar

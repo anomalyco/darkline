@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,7 +65,6 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import reader.app.ui.LocalTokens
@@ -266,17 +266,13 @@ private fun Scan(model: ScanModel, camera: ScanSource, close: () -> Unit, added:
 
     var torch by remember { mutableStateOf(false) }
     // The pill's notices over the guidance: a page that couldn't be kept (until one is), else the
-    // page just taken with Undo, for 4 s.
+    // page just taken with Undo, for 4 s, its time draining along the pill's foot.
     val justAdded by model.added.collectAsStateWithLifecycle()
-    LaunchedEffect(justAdded) {
-        if (justAdded == null) return@LaunchedEffect
-        delay(ADDED_MS)
-        model.dismissAdded()
-    }
+    val addedTime = justAdded?.let { key(it) { rememberCountdown(ADDED_MS, model::dismissAdded) } }
     val addedAt = justAdded?.let { pages.indexOf(it) }?.takeIf { it >= 0 }
     val notice = when {
-        notKept -> Notice(stringResource(R.string.page_not_kept), null) {}
-        addedAt != null -> Notice(stringResource(R.string.scan_page_added, addedAt + 1), stringResource(R.string.undo), model::undoAdded)
+        notKept -> Notice(stringResource(R.string.page_not_kept), null, {})
+        addedAt != null -> Notice(stringResource(R.string.scan_page_added, addedAt + 1), stringResource(R.string.undo), model::undoAdded, addedTime)
         else -> null
     }
 
@@ -342,7 +338,7 @@ private fun Pill(text: String, modifier: Modifier) {
 }
 
 /** How long "Page N added · Undo" stays. */
-private const val ADDED_MS = 4000L
+private const val ADDED_MS = 4000
 
 /** [name].pdf in [dir], or with " 2", " 3"... once it's taken. */
 private fun unused(dir: File, name: String): File {

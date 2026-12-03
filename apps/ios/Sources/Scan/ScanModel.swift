@@ -67,6 +67,29 @@ final class ScanModel: Identifiable {
         var action: Action = .none
     }
 
+    /// A pill's time when it goes on its own: its life, what was left when it last ran or stopped,
+    /// and since when it's run (nil: held, a finger or VoiceOver on the pill).
+    struct Countdown: Equatable {
+        let life: TimeInterval
+        var left: TimeInterval
+        var since: CFTimeInterval?
+
+        var held: Bool { since == nil }
+
+        func remaining(_ now: CFTimeInterval) -> TimeInterval {
+            since.map { max(left - (now - $0), 0) } ?? left
+        }
+
+        mutating func hold(_ on: Bool, _ now: CFTimeInterval) {
+            if on, since != nil {
+                left = remaining(now)
+                since = nil
+            } else if !on, since == nil {
+                since = now
+            }
+        }
+    }
+
     let id = UUID()
     let draft: ScanDraft
     private(set) var access = Access.asking
@@ -75,6 +98,8 @@ final class ScanModel: Identifiable {
     /// Auto's ring (0 to 1): the detector's progress towards steady while a page is held still.
     private(set) var progress: Double = 0
     private(set) var pill = Pill(text: Strings.lineUpPage)
+    /// The pill's time while it goes on its own (the page just added, a problem), drained along its foot.
+    private(set) var countdown: Countdown?
     /// Auto-capture: off until it's chosen (Auto needs refining), then as it was left.
     var auto = UserDefaults.standard.object(forKey: "scanAuto") as? Bool ?? false {
         didSet {
@@ -123,6 +148,9 @@ final class ScanModel: Identifiable {
     /// A page or a change couldn't be written to the device (said in the pill and the review).
     private(set) var problem: String?
     @ObservationIgnored private var problemAt: CFTimeInterval = 0
+    @ObservationIgnored private var problemTime: Countdown?
+    /// A finger or VoiceOver on the pill.
+    @ObservationIgnored private var held = false
     @ObservationIgnored private var afterWords: (() -> Void)?
     @ObservationIgnored private let reading = DispatchQueue(label: "scan-words", qos: .utility)
     @ObservationIgnored private(set) var source: ScanSource?
@@ -138,7 +166,7 @@ final class ScanModel: Identifiable {
     @ObservationIgnored private var nextTip: (tip: UInt32, since: CFTimeInterval)?
     @ObservationIgnored private var clearedSince: CFTimeInterval?
     @ObservationIgnored private var torchAt: CFTimeInterval?
-    @ObservationIgnored private var added: (page: Int, id: UUID, until: CFTimeInterval)?
+    @ObservationIgnored private var added: (page: Int, id: UUID, time: Countdown)?
     @ObservationIgnored private let onClose: () -> Void
     @ObservationIgnored private let onSave: (ScanModel, @escaping @MainActor (Bool) -> Void) -> Void
 
@@ -251,10 +279,13 @@ final class ScanModel: Identifiable {
     private func evaluate() {
         let now = CACurrentMediaTime()
         var next: Pill
-        if let a = added, now < a.until {
+        var time: Countdown?
+        if let a = added, a.time.remaining(now) > 0 {
             next = Pill(text: Strings.scanPageAdded(a.page), action: .undo(a.id))
-        } else if let problem, now - problemAt < 4 {
+            time = a.time
+        } else if let problem, let t = problemTime, t.remaining(now) > 0 {
             next = Pill(text: problem)
+            time = t
         } else if detection.quad != nil {
             shownTip = nil
             nextTip = nil
@@ -263,7 +294,8 @@ final class ScanModel: Identifiable {
         } else {
             next = tipPill(now)
         }
-        if added.map({ now >= $0.until }) == true { added = nil }
+        if added.map({ $0.time.remaining(now) <= 0 }) == true { added = nil }
+        if time != countdown { countdown = time }
         if next != pill {
             pill = next
             UIAccessibility.post(notification: .announcement, argument: next.text)
@@ -323,6 +355,24 @@ final class ScanModel: Identifiable {
         }
     }
 
+    /// A finger or VoiceOver on the pill (`on`) or off it: its time, if it goes on its own, held till then.
+    func hold(_ on: Bool) {
+        guard on != held else { return }
+        held = on
+        let now = CACurrentMediaTime()
+        added?.time.hold(on, now)
+        problemTime?.hold(on, now)
+        evaluate()
+    }
+
+    /// A time of `life` starting now, held if the pill is.
+    private func timed(_ life: TimeInterval) -> Countdown {
+        let now = CACurrentMediaTime()
+        var c = Countdown(life: life, left: life, since: now)
+        c.hold(held, now)
+        return c
+    }
+
     /// The pill's button: the torch on, or the page just added taken out.
     func act(_ a: Pill.Action) {
         switch a {
@@ -377,7 +427,7 @@ final class ScanModel: Identifiable {
                 self.retaking = nil
                 self.reviewing = true
             } else {
-                self.added = (self.draft.pages.count, page.id, CACurrentMediaTime() + 4)
+                self.added = (self.draft.pages.count, page.id, self.timed(4))
             }
             self.arm()
             self.evaluate()
@@ -389,16 +439,26 @@ final class ScanModel: Identifiable {
         report(Strings.pageNotKept)
     }
 
-    /// Something wasn't kept: said, with the warning haptic, for four seconds.
+    /// Something wasn't kept: said, with the warning haptic, for four seconds (longer while the
+    /// pill's held).
     private func report(_ text: String) {
         Feedback.notify(.warning)
         problem = text
         let at = CACurrentMediaTime()
         problemAt = at
+        problemTime = timed(4)
         evaluate()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            guard self.problemAt == at else { return }
+        expire(at, after: 4)
+    }
+
+    /// The problem said `at` taken back once its time's up.
+    private func expire(_ at: CFTimeInterval, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard self.problemAt == at, let t = self.problemTime else { return }
+            let left = t.remaining(CACurrentMediaTime())
+            if left > 0 { return self.expire(at, after: t.held ? 0.25 : left) }
             self.problem = nil
+            self.problemTime = nil
             self.evaluate()
         }
     }

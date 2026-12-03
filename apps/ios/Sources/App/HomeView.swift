@@ -621,7 +621,11 @@ private struct UndoPill: View {
         .font(.subheadline)
         .padding(.horizontal, 16)
         .frame(minHeight: 44)
-        .overlay(alignment: .bottom) { if !reduceMotion { bar } }
+        .overlay(alignment: .bottom) {
+            if !reduceMotion {
+                Drain(life: Self.life, paused: paused) { paused ? left : max(left - Date.now.timeIntervalSince(since), 0) }
+            }
+        }
         .surface(in: .capsule)
         .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in held = true }.onEnded { _ in held = false })
         .padding(.horizontal, 16)
@@ -634,20 +638,6 @@ private struct UndoPill: View {
             try? await Task.sleep(for: .seconds(left))
             if !Task.isCancelled { gone() }
         }
-    }
-
-    /// What's left of its time, draining linearly (still while it's paused).
-    private var bar: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: paused)) { context in
-            let remaining = paused ? left : max(left - context.date.timeIntervalSince(since), 0)
-            GeometryReader { g in
-                Capsule().fill(Color(.accent)).frame(width: g.size.width * remaining / Self.life, height: 2)
-            }
-        }
-        .frame(height: 2)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 4)
-        .accessibilityHidden(true)
     }
 }
 

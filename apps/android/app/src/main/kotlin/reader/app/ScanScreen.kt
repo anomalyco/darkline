@@ -106,8 +106,8 @@ internal fun CameraDark(content: @Composable () -> Unit) {
 /** The camera's state for the screen: what can be done with it ([camera] null until it's allowed). */
 internal class CameraUi(val camera: ScanSource?, val allowed: Boolean, val failed: Boolean, val onSettings: () -> Unit)
 
-/** A line the pill says for a while instead of the guidance, with its [action] (Undo...). */
-internal class Notice(val text: String, val action: String?, val onAction: () -> Unit)
+/** A line the pill says for a while instead of the guidance, with its [action] (Undo...); its [time] if it goes on its own. */
+internal class Notice(val text: String, val action: String?, val onAction: () -> Unit, val time: Countdown? = null)
 
 @Composable
 internal fun CameraScreen(model: ScanModel, ui: CameraUi, title: String, notice: Notice?, torch: Boolean, onTorch: (Boolean) -> Unit, onClose: () -> Unit, onTake: (auto: Boolean) -> Unit, onReview: () -> Unit) {
@@ -197,7 +197,7 @@ private fun guidance(seen: Seen, tip: Int, ui: CameraUi, arming: Boolean, torch:
         tip == Detector.TIP_PARTLY_OUT -> R.string.tip_partial
         else -> R.string.line_up_page
     }
-    return Notice(stringResource(text), null) {}
+    return Notice(stringResource(text), null, {})
 }
 
 /** Close, the title (wrapping to two lines at 14 rather than cut) and the torch, 48 tall. */
@@ -274,7 +274,8 @@ private fun Outline(quad: FloatArray) {
 /**
  * The guidance pill: 36 tall, black 50% with a white 14% hairline, its text 14 Medium. With an
  * action: a 1x18 divider 12 either side, the action in Bold, its 48-tall target from the divider to
- * the end. Two rows when they don't fit in [max]: the tip (two lines at most), a rule, the action.
+ * the end. Two rows when they don't fit in [max]: the tip (two lines at most), a rule, the action. A notice that goes on its
+ * own drains its time along the pill's foot, white, held while it's touched.
  */
 @Composable
 private fun Pill(n: Notice, max: androidx.compose.ui.unit.Dp) {
@@ -282,6 +283,7 @@ private fun Pill(n: Notice, max: androidx.compose.ui.unit.Dp) {
     val act = tip.copy(fontWeight = FontWeight.Bold)
     val shape = RoundedCornerShape(18.dp)
     val look = Modifier.widthIn(max = max).clip(shape).background(Color.Black.copy(alpha = 0.5f)).border(0.5.dp, Color.White.copy(alpha = 0.14f), shape).semantics { liveRegion = LiveRegionMode.Polite }
+        .then(n.time?.let { Modifier.holding(it).drain(it, Color.White) } ?: Modifier)
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     val fits = n.action == null || with(density) {

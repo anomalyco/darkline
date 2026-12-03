@@ -11,7 +11,8 @@ use reader_i18n::t;
 use reader_mcp::pdf::{self, Done, Kind};
 use reader_ops::edit::EditDoc;
 use rune::time::Instant;
-use rune::{Direction, El, LineCap, Shape, TextEdit, Transition, Tween, Tx, canvas, el, row, text_input};
+use rune::{El, TextEdit, Transition, Tx, el, row, text_input};
+use crate::chrome::Countdown;
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Toast};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -50,32 +51,7 @@ struct Said {
     at: (u64, u64),
     /// Only a toast with nothing left to fix goes by itself (DESIGN.md: an error stays until
     /// it's dismissed).
-    timer: Option<Timer>,
-}
-
-/// A toast's time left: running until `until`, or held while the pointer is on it; the line
-/// along its foot draining with it.
-struct Timer {
-    until: Option<Instant>,
-    left: Duration,
-    line: Tween<[f32; 2]>,
-}
-
-impl Timer {
-    fn new(left: Duration, now: Instant) -> Self {
-        // The line's drawn span, from the share of the time left down to nothing, linearly
-        // (DESIGN.md: progress moves linearly).
-        let share = left.as_secs_f32() / SHOWN.as_secs_f32();
-        Timer { until: Some(now + left), left, line: Tween::linear([0.0, share], [0.0, 0.0], left) }
-    }
-
-    fn hold(&mut self, now: Instant) {
-        if let Some(until) = self.until.take() {
-            self.left = until.saturating_duration_since(now);
-            let share = self.left.as_secs_f32() / SHOWN.as_secs_f32();
-            self.line = Tween::linear([0.0, share], [0.0, share], Duration::ZERO);
-        }
-    }
+    timer: Option<Countdown>,
 }
 
 /// What a replace may reach: no files; match ids bound to the tab's document and rev, as an
@@ -225,7 +201,7 @@ fn said(a: &Value, at: (u64, u64)) -> Said {
             format!("{why} · {}", t::replace_pages(pages.len() as u64, list))
         })
         .collect::<Vec<_>>();
-    let timer = details.is_empty().then(|| Timer::new(SHOWN, Instant::now()));
+    let timer = details.is_empty().then(|| Countdown::new(SHOWN, Instant::now()));
     Said { title, details, shown: false, at, timer }
 }
 
@@ -335,15 +311,11 @@ pub fn toast(s: &App, k: &Kit) -> Option<El> {
     Some(
         toast
             .build(k)
-            .children(said.timer.as_ref().map(|timer| line(timer, k)))
+            // The kit's toast is 320 pt wide, its corners 8.
+            .children(said.timer.as_ref().map(|timer| timer.line("replace-toast-time", 320.0, 8.0, k)))
             .on_hover_change(|s: &mut App, over: bool, tx: &mut Tx| {
-                let Some(timer) = s.edit.rp.toast.as_mut().and_then(|t| t.timer.as_mut()) else { return };
-                let now = Instant::now();
-                if over {
-                    timer.hold(now);
-                } else if timer.until.is_none() {
-                    *timer = Timer::new(timer.left, now);
-                    tx.wake_after(timer.left);
+                if let Some(timer) = s.edit.rp.toast.as_mut().and_then(|t| t.timer.as_mut()) {
+                    timer.hover(over, tx);
                 }
             })
             .pin(None, Some(top), Some(crate::chrome::INSET), None)
@@ -351,15 +323,3 @@ pub fn toast(s: &App, k: &Kit) -> Option<El> {
     )
 }
 
-/// The time left as a thin line along the toast's foot, 2 pt in the accent, draining from its end
-/// (the start's side keeps it, mirrored right to left), as the phones' Undo pills: drawn only, its
-/// trim moving with no layout each frame, and kept inside the toast's rounded corners.
-fn line(timer: &Timer, k: &Kit) -> El {
-    // The kit's toast is 320 pt wide, its corners 8.
-    let (w, ends) = (320.0, if crate::i18n::direction() == Direction::Rtl { [320.0, 0.0] } else { [0.0, 320.0] });
-    let shape = Shape::new().stroke_with(vec![[ends[0], 1.0], [ends[1], 1.0]], false, 2.0, LineCap::Butt, k.c.bg_accent);
-    el().key("replace-toast-time")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .clip_rounded(8.0)
-        .child(canvas(shape).size(w, 2.0).pin(Some(0.0), None, None, Some(0.0)).live_trim(&timer.line))
-}

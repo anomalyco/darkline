@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -205,11 +206,16 @@ private struct Outline: View {
 }
 
 /// One line of guidance, a tip or the page just added; with a button (Turn on light, Undo) after a
-/// divider; on two rows where the two don't fit on one. Changes in place, no fade.
+/// divider; on two rows where the two don't fit on one. Changes in place, no fade. One that goes on
+/// its own drains its time along its foot, held while a finger or VoiceOver is on it.
 private struct GuidancePill: View {
     let model: ScanModel
     let maxWidth: CGFloat
     @ScaledMetric(relativeTo: .subheadline) private var size: CGFloat = 15
+    @State private var touched = false
+    @AccessibilityFocusState private var onText: Bool
+    @AccessibilityFocusState private var onAction: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let pill = model.pill
@@ -219,10 +225,18 @@ private struct GuidancePill: View {
         }
         .frame(maxWidth: max(maxWidth, 120))
         .transaction { $0.animation = nil }
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touched = true }.onEnded { _ in touched = false })
+        .onChange(of: touched || onText || onAction) { _, held in model.hold(held) }
     }
 
     private func label(_ text: String) -> some View {
-        Text(text).font(.system(size: size, weight: .semibold))
+        Text(text).font(.system(size: size, weight: .semibold)).accessibilityFocused($onText)
+    }
+
+    @ViewBuilder private var drain: some View {
+        if let c = model.countdown, !reduceMotion {
+            Drain(life: c.life, paused: c.held) { c.remaining(CACurrentMediaTime()) }
+        }
     }
 
     @ViewBuilder private func action(_ pill: ScanModel.Pill) -> some View {
@@ -233,6 +247,7 @@ private struct GuidancePill: View {
                     .contentShape(Rectangle().inset(by: -4))
             }
             .buttonStyle(.plain)
+            .accessibilityFocused($onAction)
             .accessibilityIdentifier("scan-pill-action")
         }
     }
@@ -255,6 +270,7 @@ private struct GuidancePill: View {
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 36)
+        .overlay(alignment: .bottom) { drain }
         .surface(in: .rect(cornerRadius: 18))
     }
 
@@ -268,6 +284,7 @@ private struct GuidancePill: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
+        .overlay(alignment: .bottom) { drain }
         .surface(in: .rect(cornerRadius: 18))
     }
 }

@@ -1,0 +1,24 @@
+import SwiftUI
+
+/// A pill's time left when it goes on its own (DESIGN.md: a thin line along its foot, draining
+/// linearly): the accent, from its end, each frame while it runs, still while it's `paused` (a finger
+/// or VoiceOver on the pill). An overlay at the pill's foot; none under Reduce Motion.
+struct Drain: View {
+    let life: TimeInterval
+    let paused: Bool
+    /// The time left, now.
+    let left: () -> TimeInterval
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: paused)) { _ in
+            let share = left() / life
+            GeometryReader { g in
+                Capsule().fill(Color(.accent)).frame(width: g.size.width * share, height: 2)
+            }
+        }
+        .frame(height: 2)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 4)
+        .accessibilityHidden(true)
+    }
+}

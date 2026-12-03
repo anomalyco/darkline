@@ -1,5 +1,7 @@
 package reader.app
 
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,10 +24,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -35,9 +53,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import reader.app.ui.LocalTokens
 
 /** Every pill's shape, and every shape in one: a capsule (DESIGN.md, Bars and pills). */
@@ -116,6 +136,63 @@ internal fun RowScope.PillText(text: String, modifier: Modifier = Modifier, styl
         text, modifier.weight(1f, fill = false).padding(horizontal = 12.dp), style = style, color = LocalTokens.current.text, maxLines = 1,
         overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = style.fontSize),
     )
+}
+
+/**
+ * A pill that leaves on its own (DESIGN.md: its time left as a thin line along its foot, draining linearly): its [millis]
+ * counted down, held while it's touched or a screen reader's finger is on it ([holding]), [onGone] once they're up. With
+ * animations off, no line ([drain]), the same time.
+ */
+@Stable
+internal class Countdown(val millis: Int, val still: Boolean) {
+    var left by mutableLongStateOf(millis.toLong())
+    var held by mutableStateOf(false)
+}
+
+@Composable
+internal fun rememberCountdown(millis: Int, onGone: () -> Unit): Countdown {
+    val context = LocalContext.current
+    val c = remember { Countdown(millis, Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) }
+    val gone by rememberUpdatedState(onGone)
+    LaunchedEffect(c) {
+        var last = SystemClock.uptimeMillis()
+        while (c.left > 0) {
+            // Each frame while the line shows; with animations off, a few times a second.
+            if (c.still) delay(100) else withFrameMillis { }
+            val now = SystemClock.uptimeMillis()
+            if (!c.held) c.left -= now - last
+            last = now
+        }
+        gone()
+    }
+    return c
+}
+
+/** [c] held while a finger, a screen reader's or a pointer is on what this modifies. */
+internal fun Modifier.holding(c: Countdown) = pointerInput(c) {
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent(PointerEventPass.Initial)
+            c.held = when (e.type) {
+                PointerEventType.Press, PointerEventType.Enter -> true
+                PointerEventType.Release, PointerEventType.Exit -> e.changes.any { it.pressed }
+                else -> c.held
+            }
+        }
+    }
+}
+
+/**
+ * [c]'s time left over what this modifies: a 2 dp line in [color] along its foot, draining from its end (the start's side
+ * keeps it, mirrored right to left). Drawn only, no layout each frame; clipped by whatever clips before it.
+ */
+internal fun Modifier.drain(c: Countdown, color: Color) = drawWithContent {
+    drawContent()
+    if (!c.still) {
+        val w = size.width * (c.left.coerceAtLeast(0).toFloat() / c.millis)
+        val h = 2.dp.toPx()
+        drawRect(color, topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - w else 0f, size.height - h), size = Size(w, h))
+    }
 }
 
 /** A pill's plain action (Undo): its word in a capsule the item's height, lit only while pressed. */

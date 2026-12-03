@@ -8,7 +8,8 @@
 //! previews pages made on demand and, on Print, hands the spooler the original (an APFS clone)
 //! when it prints right as it is, else our writer's pages; Linux writes the job the dialog asked
 //! for into a pipe the portal reads. Everything slow runs on a worker; the UI thread only shows
-//! the dialog. Failures show in the status pill for a few seconds and go to the log.
+//! the dialog. Failures show in a pill for a few seconds, their time draining along its foot, and go
+//! to the log.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -23,7 +24,9 @@ use reader_i18n::t;
 use crate::app::App;
 use reader_ops::edit::EditDoc;
 use reader_ops::print::{PrintOptions, PrintPermission};
-use rune::{FileDialogOptions, Tx};
+use crate::chrome::Countdown;
+use rune::{El, FileDialogOptions, Tx};
+use rune_kit::Kit;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -245,7 +248,7 @@ pub struct Printing {
     pub busy: bool,
     /// Shown since.
     pub preparing: Option<Instant>,
-    pub error: Option<(String, Instant)>,
+    pub error: Option<(String, Countdown)>,
 }
 
 impl Default for Printing {
@@ -255,15 +258,42 @@ impl Default for Printing {
     }
 }
 
-/// What the status pill says about printing, if anything.
+/// What the status pill says about printing a job, if anything.
 pub fn pill(s: &App) -> Option<String> {
-    if let Some((e, at)) = &s.print.error
-        && at.elapsed() < ERROR_FOR
-    {
-        return Some(e.clone());
-    }
     // Only a job that takes a moment to write says so (a long document).
     s.print.preparing.filter(|t| t.elapsed() > Duration::from_millis(250)).map(|_| t::print_preparing().to_string())
+}
+
+/// A print failure said, in its pill for `ERROR_FOR`.
+fn fail(s: &mut App, words: String, tx: &mut Tx) {
+    s.print.error = Some((words, Countdown::new(ERROR_FOR, Instant::now())));
+    tx.wake_after(ERROR_FOR);
+}
+
+/// The failure, in a status pill of its own that leaves on its own: its time draining along its
+/// foot, held while the pointer is on it (DESIGN.md).
+pub fn notice(s: &App, k: &Kit) -> Option<El> {
+    let (words, time) = s.print.error.as_ref()?;
+    // The note's 10 pt either side of its words, its corners 12.
+    let w = rune::text::measure(words, &[], k.ty.small_medium, None).0.ceil() + 20.0;
+    let pill = crate::chrome::note("print-error".into(), words, k).child(time.line("print-error-time", w, 12.0, k)).on_hover_change(|s: &mut App, over: bool, tx: &mut Tx| {
+        if let Some((_, time)) = &mut s.print.error {
+            time.hover(over, tx);
+        }
+    });
+    Some(crate::chrome::lifted(pill, k))
+}
+
+/// The failure's time: gone once it's up, else a wake when it's due.
+pub fn tick(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(until) = s.print.error.as_ref().and_then(|(_, t)| t.until) else { return false };
+    let now = Instant::now();
+    if now >= until {
+        s.print.error = None;
+        return true;
+    }
+    tx.wake_after(until - now);
+    false
 }
 
 fn events(s: &App) -> Events {
@@ -301,7 +331,7 @@ fn refused() -> String {
 }
 
 /// File ▸ Print… (⌘P).
-pub fn open(s: &mut App, _tx: &mut Tx) {
+pub fn open(s: &mut App, tx: &mut Tx) {
     if s.print.busy {
         return;
     }
@@ -310,11 +340,11 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
     // A headless run says why first, on every system (one without a print path yet too).
     if let Some(why) = headless_refusal(rune::is_headless()) {
         trace(&format!("print skipped: {why}"));
-        s.print.error = Some((why.into(), Instant::now()));
+        fail(s, why.into(), tx);
         return;
     }
     if system().is_none() {
-        s.print.error = Some((t::print_unavailable().into(), Instant::now()));
+        fail(s, t::print_unavailable().into(), tx);
         return;
     }
     s.print.busy = true;
@@ -418,8 +448,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 f.log();
                 s.print.busy = false;
                 s.print.preparing = None;
-                s.print.error = Some((f.pill(), Instant::now()));
-                tx.wake_after(ERROR_FOR);
+                fail(s, f.pill(), tx);
             }
             Event::Done => {
                 #[cfg(target_os = "macos")]
@@ -431,8 +460,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 s.print.busy = false;
                 s.print.preparing = None;
                 f.log();
-                s.print.error = Some((t::print_no_dialog().into(), Instant::now()));
-                tx.wake_after(ERROR_FOR);
+                fail(s, t::print_no_dialog().into(), tx);
                 save_as_pdf(s, tx);
             }
         }
@@ -451,10 +479,10 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t::print_document().into());
     let options = FileDialogOptions { title: t::print_save_title().into(), file_name: Some(t::print_file_name(stem)), directory: path.parent().map(Path::to_path_buf), ..Default::default() }.filter("PDF", &["pdf"]);
     let ev = events(s);
-    tx.save_file(options, move |s: &mut App, result, _tx| {
+    tx.save_file(options, move |s: &mut App, result, tx| {
         let Ok(Some(out)) = result else { return };
         if same_file(&out, &path) {
-            s.print.error = Some((t::print_same_file().into(), Instant::now()));
+            fail(s, t::print_same_file().into(), tx);
             return;
         }
         let ev = ev.clone();

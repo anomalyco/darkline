@@ -363,8 +363,9 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // An agent's pill is the lowest, an overlay of its own (it leaves fading: `agents::view::pill`).
     let agent = crate::agents::view::pill(app, k, foot);
     let foot = if agent.is_some() { foot + crate::agents::view::H + 6.0 } else { foot };
+    // A print failure over them, in a pill of its own (its time drains, held under the pointer).
     let below = crate::repair::notice(app, k).or_else(|| crate::scan::notice(app, k));
-    over.extend(crate::chrome::pills(&notes, below.into_iter().collect(), foot, k));
+    over.extend(crate::chrome::pills(&notes, crate::print::notice(app, k).into_iter().chain(below).collect(), foot, k));
     over.extend(agent);
     if side.is_none() {
         over.extend(crate::split::drop_tint(app, k));
