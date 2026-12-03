@@ -81,6 +81,8 @@ pub enum Command {
     Chars(cmd::text::CharsArgs),
     /// Find text in one PDF (literal or --regex); hits with page, context and highlight rectangles.
     Search(cmd::search::SearchArgs),
+    /// Count and name the matches of text, or of a kind of text (email, phone, iban, card, date, url, each checked): per page, with ids to act on and, if asked, their text.
+    Find(cmd::find::FindArgs),
     /// Search many PDFs at once (literal or regex), grep-style FILE:PAGE:LINE output.
     Grep(cmd::search::GrepArgs),
     /// Recognise text in scanned pages and images: words with quads and confidence.
@@ -164,6 +166,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Export(a) => cmd::export::run(a, g),
         Command::Chars(a) => cmd::text::chars(a, g),
         Command::Search(a) => cmd::search::run(a, g),
+        Command::Find(a) => cmd::find::run(a, g),
         Command::Grep(a) => cmd::search::grep(a, g),
         Command::Ocr(a) => cmd::ocr::run(a, g),
         Command::Render(a) => cmd::render::run(a, g),

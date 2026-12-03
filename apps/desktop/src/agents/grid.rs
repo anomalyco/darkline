@@ -57,8 +57,8 @@ impl Figure {
     /// tools (status, open, read, search, page_image, show, undo, save) reading.
     pub fn of(tool: &str, op: &str) -> Figure {
         match (tool, op) {
-            ("annotations", "add" | "move" | "restyle" | "delete" | "sign") | ("content", "add_image" | "move_image" | "delete_image" | "stamp") | ("pages", "number") => Figure::Stamp,
-            ("content", "edit_text") | ("forms", "fill") | ("document", "set_metadata" | "set_outline") => Figure::Caret,
+            ("annotations", "add" | "highlight" | "move" | "restyle" | "delete" | "sign") | ("content", "add_image" | "move_image" | "delete_image" | "stamp") | ("pages", "number") => Figure::Stamp,
+            ("content", "edit_text" | "replace") | ("forms", "fill") | ("document", "set_metadata" | "set_outline") => Figure::Caret,
             ("redact", _) => Figure::Fill,
             ("pages", "rotate" | "crop" | "uncrop" | "resize") => Figure::Turn,
             ("pages", "delete" | "move" | "duplicate" | "insert_blank" | "insert_file" | "insert_images") => Figure::Shift,

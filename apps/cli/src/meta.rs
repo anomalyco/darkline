@@ -41,6 +41,7 @@ pub const META: &[CmdMeta] = &[
     m("export", "text", true, false, &["export"]),
     m("chars", "text", false, true, &["chars"]),
     m("search", "text", false, false, &["search"]),
+    m("find", "text", false, false, &["find"]),
     m("grep", "text", false, true, &["grep"]),
     m("ocr", "text", false, true, &["ocr"]),
     m("render", "render", true, false, &["render"]),
@@ -107,6 +108,7 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "export" => schema_for!(cmd::export::ExportDoc),
         "chars" => schema_for!(cmd::text::PageChars),
         "search" => schema_for!(cmd::search::SearchResult),
+        "find" => schema_for!(cmd::find::FindDoc),
         "grep" => schema_for!(cmd::search::GrepLine),
         "ocr" => schema_for!(cmd::ocr::PageOcr),
         "render" => schema_for!(cmd::render::Rendered),
@@ -136,7 +138,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "outline", "links", "annotations", "forms", "attachments", "fonts", "runs", "blocks", "layers", "images", "text", "export", "words", "chars", "search", "grep", "ocr", "render", "diff",
+    "info", "outline", "links", "annotations", "forms", "attachments", "fonts", "runs", "blocks", "layers", "images", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
     "textdiff", "write", "repair", "metadata", "bookmarks", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
 ];
 

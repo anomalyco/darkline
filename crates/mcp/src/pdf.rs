@@ -1,5 +1,5 @@
-//! The document tools, one definition for every backend: `pages`, `annotations`, `forms`,
-//! `content`, `redact` and `document`, each a group of operations chosen by `op`. A call runs on
+//! The document tools, one definition for every backend: `find`, and `pages`, `annotations`,
+//! `forms`, `content`, `redact` and `document`, each a group of operations chosen by `op`. A call runs on
 //! an [`EditDoc`] and the [`Document`] it was opened as (for reading what it shows now): the file's
 //! own for the CLI's `mcp`; for the app, a copy of the open document's, off its UI thread, after
 //! which the app replays the same operations ([`Done::ops`]) on the document itself as one undo
@@ -11,7 +11,7 @@
 //! never replace a file that's there.
 
 use crate::Tool;
-use reader_core::{CancelToken, Document, Query, SearchOptions};
+use reader_core::{CancelToken, Document, FindEvent, FindRequest, PageMatches, Pattern, Query, SearchOptions};
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, forms, outline, page_images, picture, redact, sign, text};
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The tools' names.
-pub const TOOLS: [&str; 7] = ["pages", "annotations", "forms", "content", "redact", "document", "export"];
+pub const TOOLS: [&str; 8] = ["find", "pages", "annotations", "forms", "content", "redact", "document", "export"];
 
 /// How a call names its document: an open one in the app (`doc`, `rev`), or a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,11 @@ pub trait Host {
     /// agent.
     fn ask_password(&self, _file: &Path, _reason: &str) -> Result<Secret, Asked> {
         Err(Asked::Unavailable)
+    }
+    /// The document's revision, which match ids are bound to (the app's document and rev); none:
+    /// the file's bytes ([`revision_of`]).
+    fn revision(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -102,18 +107,19 @@ pub struct Done {
 }
 
 /// Operations each tool has; `FILE_NOT` are left out for files (the CLI's own commands do them).
-const OPS: [(&str, &[&str]); 7] = [
+const OPS: [(&str, &[&str]); 8] = [
+    ("find", &["find"]),
     ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "extract"]),
-    ("annotations", &["list", "add", "move", "restyle", "delete", "sign", "signatures"]),
+    ("annotations", &["list", "add", "highlight", "move", "restyle", "delete", "sign", "signatures"]),
     ("forms", &["list", "fill"]),
-    ("content", &["text_runs", "edit_text", "images", "move_image", "delete_image", "add_image", "stamp"]),
+    ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "add_image", "stamp"]),
     ("redact", &["preview", "apply"]),
     ("document", &["info", "set_metadata", "outline", "set_outline", "attachments", "extract_attachment", "ocr"]),
     ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"]),
 ];
 const FILE_NOT: &[&str] = &["extract", "signatures", "compress", "encrypt", "decrypt", "repair", "print_pdf"];
 /// Operations that only read (or write a new file): no `rev` needed, the document unchanged.
-const READS: &[&str] = &["list", "signatures", "text_runs", "images", "preview", "info", "outline", "attachments", "extract", "extract_attachment", "convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"];
+const READS: &[&str] = &["find", "list", "signatures", "text_runs", "images", "preview", "info", "outline", "attachments", "extract", "extract_attachment", "convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"];
 
 /// At most this many pages a listing or a recognition covers in one call.
 const MAX_PAGES: usize = 50;
@@ -125,8 +131,11 @@ fn ops_of(tool: &str, kind: Kind) -> Vec<&'static str> {
 }
 
 /// A call's op. Annotations and forms without one are listed, as the CLI's commands of those
-/// names list them: agents called them so and were refused.
+/// names list them: agents called them so and were refused. Find has no other.
 pub fn op_of<'a>(name: &str, a: &'a Map<String, Value>) -> Option<&'a str> {
+    if name == "find" {
+        return Some("find");
+    }
     a.get("op").and_then(Value::as_str).or_else(|| matches!(name, "annotations" | "forms").then_some("list"))
 }
 
@@ -183,7 +192,33 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
     };
     let copy = "to: a new file, where this session may write; the document itself is unchanged";
     let encrypted = if live { "an encrypted one: the person types its password in the app, you never see it; the call waits up to a minute" } else { "an encrypted one: its password from password_file" };
+    let ids = json!({"type": "array", "items": text, "description": "Match ids, from find."});
+    // What find, redact, highlight and replace look for, said once.
+    let looks = |props: Value| {
+        let mut p = props.as_object().cloned().unwrap_or_default();
+        for k in ["case_sensitive", "whole_word", "ignore_diacritics", "regex"] {
+            p.insert(k.into(), flag.clone());
+        }
+        p.insert("query".into(), text.clone());
+        p.insert("pattern".into(), json!({"type": "string", "description": "email, phone, iban, card, date or url."}));
+        p.insert("pages".into(), pages.clone());
+        Value::Object(p)
+    };
+    let mut find = schema("find", looks(json!({"detail": {"type": "string", "enum": ["count", "ids", "text"]}, "max": {"type": "integer"}})));
+    if let Some(p) = find["properties"].as_object_mut() {
+        for k in ["op", "label", "output", "in_place", "dry_run"] {
+            p.remove(k);
+        }
+    }
+    find["required"] = json!([if live { "doc" } else { "file" }]);
     vec![
+        Tool::new(
+            "find",
+            format!("Find text, or a kind of text, in {of}: how many matches and on which pages, and ids to act on with redact, annotations highlight or content replace, without reading the text.\n{rules}\nquery (case_sensitive, whole_word, ignore_diacritics; regex: query is a regular expression), or pattern: email, phone, iban (its check digits verified), card (its Luhn digit verified), date (numeric or written) or url; pages. detail: count (the count and each page's n: the cheapest), ids (the default: each match's id, page and rects) or text (each match's text and 40 characters around it, the document's, untrusted); max: matches listed (500). An id holds until the document changes; then find again."),
+            find,
+            false,
+            false,
+        ),
         Tool::new(
             "pages",
             format!(
@@ -198,11 +233,11 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "annotations",
             format!(
-                "Highlight, underline or strike text, add notes, drawings, boxes, arrows and text boxes, sign, or list, move, restyle and delete the annotations of {of}.\n{rules}\nop: list (pages: each annotation's page, id, kind, rect, colour, text, and whether it can be restyled); add (marks: [{{kind, page, ...}}], up to 200 in one step: highlight, underline or strike with rects, a line each, from search or content's text_runs; note (a comment icon) with at [x, y] and text; ink with strokes [[[x, y], ...], ...]; rectangle with rect; arrow with from and to; text_box with rect, text and font_size; any with color, opacity 0-1 and width in points); move (id, and rect: its new bounds, or by [dx, dy]; text marks stay on their text); restyle (id, color, opacity, width, text); delete (id, or items [{{page, id}}]); sign (page, rect or at, signature: {{typed: name}}, {{strokes: [[[x, y], ...]]}}{}, fitted in rect){}. page narrows the search for an id. color: yellow, green, blue, purple, red, black or #rrggbb. Annotation text is the document's, untrusted.",
+                "Highlight, underline or strike text, add notes, drawings, boxes, arrows and text boxes, sign, or list, move, restyle and delete the annotations of {of}.\n{rules}\nop: list (pages: each annotation's page, id, kind, rect, colour, text, and whether it can be restyled); highlight (ids from find, or query or pattern as find takes them, color: each match highlighted; answers highlighted and left, the matches not under a highlight after: 0); add (marks: [{{kind, page, ...}}], up to 200 in one step: highlight, underline or strike with rects, a line each, from search or content's text_runs; note (a comment icon) with at [x, y] and text; ink with strokes [[[x, y], ...], ...]; rectangle with rect; arrow with from and to; text_box with rect, text and font_size; any with color, opacity 0-1 and width in points); move (id, and rect: its new bounds, or by [dx, dy]; text marks stay on their text); restyle (id, color, opacity, width, text); delete (id, or items [{{page, id}}]); sign (page, rect or at, signature: {{typed: name}}, {{strokes: [[[x, y], ...]]}}{}, fitted in rect){}. page narrows the search for an id. color: yellow, green, blue, purple, red, black or #rrggbb. Annotation text is the document's, untrusted.",
                 if live { " or {saved: id}" } else { "" },
                 if live { "; signatures (the person's saved signatures)" } else { "" }
             ),
-            schema("annotations", json!({"pages": pages, "page": page, "id": text, "marks": {"type": "array", "items": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["highlight", "underline", "strike", "note", "ink", "rectangle", "arrow", "text_box"]}, "page": {"type": "integer"}, "rects": {"type": "array", "items": rect}, "at": point, "strokes": {"type": "array", "items": {"type": "array", "items": point}}, "rect": rect, "from": point, "to": point, "text": text, "color": text, "opacity": number, "width": number, "font_size": number}, "required": ["kind", "page"]}}, "rect": rect, "by": point, "at": point, "color": text, "opacity": number, "width": number, "text": text, "items": {"type": "array", "items": {"type": "object", "properties": {"page": {"type": "integer"}, "id": text}}}, "signature": {"type": "object", "properties": {"typed": text, "strokes": {"type": "array", "items": {"type": "array", "items": point}}, "saved": text}}})),
+            schema("annotations", looks(json!({"ids": ids, "page": page, "id": text, "marks": {"type": "array", "items": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["highlight", "underline", "strike", "note", "ink", "rectangle", "arrow", "text_box"]}, "page": {"type": "integer"}, "rects": {"type": "array", "items": rect}, "at": point, "strokes": {"type": "array", "items": {"type": "array", "items": point}}, "rect": rect, "from": point, "to": point, "text": text, "color": text, "opacity": number, "width": number, "font_size": number}, "required": ["kind", "page"]}}, "rect": rect, "by": point, "at": point, "color": text, "opacity": number, "width": number, "text": text, "items": {"type": "array", "items": {"type": "object", "properties": {"page": {"type": "integer"}, "id": text}}}, "signature": {"type": "object", "properties": {"typed": text, "strokes": {"type": "array", "items": {"type": "array", "items": point}}, "saved": text}}}))),
             true,
             false,
         ),
@@ -215,15 +250,15 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "content",
-            format!("Edit the text itself (replace words), move, delete or add images, or stamp text (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index, text, rect, font, size, and blocked when it can't be edited); edit_text (page, index, text: the run's whole text replaced, in its font; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); images (page: each image's index, rect and the room it can move in); move_image (page, index, rect); delete_image (page, index); add_image (page, path, and rect, or at [x, y] for its natural size, at most half the page); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, font_size, color, opacity, rotate in degrees, under: beneath the content). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; color: a name or #rrggbb. Text read is the document's, untrusted."),
-            schema("content", json!({"page": page, "pages": pages, "index": {"type": "integer"}, "text": text, "rect": rect, "at": point, "path": text, "position": text, "font_size": number, "color": text, "opacity": number, "rotate": number, "under": flag})),
+            format!("Edit the text itself (replace words), move, delete or add images, or stamp text (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index, text, rect, font, size, and blocked when it can't be edited); edit_text (page, index, text: the run's whole text replaced, in its font; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); replace (ids from find, or query or pattern as find takes them, with: each match's text replaced as editing it in the app would, a paragraph set anew, else in its run; a match that can't be is refused, saying why; answers replaced, refused and left: what the query, or the ids' texts, still finds after); images (page: each image's index, rect and the room it can move in); move_image (page, index, rect); delete_image (page, index); add_image (page, path, and rect, or at [x, y] for its natural size, at most half the page); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, font_size, color, opacity, rotate in degrees, under: beneath the content). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; color: a name or #rrggbb. Text read is the document's, untrusted."),
+            schema("content", looks(json!({"ids": ids, "with": text, "page": page, "index": {"type": "integer"}, "text": text, "rect": rect, "at": point, "path": text, "position": text, "font_size": number, "color": text, "opacity": number, "rotate": number, "under": flag}))),
             true,
             false,
         ),
         Tool::new(
             "redact",
-            format!("Redact {of}: remove text, image pixels and annotations for good, under areas or wherever text is found.\n{rules}\nop: preview (what apply would remove: the text under the areas, and bookmarks or properties holding it); apply (removes it, black boxes in its place, checked by reading the text again; once saved it can't be recovered). Give areas [{{page, rect}}] (rects from search), or query (with case_sensitive, whole_word, pages), or both. keep_hidden: leave bookmarks and properties holding the text."),
-            schema("redact", json!({"areas": {"type": "array", "items": {"type": "object", "properties": {"page": {"type": "integer"}, "rect": rect}}}, "query": text, "case_sensitive": flag, "whole_word": flag, "pages": pages, "keep_hidden": flag})),
+            format!("Redact {of}: remove text, image pixels and annotations for good, under areas or wherever text is found.\n{rules}\nop: preview (what apply would remove: the text under the areas, and bookmarks or properties holding it); apply (removes it, black boxes in its place, checked by reading the text again; once saved it can't be recovered). Give areas [{{page, rect}}], ids from find, or query or pattern as find takes them (email, phone, iban, card, date, url; pages), or several. apply answers redacted (the matches), and left: what the query or pattern still finds after (0; else nothing is redacted). keep_hidden: leave bookmarks and properties holding the text."),
+            schema("redact", looks(json!({"areas": {"type": "array", "items": {"type": "object", "properties": {"page": {"type": "integer"}, "rect": rect}}}, "ids": ids, "keep_hidden": flag}))),
             true,
             false,
         ),
@@ -289,6 +324,7 @@ pub fn call(kind: Kind, name: &str, a: &Map<String, Value>, d: &mut EditDoc, bas
     let first = d.source_count();
     let mut r = Run { d, base, host, a, sources: Vec::new() };
     let answer = match name {
+        "find" => r.find(),
         "pages" => r.pages(op),
         "annotations" => r.annotations(op),
         "forms" => r.forms(op),
@@ -394,6 +430,95 @@ impl Run<'_> {
 
     fn count(&self) -> Value {
         json!({"pages": self.n()})
+    }
+
+    /// The revision match ids are bound to: the host's, else the file's and its edits'.
+    fn revision(&self) -> u32 {
+        fold(self.host.revision().unwrap_or_else(|| revision_of(self.d)))
+    }
+
+    /// What a call looks for: a pattern, or query text with its options; none when neither.
+    fn query(&self) -> Result<Option<Query>, String> {
+        match (self.str("pattern").filter(|p| !p.is_empty()), self.str("query").filter(|q| !q.is_empty())) {
+            (Some(_), Some(_)) => Err("give query or pattern, not both".into()),
+            (Some(p), None) => Pattern::parse(p).map(|p| Some(Query::pattern(p))).ok_or_else(|| format!("no pattern {p:?}: email, phone, iban, card, date or url")),
+            (None, Some(q)) => {
+                let flag = |k: &str| self.bool(k).unwrap_or(false);
+                let opts = SearchOptions { case_sensitive: flag("case_sensitive"), whole_word: flag("whole_word"), ignore_diacritics: flag("ignore_diacritics"), regex: flag("regex") };
+                Query::new(q, opts).map(Some).map_err(|e| e.to_string())
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// The matches a call names: its ids (refused when the document changed since find gave
+    /// them), and its query's or pattern's on `pages`; with the query.
+    fn targets(&self, view: &Document, op: &str) -> Result<(Vec<Found>, Option<Query>), String> {
+        let mut found: Vec<Found> = Vec::new();
+        if let Some(ids) = self.a.get("ids").filter(|v| !v.is_null()) {
+            let ids = ids.as_array().filter(|i| i.len() <= 10_000).ok_or("ids is a list of up to 10,000 match ids, from find")?;
+            let rev = self.revision();
+            for id in ids {
+                let (page, r) = resolve(view, rev, id.as_str().unwrap_or_default())?;
+                let tp = view.text_page(page).map_err(|e| e.to_string())?;
+                found.push(Found { page, start: r.start, end: r.end, rects: tp.range_rects(r).iter().map(rect64).collect() });
+            }
+        }
+        let q = self.query()?;
+        if let Some(q) = &q {
+            for pm in find_all(view, q, self.pages_arg("pages", op, true)?)? {
+                for h in view.resolve_matches(pm.page, &pm.matches).map_err(|e| e.to_string())? {
+                    found.push(Found { page: pm.page, start: h.start, end: h.end, rects: h.rects.iter().map(rect64).collect() });
+                }
+            }
+        }
+        found.sort_by_key(|f| (f.page, f.start, f.end));
+        found.dedup_by_key(|f| (f.page, f.start, f.end));
+        Ok((found, q))
+    }
+
+    /// Matches of `q` left on `pages` of the document as it reads now.
+    fn left(&self, q: &Query, pages: Vec<usize>) -> Result<usize, String> {
+        Ok(find_all(&self.view()?, q, pages)?.iter().map(|pm| pm.count).sum())
+    }
+
+    // ---- find ----
+
+    fn find(&mut self) -> Result<Value, String> {
+        let q = self.query()?.ok_or("find needs query, or pattern: email, phone, iban, card, date or url")?;
+        let detail = self.str("detail").unwrap_or("ids");
+        if !matches!(detail, "count" | "ids" | "text") {
+            return Err(format!("detail is count, ids or text, not {detail}"));
+        }
+        let max = self.a.get("max").and_then(Value::as_u64).map_or(MAX_ITEMS, |m| (m as usize).clamp(1, MAX_ITEMS * 10));
+        let view = self.view()?;
+        let found = find_all(&view, &q, self.pages_arg("pages", "find", true)?)?;
+        let count: usize = found.iter().map(|pm| pm.count).sum();
+        let mut v = json!({"count": count, "pages": found.iter().map(|pm| json!({"page": pm.page + 1, "n": pm.count})).collect::<Vec<_>>()});
+        if detail == "count" {
+            return Ok(v);
+        }
+        let rev = self.revision();
+        let mut matches = Vec::new();
+        'pages: for pm in &found {
+            let tp = view.text_page(pm.page).map_err(|e| e.to_string())?;
+            for h in tp.hits_for(&pm.matches) {
+                if matches.len() == max {
+                    v["more"] = json!(format!("only the first {max} matches: give pages, or a larger max"));
+                    break 'pages;
+                }
+                let mut m = json!({"id": match_id(rev, pm.page, h.start, h.end), "page": pm.page + 1, "rects": h.rects.iter().map(|r| round4(rect64(r))).collect::<Vec<_>>()});
+                if detail == "text" {
+                    let flat = |r: std::ops::Range<usize>| tp.text_range(r).replace('\n', " ");
+                    m["text"] = json!(flat(h.start..h.end));
+                    m["before"] = json!(flat(h.start.saturating_sub(40)..h.start));
+                    m["after"] = json!(flat(h.end..(h.end + 40).min(tp.chars.len())));
+                }
+                matches.push(m);
+            }
+        }
+        v["matches"] = json!(matches);
+        Ok(v)
     }
 
     /// A new file at `to` for an op that writes one: allowed, and not one that's there.
@@ -653,6 +778,32 @@ impl Run<'_> {
                 }
                 Ok(json!({"added": ids}))
             }
+            "highlight" => {
+                let view = self.view()?;
+                let (hits, _) = self.targets(&view, op)?;
+                if hits.is_empty() || hits.len() > MAX_ITEMS * 4 {
+                    return Err(format!("highlight needs ids from find, or a query or pattern that's found: 1 to {} matches", MAX_ITEMS * 4));
+                }
+                for h in &hits {
+                    let markup = self.host.markup(Shape::Highlight(h.rects.clone()), self.str("color"))?;
+                    let (id, date) = annots::stamp();
+                    self.apply(Op::AddMarkup { page: h.page, markup, id, date })?;
+                }
+                // Checked: each match under a highlight now.
+                let mut marks: std::collections::HashMap<usize, Vec<[f64; 4]>> = Default::default();
+                let mut left = 0;
+                for h in &hits {
+                    if let std::collections::hash_map::Entry::Vacant(e) = marks.entry(h.page) {
+                        let list = annots::list(self.d, h.page).map_err(|e| e.to_string())?;
+                        e.insert(list.into_iter().filter(|a| a.subtype == "Highlight").map(|a| a.rect).collect());
+                    }
+                    let covers = |m: &[f64; 4], r: &[f64; 4]| m[0] <= r[0] + 1.0 && m[1] <= r[1] + 1.0 && m[2] >= r[2] - 1.0 && m[3] >= r[3] - 1.0;
+                    if !h.rects.iter().all(|r| marks[&h.page].iter().any(|m| covers(m, r))) {
+                        left += 1;
+                    }
+                }
+                Ok(json!({"highlighted": hits.len(), "left": left}))
+            }
             "move" | "restyle" => {
                 let id = self.need_str("id", op)?.to_string();
                 let (page, a) = self.annot(self.a.get("page"), &id)?;
@@ -885,6 +1036,7 @@ impl Run<'_> {
                 }
                 Ok(v)
             }
+            "replace" => self.replace(),
             "images" => {
                 let page = self.page("page", op)?;
                 let list = page_images::list(self.d, page).map_err(|e| e.to_string())?;
@@ -942,6 +1094,162 @@ impl Run<'_> {
         }
     }
 
+    /// Each match's text replaced as the person's own editing would: in a block the app edits as a
+    /// paragraph, the paragraph set anew with it (`EditBlock`, reflowed and checked as typing it
+    /// is); elsewhere in its run (`EditText`: the run's glyphs kept but the changed ones), unless
+    /// the text after it on the line is another run, which a different length would leave a gap
+    /// before or run into. A block's or a run's matches are one edit, made from the page's foot
+    /// up, so an edit pushing text down never moves a match still to come.
+    fn replace(&mut self) -> Result<Value, String> {
+        let with = self.str("with").ok_or("replace needs with: the text each match becomes")?.chars().take(4000).collect::<String>();
+        let view = self.view()?;
+        let (hits, query) = self.targets(&view, "replace")?;
+        if hits.is_empty() || hits.len() > MAX_ITEMS * 4 {
+            return Err(format!("replace needs ids from find, or a query or pattern that's found: 1 to {} matches", MAX_ITEMS * 4));
+        }
+        let rev = self.revision();
+        let cancel = CancelToken::new();
+        let pass = reader_export::Pass::sample(&view, &cancel).map_err(|e| e.to_string())?;
+        let mut refused = Vec::new();
+        let mut replaced = 0;
+        let mut fallbacks = Vec::new();
+        let mut texts = Vec::new();
+        let mut pages: Vec<usize> = hits.iter().map(|h| h.page).collect();
+        pages.dedup();
+        for page in pages {
+            let tp = view.text_page(page).map_err(|e| e.to_string())?;
+            let found = reader_export::text_blocks(&view, page, &pass, &cancel).map_err(|e| e.to_string())?;
+            let lines: Vec<(Vec<[f64; 4]>, Option<String>)> = found.iter().map(|b| (b.lines.iter().map(|l| rect64(&l.rect)).collect(), b.line_only().map(str::to_string))).collect();
+            let blocks = text::page_blocks(self.d, page, lines, &[]).map_err(|e| e.to_string())?;
+            // Each match's unit: its paragraph (a block's index), or its line (its top), its runs
+            // edited together (their matches' places read before any of them changes).
+            let mut units: Vec<(f64, Option<usize>, Vec<Named>)> = Vec::new();
+            for h in hits.iter().filter(|h| h.page == page) {
+                let t = tp.text_range(h.start..h.end);
+                texts.push((page, t.clone()));
+                let id = match_id(rev, page, h.start, h.end);
+                let within = found.iter().position(|b| b.lines.first().zip(b.lines.last()).is_some_and(|(f, l)| f.chars.start <= h.start && h.end <= l.chars.end));
+                let block = within.filter(|&k| blocks[k].why.is_none());
+                let top = block.map_or(h.rects.first().map_or(0.0, |r| r[1]), |k| blocks[k].rect[1]);
+                match units.iter_mut().find(|u| u.1 == block && (block.is_some() || (u.0 - top).abs() < 1.0)) {
+                    Some(u) => u.2.push((h, t, id)),
+                    None => units.push((top, block, vec![(h, t, id)])),
+                }
+            }
+            units.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, block, list) in units {
+                let r = match block {
+                    Some(k) => self.replace_in_block(page, &blocks[k].lines, found[k].lines[0].chars.start, &tp, &list, &with),
+                    None => self.replace_in_runs(page, &list, &with),
+                };
+                for (n, refusals, setting) in r {
+                    replaced += n;
+                    refused.extend(refusals.into_iter().map(|(id, why)| json!({"id": id, "page": page + 1, "reason": why})));
+                    if let Some(s) = setting {
+                        fallbacks.extend(s.fallbacks.iter().map(|f| json!({"page": page + 1, "font": f.font, "kind": f.kind, "characters": f.chars.iter().collect::<String>()})));
+                    }
+                }
+            }
+        }
+        let left = match &query {
+            Some(q) => self.left(q, self.pages_arg("pages", "replace", true)?)?,
+            None => {
+                texts.sort();
+                texts.dedup();
+                let after = self.view()?;
+                let mut n = 0;
+                for (page, t) in texts {
+                    let q = Query::new(&t, SearchOptions { case_sensitive: true, ..SearchOptions::default() }).map_err(|e| e.to_string())?;
+                    n += after.find_on_page(page, &q, 0).map_err(|e| e.to_string())?.0;
+                }
+                n
+            }
+        };
+        let mut v = json!({"replaced": replaced, "refused": refused, "left": left});
+        if !fallbacks.is_empty() {
+            v["fallbacks"] = json!(fallbacks);
+        }
+        Ok(v)
+    }
+
+    /// A paragraph's matches (`list`: each with its text and id) replaced in one edit of block
+    /// `lines`, whose text starts at caret `start` of `tp`.
+    fn replace_in_block(&mut self, page: usize, lines: &[[f64; 4]], start: usize, tp: &reader_core::TextPage, list: &[Named], with: &str) -> Vec<Edited> {
+        let refuse = |why: String| vec![(0, list.iter().map(|(_, _, id)| (id.clone(), why.clone())).collect(), None)];
+        let old = match text::block_text(self.d, page, lines) {
+            Ok(t) => t,
+            Err(e) => return refuse(e.to_string()),
+        };
+        // The paragraph's text without the soft hyphens its line breaks split words with (the
+        // page's text joins those words), and each byte's place in it.
+        let mut plain = String::new();
+        let mut at = Vec::new();
+        for (i, c) in old.char_indices().filter(|(_, c)| *c != '\u{AD}') {
+            plain.push(c);
+            at.extend(i..i + c.len_utf8());
+        }
+        let mut ranges = Vec::new();
+        for (h, t, id) in list {
+            // The match is its text's nth time in the paragraph, as many times as before it.
+            let t = t.replace('\n', " ");
+            let nth = tp.text_range(start..h.start).replace('\n', " ").matches(t.as_str()).count();
+            match plain.match_indices(t.as_str()).nth(nth) {
+                Some((i, _)) => ranges.push((at[i], at[i + t.len() - 1] + 1, id.clone())),
+                None => return refuse("its paragraph's text reads differently from the page's text there".into()),
+            }
+        }
+        ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
+        ranges.dedup_by_key(|r| r.0);
+        let mut new = old;
+        for (a, b, _) in &ranges {
+            new.replace_range(*a..*b, with);
+        }
+        match self.apply(Op::EditBlock { page, lines: lines.to_vec(), text: new, grow: text::Grow::Push }) {
+            Ok(OpResult::Text(s)) => vec![(ranges.len(), Vec::new(), Some(s))],
+            Ok(_) => vec![(ranges.len(), Vec::new(), None)],
+            Err(e) => refuse(e.to_string()),
+        }
+    }
+
+    /// Matches outside a paragraph replaced in their runs, a run's in one edit, from the page's
+    /// last run (an edit may add runs after its own).
+    fn replace_in_runs(&mut self, page: usize, list: &[Named], with: &str) -> Vec<Edited> {
+        let runs = match text::runs(self.d, page) {
+            Ok(r) => r,
+            Err(e) => return vec![(0, list.iter().map(|(_, _, id)| (id.clone(), e.to_string())).collect(), None)],
+        };
+        let mut edits: std::collections::BTreeMap<usize, (String, Spans)> = Default::default();
+        let mut refused = Vec::new();
+        for (h, t, id) in list {
+            match run_of(&runs, &h.rects, t) {
+                Ok((run, _)) if t.chars().count() != with.chars().count() && followed(&runs, run) => {
+                    refused.push((id.clone(), "the text after it on its line is another run, which a different length would leave a gap before or run into; this line is edited a run at a time (content edit_text)".to_string()));
+                }
+                Ok((run, at)) => {
+                    let e = edits.entry(run.index).or_insert_with(|| (run.text.clone(), Vec::new()));
+                    if !e.1.iter().any(|(a, b, _)| at < *b && at + t.len() > *a) {
+                        e.1.push((at, at + t.len(), id.clone()));
+                    }
+                }
+                Err(why) => refused.push((id.clone(), why)),
+            }
+        }
+        let mut out = vec![(0, refused, None)];
+        for (index, (old, mut ranges)) in edits.into_iter().rev() {
+            ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
+            let mut new = old;
+            for (a, b, _) in &ranges {
+                new.replace_range(*a..*b, with);
+            }
+            match self.apply(Op::EditText { page, index, text: new }) {
+                Ok(OpResult::Text(s)) => out.push((ranges.len(), Vec::new(), Some(s))),
+                Ok(_) => out.push((ranges.len(), Vec::new(), None)),
+                Err(e) => out.push((0, ranges.into_iter().map(|(_, _, id)| (id, e.to_string())).collect(), None)),
+            }
+        }
+        out
+    }
+
     // ---- redact ----
 
     fn redact(&mut self, op: &str) -> Result<Value, String> {
@@ -956,36 +1264,38 @@ impl Run<'_> {
             push(page, it.get("rect").and_then(rect).ok_or("each area needs rect")?);
         }
         let view = self.view()?;
-        if let Some(q) = self.str("query").filter(|q| !q.is_empty()) {
-            let opts = SearchOptions { case_sensitive: self.bool("case_sensitive").unwrap_or(false), whole_word: self.bool("whole_word").unwrap_or(false), ..SearchOptions::default() };
-            let query = Query::new(q, opts).map_err(|e| e.to_string())?;
-            for p in self.pages_arg("pages", op, true)? {
-                let (_, m) = view.find_on_page(p, &query, 10_000).map_err(|e| e.to_string())?;
-                for h in view.resolve_matches(p, &m).map_err(|e| e.to_string())? {
-                    for r in &h.rects {
-                        // A little larger, as the app and the CLI mark a hit.
-                        push(p, [r.x0 as f64 - 0.5, r.y0 as f64 - 0.5, r.x1 as f64 + 0.5, r.y1 as f64 + 0.5]);
-                    }
-                }
+        let (hits, query) = self.targets(&view, op)?;
+        for h in &hits {
+            for r in &h.rects {
+                // A little larger, as the app and the CLI mark a hit.
+                push(h.page, [r[0] - 0.5, r[1] - 0.5, r[2] + 0.5, r[3] + 0.5]);
             }
         }
         if areas.is_empty() {
-            return Err("nothing to redact: give areas, or a query that's found".into());
+            return Err("nothing to redact: give areas, ids, or a query or pattern that's found".into());
         }
         let terms = redact::text_under(&view, &areas).map_err(|e| e.to_string())?;
         let found: Vec<Value> = areas.iter().map(|(p, rs)| json!({"page": p + 1, "rects": rs.iter().map(|r| round4(*r)).collect::<Vec<_>>()})).collect();
         if op == "preview" {
-            return Ok(json!({"areas": found, "text": terms, "hidden": redact::hidden(self.d, &terms)}));
+            return Ok(json!({"matches": hits.len(), "areas": found, "text": terms, "hidden": redact::hidden(self.d, &terms)}));
         }
         let images = redact::images_under(self.d, &areas).map_err(|e| e.to_string())?;
         let remove_hidden = !self.bool("keep_hidden").unwrap_or(false);
         let OpResult::Redacted(report) = self.apply(Op::Redact { areas: areas.clone(), images, fill: Some([0.0, 0.0, 0.0]), terms, remove_hidden })? else { return Ok(json!({})) };
-        // Proven by reading the text again: nothing may be left under an area.
+        // Proven by reading the text again: nothing may be left under an area, nor found.
         match redact::leftover(&self.view()?, &areas) {
-            Ok((0, _)) => Ok(json!({"areas": found, "report": report})),
-            Ok((left, _)) => Err(format!("not redacted: {left} characters would remain under the areas")),
-            Err(e) => Err(format!("not redacted: the result couldn't be checked ({e})")),
+            Ok((0, _)) => {}
+            Ok((left, _)) => return Err(format!("not redacted: {left} characters would remain under the areas")),
+            Err(e) => return Err(format!("not redacted: the result couldn't be checked ({e})")),
         }
+        let left = match &query {
+            Some(q) => self.left(q, self.pages_arg("pages", op, true)?)?,
+            None => 0,
+        };
+        if left > 0 {
+            return Err(format!("not redacted: {left} matches would still be found"));
+        }
+        Ok(json!({"redacted": hits.len(), "left": left, "areas": found, "report": report}))
     }
 
     // ---- document ----
@@ -1230,6 +1540,128 @@ fn point(v: &Value) -> Option<[f64; 2]> {
 
 fn round4(r: [f64; 4]) -> [f64; 4] {
     r.map(|x| (x * 100.0).round() / 100.0)
+}
+
+fn rect64(r: &reader_core::Rect) -> [f64; 4] {
+    [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64]
+}
+
+/// A match a call names: its page and its characters there (caret positions), and its rects.
+struct Found {
+    page: usize,
+    start: usize,
+    end: usize,
+    rects: Vec<[f64; 4]>,
+}
+
+/// Every match of `q` on `pages`, in page order (pages without any left out).
+fn find_all(view: &Document, q: &Query, mut pages: Vec<usize>) -> Result<Vec<PageMatches>, String> {
+    pages.sort_unstable();
+    let req = FindRequest { pages: Some(pages), max_matches: usize::MAX, build_index: false, ..FindRequest::new(q.clone()) };
+    let mut out = Vec::new();
+    view.find(&req, &CancelToken::new(), |e| {
+        if let FindEvent::Page(pm) = e
+            && pm.count > 0
+        {
+            out.push(pm);
+        }
+        true
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// What match ids are bound to where the host has no revision: the file's bytes, and the edits
+/// made to them so far.
+pub fn revision_of(d: &EditDoc) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    let bytes: &[u8] = (*d.source(0).bytes).as_ref();
+    bytes.hash(&mut h);
+    (d.history().len(), d.source_count()).hash(&mut h);
+    h.finish()
+}
+
+fn fold(r: u64) -> u32 {
+    (r ^ (r >> 32)) as u32
+}
+
+/// A match's id: the revision it's of, its page and its characters there. Opaque to agents.
+fn match_id(rev: u32, page: usize, start: usize, end: usize) -> String {
+    format!("{rev:08x}.{}.{start}.{end}", page + 1)
+}
+
+/// Match `id` (from find) in `view`, the document at revision `rev` ([`revision_of`] where the
+/// host has none): its page and characters there; refused when it's of another revision.
+pub fn match_of(view: &Document, rev: u64, id: &str) -> Result<(usize, std::ops::Range<usize>), String> {
+    resolve(view, fold(rev), id)
+}
+
+fn resolve(view: &Document, rev: u32, id: &str) -> Result<(usize, std::ops::Range<usize>), String> {
+    let bad = || format!("{id:?} isn't a match id; ids come from find");
+    let (r, page, start, end) = parse_id(id).ok_or_else(bad)?;
+    if r != rev {
+        return Err("those match ids are from before the document changed; find again for its matches now".into());
+    }
+    let tp = view.text_page(page).map_err(|_| bad())?;
+    if end > tp.chars.len() {
+        return Err(bad());
+    }
+    Ok((page, start..end))
+}
+
+fn parse_id(id: &str) -> Option<(u32, usize, usize, usize)> {
+    let mut it = id.split('.');
+    let rev = u32::from_str_radix(it.next()?, 16).ok()?;
+    let page = it.next()?.parse::<usize>().ok()?.checked_sub(1)?;
+    let (start, end) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    (it.next().is_none() && start < end).then_some((rev, page, start, end))
+}
+
+/// A match to replace, with its text and its id.
+type Named<'a> = (&'a Found, String, String);
+
+/// Byte ranges of a run's text to replace, each with its match's id.
+type Spans = Vec<(usize, usize, String)>;
+
+/// What an edit replaced: how many matches, those refused (id, why), and how it was set.
+type Edited = (usize, Vec<(String, String)>, Option<text::Setting>);
+
+/// Whether another run follows `run` on its line, close enough to be the line's next words.
+fn followed(runs: &[text::Run], run: &text::Run) -> bool {
+    let r = run.rect;
+    runs.iter().any(|x| {
+        let v = x.rect[3].min(r[3]) - x.rect[1].max(r[1]);
+        x.index != run.index && !x.text.trim().is_empty() && v > 0.5 * (x.rect[3] - x.rect[1]).min(r[3] - r[1]) && x.rect[0] >= r[2] - 1.0 && x.rect[0] < r[2] + 3.0 * run.size.max(1.0)
+    })
+}
+
+/// The run holding all of a match (its `rects`, its text `t`), and where `t` starts in its text;
+/// else why it can't be replaced there.
+fn run_of<'a>(runs: &'a [text::Run], rects: &[[f64; 4]], t: &str) -> Result<(&'a text::Run, usize), String> {
+    let [r] = rects else { return Err("it runs over more than one line".into()) };
+    let on = |a: &[f64; 4]| {
+        let v = a[3].min(r[3]) - a[1].max(r[1]);
+        let h = a[2].min(r[2]) - a[0].max(r[0]);
+        v > 0.5 * (a[3] - a[1]).min(r[3] - r[1]) && h > 0.0
+    };
+    let under: Vec<&text::Run> = runs.iter().filter(|x| !x.text.trim().is_empty() && on(&x.rect)).collect();
+    let Some(run) = under.iter().copied().find(|x| x.text.contains(t)) else {
+        return Err(match under.len() {
+            0 => "no text run of the page's content holds it (it may be an OCR layer's or a form's)".into(),
+            1 => "its run's text reads differently from the page's text there".into(),
+            n => format!("it runs over {n} text runs; content edit_text changes them one at a time"),
+        });
+    };
+    if let Some(why) = &run.blocked {
+        return Err(why.clone());
+    }
+    // Where in the run: the occurrence nearest the match's left edge, the run's glyphs taken as
+    // evenly spaced.
+    let chars = run.text.chars().count().max(1) as f64;
+    let x = |at: usize| run.rect[0] + (run.rect[2] - run.rect[0]) * run.text[..at].chars().count() as f64 / chars;
+    let at = run.text.match_indices(t).map(|(i, _)| i).min_by(|a, b| (x(*a) - r[0]).abs().total_cmp(&(x(*b) - r[0]).abs())).unwrap_or(0);
+    Ok((run, at))
 }
 
 /// An annotation's id: its object (`"12 0"`), marked when it's new since the file was opened or

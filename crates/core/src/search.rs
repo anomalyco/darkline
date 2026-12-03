@@ -312,6 +312,8 @@ enum Kind {
         len: usize,
     },
     Regex(regex::Regex),
+    /// Candidates, each checked (`patterns.rs`).
+    Pattern(crate::patterns::Pattern, regex::Regex),
 }
 
 struct QueryInner {
@@ -367,6 +369,14 @@ impl Query {
         Ok(Query(Arc::new(QueryInner { text: text.to_string(), opts, needle, original, kind })))
     }
 
+    /// A query for a kind of text (email addresses, card numbers...), each match checked.
+    pub fn pattern(p: crate::patterns::Pattern) -> Query {
+        // The patterns are constants, and compile.
+        let re = regex::RegexBuilder::new(&p.regex()).case_insensitive(true).build().expect("a pattern's regular expression");
+        let opts = SearchOptions::default();
+        Query(Arc::new(QueryInner { text: format!("pattern:{}", p.name()), opts, needle: String::new(), original: String::new(), kind: Kind::Pattern(p, re) }))
+    }
+
     pub fn text(&self) -> &str {
         &self.0.text
     }
@@ -380,7 +390,7 @@ impl Query {
     /// search).
     pub fn narrows(&self, prev: &Query) -> bool {
         let (a, b) = (&self.0, &prev.0);
-        if a.opts != b.opts || a.opts.regex {
+        if a.opts != b.opts || a.opts.regex || !matches!((&a.kind, &b.kind), (Kind::Literal { .. }, Kind::Literal { .. })) {
             return false;
         }
         let (new, old) = if a.opts.case_sensitive { (&a.original, &b.original) } else { (&a.needle, &b.needle) };
@@ -465,6 +475,26 @@ impl Query {
                 for m in re.find_iter(hay) {
                     if m.start() < m.end() && ok_bounds(m.start(), m.end()) {
                         push(m.start(), m.end());
+                    }
+                }
+            }
+            Kind::Pattern(p, re) => {
+                // A candidate that isn't one may hide one starting later in it: looked for again
+                // from its next character.
+                let mut at = 0;
+                while let Some(m) = re.find_at(hay, at) {
+                    let s = m.start();
+                    let around = |e: usize| {
+                        let (mut b, mut a) = (hay[..s].chars().rev(), hay[e..].chars());
+                        let (b1, b0) = (b.next(), b.next());
+                        ([b0, b1], [a.next(), a.next()])
+                    };
+                    match p.check(m.as_str()) {
+                        Some(n) if n > 0 && { let (b, a) = around(s + n); p.bounded(b, a) } => {
+                            push(s, s + n);
+                            at = s + n;
+                        }
+                        _ => at = s + hay[s..].chars().next().map_or(1, char::len_utf8),
                     }
                 }
             }

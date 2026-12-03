@@ -8,6 +8,9 @@ do yet: one line each, and the features planned but deferred by the owner, their
 ### Editing page text: paragraphs that reflow
 - **Out until later:** text set top to bottom and right-to-left runs (refused with the reason), Arabic and Indic shaping (full fonts only), Form XObject text, links across columns and pages.
 
+### Agents: find, patterns and acting on matches
+- **Out:** replace over two runs of a line, or a line whose next words are another run (refused with the reason: a line edited a run at a time would leave a gap); highlight and replace on the CLI's command line (its MCP server has them, and `redact --pattern`, `--id`); patterns beyond the six (national ids, postcodes) until one is asked for; web addresses without a scheme or www (file names look like them).
+
 ### Reflow and reading mode
 - **Out:** editing or marking up in the flow (highlights shown later), math layout, scans not yet recognised (the phones' OCR of opened files is deferred).
 

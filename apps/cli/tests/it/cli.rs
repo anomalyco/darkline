@@ -367,3 +367,60 @@ fn agent_surface() {
     let unknown = by_id(7)["result"].to_string();
     assert!(unknown.contains("has no argument `path`; it takes file"), "{unknown}");
 }
+
+/// `find`'s patterns find what they say and not what only looks like it (real forms of each,
+/// and near misses: a bad check digit, a date that isn't one, digits inside a longer number), and
+/// the ids it gives redact exactly those matches, nothing found after, and stop working once the
+/// file changes.
+#[test]
+fn find_patterns_and_redact_by_id() {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let d = tmp("find");
+    let lines = [
+        "Mail jane.doe@example.com or sales@mail.example.co.uk. Not user@localhost, a@b.c, john..doe@example.com",
+        "Call +44 20 7946 0958, (555) 123-4567, 020 7946 0958 or +4915123456789. Not 1 000 000, 192.168.1.1, 123-45-6789",
+        "IBAN DE89 3704 0044 0532 0130 00, NL91ABNA0417164300. Not DE89 3704 0044 0532 0130 01",
+        "Card 4111 1111 1111 1111, 378282246310005. Not 4111 1111 1111 1112, 0000 0000 0000 0000",
+        "On 2024-01-15, 15.01.2024, 1/15/24, 15 January 2024, Jan. 15, 2024. Not 31/02/2024, 13.13.2024, 1.2.3",
+        "See https://example.com/a?b=1, www.example.org. Not report.pdf, https://nohost",
+    ];
+    let mut content = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        content.push_str(&format!("BT /F1 8 Tf 30 {} Td ({}) Tj ET\n", 760 - 14 * i, l.replace('(', "\\(").replace(')', "\\)")));
+    }
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
+    let contents = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()], "Contents" => contents, "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } } });
+    doc.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] }));
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let f = d.join("patterns.pdf");
+    doc.save(&f).unwrap();
+    let found = |file: &Path, pattern: &str| -> Vec<String> {
+        let v = json(&["find", s(file), "--pattern", pattern, "--detail", "text"]);
+        v["matches"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect()
+    };
+    for (pattern, want) in [
+        ("email", &["jane.doe@example.com", "sales@mail.example.co.uk"][..]),
+        ("phone", &["+44 20 7946 0958", "(555) 123-4567", "020 7946 0958", "+4915123456789"]),
+        ("iban", &["DE89 3704 0044 0532 0130 00", "NL91ABNA0417164300"]),
+        ("card", &["4111 1111 1111 1111", "378282246310005"]),
+        ("date", &["2024-01-15", "15.01.2024", "1/15/24", "15 January 2024", "Jan. 15, 2024"]),
+        ("url", &["https://example.com/a?b=1", "www.example.org"]),
+    ] {
+        assert_eq!(found(&f, pattern), want, "{pattern}");
+    }
+    let ids: Vec<String> = json(&["find", s(&f), "--pattern", "email"])["matches"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+    let out = d.join("redacted.pdf");
+    let mut args = vec!["redact", s(&f), "-o", s(&out)];
+    for id in &ids {
+        args.extend(["--id", id.as_str()]);
+    }
+    assert_eq!(json(&args)["details"]["verification"]["verified"], true);
+    assert_eq!(json(&["find", s(&out), "--pattern", "email", "--detail", "count"])["count"], 0);
+    assert_eq!(found(&out, "phone").len(), 4, "only the emails were redacted");
+    let again = run(&["redact", s(&out), "--id", ids[0].as_str(), "-o", s(&d.join("again.pdf"))]);
+    assert!(!again.status.success() && String::from_utf8_lossy(&again.stderr).contains("before the document changed"), "an id outlived its file");
+}

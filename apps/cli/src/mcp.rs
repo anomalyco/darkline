@@ -329,8 +329,8 @@ fn document_tool(name: &str, a: &Map<String, Value>) -> Result<Value, Fail> {
 
 /// What a document tool's paths may reach: the roots, as the commands'; and the password it was
 /// given, for a file it takes pages from.
-struct Files {
-    password: Option<crate::secret::Secret>,
+pub(crate) struct Files {
+    pub password: Option<crate::secret::Secret>,
 }
 
 impl pdf::Host for Files {

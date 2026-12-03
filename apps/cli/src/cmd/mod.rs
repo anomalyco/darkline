@@ -1,6 +1,7 @@
 pub mod diff;
 pub mod edit;
 pub mod export;
+pub mod find;
 pub mod images;
 pub mod info;
 pub mod inspect;

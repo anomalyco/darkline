@@ -8,7 +8,7 @@ use crate::input::{Input, parse_pages};
 use crate::out::{Fail, par_map};
 use crate::write::{WriteOpts, WriteReport, report};
 use clap::Args;
-use reader_core::{Rect, SearchOptions};
+use reader_core::{Pattern, Query, Rect, SearchOptions};
 use reader_ops::edit;
 use std::collections::BTreeMap;
 
@@ -25,7 +25,13 @@ pub struct RedactArgs {
     /// Redact every match of this regular expression (e.g. `\d{3}-\d{2}-\d{4}`); repeat.
     #[arg(long, value_name = "REGEX")]
     pub regex: Vec<String>,
-    /// Pages to search for --text and --regex (default all).
+    /// Redact every match of a kind of text, each match checked: email, phone, iban, card, date or url; repeat.
+    #[arg(long, value_name = "KIND", value_parser = ["email", "phone", "iban", "card", "date", "url"])]
+    pub pattern: Vec<String>,
+    /// Redact a match `find` named, by its id (while the file is as find read it); repeat.
+    #[arg(long, value_name = "ID")]
+    pub id: Vec<String>,
+    /// Pages to search for --text, --regex and --pattern (default all).
     #[arg(short, long, default_value = "all")]
     pub pages: String,
     /// Box colour drawn over each area: a name, #rrggbb, or `none`.
@@ -56,8 +62,8 @@ fn parse_area(s: &str, n: usize) -> Result<(usize, [f64; 4]), Fail> {
 }
 
 pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
-    if a.area.is_empty() && a.text.is_empty() && a.regex.is_empty() {
-        return Err(Fail::usage("say what to redact: --area PAGE:x,y,w,h, --text TEXT or --regex PATTERN"));
+    if a.area.is_empty() && a.text.is_empty() && a.regex.is_empty() && a.pattern.is_empty() && a.id.is_empty() {
+        return Err(Fail::usage("say what to redact: --area PAGE:x,y,w,h, --text TEXT, --regex PATTERN, --pattern KIND or --id ID (from find)"));
     }
     let input = Input::open(&a.file, a.password.get()?)?;
     let doc = input.doc()?;
@@ -68,8 +74,19 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
         areas.entry(p).or_default().push(r);
     }
     let regexes = a.regex.iter().map(|r| build_regex(r, false, false, false)).collect::<Result<Vec<_>, _>>()?;
+    let patterns: Vec<Query> = a.pattern.iter().filter_map(|p| Pattern::parse(p)).map(Query::pattern).collect();
     let mut matches = 0usize;
-    if !a.text.is_empty() || !regexes.is_empty() {
+    if !a.id.is_empty() {
+        let rev = reader_mcp::pdf::revision_of(&open(&input, a.password.get()?)?);
+        for id in &a.id {
+            let (p, r) = reader_mcp::pdf::match_of(doc, rev, id).map_err(|e| Fail::usage(e).hint(format!("`{} find` gives the matches' ids", crate::out::BIN)))?;
+            matches += 1;
+            for x in doc.text_page(p)?.range_rects(r) {
+                areas.entry(p).or_default().push([x.x0 as f64 - 0.5, x.y0 as f64 - 0.5, x.x1 as f64 + 0.5, x.y1 as f64 + 0.5]);
+            }
+        }
+    }
+    if !a.text.is_empty() || !regexes.is_empty() || !patterns.is_empty() {
         let pages = parse_pages(&a.pages, n, false)?;
         let found = par_map(&pages, g.threads, |&p| -> Result<Vec<Rect>, Fail> {
             let tp = doc.text_page(p)?;
@@ -85,6 +102,11 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
                     for m in re.find_iter(&s).filter(|m| !m.is_empty()) {
                         rects.extend(tp.range_rects(map[m.start()]..map[m.end() - 1] + 1));
                     }
+                }
+            }
+            for q in &patterns {
+                for h in tp.find_query(q) {
+                    rects.extend(h.rects);
                 }
             }
             Ok(rects)
@@ -134,11 +156,14 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
     let check = reader_core::Document::open_with_password(&tmp, user.as_deref().filter(|u| !u.is_empty())).map_err(Fail::from)?;
     let (leftover, left_text) = edit::redact::leftover(&check, &areas).map_err(Fail::from)?;
     let mut remaining = 0usize;
-    let searched = if a.text.is_empty() && regexes.is_empty() { vec![] } else { parse_pages(&a.pages, check.page_count(), false)? };
+    let searched = if a.text.is_empty() && regexes.is_empty() && patterns.is_empty() { vec![] } else { parse_pages(&a.pages, check.page_count(), false)? };
     for p in searched {
         let tp = check.text_page(p)?;
         for t in &a.text {
             remaining += tp.find(t, SearchOptions::default()).len();
+        }
+        for q in &patterns {
+            remaining += tp.find_query(q).len();
         }
         let (s, _) = page_string(&tp);
         for re in &regexes {
