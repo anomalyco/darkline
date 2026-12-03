@@ -18,6 +18,8 @@ rev=$(grep -A2 '^name = "rune-theme-opencode"' Cargo.lock | sed -n 's/.*#\([0-9a
 # "shadow:<name>:<n>" is the n-th colour of one of the theme's shadows (its layers, in order).
 # focus is Rune's text accent, as the desktop's ring is (chrome::kit): its border-focus is 2.73:1 on
 # white in light, under the 3:1 a focus indicator needs; the accent is 5.19:1, and the same in dark.
+# contrast and onContrast are the desktop's primary button (Submit, chrome::kit): near-black with
+# white in light, near-white with near-black in dark (12.9:1); bg-contrast's dark grey read as off.
 COLOURS='
 bgBase v2-background-bg-base
 bgDeep v2-background-bg-deep
@@ -36,8 +38,8 @@ textAccent v2-text-text-accent
 focus v2-text-text-accent
 danger v2-state-fg-danger
 dangerBg v2-state-bg-danger
-contrast v2-background-bg-contrast
-onContrast v2-text-text-contrast
+contrast v2-background-bg-icon-button-contrast
+onContrast v2-text-text-inverse
 buttonNeutral v2-background-bg-button-neutral
 buttonNeutralTop shadow:v2-elevation-button-neutral:1
 buttonNeutralRing shadow:v2-elevation-button-neutral:2

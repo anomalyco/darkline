@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -59,10 +60,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -125,6 +128,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -379,12 +383,12 @@ private fun Home() {
                     // The scans (newest first), as recents' rows: Rename, Share and Delete (a swipe uncovers it too).
                     val scans = s.scans.filter { matches(it.name) && !hidden(it.uri) }
                     when {
-                        s.scans.none { !hidden(it.uri) } -> Column(Modifier.widthIn(max = COLUMN).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp)) {
-                            Text(stringResource(R.string.scans_empty), style = MaterialTheme.typography.bodyLarge, color = t.text)
+                        s.scans.none { !hidden(it.uri) } -> EmptyBlock(Modifier.fillMaxHeight().padding(bottom = if (any) clear else 0.dp)) {
+                            Text(stringResource(R.string.scans_empty), style = MaterialTheme.typography.bodyLarge, color = t.text, textAlign = TextAlign.Center)
                             // Scan a document is in the bar below (or the top bar) once there's anything; with nothing, here.
                             if (!any) {
-                                Spacer(Modifier.height(16.dp))
-                                NeutralButton(stringResource(R.string.scan_document), scan, icon = R.drawable.ic_scan)
+                                Spacer(Modifier.height(24.dp))
+                                NeutralButton(stringResource(R.string.scan_document), scan, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan)
                             }
                         }
                         scans.isEmpty() -> NoMatch(q)
@@ -400,7 +404,7 @@ private fun Home() {
                     }
                     if (s.scans.isNotEmpty()) AnnounceCount(query, scans.size)
                 }
-                !any -> FirstRun(wide, s.offerDefault, open, scan, sample, onSetUp = settings, onCloseOffer = {
+                !any -> FirstRun(s.offerDefault, open, scan, sample, onSetUp = settings, onCloseOffer = {
                     shown = Shown(s.recents, s.drafts, s.scans, false)
                     scope.launch(Dispatchers.IO) { Prefs.prefs(context, Prefs.APP).edit { putBoolean(Prefs.DEFAULT_OFFER_CLOSED, true) } }
                 })
@@ -483,38 +487,30 @@ private fun Home() {
 
 /**
  * Nothing to read yet: what goes here, then Open a PDF (the contrast fill), Scan a document and Try
- * a sample, in the upper middle and left-aligned like the title (in a row on a tablet). Below, until
- * it's done or closed, the line offering to open PDFs from other apps (Android can't make the app
- * the default by itself: Set up leads to the steps).
+ * a sample, centred in the space above the offer ([EmptyBlock]). Below, until it's done or closed,
+ * the line offering to open PDFs from other apps (Android can't make the app the default by
+ * itself: Set up leads to the steps), set off by a hairline as the bar of Open and Scan is.
  */
 @Composable
-private fun FirstRun(wide: Boolean, offerDefault: Boolean, open: () -> Unit, scan: () -> Unit, sample: () -> Unit, onSetUp: () -> Unit, onCloseOffer: () -> Unit) {
+private fun FirstRun(offerDefault: Boolean, open: () -> Unit, scan: () -> Unit, sample: () -> Unit, onSetUp: () -> Unit, onCloseOffer: () -> Unit) {
     val t = LocalTokens.current
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val above = maxHeight * 0.14f
-        Column(Modifier.widthIn(max = COLUMN).fillMaxSize().padding(horizontal = 24.dp)) {
-            Spacer(Modifier.height(above))
-            Text(stringResource(R.string.nothing_to_read), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text)
+    Column(Modifier.fillMaxSize()) {
+        EmptyBlock(Modifier.weight(1f)) {
+            Text(stringResource(R.string.nothing_to_read), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.nothing_to_read_body_scan), style = MaterialTheme.typography.bodyLarge, color = t.textMuted)
+            Text(stringResource(R.string.nothing_to_read_body_scan), style = MaterialTheme.typography.bodyLarge, color = t.textMuted, textAlign = TextAlign.Center)
             Spacer(Modifier.height(24.dp))
-            if (wide) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MainButton(stringResource(R.string.open_a_pdf), open, icon = R.drawable.ic_plus)
-                    NeutralButton(stringResource(R.string.scan_document), scan, icon = R.drawable.ic_scan)
-                    NeutralButton(stringResource(R.string.try_sample), sample, icon = R.drawable.ic_document)
-                }
-            } else {
-                Column(Modifier.widthIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MainButton(stringResource(R.string.open_a_pdf), open, Modifier.fillMaxWidth(), icon = R.drawable.ic_plus)
-                    NeutralButton(stringResource(R.string.scan_document), scan, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan)
-                    NeutralButton(stringResource(R.string.try_sample), sample, Modifier.fillMaxWidth(), icon = R.drawable.ic_document)
-                }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MainButton(stringResource(R.string.open_a_pdf), open, Modifier.fillMaxWidth(), icon = R.drawable.ic_plus)
+                NeutralButton(stringResource(R.string.scan_document), scan, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan)
+                NeutralButton(stringResource(R.string.try_sample), sample, Modifier.fillMaxWidth(), icon = R.drawable.ic_document)
             }
-            Spacer(Modifier.weight(1f))
-            if (offerDefault) {
-                Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.default_offer, stringResource(R.string.app_name)), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
+        }
+        if (offerDefault) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(t.borderMuted))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(Modifier.widthIn(max = COLUMN).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 24.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.default_offer, stringResource(R.string.app_name)), Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
                     TextButton(onClick = onSetUp, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.set_up), style = MaterialTheme.typography.labelLarge, color = t.text) }
                     IconButton(onClick = onCloseOffer) { Icon(painterResource(R.drawable.ic_close), stringResource(R.string.close), Modifier.size(18.dp), tint = t.icon) }
                 }
@@ -522,6 +518,26 @@ private fun FirstRun(wide: Boolean, offerDefault: Boolean, open: () -> Unit, sca
         }
     }
 }
+
+/**
+ * An empty tab's words and buttons: one column, [EMPTY] wide at most, centred across and down in
+ * the space it's given (scrolling when that's too short, a phone on its side), its words centred.
+ */
+@Composable
+internal fun EmptyBlock(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = maxHeight).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.widthIn(max = EMPTY).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, content = content)
+        }
+    }
+}
+
+/** An empty tab's column: its words' and its buttons' width. */
+private val EMPTY = 320.dp
 
 /** A list's section title ("Recent"). */
 @Composable

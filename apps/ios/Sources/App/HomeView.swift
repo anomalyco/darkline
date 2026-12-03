@@ -57,7 +57,7 @@ struct HomeView: View {
             } else if tab == 2 {
                 ScansView(pdfs: pdfs, window: window, query: needle, delete: delete)
             } else if empty, needle.isEmpty {
-                FirstRun(wide: sizeClass == .regular, open: { pickingFolder = false; importing = true }, scan: { window.scan(ScanTarget()) }, sample: { window.openSample() })
+                FirstRun(open: { pickingFolder = false; importing = true }, scan: { window.scan(ScanTarget()) }, sample: { window.openSample() })
             } else {
                 list
             }
@@ -396,57 +396,53 @@ private struct HomeTabs: UIViewRepresentable {
 }
 
 /// Home the first time: what it's for, Open a PDF in the contrast colour, Scan a document and Try a
-/// sample beside it; in the upper middle, left-aligned like the title (centred, in a row, on iPad).
+/// sample under it, one width, centred (`HomeEmpty`).
 private struct FirstRun: View {
-    let wide: Bool
     let open: () -> Void
     let scan: () -> Void
     let sample: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: wide ? .center : .leading, spacing: 0) {
-                Text(Strings.nothingToRead)
-                    .font(.title2.weight(.semibold))
-                    .padding(.bottom, 8)
-                Text(Strings.nothingToReadBodyScan)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(wide ? .center : .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 28)
-                // In a row while every name fits on one line; else one under another.
-                if wide {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) { openButton; scanButton; sampleButton }.environment(\.homeButtonsOneLine, true).fixedSize()
-                        VStack(spacing: 12) { openButton; scanButton; sampleButton }.frame(maxWidth: 360)
-                    }
-                } else {
-                    VStack(spacing: 12) {
-                        openButton
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 12) { scanButton; sampleButton }.environment(\.homeButtonsOneLine, true)
-                            VStack(spacing: 12) { scanButton; sampleButton }
-                        }
-                    }
-                }
+        HomeEmpty {
+            Text(Strings.nothingToRead)
+                .font(.title2.weight(.semibold))
+                .padding(.bottom, 8)
+            Text(Strings.nothingToReadBodyScan)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 28)
+            VStack(spacing: 12) {
+                Button(Strings.openAPdf, action: open).buttonStyle(HomeButton(primary: true)).keyboardShortcut("o")
+                Button(Strings.scanDocument, action: scan).buttonStyle(HomeButton(primary: false))
+                Button(Strings.trySample, action: sample).buttonStyle(HomeButton(primary: false))
             }
-            .frame(maxWidth: wide ? 600 : .infinity, alignment: wide ? .center : .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, wide ? 140 : 56)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity)
         }
     }
+}
 
-    private var openButton: some View { Button(Strings.openAPdf, action: open).buttonStyle(HomeButton(primary: true)).keyboardShortcut("o") }
-    private var scanButton: some View { Button(Strings.scanDocument, action: scan).buttonStyle(HomeButton(primary: false)) }
-    private var sampleButton: some View { Button(Strings.trySample, action: sample).buttonStyle(HomeButton(primary: false)) }
+/// An empty tab's words and buttons: one column, 320 points wide at most, centred across and down
+/// in the space it's given (scrolling when that's too short, a phone on its side), its words centred.
+struct HomeEmpty<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        GeometryReader { space in
+            ScrollView {
+                VStack(spacing: 0) { content }
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: .infinity, minHeight: space.size.height)
+            }
+        }
+    }
 }
 
 /// Home's buttons, Rune's: the contrast fill for the main one, the neutral raised button (a fill,
 /// a fine ring, a soft shadow) for the others; at least 50 points tall, filling their share of the
 /// row; the text's size follows the reader's, its name on more lines where it must.
-private struct HomeButton: ButtonStyle {
+struct HomeButton: ButtonStyle {
     let primary: Bool
     @Environment(\.homeButtonsOneLine) private var oneLine
     @Environment(\.themeColor) private var themeColor

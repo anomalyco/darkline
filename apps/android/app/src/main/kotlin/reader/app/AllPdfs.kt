@@ -27,8 +27,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -67,6 +69,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -304,13 +307,13 @@ internal fun AllPdfsTab(bottom: Dp, query: String, hidden: Uri?, onOpen: (Uri) -
     val addFolder = { pickFolder.launch(null) }
 
     if (!granted && folders.isEmpty()) {
-        // Nothing listed yet: what each way does, side by side, neither the main one.
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp)) {
-            Text(stringResource(R.string.all_pdfs_about), style = MaterialTheme.typography.bodyLarge, color = t.text)
-            Spacer(Modifier.heightIn(min = 16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (listAll != null) NeutralButton(stringResource(R.string.all_pdfs_list_all), listAll, Modifier.weight(1f))
-                NeutralButton(stringResource(R.string.all_pdfs_add_folder), addFolder, Modifier.weight(1f))
+        // Nothing listed yet: what each way does, one above the other, neither the main one.
+        EmptyBlock(Modifier.fillMaxHeight().padding(bottom = bottom)) {
+            Text(stringResource(R.string.all_pdfs_about), style = MaterialTheme.typography.bodyLarge, color = t.text, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(24.dp))
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (listAll != null) NeutralButton(stringResource(R.string.all_pdfs_list_all), listAll, Modifier.fillMaxWidth())
+                NeutralButton(stringResource(R.string.all_pdfs_add_folder), addFolder, Modifier.fillMaxWidth())
             }
         }
         return
