@@ -1,14 +1,15 @@
-// Made by scripts/mobile-theme.sh from msg-bot's palette: edit the script, not this.
+// Made by scripts/mobile-theme.sh from Verdigris and msg-bot's palette: edit the script, not this.
 
 /// The theme colours: each one's id (the setting's value), its name, its primary in light and dark
 /// (sRGB), what's on it, and its accent in light and dark.
 enum ThemeColor: String, CaseIterable, Identifiable, Sendable {
-    case harbor, lagoon, sage, lavender, rose, clay, slate, heather
+    case verdigris, harbor, lagoon, sage, lavender, rose, clay, slate, heather
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
+        case .verdigris: Strings.themeColourVerdigris
         case .harbor: Strings.themeColourHarbor
         case .lagoon: Strings.themeColourLagoon
         case .sage: Strings.themeColourSage
@@ -22,6 +23,7 @@ enum ThemeColor: String, CaseIterable, Identifiable, Sendable {
 
     var light: UInt32 {
         switch self {
+        case .verdigris: 0x218467
         case .harbor: 0x4075AA
         case .lagoon: 0x208085
         case .sage: 0x4C7F5E
@@ -35,6 +37,7 @@ enum ThemeColor: String, CaseIterable, Identifiable, Sendable {
 
     var dark: UInt32 {
         switch self {
+        case .verdigris: 0x006F53
         case .harbor: 0x2C6194
         case .lagoon: 0x006C70
         case .sage: 0x386A4B
@@ -48,6 +51,7 @@ enum ThemeColor: String, CaseIterable, Identifiable, Sendable {
 
     var accentLight: UInt32 {
         switch self {
+        case .verdigris: 0x0A7659
         case .harbor: 0x32669A
         case .lagoon: 0x007176
         case .sage: 0x3E7050
@@ -61,6 +65,7 @@ enum ThemeColor: String, CaseIterable, Identifiable, Sendable {
 
     var accentDark: UInt32 {
         switch self {
+        case .verdigris: 0x3FCFA4
         case .harbor: 0x8CC3FC
         case .lagoon: 0x77CFD3
         case .sage: 0x97CDA9

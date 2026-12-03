@@ -18,6 +18,7 @@
     <string name="appearance_dark">Oscuro</string>
     <string name="theme_colour">Color del tema</string>
     <string name="theme_colour_auto">Automático</string>
+    <string name="theme_colour_verdigris">Verdete</string>
     <string name="theme_colour_harbor">Puerto</string>
     <string name="theme_colour_lagoon">Laguna</string>
     <string name="theme_colour_sage">Salvia</string>

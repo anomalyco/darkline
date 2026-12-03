@@ -68,15 +68,21 @@ border Border
 borderStrong BorderStrong
 danger Danger
 '
-# The theme colours (Settings ▸ Theme colour), msg-bot's palette (its packages/web/src/ui/logic/theme.ts):
-# each one's id (the setting's value), then its OKLCH hue and chroma. Its primary is that colour at
+# The theme colours (Settings ▸ Theme colour): the brand's Verdigris, then msg-bot's palette (its
+# packages/web/src/ui/logic/theme.ts): each one's id (the setting's value), then its OKLCH hue and
+# chroma, and optionally its accents in light and dark as RRGGBB in place of the lightnesses below. Its primary is that colour at
 # msg-bot's --primary lightness, .55 in light and .48 in dark, with white on it (its --primary-ink):
 # 4.66:1 or more in light, 6.21:1 or more in dark. Its accent, what marks meaning (the selection,
 # focus, the current page, the active tool, progress), is msg-bot's --accent: lightness .50 in light
 # and .80 in dark, 5.5:1 or more against the page and surfaces in both. Made once here for the desktop
 # (apps/desktop/src/theme_color/colors.rs), Android (ThemeColors.kt beside RuneColors.kt) and iOS
 # (apps/ios/Sources/Support/ThemeColors.swift).
+# Verdigris is the brand's (its palette): #3FCFA4, "accent on dark", and its light step
+# #0A7659, "accent on light", are its accents as they stand (4.83:1 or more on the light surfaces,
+# 5.78:1 or more on the dark). #3FCFA4 itself is too light to carry white (1.97:1), so the primaries
+# are its hue and the light step's chroma at msg-bot's lightnesses: #218467 (4.60:1) and #006F53 (6.18:1).
 THEME='
+verdigris 168.7 .100 0A7659 3FCFA4
 harbor 250 .10
 lagoon 200 .085
 sage 155 .075
@@ -161,9 +167,9 @@ oklch() {
     }'
 }
 # Each theme colour as "<id> <Id> <light RRGGBB> <dark RRGGBB> <accent light> <accent dark>".
-theme=$(printf '%s\n' "$THEME" | while read -r id hue chroma; do
+theme=$(printf '%s\n' "$THEME" | while read -r id hue chroma accent_light accent_dark; do
   [ -n "$id" ] || continue
-  echo "$id $(echo "$id" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }') $(oklch .55 "$chroma" "$hue") $(oklch .48 "$chroma" "$hue") $(oklch .50 "$chroma" "$hue") $(oklch .80 "$chroma" "$hue")"
+  echo "$id $(echo "$id" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }') $(oklch .55 "$chroma" "$hue") $(oklch .48 "$chroma" "$hue") ${accent_light:-$(oklch .50 "$chroma" "$hue")} ${accent_dark:-$(oklch .80 "$chroma" "$hue")}"
 done)
 n=$(printf '%s\n' "$theme" | grep -c .)
 each() { printf '%s\n' "$theme" | while read -r id Id light dark accent_light accent_dark; do eval "echo \"$1\""; done; }
@@ -171,7 +177,7 @@ each() { printf '%s\n' "$theme" | while read -r id Id light dark accent_light ac
 rs=apps/desktop/src/theme_color/colors.rs
 mkdir -p "$(dirname "$rs")"
 {
-  echo "// Made by scripts/mobile-theme.sh from msg-bot's palette: edit the script, not this."
+  echo "// Made by scripts/mobile-theme.sh from Verdigris and msg-bot's palette: edit the script, not this."
   echo
   echo "use super::ThemeColor;"
   echo "use reader_i18n::t;"
@@ -182,7 +188,7 @@ mkdir -p "$(dirname "$rs")"
 } > "$rs"
 
 {
-  echo "// Made by scripts/mobile-theme.sh from msg-bot's palette: edit the script, not this."
+  echo "// Made by scripts/mobile-theme.sh from Verdigris and msg-bot's palette: edit the script, not this."
   echo "package reader.app.ui"
   echo
   echo "import androidx.annotation.StringRes"
@@ -196,7 +202,7 @@ mkdir -p "$(dirname "$rs")"
 } > apps/android/app/src/main/kotlin/reader/app/ui/ThemeColors.kt
 
 {
-  echo "// Made by scripts/mobile-theme.sh from msg-bot's palette: edit the script, not this."
+  echo "// Made by scripts/mobile-theme.sh from Verdigris and msg-bot's palette: edit the script, not this."
   echo
   echo "/// The theme colours: each one's id (the setting's value), its name, its primary in light and dark"
   echo "/// (sRGB), what's on it, and its accent in light and dark."

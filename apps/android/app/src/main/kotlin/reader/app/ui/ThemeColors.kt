@@ -1,4 +1,4 @@
-// Made by scripts/mobile-theme.sh from msg-bot's palette: edit the script, not this.
+// Made by scripts/mobile-theme.sh from Verdigris and msg-bot's palette: edit the script, not this.
 package reader.app.ui
 
 import androidx.annotation.StringRes
@@ -7,6 +7,7 @@ import reader.app.R
 
 /** The theme colours: each one's id (the setting's value), its name, its primary in light and dark, what's on it, and its accent in light and dark. */
 internal enum class ThemeColor(val id: String, @StringRes val title: Int, val light: Color, val dark: Color, val ink: Color, val accentLight: Color, val accentDark: Color) {
+    VERDIGRIS("verdigris", R.string.theme_colour_verdigris, Color(0xFF218467), Color(0xFF006F53), Color(0xFFFFFFFF), Color(0xFF0A7659), Color(0xFF3FCFA4)),
     HARBOR("harbor", R.string.theme_colour_harbor, Color(0xFF4075AA), Color(0xFF2C6194), Color(0xFFFFFFFF), Color(0xFF32669A), Color(0xFF8CC3FC)),
     LAGOON("lagoon", R.string.theme_colour_lagoon, Color(0xFF208085), Color(0xFF006C70), Color(0xFFFFFFFF), Color(0xFF007176), Color(0xFF77CFD3)),
     SAGE("sage", R.string.theme_colour_sage, Color(0xFF4C7F5E), Color(0xFF386A4B), Color(0xFFFFFFFF), Color(0xFF3E7050), Color(0xFF97CDA9)),

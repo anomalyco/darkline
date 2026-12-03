@@ -18,6 +18,7 @@
     <string name="appearance_dark">Escuro</string>
     <string name="theme_colour">Cor do tema</string>
     <string name="theme_colour_auto">Automático</string>
+    <string name="theme_colour_verdigris">Azinhavre</string>
     <string name="theme_colour_harbor">Porto</string>
     <string name="theme_colour_lagoon">Lagoa</string>
     <string name="theme_colour_sage">Sálvia</string>

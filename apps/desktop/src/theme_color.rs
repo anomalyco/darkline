@@ -1,9 +1,10 @@
 //! The theme colour (Settings ▸ General, and the palette's "Theme colour: …" commands): Auto, the
-//! text colour as without one, or one of msg-bot's palette (`colors.rs`, made with the mobile
-//! apps' by scripts/mobile-theme.sh). It fills the primary buttons (Submit) and the checked
-//! switches and checkboxes (`chrome::kit`, `chrome::switch_kit`), white on it: 4.66:1 or more in
-//! light, 6.21:1 or more in dark. Its accent (msg-bot's `--accent`, lightness .50 in light and .80
-//! in dark: 5.5:1 or more on every surface) marks meaning in place of Rune's blue: the selection,
+//! text colour as without one, Verdigris (the brand's own), or one of msg-bot's palette
+//! (`colors.rs`, made with the mobile apps' by scripts/mobile-theme.sh). It fills the primary
+//! buttons (Submit) and the checked switches and checkboxes (`chrome::kit`, `chrome::switch_kit`),
+//! white on it: 4.60:1 or more in light, 6.18:1 or more in dark. Its accent (msg-bot's `--accent`,
+//! lightness .50 in light and .80 in dark, or the brand's own for Verdigris: 4.8:1 or more on every
+//! surface) marks meaning in place of Rune's blue: the selection,
 //! focus rings, the current page, the active tool (`chrome::on_kit`), reading mode on and progress
 //! (`chrome::progress`). Auto keeps the blue.
 //! Decided by the owner 2026-12-01: the colour defines meaning, as msg-bot's does.

@@ -18,6 +18,7 @@
     <string name="appearance_dark">Тёмная</string>
     <string name="theme_colour">Цвет темы</string>
     <string name="theme_colour_auto">Авто</string>
+    <string name="theme_colour_verdigris">Ярь-медянка</string>
     <string name="theme_colour_harbor">Гавань</string>
     <string name="theme_colour_lagoon">Лагуна</string>
     <string name="theme_colour_sage">Шалфей</string>

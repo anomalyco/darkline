@@ -18,6 +18,7 @@
     <string name="appearance_dark">深色</string>
     <string name="theme_colour">主题色</string>
     <string name="theme_colour_auto">自动</string>
+    <string name="theme_colour_verdigris">铜绿</string>
     <string name="theme_colour_harbor">港湾</string>
     <string name="theme_colour_lagoon">潟湖</string>
     <string name="theme_colour_sage">鼠尾草</string>

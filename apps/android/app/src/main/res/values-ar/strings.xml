@@ -18,6 +18,7 @@
     <string name="appearance_dark">داكن</string>
     <string name="theme_colour">لون السمة</string>
     <string name="theme_colour_auto">تلقائي</string>
+    <string name="theme_colour_verdigris">زنجار</string>
     <string name="theme_colour_harbor">ميناء</string>
     <string name="theme_colour_lagoon">بحيرة</string>
     <string name="theme_colour_sage">مريمية</string>

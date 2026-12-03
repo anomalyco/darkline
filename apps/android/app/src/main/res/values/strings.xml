@@ -35,6 +35,8 @@
     <string name="theme_colour">Theme colour</string>
     <!-- Both apps, that row's first choice: no colour, the text colour as now. -->
     <string name="theme_colour_auto">Auto</string>
+    <!-- Both apps, a theme colour's name (the brand's own, the green patina on copper), as a screen reader names its swatch. -->
+    <string name="theme_colour_verdigris">Verdigris</string>
     <!-- Both apps, a theme colour's name (msg-bot's palette), as a screen reader names its swatch. -->
     <string name="theme_colour_harbor">Harbor</string>
     <!-- Both apps, a theme colour's name (msg-bot's palette), as a screen reader names its swatch. -->
