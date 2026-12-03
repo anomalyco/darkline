@@ -273,7 +273,7 @@ private fun Outline(quad: FloatArray) {
 
 /**
  * The guidance pill: 36 tall, black 50% with a white 14% hairline, its text 14 Medium. With an
- * action: a 1x18 divider 12 either side, the action in Bold, its 44-tall target from the divider to
+ * action: a 1x18 divider 12 either side, the action in Bold, its 48-tall target from the divider to
  * the end. Two rows when they don't fit in [max]: the tip (two lines at most), a rule, the action.
  */
 @Composable
@@ -292,7 +292,7 @@ private fun Pill(n: Notice, max: androidx.compose.ui.unit.Dp) {
             Text(n.text, Modifier.padding(start = 16.dp, end = if (n.action == null) 16.dp else 12.dp), style = tip, maxLines = 1)
             if (n.action != null) {
                 Box(Modifier.size(1.dp, 18.dp).background(Color.White.copy(alpha = 0.3f)))
-                Box(Modifier.height(44.dp).clickable(role = Role.Button, onClick = n.onAction).padding(start = 12.dp, end = 16.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.height(48.dp).clickable(role = Role.Button, onClick = n.onAction).padding(start = 12.dp, end = 16.dp), contentAlignment = Alignment.Center) {
                     Text(n.action, style = act, maxLines = 1)
                 }
             }
@@ -301,7 +301,7 @@ private fun Pill(n: Notice, max: androidx.compose.ui.unit.Dp) {
         Column(look, horizontalAlignment = Alignment.CenterHorizontally) {
             Text(n.text, Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 8.dp), style = tip, maxLines = 2)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.2f)))
-            Box(Modifier.fillMaxWidth().height(44.dp).clickable(role = Role.Button, onClick = n.onAction), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(48.dp).clickable(role = Role.Button, onClick = n.onAction), contentAlignment = Alignment.Center) {
                 Text(n.action ?: "", style = act, maxLines = 1)
             }
         }

@@ -111,12 +111,10 @@ private fun Chip(label: String, tag: String, primary: Boolean = false, onClick: 
 @Composable
 internal fun CloseUpBar(onCloseUp: () -> Unit, onDismiss: () -> Unit, modifier: Modifier) {
     val t = LocalTokens.current
-    Surface(modifier, shape = RoundedCornerShape(26.dp), color = t.bgBase, shadowElevation = 4.dp) {
-        Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chip(stringResource(R.string.text_close_up), "text-close-up", primary = true, onClick = onCloseUp)
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) { Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = t.icon) }
-        }
+    Pill(modifier) {
+        PillAction(stringResource(R.string.text_close_up), onCloseUp, Modifier.testTag("text-close-up"))
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) { Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = t.icon) }
     }
 }
 

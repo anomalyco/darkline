@@ -8,6 +8,10 @@ struct ToolBar: View {
 
     /// The bar's and the pill's height: a 44-point target and its word, in the glass.
     static let height: CGFloat = 60
+    /// How far the items sit in from the capsule's edge, all round (DESIGN.md, Bars and pills): items
+    /// `height - 2 * inset` tall, every shape in it a capsule, so concentric with it.
+    static let inset: CGFloat = 4
+    static let item = height - 2 * inset
 
     var body: some View {
         HStack(spacing: 0) {
@@ -25,7 +29,7 @@ struct ToolBar: View {
                 BarButton(Strings.add, "plus.circle") {}
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, Self.inset)
         .frame(height: Self.height)
         .contentShape(.capsule)
         .surface(in: .capsule)
@@ -78,22 +82,22 @@ struct DrawPill: View {
                 .opacity(session.editState.canUndo ? 1 : 0)
                 .allowsHitTesting(session.editState.canUndo)
                 .accessibilityHidden(!session.editState.canUndo)
+            // An item like the rest: the items' height, a concentric capsule, in the primary style.
             Button { session.draw(false) } label: {
                 Text(Strings.done)
                     .fontWeight(.semibold)
                     .onPrimaryInk()
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 44)
+                    .padding(.horizontal, 14)
+                    .frame(height: ToolBar.item)
+                    .contentShape(.capsule)
             }
-            .buttonStyle(.glassProminent)
-            .primaryTint()
+            .buttonStyle(.plain)
+            .primaryBackground(in: .capsule)
             .fixedSize()
             .layoutPriority(1)
-            .padding(.leading, 4)
             .accessibilityIdentifier("draw-done")
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 8)
+        .padding(.horizontal, ToolBar.inset)
         .frame(height: ToolBar.height)
         .contentShape(.capsule)
         .surface(in: .capsule)
@@ -158,9 +162,10 @@ struct BarLabel<Icon: View>: View {
             }
         }
         .foregroundStyle(danger ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-        .frame(maxWidth: .infinity, minHeight: 52)
-        .background(on ? Color.primary.opacity(0.12) : .clear, in: .rect(cornerRadius: 14))
-        .contentShape(.rect)
+        .frame(maxWidth: .infinity, minHeight: ToolBar.item)
+        // While it's on, its cell's own capsule: concentric with the bar's.
+        .background(on ? Color.primary.opacity(0.12) : .clear, in: .capsule)
+        .contentShape(.capsule)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityShowsLargeContentViewer { Label { Text(title) } icon: { icon } }

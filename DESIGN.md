@@ -37,6 +37,14 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 - Destructive items go last in a menu, after a separator, in the danger colour. *(abattoir UI)*
 - One theme colour, from msg-bot's palette, fills the primary buttons and the checked switches and checkboxes, white on it; its accent marks meaning (the selection, focus, the current page, the active tool, progress). Auto, the default, keeps the text colour and Rune's blue. *(owner; msg-bot)*
 
+### Bars and pills
+
+- A floating bar or pill is one capsule, its radius half its height; one that grows changes its size, never its corners. *(hex design system; opencode-ios composer; opencode-android: a radius at most half the height)*
+- Its items sit one inset in from its edge all round (4), all one height; every shape inside is concentric, its radius the pill's less the inset, so a full-height item is a capsule too. *(hex design system: `R_inner = R_outer − inset`)*
+- Its items share its width equally (a word that doesn't fit its cell drops every item's word, never one), or keep one gap between them when they're as wide as their words. *(Material navigation bar)*
+- A selected item's highlight is its own cell's concentric capsule, the item's full height, never a smaller mark with a radius of its own. *(opencode-ios: `ConcentricRectangle` inside the glass)*
+- A trailing action (Done) is an item like the rest: the same height and inset, a concentric capsule, in the primary style (the theme colour, white on it). *(opencode-ios composer's send button; owner)*
+
 ### Words
 
 - Sentence case on buttons, menus and titles, starting with a verb; "Cancel", "Done" and "Close" are the exceptions. *(owner; abattoir UI)*
@@ -57,9 +65,9 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 
 ## Mobile
 
-- Every control has a 44 pt target, however small its icon, and an accessible label. *(abattoir UI)*
+- Every control has a 44 pt target (48 dp on Android), however small its icon, and an accessible label. *(abattoir UI; Material)*
 - Navigation uses the platform's own transition. *(abattoir Motion)*
 - A sheet follows a drag 1:1 and, on release, dismisses on a flick or past its threshold. *(abattoir Motion)*
 
 ---
-Sources: Anomaly's abattoir guides (Motion, UI); Kit's design notes; Rune's agent rules; the opencode.ai site's design rules.
+Sources: Anomaly's abattoir guides (Motion, UI); Kit's design notes; Rune's agent rules; the opencode.ai site's design rules; hex's design system (its concentric radii); the OpenCode apps (opencode-ios, opencode-android); Material's navigation bar.

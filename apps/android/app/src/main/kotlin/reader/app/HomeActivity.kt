@@ -794,6 +794,7 @@ private fun Row(r: Recent, thumb: ImageBitmap?, swiped: Boolean, onSwiped: (Bool
  */
 @Composable
 private fun RemovedPill(modifier: Modifier, text: String, millis: Int, onUndo: () -> Unit, onGone: () -> Unit) {
+    // Kept 16 from the window's sides, as every pill.
     val t = LocalTokens.current
     val context = LocalContext.current
     val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
@@ -810,8 +811,8 @@ private fun RemovedPill(modifier: Modifier, text: String, millis: Int, onUndo: (
         }
         onGone()
     }
-    Surface(
-        modifier.semantics { liveRegion = LiveRegionMode.Polite }.pointerInput(Unit) {
+    Pill(
+        modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
                     val e = awaitPointerEvent(PointerEventPass.Initial)
@@ -823,17 +824,7 @@ private fun RemovedPill(modifier: Modifier, text: String, millis: Int, onUndo: (
                 }
             }
         },
-        shape = MaterialTheme.shapes.medium,
-        color = t.bgBase,
-        border = BorderStroke(1.dp, t.border),
-    ) {
-        Box {
-            Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(text, style = MaterialTheme.typography.labelLarge, color = t.text)
-                TextButton(onClick = onUndo, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.undo), style = MaterialTheme.typography.labelLarge, color = t.text)
-                }
-            }
+        overlay = {
             // The time left along its foot, draining from the end (drawn only: no layout each frame; the pill as wide as its words).
             if (!still) {
                 Box(
@@ -844,7 +835,10 @@ private fun RemovedPill(modifier: Modifier, text: String, millis: Int, onUndo: (
                     },
                 )
             }
-        }
+        },
+    ) {
+        PillText(text)
+        PillButton(stringResource(R.string.undo), onUndo)
     }
 }
 

@@ -1442,7 +1442,7 @@ private fun PagePill(pageState: IntState, count: Int, modifier: Modifier, onClic
                 contentDescription = spoken
                 onClick(label = action) { onClick(); true }
             },
-            shape = RoundedCornerShape(6.dp),
+            shape = CAPSULE,
             color = t.bgBase,
             border = BorderStroke(1.dp, t.border),
         ) {

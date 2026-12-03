@@ -28,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -123,13 +122,13 @@ internal fun Chip(colour: Color, size: Int, ringed: Boolean) {
 }
 
 /**
- * A bar's row of 48 dp buttons: wider than the window (a phone held upright), it scrolls, the
+ * A pill's row of 48 dp buttons: wider than the window (a phone held upright), it scrolls, the
  * edge where it's cut faded rather than cut hard (DESIGN.md).
  */
 @Composable
 private fun BarRow(content: @Composable RowScope.() -> Unit) {
     val scroll = rememberScrollState()
-    Row(Modifier.fadedEdges(scroll).horizontalScroll(scroll).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+    Row(Modifier.fadedEdges(scroll).horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
 private fun Modifier.fadedEdges(s: ScrollState) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
@@ -153,14 +152,14 @@ internal fun AnnotBar(
     onSize: (Float) -> Unit = {}, typing: Boolean = false,
 ) {
     val t = LocalTokens.current
-    Surface(modifier, shape = RoundedCornerShape(10.dp), color = t.bgBase, border = BorderStroke(1.dp, t.border)) {
+    Pill(modifier) {
         BarRow {
             if (annot.restylable) {
                 val current = nearest(annot)
                 SWATCHES.forEachIndexed { i, s ->
                     val name = stringResource(s.name)
                     Box(
-                        Modifier.size(48.dp).selectable(i == current, role = Role.RadioButton) { onColour(i) }.semantics { contentDescription = name },
+                        Modifier.size(48.dp).clip(CAPSULE).selectable(i == current, role = Role.RadioButton) { onColour(i) }.semantics { contentDescription = name },
                         contentAlignment = Alignment.Center,
                     ) { Chip(s.color, 22, i == current) }
                 }
@@ -168,7 +167,7 @@ internal fun AnnotBar(
             }
             if (annot.kind == Edit.TEXT_BOX && annot.restylable) TextSize(annot.width, onSize)
             if (annot.kind == Edit.NOTE || (annot.kind == Edit.TEXT_BOX && !typing)) {
-                TextButton(onClick = onEditText, modifier = Modifier.height(48.dp), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.edit_text), color = t.text) }
+                TextButton(onClick = onEditText, modifier = Modifier.height(48.dp), shape = CAPSULE) { Text(stringResource(R.string.edit_text), color = t.text) }
             }
             if (annot.turnable) {
                 // A stamp placed here: Turn 90°, Opacity, Save to my stamps (one's own).
@@ -200,7 +199,7 @@ private fun TextSize(size: Float, onSize: (Float) -> Unit) {
     val t = LocalTokens.current
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }, modifier = Modifier.height(48.dp), shape = MaterialTheme.shapes.small) {
+        TextButton(onClick = { open = true }, modifier = Modifier.height(48.dp), shape = CAPSULE) {
             Text(stringResource(R.string.text_size) + " " + size.roundToInt(), color = t.text)
         }
         DropdownMenu(open, onDismissRequest = { open = false }, properties = PopupProperties(focusable = false), containerColor = t.bgBase, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, t.border)) {

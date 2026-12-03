@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -31,7 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -395,36 +396,36 @@ internal fun DrawPill(tool: Int, colour: Int, canUndo: Boolean, onTool: (Int) ->
     val names = DRAW_TOOLS.map { stringResource(it.third) } + listOf(stringResource(R.string.colour), stringResource(R.string.undo))
     val done = stringResource(R.string.done)
     BoxWithConstraints(modifier.widthIn(max = 480.dp).fillMaxWidth()) {
-        // Its names when each fits its cell (the pill's width less Done's), as the dock's do; else icons only.
+        // Its names, all one size, when each fits its cell (the pill's width less its insets and Done): the dock's 12, else
+        // down to 10 (as iOS's words shrink to fit); else icons only.
         val measurer = rememberTextMeasurer()
-        val named = with(LocalDensity.current) {
-            val cells = maxWidth.roundToPx() - (12 + 42).dp.roundToPx() - measurer.measure(done, TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium)).size.width
-            names.all { measurer.measure(it, TextStyle(fontSize = LABEL, fontWeight = FontWeight.Medium), maxLines = 1).size.width <= cells / names.size }
+        val style = LocalTextStyle.current
+        val words = with(LocalDensity.current) {
+            val cells = (maxWidth - PILL_INSET * 2 - 40.dp).roundToPx() - measurer.measure(done, style.merge(fontSize = 15.sp, fontWeight = FontWeight.Medium)).size.width
+            listOf(LABEL, 11.sp, 10.sp).firstOrNull { size -> names.all { measurer.measure(it, style.merge(fontSize = size, fontWeight = FontWeight.SemiBold), maxLines = 1).size.width <= cells / names.size - 8.dp.roundToPx() } }
         }
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), color = t.layer02, shadowElevation = 3.dp) {
-            Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                for ((id, icon, label) in DRAW_TOOLS) Place(icon, stringResource(label), tool == id, Role.RadioButton, named = named) { onTool(id) }
-                Box(Modifier.weight(1f)) {
-                    Row {
-                        Place(0, stringResource(R.string.colour), false, Role.Button, content = { Box(Modifier.size(20.dp).clip(CircleShape).background(SWATCHES[colour].color)) }, named = named) { colours = true }
-                    }
-                    Menu(colours, onDismissRequest = { colours = false }) {
-                        SWATCHES.forEachIndexed { i, s ->
-                            DropdownMenuItem(text = { Text(stringResource(s.name)) }, leadingIcon = { Chip(s.color, 18, i == colour) }, onClick = {
-                                colours = false
-                                onColour(i)
-                            })
-                        }
-                    }
+        val named = words != null
+        val size = words ?: LABEL
+        Pill(Modifier.fillMaxWidth(), item = PILL_TOOL) {
+            for ((id, icon, label) in DRAW_TOOLS) PillTool(icon, stringResource(label), tool == id, Role.RadioButton, named, size) { onTool(id) }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                Row {
+                    PillTool(0, stringResource(R.string.colour), false, Role.Button, named, size, content = { Box(Modifier.size(20.dp).clip(CircleShape).background(SWATCHES[colour].color)) }) { colours = true }
                 }
-                // Undo only with something to undo (as iOS's); its place kept, so the tools don't move when it comes.
-                Row(Modifier.weight(1f).alpha(if (canUndo) 1f else 0f).then(if (canUndo) Modifier else Modifier.clearAndSetSemantics {})) {
-                    Place(R.drawable.ic_undo, stringResource(R.string.undo), false, Role.Button, named = named, onClick = { if (canUndo) onUndo() })
-                }
-                Box(Modifier.padding(start = 4.dp, end = 2.dp).height(48.dp).clip(RoundedCornerShape(24.dp)).background(t.contrast).clickable(role = Role.Button, onClick = onDone).padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.done), color = t.onContrast, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Menu(colours, onDismissRequest = { colours = false }) {
+                    SWATCHES.forEachIndexed { i, s ->
+                        DropdownMenuItem(text = { Text(stringResource(s.name)) }, leadingIcon = { Chip(s.color, 18, i == colour) }, onClick = {
+                            colours = false
+                            onColour(i)
+                        })
+                    }
                 }
             }
+            // Undo only with something to undo (as iOS's); its place kept, so the tools don't move when it comes.
+            Row(Modifier.weight(1f).fillMaxHeight().alpha(if (canUndo) 1f else 0f).then(if (canUndo) Modifier else Modifier.clearAndSetSemantics {})) {
+                PillTool(R.drawable.ic_undo, stringResource(R.string.undo), false, Role.Button, named, size) { if (canUndo) onUndo() }
+            }
+            PillAction(done, onDone)
         }
     }
 }
