@@ -292,6 +292,16 @@ fn unband(b: f32, size: f32) -> f32 {
     b.signum() * (s * size / ((size - s) * 0.55) + SLACK)
 }
 
+/// Where a view is: its layout, zoom, fit, scroll and the grid's current page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub arrange: Arrange,
+    pub zoom: f32,
+    pub fit: Fit,
+    pub scroll: [f32; 2],
+    pub current: Option<usize>,
+}
+
 /// A view of a document (a pane's camera): its zoom, fit, layout, scroll, pinch and rubber band,
 /// selection and Back/Forward. A tab has one; a split of a document against itself gives it two.
 pub struct View {
@@ -323,6 +333,9 @@ pub struct View {
     pub current: Option<usize>,
     /// The layout before the grid (with its zoom and fit), where opening a page goes back to.
     pub back: Option<(Arrange, f32, Fit)>,
+    /// Where a zoom out began, and where it has left the view since: zoomed back into that
+    /// layout, untouched meanwhile, the view lands there again (`arrange::back_or_to`).
+    pub zoomed_from: Option<(Place, Place)>,
     /// Pages moving to a new layout, `flip_first` onwards; released after `flip_arm` polls,
     /// at `flip_at`.
     pub flips: Vec<Flip>,
@@ -437,6 +450,7 @@ impl View {
             r2l: None,
             current: None,
             back: None,
+            zoomed_from: None,
             flips: Vec::new(),
             flip_first: 0,
             flip_arm: 0,
@@ -455,6 +469,10 @@ impl View {
 
     pub fn zoom(&self) -> f32 {
         self.layout.zoom
+    }
+
+    pub fn place(&self) -> Place {
+        Place { arrange: self.layout.arrange, zoom: self.layout.zoom, fit: self.fit, scroll: self.scroll, current: self.current }
     }
 
     /// The zoom a fit mode gives for a viewport.
@@ -765,11 +783,13 @@ impl View {
     }
 
     /// Lay the pages out as `a` at `zoom`, keeping the content point drawn at `anchor` (view
-    /// points) where it is, or with `page`'s top at the view's when given. The pages on screen,
-    /// before or after, move from where they were drawn to their new places on `MOVE` (leaving it,
-    /// `EXIT`), picked up mid-flight at the speed they had when the last change is still moving;
-    /// Reduce Motion lands them at once (Rune does that for smoothed offsets and scales).
-    pub fn rearrange(&mut self, a: Arrange, zoom: f32, anchor: [f32; 2], page: Option<usize>, viewport: [f32; 2], scale: f32) {
+    /// points) where it is, or at `scroll`, or with `page`'s top at the view's when given. The
+    /// pages on screen, before or after, move from where they were drawn to their new places on
+    /// `MOVE` (leaving it, `EXIT`), picked up mid-flight at the speed they had when the last change
+    /// is still moving; Reduce Motion lands them at once (Rune does that for smoothed offsets and
+    /// scales).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rearrange(&mut self, a: Arrange, zoom: f32, anchor: [f32; 2], page: Option<usize>, scroll: Option<[f32; 2]>, viewport: [f32; 2], scale: f32) {
         if self.layout.len() == 0 {
             return;
         }
@@ -783,7 +803,7 @@ impl View {
         let next = Layout::arranged(self.layout.sizes.clone(), zoom.clamp(MIN_ZOOM, MAX_ZOOM), viewport, scale, a);
         let before = std::mem::replace(&mut self.layout, next);
         let nw = self.layout.to_view(at, pt);
-        self.scroll = [nw.x - anchor[0], nw.y - anchor[1]];
+        self.scroll = scroll.unwrap_or([nw.x - anchor[0], nw.y - anchor[1]]);
         self.pinch_at = None;
         self.over = [0.0, 0.0];
         self.gesture = Gesture::Idle;

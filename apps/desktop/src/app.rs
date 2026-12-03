@@ -1121,8 +1121,9 @@ impl App {
             if up { crate::reading::bigger(self) } else { crate::reading::smaller(self) }
             return;
         }
-        let Some(z) = self.tab().map(|t| t.view.zoom()) else { return };
+        let Some((z, before)) = self.tab().map(|t| (t.view.zoom(), t.view.place())) else { return };
         if crate::arrange::zoom_step(self, up) {
+            crate::arrange::zoomed(self, before, !up);
             return;
         }
         const STEPS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0];
@@ -1135,6 +1136,7 @@ impl App {
             None if !up && z > floor * 1.01 => self.fit(Fit::Page),
             None => {}
         }
+        crate::arrange::zoomed(self, before, !up);
     }
 
     pub fn fit(&mut self, fit: Fit) {
@@ -1195,8 +1197,10 @@ impl App {
         if (tab.view.pinch - 1.0).abs() < 1e-4 {
             return;
         }
+        let (before, out) = (tab.view.place(), tab.view.pinch < 1.0);
         // Past fit page, or in the grid: the nearest layout.
         if crate::arrange::land_pinch(self, anchor) {
+            crate::arrange::zoomed(self, before, out);
             return;
         }
         let Some(tab) = self.tab_mut() else { return };
@@ -1212,6 +1216,7 @@ impl App {
         crate::split::zoomed(self, z / was.max(1e-4));
         tiles::sync(self);
         self.mark_dirty();
+        crate::arrange::zoomed(self, before, out);
     }
 
     pub fn go_to_page(&mut self, page: usize, top: Option<f32>) {

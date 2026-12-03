@@ -6,7 +6,7 @@
 use reader_i18n::t;
 use crate::app::App;
 use crate::layout::Arrange;
-use crate::tab::Fit;
+use crate::tab::{Fit, Place};
 use rune::{El, Icon, Tx, col, el, row, text};
 use rune_kit::{Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl};
 
@@ -73,7 +73,7 @@ fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: O
         tab.view.back = Some((from, tab.view.layout.zoom, tab.view.fit));
     }
     let zoom = tab.view.fit_zoom_in(a, fit, viewport).unwrap_or(zoom);
-    tab.view.rearrange(a, zoom, anchor, page, viewport, scale);
+    tab.view.rearrange(a, zoom, anchor, page, None, viewport, scale);
     tab.view.fit = if a.grid() { Fit::None } else { fit };
     if a.grid() && tab.view.current.is_none() {
         tab.view.current = Some(page.unwrap_or(current));
@@ -121,10 +121,11 @@ pub fn zoom_step(s: &mut App, up: bool) -> bool {
         1 if !up && z <= single * 1.01 => to(s, 2, 0.0, Fit::Page, None, None),
         1 => return false,
         2 if z > fits(Arrange { per_row: 2, ..Arrange::default() }) * 1.01 => return false,
-        2 if up => to(s, 1, 0.0, Fit::Page, None, None),
+        2 if up => back_or_to(s, 1, None),
         2 => to(s, 4, 0.0, Fit::Page, None, None),
         16 if !up => {}
-        _ => to(s, if up { n / 2 } else { n * 2 }, 0.0, Fit::Page, None, None),
+        _ if up => back_or_to(s, n / 2, None),
+        _ => to(s, n * 2, 0.0, Fit::Page, None, None),
     }
     true
 }
@@ -158,8 +159,44 @@ pub fn land_pinch(s: &mut App, anchor: [f32; 2]) -> bool {
         2 => nearest(2, z / spread),
         _ => nearest(n, f),
     };
-    to(s, target, 0.0, Fit::Page, Some(anchor), None);
+    if f > 1.0 {
+        back_or_to(s, target, Some(anchor));
+    } else {
+        to(s, target, 0.0, Fit::Page, Some(anchor), None);
+    }
     true
+}
+
+/// A zoom step in or out, from `before`: a zoom out keeps where the first of its run began
+/// (while each step starts where the last left the view), and so does a zoom in still short of
+/// that layout; anything else forgets it.
+pub fn zoomed(s: &mut App, before: Place, out: bool) {
+    let Some(tab) = s.tab_mut() else { return };
+    let now = tab.view.place();
+    let from = tab.view.zoomed_from.filter(|(_, left)| *left == before).map(|(from, _)| from);
+    tab.view.zoomed_from = match from {
+        Some(from) if out || now.arrange.per_row > from.arrange.per_row => Some((from, now)),
+        _ if out => Some((before, now)),
+        _ => None,
+    };
+}
+
+/// Zooming in to `n` per row: back where the zoom out began when that's `n` and nothing moved
+/// the view since, else as `to` lays it out.
+fn back_or_to(s: &mut App, n: u8, anchor: Option<[f32; 2]>) {
+    let (viewport, scale) = (s.viewport, s.scale);
+    let Some(tab) = s.tab_mut() else { return };
+    let now = tab.view.place();
+    let Some((from, _)) = tab.view.zoomed_from.filter(|(from, left)| from.arrange.per_row == n && *left == now) else {
+        return to(s, n, 0.0, Fit::Page, anchor, None);
+    };
+    tab.view.rearrange(from.arrange, from.zoom, [viewport[0] * 0.5, viewport[1] * 0.5], None, Some(from.scroll), viewport, scale);
+    (tab.view.fit, tab.view.current) = (from.fit, from.current);
+    crate::tiles::sync(s);
+    s.mark_dirty();
+    if let Some(w) = &s.waker {
+        w();
+    }
 }
 
 /// A double click or Return on a grid page: the layout before the grid, at that page (a jump,
