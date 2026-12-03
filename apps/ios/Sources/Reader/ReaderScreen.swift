@@ -646,7 +646,6 @@ private struct ReplaceBar: View {
                 .textInputAutocapitalization(.never)
                 .submitLabel(.done)
                 .padding(.leading, 12)
-                .frame(minHeight: 44)
                 .accessibilityIdentifier("replace-field")
             if session.hitCount > 0 {
                 button(Strings.replaceMatch, all: false).accessibilityIdentifier("replace-one")
@@ -655,15 +654,18 @@ private struct ReplaceBar: View {
         }
         .font(.subheadline)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        // The search bar's height: items 36 high, 4 in.
+        .frame(minHeight: 36)
         .padding(4)
         .contentShape(.capsule)
         .surface(in: .capsule)
+        .padding(.horizontal, 16)
     }
 
     private func button(_ title: String, all: Bool) -> some View {
         let busy = session.replacing == all
         return Button { session.replace(all: all) } label: {
-            Text(title).fontWeight(.medium).opacity(busy ? 0 : 1).overlay { if busy { ProgressView() } }.frame(minHeight: 36)
+            Text(title).fontWeight(.medium).opacity(busy ? 0 : 1).overlay { if busy { ProgressView() } }
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
@@ -694,11 +696,11 @@ private struct ReplaceNoticePill: View {
     var body: some View {
         HStack(spacing: 4) {
             if !timed {
-                Image(systemName: "exclamationmark.triangle").padding(.leading, 12).accessibilityHidden(true)
+                Image(systemName: "exclamationmark.triangle").padding(.leading, 8).accessibilityHidden(true)
             }
             Text(notice.title)
                 .lineLimit(2)
-                .padding(.leading, timed ? 16 : 4)
+                .padding(.leading, timed ? 12 : 4)
                 .accessibilityFocused($onText)
             Spacer(minLength: 4)
             if !timed {
@@ -709,16 +711,22 @@ private struct ReplaceNoticePill: View {
                     .tint(.primary)
                     .accessibilityIdentifier("replace-details")
             }
-            StepButton(label: Strings.close, symbol: "xmark") { session.replaceNotice = nil }
-                .accessibilityIdentifier("replace-notice-close")
+            Button { session.replaceNotice = nil } label: {
+                Image(systemName: "xmark").frame(width: 36, height: 36).contentShape(.rect)
+            }
+            .foregroundStyle(.primary)
+            .accessibilityLabel(Strings.close)
+            .accessibilityIdentifier("replace-notice-close")
         }
         .font(.subheadline)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .frame(minHeight: 44)
+        // The search bar's height: items 36 high, 4 in.
+        .frame(minHeight: 36)
         .padding(4)
         .overlay(alignment: .bottom) { if timed, !reduceMotion { bar } }
         .contentShape(.capsule)
         .surface(in: .capsule)
+        .padding(.horizontal, 16)
         .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in held = true }.onEnded { _ in held = false })
         .accessibilityIdentifier("replace-notice")
         .sheet(isPresented: $detailsShown) { details }
@@ -741,8 +749,8 @@ private struct ReplaceNoticePill: View {
             }
         }
         .frame(height: 2)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 4)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 2)
         .accessibilityHidden(true)
     }
 
