@@ -698,6 +698,8 @@ private fun Row(r: Recent, thumb: ImageBitmap?, swiped: Boolean, onSwiped: (Bool
     var shift by remember { mutableFloatStateOf(0f) }
     var reveal by remember { mutableIntStateOf(0) }
     LaunchedEffect(swiped, reveal) { shift = if (swiped) reveal.toFloat() else 0f }
+    // The drag's delta is the screen's (rightward positive) in either direction, so it's mirrored here; the offset isn't
+    // (offset mirrors its x in RTL itself).
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val drag = rememberDraggableState { delta -> shift = (shift + if (rtl) delta else -delta).coerceIn(0f, reveal.toFloat()) }
     Box(Modifier.height(IntrinsicSize.Min)) {
@@ -712,7 +714,7 @@ private fun Row(r: Recent, thumb: ImageBitmap?, swiped: Boolean, onSwiped: (Bool
             }
         }
         Box(
-            Modifier.offset { IntOffset(if (rtl) shift.roundToInt() else -shift.roundToInt(), 0) }
+            Modifier.offset { IntOffset(-shift.roundToInt(), 0) }
                 // Without a Remove there's nothing to uncover: the drag still takes a sideways swipe (it's no tap or long press).
                 .draggable(drag, Orientation.Horizontal, onDragStopped = {
                     // Past half of Remove's width it stays uncovered, else covered again: at once, as everything settles.
