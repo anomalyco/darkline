@@ -1,9 +1,8 @@
 //! The document tools, one definition for every backend: `find`, and `pages`, `annotations`,
 //! `forms`, `content`, `redact` and `document`, each a group of operations chosen by `op`. A call runs on
 //! an [`EditDoc`] and the [`Document`] it was opened as (for reading what it shows now): the file's
-//! own for the CLI's `mcp`; for the app, a copy of the open document's, off its UI thread, after
-//! which the app replays the same operations ([`Done::ops`]) on the document itself as one undo
-//! step, refused if the document changed meanwhile. So both get the same operations, checks and
+//! own for the CLI's `mcp`; for the app, a copy of the open document's, off its UI thread, which
+//! then takes the document's place as one undo step, refused if the document changed meanwhile. So both get the same operations, checks and
 //! answers, and the app's window never waits for one.
 //!
 //! What a call may touch is the backend's ([`Host::path`]): files it reads (pages or images to
@@ -98,9 +97,8 @@ pub struct Done {
     pub answer: Value,
     /// The operations applied, in order; none when the document is as it was.
     pub ops: Vec<Op>,
-    /// Files added as sources (pages inserted from them), the first one becoming source
-    /// `first_source`; the operations' picks name them so.
-    pub sources: Vec<Arc<Source>>,
+    /// How many sources the document had before the call (files it added as sources, pages
+    /// inserted from them, come after).
     pub first_source: usize,
     /// What the step is called, for Undo.
     pub label: String,
@@ -334,12 +332,12 @@ pub fn call(kind: Kind, name: &str, a: &Map<String, Value>, d: &mut EditDoc, bas
         "export" => r.export(op),
         _ => Err(format!("no tool called {name}")),
     };
-    let Run { d, sources, .. } = r;
+    let Run { d, .. } = r;
     let added = d.history().len() - before;
     match answer {
         Ok(answer) => {
             let label = a.get("label").and_then(Value::as_str).map(|l| l.chars().take(80).collect()).unwrap_or_else(|| default_label(name, op));
-            Ok(Done { answer, ops: d.history()[before..].to_vec(), sources, first_source: first, label })
+            Ok(Done { answer, ops: d.history()[before..].to_vec(), first_source: first, label })
         }
         Err(e) => {
             if added > 0 {

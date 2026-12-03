@@ -350,6 +350,21 @@ pub(crate) fn apply_to(s: &mut App, i: usize, op: Op) -> Result<reader_ops::edit
     Ok(r)
 }
 
+/// Tab `i`'s edits replaced by `doc`: a copy of them with operations applied since (off the UI
+/// thread), left as applying those operations here (`apply_to`) would. The history's length
+/// before them.
+#[cfg(feature = "agents")]
+pub(crate) fn take_applied(s: &mut App, i: usize, doc: EditDoc) -> Option<usize> {
+    let ed = s.tabs.get_mut(i)?.edit.editor.as_mut()?;
+    let before = ed.doc.history().len();
+    if before < ed.saved {
+        ed.saved = usize::MAX;
+    }
+    ed.groups.retain(|g| g.end <= before);
+    ed.doc = doc;
+    Some(before)
+}
+
 /// Apply an operation to the active tab and show the result.
 pub fn apply(s: &mut App, op: Op) -> Option<reader_ops::edit::OpResult> {
     // A new edit ends the generated outline's Undo note (`bookmarks::accept` sets it after).

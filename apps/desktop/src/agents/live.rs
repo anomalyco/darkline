@@ -7,8 +7,8 @@
 //!
 //! Agents' edits are the person's: the same operations and look, one undo step a call, journaled
 //! by recovery as any edit; refused if the document changed since the agent read it (its `rev`).
-//! A document tool runs on a copy of the document's edits, and the operations it applied are
-//! then replayed on the document itself ([`Action::Apply`]), checked against the same `rev`.
+//! A document tool runs on a copy of the document's edits, which then takes the document's place
+//! ([`Action::Apply`]), checked against the same `rev`.
 
 use super::grid::Figure;
 use super::{Host, Session};
@@ -18,11 +18,11 @@ use reader_core::{CancelToken, Document, RenderRequest, SearchOptions};
 use reader_mcp::{Backend, Call, Info, Progress, Reply as McpReply, Tool};
 use reader_mcp::pdf::{self, Kind};
 use reader_ops::edit::annots::{Markup, Shape};
-use reader_ops::edit::{EditDoc, Op, Source, sign};
+use reader_ops::edit::{EditDoc, sign};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use rune::time::Instant;
 use std::time::Duration;
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -222,7 +222,7 @@ impl Live {
         let rev = if !changed {
             e.rev
         } else {
-            match ask(session, Action::Apply { doc, rev: e.rev, label: done.label, ops: done.ops, sources: done.sources, first_source: done.first_source })? {
+            match ask(session, Action::Apply { doc, rev: e.rev, label: done.label, first_source: done.first_source, after: Box::new(e.doc) })? {
                 Answer::Json(v) => v["rev"].as_u64().unwrap_or(e.rev),
                 _ => e.rev,
             }
@@ -461,8 +461,9 @@ pub(crate) enum Action {
     /// reply waits), declines, or `ForgetPassword` (timed out) takes it down.
     AskPassword { id: u64, path: PathBuf },
     ForgetPassword { id: u64 },
-    /// A document tool's operations, replayed as one step if the document is still at `rev`.
-    Apply { doc: u64, rev: u64, label: String, ops: Vec<Op>, sources: Vec<Arc<Source>>, first_source: usize },
+    /// A document tool's copy of the document's edits, its operations applied, taking the
+    /// document's place as one step if the document is still at `rev`.
+    Apply { doc: u64, rev: u64, label: String, first_source: usize, after: Box<EditDoc> },
     Undo { doc: u64 },
     /// The scan row opened for a session: into tab `doc` before page `before` (if it's at `rev`),
     /// or a new document.
@@ -744,10 +745,10 @@ pub(crate) fn run(s: &mut App, r: Request) {
             }
             Ok(Answer::Json(Value::Null))
         }
-        Action::Apply { doc, rev, label, ops, sources, first_source } => tab_index(s, doc).and_then(|i| {
+        Action::Apply { doc, rev, label, first_source, after } => tab_index(s, doc).and_then(|i| {
             claim(s, doc, &session)?;
             busy(s, doc, None, None);
-            let done = apply(s, i, rev, &label, ops, sources, first_source, &session)?;
+            let done = apply(s, i, rev, &label, first_source, *after, &session)?;
             // The edit landed: its grid rings once.
             if let Some(w) = &mut s.agents.working {
                 w.landed = Some((w.landed.map_or(0, |l| l.0.wrapping_add(1)), Instant::now()));
@@ -976,10 +977,13 @@ pub(crate) fn opened(s: &mut App) -> bool {
     true
 }
 
-/// A document tool's operations as one undo step, if the document is as the agent read it (its
-/// rev, and the files its pages come from).
-#[allow(clippy::too_many_arguments)]
-fn apply(s: &mut App, i: usize, rev: u64, label: &str, ops: Vec<Op>, sources: Vec<Arc<Source>>, first_source: usize, session: &Session) -> Result<Value, String> {
+/// A document tool's work as one undo step: `after`, the copy of the document's edits it ran on
+/// (its operations, and the files it added as sources, applied off the UI thread), takes the
+/// document's place if the document is as the agent read it (its rev, and the files its pages
+/// come from). Replaying the operations here instead set each changed paragraph or run again on
+/// the UI thread: an agent's replace of 87 matches in attention.pdf (60 operations) held the
+/// window 840–880 ms; the swap takes under 0.1 ms.
+fn apply(s: &mut App, i: usize, rev: u64, label: &str, first_source: usize, after: EditDoc, session: &Session) -> Result<Value, String> {
     let doc = s.tabs[i].id;
     let now = s.tabs[i].edit.rev();
     let changed = || format!("the document changed since you read it (its rev is now {now}); look again");
@@ -990,24 +994,7 @@ fn apply(s: &mut App, i: usize, rev: u64, label: &str, ops: Vec<Op>, sources: Ve
     if ed.doc.source_count() != first_source {
         return Err(changed());
     }
-    for src in sources {
-        ed.doc.add_source(src);
-    }
-    let before = ed.doc.history().len();
-    for op in ops {
-        if let Err(e) = crate::edit::apply_to(s, i, op) {
-            // All or nothing: what this call added goes again.
-            if let Some(ed) = s.tabs[i].edit.editor.as_mut() {
-                let added = ed.doc.history().len() - before;
-                if added > 0 {
-                    let _ = ed.doc.undo_many(added);
-                    ed.doc.forget_redo();
-                }
-            }
-            crate::edit::show(s, i);
-            return Err(e);
-        }
-    }
+    let before = crate::edit::take_applied(s, i, after).ok_or("no editor")?;
     let ed = s.tabs[i].edit.editor.as_mut().ok_or("no editor")?;
     ed.join(before);
     let end = ed.doc.history().len();
