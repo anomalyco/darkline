@@ -325,6 +325,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let foot = if drawing.is_some() { 76.0 } else { 12.0 };
     over.extend(drawing);
     over.extend(crate::chrome::find_bar(app, k));
+    over.extend(crate::edit::replace::toast(app, k));
     if let Some(tab) = app.tab()
         && let Some(doc) = &tab.doc
     {

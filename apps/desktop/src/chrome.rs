@@ -686,15 +686,18 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .on_edit(|s: &mut App| &mut s.search_edit)
         .on_input_change(|s: &mut App, _tx: &mut Tx| {
             let q = s.search_edit.text.clone();
-            s.edit.rp.note.clear();
+            crate::edit::replace::dismiss(s);
             s.start_search(q);
         });
+    // The replace row's chevron first, where the build has replace.
+    let chevron = crate::edit::replace::chevron(s, k);
     let find = row()
         .h(32.0)
-        .pl(10.0)
+        .pl(if chevron.is_some() { 4.0 } else { 10.0 })
         .pr(4.0)
         .gap(6.0)
         .center_y()
+        .children(chevron)
         .child(icon(&ic::MAGNIFYING_GLASS, 14.0).color(c.icon_muted))
         .child(input)
         .child(row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate()))

@@ -41,6 +41,34 @@ replace-match = Sostituisci
 replace-all = Sostituisci tutto
 replace-done = Sostituite: { $count }
 replace-refused = Non sostituite: { $count }
+replace-toggle = Sostituisci
+replace-menu = Sostituisci…
+replace-show-details = Mostra dettagli
+replace-hide-details = Nascondi dettagli
+replace-skipped-layout = { $count ->
+    [one] { $count } occorrenza non si è potuta sostituire senza cambiare l’impaginazione della sua riga
+   *[other] { $count } occorrenze non si sono potute sostituire senza cambiare l’impaginazione delle loro righe
+}
+replace-skipped-lines = { $count ->
+    [one] { $count } occorrenza occupa due righe
+   *[other] { $count } occorrenze occupano due righe
+}
+replace-skipped-styles = { $count ->
+    [one] { $count } occorrenza mescola stili di testo
+   *[other] { $count } occorrenze mescolano stili di testo
+}
+replace-skipped-text = { $count ->
+    [one] { $count } occorrenza è in un testo che non si può ancora modificare
+   *[other] { $count } occorrenze sono in un testo che non si può ancora modificare
+}
+replace-skipped-other = { $count ->
+    [one] { $count } occorrenza non si è potuta sostituire in modo pulito
+   *[other] { $count } occorrenze non si sono potute sostituire in modo pulito
+}
+replace-pages = { $count ->
+    [one] pagina { $pages }
+   *[other] pagine { $pages }
+}
 outline = Indice
 add-bookmark = Aggiungi segnalibro
 generate-outline = Genera indice

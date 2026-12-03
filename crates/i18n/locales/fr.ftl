@@ -41,6 +41,34 @@ replace-match = Remplacer
 replace-all = Tout remplacer
 replace-done = Remplacées : { $count }
 replace-refused = Non remplacées : { $count }
+replace-toggle = Remplacer
+replace-menu = Remplacer…
+replace-show-details = Afficher les détails
+replace-hide-details = Masquer les détails
+replace-skipped-layout = { $count ->
+    [one] { $count } occurrence n’a pas pu être remplacée sans modifier la mise en page de sa ligne
+   *[other] { $count } occurrences n’ont pas pu être remplacées sans modifier la mise en page de leurs lignes
+}
+replace-skipped-lines = { $count ->
+    [one] { $count } occurrence s’étend sur deux lignes
+   *[other] { $count } occurrences s’étendent sur deux lignes
+}
+replace-skipped-styles = { $count ->
+    [one] { $count } occurrence mêle plusieurs styles de texte
+   *[other] { $count } occurrences mêlent plusieurs styles de texte
+}
+replace-skipped-text = { $count ->
+    [one] { $count } occurrence se trouve dans un texte qu’on ne peut pas encore modifier
+   *[other] { $count } occurrences se trouvent dans un texte qu’on ne peut pas encore modifier
+}
+replace-skipped-other = { $count ->
+    [one] { $count } occurrence n’a pas pu être remplacée proprement
+   *[other] { $count } occurrences n’ont pas pu être remplacées proprement
+}
+replace-pages = { $count ->
+    [one] page { $pages }
+   *[other] pages { $pages }
+}
 outline = Plan
 add-bookmark = Ajouter un signet
 generate-outline = Générer le plan

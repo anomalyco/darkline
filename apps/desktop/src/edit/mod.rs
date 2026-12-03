@@ -160,6 +160,7 @@ pub struct Edit {
     /// Crop mode and the Page Size dialog.
     pub cr: crop::State,
     /// The find bar's replace field, and what the last replace did.
+    #[cfg(feature = "agents")]
     pub rp: replace::State,
     /// The keyboard is on the page sidebar's thumbnails (Select All selects pages there).
     pub pages_focused: bool,

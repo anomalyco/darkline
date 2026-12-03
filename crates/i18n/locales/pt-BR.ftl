@@ -41,6 +41,34 @@ replace-match = Substituir
 replace-all = Substituir tudo
 replace-done = Substituídas: { $count }
 replace-refused = Não substituídas: { $count }
+replace-toggle = Substituir
+replace-menu = Substituir…
+replace-show-details = Mostrar detalhes
+replace-hide-details = Ocultar detalhes
+replace-skipped-layout = { $count ->
+    [one] { $count } ocorrência não pôde ser substituída sem mudar o layout da linha
+   *[other] { $count } ocorrências não puderam ser substituídas sem mudar o layout das linhas
+}
+replace-skipped-lines = { $count ->
+    [one] { $count } ocorrência ocupa duas linhas
+   *[other] { $count } ocorrências ocupam duas linhas
+}
+replace-skipped-styles = { $count ->
+    [one] { $count } ocorrência mistura estilos de texto
+   *[other] { $count } ocorrências misturam estilos de texto
+}
+replace-skipped-text = { $count ->
+    [one] { $count } ocorrência está em um texto que ainda não pode ser editado
+   *[other] { $count } ocorrências estão em um texto que ainda não pode ser editado
+}
+replace-skipped-other = { $count ->
+    [one] { $count } ocorrência não pôde ser substituída de forma limpa
+   *[other] { $count } ocorrências não puderam ser substituídas de forma limpa
+}
+replace-pages = { $count ->
+    [one] página { $pages }
+   *[other] páginas { $pages }
+}
 outline = Tópicos
 add-bookmark = Adicionar favorito
 generate-outline = Gerar tópicos

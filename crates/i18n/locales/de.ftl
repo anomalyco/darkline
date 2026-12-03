@@ -41,6 +41,34 @@ replace-match = Ersetzen
 replace-all = Alle ersetzen
 replace-done = Ersetzt: { $count }
 replace-refused = Nicht ersetzt: { $count }
+replace-toggle = Ersetzen
+replace-menu = Ersetzen …
+replace-show-details = Details zeigen
+replace-hide-details = Details ausblenden
+replace-skipped-layout = { $count ->
+    [one] { $count } Treffer ließ sich nicht ersetzen, ohne das Layout seiner Zeile zu ändern
+   *[other] { $count } Treffer ließen sich nicht ersetzen, ohne das Layout ihrer Zeilen zu ändern
+}
+replace-skipped-lines = { $count ->
+    [one] { $count } Treffer reicht über zwei Zeilen
+   *[other] { $count } Treffer reichen über zwei Zeilen
+}
+replace-skipped-styles = { $count ->
+    [one] { $count } Treffer mischt Textstile
+   *[other] { $count } Treffer mischen Textstile
+}
+replace-skipped-text = { $count ->
+    [one] { $count } Treffer steht in Text, der sich noch nicht bearbeiten lässt
+   *[other] { $count } Treffer stehen in Text, der sich noch nicht bearbeiten lässt
+}
+replace-skipped-other = { $count ->
+    [one] { $count } Treffer ließ sich nicht sauber ersetzen
+   *[other] { $count } Treffer ließen sich nicht sauber ersetzen
+}
+replace-pages = { $count ->
+    [one] Seite { $pages }
+   *[other] Seiten { $pages }
+}
 outline = Gliederung
 add-bookmark = Lesezeichen hinzufügen
 generate-outline = Gliederung erstellen

@@ -574,6 +574,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= s.drain_search();
     changed |= crate::print::poll(s, tx);
     changed |= crate::about::poll(s, now, tx);
+    changed |= crate::edit::replace::tick(s, tx);
     let recognised = crate::ocr::finished(s);
     if !recognised.is_empty() {
         changed = true;

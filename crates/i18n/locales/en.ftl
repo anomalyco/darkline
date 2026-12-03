@@ -87,6 +87,44 @@ replace-all = Replace all
 replace-done = Replaced { $count }
 # The find bar after a replace, after "Replaced 3 ·": how many matches couldn't be replaced; each reason follows on its own line.
 replace-refused = { $count } not replaced
+# The find bar's chevron at the start of the find field: shows or hides the replace field (its tooltip and label).
+replace-toggle = Replace
+# Edit menu item and its shortcut: opens the find bar with its replace field.
+replace-menu = Replace…
+# The replace toast's button: lists why matches weren't replaced, by reason, with their pages.
+replace-show-details = Show details
+# The replace toast's button once the reasons show: hides them.
+replace-hide-details = Hide details
+# The replace toast's details, a reason: replacing these matches would have moved the rest of their line.
+replace-skipped-layout = { $count ->
+    [one] { $count } match couldn’t be replaced without changing its line’s layout
+   *[other] { $count } matches couldn’t be replaced without changing their lines’ layout
+}
+# The replace toast's details, a reason: these matches start on one line and end on the next.
+replace-skipped-lines = { $count ->
+    [one] { $count } match runs across two lines
+   *[other] { $count } matches run across two lines
+}
+# The replace toast's details, a reason: these matches are partly in one text style, partly in another (bold and regular, two fonts).
+replace-skipped-styles = { $count ->
+    [one] { $count } match mixes text styles
+   *[other] { $count } matches mix text styles
+}
+# The replace toast's details, a reason: these matches are in text the editor can't change yet (turned, right-to-left, an unusual font).
+replace-skipped-text = { $count ->
+    [one] { $count } match is in text that can’t be edited yet
+   *[other] { $count } matches are in text that can’t be edited yet
+}
+# The replace toast's details, a reason: these matches couldn't be replaced for another reason.
+replace-skipped-other = { $count ->
+    [one] { $count } match couldn’t be replaced cleanly
+   *[other] { $count } matches couldn’t be replaced cleanly
+}
+# The replace toast's details, after a reason and " · ": the pages those matches are on ("pages 4, 5").
+replace-pages = { $count ->
+    [one] page { $pages }
+   *[other] pages { $pages }
+}
 # The sidebar's outline (bookmarks) panel: its heading and the segmented control's choice.
 outline = Outline
 # Tooltip and Bookmarks menu item.

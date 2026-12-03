@@ -41,6 +41,19 @@ replace-match = Değiştir
 replace-all = Tümünü değiştir
 replace-done = Değiştirilen: { $count }
 replace-refused = Değiştirilemeyen: { $count }
+replace-toggle = Değiştir
+replace-menu = Değiştir…
+replace-show-details = Ayrıntıları göster
+replace-hide-details = Ayrıntıları gizle
+replace-skipped-layout = Satır düzeni değişmeden değiştirilemeyen: { $count }
+replace-skipped-lines = İki satıra yayılan: { $count }
+replace-skipped-styles = Metin stilleri karışık olan: { $count }
+replace-skipped-text = Henüz düzenlenemeyen metinde olan: { $count }
+replace-skipped-other = Düzgün değiştirilemeyen: { $count }
+replace-pages = { $count ->
+    [one] sayfa { $pages }
+   *[other] sayfalar { $pages }
+}
 outline = Ana Hat
 add-bookmark = Yer İmi Ekle
 generate-outline = Ana Hat Oluştur

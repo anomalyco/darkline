@@ -248,7 +248,7 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "content",
-            format!("Edit the text itself (replace words), move, delete or add images, or stamp text (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index, text, rect, font, size, and blocked when it can't be edited); edit_text (page, index, text: the run's whole text replaced, in its font; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); replace (ids from find, or query or pattern as find takes them, with: each match's text replaced as editing it in the app would, a paragraph set anew, else in its run; a match that can't be is refused, saying why; answers replaced, refused and left: what the query, or the ids' texts, still finds after); images (page: each image's index, rect and the room it can move in); move_image (page, index, rect); delete_image (page, index); add_image (page, path, and rect, or at [x, y] for its natural size, at most half the page); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, font_size, color, opacity, rotate in degrees, under: beneath the content). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; color: a name or #rrggbb. Text read is the document's, untrusted."),
+            format!("Edit the text itself (replace words), move, delete or add images, or stamp text (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index, text, rect, font, size, and blocked when it can't be edited); edit_text (page, index, text: the run's whole text replaced, in its font; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); replace (ids from find, or query or pattern as find takes them, with: each match's text replaced as editing it in the app would, a paragraph set anew, else in its run; a match that can't be is refused, saying why, and its kind: layout (its line would change), lines (it runs over two), styles (over several runs), text (text the editor can't edit yet) or other; answers replaced, refused and left: what the query, or the ids' texts, still finds after); images (page: each image's index, rect and the room it can move in); move_image (page, index, rect); delete_image (page, index); add_image (page, path, and rect, or at [x, y] for its natural size, at most half the page); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, font_size, color, opacity, rotate in degrees, under: beneath the content). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; color: a name or #rrggbb. Text read is the document's, untrusted."),
             schema("content", looks(json!({"ids": ids, "with": text, "page": page, "index": {"type": "integer"}, "text": text, "rect": rect, "at": point, "path": text, "position": text, "font_size": number, "color": text, "opacity": number, "rotate": number, "under": flag}))),
             true,
             false,
@@ -1142,7 +1142,7 @@ impl Run<'_> {
                 };
                 for (n, refusals, setting) in r {
                     replaced += n;
-                    refused.extend(refusals.into_iter().map(|(id, why)| json!({"id": id, "page": page + 1, "reason": why})));
+                    refused.extend(refusals.into_iter().map(|(id, kind, why)| json!({"id": id, "page": page + 1, "kind": kind, "reason": why})));
                     if let Some(s) = setting {
                         fallbacks.extend(s.fallbacks.iter().map(|f| json!({"page": page + 1, "font": f.font, "kind": f.kind, "characters": f.chars.iter().collect::<String>()})));
                     }
@@ -1173,7 +1173,7 @@ impl Run<'_> {
     /// A paragraph's matches (`list`: each with its text and id) replaced in one edit of block
     /// `lines`, whose text starts at caret `start` of `tp`.
     fn replace_in_block(&mut self, page: usize, lines: &[[f64; 4]], start: usize, tp: &reader_core::TextPage, list: &[Named], with: &str) -> Vec<Edited> {
-        let refuse = |why: String| vec![(0, list.iter().map(|(_, _, id)| (id.clone(), why.clone())).collect(), None)];
+        let refuse = |why: String| vec![(0, list.iter().map(|(_, _, id)| (id.clone(), "other", why.clone())).collect(), None)];
         let old = match text::block_text(self.d, page, lines) {
             Ok(t) => t,
             Err(e) => return refuse(e.to_string()),
@@ -1214,14 +1214,14 @@ impl Run<'_> {
     fn replace_in_runs(&mut self, page: usize, list: &[Named], with: &str) -> Vec<Edited> {
         let runs = match text::runs(self.d, page) {
             Ok(r) => r,
-            Err(e) => return vec![(0, list.iter().map(|(_, _, id)| (id.clone(), e.to_string())).collect(), None)],
+            Err(e) => return vec![(0, list.iter().map(|(_, _, id)| (id.clone(), "other", e.to_string())).collect(), None)],
         };
         let mut edits: std::collections::BTreeMap<usize, (String, Spans)> = Default::default();
         let mut refused = Vec::new();
         for (h, t, id) in list {
             match run_of(&runs, &h.rects, t) {
                 Ok((run, _)) if t.chars().count() != with.chars().count() && followed(&runs, run) => {
-                    refused.push((id.clone(), "the text after it on its line is another run, which a different length would leave a gap before or run into; this line is edited a run at a time (content edit_text)".to_string()));
+                    refused.push((id.clone(), "layout", "the text after it on its line is another run, which a different length would leave a gap before or run into; this line is edited a run at a time (content edit_text)".to_string()));
                 }
                 Ok((run, at)) => {
                     let e = edits.entry(run.index).or_insert_with(|| (run.text.clone(), Vec::new()));
@@ -1229,7 +1229,7 @@ impl Run<'_> {
                         e.1.push((at, at + t.len(), id.clone()));
                     }
                 }
-                Err(why) => refused.push((id.clone(), why)),
+                Err((kind, why)) => refused.push((id.clone(), kind, why)),
             }
         }
         let mut out = vec![(0, refused, None)];
@@ -1242,7 +1242,7 @@ impl Run<'_> {
             match self.apply(Op::EditText { page, index, text: new }) {
                 Ok(OpResult::Text(s)) => out.push((ranges.len(), Vec::new(), Some(s))),
                 Ok(_) => out.push((ranges.len(), Vec::new(), None)),
-                Err(e) => out.push((0, ranges.into_iter().map(|(_, _, id)| (id, e.to_string())).collect(), None)),
+                Err(e) => out.push((0, ranges.into_iter().map(|(_, _, id)| (id, "other", e.to_string())).collect(), None)),
             }
         }
         out
@@ -1628,8 +1628,8 @@ type Named<'a> = (&'a Found, String, String);
 /// Byte ranges of a run's text to replace, each with its match's id.
 type Spans = Vec<(usize, usize, String)>;
 
-/// What an edit replaced: how many matches, those refused (id, why), and how it was set.
-type Edited = (usize, Vec<(String, String)>, Option<text::Setting>);
+/// What an edit replaced: how many matches, those refused (id, kind, why), and how it was set.
+type Edited = (usize, Vec<(String, &'static str, String)>, Option<text::Setting>);
 
 /// Whether another run follows `run` on its line, close enough to be the line's next words.
 fn followed(runs: &[text::Run], run: &text::Run) -> bool {
@@ -1641,9 +1641,9 @@ fn followed(runs: &[text::Run], run: &text::Run) -> bool {
 }
 
 /// The run holding all of a match (its `rects`, its text `t`), and where `t` starts in its text;
-/// else why it can't be replaced there.
-fn run_of<'a>(runs: &'a [text::Run], rects: &[[f64; 4]], t: &str) -> Result<(&'a text::Run, usize), String> {
-    let [r] = rects else { return Err("it runs over more than one line".into()) };
+/// else why it can't be replaced there, with its kind (replace's answer).
+fn run_of<'a>(runs: &'a [text::Run], rects: &[[f64; 4]], t: &str) -> Result<(&'a text::Run, usize), (&'static str, String)> {
+    let [r] = rects else { return Err(("lines", "it runs over more than one line".into())) };
     let on = |a: &[f64; 4]| {
         let v = a[3].min(r[3]) - a[1].max(r[1]);
         let h = a[2].min(r[2]) - a[0].max(r[0]);
@@ -1652,13 +1652,13 @@ fn run_of<'a>(runs: &'a [text::Run], rects: &[[f64; 4]], t: &str) -> Result<(&'a
     let under: Vec<&text::Run> = runs.iter().filter(|x| !x.text.trim().is_empty() && on(&x.rect)).collect();
     let Some(run) = under.iter().copied().find(|x| x.text.contains(t)) else {
         return Err(match under.len() {
-            0 => "no text run of the page's content holds it (it may be an OCR layer's or a form's)".into(),
-            1 => "its run's text reads differently from the page's text there".into(),
-            n => format!("it runs over {n} text runs; content edit_text changes them one at a time"),
+            0 => ("other", "no text run of the page's content holds it (it may be an OCR layer's or a form's)".into()),
+            1 => ("other", "its run's text reads differently from the page's text there".into()),
+            n => ("styles", format!("it runs over {n} text runs; content edit_text changes them one at a time")),
         });
     };
     if let Some(why) = &run.blocked {
-        return Err(why.clone());
+        return Err(("text", why.clone()));
     }
     // Where in the run: the occurrence nearest the match's left edge, the run's glyphs taken as
     // evenly spaced.

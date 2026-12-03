@@ -432,7 +432,7 @@ pub fn open_search(s: &mut App, tx: &mut Tx) {
 
 pub fn close_search(s: &mut App) {
     s.search_open = false;
-    s.edit.rp.note.clear();
+    crate::edit::replace::dismiss(s);
     if let Some(tab) = s.tab_mut() {
         tab.search.stop();
         tab.search = Default::default();
@@ -608,6 +608,8 @@ fn table() -> Vec<Command> {
         plain("Edit", msg::ADD_IMAGE, crate::edit::picture::add_dialog).after_standard().tool("image", &ic::PHOTO),
         separator("Edit").after_standard(),
         item("Edit", msg::FIND_MENU, same("mod+f"), open_search).after_standard().doc(),
+        // Off macOS Ctrl+H is Reading mode's (below); Ctrl+Shift+F, free, instead.
+        item("Edit", msg::REPLACE_MENU, per("cmd+alt+f", "ctrl+shift+f", "ctrl+shift+f"), crate::edit::replace::toggle).after_standard().doc().needs(Needs::Agents),
         item("Edit", msg::FIND_NEXT, per("mod+g", "f3", "ctrl+g"), |s, _| s.next_hit(true)).after_standard().doc(),
         item("Edit", msg::FIND_PREVIOUS, per("mod+shift+g", "shift+f3", "ctrl+shift+g"), |s, _| s.next_hit(false)).after_standard().doc(),
         // Destructive items last, after a separator (DESIGN.md). ⌫ while pages are selected, in

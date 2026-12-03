@@ -41,6 +41,34 @@ replace-match = Reemplazar
 replace-all = Reemplazar todo
 replace-done = Reemplazadas: { $count }
 replace-refused = Sin reemplazar: { $count }
+replace-toggle = Reemplazar
+replace-menu = Reemplazar…
+replace-show-details = Mostrar detalles
+replace-hide-details = Ocultar detalles
+replace-skipped-layout = { $count ->
+    [one] { $count } coincidencia no se pudo reemplazar sin cambiar el diseño de su línea
+   *[other] { $count } coincidencias no se pudieron reemplazar sin cambiar el diseño de sus líneas
+}
+replace-skipped-lines = { $count ->
+    [one] { $count } coincidencia ocupa dos líneas
+   *[other] { $count } coincidencias ocupan dos líneas
+}
+replace-skipped-styles = { $count ->
+    [one] { $count } coincidencia mezcla estilos de texto
+   *[other] { $count } coincidencias mezclan estilos de texto
+}
+replace-skipped-text = { $count ->
+    [one] { $count } coincidencia está en texto que aún no se puede editar
+   *[other] { $count } coincidencias están en texto que aún no se puede editar
+}
+replace-skipped-other = { $count ->
+    [one] { $count } coincidencia no se pudo reemplazar limpiamente
+   *[other] { $count } coincidencias no se pudieron reemplazar limpiamente
+}
+replace-pages = { $count ->
+    [one] página { $pages }
+   *[other] páginas { $pages }
+}
 outline = Esquema
 add-bookmark = Añadir marcador
 generate-outline = Generar esquema
