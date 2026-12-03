@@ -1240,12 +1240,7 @@ impl App {
             && let Some(q) = self.tab().map(|t| t.search.query.clone())
             && !q.trim().is_empty()
         {
-            let current = self.tab().and_then(|t| t.search.current);
             self.start_search(q);
-            if let Some(t) = self.tab_mut() {
-                t.search.current = None;
-                let _ = current;
-            }
         }
     }
 
@@ -1315,7 +1310,7 @@ impl App {
         let Some(tab) = self.tab_mut() else { return };
         let from = tab.view.current_page(viewport);
         tab.search.stop();
-        tab.search = crate::tab::Search::new(query.clone());
+        let shown = std::mem::replace(&mut tab.search, crate::tab::Search::new(query.clone()));
         let Some(doc) = tab.doc.clone() else { return };
         if query.trim().is_empty() {
             return;
@@ -1358,6 +1353,9 @@ impl App {
             .expect("spawn search resolve");
             tab.search.resolve = Some(lane);
         }
+        // The last query's hits, count and buttons stay until this one has something to show.
+        let next = std::mem::replace(&mut tab.search, shown);
+        tab.search.next = Some((Box::new(next), Instant::now()));
         // Matches on all cores, from the page on screen on, streamed in order.
         crate::background::spawn("search", move || {
                 reader_core::memtag::set(reader_core::memtag::Tag::Index);
@@ -1398,13 +1396,28 @@ impl App {
 
     fn drain_search(&mut self) -> bool {
         let Some(tab) = self.tab_mut() else { return false };
-        let Some(rx) = &tab.search.rx else { return false };
+        let search = tab.search.next.as_ref().map_or(&tab.search, |(next, _)| &**next);
+        let Some(rx) = &search.rx else { return false };
         let mut msgs = Vec::new();
         while let Ok(m) = rx.try_recv() {
             msgs.push(m);
         }
         if msgs.is_empty() {
             return false;
+        }
+        // A new query's results replace the last one's in one frame, once it has a page of
+        // matches or is done, or after 150 ms (DESIGN.md: keep the current view while the next
+        // gets ready). Cleared when it started, the frame before its first page showed no hits,
+        // no count and the find bar without its buttons: a flash on every keystroke. Progress
+        // dropped meanwhile is cumulative; the next one carries it.
+        if let Some((_, at)) = &tab.search.next
+            && at.elapsed() < Duration::from_millis(150)
+            && !msgs.iter().any(|m| matches!(m, SearchMsg::Page(_) | SearchMsg::Done))
+        {
+            return false;
+        }
+        if let Some((next, _)) = tab.search.next.take() {
+            tab.search = *next;
         }
         let vis = tab.view.vis.first..=tab.view.vis.last;
         let mut first_page = false;

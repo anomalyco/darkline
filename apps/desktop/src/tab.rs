@@ -162,6 +162,8 @@ pub struct Search {
     pub rx: Option<Receiver<SearchMsg>>,
     pub resolve: Option<crate::background::Lane<usize>>,
     pub done: bool,
+    /// A new query's search, and when it started, while this one stays shown (`App::drain_search`).
+    pub next: Option<(Box<Search>, Instant)>,
 }
 
 impl Search {
@@ -218,6 +220,9 @@ impl Search {
         }
         self.rx = None;
         self.resolve = None;
+        if let Some((mut next, _)) = self.next.take() {
+            next.stop();
+        }
     }
 }
 
