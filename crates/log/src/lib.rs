@@ -105,7 +105,12 @@ pub fn init(cfg: Config) {
     // `log` records (Rune, wgpu): warnings and errors only, unless the environment asks for
     // more, so their debug lines stay a level check.
     let most = if pinned.is_some() { tracing_log::log::LevelFilter::Trace } else { tracing_log::log::LevelFilter::Warn };
-    let _ = tracing_log::LogTracer::builder().with_max_level(most).init();
+    // This thread's sentinel now, so it's destroyed with the rest at exit (one first touched after
+    // that would be made anew).
+    LIVE.with(|_| ());
+    if tracing_log::log::set_boxed_logger(Box::new(FromLog(tracing_log::LogTracer::new()))).is_ok() {
+        tracing_log::log::set_max_level(most);
+    }
     log_panics();
     let _ = STATE.set(State { filter: handle, targets: cfg.targets, pinned: pinned.is_some(), file: path });
     if env.is_some() && pinned.is_none() {
@@ -218,6 +223,37 @@ fn log_panics() {
         }
         report(info);
     }));
+}
+
+thread_local! {
+    /// Destroyed with the thread's other thread-locals, the fmt layers' buffer among them.
+    static LIVE: Live = const { Live };
+}
+
+struct Live;
+
+impl Drop for Live {
+    fn drop(&mut self) {}
+}
+
+/// `log` records on to tracing while the thread's thread-locals live. Exit handlers run after the
+/// exiting thread's are destroyed, and a driver's can still log: NVIDIA's GLX library destroys
+/// its EGL contexts there, and wgpu's EGL debug callback (debug builds) logs the error. The fmt
+/// layer's buffer is gone by then; a panic there aborted every debug run on Linux at its exit.
+struct FromLog(tracing_log::LogTracer);
+
+impl tracing_log::log::Log for FromLog {
+    fn enabled(&self, metadata: &tracing_log::log::Metadata<'_>) -> bool {
+        self.0.enabled(metadata)
+    }
+    fn log(&self, record: &tracing_log::log::Record<'_>) {
+        if LIVE.try_with(|_| ()).is_ok() {
+            self.0.log(record);
+        }
+    }
+    fn flush(&self) {
+        self.0.flush();
+    }
 }
 
 /// The file layer's writer: each event's line goes to the log's thread.
