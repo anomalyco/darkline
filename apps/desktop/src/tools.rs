@@ -61,32 +61,55 @@ fn items(s: &App) -> Vec<&'static Command> {
     own.unwrap_or_else(|| DEFAULT.to_vec()).into_iter().filter_map(commands::tool).collect()
 }
 
-/// The toolbar's ends and a tool's button with and without its words, about as wide as they draw
-/// (a 28 pt button, 2 apart; words about 7 pt a letter, figures 8, inside 50 of a labelled
-/// button's padding and icon): what fits is worked out from these without reading the layout
-/// back. The group sits in the middle, so it has what's left of twice the wider end.
-fn tool_w(e: &Command, labels: bool) -> f32 {
+/// The toolbar's ends and a tool's button with and without its words, as wide as they draw (a
+/// 28 pt button, 2 apart; a labelled one its words in its type, its padding and icon): what fits
+/// is worked out from these without reading the layout back. The group sits in the middle, so it
+/// has what's left of twice the wider end.
+fn tool_w(k: &Kit, e: &Command, labels: bool) -> f32 {
     // Highlight, Draw, Sign and Stamp have an 18 pt ▾.
     let arrow = if matches!(e.tool, Some(("highlight" | "draw" | "sign" | "stamps", _))) { 20.0 } else { 0.0 };
-    arrow + if labels { 52.0 + label(e).chars().count() as f32 * 7.0 } else { 30.0 }
+    arrow + if labels { button_w(k, label(e), true) + 2.0 } else { 30.0 }
 }
 
-/// The wider of the toolbar's ends with the group's words or without: the sidebar, page and
-/// Read buttons on the left; page layout, zoom, Find and ⋯ on the right (chrome::toolbar).
-fn end_w(s: &App, labels: bool) -> f32 {
+/// A large ghost button's width with these words (rune-kit's `Button`): the words in the
+/// interface's type, its padding, and its icon and the gap after it.
+fn button_w(k: &Kit, words: &str, icon: bool) -> f32 {
+    let m = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(k)).get(ControlSize::Large);
+    let words = rune::text::measure(words, &[], k.ty.ui.features(crate::chrome::TNUM), None).0.ceil();
+    words + 2.0 * m.padding_x + if icon { m.icon + 6.0 } else { 0.0 }
+}
+
+/// The toolbar's ends with the group's words or without: the sidebar, page and Read buttons on
+/// the left; page layout, zoom, Find, Notes and ⋯ on the right (chrome::toolbar).
+fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
     let narrow = crate::chrome::narrow_frame(s);
-    let figures = |n: usize| 28.0 + n as f32 * 8.0;
-    let pages = s.tab().map_or(1, |t| t.view.layout.len()).to_string().len();
-    let zoom = s.tab().map_or(4, |t| format!("{:.0}%", t.view.zoom() * 100.0).len());
+    let n = s.tab().map_or(1, |t| t.view.layout.len());
+    let zoom = s.tab().map_or(1.0, |t| t.view.zoom());
     let read = match (narrow, labels) {
         (true, _) => 0.0,
-        (false, true) => 52.0 + t::reading_read().chars().count() as f32 * 7.0,
+        (false, true) => button_w(k, t::reading_read(), true) + 2.0,
         (false, false) => 30.0,
     };
-    let lead = 6.0 + 30.0 + figures(2 * pages + 3) + 2.0 + read;
-    // Page layout, Find and ⋯, with zoom out and in when there's room; the zoom between.
+    let lead = 6.0 + 30.0 + button_w(k, &format!("{n} / {n}"), false) + 2.0 + read;
+    // Page layout, Find and ⋯, with zoom out and in and Notes when there's room; the zoom between.
+    let notes = match crate::edit::notes::count(s) {
+        _ if narrow => 0.0,
+        0 => button_w(k, "", true) + 2.0,
+        c => button_w(k, &c.to_string(), true) + 2.0,
+    };
     let buttons = if narrow { 3.0 } else { 5.0 };
-    let trail = buttons * 30.0 + figures(zoom).max(56.0) + 2.0 + 6.0;
+    let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
+    let trail = buttons * 30.0 + button_w(k, &pct, false).max(56.0) + 2.0 + notes + 6.0;
+    (lead, trail)
+}
+
+/// The trailing end's width: it keeps it, so the leading end gives way before it does.
+pub fn trail_w(s: &App, k: &Kit) -> f32 {
+    ends(s, k, false).1
+}
+
+fn end_w(s: &App, k: &Kit, labels: bool) -> f32 {
+    let (lead, trail) = ends(s, k, labels);
     lead.max(trail)
 }
 
@@ -96,20 +119,20 @@ fn label(e: &Command) -> &'static str {
 
 /// How the group fits the toolbar now: with words or not, and how many tools before the rest
 /// go into ⋯.
-fn fit(s: &App, tools: &[&'static Command]) -> (bool, usize) {
+fn fit(s: &App, k: &Kit, tools: &[&'static Command]) -> (bool, usize) {
     // Before the first layout the width isn't known: everything, until it is.
     if s.canvas[0] <= 0.0 {
         return (!s.hide_labels, tools.len());
     }
-    let room = |labels: bool| s.canvas[0] - 2.0 * end_w(s, labels) - 16.0;
-    let all = |labels: bool| tools.iter().map(|e| tool_w(e, labels)).sum::<f32>();
+    let room = |labels: bool| s.canvas[0] - 2.0 * end_w(s, k, labels) - 16.0;
+    let all = |labels: bool| tools.iter().map(|e| tool_w(k, e, labels)).sum::<f32>();
     if !s.hide_labels && all(true) <= room(true) {
         return (true, tools.len());
     }
     let room = room(false);
     let mut used = 0.0;
     let n = tools.iter().take_while(|e| {
-        used += tool_w(e, false);
+        used += tool_w(k, e, false);
         used <= room
     }).count();
     (false, n)
@@ -117,8 +140,8 @@ fn fit(s: &App, tools: &[&'static Command]) -> (bool, usize) {
 
 /// Whether the toolbar's buttons show their words now: Reading mode's follows the group's,
 /// in reading mode too (where the group isn't shown), so it keeps its width as it toggles.
-pub fn labels(s: &App) -> bool {
-    fit(s, &items(s)).0
+pub fn labels(s: &App, k: &Kit) -> bool {
+    fit(s, k, &items(s)).0
 }
 
 /// What the toolbar's tool runs: the command, but Highlight makes the mark its ▾ picked.
@@ -219,7 +242,7 @@ pub fn group(s: &App, k: &Kit) -> (El, Vec<&'static Command>) {
         let r = row().key("tool-group").padding(2.0).radius(9.0).border(1.0, k.c.border_strong).child(edit_row(s, k));
         return (r, Vec::new());
     }
-    let (labels, n) = fit(s, &tools);
+    let (labels, n) = fit(s, k, &tools);
     let g = row().key("tool-group").gap(2.0).center_y().children(tools[..n].iter().map(|e| tool_button(s, k, e, labels)));
     (g, tools[n..].to_vec())
 }
@@ -259,8 +282,17 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         });
         m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) }).separator();
     }
-    // Show notes, checked while markers show (the menu bar can't check an item).
+    // Show notes, checked while markers show (the menu bar can't check an item); before it the
+    // notes' list, when a narrow toolbar has no room for its button.
     if s.tab().is_some_and(|t| t.doc.is_some()) {
+        if crate::chrome::narrow_frame(s) {
+            let keys = crate::keymap::label("notes");
+            let i = MenuItem::new(t::notes()).key("more-notes").icon(&ic::COMMENT).checked(s.edit.nt.open).on_select(|s: &mut App| {
+                s.custom.menu = None;
+                crate::edit::notes::toggle(s);
+            });
+            m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) });
+        }
         let keys = crate::keymap::label("show-notes");
         let i = MenuItem::new(t::show_notes()).key("more-show-notes").icon(&ic::COMMENT).checked(crate::edit::notes::markers_on()).on_select(|s: &mut App| {
             s.custom.menu = None;

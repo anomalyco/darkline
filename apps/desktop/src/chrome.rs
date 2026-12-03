@@ -127,7 +127,7 @@ pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool) -> [f32; 2] {
     [window.0 - side, window.1 - TITLEBAR_H - INSET - TOOLBAR_H - row - INSET]
 }
 
-/// Below this frame width the toolbar drops zoom − and +.
+/// Below this frame width the toolbar drops zoom − and +, Reading mode and Notes (into ⋯).
 const NARROW: f32 = 380.0;
 
 /// The row a mode puts under the toolbar (Crop's, scanning's), its hairline included.
@@ -386,7 +386,7 @@ pub fn goto_field(s: &App, k: &Kit) -> El {
         .focus_return("page")
 }
 
-/// A frame too narrow for the toolbar's zoom − and + and Reading mode's button (in ⋯ then).
+/// A frame too narrow for the toolbar's zoom − and +, Reading mode's button and Notes (in ⋯ then).
 pub fn narrow_frame(s: &App) -> bool {
     s.canvas[0] > 0.0 && s.canvas[0] < NARROW
 }
@@ -397,10 +397,12 @@ pub fn narrow_frame(s: &App) -> bool {
 pub fn toolbar(s: &App, k: &Kit) -> El {
     let c = &k.c;
     // A narrow frame (a small window with the sidebar open) drops zoom − and + (the zoom's menu
-    // and ⌘− ⌘+ stay), and the page number gives way before Find and ⋯ do.
+    // and ⌘− ⌘+ stay) and Notes (in ⋯), and the page number gives way before Find and ⋯ do.
     let narrow = narrow_frame(s);
     // The ends share what the group leaves, so the group sits in the middle.
     // The leading end clips what doesn't fit; its padding keeps a focused control's ring inside.
+    // The trailing end keeps its buttons' width (`tools::trail_w`): at `w(0)` its least width
+    // is none, and its buttons would spill back over the group and the page.
     let mut lead = row().gap(2.0).center_y().w(0.0).grow(1.0).shrink().min_w(0.0).py(4.0).pl(4.0).clip_soft(0.0);
     let mut trail = row().gap(2.0).center_y().w(0.0).grow(1.0).justify_end();
     let mut group = None;
@@ -438,7 +440,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         }
         // Reading mode, beside where the pages are.
         if !narrow {
-            lead = lead.child(crate::reading::view::toggle(s, k, crate::tools::labels(s)));
+            lead = lead.child(crate::reading::view::toggle(s, k, crate::tools::labels(s, k)));
         }
         // "Saved 14:32" after a save, until the next edit (recovery.rs).
         lead = lead.children(crate::recovery::receipt(s, k));
@@ -449,7 +451,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         if reading {
             trail = trail.child(crate::reading::view::aa_button(s, k));
         } else {
-        trail = trail.child(crate::arrange::button(s, k));
+        trail = trail.min_w(crate::tools::trail_w(s, k)).child(crate::arrange::button(s, k));
         if !narrow {
             trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(k).key("zoom-out").preserve_focus_on_press(true));
         }
@@ -482,7 +484,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .key("find").preserve_focus_on_press(true),
             );
         // Notes, with how many there are; the list opens only when asked for.
-        if !reading {
+        if !reading && !narrow {
             let n = crate::edit::notes::count(s);
             let notes = Button::new(if n > 0 { n.to_string() } else { String::new() })
                 .variant(ButtonVariant::GhostMuted)
