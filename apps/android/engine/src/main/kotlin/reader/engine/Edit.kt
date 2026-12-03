@@ -279,6 +279,22 @@ class Edit private constructor(private var handle: Long) : Closeable {
         }
     }
 
+    /** What a replace did: how many matches it replaced, and those it didn't, each with its page and why, in kind (Native.REFUSED_*). */
+    class Replaced(val replaced: Int, val refused: List<Refusal>)
+
+    class Refusal(val page: Int, val kind: Int)
+
+    /**
+     * [query]'s matches, as search finds them, replaced with [with] as the desktop does (a paragraph set anew, else the
+     * match's run; refused, with its kind, what can't be edited cleanly), one undo step: every match, or with [hit] only it.
+     */
+    fun replace(query: String, hit: SearchHit?, with: String): Pair<Change, Replaced?> {
+        val a = Native.editReplace(handle, query, Document.SEARCH_IGNORE_DIACRITICS, hit?.page ?: -1, hit?.start ?: 0, hit?.end ?: 0, with)
+        val status = if (a == null) Native.lastStatus() else 0
+        val r = a?.takeIf { it.size >= 2 }?.let { v -> Replaced(v[0], List(minOf(v[1], (v.size - 2) / 4)) { i -> Refusal(v[2 + i * 4], v[5 + i * 4]) }) }
+        return change(status) to r
+    }
+
     /** Sets [run] to [text], one undo step: status [UNSUPPORTED] (nothing changed) for a character no font has; how it was set. */
     fun setText(run: TextRun, text: String): Pair<Change, TextSetting?> {
         val s = Native.editSetText(handle, run.page, run.index, text)

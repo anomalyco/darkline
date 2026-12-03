@@ -288,7 +288,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         private const val SIZES_EXACT = 0x10000 // reader_page_sizes' result when every size is exact
         private const val STATUS_PASSWORD_NEEDED = 10 // READER_STATUS_PASSWORD_NEEDED
         private const val STATUS_PASSWORD_WRONG = 11 // READER_STATUS_PASSWORD_WRONG
-        private const val SEARCH_IGNORE_DIACRITICS = 4
+        internal const val SEARCH_IGNORE_DIACRITICS = 4
 
         // Record sizes in bytes (crates/ffi/include/reader.h).
         private const val CHAR = 40 // codepoint, line, quad[8]

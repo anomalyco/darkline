@@ -87,6 +87,20 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     @Immutable
     data class Search(val query: String = "", val hits: List<SearchHit> = emptyList(), val current: Int = -1, val done: Boolean = true)
 
+    /** What a replace did, over the bars until it goes: how many were replaced, and why the rest weren't, by kind. */
+    @Immutable
+    data class ReplaceNotice(val id: Long, val replaced: Int, val refused: Int, val kinds: List<Skipped>)
+
+    /** Matches a replace refused for one reason (Native.REFUSED_*): how many, and their pages (0-based). */
+    @Immutable
+    data class Skipped(val kind: Int, val count: Int, val pages: List<Int>)
+
+    private val _replaceNotice = MutableStateFlow<ReplaceNotice?>(null)
+    val replaceNotice: StateFlow<ReplaceNotice?> = _replaceNotice
+    /** A replace running: of every match (true) or the current one (false). */
+    private val _replacing = MutableStateFlow<Boolean?>(null)
+    val replacing: StateFlow<Boolean?> = _replacing
+
     private val _state = MutableStateFlow<State>(State.Opening)
     val state: StateFlow<State> = _state
     private val _search = MutableStateFlow(Search())
@@ -393,6 +407,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
      */
     fun search(query: String, from: Int) {
         searchJob?.cancel()
+        if (query != _search.value.query) _replaceNotice.value = null
         val q = query.trim()
         _search.value = Search(query, done = q.isEmpty())
         val d = doc ?: return
@@ -471,6 +486,37 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     fun closeSearch() {
         searchJob?.cancel()
         _search.value = Search()
+        _replaceNotice.value = null
+    }
+
+    /**
+     * The current match ([all]: every match) replaced with [with], as the desktop's find bar does, one undo step; then the
+     * search again, from the replaced match's page, and what it did said ([replaceNotice]).
+     */
+    fun replace(all: Boolean, with: String) {
+        val s = _search.value
+        val q = s.query.trim()
+        if (q.isEmpty() || _replacing.value != null) return
+        val hit = if (all) null else s.hits.getOrNull(s.current) ?: return
+        var done: Edit.Replaced? = null
+        _replacing.value = all
+        change({ e -> e.replace(q, hit, with).let { (c, r) -> done = r; c } }) { c ->
+            _replacing.value = null
+            val r = done ?: return@change
+            if (c?.ok != true) return@change
+            val kinds = mutableListOf<Skipped>()
+            for (x in r.refused) {
+                val i = kinds.indexOfFirst { it.kind == x.kind }
+                if (i < 0) kinds += Skipped(x.kind, 1, listOf(x.page))
+                else kinds[i] = kinds[i].let { k -> k.copy(count = k.count + 1, pages = if (x.page in k.pages) k.pages else k.pages + x.page) }
+            }
+            _replaceNotice.value = ReplaceNotice(System.nanoTime(), r.replaced, r.refused.size, kinds)
+            search(s.query, hit?.page ?: s.hits.getOrNull(s.current)?.page ?: 0)
+        }
+    }
+
+    fun dismissReplace() {
+        _replaceNotice.value = null
     }
 
     fun trim(level: Int) {

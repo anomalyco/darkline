@@ -60,6 +60,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -168,6 +169,7 @@ import reader.app.ui.Menu
 import reader.app.ui.MenuCaption
 import reader.app.ui.MenuDivider
 import reader.app.ui.MenuRow
+import reader.app.ui.NeutralButton
 import reader.app.ui.mainButtonColors
 import reader.app.ui.rememberOpenSheet
 import reader.engine.Annot
@@ -386,6 +388,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         }
     }
     var searching by rememberSaveable { mutableStateOf(false) }
+    // The replace row under the search field (its chevron, Ctrl+Shift+F), for the session, and the text matches become.
+    var replaceShown by rememberSaveable { mutableStateOf(false) }
+    val replacement = rememberTextFieldState()
+    val replaceNotice by model.replaceNotice.collectAsStateWithLifecycle()
+    val replacing by model.replacing.collectAsStateWithLifecycle()
     var contents by rememberSaveable { mutableStateOf(false) }
     // Reading mode (remembered per document), its Aa panel and its Contents.
     val reading = remember(model.uri) { Reading(context, model.uri?.toString()) }
@@ -782,6 +789,13 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             val ctrl = e.isCtrlPressed
             when {
                 ctrl && e.keyCode == KeyEvent.KEYCODE_H -> toggleReading()
+                // Replace…, the desktop's key off the Mac (Ctrl+H is Reading mode's); again with the row open, it closes it.
+                ctrl && e.isShiftPressed && e.keyCode == KeyEvent.KEYCODE_F -> if (edits != null) {
+                    if (searching && replaceShown) replaceShown = false else {
+                        searching = true
+                        replaceShown = true
+                    }
+                }
                 ctrl && e.keyCode == KeyEvent.KEYCODE_F -> searching = true
                 ctrl && e.keyCode == KeyEvent.KEYCODE_G -> model.step(if (e.isShiftPressed) -1 else 1)
                 ctrl && e.keyCode in ZOOM_IN -> if (reading.on) stepText(1) else view?.zoomBy(1.25f)
@@ -1067,7 +1081,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 SearchBar(search, focusField = searchKey == 0, onClose = {
                                     searching = false
                                     model.closeSearch()
-                                }, onQuery = { model.search(it, pageState.intValue) }, onStep = model::step, onList = { matches = true })
+                                }, onQuery = { model.search(it, pageState.intValue) }, onStep = model::step, onList = { matches = true },
+                                    replaceShown = replaceShown, onReplaceToggle = if (edits != null) ({ replaceShown = !replaceShown }) else null)
+                            }
+                            if (replaceShown && edits != null) {
+                                ReplaceRow(replacement, hits = search.hits.isNotEmpty(), replacing) { all -> model.replace(all, replacement.text.toString()) }
                             }
                         } else if (chrome) {
                             // The contents' button where the dock's Pages isn't, or it shows the pane beside the pages.
@@ -1270,6 +1288,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 hint?.let { h -> Box(Modifier.fillMaxWidth().padding(top = with(density) { top.toDp() } + 12.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) { ToolHint(stringResource(h), Modifier) } }
                 // After scanned pages were added: how many, and the way back (one step).
                 added?.let { a -> AddedPill(a.count, above.padding(bottom = 56.dp + dockGap), onUndo = model::undoScans) }
+                // What a replace did, while the search shows.
+                replaceNotice?.let { n -> if (searching) ReplaceNoticePill(n, above.padding(bottom = 56.dp + dockGap), onClose = model::dismissReplace) }
             }
             if (tabletop) {
                 Spacer(Modifier.height(with(density) { hinge!!.bounds.height.toDp() }))
@@ -1543,7 +1563,7 @@ private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: ((
 }
 
 @Composable
-private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: () -> Unit, onQuery: (String) -> Unit, onStep: (Int) -> Unit, onList: () -> Unit) {
+private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: () -> Unit, onQuery: (String) -> Unit, onStep: (Int) -> Unit, onList: () -> Unit, replaceShown: Boolean = false, onReplaceToggle: (() -> Unit)? = null) {
     val t = LocalTokens.current
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1555,6 +1575,8 @@ private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: 
     }
     Row(Modifier.fillMaxWidth().height(LocalBar.current).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         BarIcon(R.drawable.ic_arrow_left, stringResource(R.string.close_search), onClose)
+        // The replace row's chevron before the field, as the desktop's find bar, where the document can be edited.
+        onReplaceToggle?.let { BarIcon(if (replaceShown) R.drawable.ic_chevron_down else R.drawable.ic_r_chevron_right, stringResource(R.string.replace_toggle), it) }
         val hint = stringResource(R.string.search_hint)
         BasicTextField(
             state = text,
@@ -1593,6 +1615,37 @@ private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: 
         if (search.hits.isNotEmpty()) {
             BarIcon(R.drawable.ic_chevron_up, stringResource(R.string.previous_match)) { onStep(-1) }
             BarIcon(R.drawable.ic_chevron_down, stringResource(R.string.next_match)) { onStep(1) }
+        }
+    }
+}
+
+/**
+ * The replace row under the search bar while its chevron is open: the text matches become, under the search field, and once
+ * there's a match, Replace and Replace all at its end, the app's neutral buttons, one height.
+ */
+@Composable
+private fun ReplaceRow(text: TextFieldState, hits: Boolean, replacing: Boolean?, onReplace: (Boolean) -> Unit) {
+    val t = LocalTokens.current
+    val hint = stringResource(R.string.replace_with)
+    // Its field under the search field: past the bar's inset, back and the chevron (48 each), and the field's own 4.
+    Row(Modifier.fillMaxWidth().height(LocalBar.current).padding(start = 4.dp + 48.dp * 2 + 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicTextField(
+            state = text,
+            modifier = Modifier.weight(1f).semantics { contentDescription = hint },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = t.text),
+            cursorBrush = SolidColor(t.accent),
+            decorator = { field ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (text.text.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyLarge, color = t.textMuted)
+                    field()
+                }
+            },
+        )
+        // No greyed-out buttons: they show once there's a match. A second press waits for the first.
+        if (hits) {
+            NeutralButton(stringResource(R.string.replace_match), { if (replacing == null) onReplace(false) })
+            NeutralButton(stringResource(R.string.replace_all), { if (replacing == null) onReplace(true) })
         }
     }
 }
