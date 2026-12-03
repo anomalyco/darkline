@@ -1291,7 +1291,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 // After scanned pages were added: how many, and the way back (one step).
                 added?.let { a -> AddedPill(a.count, above.padding(bottom = 56.dp + dockGap), onUndo = model::undoScans) }
                 // What a replace did, while the search shows.
-                replaceNotice?.let { n -> if (searching) ReplaceNoticePill(n, above.padding(bottom = 56.dp + dockGap), onClose = model::dismissReplace) }
+                replaceNotice?.let { n -> if (searching) key(n.id) { ReplaceNoticePill(n, above.padding(bottom = 56.dp + dockGap), onClose = model::dismissReplace) } }
             }
             if (tabletop) {
                 Spacer(Modifier.height(with(density) { hinge!!.bounds.height.toDp() }))

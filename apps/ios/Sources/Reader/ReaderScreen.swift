@@ -162,7 +162,7 @@ struct ReaderScreen: View {
                 } else {
                     if session.searchShown, session.searched {
                         // What a replace did, the replace row (its chevron opens it), then the count.
-                        if let n = session.replaceNotice { ReplaceNoticePill(notice: n, session: session).frame(maxWidth: 640) }
+                        if let n = session.replaceNotice { ReplaceNoticePill(notice: n, session: session).frame(maxWidth: 640).id(n.id) }
                         if session.replaceShown, session.editing != nil { ReplaceBar(session: session).frame(maxWidth: 640) }
                         SearchBar(session: session)
                     }
@@ -723,7 +723,11 @@ private struct ReplaceNoticePill: View {
         // The search bar's height: items 36 high, 4 in.
         .frame(minHeight: 36)
         .padding(4)
-        .overlay(alignment: .bottom) { if timed, !reduceMotion { bar } }
+        .overlay(alignment: .bottom) {
+            if timed, !reduceMotion {
+                Drain(life: Self.life, paused: paused) { paused ? left : max(left - Date.now.timeIntervalSince(since), 0) }
+            }
+        }
         .contentShape(.capsule)
         .surface(in: .capsule)
         .padding(.horizontal, 16)
@@ -738,20 +742,6 @@ private struct ReplaceNoticePill: View {
             try? await Task.sleep(for: .seconds(left))
             if !Task.isCancelled, session.replaceNotice?.id == notice.id { session.replaceNotice = nil }
         }
-    }
-
-    /// What's left of its time, draining linearly (still while it's paused).
-    private var bar: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: paused)) { context in
-            let remaining = paused ? left : max(left - context.date.timeIntervalSince(since), 0)
-            GeometryReader { g in
-                Capsule().fill(Color(.accent)).frame(width: g.size.width * remaining / Self.life, height: 2)
-            }
-        }
-        .frame(height: 2)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 2)
-        .accessibilityHidden(true)
     }
 
     /// Why matches weren't replaced, a line a reason.
