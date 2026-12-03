@@ -146,7 +146,7 @@
 //!     // data: direct; width 0: a PNG or JPEG file, else RGBA pixels
 //!     external fun editAddSignatureImage(edit: Long, page: Int, x0: Float, y0: Float, x1: Float, y1: Float, data: ByteBuffer, width: Int, height: Int): Int
 //!     // camera scanning: scan*, editInsertScan, detector*, ocr* (Native.kt)
-//!     // content: editTextRuns, runs*, editSetText, editTextBlocks, textBlocks*,
+//!     // content: editTextRuns, runs*, editSetText, editReplace, editTextBlocks, textBlocks*,
 //!     // paragraph*, editSetParagraph, editCloseUp, editPageImages, editImageAt,
 //!     // editMoveImage, editDeleteImage, editAddImage, editRotatePages, editSetPages, editExtractPages,
 //!     // editAddStamp, editInsertBlankPage, editInsertFile
@@ -1609,6 +1609,33 @@ extern "system" fn edit_set_text(env: *mut JNIEnv, _: jclass, e: jlong, page: ji
     })
 }
 
+/// Replace a query's matches (reader_edit_replace): every match, or with `page` 0 or more the one at
+/// `start`..`end` there. A Java array the caller owns: how many were replaced, how many refused,
+/// then each refusal's page, start, end and kind; null on a failure (its status kept).
+#[allow(clippy::too_many_arguments)]
+extern "system" fn edit_replace(env: *mut JNIEnv, _: jclass, e: jlong, query: jstring, flags: jint, page: jint, start: jint, end: jint, with: jstring) -> jobject {
+    guard(ptr::null_mut(), || unsafe {
+        let (Some(q), Some(w)) = (string(env, query), string(env, with)) else {
+            status(ReaderStatus::InvalidArgument);
+            return ptr::null_mut();
+        };
+        let (mut n, mut count) = (0u32, 0usize);
+        let mut v = vec![ReaderRefusal::default(); 2000];
+        if status(reader_edit_replace(ed(e), c_string(&q).as_ptr(), flags as u32, page, start.max(0) as u32, end.max(0) as u32, c_string(&w).as_ptr(), &mut n, v.as_mut_ptr(), v.len(), &mut count, ptr::null_mut())) != 0 {
+            return ptr::null_mut();
+        }
+        let mut ints = vec![n as jint, count as jint];
+        for r in v.iter().take(count.min(v.len())) {
+            ints.extend([r.page as jint, r.start as jint, r.end as jint, r.kind as jint]);
+        }
+        let a = (**env).NewIntArray.unwrap()(env, ints.len() as jint);
+        if !a.is_null() {
+            (**env).SetIntArrayRegion.unwrap()(env, a, 0, ints.len() as jint, ints.as_ptr());
+        }
+        a
+    })
+}
+
 // ---- Paragraphs of a page's text (src/edit/paragraph.rs) ----
 
 /// Rectangles from a float array of x0, y0, x1, y1 each.
@@ -2187,6 +2214,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"runsStrings", c"(J)Ljava/nio/ByteBuffer;", runs_strings as *mut c_void),
             method(c"runsFree", c"(J)V", runs_free as *mut c_void),
             method(c"editSetText", c"(JIILjava/lang/String;)[B", edit_set_text as *mut c_void),
+            method(c"editReplace", c"(JLjava/lang/String;IIIILjava/lang/String;)[I", edit_replace as *mut c_void),
             method(c"editTextBlocks", c"(JI[F)J", edit_text_blocks as *mut c_void),
             method(c"textBlocksItems", c"(J)Ljava/nio/ByteBuffer;", text_blocks_items as *mut c_void),
             method(c"textBlocksLines", c"(J)Ljava/nio/ByteBuffer;", text_blocks_lines as *mut c_void),

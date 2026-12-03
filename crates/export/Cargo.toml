@@ -26,6 +26,9 @@ json = ["dep:serde_json"]
 docx = ["dep:zip", "dep:png"]
 # Excel (.xlsx): the tables as worksheets, through rust_xlsxwriter.
 xlsx = ["dep:rust_xlsxwriter"]
+# Replacing matches' text in place (`replace`), through reader-ops' edits: the agents', the
+# desktop's and the phones' replace.
+edit = ["dep:reader-ops"]
 
 [dependencies]
 reader-core = { path = "../core", default-features = false }

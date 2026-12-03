@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 32
+    const val ABI = 33
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -30,6 +30,12 @@ object Native {
     const val IMAGE_JPEG = 1
     const val IMAGE_JP2 = 2
     const val IMAGE_PNG = 3
+    /** [editReplace]'s refusals' kinds (READER_REFUSED_*). */
+    const val REFUSED_OTHER = 0
+    const val REFUSED_LAYOUT = 1
+    const val REFUSED_LINES = 2
+    const val REFUSED_STYLES = 3
+    const val REFUSED_TEXT = 4
 
     init {
         System.loadLibrary(BuildConfig.NATIVE_LIB)
@@ -296,6 +302,8 @@ object Native {
     external fun runsFree(runs: Long)
     /** Sets run index to text, one undo step: its ReaderTextSetting, or null ([lastStatus] UNSUPPORTED: a character no font has; nothing changed). */
     external fun editSetText(edit: Long, page: Int, index: Int, text: String): ByteArray?
+    /** Replace [query]'s matches (SEARCH_* [flags]) with [with], one undo step: every match, or with [page] 0 or more the one at [start]..[end] there. Replaced, refused, then each refusal's page, start, end and kind (REFUSED_*); null on a failure. */
+    external fun editReplace(edit: Long, query: String, flags: Int, page: Int, start: Int, end: Int, with: String): IntArray?
     // Paragraphs (crates/ffi/src/edit/paragraph.rs). Records: ReaderTextBlock, ReaderRect,
     // ReaderParagraphInfo, ReaderParagraphCaret, ReaderCloseUp.
     /** The page's blocks, as reading mode tells them; manual: kind (READER_BLOCK_SPLIT 0, JOIN 1), x, y each, or null: textBlocksItems, textBlocksLines, textBlocksStrings, textBlocksFree. */

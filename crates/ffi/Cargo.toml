@@ -34,7 +34,7 @@ png = "0.18"
 # page detector; drafts' manifests; PP-OCR's model files checked (the versions reader-ops uses).
 reader-scan = { path = "../scan", features = ["pdf"] }
 # Reflow (reader_flow): a window of pages flowed, as JSON (reader.flow/1).
-reader-export = { path = "../export", features = ["json", "docx", "xlsx"] }
+reader-export = { path = "../export", features = ["json", "docx", "xlsx", "edit"] }
 serde_json = "1"
 sha2 = "0.11"
 

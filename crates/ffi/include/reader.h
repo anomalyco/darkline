@@ -33,7 +33,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 32
+#define READER_ABI_VERSION 33
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -253,6 +253,31 @@
  * Turned to any angle about its centre (reader_edit_turn_stamp).
  */
 #define READER_ANNOT_TURNABLE 8
+
+/**
+ * Why a match wasn't replaced, in kind (ReaderRefusal::kind).
+ */
+#define READER_REFUSED_OTHER 0
+
+/**
+ * Its line would change: another run follows it there.
+ */
+#define READER_REFUSED_LAYOUT 1
+
+/**
+ * It runs over more than one line.
+ */
+#define READER_REFUSED_LINES 2
+
+/**
+ * It runs over several runs (styles, fonts).
+ */
+#define READER_REFUSED_STYLES 3
+
+/**
+ * Its text can't be edited yet (turned, right to left, an unusual font).
+ */
+#define READER_REFUSED_TEXT 4
 
 /**
  * Stamp positions (reader_edit_add_stamp), the desktop's Stamp: at an edge or a corner of the
@@ -863,6 +888,17 @@ typedef struct ReaderTextSetting {
    */
   uint32_t refused;
 } ReaderTextSetting;
+
+/**
+ * A match reader_edit_replace didn't replace: its page, its caret range there (as reader_search
+ * gives a hit's) and why, in kind (READER_REFUSED_*).
+ */
+typedef struct ReaderRefusal {
+  uint32_t page;
+  uint32_t start;
+  uint32_t end;
+  uint32_t kind;
+} ReaderRefusal;
 
 /**
  * An image a page draws.
@@ -1984,6 +2020,29 @@ enum ReaderStatus reader_edit_set_text(struct ReaderEdit *edit,
                                        const char *text,
                                        struct ReaderTextSetting *setting,
                                        struct ReaderEditState *state);
+
+/**
+ * Replace `query`'s matches (UTF-8, with READER_SEARCH_* `flags`) with `with` (UTF-8), as the
+ * desktop's find bar and agents do (reader-export's replace: a paragraph set anew, else the
+ * match's run; refused, with its kind, what can't be edited cleanly): every match in the
+ * document, or with `page` 0 or more only the match at caret range `start`..`end` of that page
+ * (a hit as reader_search gives it). One undo step. `replaced` (may be null) is how many were;
+ * the matches refused, up to `capacity` of them, go into `refused` (may be null), and how many
+ * there were into `refused_count` (may be null). READER_STATUS_INVALID_ARGUMENT, nothing changed:
+ * no match, or more than 2,000.
+ */
+enum ReaderStatus reader_edit_replace(struct ReaderEdit *edit,
+                                      const char *query,
+                                      uint32_t flags,
+                                      int32_t page,
+                                      uint32_t start,
+                                      uint32_t end,
+                                      const char *with,
+                                      uint32_t *replaced,
+                                      struct ReaderRefusal *refused,
+                                      size_t capacity,
+                                      size_t *refused_count,
+                                      struct ReaderEditState *state);
 
 /**
  * The images page `page` draws, in drawing order (the topmost last): up to `capacity` copied into

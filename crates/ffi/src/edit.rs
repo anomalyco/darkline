@@ -460,6 +460,20 @@ impl Session {
         Ok(results)
     }
 
+    /// The operations the session's document took since its history was `before` long (applied to
+    /// it directly, as a replace's are), as one undo step.
+    pub(crate) fn adopt(&mut self, before: usize) {
+        let ops = self.doc.history()[before..].to_vec();
+        if ops.is_empty() {
+            return;
+        }
+        let damage: Vec<ReaderDirty> = ops.iter().flat_map(|o| self.damage(o)).collect();
+        self.added = None;
+        self.steps.push(Step { ops: ops.len(), dirty: damage.clone(), resized: false });
+        self.undone.clear();
+        self.changed(damage, false);
+    }
+
     /// After a change: what moved, the journal, the revision.
     fn changed(&mut self, damage: Vec<ReaderDirty>, resized: bool) {
         let picks = self.doc.picks();

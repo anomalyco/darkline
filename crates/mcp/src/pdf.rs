@@ -11,6 +11,7 @@
 
 use crate::Tool;
 use reader_core::{CancelToken, Document, FindEvent, FindRequest, PageMatches, Pattern, Query, SearchOptions};
+use reader_export::replace;
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, forms, outline, page_images, picture, redact, sign, text};
@@ -1102,53 +1103,25 @@ impl Run<'_> {
         let with = self.str("with").ok_or("replace needs with: the text each match becomes")?.chars().take(4000).collect::<String>();
         let view = self.view()?;
         let (hits, query) = self.targets(&view, "replace")?;
-        if hits.is_empty() || hits.len() > MAX_ITEMS * 4 {
-            return Err(format!("replace needs ids from find, or a query or pattern that's found: 1 to {} matches", MAX_ITEMS * 4));
+        if hits.is_empty() || hits.len() > replace::MOST {
+            return Err(format!("replace needs ids from find, or a query or pattern that's found: 1 to {} matches", replace::MOST));
         }
         let rev = self.revision();
-        let cancel = CancelToken::new();
-        let pass = reader_export::Pass::sample(&view, &cancel).map_err(|e| e.to_string())?;
-        let mut refused = Vec::new();
-        let mut replaced = 0;
-        let mut fallbacks = Vec::new();
         let mut texts = Vec::new();
-        let mut pages: Vec<usize> = hits.iter().map(|h| h.page).collect();
-        pages.dedup();
-        for page in pages {
-            let tp = view.text_page(page).map_err(|e| e.to_string())?;
-            let found = reader_export::text_blocks(&view, page, &pass, &cancel).map_err(|e| e.to_string())?;
-            let lines: Vec<(Vec<[f64; 4]>, Option<String>)> = found.iter().map(|b| (b.lines.iter().map(|l| rect64(&l.rect)).collect(), b.line_only().map(str::to_string))).collect();
-            let blocks = text::page_blocks(self.d, page, lines, &[]).map_err(|e| e.to_string())?;
-            // Each match's unit: its paragraph (a block's index), or its line (its top), its runs
-            // edited together (their matches' places read before any of them changes).
-            let mut units: Vec<(f64, Option<usize>, Vec<Named>)> = Vec::new();
-            for h in hits.iter().filter(|h| h.page == page) {
-                let t = tp.text_range(h.start..h.end);
-                texts.push((page, t.clone()));
-                let id = match_id(rev, page, h.start, h.end);
-                let within = found.iter().position(|b| b.lines.first().zip(b.lines.last()).is_some_and(|(f, l)| f.chars.start <= h.start && h.end <= l.chars.end));
-                let block = within.filter(|&k| blocks[k].why.is_none());
-                let top = block.map_or(h.rects.first().map_or(0.0, |r| r[1]), |k| blocks[k].rect[1]);
-                match units.iter_mut().find(|u| u.1 == block && (block.is_some() || (u.0 - top).abs() < 1.0)) {
-                    Some(u) => u.2.push((h, t, id)),
-                    None => units.push((top, block, vec![(h, t, id)])),
-                }
-            }
-            units.sort_by(|a, b| b.0.total_cmp(&a.0));
-            for (_, block, list) in units {
-                let r = match block {
-                    Some(k) => self.replace_in_block(page, &blocks[k].lines, found[k].lines[0].chars.start, &tp, &list, &with),
-                    None => self.replace_in_runs(page, &list, &with),
-                };
-                for (n, refusals, setting) in r {
-                    replaced += n;
-                    refused.extend(refusals.into_iter().map(|(id, kind, why)| json!({"id": id, "page": page + 1, "kind": kind, "reason": why})));
-                    if let Some(s) = setting {
-                        fallbacks.extend(s.fallbacks.iter().map(|f| json!({"page": page + 1, "font": f.font, "kind": f.kind, "characters": f.chars.iter().collect::<String>()})));
-                    }
-                }
-            }
+        for h in &hits {
+            texts.push((h.page, view.text_page(h.page).map_err(|e| e.to_string())?.text_range(h.start..h.end)));
         }
+        let matches: Vec<replace::Match> = hits.iter().map(|h| replace::Match { page: h.page, start: h.start, end: h.end, rects: h.rects.clone() }).collect();
+        let done = replace::replace(self.d, &view, &matches, &with, &CancelToken::new()).map_err(|e| e.to_string())?;
+        let refused: Vec<Value> = done
+            .refused
+            .iter()
+            .map(|r| {
+                let h = &hits[r.index];
+                json!({"id": match_id(rev, h.page, h.start, h.end), "page": h.page + 1, "kind": r.kind.name(), "reason": r.reason})
+            })
+            .collect();
+        let fallbacks: Vec<Value> = done.settings.iter().flat_map(|(page, s)| s.fallbacks.iter().map(move |f| json!({"page": page + 1, "font": f.font, "kind": f.kind, "characters": f.chars.iter().collect::<String>()}))).collect();
         let left = match &query {
             Some(q) => self.left(q, self.pages_arg("pages", "replace", true)?)?,
             None => {
@@ -1163,89 +1136,11 @@ impl Run<'_> {
                 n
             }
         };
-        let mut v = json!({"replaced": replaced, "refused": refused, "left": left});
+        let mut v = json!({"replaced": done.replaced, "refused": refused, "left": left});
         if !fallbacks.is_empty() {
             v["fallbacks"] = json!(fallbacks);
         }
         Ok(v)
-    }
-
-    /// A paragraph's matches (`list`: each with its text and id) replaced in one edit of block
-    /// `lines`, whose text starts at caret `start` of `tp`.
-    fn replace_in_block(&mut self, page: usize, lines: &[[f64; 4]], start: usize, tp: &reader_core::TextPage, list: &[Named], with: &str) -> Vec<Edited> {
-        let refuse = |why: String| vec![(0, list.iter().map(|(_, _, id)| (id.clone(), "other", why.clone())).collect(), None)];
-        let old = match text::block_text(self.d, page, lines) {
-            Ok(t) => t,
-            Err(e) => return refuse(e.to_string()),
-        };
-        // The paragraph's text without the soft hyphens its line breaks split words with (the
-        // page's text joins those words), and each byte's place in it.
-        let mut plain = String::new();
-        let mut at = Vec::new();
-        for (i, c) in old.char_indices().filter(|(_, c)| *c != '\u{AD}') {
-            plain.push(c);
-            at.extend(i..i + c.len_utf8());
-        }
-        let mut ranges = Vec::new();
-        for (h, t, id) in list {
-            // The match is its text's nth time in the paragraph, as many times as before it.
-            let t = t.replace('\n', " ");
-            let nth = tp.text_range(start..h.start).replace('\n', " ").matches(t.as_str()).count();
-            match plain.match_indices(t.as_str()).nth(nth) {
-                Some((i, _)) => ranges.push((at[i], at[i + t.len() - 1] + 1, id.clone())),
-                None => return refuse("its paragraph's text reads differently from the page's text there".into()),
-            }
-        }
-        ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
-        ranges.dedup_by_key(|r| r.0);
-        let mut new = old;
-        for (a, b, _) in &ranges {
-            new.replace_range(*a..*b, with);
-        }
-        match self.apply(Op::EditBlock { page, lines: lines.to_vec(), text: new, grow: text::Grow::Push }) {
-            Ok(OpResult::Text(s)) => vec![(ranges.len(), Vec::new(), Some(s))],
-            Ok(_) => vec![(ranges.len(), Vec::new(), None)],
-            Err(e) => refuse(e.to_string()),
-        }
-    }
-
-    /// Matches outside a paragraph replaced in their runs, a run's in one edit, from the page's
-    /// last run (an edit may add runs after its own).
-    fn replace_in_runs(&mut self, page: usize, list: &[Named], with: &str) -> Vec<Edited> {
-        let runs = match text::runs(self.d, page) {
-            Ok(r) => r,
-            Err(e) => return vec![(0, list.iter().map(|(_, _, id)| (id.clone(), "other", e.to_string())).collect(), None)],
-        };
-        let mut edits: std::collections::BTreeMap<usize, (String, Spans)> = Default::default();
-        let mut refused = Vec::new();
-        for (h, t, id) in list {
-            match run_of(&runs, &h.rects, t) {
-                Ok((run, _)) if t.chars().count() != with.chars().count() && followed(&runs, run) => {
-                    refused.push((id.clone(), "layout", "the text after it on its line is another run, which a different length would leave a gap before or run into; this line is edited a run at a time (content edit_text)".to_string()));
-                }
-                Ok((run, at)) => {
-                    let e = edits.entry(run.index).or_insert_with(|| (run.text.clone(), Vec::new()));
-                    if !e.1.iter().any(|(a, b, _)| at < *b && at + t.len() > *a) {
-                        e.1.push((at, at + t.len(), id.clone()));
-                    }
-                }
-                Err((kind, why)) => refused.push((id.clone(), kind, why)),
-            }
-        }
-        let mut out = vec![(0, refused, None)];
-        for (index, (old, mut ranges)) in edits.into_iter().rev() {
-            ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
-            let mut new = old;
-            for (a, b, _) in &ranges {
-                new.replace_range(*a..*b, with);
-            }
-            match self.apply(Op::EditText { page, index, text: new }) {
-                Ok(OpResult::Text(s)) => out.push((ranges.len(), Vec::new(), Some(s))),
-                Ok(_) => out.push((ranges.len(), Vec::new(), None)),
-                Err(e) => out.push((0, ranges.into_iter().map(|(_, _, id)| (id, "other", e.to_string())).collect(), None)),
-            }
-        }
-        out
     }
 
     // ---- redact ----
@@ -1620,52 +1515,6 @@ fn parse_id(id: &str) -> Option<(u32, usize, usize, usize)> {
     let page = it.next()?.parse::<usize>().ok()?.checked_sub(1)?;
     let (start, end) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
     (it.next().is_none() && start < end).then_some((rev, page, start, end))
-}
-
-/// A match to replace, with its text and its id.
-type Named<'a> = (&'a Found, String, String);
-
-/// Byte ranges of a run's text to replace, each with its match's id.
-type Spans = Vec<(usize, usize, String)>;
-
-/// What an edit replaced: how many matches, those refused (id, kind, why), and how it was set.
-type Edited = (usize, Vec<(String, &'static str, String)>, Option<text::Setting>);
-
-/// Whether another run follows `run` on its line, close enough to be the line's next words.
-fn followed(runs: &[text::Run], run: &text::Run) -> bool {
-    let r = run.rect;
-    runs.iter().any(|x| {
-        let v = x.rect[3].min(r[3]) - x.rect[1].max(r[1]);
-        x.index != run.index && !x.text.trim().is_empty() && v > 0.5 * (x.rect[3] - x.rect[1]).min(r[3] - r[1]) && x.rect[0] >= r[2] - 1.0 && x.rect[0] < r[2] + 3.0 * run.size.max(1.0)
-    })
-}
-
-/// The run holding all of a match (its `rects`, its text `t`), and where `t` starts in its text;
-/// else why it can't be replaced there, with its kind (replace's answer).
-fn run_of<'a>(runs: &'a [text::Run], rects: &[[f64; 4]], t: &str) -> Result<(&'a text::Run, usize), (&'static str, String)> {
-    let [r] = rects else { return Err(("lines", "it runs over more than one line".into())) };
-    let on = |a: &[f64; 4]| {
-        let v = a[3].min(r[3]) - a[1].max(r[1]);
-        let h = a[2].min(r[2]) - a[0].max(r[0]);
-        v > 0.5 * (a[3] - a[1]).min(r[3] - r[1]) && h > 0.0
-    };
-    let under: Vec<&text::Run> = runs.iter().filter(|x| !x.text.trim().is_empty() && on(&x.rect)).collect();
-    let Some(run) = under.iter().copied().find(|x| x.text.contains(t)) else {
-        return Err(match under.len() {
-            0 => ("other", "no text run of the page's content holds it (it may be an OCR layer's or a form's)".into()),
-            1 => ("other", "its run's text reads differently from the page's text there".into()),
-            n => ("styles", format!("it runs over {n} text runs; content edit_text changes them one at a time")),
-        });
-    };
-    if let Some(why) = &run.blocked {
-        return Err(("text", why.clone()));
-    }
-    // Where in the run: the occurrence nearest the match's left edge, the run's glyphs taken as
-    // evenly spaced.
-    let chars = run.text.chars().count().max(1) as f64;
-    let x = |at: usize| run.rect[0] + (run.rect[2] - run.rect[0]) * run.text[..at].chars().count() as f64 / chars;
-    let at = run.text.match_indices(t).map(|(i, _)| i).min_by(|a, b| (x(*a) - r[0]).abs().total_cmp(&(x(*b) - r[0]).abs())).unwrap_or(0);
-    Ok((run, at))
 }
 
 /// An annotation's id: its object (`"12 0"`), marked when it's new since the file was opened or

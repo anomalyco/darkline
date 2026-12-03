@@ -13,6 +13,8 @@ use reader_ops::edit::page_images::{self, PageImage};
 use reader_ops::edit::picture::ImageData;
 use reader_ops::edit::text;
 use reader_ops::edit::{Anchor, StampFont, StampSpec, stamp_labels};
+use reader_core::{CancelToken, Query, SearchOptions};
+use reader_export::replace;
 use std::ptr;
 
 /// A run of a page's text: one text showing operator.
@@ -197,6 +199,121 @@ pub unsafe extern "C" fn reader_edit_set_text(edit: *mut ReaderEdit, page: u32, 
         })?;
         if !setting.is_null() {
             out(setting, r)?;
+        }
+        Ok(())
+    })
+}
+
+/// A match reader_edit_replace didn't replace: its page, its caret range there (as reader_search
+/// gives a hit's) and why, in kind (READER_REFUSED_*).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReaderRefusal {
+    pub page: u32,
+    pub start: u32,
+    pub end: u32,
+    pub kind: u32,
+}
+
+/// Why a match wasn't replaced, in kind (ReaderRefusal::kind).
+pub const READER_REFUSED_OTHER: u32 = 0;
+/// Its line would change: another run follows it there.
+pub const READER_REFUSED_LAYOUT: u32 = 1;
+/// It runs over more than one line.
+pub const READER_REFUSED_LINES: u32 = 2;
+/// It runs over several runs (styles, fonts).
+pub const READER_REFUSED_STYLES: u32 = 3;
+/// Its text can't be edited yet (turned, right to left, an unusual font).
+pub const READER_REFUSED_TEXT: u32 = 4;
+
+/// Replace `query`'s matches (UTF-8, with READER_SEARCH_* `flags`) with `with` (UTF-8), as the
+/// desktop's find bar and agents do (reader-export's replace: a paragraph set anew, else the
+/// match's run; refused, with its kind, what can't be edited cleanly): every match in the
+/// document, or with `page` 0 or more only the match at caret range `start`..`end` of that page
+/// (a hit as reader_search gives it). One undo step. `replaced` (may be null) is how many were;
+/// the matches refused, up to `capacity` of them, go into `refused` (may be null), and how many
+/// there were into `refused_count` (may be null). READER_STATUS_INVALID_ARGUMENT, nothing changed:
+/// no match, or more than 2,000.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn reader_edit_replace(
+    edit: *mut ReaderEdit,
+    query: *const c_char,
+    flags: u32,
+    page: i32,
+    start: u32,
+    end: u32,
+    with: *const c_char,
+    replaced: *mut u32,
+    refused: *mut ReaderRefusal,
+    capacity: usize,
+    refused_count: *mut usize,
+    state: *mut ReaderEditState,
+) -> ReaderStatus {
+    call(|| unsafe {
+        let q = text_arg(query, "the query")?.ok_or_else(|| bad("no query"))?.to_string();
+        let with = super::text(with)?.unwrap_or_default();
+        if with.len() > 64 << 10 {
+            return Err(bad("the text is too long"));
+        }
+        let opts = SearchOptions { case_sensitive: flags & READER_SEARCH_CASE_SENSITIVE != 0, whole_word: flags & READER_SEARCH_WHOLE_WORD != 0, ignore_diacritics: flags & READER_SEARCH_IGNORE_DIACRITICS != 0, regex: flags & READER_SEARCH_REGEX != 0 };
+        Query::new(&q, opts).map_err(|e| bad(&format!("the query: {e}")))?;
+        let (n, list) = session(edit, state, |s| {
+            let view = s.preview()?;
+            let rect64 = |r: &reader_core::Rect| [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64];
+            let mut hits = Vec::new();
+            if page >= 0 {
+                let p = s.page(page as u32)?;
+                let tp = view.text_page(p)?;
+                let (a, b) = (start as usize, (end as usize).min(tp.chars.len()));
+                if a < b {
+                    hits.push(replace::Match { page: p, start: a, end: b, rects: tp.range_rects(a..b).iter().map(rect64).collect() });
+                }
+            } else {
+                view.search(&q, opts, 0..view.page_count(), &CancelToken::new(), |p, found| {
+                    hits.extend(found.into_iter().map(|h| replace::Match { page: p, start: h.start, end: h.end, rects: h.rects.iter().map(rect64).collect() }));
+                    hits.len() <= replace::MOST
+                })?;
+            }
+            if hits.is_empty() || hits.len() > replace::MOST {
+                return Err(bad(&format!("replace needs a match that's found: 1 to {}", replace::MOST)));
+            }
+            let before = s.doc.history().len();
+            let done = match replace::replace(&mut s.doc, &view, &hits, &with, &CancelToken::new()) {
+                Ok(d) => d,
+                Err(e) => {
+                    // All or nothing: what it applied goes again.
+                    let added = s.doc.history().len() - before;
+                    if added > 0 {
+                        let _ = s.doc.undo_many(added);
+                        s.doc.forget_redo();
+                    }
+                    return Err(e.into());
+                }
+            };
+            s.adopt(before);
+            let kind = |k: replace::Refused| match k {
+                replace::Refused::Layout => READER_REFUSED_LAYOUT,
+                replace::Refused::Lines => READER_REFUSED_LINES,
+                replace::Refused::Styles => READER_REFUSED_STYLES,
+                replace::Refused::Text => READER_REFUSED_TEXT,
+                replace::Refused::Other => READER_REFUSED_OTHER,
+            };
+            let list: Vec<ReaderRefusal> = done.refused.iter().map(|r| {
+                let h = &hits[r.index];
+                ReaderRefusal { page: h.page as u32, start: h.start as u32, end: h.end as u32, kind: kind(r.kind) }
+            }).collect();
+            Ok((done.replaced, list))
+        })?;
+        if let Some(o) = replaced.as_mut() {
+            *o = n as u32;
+        }
+        if let Some(o) = refused_count.as_mut() {
+            *o = list.len();
+        }
+        if !refused.is_null() {
+            // SAFETY: `capacity` records writable at `refused`, the caller's.
+            ptr::copy_nonoverlapping(list.as_ptr(), refused, list.len().min(capacity));
         }
         Ok(())
     })

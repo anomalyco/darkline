@@ -27,6 +27,8 @@ mod layout;
 mod markdown;
 mod model;
 mod page;
+#[cfg(feature = "edit")]
+pub mod replace;
 mod tables;
 mod text;
 mod tiles;
