@@ -169,7 +169,6 @@ import reader.app.ui.Menu
 import reader.app.ui.MenuCaption
 import reader.app.ui.MenuDivider
 import reader.app.ui.MenuRow
-import reader.app.ui.NeutralButton
 import reader.app.ui.mainButtonColors
 import reader.app.ui.rememberOpenSheet
 import reader.engine.Annot
@@ -393,6 +392,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val replacement = rememberTextFieldState()
     val replaceNotice by model.replaceNotice.collectAsStateWithLifecycle()
     val replacing by model.replacing.collectAsStateWithLifecycle()
+    // Search's pills over the bottom (steps, replace, what a replace did): how tall, so a match stepped to stays above them.
+    var searchPills by remember { mutableIntStateOf(0) }
     var contents by rememberSaveable { mutableStateOf(false) }
     // Reading mode (remembered per document), its Aa panel and its Contents.
     val reading = remember(model.uri) { Reading(context, model.uri?.toString()) }
@@ -993,11 +994,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                     },
                     update = { frame ->
                         val v = frame.getChildAt(0) as PageView
-                        // The replace row, while it shows, is one bar more over the pages: a match stepped to stays under it.
-                        val row = if (searching && replaceShown && edits != null) with(density) { bar.roundToPx() } else 0
-                        v.padTop = top + row
+                        v.padTop = top
                         v.padBottom = bottom + dockRoom
-                        v.edgeTop = if (chrome || searching) top + row else 0
+                        v.edgeTop = if (chrome || searching) top else 0
                         v.setColors(t.surround.toArgb(), t.border.toArgb(), t.hit.toArgb(), t.currentHit.toArgb(), t.selection.toArgb())
                         v.setHits(search.hits, search.current)
                         v.dim = if (dim) DIM_AMOUNT else 0f
@@ -1075,25 +1074,21 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 if (chrome || searching || recoverable > 0 || repaired) ReadingChrome(reading, window) {
                     Column(Modifier.fillMaxWidth().background(LocalTokens.current.bgBase)) {
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
-                        if (searching) {
-                            key(searchKey) {
-                                SearchBar(search, focusField = searchKey == 0, onClose = {
-                                    searching = false
-                                    model.closeSearch()
-                                }, onQuery = { model.search(it, pageState.intValue) }, onStep = model::step, onList = { matches = true },
-                                    replaceShown = replaceShown, onReplaceToggle = if (edits != null) ({ replaceShown = !replaceShown }) else null)
-                            }
-                            if (replaceShown && edits != null) {
-                                ReplaceRow(replacement, hits = search.hits.isNotEmpty(), replacing) { all -> model.replace(all, replacement.text.toString()) }
-                            }
-                        } else if (chrome) {
+                        // The top bar stays while searching, as on iOS: the field floats under it, the steps over the bottom.
+                        if (chrome || searching) {
                             // The contents' button where the dock's Pages isn't, or it shows the pane beside the pages.
                             // Undo always there while editing (never greyed: with nothing to undo it says so).
                             val undo = {
                                 if (edits?.canUndo == true) model.undo() else showHint(R.string.nothing_to_undo)
                             }
                             TopBar(
-                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { edits != null && !reading.on }, onSearch = { searching = true },
+                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { edits != null && !reading.on }, onSearch = {
+                                    // Pressed again, it closes the search, as the field's ✕.
+                                    if (searching) {
+                                        searching = false
+                                        model.closeSearch()
+                                    } else searching = true
+                                },
                                 onContents = if (reading.on) ({
                                     model.loadOutline()
                                     readingContents = true
@@ -1239,6 +1234,22 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             modifier = Modifier.onSizeChanged { paraBar = it.height },
                         )
                     }
+                    // Search's pills, in thumb reach above the keyboard (or the navigation bar), as iOS's bar under the pages:
+                    // what a replace did, the replace row while its chevron is open, then the count and the steps.
+                    searching -> Box(
+                        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        Column(Modifier.widthIn(max = 640.dp).onSizeChanged { searchPills = it.height }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            replaceNotice?.let { n -> key(n.id) { ReplaceNoticePill(n, Modifier, onClose = model::dismissReplace) } }
+                            if (search.query.isNotBlank()) {
+                                if (replaceShown && edits != null) {
+                                    ReplacePill(replacement, hits = search.hits.isNotEmpty(), replacing, Modifier.fillMaxWidth()) { all -> model.replace(all, replacement.text.toString()) }
+                                }
+                                SearchSteps(search, onStep = model::step, onList = { matches = true }, replaceShown = replaceShown, onReplaceToggle = if (edits != null) ({ replaceShown = !replaceShown }) else null)
+                            }
+                        }
+                    }
                     closeUp != null && annot == null -> Box(Modifier.fillMaxSize().then(above).padding(horizontal = 8.dp), contentAlignment = Alignment.BottomCenter) {
                         CloseUpBar(onCloseUp = model::closeUpNow, onDismiss = model::dismissCloseUp, modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth())
                     }
@@ -1287,8 +1298,17 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 hint?.let { h -> Box(Modifier.fillMaxWidth().padding(top = with(density) { top.toDp() } + 12.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) { ToolHint(stringResource(h), Modifier, hintTime) } }
                 // After scanned pages were added: how many, and the way back (one step).
                 added?.let { a -> AddedPill(a.count, above.padding(bottom = 56.dp + dockGap), onUndo = model::undoScans) }
-                // What a replace did, while the search shows.
-                replaceNotice?.let { n -> if (searching) key(n.id) { ReplaceNoticePill(n, above.padding(bottom = 56.dp + dockGap), onClose = model::dismissReplace) } }
+                // Search's field, floating under the top bar as iOS's (the pages don't move).
+                if (searching) {
+                    Box(Modifier.fillMaxWidth().padding(top = with(density) { top.toDp() } + 8.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) {
+                        key(searchKey) {
+                            SearchField(search.query, focusField = searchKey == 0, Modifier.widthIn(max = 640.dp).fillMaxWidth(), onClose = {
+                                searching = false
+                                model.closeSearch()
+                            }, onQuery = { model.search(it, pageState.intValue) }) { model.step(0) }
+                        }
+                    }
+                }
             }
             if (tabletop) {
                 Spacer(Modifier.height(with(density) { hinge!!.bounds.height.toDp() }))
@@ -1305,8 +1325,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         contentDescription = settledLabel
     })
 
-    LaunchedEffect(search.current, search.hits.size) {
-        if (search.current >= 0 && !reading.on) view?.showHit(search.current)
+    // A match stepped to clear of the field above and the pills (and keyboard) below.
+    val fieldBottom = top + with(density) { (8.dp + PILL_ITEM + PILL_INSET * 2 + 8.dp).roundToPx() }
+    val pillsTop = max(ime, bottom) + searchPills + with(density) { 16.dp.roundToPx() }
+    LaunchedEffect(search.current, search.hits.size, pillsTop) {
+        if (search.current >= 0 && !reading.on) view?.showHit(search.current, fieldBottom, pillsTop)
     }
     // While reading, the flow marks the matches and shows the current one.
     LaunchedEffect(search, reading.on, reading.flow) {
@@ -1561,32 +1584,34 @@ private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: ((
     }
 }
 
+/**
+ * Search's field, floating under the top bar as iOS's: a pill with the search icon, what's typed (found as it's typed;
+ * the keyboard's Search goes to the first match and puts the keyboard away) and ✕, which closes the search.
+ */
 @Composable
-private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: () -> Unit, onQuery: (String) -> Unit, onStep: (Int) -> Unit, onList: () -> Unit, replaceShown: Boolean = false, onReplaceToggle: (() -> Unit)? = null) {
+private fun SearchField(query: String, focusField: Boolean, modifier: Modifier, onClose: () -> Unit, onQuery: (String) -> Unit, onSubmit: () -> Unit) {
     val t = LocalTokens.current
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val text = rememberTextFieldState(search.query)
+    val text = rememberTextFieldState(query)
     // Opened to type, the field takes the keyboard; opened from a selection's Search, the query is there already.
     LaunchedEffect(Unit) { if (focusField) focus.requestFocus() }
     LaunchedEffect(text) {
         snapshotFlow { text.text.toString() }.drop(1).collect(onQuery)
     }
-    Row(Modifier.fillMaxWidth().height(LocalBar.current).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        BarIcon(R.drawable.ic_arrow_left, stringResource(R.string.close_search), onClose)
-        // The replace row's chevron before the field, as the desktop's find bar, where the document can be edited.
-        onReplaceToggle?.let { BarIcon(if (replaceShown) R.drawable.ic_chevron_down else R.drawable.ic_r_chevron_right, stringResource(R.string.replace_toggle), it) }
-        val hint = stringResource(R.string.search_hint)
+    val hint = stringResource(R.string.search_hint)
+    Pill(modifier) {
+        Box(Modifier.size(PILL_ITEM), contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_search), null, Modifier.size(22.dp), tint = t.icon) }
         BasicTextField(
             state = text,
-            modifier = Modifier.weight(1f).padding(horizontal = 4.dp).focusRequester(focus),
+            modifier = Modifier.weight(1f).focusRequester(focus),
             lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = t.text),
             cursorBrush = SolidColor(t.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             onKeyboardAction = {
                 keyboard?.hide()
-                onStep(0)
+                onSubmit()
             },
             decorator = { field ->
                 Box(contentAlignment = Alignment.CenterStart) {
@@ -1595,8 +1620,21 @@ private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: 
                 }
             },
         )
+        BarIcon(R.drawable.ic_close, stringResource(R.string.close_search), onClose)
+    }
+}
+
+/**
+ * Search's steps, over the bottom in thumb reach as iOS's bar: the replace row's chevron (where the document can be edited),
+ * the count with the match's page (it opens the list of matches), and previous and next once there's something to step
+ * through. As wide as what it holds.
+ */
+@Composable
+private fun SearchSteps(search: ReaderModel.Search, onStep: (Int) -> Unit, onList: () -> Unit, replaceShown: Boolean, onReplaceToggle: (() -> Unit)?) {
+    val t = LocalTokens.current
+    Pill {
+        onReplaceToggle?.let { BarIcon(if (replaceShown) R.drawable.ic_chevron_down else R.drawable.ic_r_chevron_right, stringResource(R.string.replace_toggle), it) }
         val status = when {
-            search.query.isBlank() -> null
             // The current match's page beside the count (the mockup: a page number by each hit).
             search.hits.isNotEmpty() -> stringResource(R.string.match_count, search.current + 1, search.hits.size) +
                 (search.hits.getOrNull(search.current)?.let { " · " + stringResource(R.string.page, it.page + 1) } ?: "")
@@ -1605,10 +1643,10 @@ private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: 
         }
         // With matches, the count opens the list of them with their context.
         val listLabel = stringResource(R.string.show_matches)
-        status?.let {
-            val open = if (search.hits.isNotEmpty()) Modifier.clip(MaterialTheme.shapes.extraSmall).clickable(onClickLabel = listLabel, onClick = onList) else Modifier
-            // A live region: a screen reader hears the count change ("3 of 12", "No matches").
-            Text(it, open.semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 6.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = t.textMuted)
+        val open = if (search.hits.isNotEmpty()) Modifier.clip(CAPSULE).clickable(onClickLabel = listLabel, onClick = onList) else Modifier
+        // A live region: a screen reader hears the count change ("3 of 12", "No matches").
+        Box(open.fillMaxHeight().semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            Text(status, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = t.textMuted, maxLines = 1)
         }
         // No greyed-out arrows: they show once there's something to step through.
         if (search.hits.isNotEmpty()) {
@@ -1619,18 +1657,17 @@ private fun SearchBar(search: ReaderModel.Search, focusField: Boolean, onClose: 
 }
 
 /**
- * The replace row under the search bar while its chevron is open: the text matches become, under the search field, and once
- * there's a match, Replace and Replace all at its end, the app's neutral buttons, one height.
+ * The replace row, over the steps while its chevron is open: the text matches become, and once there's a match, Replace
+ * and Replace all at its end, the app's neutral buttons as the pill's concentric items.
  */
 @Composable
-private fun ReplaceRow(text: TextFieldState, hits: Boolean, replacing: Boolean?, onReplace: (Boolean) -> Unit) {
+private fun ReplacePill(text: TextFieldState, hits: Boolean, replacing: Boolean?, modifier: Modifier, onReplace: (Boolean) -> Unit) {
     val t = LocalTokens.current
     val hint = stringResource(R.string.replace_with)
-    // Its field under the search field: past the bar's inset, back and the chevron (48 each), and the field's own 4.
-    Row(Modifier.fillMaxWidth().height(LocalBar.current).padding(start = 4.dp + 48.dp * 2 + 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Pill(modifier) {
         BasicTextField(
             state = text,
-            modifier = Modifier.weight(1f).semantics { contentDescription = hint },
+            modifier = Modifier.weight(1f).padding(horizontal = 12.dp).semantics { contentDescription = hint },
             lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = t.text),
             cursorBrush = SolidColor(t.accent),
@@ -1643,12 +1680,12 @@ private fun ReplaceRow(text: TextFieldState, hits: Boolean, replacing: Boolean?,
         )
         // No greyed-out buttons: they show once there's a match. A second press waits for the first.
         if (hits) {
-            NeutralButton(stringResource(R.string.replace_match), { if (replacing == null) onReplace(false) })
-            NeutralButton(stringResource(R.string.replace_all), { if (replacing == null) onReplace(true) })
+            PillNeutral(stringResource(R.string.replace_match), { if (replacing == null) onReplace(false) })
+            Spacer(Modifier.width(PILL_INSET))
+            PillNeutral(stringResource(R.string.replace_all), { if (replacing == null) onReplace(true) })
         }
     }
 }
-
 @Composable
 private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntState, actions: PageActions?, picks: PagePicks, note: String?, modifier: Modifier, onGo: (Int, Float) -> Unit) {
     val t = LocalTokens.current

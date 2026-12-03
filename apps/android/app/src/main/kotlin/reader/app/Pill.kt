@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -124,6 +125,18 @@ internal fun PillAction(text: String, onClick: () -> Unit, modifier: Modifier = 
     val t = LocalTokens.current
     Box(modifier.fillMaxHeight().clip(CAPSULE).background(t.contrast).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
         Text(text, color = t.onContrast, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** A pill's secondary action (Replace): the app's neutral button (its fill and ring) as an item, a concentric capsule. */
+@Composable
+internal fun PillNeutral(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val t = LocalTokens.current
+    Box(
+        modifier.fillMaxHeight().clip(CAPSULE).background(t.buttonNeutral).border(0.5.dp, t.buttonNeutralRing, CAPSULE).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = t.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

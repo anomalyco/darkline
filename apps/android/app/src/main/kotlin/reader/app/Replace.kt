@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +38,7 @@ import reader.ffi.Native
 private const val NOTICE_MS = 5000
 
 /**
- * What a replace did, over the bars: "Replaced 87 · 10 not replaced" and close; with matches not replaced, Show details
+ * What a replace did, over search's steps: "Replaced 87 · 10 not replaced" and close; with matches not replaced, Show details
  * (each reason once, its count and pages), and it stays until closed (DESIGN.md: an error stays until dismissed). With
  * everything replaced it goes after five seconds, a thin bar along its foot draining over them, held while it's touched,
  * as Home's Undo pill (DESIGN.md: a pill that leaves on its own; with animations off, no bar, the same time). Complete on
@@ -53,18 +52,16 @@ internal fun ReplaceNoticePill(notice: ReaderModel.ReplaceNotice, modifier: Modi
     var details by remember { mutableStateOf(false) }
     val title = pluralStringResource(R.plurals.replaced, notice.replaced, notice.replaced) +
         if (notice.refused > 0) " · " + pluralStringResource(R.plurals.not_replaced, notice.refused, notice.refused) else ""
-    Box(Modifier.fillMaxSize().then(modifier), contentAlignment = Alignment.BottomCenter) {
-        Pill(
-            Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.then(if (time != null) Modifier.holding(time) else Modifier),
-            // The time left along its foot, clipped to the pill, as Home's Undo pill.
-            overlay = { if (time != null) Box(Modifier.matchParentSize().drain(time, t.accent)) },
-        ) {
-            PillText(title)
-            if (time == null) PillButton(stringResource(R.string.show_details), { details = true })
-            val close = stringResource(R.string.close)
-            Box(Modifier.width(PILL_ITEM).fillMaxHeight().clip(CAPSULE).clickable(role = Role.Button, onClick = onClose).semantics { contentDescription = close }, contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_close), null, Modifier.size(22.dp), tint = t.icon)
-            }
+    Pill(
+        modifier.semantics { liveRegion = LiveRegionMode.Polite }.then(if (time != null) Modifier.holding(time) else Modifier),
+        // The time left along its foot, clipped to the pill, as Home's Undo pill.
+        overlay = { if (time != null) Box(Modifier.matchParentSize().drain(time, t.accent)) },
+    ) {
+        PillText(title)
+        if (time == null) PillButton(stringResource(R.string.show_details), { details = true })
+        val close = stringResource(R.string.close)
+        Box(Modifier.width(PILL_ITEM).fillMaxHeight().clip(CAPSULE).clickable(role = Role.Button, onClick = onClose).semantics { contentDescription = close }, contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_close), null, Modifier.size(22.dp), tint = t.icon)
         }
     }
     if (details) {

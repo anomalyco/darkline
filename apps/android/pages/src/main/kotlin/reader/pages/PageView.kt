@@ -991,7 +991,6 @@ class PageView(context: Context) : View(context) {
         hitOrder = order
     }
 
-    /** Shows match [index] of the hits: scrolled to just under the chrome if it's out of view. */
     /** Lines [rect] (points: left, top, right, bottom) on [page], marked in the margin beside them for 2 s (shown at once, then faded): where reading mode's view was. */
     fun markPlace(page: Int, rect: RectF) {
         placeFade?.cancel()
@@ -1016,13 +1015,14 @@ class PageView(context: Context) : View(context) {
     private var placeFade: ValueAnimator? = null
     private val placePaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    fun showHit(index: Int) {
+    /** Shows match [index], scrolled to just under [clearTop] if it's out of the space between it and [clearBottom] (pixels from the foot). */
+    fun showHit(index: Int, clearTop: Int = padTop, clearBottom: Int = padBottom) {
         val h = hits.getOrNull(index) ?: return
         currentHit = index
         if (h.rects.size >= 4) {
             val top = pageTop(h.page) + h.rects[1] * scale
             val bottom = pageTop(h.page) + h.rects[3] * scale
-            if (top < padTop || bottom > height - padBottom) goTo(h.page, max(0f, h.rects[1] - 48 / fit))
+            if (top < clearTop || bottom > height - clearBottom) goTo(h.page, max(0f, h.rects[1] - 48 / fit - (clearTop - padTop) / scale))
         }
         invalidate()
     }

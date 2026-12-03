@@ -67,6 +67,7 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 
 - Every control has a 44 pt target (48 dp on Android), however small its icon, and an accessible label. *(abattoir UI; Material)*
 - Navigation uses the platform's own transition. *(abattoir Motion)*
+- Search steps and acts at the bottom on phones, within thumb reach, in each platform's style: the field under the top bar, the count, steps, replace and its result above the keyboard. *(owner)*
 - A sheet follows a drag 1:1 and, on release, dismisses on a flick or past its threshold. *(abattoir Motion)*
 
 ---
