@@ -51,6 +51,10 @@ const KNOWN: &[(&str, Kind)] = &[
     ("agents.local", Kind::Switch),
     // `stable` or `dev`; unset, the build's own (src/updater).
     ("updates.channel", Kind::Text),
+    // Off: a new version waits for Update now (src/updater).
+    ("updates.download", Kind::Switch),
+    // `quit`, `ask` or `now`: when a downloaded update installs (src/updater).
+    ("updates.install", Kind::Text),
 ];
 
 #[derive(Clone, Copy, PartialEq)]

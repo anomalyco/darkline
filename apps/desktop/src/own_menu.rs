@@ -26,12 +26,14 @@ pub struct Item {
     swatch: Option<rune::Color>,
     /// It destroys something (Delete): drawn in the danger colour.
     danger: bool,
+    /// A line under its label (an update's version).
+    description: Option<String>,
     sub: Vec<Row>,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Item { id: id.into(), label: label.into(), icon: None, shortcut: String::new(), checked: None, swatch: None, danger: false, sub: Vec::new() }
+        Item { id: id.into(), label: label.into(), icon: None, shortcut: String::new(), checked: None, swatch: None, danger: false, description: None, sub: Vec::new() }
     }
     pub fn icon(mut self, i: &'static Icon) -> Self {
         self.icon = Some(i);
@@ -52,6 +54,11 @@ impl Item {
     }
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+    #[cfg_attr(not(feature = "updates"), allow(dead_code))]
+    pub fn description(mut self, d: impl Into<String>) -> Self {
+        self.description = Some(d.into());
         self
     }
     pub fn sub(mut self, rows: Vec<Row>) -> Self {
@@ -202,6 +209,9 @@ fn base(it: &Item, pad: bool) -> MenuItem {
     }
     if let Some(c) = it.checked {
         m = m.checked(c);
+    }
+    if let Some(d) = &it.description {
+        m = m.description(d.clone());
     }
     m.danger(it.danger)
 }

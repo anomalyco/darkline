@@ -9,9 +9,9 @@
 //! (Hex's do, `<target>-sig`): what's signed is the release's `SHA256SUMS`, by the release key
 //! `install.sh` checks too (`.github/release/signing.pub`, published beside the CLI). So before
 //! the tarball is fetched, `SHA256SUMS` must carry that key's ed25519 signature and name the
-//! tarball, for this version and platform, with the manifest's SHA-256. The tarball's executables
-//! are then renamed over the installed ones: the running app keeps its own file, the next launch
-//! runs the new version, and Restart to update starts it at once.
+//! tarball, for this version and platform, with the manifest's SHA-256. Staged, it waits unpacked
+//! beside the download; installing (at a quit, or Restart to update) renames its executables over
+//! the installed ones, the app last, and Restart to update starts it once this process has gone.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -34,13 +34,18 @@ pub fn download_target() -> Option<&'static str> {
 /// The release key, as `install.sh` carries it (`render-install.sh`).
 const SIGNING_PEM: &str = include_str!("../../../../.github/release/signing.pub");
 
+/// An unpacked, verified release: its folder, the install's folder and the app's name there.
 #[derive(Clone, Debug)]
-pub struct Staged(PathBuf);
+pub struct Staged {
+    unpacked: PathBuf,
+    root: PathBuf,
+    app: std::ffi::OsString,
+}
 
 #[cfg(test)]
 impl Staged {
     pub fn dummy() -> Self {
-        Self(PathBuf::new())
+        Self { unpacked: PathBuf::new(), root: PathBuf::new(), app: Default::default() }
     }
 }
 
@@ -149,7 +154,7 @@ pub fn check_signed(fetch: &Fetch, url: &str, target: &Target, version: &str) ->
     signed(&public_key().ok_or("the release key doesn't read")?, &sums, &sig, name, &target.sha256)
 }
 
-/// Unpacks the tarball and renames its executables over the installed ones, the app first.
+/// Unpacks the tarball beside it, to install at a quit or Restart to update.
 pub fn stage(archive: &Path, _version: &str) -> Result<Staged, String> {
     let root = install_root().ok_or("this install's receipt no longer matches it")?;
     let app = std::env::current_exe().ok().and_then(|p| p.file_name().map(ToOwned::to_owned)).ok_or("the app has no name")?;
@@ -157,45 +162,48 @@ pub fn stage(archive: &Path, _version: &str) -> Result<Staged, String> {
     let _ = fs::remove_dir_all(&unpacked);
     fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
     let status = Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(&unpacked).stdin(Stdio::null()).status().map_err(|e| format!("can't run tar: {e}"))?;
-    if !status.success() {
-        return Err(format!("can't unpack the update ({status})"));
+    if !status.success() || !unpacked.join(&app).is_file() {
+        let _ = fs::remove_dir_all(&unpacked);
+        return Err(format!("can't unpack the update ({status}), or it has no {}", app.to_string_lossy()));
     }
-    if !unpacked.join(&app).is_file() {
-        return Err(format!("the update has no {}", app.to_string_lossy()));
-    }
-    let mut files: Vec<_> = fs::read_dir(&unpacked)
+    Ok(Staged { unpacked, root, app })
+}
+
+/// Renames the release's executables over the installed ones, the app last, so a failure leaves
+/// the app that was running.
+fn activate(staged: &Staged) -> Result<(), String> {
+    let mut files: Vec<_> = fs::read_dir(&staged.unpacked)
         .map_err(|e| e.to_string())?
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.metadata().is_ok_and(|m| m.mode() & 0o111 != 0))
         .map(|e| e.file_name())
         .collect();
-    files.sort_by_key(|f| *f != app);
+    files.sort_by_key(|f| *f == staged.app);
     for name in files {
-        let partial = root.join(format!(".{}.partial", name.to_string_lossy()));
+        let partial = staged.root.join(format!(".{}.partial", name.to_string_lossy()));
         let _ = fs::remove_file(&partial);
         let copied = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o755)
             .open(&partial)
-            .and_then(|mut to| std::io::copy(&mut fs::File::open(unpacked.join(&name))?, &mut to).and_then(|_| to.sync_all()))
-            .and_then(|()| fs::rename(&partial, root.join(&name)));
+            .and_then(|mut to| std::io::copy(&mut fs::File::open(staged.unpacked.join(&name))?, &mut to).and_then(|_| to.sync_all()))
+            .and_then(|()| fs::rename(&partial, staged.root.join(&name)));
         if let Err(e) = copied {
             let _ = fs::remove_file(&partial);
             return Err(format!("can't install {}: {e}", name.to_string_lossy()));
         }
     }
-    fs::File::open(&root).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
-    let _ = fs::remove_dir_all(&unpacked);
-    Ok(Staged(root.join(app)))
+    fs::File::open(&staged.root).and_then(|d| d.sync_all()).map_err(|e| e.to_string())
 }
 
-/// Installed in place: nothing beside it to remove.
+/// Unpacked beside the download, which the next check prunes.
 pub fn remove_superseded(_: &Staged) {}
 pub fn discard(_: &Staged) {}
 
-/// The update is already in place; with `relaunch` it starts once this process has gone.
+/// At quit: installs the update, and with `relaunch` starts it once this process has gone.
 pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
+    activate(staged)?;
     if !relaunch {
         return Ok(());
     }
@@ -203,7 +211,7 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
     Command::new("/bin/sh")
         .args(["-c", "while kill -0 \"$READER_PID\" 2>/dev/null; do sleep 0.2; done; exec \"$READER_APP\""])
         .env("READER_PID", std::process::id().to_string())
-        .env("READER_APP", &staged.0)
+        .env("READER_APP", staged.root.join(&staged.app))
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

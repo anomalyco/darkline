@@ -128,7 +128,12 @@ pub fn popup(s: &App) -> Vec<crate::own_menu::Row> {
             None => item,
         }
     };
-    MENUS.iter().fold(Rows::new(), |menu, name| {
+    // An update first, with its action (updater/view.rs).
+    let rows = match crate::updater::view::popup_item() {
+        Some(update) => Rows::new().item(update).group(),
+        None => Rows::new(),
+    };
+    MENUS.iter().fold(rows, |menu, name| {
         let mine: Vec<(usize, &Command)> = all.iter().enumerate().filter(|(_, c)| c.menu() == *name && !(c.is_app_menu() && !c.is_command())).collect();
         let mut sub = Rows::new();
         let mut k = 0;
@@ -159,6 +164,9 @@ pub fn popup(s: &App) -> Vec<crate::own_menu::Row> {
 
 /// An item picked from `popup`.
 pub fn pick(s: &mut App, id: &str, tx: &mut Tx) {
+    if id == "update" {
+        return crate::updater::view::update_now(s, tx);
+    }
     if let Some(c) = id.parse::<usize>().ok().and_then(|i| commands::all().get(i)) {
         c.run(s, tx);
     }

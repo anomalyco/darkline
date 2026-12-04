@@ -271,7 +271,7 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         .fill(c.bg_deep);
     // Off macOS there's no menu bar: OpenCode's menu button at the row's start opens the same
     // commands (`menu::popup`).
-    let bar = if cfg!(target_os = "macos") { bar } else { bar.leading(menu_button(k)) };
+    let bar = if cfg!(target_os = "macos") { bar } else { bar.leading(menu_button(s, k)) };
     // A landmark, so F6 reaches it: the tab bar, the toolbar, the sidebar and the pages, top to
     // bottom as the window shows them (as a toolbar only Tab did).
     bar.tabs(strip).build(k).role("navigation").label(t::tabs())
@@ -279,8 +279,8 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
 
 /// The titlebar's menu button (Windows, Linux): the menu bar's File, Edit, View and Window as one
 /// pop-up.
-fn menu_button(k: &Kit) -> El {
-    IconButton::new(&ic::MENU)
+fn menu_button(s: &App, k: &Kit) -> El {
+    let button = IconButton::new(&ic::MENU)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
         .help(t::menu())
@@ -288,7 +288,8 @@ fn menu_button(k: &Kit) -> El {
         .on_press_tx(|s: &mut App, tx: &mut Tx| open_menu(s, tx, false))
         .build(k)
         .key("app-menu")
-        .preserve_focus_on_press(true)
+        .preserve_focus_on_press(true);
+    crate::updater::view::badge(s, k, button)
 }
 
 /// The ≡ menu under its button. From F10 or a tap of Alt (`keys`), the button takes focus first,

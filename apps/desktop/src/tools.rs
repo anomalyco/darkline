@@ -261,6 +261,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         .build(k)
         .key("more")
         .preserve_focus_on_press(true);
+    let trigger = crate::updater::view::badge(s, k, trigger);
     let item = |e: &'static Command| {
         let mut i = MenuItem::new(e.title()).key(format!("more-{}", e.id())).on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.custom.menu = None;
@@ -273,6 +274,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         if keys.is_empty() { i } else { i.shortcut(keys) }
     };
     let mut m = Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| s.custom.menu = None);
+    // An update first, with its action (updater/view.rs).
+    if let Some(update) = crate::updater::view::menu_item(s, k) {
+        m = m.item(update).separator();
+    }
     // Reading mode, when a narrow toolbar has no room for its button.
     if crate::chrome::narrow_frame(s) {
         let keys = crate::keymap::label("reading-mode");

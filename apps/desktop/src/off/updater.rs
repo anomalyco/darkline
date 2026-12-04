@@ -25,6 +25,16 @@ pub mod view {
         reader_i18n::t::check_for_updates()
     }
     pub fn menu_action(_: &mut App, _: &mut Tx) {}
+    pub fn update_now(_: &mut App, _: &mut Tx) {}
+    pub fn badge(_: &App, _: &Kit, button: El) -> El {
+        button
+    }
+    pub fn menu_item(_: &App, _: &Kit) -> Option<rune_kit::MenuItem> {
+        None
+    }
+    pub fn popup_item() -> Option<crate::own_menu::Item> {
+        None
+    }
     pub fn toast(_: &App, _: &Kit, _: Option<f32>) -> Option<El> {
         None
     }
