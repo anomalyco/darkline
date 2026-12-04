@@ -78,6 +78,8 @@ pub(super) struct StagedUpdate {
     pub(super) staged: platform::Staged,
     pub(super) sha256: String,
     pub(super) version: String,
+    /// The channel checked when it was staged.
+    pub(super) channel: String,
 }
 
 /// What Update now does at this stage.
@@ -234,6 +236,17 @@ impl Core {
             }
         };
         (self.restarting(), self.staged.clone(), confirmed)
+    }
+
+    /// Drops the staged update when it's of neither `channel`, the one a check looks at, nor `home`,
+    /// this build's own: another channel's release the person switched to, then went back on.
+    /// Installed at quit, it would put them on the channel they left (the setting unset, as their
+    /// build's own). Returned, to be removed.
+    pub(super) fn drop_abandoned_switch(&mut self, channel: &str, home: &str) -> Option<StagedUpdate> {
+        if matches!(self.phase, Phase::Applied | Phase::Off(_)) {
+            return None;
+        }
+        self.staged.take_if(|s| s.channel != channel && s.channel != home)
     }
 
     /// The check's download begins (unless a quit already installed what was staged).

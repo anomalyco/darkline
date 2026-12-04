@@ -288,8 +288,13 @@ pub fn on_quit(relaunch: bool) {
         let done = lock(&s.worker_done);
         let _ = s.worker_done_signal.wait_timeout_while(done, STOP_WAIT, |d| !*d);
     }
-    // Installed under the lock, so no check adopts another update meanwhile.
+    // Installed under the lock, so no check adopts another update meanwhile. A switch gone back on
+    // since it was staged (mid-download, the check after it hasn't run) isn't installed.
     let mut core = lock(&s.core);
+    if let Some(gone) = core.drop_abandoned_switch(&channel(), home_channel()) {
+        tracing::info!(version = gone.version, channel = gone.channel, "the staged update's channel isn't followed any more: not installed");
+        platform::discard(&gone.staged);
+    }
     match core.quit(install) {
         Some(update) => match platform::install(&update.staged, relaunch) {
             Ok(()) => tracing::info!(version = update.version, relaunch, "installed the update at quit"),
@@ -408,7 +413,19 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
     let home = home_channel();
     let channel = channel();
     let user_agent = transport::user_agent(&app(), home, VERSION);
-    lock(&shared.core).last_channel = Some(channel.clone());
+    let abandoned = {
+        let mut core = lock(&shared.core);
+        core.last_channel = Some(channel.clone());
+        core.drop_abandoned_switch(&channel, home)
+    };
+    let staged = match &abandoned {
+        Some(gone) => {
+            tracing::info!(version = gone.version, channel = gone.channel, "the staged update's channel isn't followed any more: dropped");
+            platform::discard(&gone.staged);
+            None
+        }
+        None => staged,
+    };
     let url = manifest_url(ARTIFACT, &channel);
     let timeout = if restarting { RESTART_MANIFEST_TIMEOUT } else { MANIFEST_TIMEOUT };
     let manifest = cache.fetch(&url, &user_agent, &updates, timeout).map_err(|e| if e == transport::NOT_FOUND { format!("there's no {channel} release yet") } else { e })?;
@@ -465,7 +482,7 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
             let file = transport::download(&at, &user_agent, &target, &updates, &progress, &shared.canceled)?;
             let staged = platform::stage(&file, &version).map_err(|e| format!("can't stage {} {version}: {e}", crate::brand::NAME))?;
             let kept = staged.clone();
-            if !lock(&shared.core).adopt(StagedUpdate { staged, sha256: target.sha256, version }) {
+            if !lock(&shared.core).adopt(StagedUpdate { staged, sha256: target.sha256, version, channel: channel.clone() }) {
                 platform::discard(&kept);
                 return Ok(Phase::Applied);
             }
@@ -507,7 +524,7 @@ fn rollout_bucket() -> Result<u64, String> {
 mod tests {
     use super::*;
     use protocol::Decision;
-    use state::{Restart, replaces_staged};
+    use state::{Restart, plan, replaces_staged};
 
     fn manifest(channel: &str, version: &str, sha: char) -> String {
         let sha = sha.to_string().repeat(64);
@@ -570,7 +587,7 @@ mod tests {
 
         let mut c = core(Phase::Idle);
         assert!(!c.request_restart());
-        c.staged = Some(StagedUpdate { staged: platform::Staged::dummy(), sha256: "b".repeat(64), version: "0.0.0-dev-45".into() });
+        c.staged = Some(StagedUpdate { staged: platform::Staged::dummy(), sha256: "b".repeat(64), version: "0.0.0-dev-45".into(), channel: "dev".into() });
         c.phase = Phase::Staged;
         assert!(c.request_restart() && c.check_requested && c.restarting());
         assert!(matches!(c.status((0, 0)), Status::Ready { .. }));
@@ -578,6 +595,36 @@ mod tests {
         assert!(matches!(c.restart, Restart::Done(Ok(()))) && matches!(c.phase, Phase::Staged));
         // Installed at quit: nothing staged later replaces it.
         c.phase = Phase::Applied;
-        assert!(!c.adopt(StagedUpdate { staged: platform::Staged::dummy(), sha256: "d".repeat(64), version: "0.0.0-dev-46".into() }));
+        assert!(!c.adopt(StagedUpdate { staged: platform::Staged::dummy(), sha256: "d".repeat(64), version: "0.0.0-dev-46".into(), channel: "dev".into() }));
+    }
+
+    /// A switch confirmed, then gone back on: a dev build staged stable's release, and the setting
+    /// is back on dev, the build's own (so it's unset). The next check, or the quit if it comes
+    /// first, drops the staged release, so the quit installs nothing and the app stays on dev. A
+    /// dev update staged before a switch to stable that isn't confirmed yet stays.
+    #[test]
+    fn a_switch_gone_back_on_is_not_installed() {
+        let update = |version: &str, sha: char, channel: &str| StagedUpdate { staged: platform::Staged::dummy(), sha256: sha.to_string().repeat(64), version: version.into(), channel: channel.into() };
+        let mut c = core(Phase::Staged);
+        c.staged = Some(update("0.0.0-dev-45", 'b', "dev"));
+        assert!(c.drop_abandoned_switch("stable", "dev").is_none() && c.staged.is_some());
+
+        c.staged = Some(update("0.2.0", 'c', "stable"));
+        assert!(c.drop_abandoned_switch("stable", "dev").is_none());
+        // As `check` goes: what's staged as the check begins, unless dropped for the channel checked.
+        let (restarting, staged, confirmed) = c.begin_check();
+        let staged = if c.drop_abandoned_switch("dev", "dev").is_some() { None } else { staged };
+        let current = protocol::decide(&app(), "desktop", "dev", &manifest("dev", "0.0.0-dev-45", 'b'), &install("0.0.0-dev-45", "dev"));
+        let Ok(Plan::Phase(next)) = plan(current, staged.as_ref(), "dev", None, true, restarting, confirmed.as_deref()) else { panic!("a check with nothing to download") };
+        c.finish(Ok(next), restarting);
+        assert_eq!(c.status((0, 0)), Status::Current { checked: true });
+        assert!(c.quit(true).is_none());
+
+        // Gone back on while stable's release downloaded: staged after, and the quit comes before
+        // the check that follows. As `on_quit` goes.
+        let mut c = core(Phase::Staged);
+        c.staged = Some(update("0.2.0", 'c', "stable"));
+        assert!(c.drop_abandoned_switch("dev", "dev").is_some());
+        assert!(c.quit(true).is_none());
     }
 }
