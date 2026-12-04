@@ -42,12 +42,6 @@ pub fn trial_dir<S>(ctx: &Ctx<S>, name: &str) -> Result<PathBuf, Failure> {
     Ok(dir)
 }
 
-/// A core bug a test recognises where it shows: a failure like any other, named apart from the
-/// general check that also sees it, until the core is fixed.
-pub fn bug(name: &str) -> Failure {
-    Failure::assert(name, name.replace('-', " "))
-}
-
 /// Fails a step with `name` when a call into the core returns an error.
 pub fn ok<T, E: std::fmt::Display>(name: &str, r: Result<T, E>) -> Result<T, Failure> {
     r.map_err(|e| Failure::assert(name, e.to_string()))
