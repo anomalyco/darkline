@@ -95,6 +95,27 @@ fn text_formats_and_search() {
     assert!(o.status.success());
 }
 
+/// A case-sensitive query with a capital finds nothing on a page without one (it found every
+/// lower-case match there: the case check read only the page's capitals).
+#[test]
+fn case_sensitive_search_on_a_page_without_capitals() {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let d = tmp("case");
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+    let contents = doc.add_object(Stream::new(dictionary! {}, b"BT /F1 12 Tf 72 700 Td (the cat sat) Tj ET".to_vec()));
+    let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()], "Contents" => contents, "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } } });
+    doc.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] }));
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let f = d.join("lower.pdf");
+    doc.save(&f).unwrap();
+    let hits = |q: &str| json(&["search", s(&f), q, "--case-sensitive"])["hit_count"].clone();
+    assert_eq!(hits("Cat"), 0);
+    assert_eq!(hits("cat"), 1);
+}
+
 #[test]
 fn render_formats() {
     let d = tmp("render");

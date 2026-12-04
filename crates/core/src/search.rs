@@ -310,6 +310,8 @@ enum Kind {
         /// The needle before lower-casing (for case-sensitive checks).
         original: Vec<char>,
         len: usize,
+        /// Lower-casing changes the needle.
+        cased: bool,
     },
     Regex(regex::Regex),
     /// Candidates, each checked (`patterns.rs`).
@@ -361,7 +363,8 @@ impl Query {
             let needle: String = original.iter().map(|c| fold(*c)).collect();
             let finder = memmem::Finder::new(needle.as_bytes()).into_owned();
             let len = needle.len();
-            (needle, original.iter().collect::<String>(), Kind::Literal { finder, original, len })
+            let cased = original.iter().copied().ne(needle.chars());
+            (needle, original.iter().collect::<String>(), Kind::Literal { finder, original, len, cased })
         };
         if (opts.regex && text.is_empty()) || (!opts.regex && needle.is_empty()) {
             return Err(Error::new(ErrorKind::InvalidArgument, "the query is empty"));
@@ -411,6 +414,10 @@ impl Query {
         // expressions the original case; `map` takes a view byte offset back to the page text.
         let filter = opts.ignore_diacritics && page.marks;
         let need_exc = opts.case_sensitive && !page.case.is_empty();
+        // A page with no case exceptions has no capitals: a needle with one can't match it.
+        if opts.case_sensitive && !need_exc && matches!(q.kind, Kind::Literal { cased: true, .. }) {
+            return 0;
+        }
         let regex_view = matches!(q.kind, Kind::Regex(_)) && need_exc;
         let exc = if need_exc { page.exceptions() } else { Vec::new() };
         let mapped = filter || regex_view;
@@ -455,7 +462,7 @@ impl Query {
             count += 1;
         };
         match &q.kind {
-            Kind::Literal { finder, original, len } => {
+            Kind::Literal { finder, original, len, .. } => {
                 let mut pos = 0;
                 while pos + len <= hb.len() {
                     let Some(i) = finder.find(&hb[pos..]) else { break };

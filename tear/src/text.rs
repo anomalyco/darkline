@@ -29,9 +29,6 @@ const TIMES_ASCII: &str = "250 333 408 500 500 833 778 180 333 333 500 564 250 3
 /// Known: a line in Times, Times-Bold or another standard font but Helvetica and Courier, its
 /// widths left out, can't be edited ("an encoding the editor can't read"; see the findings).
 const TIMES_BUG: &str = "standard-font-without-widths-blocked";
-/// Known: a case-sensitive search matches regardless of case on a page with no capital letters
-/// (see the findings), so replace changes text the query doesn't match.
-const CASE_BUG: &str = "case-sensitive-search-ignores-case-on-lowercase-pages";
 
 /// What a run may be set to: WinAnsi text the standard fonts have, escapes a string needs, and
 /// emptied.
@@ -537,11 +534,6 @@ impl Test for TextTest {
                     *l = t;
                     want += n;
                 }
-                // Where the known case bug would show: a capital in the query, a page without any
-                // that has the query in another case.
-                let lax = case
-                    && query.chars().any(char::is_uppercase)
-                    && s.pages.iter().any(|p| !p.iter().flat_map(|l| l.chars()).any(char::is_uppercase) && p.iter().any(|l| replaced(l, &query, &with, false).1 > 0));
                 // The paragraph's matches are one edit: whether it fits as replaced, judged first.
                 let pp = LINES.len();
                 let (in_para, para_now) = { let (t, k) = replaced(&s.pages[pp][0], &query, &with, case); (k, t) };
@@ -559,9 +551,6 @@ impl Test for TextTest {
                     // Nothing changed, so no undo step either.
                     let kinds: Vec<_> = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
                     if r != ReaderStatus::InvalidArgument {
-                        if lax {
-                            return Err(common::bug(CASE_BUG));
-                        }
                         return Err(Failure::assert("replace-without-a-match-refused", format!("{r:?}: replaced {n}, refused {kinds:?}; the text now {:?}", shown(app.edit)?)));
                     }
                     return Ok(json!({ "matches": 0 }));
@@ -585,9 +574,6 @@ impl Test for TextTest {
                     kinds.clear();
                 }
                 expect_eq!("replace-refuses-nothing", kinds, Vec::<(u32, u32, u32, u32)>::new());
-                if lax && n as usize != want {
-                    return Err(common::bug(CASE_BUG));
-                }
                 expect_eq!("replace-count", n as usize, want);
                 s.pages = next;
                 json!({ "replaced": n })
