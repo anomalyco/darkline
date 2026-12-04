@@ -1,13 +1,14 @@
 //! The desktop updater's decisions, driven headless: the release protocol's client rules and the
 //! updater's state (apps/desktop/src/updater's protocol.rs and state.rs, included as they are),
 //! called as its worker, the window and the quit call them, against releases published on the
-//! stable and dev channels. Checks fetch, decide, download (or fail to) and stage; the person picks
+//! stable and dev channels (and a channel rolled back to the running build, a bad release pulled). Checks fetch, decide, download (or fail to) and stage; the person picks
 //! the channel, automatic downloads and when to install, picks Update now, Restart to update or
 //! confirms a switch, and quits, relaunching into what was installed (or into a launch that never
 //! checks). The test keeps what was published, what the person chose and agreed to, and checks
 //! that the app takes nothing more: another channel's release only once the person confirms it, a
 //! download with automatic downloads off only once they ask for it, and what Update now asked for
-//! installed once it's staged.
+//! installed once it's staged, and a release pulled (the channel rolled back to the running build)
+//! dropped at the next check, installed neither at a quit nor by Restart to update.
 
 #[path = "../../apps/desktop/src/updater/protocol.rs"]
 #[allow(dead_code)]
@@ -140,6 +141,8 @@ fn manifest(channel: &str, r: &Release) -> String {
 pub enum Action {
     /// The service publishes a release.
     Publish { channel: String, required: bool, rollout: u64 },
+    /// The service rolls the build's own channel back to the running build (a bad release pulled).
+    Rollback { channel: String },
     /// The service stops answering, or answers again.
     Down { down: bool },
     /// The worker wakes (its interval, or a request) and starts a check.
@@ -246,6 +249,10 @@ impl Test for UpdatesTest {
             c.push(Choice::exact(Action::Publish { channel: ch.into(), required: false, rollout: 0 }));
             c.push(Choice::exact(Action::Publish { channel: ch.into(), required: true, rollout: 0 }));
         }
+        let home = s.home();
+        if s.published.get(home).and_then(|r| r.last()).is_some_and(|r| r.sha != s.running.sha) {
+            c.push(Choice::exact(Action::Rollback { channel: home.into() }).weight(3));
+        }
         c.push(Choice::exact(Action::Down { down: !s.down }));
         if s.quit.is_some() {
             if let Worker::Downloading { .. } = s.worker {
@@ -288,6 +295,11 @@ impl Test for UpdatesTest {
         let core = &mut app.core;
         let reply = match action {
             Action::Publish { channel, required, rollout } => json!(s.publish(&channel, required, rollout).version),
+            Action::Rollback { channel } => {
+                let running = s.running.clone();
+                s.published.entry(channel).or_default().push(running);
+                json!(s.running.version)
+            }
             Action::Down { down } => {
                 s.down = down;
                 json!(down)
@@ -306,12 +318,18 @@ impl Test for UpdatesTest {
             Action::Fetched => {
                 let Worker::Fetching { restarting, confirmed, channel } = std::mem::take(&mut s.worker) else { return Err(Failure::assert("fetched-while-fetching", "no check")) };
                 let current = s.published.get(&channel).and_then(|r| r.last()).cloned();
+                let mut rolled_back = false;
                 let decided = match (&current, s.down) {
                     (_, true) => Err("the service didn't answer".to_string()),
                     (None, _) => Err(format!("there's no {channel} release yet")),
                     (Some(r), false) => {
                         let install = protocol::Install { version: s.running.version.clone(), target: TARGET.into(), distribution: "direct".into(), rollout_bucket: BUCKET, sha256: None, channel: Some(s.home().into()) };
                         let decision = protocol::decide(APP, "desktop", &channel, &manifest(&channel, r), &install);
+                        // As `check` goes: the channel back on this build drops what's staged.
+                        rolled_back = r.sha == s.running.sha;
+                        if app.core.drop_rolled_back(&decision).is_some() {
+                            app.staged = None;
+                        }
                         let mut plan = state::plan(decision.clone(), app.staged.as_ref(), &channel, None, s.auto, restarting, confirmed.as_deref());
                         if app.bug && matches!(plan, Ok(Plan::Phase(Phase::Available(Available::Switch { .. })))) {
                             plan = state::plan(decision, app.staged.as_ref(), &channel, None, s.auto, restarting, Some(&r.sha));
@@ -333,7 +351,18 @@ impl Test for UpdatesTest {
                         app.core.start_download(&version);
                         s.worker = Worker::Downloading { restarting, channel, release: r };
                     }
-                    Ok(Plan::Phase(phase)) => finished(app, s, Ok(phase), restarting, &channel)?,
+                    Ok(Plan::Phase(phase)) => {
+                        finished(app, s, Ok(phase), restarting, &channel)?;
+                        if rolled_back && s.quit.is_none() {
+                            if let Some(u) = &app.core.staged {
+                                return Err(Failure::assert("rolled-back-drops-the-staged-update", u.version.clone()));
+                            }
+                            // Restart to update pressed mid-check: its final check comes next.
+                            if !app.core.restarting() {
+                                expect_eq!("rolled-back-is-up-to-date", format!("{:?}", app.core.status((0, 0))), format!("{:?}", Status::Current { checked: true }));
+                            }
+                        }
+                    }
                     Ok(other) => return Err(Failure::assert("direct-install-plans", format!("{other:?}"))),
                     Err(why) => finished(app, s, Err(why), restarting, &channel)?,
                 }

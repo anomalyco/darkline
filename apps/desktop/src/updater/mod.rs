@@ -443,6 +443,16 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
     };
     let decision = protocol::decide(&app(), ARTIFACT, &channel, &manifest, &install);
     tracing::info!(?decision, "update decision");
+    // Dropped under the lock before its files go (and the download folder it's unpacked in is
+    // pruned), so a quit installs all of it or none of it.
+    let staged = match lock(&shared.core).drop_rolled_back(&decision) {
+        Some(gone) => {
+            tracing::info!(version = gone.version, "the channel's release is this build again: the staged update is dropped");
+            platform::discard(&gone.staged);
+            None
+        }
+        None => staged,
+    };
     let download_only = match shared.method {
         Method::DownloadOnly(why) => Some(why),
         Method::Direct => None,
@@ -626,5 +636,42 @@ mod tests {
         c.staged = Some(update("0.2.0", 'c', "stable"));
         assert!(c.drop_abandoned_switch("dev", "dev").is_some());
         assert!(c.quit(true).is_none());
+    }
+    /// A bad release pulled: dev's current release is this build again while the pulled one is
+    /// staged. The next check drops it, so neither the quit nor Restart to update installs it, and
+    /// the status is up to date. A quit that already installed it isn't undone.
+    #[test]
+    fn a_release_rolled_back_is_not_installed() {
+        let pulled = StagedUpdate { staged: platform::Staged::dummy(), sha256: "c".repeat(64), version: "0.0.0-dev-46".into(), channel: "dev".into() };
+        let rolled_back = || protocol::decide(&app(), "desktop", "dev", &manifest("dev", "0.0.0-dev-45", 'b'), &install("0.0.0-dev-45", "dev"));
+        // As `check` goes, then `run`.
+        let check = |c: &mut Core| {
+            let (restarting, staged, confirmed) = c.begin_check();
+            let current = rolled_back();
+            let staged = if c.drop_rolled_back(&current).is_some() { None } else { staged };
+            let Ok(Plan::Phase(next)) = plan(current, staged.as_ref(), "dev", None, true, restarting, confirmed.as_deref()) else { panic!("a check with nothing to download") };
+            c.finish(Ok(next), restarting);
+        };
+
+        let mut c = core(Phase::Staged);
+        c.staged = Some(pulled.clone());
+        check(&mut c);
+        assert_eq!(c.status((0, 0)), Status::Current { checked: true });
+        assert!(c.quit(true).is_none());
+
+        // Restart to update: its final check finds the rollback, and the app doesn't quit into it.
+        let mut c = core(Phase::Staged);
+        c.staged = Some(pulled.clone());
+        assert!(c.request_restart());
+        check(&mut c);
+        assert_eq!(c.take_restart(), Some(Err("no update is ready".into())));
+        assert_eq!(c.status((0, 0)), Status::Current { checked: true });
+        assert!(c.quit(true).is_none());
+
+        // Installed at quit before the check got to it: it stays installed.
+        let mut c = core(Phase::Staged);
+        c.staged = Some(pulled);
+        assert!(c.quit(true).is_some());
+        assert!(c.drop_rolled_back(&rolled_back()).is_none());
     }
 }

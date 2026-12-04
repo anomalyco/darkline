@@ -249,6 +249,17 @@ impl Core {
         self.staged.take_if(|s| s.channel != channel && s.channel != home)
     }
 
+    /// A check found the channel's current release is the running build again (a bad release
+    /// pulled): the staged update is dropped, so neither a quit nor Restart to update installs it.
+    /// One a quit already installed stays (the quit holds the lock until it's done). Returned, to
+    /// be removed.
+    pub(super) fn drop_rolled_back(&mut self, decision: &Decision) -> Option<StagedUpdate> {
+        if matches!(self.phase, Phase::Applied | Phase::Off(_)) || !matches!(decision, Decision::None { reason: "up_to_date" }) {
+            return None;
+        }
+        self.staged.take()
+    }
+
     /// The check's download begins (unless a quit already installed what was staged).
     pub(super) fn start_download(&mut self, version: &str) {
         if !matches!(self.phase, Phase::Applied | Phase::Off(_)) {
@@ -346,7 +357,8 @@ pub(super) fn plan(decision: Decision, staged: Option<&StagedUpdate>, channel: &
 }
 
 /// Whether `decision` replaces the staged update: only a different release this install takes by
-/// itself does. A rollout that hasn't reached it, an unconfirmed switch or the same release keeps it.
+/// itself does. A rollout that hasn't reached it, an unconfirmed switch or the same release keeps it;
+/// the running build again drops it first (`Core::drop_rolled_back`).
 pub(super) fn replaces_staged(decision: &Decision, staged_sha256: &str) -> bool {
     matches!(decision, Decision::Install { reason: protocol::Reason::Update | protocol::Reason::Required, target, .. } if target.sha256 != staged_sha256)
 }
