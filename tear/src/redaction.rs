@@ -312,7 +312,7 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
     }
     // Known: the redactor maps areas through the page's own /Rotate (PageGeom::of), not the
     // rotation the page list keeps once pages were reordered or deleted, so on such a page the
-    // areas land elsewhere. Masked so runs explore past it.
+    // areas land elsewhere.
     let after = app.view()?;
     let picks = app.doc.picks();
     let turned = areas.iter().any(|(p, _)| picks.get(*p).is_some_and(|k| k.rotate.rem_euclid(360) != 0));
@@ -323,7 +323,7 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
             wrong |= shown(&after, *p)? != expected(s, *p);
         }
         if wrong {
-            return Err(Failure::known_bug(PICK_ROTATION_BUG));
+            return Err(common::bug(PICK_ROTATION_BUG));
         }
     }
     expect_eq!("nothing-left-under-areas", (left, sample), (0, String::new()));
@@ -356,7 +356,7 @@ fn save(app: &mut Session, s: &mut Model, kinds: &[Kind], incremental: bool, reo
         if let Some((num, _, text)) = objs.iter().find(|(_, hid, t)| t.contains(w.as_str()) && !(kept && *hid)) {
             // Known: a note elsewhere on the page keeps the redacted word in its text.
             if text.contains(&format!("see {w}")) {
-                return Err(Failure::known_bug(NOTE_BUG));
+                return Err(common::bug(NOTE_BUG));
             }
             return Err(Failure::assert("saved-file-holds-redacted-word", format!("{w} in object {num}: {}", text.chars().take(120).collect::<String>())));
         }
@@ -372,7 +372,7 @@ fn save(app: &mut Session, s: &mut Model, kinds: &[Kind], incremental: bool, reo
     for h in HIDDEN {
         let held = objs.iter().any(|(_, hid, t)| *hid && t.contains(h));
         if held != hidden.contains(h) && s.phrase.contains(h) {
-            return Err(Failure::known_bug(PHRASE_BUG));
+            return Err(common::bug(PHRASE_BUG));
         }
         expect_eq!("saved-hidden-text", (h, held), (h, hidden.contains(h)));
     }
@@ -544,7 +544,7 @@ impl Test for RedactionTest {
         for h in HIDDEN {
             let held = !redact::hidden(&app.doc, &[h.to_string()]).is_empty();
             if held != m.hidden.contains(h) && m.phrase.contains(h) {
-                return Err(Failure::known_bug(PHRASE_BUG));
+                return Err(common::bug(PHRASE_BUG));
             }
             expect_eq!("hidden-text", (h, held), (h, m.hidden.contains(h)));
         }

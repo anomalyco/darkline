@@ -413,9 +413,7 @@ impl Test for TextTest {
                 if norm(now).is_empty() {
                     continue;
                 }
-                // The line in Times without widths ends a trial on the known bug: tried now and then.
-                let typed: &[&str] = if LINES[p][l].0 == "F3" { &TYPED[..1] } else { &TYPED };
-                for t in typed {
+                for t in TYPED {
                     c.push(Choice::exact(Action::SetText { page: p, line: l, text: (*t).into() }));
                 }
             }
@@ -487,7 +485,7 @@ impl Test for TextTest {
                 if r != ReaderStatus::Ok && why.contains("doesn't fit") {
                     if fit == Some(true) {
                         if descends(&runs[page]) {
-                            return Err(Failure::known_bug(DESCENDER_BUG));
+                            return Err(common::bug(DESCENDER_BUG));
                         }
                         return Err(Failure::assert("paragraph-refused-with-room", format!("{why} (the preview's overflow {overflow})")));
                     }
@@ -524,7 +522,7 @@ impl Test for TextTest {
                     expect_eq!("check-refuses-nothing", set.refused, 0);
                     let r = reader_edit_set_text(app.edit, page as u32, index, t.as_ptr(), &mut set, &mut st);
                     if r != ReaderStatus::Ok && LINES[page][line].0 == "F3" && last_error().contains("encoding the editor can't read") {
-                        return Err(Failure::known_bug(TIMES_BUG));
+                        return Err(common::bug(TIMES_BUG));
                     }
                     status("set-text", r)?;
                 }
@@ -562,7 +560,7 @@ impl Test for TextTest {
                     let kinds: Vec<_> = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
                     if r != ReaderStatus::InvalidArgument {
                         if lax {
-                            return Err(Failure::known_bug(CASE_BUG));
+                            return Err(common::bug(CASE_BUG));
                         }
                         return Err(Failure::assert("replace-without-a-match-refused", format!("{r:?}: replaced {n}, refused {kinds:?}; the text now {:?}", shown(app.edit)?)));
                     }
@@ -571,14 +569,14 @@ impl Test for TextTest {
                 status("replace", r)?;
                 let on_f3 = LINES.iter().zip(&s.pages).any(|(l, p)| l.iter().zip(p).any(|(l, t)| l.0 == "F3" && replaced(t, &query, &with, case).1 > 0));
                 if refused > 0 && on_f3 && why.iter().take(refused.min(8)).all(|r| r.kind == READER_REFUSED_TEXT) {
-                    return Err(Failure::known_bug(TIMES_BUG));
+                    return Err(common::bug(TIMES_BUG));
                 }
                 let mut kinds: Vec<_> = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
                 // Refused for room (the paragraph's every match), where it's too long to fit.
                 if refused == in_para && kinds.iter().all(|k| k.0 as usize == pp && k.3 == READER_REFUSED_OTHER) && in_para > 0 {
                     if fit == Some(true) {
                         if descends(&runs[pp]) {
-                            return Err(Failure::known_bug(DESCENDER_BUG));
+                            return Err(common::bug(DESCENDER_BUG));
                         }
                         return Err(Failure::assert("replace-refused-with-room", format!("{kinds:?}")));
                     }
@@ -588,7 +586,7 @@ impl Test for TextTest {
                 }
                 expect_eq!("replace-refuses-nothing", kinds, Vec::<(u32, u32, u32, u32)>::new());
                 if lax && n as usize != want {
-                    return Err(Failure::known_bug(CASE_BUG));
+                    return Err(common::bug(CASE_BUG));
                 }
                 expect_eq!("replace-count", n as usize, want);
                 s.pages = next;

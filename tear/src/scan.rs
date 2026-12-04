@@ -438,7 +438,7 @@ impl Test for ScanTest {
                 // double-fed feeder fails it (escl/mod.rs: paper_error isn't told the source).
                 let feeder_trouble = matches!(before.paper, Paper::Jam | Paper::DoubleFeed);
                 if !feeder && feeder_trouble && (code, pages.len() as u32) != (want_err, want) {
-                    return Err(Failure::known_bug("glass-scan-fails-on-feeder-jam"));
+                    return Err(common::bug("glass-scan-fails-on-feeder-jam"));
                 }
                 expect_eq!("scan-outcome", (pages.len() as u32, code), (want, want_err));
                 // Each page announced, then handed over, in order; Done last only when it ends well.

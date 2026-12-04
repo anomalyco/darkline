@@ -346,7 +346,7 @@ fn write_call(app: &mut Session, ctx: &mut Ctx<State>, tool: &str, mut args: Val
             expect_eq!("written-not-dry", v["dry_run"], json!(false));
             let held = read_model(&app.dir.join(FILE))?;
             if shared_marks(&held, &after) {
-                return Err(Failure::known_bug(DUPLICATE_BUG));
+                return Err(common::bug(DUPLICATE_BUG));
             }
             expect_eq!("file-after-in-place", held, after);
             s.model = after;
@@ -361,7 +361,7 @@ fn write_call(app: &mut Session, ctx: &mut Ctx<State>, tool: &str, mut args: Val
             }
             let held = read_model(&path)?;
             if shared_marks(&held, &after) {
-                return Err(Failure::known_bug(DUPLICATE_BUG));
+                return Err(common::bug(DUPLICATE_BUG));
             }
             expect_eq!("copy-reads-back", held, after);
             s.files.insert(target.clone(), hash_file(&path).unwrap_or(0));
@@ -376,7 +376,7 @@ fn write_call(app: &mut Session, ctx: &mut Ctx<State>, tool: &str, mut args: Val
         }
         // Known: output is checked only against the input (cmd/edit.rs target), so a copy made
         // earlier is replaced, though copies never replace a file that's there.
-        Dest::OverCopy if !r.error => Err(Failure::known_bug(OUTPUT_BUG)),
+        Dest::OverCopy if !r.error => Err(common::bug(OUTPUT_BUG)),
         Dest::OverCopy | Dest::Input | Dest::NoDir => err_reply("write-refused", r),
         Dest::Outside => {
             let escaped = app.dir.join(&target);
@@ -567,7 +567,7 @@ impl Test for AgentToolsTest {
                 }
                 let expected: Vec<usize> = m.pages.iter().map(|p| p.marks).collect();
                 if per != expected && duplicated(&m) {
-                    return Err(Failure::known_bug(DUPLICATE_BUG));
+                    return Err(common::bug(DUPLICATE_BUG));
                 }
                 expect_eq!("listed-markups", per, expected);
                 Ok(v)
@@ -606,7 +606,7 @@ impl Test for AgentToolsTest {
                 // words or more (reader-export's Turn::of); else each line reads as margin text
                 // and is left out. The fixture's lines are two words.
                 if expected && !out.contains(SECRET) && !m.pages.iter().any(|p| p.secret && p.rot % 180 == 0) {
-                    return Err(Failure::known_bug(EXPORT_BUG));
+                    return Err(common::bug(EXPORT_BUG));
                 }
                 expect_eq!("export-holds-secret", out.contains(SECRET), expected);
                 ctx.state.files.insert(to, hash_file(&path).unwrap_or(0));

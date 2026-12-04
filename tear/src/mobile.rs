@@ -143,7 +143,7 @@ fn expected(pages: &[PageM]) -> Vec<View> {
 fn compare(name: &str, got: Vec<View>, pages: &[PageM]) -> Result<(), Failure> {
     let want = expected(pages);
     if got.len() == want.len() && got.iter().zip(&want).enumerate().all(|(i, (g, w))| g.size == w.size && (g.marks == w.marks || twinned(pages, i))) && got != want {
-        return Err(Failure::known_bug(DUPLICATE_BUG));
+        return Err(common::bug(DUPLICATE_BUG));
     }
     expect_eq!(name, got, want);
     Ok(())
@@ -274,14 +274,9 @@ impl Test for MobileTest {
         for (i, p) in s.pages.iter().enumerate() {
             c.push(Choice::exact(Action::Rotate { page: i, deg: 90 }));
             c.push(Choice::exact(Action::Rotate { page: i, deg: [180, 270][i % 2] }));
-            // Markups on a page with a twin hit the known duplicate bug and end the run; left out
-            // so runs go on past duplicates (the mask stays for what still reaches it).
-            let twin = twinned(&s.pages, i);
-            if !twin {
-                c.push(Choice::exact(Action::Square { page: i }).weight(2));
-                c.push(Choice::exact(Action::Note { page: i }));
-            }
-            if !p.marks.is_empty() && !twin {
+            c.push(Choice::exact(Action::Square { page: i }).weight(2));
+            c.push(Choice::exact(Action::Note { page: i }));
+            if !p.marks.is_empty() {
                 c.push(Choice::exact(Action::Unmark { page: i, nth: 0 }));
                 c.push(Choice::exact(Action::Unmark { page: i, nth: p.marks.len() - 1 }));
             }
@@ -364,7 +359,7 @@ impl Test for MobileTest {
             Action::Unmark { page, nth } => {
                 let list = app.marks(page)?;
                 let Some(&(id, _, _)) = list.get(nth) else {
-                    return Err(if twinned(&s.pages, page) { Failure::known_bug(DUPLICATE_BUG) } else { Failure::assert("unmark-finds-markup", format!("page {page} lists {} markups", list.len())) });
+                    return Err(if twinned(&s.pages, page) { common::bug(DUPLICATE_BUG) } else { Failure::assert("unmark-finds-markup", format!("page {page} lists {} markups", list.len())) });
                 };
                 status("delete-annots", unsafe { reader::reader_edit_delete_annots(e, page as u32, [id].as_ptr(), 1, null) })?;
                 s.pages[page].marks.remove(nth);

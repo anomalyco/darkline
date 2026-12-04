@@ -140,8 +140,7 @@ impl Test for EditingTest {
                 c.push(Choice::exact(Action::Delete { page: i }));
                 c.push(Choice::exact(Action::Move { from: i, to: (i + 1) % n }));
             }
-            // One page offered for duplicating: the known duplicate bug would end most trials.
-            if n < MAX_PAGES && i + 1 == n {
+            if n < MAX_PAGES {
                 c.push(Choice::exact(Action::Duplicate { page: i }));
             }
         }
@@ -272,10 +271,10 @@ impl Test for EditingTest {
         let expected: Vec<usize> = s.pages.iter().map(|p| p.marks).collect();
         let shown = written(&app.doc)?;
         // Known: a markup added to one copy of a duplicated page shows on every copy, though
-        // assemble.rs gives each duplicate its own annotations. Masked so runs explore past it.
+        // assemble.rs gives each duplicate its own annotations.
         let duplicated = s.pages.iter().enumerate().any(|(i, p)| s.pages[..i].iter().any(|q| q.w == p.w));
         if duplicated && (marks != expected || shown != s.pages) {
-            return Err(Failure::known_bug(DUPLICATE_BUG));
+            return Err(common::bug(DUPLICATE_BUG));
         }
         expect_eq!("live-highlights", marks, expected);
         expect_eq!("written-document", shown, s.pages);
