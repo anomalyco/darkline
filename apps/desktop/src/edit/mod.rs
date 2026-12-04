@@ -915,7 +915,12 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
         .child(rune::el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press_tx(|s: &mut App, tx: &mut Tx| settle(s, None, tx)).build(k).key("cancel"))
         .child(Button::new(t::save()).shortcut("↩").on_press_tx(|s: &mut App, tx: &mut Tx| settle(s, Some(true), tx)).build(k).key("save").default_button());
-    let mut d = Dialog::new("closing", title).close_button(false).description(t::save_changes_about()).width(420.0).fit().open(true).on_close(|s: &mut App| s.edit.closing = None).child(actions);
+    let mut d = Dialog::new("closing", title).close_button(false).description(t::save_changes_about()).width(420.0).fit().open(true).on_close(|s: &mut App| {
+        // Esc or a click outside cancels as Cancel does (`settle`).
+        if matches!(s.edit.closing.take(), Some(Closing::Quit)) {
+            crate::updater::view::quit_cancelled(s);
+        }
+    }).child(actions);
     if let Some(e) = &s.edit.error {
         d = d.child(rune::text(e.clone()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full().px(16.0));
     }
