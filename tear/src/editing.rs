@@ -1,4 +1,4 @@
-//! The editing session (reader-ops' EditDoc) (reader-ops' EditDoc): page edits, highlights, undo
+//! The editing session (reader-ops' EditDoc): page edits, highlights, undo
 //! and redo, saved copies read back, and a crash restored from the recovery journal. The test
 //! keeps what a person expects the document to be (page by page: which page, its rotation, its
 //! highlights) and checks the real document against it after every step.

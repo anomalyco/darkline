@@ -29,7 +29,6 @@ const ANNOTS: [(usize, Option<&str>, &str); 3] = [(0, Some("BRAVO"), "a-bravo"),
 /// Words held outside the pages too: HOTEL in an outline title, OSCAR in the Info /Title, KILO in
 /// a note's text.
 const HIDDEN: [&str; 3] = ["HOTEL", "OSCAR", "KILO"];
-// Built alone this host doesn't use every shared helper.
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Target {

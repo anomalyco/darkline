@@ -20,7 +20,7 @@
 - The apps' UI tests are their smoke tests only: iOS's `SmokeTests`, Android's `OpenRenderSmoke`.
 - Every test is cheap: milliseconds, no sleeps or timing races, no network, no big fixtures; the whole `cargo test` takes seconds. Anything system-dependent is opt-in by an env var and never runs by default.
 - Don't spend time writing, fixing or running tests beyond that.
-- tear tests (`tear/`) drive the shared core the way the apps do (the editing session, the phones' C interface, forms, redaction, page text, the agent tools, reading, scanning): seeded sequences of real calls, what a person or an app would see checked after every step, a failure shrunk to its shortest sequence with a replay token. They're outside the workspace and `cargo test` (tear comes from a private repository); `tear/src/main.rs` says how to run them. Run the ones for the core you change. A run passes only with no failure: a bug they find fails them until it's fixed, and the fix brings its cheap end-to-end test as (3) says.
+- tear tests (`tear/`) drive the shared core the way the apps do (the editing session, the phones' C interface, forms, redaction, page text, the agent tools, reading, scanning), and the desktop updater's decisions (`updates`: its protocol and state, headless): seeded sequences of real calls, what a person or an app would see checked after every step, a failure shrunk to its shortest sequence with a replay token. They're outside the workspace and `cargo test` (tear comes from a private repository); `tear/src/main.rs` says how to run them. Run the ones for the code you change. A run passes only with no failure: a bug they find fails them until it's fixed, and the fix brings its cheap end-to-end test as (3) says.
 
 ## Benchmarks
 

@@ -69,8 +69,6 @@ pub struct State {
     pub offer: Option<f32>,
 }
 
-// The other tests' fixture, unused here: named so this test's crate alone builds clean.
-
 /// Each page's runs as the session lists them: text and box, exactly.
 type Runs = Vec<Vec<(String, [f32; 4])>>;
 
