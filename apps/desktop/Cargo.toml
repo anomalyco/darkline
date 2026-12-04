@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 # Everything a desktop has. The browser build (scripts/web.sh) turns off what a browser
 # can't do: `--no-default-features`.
-default = ["gpu", "threads", "fs", "system-fonts", "ocr-native", "printing", "scanner", "agents"]
+default = ["gpu", "threads", "fs", "system-fonts", "ocr-native", "printing", "scanner", "agents", "updates"]
 # The optional GPU page renderer, switched on at run time (`READER_GPU=1`, see src/gpu.rs).
 gpu = ["dep:reader-render-gpu", "dep:blake3"]
 # A pseudo-language beside the real ones (accented, longer), to find words that are cut short.
@@ -39,6 +39,8 @@ scanner = ["dep:reader-scan"]
 # Agents in the window: the MCP socket, the CLI's bridge, the WebSocket to OpenCode (src/agents).
 # Their scan tool drives the scanner; they open files by their paths.
 agents = ["dep:reader-mcp", "dep:base64", "scanner", "fs"]
+# Updates from Anomaly's release service (src/updater): its own thread, files on disk.
+updates = ["threads", "fs", "dep:sha2"]
 
 [dependencies]
 reader-core = { path = "../../crates/core", default-features = false }
@@ -74,6 +76,9 @@ png = "0.18"
 base64 = { version = "0.22", optional = true }
 # Passwords wiped from memory when dropped (edit/document.rs).
 zeroize = "1"
+# Updates are checked against the manifest's SHA-256 (src/updater); the version Windows' OCR
+# models take (below).
+sha2 = { version = "0.11", optional = true }
 # The GPU pipeline cache's checksum (gpu.rs; the same crate reader-core's OCR cache uses).
 blake3 = { version = "1", default-features = false, features = ["std", "pure"], optional = true }
 
@@ -112,7 +117,7 @@ sha2 = "0.11"
 # Printing (src/print): the system's print panel, drawn with CoreGraphics.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["std", "NSArray", "NSDictionary", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSProcessInfo", "NSRange", "NSSet", "NSString", "NSURL", "NSValue"] }
+objc2-foundation = { version = "0.3", features = ["std", "NSArray", "NSDictionary", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSProcessInfo", "NSRange", "NSSet", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
 objc2-app-kit = { version = "0.3", features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSButton", "NSCell", "NSControl", "NSGraphicsContext", "NSLayoutAnchor", "NSLayoutConstraint", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "NSPrinter", "NSResponder", "NSStackView", "NSUserInterfaceLayout", "NSView", "NSViewController", "NSWindow", "NSWorkspace"] }
 objc2-core-foundation = { version = "0.3", features = ["std", "CFData", "CFString", "CFURL", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", features = ["std", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPDFDocument", "CGPDFPage"] }
@@ -120,6 +125,9 @@ objc2-core-graphics = { version = "0.3", features = ["std", "CGColorSpace", "CGC
 # Printing (src/print): the desktop portal's Print over D-Bus, parented on Wayland through
 # xdg-foreign on the window's own connection. The same versions Rune uses.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Linux updates: the release key's signature over the release's SHA256SUMS (src/updater/linux.rs),
+# as Hex checks its Linux executables'.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }

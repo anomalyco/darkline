@@ -92,6 +92,9 @@ fi
 bundle="$applications/$name.app"
 # The desktop entry this script writes says so; it never removes one it didn't write.
 marker="X-Reader-Installer=install.sh"
+# Linux: the receipt the app's updater reads (Hex's install.json): the app here came from the
+# release service's channel, so it may replace itself in this folder.
+receipt="$data/$id/install.json"
 
 # bundle_id <app>: the bundle identifier of a macOS app.
 bundle_id() {
@@ -120,6 +123,7 @@ uninstall() {
     refresh_launcher
     echo "Removed $desktop"
   fi
+  [ "$os" != linux ] || rm -f "$receipt"
   if [ "$os" = darwin ] && [ -d "$bundle" ] && [ "$(bundle_id "$bundle")" = "$id" ]; then
     rm -rf "$bundle"
     echo "Removed $bundle"
@@ -277,6 +281,20 @@ if [ -f "$dir/$app" ] && [ -f "$tmp/unpacked/$id.desktop" ]; then
     mv -f "$tmp/$id.desktop" "$desktop"
     refresh_launcher
   fi
+fi
+
+# Only an install from a channel updates itself; one from elsewhere (READER_RELEASE_URL without
+# READER_CHANNEL) drops an earlier receipt.
+if [ "$os" = linux ] && [ -z "$libc" ] && [ -f "$dir/$app" ]; then
+  case "$channel" in
+    stable | dev)
+      mkdir -p "$(dirname "$receipt")"
+      root="$(cd "$dir" && pwd -P | sed 's/[\\"]/\\&/g')"
+      printf '{"app":"%s","artifact":"desktop","channel":"%s","method":"direct","root":"%s"}\n' "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" "$channel" "$root" > "$receipt.next"
+      mv -f "$receipt.next" "$receipt"
+      ;;
+    *) rm -f "$receipt" ;;
+  esac
 fi
 
 if [ "$os" = darwin ]; then

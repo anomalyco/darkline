@@ -30,11 +30,14 @@ enum Needs {
     Scanner,
     Printing,
     Agents,
+    /// A release build, which checks for updates (src/updater).
+    Updates,
 }
 
 impl Needs {
     const fn built(self) -> bool {
         match self {
+            Needs::Updates => crate::updater::BUILT,
             Needs::Scanner => cfg!(feature = "scanner"),
             Needs::Printing => cfg!(feature = "printing"),
             Needs::Agents => cfg!(feature = "agents"),
@@ -207,6 +210,8 @@ impl Command {
     pub fn title(&self) -> &'static str {
         match self.title {
             _ if self.about => crate::about::title(),
+            // Restart to update, or Download update, once there's one (updater/view.rs).
+            Title::Msg(m) if m == msg::CHECK_FOR_UPDATES => crate::updater::view::menu_title(),
             Title::Msg(m) => m.text(),
             Title::Tab(_) | Title::Colour(_) => "",
         }
@@ -565,6 +570,7 @@ fn table() -> Vec<Command> {
         separator("File").popup_only_(),
         // Titled "About <the app>" (`about::title`); its words here give it the id `about`.
         plain("File", msg::ABOUT_BACK, crate::about::open).about_(),
+        plain("File", msg::CHECK_FOR_UPDATES, crate::updater::view::menu_action).app_menu_().needs(Needs::Updates),
         item("File", msg::SETTINGS_MENU, same("mod+comma"), crate::settings::open).app_menu_().always_(),
         separator("File").app_menu_(),
         // macOS: the app menu's own ⌘Q; Windows: Alt+F4, the window's.

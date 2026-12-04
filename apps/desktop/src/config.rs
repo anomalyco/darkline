@@ -49,6 +49,8 @@ const KNOWN: &[(&str, Kind)] = &[
     ("agents.opencode", Kind::Switch),
     // Off by default by the owner's decision: agents are opt-in (`agents::pref`).
     ("agents.local", Kind::Switch),
+    // `stable` or `dev`; unset, the build's own (src/updater).
+    ("updates.channel", Kind::Text),
 ];
 
 #[derive(Clone, Copy, PartialEq)]

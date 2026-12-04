@@ -970,7 +970,12 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
 /// cancel (`None`).
 pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     let Some(closing) = s.edit.closing.take() else { return };
-    let Some(keep) = save_first else { return };
+    let Some(keep) = save_first else {
+        if matches!(closing, Closing::Quit) {
+            crate::updater::view::quit_cancelled(s);
+        }
+        return;
+    };
     let Some(i) = asked(s, closing) else { return };
     if keep && (s.tabs[i].edit.untitled || !crate::files::has_place(&s.tabs[i].path)) {
         // Where to, first; the closing goes on once it's saved (cancelling keeps the tab).

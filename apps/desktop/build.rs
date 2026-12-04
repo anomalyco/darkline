@@ -4,9 +4,11 @@
 //! Windows: the executable's icon, name and manifest, and the DLLs it loads late (`windows_resources`).
 //! Every platform: the crates About's Acknowledgements lists (`acknowledgements`).
 //! Windows: the DXC the app carries (`dxc`).
+//! Every platform: whether the Release workflow stamped this build (`release_build`).
 
 fn main() {
     acknowledgements();
+    release_build();
     ocr_models();
     #[cfg(windows)]
     dxc();
@@ -28,6 +30,15 @@ fn main() {
     let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("Info.plist");
     std::fs::write(&path, plist).expect("write Info.plist");
     println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", path.display());
+}
+
+/// `READER_RELEASE_BUILD` when the Release workflow's `READER_VERSION` stamped this build's version
+/// (scripts/set-crate-version.sh): only such a build checks for updates (src/updater).
+fn release_build() {
+    println!("cargo:rerun-if-env-changed=READER_VERSION");
+    if std::env::var("READER_VERSION").is_ok_and(|v| v == std::env::var("CARGO_PKG_VERSION").unwrap()) {
+        println!("cargo:rustc-env=READER_RELEASE_BUILD=1");
+    }
 }
 
 /// `OUT_DIR/ocr_models.rs`: where text recognition's default models come from and their SHA-256,

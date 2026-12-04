@@ -78,6 +78,11 @@ mod settings;
 #[cfg(feature = "agents")]
 mod sounds;
 mod split;
+#[cfg(feature = "updates")]
+mod updater;
+#[cfg(not(feature = "updates"))]
+#[path = "off/updater.rs"]
+mod updater;
 mod tab;
 mod theme_color;
 mod tiles;
@@ -157,6 +162,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     layer.extend(default_app::toast(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(edit::text_edit::toast(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(agents::view::offer(s, k, cx.layout_with("root", |r| r[2])));
+    layer.extend(updater::view::toast(s, k, cx.layout_with("root", |r| r[2])));
     // The toolbar's menus (and the palette, later, over them).
     tools::layers(s, k, &mut layer);
     edit::pages::layers(s, k, &mut layer);
@@ -296,6 +302,8 @@ fn main() {
             for t in s.tabs.iter().filter(|t| t.edit.untitled) {
                 edit::image_pages::forget(&t.path);
             }
+            // A staged update goes in now, and Restart to update opens it once this process is gone.
+            updater::on_quit(s.updates.restarting);
             // The process may end inside Rune's quit (macOS): no GPU build may outlive it.
             gpu::settle();
             reader_log::flush();

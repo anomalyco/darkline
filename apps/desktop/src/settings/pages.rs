@@ -98,7 +98,7 @@ fn general(s: &App, k: &Kit) -> El {
     #[cfg(feature = "fs")]
     rows.extend(default_app(k));
     rows.push(settings_file(s, k));
-    col().w_full().gap(24.0).child(section(k, "general", None, rows)).child(crate::edit::stamping::settings(s, k))
+    col().w_full().gap(24.0).child(section(k, "general", None, rows)).children(crate::updater::view::settings(s, k)).child(crate::edit::stamping::settings(s, k))
 }
 
 /// The settings file: where it is, Show, Import… and Export…, and under it what in the file is

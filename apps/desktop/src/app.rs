@@ -151,6 +151,8 @@ pub struct App {
     #[cfg(feature = "fs")]
     pub offers: crate::offers::Offers,
     pub about: crate::about::About,
+    /// The updater's toast and Restart to update (src/updater).
+    pub updates: crate::updater::view::Updates,
     #[cfg(feature = "scanner")]
     pub scan: crate::scan::Scan,
     /// Journals of unsaved edits, and those a session that didn't end left (`recovery.rs`).
@@ -278,6 +280,7 @@ pub fn init() -> App {
         sounds: Default::default(),
         #[cfg(feature = "fs")]
         offers: Default::default(),
+        updates: Default::default(),
         export: crate::export::State::default(),
         sidebar: false,
         search_open: false,
@@ -490,6 +493,7 @@ pub fn setup(s: &mut App, waker: Waker) {
     }
     crate::ocr::set_waker(waker.clone());
     crate::boot::set_waker(waker.clone());
+    crate::updater::set_waker(waker.clone());
     s.waker = Some(waker);
 }
 
@@ -524,6 +528,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         crate::default_app::settle(s);
         // After the first page is up: whatever agents connection the person switched on.
         crate::agents::start();
+        crate::updater::view::start();
         let deferred = std::mem::take(&mut s.deferred);
         if !deferred.is_empty() {
             let (renderer, tx) = (s.renderer.clone(), s.opened_tx.clone());
@@ -552,6 +557,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // Files the browser read for an open (files/memory.rs; nothing with paths on disk).
     changed |= crate::files::poll(s, tx);
     changed |= crate::default_app::news();
+    changed |= crate::updater::view::poll(s, tx);
     changed |= crate::agents::poll(s, tx);
     changed |= crate::reading::poll(s, tx);
     changed |= crate::reading::images::poll(s, tx);
