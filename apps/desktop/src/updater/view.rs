@@ -65,7 +65,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     match super::take_restart() {
         Some(Ok(())) => {
             s.updates.restarting = true;
-            tx.quit();
+            // Unsaved changes first: the system's quits ask through `on_quit_request`, the app's own
+            // don't. Saved or discarded, the question quits (`edit::settle`); cancelled, it stays.
+            if matches!(crate::edit::on_quit_request(s, tx), rune::QuitResponse::Quit) {
+                tx.quit();
+            }
         }
         Some(Err(why)) => tracing::warn!("can't restart into the update: {why}"),
         None => {}
