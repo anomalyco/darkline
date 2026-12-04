@@ -9,10 +9,13 @@ use std::path::Path;
 
 use super::{Fetch, Method, Why, protocol::Target};
 
+/// The desktop artifact publishes no bare executable for Windows, only the installer and the
+/// portable app (`release-service.sh`): the installer's target stands for this build, which is
+/// identified by its version anyway.
 #[cfg(target_arch = "aarch64")]
-pub const TARGET: &str = "windows-arm64";
+pub const TARGET: &str = "windows-arm64-setup";
 #[cfg(not(target_arch = "aarch64"))]
-pub const TARGET: &str = "windows-x64";
+pub const TARGET: &str = "windows-x64-setup";
 
 pub fn download_target() -> Option<&'static str> {
     let arm = cfg!(target_arch = "aarch64");
