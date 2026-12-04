@@ -378,6 +378,41 @@ fn hidden_text_is_listed_when_not_removed() {
     assert_eq!(leaks(&out, None).len(), 3, "left as they were: {:?}", leaks(&out, None));
 }
 
+// ---- 7b. Annotations' text ----
+
+/// A note away from the area, and a text box drawing its text, both saying "SECRET".
+fn annotated_doc() -> Vec<u8> {
+    page_doc(
+        "",
+        "/Annots [6 0 R 7 0 R]",
+        "",
+        TEXT.as_bytes(),
+        vec![
+            obj("<< /Type /Annot /Subtype /Text /Rect [160 10 180 30] /Contents (see SECRET) /T (SECRET desk) >>"),
+            obj("<< /Type /Annot /Subtype /FreeText /Rect [100 60 190 80] /Contents (the SECRET plan) /DA (/Helv 10 Tf 0 g) /AP << /N 8 0 R >> >>"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 90 20]", b"BT /Helv 10 Tf 2 6 Td (the SECRET plan) Tj ET"),
+        ],
+        "",
+    )
+}
+
+/// Annotations elsewhere on the page keep their place; the text they carry loses the redacted
+/// text when asked, and is listed when not.
+fn annotation_text_holding_the_text_is_cleaned_when_asked() {
+    let bytes = annotated_doc();
+    // Only the page's own "SECRET": the text box's, found in its appearance, would take it whole.
+    let areas = vec![(0, secret_areas(&bytes, None)[0].1.iter().copied().filter(|r| r[0] < 50.0).collect::<Vec<_>>())];
+    let out = redact_save(&bytes, &Ask::new(areas.clone())).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new());
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap();
+    let rep = match d.apply(Op::Redact { areas, images: vec![], fill: None, terms: vec!["SECRET".into()], remove_hidden: false }).unwrap() {
+        edit::OpResult::Redacted(r) => r,
+        _ => panic!("a report"),
+    };
+    let places: Vec<(&str, &str, bool)> = rep.hidden.iter().map(|h| (h.place.as_str(), h.name.as_str(), h.removed)).collect();
+    assert_eq!(places, vec![("annotation", "Text on page 1", false), ("annotation", "FreeText on page 1", false)]);
+}
+
 // ---- 8. Glyph positions ----
 
 /// The page content of a saved file, all streams decoded and joined.
@@ -745,6 +780,7 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("outline_titles_holding_the_text_are_cleaned_when_asked", outline_titles_holding_the_text_are_cleaned_when_asked),
         ("metadata_holding_the_text_is_cleaned_when_asked", metadata_holding_the_text_is_cleaned_when_asked),
         ("hidden_text_is_listed_when_not_removed", hidden_text_is_listed_when_not_removed),
+        ("annotation_text_holding_the_text_is_cleaned_when_asked", annotation_text_holding_the_text_is_cleaned_when_asked),
         ("the_removed_words_width_isnt_kept_exactly", the_removed_words_width_isnt_kept_exactly),
         ("an_encrypted_documents_images_are_redacted", an_encrypted_documents_images_are_redacted),
         ("a_redacted_encrypted_document_stays_encrypted", a_redacted_encrypted_document_stays_encrypted),

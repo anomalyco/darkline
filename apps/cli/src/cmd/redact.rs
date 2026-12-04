@@ -120,7 +120,8 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
         }
     }
     let areas: Vec<(usize, Vec<[f64; 4]>)> = areas.into_iter().collect();
-    // The text taken away, to find it in form values, alternate texts, bookmarks and metadata.
+    // The text taken away, to find it in form values, alternate texts, bookmarks, metadata and
+    // annotations.
     let mut terms = edit::redact::text_under(doc, &areas).map_err(Fail::from)?;
     terms.extend(a.text.iter().cloned());
     let mut doc = open(&input, a.password.get()?)?;
@@ -204,6 +205,7 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
         wr.warnings.push(match h.place.as_str() {
             "outline" => format!("the bookmark {:?} holds redacted text (--remove-hidden takes it out)", h.name),
             "info" => format!("the document property {} holds redacted text (--remove-hidden removes it)", h.name),
+            "annotation" => format!("an annotation ({}) holds redacted text (--remove-hidden takes it out)", h.name),
             _ => "the XMP metadata holds redacted text (--remove-hidden removes it)".to_string(),
         });
     }

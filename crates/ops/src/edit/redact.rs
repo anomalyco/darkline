@@ -67,8 +67,8 @@ pub struct RedactReport {
     /// Alternate texts (/ActualText, /Alt, /E) that went, in the content and the structure tree.
     #[serde(default)]
     pub alt_texts_removed: usize,
-    /// Outline titles and metadata that hold the redacted text: removed when asked, else listed so
-    /// the caller can say so.
+    /// Outline titles, metadata and annotations' text that hold the redacted text: removed when
+    /// asked, else listed so the caller can say so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<Hidden>,
 }
@@ -76,9 +76,11 @@ pub struct RedactReport {
 /// A place outside the pages that holds redacted text.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Hidden {
-    /// `outline` (a bookmark's title), `info` (a document property) or `xmp` (the XMP metadata).
+    /// `outline` (a bookmark's title), `info` (a document property), `xmp` (the XMP metadata) or
+    /// `annotation` (a note's or other annotation's text).
     pub place: String,
-    /// The bookmark's title, the property's name, or "XMP".
+    /// The bookmark's title, the property's name, "XMP", or the annotation's kind and page ("Text
+    /// on page 2").
     pub name: String,
     /// Whether it was removed (or only found).
     pub removed: bool,
@@ -1239,8 +1241,8 @@ fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &RedactImage, areas: &[[f64; 4]]) 
 
 /// Redact `areas` (0-based page, page-space rectangles) with a `fill` colour box over each.
 /// `terms` is the text removed (what was under the areas, or the searches' matches): form values
-/// and alternate texts holding it go too; outline titles and metadata holding it go when
-/// `remove_hidden`, and are listed in the report either way.
+/// and alternate texts holding it go too; outline titles, metadata and annotations' text holding it
+/// go when `remove_hidden`, and are listed in the report either way.
 pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[RedactImage], fill: Option<[f64; 3]>, terms: &[String], remove_hidden: bool) -> Result<RedactReport> {
     let mut report = RedactReport::default();
     let terms: Vec<String> = terms.iter().map(|t| norm(t)).filter(|t| t.chars().filter(|c| !c.is_whitespace()).count() >= 3).collect();
@@ -1519,7 +1521,8 @@ fn scrub_structure(d: &mut EditDoc, lost: &HashMap<Ref, Vec<i64>>, terms: &[Stri
     }
 }
 
-/// Outline titles, document properties and XMP metadata that hold the redacted text.
+/// Outline titles, document properties, XMP metadata and annotations' text that hold the redacted
+/// text.
 pub fn hidden(d: &EditDoc, terms: &[String]) -> Vec<Hidden> {
     let terms: Vec<String> = terms.iter().map(|t| norm(t)).filter(|t| t.chars().filter(|c| !c.is_whitespace()).count() >= 3).collect();
     let mut out = Vec::new();
@@ -1545,7 +1548,57 @@ pub fn hidden(d: &EditDoc, terms: &[String]) -> Vec<Hidden> {
     {
         out.push(Hidden { place: "xmp".into(), name: "XMP".into(), removed: false });
     }
+    for (p, _, a) in annot_items(d) {
+        if ANNOT_TEXT.iter().any(|k| annot_text(d, &a, k).is_some_and(|t| holds(&t, &terms))) {
+            let kind = String::from_utf8_lossy(a.name(b"Subtype").unwrap_or(b"Annot")).into_owned();
+            out.push(Hidden { place: "annotation".into(), name: format!("{kind} on page {}", p + 1), removed: false });
+        }
+    }
     out
+}
+
+/// What an annotation says besides its look: the note, its author, its subject, its rich text.
+const ANNOT_TEXT: [&[u8]; 4] = [b"Contents", b"T", b"Subj", b"RC"];
+
+fn annot_text(d: &EditDoc, a: &Dict, key: &[u8]) -> Option<String> {
+    match a.get(key).map(|v| d.resolve(v)) {
+        Some(Obj::Str(s)) => Some(crate::util::decode_text(&s)),
+        _ => None,
+    }
+}
+
+/// The pages' annotations (page, reference, dictionary), each once. Widgets aside: their text is
+/// the form's (`scrub_form`).
+fn annot_items(d: &EditDoc) -> Vec<(usize, Ref, Dict)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for p in 0..d.page_count() {
+        let Some(pd) = d.page(p).ok().and_then(|r| d.get_dict(r)) else { continue };
+        let Some(Obj::Array(list)) = pd.get(b"Annots").map(|a| d.resolve(a)) else { continue };
+        for r in list.iter().filter_map(|a| a.as_ref()) {
+            if let Some(a) = d.get_dict(r).filter(|a| a.name(b"Subtype") != Some(b"Widget"))
+                && seen.insert(r)
+            {
+                out.push((p, r, a));
+            }
+        }
+    }
+    out
+}
+
+/// `text` with each match of a term as written (case aside) made "█"; a match with other spacing
+/// takes the whole text.
+fn blot(text: &str, terms: &[String]) -> String {
+    let mut t = text.to_string();
+    for term in terms {
+        while let Some(i) = t.to_lowercase().find(term.as_str()).filter(|i| t.is_char_boundary(*i) && t.is_char_boundary(i + term.len())) {
+            t.replace_range(i..i + term.len(), "█");
+        }
+    }
+    if holds(&t, terms) {
+        t = "█".into();
+    }
+    t
 }
 
 /// The outline's items (reference, title), depth first.
@@ -1568,26 +1621,32 @@ fn outline_items(d: &EditDoc) -> Vec<(Ref, String)> {
     out
 }
 
-/// Take the redacted text out of what `hidden` found: out of outline titles (each match becomes
-/// "█"), the properties holding it, and the XMP metadata.
+/// Take the redacted text out of what `hidden` found: out of outline titles and annotations' text
+/// (each match becomes "█"), the properties holding it, and the XMP metadata.
 fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Result<()> {
     for (r, title) in outline_items(d) {
         if !holds(&title, terms) {
             continue;
         }
-        let mut t = title.clone();
-        for term in terms {
-            // Matches as written (case aside); one with other spacing takes the whole title.
-            while let Some(i) = t.to_lowercase().find(term.as_str()).filter(|i| t.is_char_boundary(*i) && t.is_char_boundary(i + term.len())) {
-                t.replace_range(i..i + term.len(), "█");
+        if let Some(mut item) = d.get_dict(r) {
+            item.set("Title", Obj::Str(crate::util::encode_text(&blot(&title, terms))));
+            d.set(r, Obj::Dict(item));
+        }
+    }
+    for (_, r, mut a) in annot_items(d) {
+        let mut changed = false;
+        for k in ANNOT_TEXT {
+            if let Some(t) = annot_text(d, &a, k).filter(|t| holds(t, terms)) {
+                a.set(k, Obj::Str(crate::util::encode_text(&blot(&t, terms))));
+                changed = true;
             }
         }
-        if holds(&t, terms) {
-            t = "█".into();
+        // A text box's appearance draws its text: readers draw it again from what's left.
+        if changed && a.name(b"Subtype") == Some(b"FreeText") {
+            a.remove(b"AP");
         }
-        if let Some(mut item) = d.get_dict(r) {
-            item.set("Title", Obj::Str(crate::util::encode_text(&t)));
-            d.set(r, Obj::Dict(item));
+        if changed {
+            d.set(r, Obj::Dict(a));
         }
     }
     let keys: Vec<(String, Option<String>)> = found.iter().filter(|h| h.place == "info").map(|h| (h.name.clone(), None)).collect();

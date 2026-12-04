@@ -2,7 +2,7 @@
 //! words redacted by term or by area, between page edits, undo and redo, and saves read back. The
 //! test keeps which words were redacted and checks, after every step, that the document shows
 //! exactly the others; after a save, that the redacted words are nowhere in the file (page text,
-//! decoded streams, raw bytes), outside an outline title or property kept on purpose.
+//! decoded streams, raw bytes), outside an outline title, property or note's text kept on purpose.
 
 use reader_core::Document;
 use reader_ops::edit::{self, redact, EditDoc, Op, OpResult, Pick, SaveMode, SaveOptions};
@@ -26,11 +26,9 @@ const WORDS: [[[&str; 2]; 3]; 3] = [
 ];
 /// Annotations: the page they're on, the word they sit over (none: away from the text), /NM.
 const ANNOTS: [(usize, Option<&str>, &str); 3] = [(0, Some("BRAVO"), "a-bravo"), (1, None, "n-kilo"), (2, Some("PAPA"), "a-papa")];
-/// Words held outside the pages too: HOTEL in an outline title, OSCAR in the Info /Title.
-const HIDDEN: [&str; 2] = ["HOTEL", "OSCAR"];
-/// An area over several words passes them as one term; metadata holding one of them keeps it.
-/// A note elsewhere on the page whose text holds the redacted word keeps it.
-pub const NOTE_BUG: &str = "annotation-text-keeps-term";
+/// Words held outside the pages too: HOTEL in an outline title, OSCAR in the Info /Title, KILO in
+/// a note's text.
+const HIDDEN: [&str; 3] = ["HOTEL", "OSCAR", "KILO"];
 // Built alone this host doesn't use every shared helper.
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,7 +63,7 @@ pub struct Model {
     pub pages: Vec<usize>,
     pub gone: BTreeSet<String>,
     pub annots: BTreeSet<String>,
-    /// Of HIDDEN, the words still in the outline or the properties.
+    /// Of HIDDEN, the words still in the outline, the properties or the note.
     pub hidden: BTreeSet<String>,
     /// Each page's text as the app showed it in this state: undo must bring it back exactly.
     pub texts: Vec<String>,
@@ -195,7 +193,7 @@ fn text_of(s: &[u8]) -> String {
 }
 
 /// Every object of a saved file as what can be read out of it (strings, names, decoded stream
-/// data), and whether it's an outline item or the properties.
+/// data), and whether it's an outline item, the properties or an annotation.
 fn scan(bytes: &[u8]) -> Result<Vec<(u32, bool, String)>, Failure> {
     fn walk(o: &Obj, out: &mut String) {
         match o {
@@ -234,7 +232,8 @@ fn scan(bytes: &[u8]) -> Result<Vec<(u32, bool, String)>, Failure> {
         if matches!(o, Obj::Stream(_)) {
             s.push_str(&String::from_utf8_lossy(&src.decoded(num, 0).unwrap_or_default()));
         }
-        out.push((num, hidden.contains(&num), s));
+        let annot = matches!(&o, Obj::Dict(d) if d.name(b"Type") == Some(b"Annot"));
+        out.push((num, hidden.contains(&num) || annot, s));
     }
     Ok(out)
 }
@@ -261,8 +260,8 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
     // The areas, and the words they take at each page position.
     let mut areas: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
     let mut words: Vec<(usize, Vec<&'static str>)> = Vec::new();
-    // An area over several words redacts them as one phrase: bookmarks and properties lose only
-    // what holds the whole phrase (text_under's terms), not a word of it alone.
+    // An area over several words redacts them as one phrase: bookmarks, properties and notes lose
+    // only what holds the whole phrase (text_under's terms), not a word of it alone.
     let mut phrase = false;
     match target {
         Target::Word(w) => {
@@ -336,10 +335,6 @@ fn save(app: &mut Session, s: &mut Model, kinds: &[Kind], incremental: bool, reo
     for w in &s.gone {
         let kept = s.hidden.contains(w);
         if let Some((num, _, text)) = objs.iter().find(|(_, hid, t)| t.contains(w.as_str()) && !(kept && *hid)) {
-            // Known: a note elsewhere on the page keeps the redacted word in its text.
-            if text.contains(&format!("see {w}")) {
-                return Err(common::bug(NOTE_BUG));
-            }
             return Err(Failure::assert("saved-file-holds-redacted-word", format!("{w} in object {num}: {}", text.chars().take(120).collect::<String>())));
         }
         if !kept && bytes.windows(w.len()).any(|b| b == w.as_bytes()) {
@@ -347,9 +342,11 @@ fn save(app: &mut Session, s: &mut Model, kinds: &[Kind], incremental: bool, reo
         }
     }
     // A written outline keeps only entries pointing at kept pages: HOTEL's points at its page.
+    // KILO's note is on the same page and goes with it.
     let mut hidden = s.hidden.clone();
     if !s.pages.contains(&1) {
         hidden.remove("HOTEL");
+        hidden.remove("KILO");
     }
     for h in HIDDEN {
         let held = objs.iter().any(|(_, hid, t)| *hid && t.contains(h));
@@ -521,7 +518,9 @@ impl Test for RedactionTest {
         expect_eq!("text-as-it-was", texts(&view)?, m.texts);
         for h in HIDDEN {
             let held = !redact::hidden(&app.doc, &[h.to_string()]).is_empty();
-            expect_eq!("hidden-text", (h, held), (h, m.hidden.contains(h)));
+            // The note is looked for on the pages there are: gone with its page.
+            let want = m.hidden.contains(h) && (h != "KILO" || m.pages.contains(&1));
+            expect_eq!("hidden-text", (h, held), (h, want));
         }
         expect_eq!("can-undo", app.doc.can_undo(), !s.undo.is_empty());
         expect_eq!("can-redo", app.doc.can_redo(), !s.redo.is_empty());
