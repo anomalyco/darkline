@@ -1,6 +1,7 @@
-//! Text edits: two real bugs' guards (the edit check compared a page with itself on a document's
-//! first edit, e6f4d78e; text kept between two changes lost its style, 00bc688c) and the old text
-//! gone from the file once page text edits are saved.
+//! Text edits: three real bugs' guards (the edit check compared a page with itself on a document's
+//! first edit, e6f4d78e; text kept between two changes lost its style, 00bc688c; a standard font
+//! other than Helvetica and Courier without its widths blocked the edit) and the old text gone from the
+//! file once page text edits are saved.
 
 use reader_ops::Bytes;
 use reader_ops::edit::{EditDoc, text};
@@ -227,6 +228,25 @@ fn text_kept_between_two_changes_keeps_its_style() {
     let p = e.preview(&format!("ab {from} ba"), text::Search::Full).unwrap();
     let red = p.colors.iter().filter(|c| **c == [1.0, 0.0, 0.0]).count();
     assert_eq!(red, 3, "{} glyphs in red, of {}", red, p.colors.len());
+}
+
+#[test]
+fn a_line_in_times_without_its_widths_is_measured_by_its_metrics_and_edits() {
+    let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 13 Tf 20 100 Td (Lorem ipsum) Tj ET"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".to_vec(),
+    ]);
+    let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(bytes)), None, 0).unwrap()));
+    let r = text::runs(&d, 0).unwrap().remove(0);
+    assert_eq!(r.blocked, None);
+    // Times-Roman's AFM: "Lorem ipsum" is 5361 thousandths of an em.
+    assert!((r.rect[2] - r.rect[0] - 5.361 * 13.0).abs() < 0.01, "{:?}", r.rect);
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "Caf\u{e9} cr\u{e8}me".into() }).unwrap();
+    assert_eq!(text::runs(&d, 0).unwrap()[0].text, "Caf\u{e9} cr\u{e8}me");
 }
 
 #[test]

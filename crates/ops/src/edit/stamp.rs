@@ -47,16 +47,29 @@ impl StampFont {
     }
 }
 
-/// Advance width (1/1000 em) of a WinAnsi code in one of the standard fonts the stamp tables
-/// cover, by base font name; None for the others.
+/// Advance width (1/1000 em) of a WinAnsi code in one of the standard fonts, by base font name;
+/// None for the others.
 pub(crate) fn standard_width(base: &[u8], code: u8) -> Option<f64> {
+    use hayro_font::StandardFont as S;
     let b = String::from_utf8_lossy(base);
     let b = b.split('+').next_back().unwrap_or("");
     let font = match b {
         "Helvetica" | "Helvetica-Oblique" | "Arial" | "ArialMT" | "Arial-ItalicMT" => StampFont::Helvetica,
         "Helvetica-Bold" | "Helvetica-BoldOblique" | "Arial-BoldMT" | "Arial,Bold" => StampFont::HelveticaBold,
         x if x.starts_with("Courier") => StampFont::Courier,
-        _ => return None,
+        _ => {
+            let s = match b {
+                "Times-Roman" => S::TimesRoman,
+                "Times-Bold" => S::TimesBold,
+                "Times-Italic" => S::TimesItalic,
+                "Times-BoldItalic" => S::TimesBoldItalic,
+                "Symbol" => S::Symbol,
+                "ZapfDingbats" => S::ZapfDingBats,
+                _ => return None,
+            };
+            // A code without a glyph advances nothing, as the renderer draws it.
+            return Some(s.win_ansi_width(code).unwrap_or(0.0) as f64);
+        }
     };
     Some(font.width(code))
 }

@@ -26,9 +26,6 @@ const LINES: [&[Line]; 2] = [
 ];
 /// Times-Roman's widths for codes 32 to 126 (its AFM's).
 const TIMES_ASCII: &str = "250 333 408 500 500 833 778 180 333 333 500 564 250 333 250 278 500 500 500 500 500 500 500 500 500 500 278 278 564 564 564 444 921 722 667 667 722 611 556 722 722 333 389 722 611 889 722 722 556 722 667 556 611 722 722 944 722 722 611 333 278 333 469 500 333 444 500 444 500 444 333 500 500 278 278 500 278 778 500 500 500 500 333 389 278 500 500 722 500 500 444 480 200 480 541";
-/// Known: a line in Times, Times-Bold or another standard font but Helvetica and Courier, its
-/// widths left out, can't be edited ("an encoding the editor can't read"; see the findings).
-const TIMES_BUG: &str = "standard-font-without-widths-blocked";
 
 /// What a run may be set to: WinAnsi text the standard fonts have, escapes a string needs, and
 /// emptied.
@@ -505,11 +502,7 @@ impl Test for TextTest {
                 unsafe {
                     status("check-text", reader_edit_check_text(app.edit, page as u32, index, t.as_ptr(), &mut set))?;
                     expect_eq!("check-refuses-nothing", set.refused, 0);
-                    let r = reader_edit_set_text(app.edit, page as u32, index, t.as_ptr(), &mut set, &mut st);
-                    if r != ReaderStatus::Ok && LINES[page][line].0 == "F3" && last_error().contains("encoding the editor can't read") {
-                        return Err(common::bug(TIMES_BUG));
-                    }
-                    status("set-text", r)?;
+                    status("set-text", reader_edit_set_text(app.edit, page as u32, index, t.as_ptr(), &mut set, &mut st))?;
                 }
                 s.pages[page][line] = text;
                 json!({ "run": index, "substituted": set.substituted })
@@ -544,10 +537,6 @@ impl Test for TextTest {
                     return Ok(json!({ "matches": 0 }));
                 }
                 status("replace", r)?;
-                let on_f3 = LINES.iter().zip(&s.pages).any(|(l, p)| l.iter().zip(p).any(|(l, t)| l.0 == "F3" && replaced(t, &query, &with, case).1 > 0));
-                if refused > 0 && on_f3 && why.iter().take(refused.min(8)).all(|r| r.kind == READER_REFUSED_TEXT) {
-                    return Err(common::bug(TIMES_BUG));
-                }
                 let mut kinds: Vec<_> = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
                 // Refused for room (the paragraph's every match), where it's too long to fit.
                 if refused == in_para && kinds.iter().all(|k| k.0 as usize == pp && k.3 == READER_REFUSED_OTHER) && in_para > 0 {

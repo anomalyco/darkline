@@ -68,7 +68,8 @@ hayro-interpret = { path = "vendor/hayro-interpret" }
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as
 # their characters, so a substitute for a non-embedded CJK font draws and extracts them;
 # /Differences counted on from i64::MAX without overflowing; a CID font's widths kept as runs
-# past 65536 CIDs (one range over 45 million took 896 MB as a map).
+# past 65536 CIDs (one range over 45 million took 896 MB as a map); a standard font's WinAnsi
+# widths public, for the editor's fonts that leave theirs out.
 hayro-font = { path = "vendor/hayro-font" }
 # hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771).
 hayro-cmap = { path = "vendor/hayro-cmap" }

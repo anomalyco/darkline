@@ -489,6 +489,35 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +        }
 +    }
 +}
+diff -ruN a/src/standard_font.rs b/src/standard_font.rs
+--- a/src/standard_font.rs
++++ b/src/standard_font.rs
+@@ -1,6 +1,6 @@
+ use crate::GlyphId;
+ use crate::ProgramLoader;
+-use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
++use crate::generated::{glyph_names, metrics, standard, symbol, win_ansi, zapf_dings};
+ use crate::program::FontProgram;
+ use crate::true_type::{Width, read_encoding, read_widths};
+ use crate::{
+@@ -99,6 +99,17 @@
+         };
+ 
+         (Arc::new(data), 0)
++    }
++
++    /// Patched: the advance of a WinAnsi code from the font's metrics, Symbol's and ZapfDingbats'
++    /// codes by their own encodings (as a non-embedded one is drawn), for a font dictionary that
++    /// leaves its widths out.
++    pub fn win_ansi_width(&self, code: u8) -> Option<f32> {
++        let name = match self {
++            Self::Symbol | Self::ZapfDingBats => self.code_to_name(code),
++            _ => win_ansi::get(code),
++        }?;
++        self.get_width(name)
+     }
+ 
+     pub(crate) fn code_to_name(&self, code: u8) -> Option<&'static str> {
 diff -ruN a/src/true_type.rs b/src/true_type.rs
 --- a/src/true_type.rs
 +++ b/src/true_type.rs
