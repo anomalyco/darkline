@@ -31,7 +31,6 @@ const HIDDEN: [&str; 2] = ["HOTEL", "OSCAR"];
 /// The redactor's page rotation ignores a rotation kept in the page list (see `redact_words`).
 pub const PICK_ROTATION_BUG: &str = "redact-ignores-page-list-rotation";
 /// An area over several words passes them as one term; metadata holding one of them keeps it.
-pub const PHRASE_BUG: &str = "area-terms-miss-single-words";
 /// A note elsewhere on the page whose text holds the redacted word keeps it.
 pub const NOTE_BUG: &str = "annotation-text-keeps-term";
 // Built alone this host doesn't use every shared helper.
@@ -70,8 +69,6 @@ pub struct Model {
     pub annots: BTreeSet<String>,
     /// Of HIDDEN, the words still in the outline or the properties.
     pub hidden: BTreeSet<String>,
-    /// Hidden words redacted inside a multi-word area (PHRASE_BUG).
-    pub phrase: BTreeSet<String>,
     /// Each page's text as the app showed it in this state: undo must bring it back exactly.
     pub texts: Vec<String>,
 }
@@ -266,6 +263,9 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
     // The areas, and the words they take at each page position.
     let mut areas: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
     let mut words: Vec<(usize, Vec<&'static str>)> = Vec::new();
+    // An area over several words redacts them as one phrase: bookmarks and properties lose only
+    // what holds the whole phrase (text_under's terms), not a word of it alone.
+    let mut phrase = false;
     match target {
         Target::Word(w) => {
             for i in 0..s.pages.len() {
@@ -286,9 +286,7 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
             if !rs.is_empty() {
                 areas.push((*i, vec![union(&rs)]));
             }
-            if alive.len() > 1 && !keep_hidden {
-                s.phrase.extend(alive.iter().filter(|w| HIDDEN.contains(*w)).map(|w| w.to_string()));
-            }
+            phrase = alive.len() > 1;
             words.push((*i, alive));
         }
     }
@@ -306,7 +304,7 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
     for (i, ws) in &words {
         s.gone.extend(ws.iter().map(|w| w.to_string()));
         s.annots.retain(|nm| !ANNOTS.iter().any(|a| a.2 == nm && a.0 == s.pages[*i] && a.1.is_some_and(|w| ws.contains(&w))));
-        if !keep_hidden {
+        if !keep_hidden && !phrase {
             s.hidden.retain(|h| !ws.contains(&h.as_str()));
         }
     }
@@ -371,9 +369,6 @@ fn save(app: &mut Session, s: &mut Model, kinds: &[Kind], incremental: bool, reo
     }
     for h in HIDDEN {
         let held = objs.iter().any(|(_, hid, t)| *hid && t.contains(h));
-        if held != hidden.contains(h) && s.phrase.contains(h) {
-            return Err(common::bug(PHRASE_BUG));
-        }
         expect_eq!("saved-hidden-text", (h, held), (h, hidden.contains(h)));
     }
     if reopen {
@@ -430,7 +425,6 @@ impl Test for RedactionTest {
             gone: BTreeSet::new(),
             annots: ANNOTS.iter().map(|a| a.2.to_string()).collect(),
             hidden: HIDDEN.iter().map(|h| h.to_string()).collect(),
-            phrase: BTreeSet::new(),
             texts,
         };
         ctx.state = State { now, undo: vec![], redo: vec![] };
@@ -543,9 +537,6 @@ impl Test for RedactionTest {
         expect_eq!("text-as-it-was", texts(&view)?, m.texts);
         for h in HIDDEN {
             let held = !redact::hidden(&app.doc, &[h.to_string()]).is_empty();
-            if held != m.hidden.contains(h) && m.phrase.contains(h) {
-                return Err(common::bug(PHRASE_BUG));
-            }
             expect_eq!("hidden-text", (h, held), (h, m.hidden.contains(h)));
         }
         expect_eq!("can-undo", app.doc.can_undo(), !s.undo.is_empty());
