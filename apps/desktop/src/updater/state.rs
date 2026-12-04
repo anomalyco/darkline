@@ -1,0 +1,339 @@
+//! The updater's state under one lock (`Core`, Hex's), and what a check's decision does with it
+//! (`plan`): no I/O and nothing else of the app's, so the tear tests drive them headless
+//! (`tear/src/updates.rs`). `mod.rs` does the fetching, downloading and staging around them.
+
+use super::platform;
+use super::protocol::{self, Decision, Target};
+
+/// Why this copy never checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Off {
+    /// Built from a checkout, or a test build.
+    Source,
+    /// `READER_DISABLE_UPDATES=1` for this launch (benchmarks, test runs).
+    Disabled,
+    /// An administrator turned updates off (`DisableUpdates`).
+    Managed,
+}
+
+/// Why this install can't replace itself, so an update links to its download instead. Each
+/// platform names its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum Why {
+    /// Windows builds aren't signed yet: the app won't run an unsigned update.
+    Unsigned,
+    /// macOS: the app is somewhere it can't replace itself (read-only, or translocated).
+    ReadOnly,
+    /// Linux: not installed by the installer (no receipt), or by a package.
+    NotInstalled,
+}
+
+/// What the window shows of the updater.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Off(Off),
+    Checking,
+    /// Nothing to do: `checked` once a check finished this launch.
+    Current { checked: bool },
+    Failed(String),
+    /// A release this install can apply, not downloaded (automatic downloads are off).
+    Available { version: String },
+    Downloading { version: String, percent: Option<u32> },
+    Ready { version: String },
+    /// A release this install can't apply itself: Download update.
+    Download { version: String, why: Why },
+    /// The channel setting names another channel, whose release waits for the person to confirm.
+    Switch { channel: String, version: String },
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Phase {
+    Off(Off),
+    Idle,
+    /// Checking the channel's manifest. `confirmed` holds the SHA-256 of a release the person just
+    /// asked for (another channel's, or one not downloaded yet), for this one check.
+    Checking { confirmed: Option<String> },
+    Available(Available),
+    Downloading { version: String },
+    /// `Core::staged` waits for a restart.
+    Staged,
+    /// Installed at quit; terminal, so no later check can undo it.
+    Applied,
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Available {
+    /// Not downloaded until the person picks Update now.
+    Update { version: String, sha256: String },
+    Download { version: String, url: String, why: Why },
+    Switch { channel: String, version: String, sha256: String },
+}
+
+/// A staged update and the SHA-256 of the target it came from, which tells a later check whether
+/// the channel still offers that release.
+#[derive(Clone, Debug)]
+pub(super) struct StagedUpdate {
+    pub(super) staged: platform::Staged,
+    pub(super) sha256: String,
+    pub(super) version: String,
+}
+
+/// What Update now does at this stage.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpdateNow {
+    /// It downloads (or is downloading), then installs: `take_install` says when.
+    Wait,
+    /// It's staged: restart into it (the quit asks about unsaved changes first).
+    Restart,
+    /// This install can't update itself: open its download.
+    Open(String),
+    Nothing,
+}
+
+#[derive(Debug, Default)]
+pub(super) enum Restart {
+    #[default]
+    Idle,
+    /// Restart to update was pressed: the worker checks once more, then says the app may quit.
+    Requested,
+    Done(Result<(), String>),
+}
+
+/// All mutable updater state under one lock, so phase changes, staging, switch confirmation and
+/// restarts are atomic (Hex's `Core`).
+pub(super) struct Core {
+    pub(super) phase: Phase,
+    pub(super) staged: Option<StagedUpdate>,
+    /// The channel the latest check looked at.
+    pub(super) last_channel: Option<String>,
+    pub(super) checked: bool,
+    pub(super) restart: Restart,
+    /// Update now was picked before the update was staged: install it once it is.
+    pub(super) install_requested: bool,
+    /// Check for updates, a switch confirmed, or a check asked for mid-download; cleared when the
+    /// worker wakes.
+    pub(super) check_requested: bool,
+    pub(super) stop: bool,
+}
+
+impl Core {
+    pub(super) fn new(phase: Phase) -> Core {
+        Core { phase, staged: None, last_channel: None, checked: false, restart: Restart::Idle, install_requested: false, check_requested: false, stop: false }
+    }
+
+    pub(super) fn restarting(&self) -> bool {
+        matches!(self.restart, Restart::Requested)
+    }
+
+    pub(super) fn status(&self, progress: (u64, u64)) -> Status {
+        let ready = || Status::Ready { version: self.staged.as_ref().map(|s| s.version.clone()).unwrap_or_default() };
+        match &self.phase {
+            Phase::Off(off) => Status::Off(*off),
+            Phase::Applied | Phase::Staged => ready(),
+            // A staged update stays offered while a check or download looks for a newer one, and
+            // through Restart to update's final check (the window shows it restarting).
+            Phase::Checking { .. } | Phase::Downloading { .. } if self.staged.is_some() => ready(),
+            Phase::Checking { .. } => Status::Checking,
+            Phase::Idle => Status::Current { checked: self.checked },
+            Phase::Error(why) => Status::Failed(why.clone()),
+            Phase::Downloading { version } => {
+                let (done, total) = progress;
+                Status::Downloading { version: version.clone(), percent: (total > 0).then(|| (done * 100 / total).min(99) as u32) }
+            }
+            Phase::Available(Available::Update { version, .. }) => Status::Available { version: version.clone() },
+            Phase::Available(Available::Download { version, why, .. }) => Status::Download { version: version.clone(), why: *why },
+            Phase::Available(Available::Switch { channel, version, .. }) => Status::Switch { channel: channel.clone(), version: version.clone() },
+        }
+    }
+
+    /// Asks for a check now. Mid-download it's queued without leaving `Downloading`.
+    pub(super) fn request_check(&mut self) -> bool {
+        match &self.phase {
+            Phase::Off(_) | Phase::Applied => return false,
+            Phase::Staged | Phase::Downloading { .. } | Phase::Checking { .. } => {}
+            Phase::Idle | Phase::Error(_) | Phase::Available(_) => self.phase = Phase::Checking { confirmed: None },
+        }
+        self.check_requested = true;
+        true
+    }
+
+    pub(super) fn confirm_switch(&mut self) -> bool {
+        let Phase::Available(Available::Switch { sha256, .. }) = &self.phase else { return false };
+        self.phase = Phase::Checking { confirmed: Some(sha256.clone()) };
+        self.check_requested = true;
+        true
+    }
+
+    /// Update now: what it does at this stage.
+    pub(super) fn update_now(&mut self) -> UpdateNow {
+        if self.staged.is_some() && !matches!(self.phase, Phase::Available(_)) {
+            return UpdateNow::Restart;
+        }
+        match &self.phase {
+            Phase::Available(Available::Update { sha256, .. } | Available::Switch { sha256, .. }) => {
+                self.phase = Phase::Checking { confirmed: Some(sha256.clone()) };
+                self.install_requested = true;
+                self.check_requested = true;
+                UpdateNow::Wait
+            }
+            Phase::Downloading { .. } | Phase::Checking { .. } => {
+                self.install_requested = true;
+                UpdateNow::Wait
+            }
+            Phase::Available(Available::Download { url, .. }) => UpdateNow::Open(url.clone()),
+            Phase::Off(_) | Phase::Idle | Phase::Error(_) | Phase::Staged | Phase::Applied => UpdateNow::Nothing,
+        }
+    }
+
+    /// Update now was picked and the update is now staged: once, true.
+    pub(super) fn take_install(&mut self) -> bool {
+        let ready = self.install_requested && self.staged.is_some() && matches!(self.phase, Phase::Staged);
+        if ready {
+            self.install_requested = false;
+        }
+        ready
+    }
+
+    pub(super) fn request_restart(&mut self) -> bool {
+        if self.restarting() || matches!(self.phase, Phase::Applied) {
+            return false;
+        }
+        let ready = matches!(self.phase, Phase::Staged) || (self.staged.is_some() && matches!(self.phase, Phase::Checking { .. } | Phase::Downloading { .. }));
+        if !ready {
+            return false;
+        }
+        self.restart = Restart::Requested;
+        self.install_requested = false;
+        if matches!(self.phase, Phase::Staged) {
+            self.phase = Phase::Checking { confirmed: None };
+        }
+        self.check_requested = true;
+        true
+    }
+
+    /// Restart to update's outcome, once: `Ok` when the app should quit now, into the update.
+    pub(super) fn take_restart(&mut self) -> Option<Result<(), String>> {
+        if !matches!(self.restart, Restart::Done(_)) {
+            return None;
+        }
+        match std::mem::take(&mut self.restart) {
+            Restart::Done(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    pub(super) fn begin_check(&mut self) -> (bool, Option<StagedUpdate>, Option<String>) {
+        let confirmed = match &mut self.phase {
+            Phase::Checking { confirmed } => confirmed.take(),
+            Phase::Off(_) | Phase::Applied => None,
+            _ => {
+                self.phase = Phase::Checking { confirmed: None };
+                None
+            }
+        };
+        (self.restarting(), self.staged.clone(), confirmed)
+    }
+
+    /// The check's download begins (unless a quit already installed what was staged).
+    pub(super) fn start_download(&mut self, version: &str) {
+        if !matches!(self.phase, Phase::Applied | Phase::Off(_)) {
+            self.phase = Phase::Downloading { version: version.to_owned() };
+        }
+    }
+
+    /// Adopts a newly staged release unless a quit already installed another.
+    pub(super) fn adopt(&mut self, update: StagedUpdate) -> bool {
+        if matches!(self.phase, Phase::Applied | Phase::Off(_)) {
+            return false;
+        }
+        self.staged = Some(update);
+        true
+    }
+
+    /// A check ended with the phase it found, or failed: a staged update stays offered.
+    pub(super) fn finish(&mut self, result: Result<Phase, String>, restarting: bool) {
+        let next = match result {
+            Ok(next) => next,
+            Err(why) if self.staged.is_none() => Phase::Error(why),
+            Err(_) => Phase::Staged,
+        };
+        if restarting { self.finish_restart(next) } else { self.finish_check(next) }
+    }
+
+    fn finish_check(&mut self, next: Phase) {
+        self.checked = true;
+        // Restart to update was pressed during this check: the next check, which starts at once,
+        // is its final one.
+        if self.restarting() || matches!(self.phase, Phase::Applied | Phase::Off(_)) {
+            return;
+        }
+        self.phase = next;
+    }
+
+    /// Restart to update's final check ran, whatever it found: the app may quit into the newest
+    /// staged update (`on_quit` installs it).
+    fn finish_restart(&mut self, next: Phase) {
+        self.checked = true;
+        self.restart = Restart::Done(if self.staged.is_some() { Ok(()) } else { Err("no update is ready".into()) });
+        if !matches!(self.phase, Phase::Applied) {
+            self.phase = if self.staged.is_some() { Phase::Staged } else { next };
+        }
+    }
+
+    /// The app is quitting: the staged update to install now, unless `install` is false (Install
+    /// updates is Ask me and this isn't Restart to update). Once installed, nothing replaces it.
+    pub(super) fn quit(&mut self, install: bool) -> Option<StagedUpdate> {
+        if matches!(self.phase, Phase::Applied | Phase::Off(_)) || !install {
+            return None;
+        }
+        let update = self.staged.clone()?;
+        self.phase = Phase::Applied;
+        Some(update)
+    }
+}
+
+/// What a check does with the protocol's decision.
+#[derive(Debug)]
+pub(super) enum Plan {
+    /// Nothing to download: the phase the check ends in (`Idle` prunes old downloads).
+    Phase(Phase),
+    /// A release for another distribution than direct, which this app never names: the website.
+    Website { version: String, why: Why },
+    /// A release this install can't apply itself: Update now opens its download.
+    Link { version: String, why: Why },
+    /// Download the target, check it and stage it.
+    Download { version: String, target: Target },
+}
+
+/// The check's decision, given what's staged, the channel checked, whether this install can only
+/// link to its download, the automatic downloads setting, whether it's Restart to update's final
+/// check, and the release the person just asked for.
+pub(super) fn plan(decision: Decision, staged: Option<&StagedUpdate>, channel: &str, download_only: Option<Why>, auto_download: bool, restarting: bool, confirmed: Option<&str>) -> Result<Plan, String> {
+    Ok(match decision {
+        Decision::Reject { reason } => return Err(format!("the update manifest was rejected: {reason}")),
+        Decision::None { .. } | Decision::Install { .. } if staged.is_some_and(|s| !replaces_staged(&decision, &s.sha256)) => Plan::Phase(Phase::Staged),
+        Decision::None { .. } => Plan::Phase(Phase::Idle),
+        // Only for another distribution than direct, which this app never names.
+        Decision::Notify { version, .. } => Plan::Website { version, why: download_only.unwrap_or(Why::NotInstalled) },
+        Decision::Install { reason: protocol::Reason::Switch, version, target } if download_only.is_none() && confirmed != Some(target.sha256.as_str()) => {
+            Plan::Phase(Phase::Available(Available::Switch { channel: channel.to_owned(), version, sha256: target.sha256 }))
+        }
+        // Automatic downloads off: offered until the person picks Update now (Restart to update's
+        // final check takes it, since they asked to update).
+        Decision::Install { version, target, .. } if download_only.is_none() && !auto_download && !restarting && confirmed != Some(target.sha256.as_str()) => {
+            Plan::Phase(Phase::Available(Available::Update { version, sha256: target.sha256 }))
+        }
+        Decision::Install { version, target, .. } => match download_only {
+            Some(why) => Plan::Link { version, why },
+            None => Plan::Download { version, target },
+        },
+    })
+}
+
+/// Whether `decision` replaces the staged update: only a different release this install takes by
+/// itself does. A rollout that hasn't reached it, an unconfirmed switch or the same release keeps it.
+pub(super) fn replaces_staged(decision: &Decision, staged_sha256: &str) -> bool {
+    matches!(decision, Decision::Install { reason: protocol::Reason::Update | protocol::Reason::Required, target, .. } if target.sha256 != staged_sha256)
+}
