@@ -859,6 +859,7 @@ update-channel-about = تتلقى قناة «مستقر» الإصدارات ا�
 update-channel-stable = مستقر
 update-channel-dev = تطوير
 update-now = التحديث الآن
+download-update = تنزيل التحديث
 updates-downloading-short = جارٍ تنزيل التحديث…
 updates-downloading-percent = جارٍ التنزيل { $percent }%
 updates-available = يتوفر الإصدار { $version }.

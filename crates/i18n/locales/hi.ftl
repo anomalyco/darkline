@@ -756,6 +756,7 @@ update-channel-about = स्थिर चैनल को परखी हु�
 update-channel-stable = स्थिर
 update-channel-dev = Dev
 update-now = अभी अपडेट करें
+download-update = अपडेट डाउनलोड करें
 updates-downloading-short = अपडेट डाउनलोड हो रहा है…
 updates-downloading-percent = { $percent }% डाउनलोड हुआ
 updates-available = संस्करण { $version } उपलब्ध है।

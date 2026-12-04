@@ -711,6 +711,7 @@ update-channel-about = 安定版ではテスト済みのリリースを入手で
 update-channel-stable = 安定版
 update-channel-dev = Dev
 update-now = 今すぐアップデート
+download-update = アップデートをダウンロード
 updates-downloading-short = アップデートをダウンロード中…
 updates-downloading-percent = ダウンロード中（{ $percent }%）
 updates-available = バージョン{ $version }を入手できます。

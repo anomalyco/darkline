@@ -799,6 +799,7 @@ update-channel-about = El canal Estable recibe versiones probadas. El canal Dev 
 update-channel-stable = Estable
 update-channel-dev = Dev
 update-now = Actualizar ahora
+download-update = Descargar actualización
 updates-downloading-short = Descargando la actualización…
 updates-downloading-percent = Descargando { $percent } %
 updates-available = Ya está disponible la versión { $version }.

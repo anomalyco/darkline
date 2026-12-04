@@ -711,6 +711,7 @@ update-channel-about = 穩定版會取得經過測試的版本。Dev 版則會�
 update-channel-stable = 穩定版
 update-channel-dev = Dev
 update-now = 立即更新
+download-update = 下載更新項目
 updates-downloading-short = 正在下載更新項目…
 updates-downloading-percent = 正在下載 { $percent }%
 updates-available = 版本 { $version } 已推出。

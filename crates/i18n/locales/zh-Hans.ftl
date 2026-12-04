@@ -711,6 +711,7 @@ update-channel-about = 稳定版提供经过测试的版本。Dev 版会在每�
 update-channel-stable = 稳定版
 update-channel-dev = Dev 版
 update-now = 立即更新
+download-update = 下载更新
 updates-downloading-short = 正在下载更新…
 updates-downloading-percent = 正在下载 { $percent }%
 updates-available = 版本 { $version } 现已可用。

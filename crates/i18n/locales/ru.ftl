@@ -806,6 +806,7 @@ update-channel-about = Канал «Стабильный» получает пр
 update-channel-stable = Стабильный
 update-channel-dev = Dev
 update-now = Обновить сейчас
+download-update = Загрузить обновление
 updates-downloading-short = Загрузка обновления…
 updates-downloading-percent = Загрузка: { $percent }%
 updates-available = Доступна версия { $version }.

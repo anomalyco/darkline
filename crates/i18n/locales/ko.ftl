@@ -711,6 +711,7 @@ update-channel-about = 안정 채널은 테스트를 거친 릴리스를 받습�
 update-channel-stable = 안정
 update-channel-dev = 개발
 update-now = 지금 업데이트
+download-update = 업데이트 다운로드
 updates-downloading-short = 업데이트 다운로드 중…
 updates-downloading-percent = 다운로드 중 { $percent }%
 updates-available = 버전 { $version }을(를) 사용할 수 있습니다.

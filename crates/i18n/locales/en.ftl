@@ -1333,8 +1333,10 @@ about-back = About
 check-for-updates = Check for updates
 # The same menu item and the button, once a new version is downloaded and checked: quit and open it.
 restart-to-update = Restart to update
-# Menus' and Settings' button, and the toast's, for a new version: download it if it isn't yet, install it and restart. Where the app can't install it itself (Windows), it opens the download.
+# Menus' and Settings' button, and the toast's, for a new version: download it if it isn't yet, install it and restart.
 update-now = Update now
+# The same button where the app can't install a new version itself (Windows, for now): it opens the download in the browser.
+download-update = Download update
 # Settings, General: the section's title.
 updates = Updates
 # Settings row title: the app and the version running.

@@ -759,6 +759,7 @@ update-channel-about = Kararlı kanal test edilmiş sürümleri alır. Dev kanal
 update-channel-stable = Kararlı
 update-channel-dev = Dev
 update-now = Şimdi Güncelle
+download-update = Güncellemeyi indir
 updates-downloading-short = Güncelleme indiriliyor…
 updates-downloading-percent = İndiriliyor: %{ $percent }
 updates-available = { $version } sürümü kullanıma sunuldu.

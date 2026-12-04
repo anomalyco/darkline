@@ -774,6 +774,7 @@ update-channel-about = „Stabil“ erhält getestete Versionen. „Dev“ erhä
 update-channel-stable = Stabil
 update-channel-dev = Dev
 update-now = Jetzt aktualisieren
+download-update = Update herunterladen
 updates-downloading-short = Update wird geladen …
 updates-downloading-percent = Wird geladen: { $percent } %
 updates-available = Version { $version } ist verfügbar.

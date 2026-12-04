@@ -103,7 +103,8 @@ pub fn quit_cancelled(s: &mut App) {
 /// the first page): until then, Check for updates.
 pub fn menu_title() -> &'static str {
     match super::peek() {
-        Some(Status::Available { .. } | Status::Download { .. }) => t::update_now(),
+        Some(Status::Available { .. }) => t::update_now(),
+        Some(Status::Download { .. }) => t::download_update(),
         Some(Status::Downloading { .. }) => t::updates_downloading_short(),
         Some(Status::Ready { .. }) => t::restart_to_update(),
         _ => t::check_for_updates(),
@@ -122,7 +123,8 @@ pub fn menu_action(s: &mut App, tx: &mut Tx) {
 }
 
 /// Update now, wherever it's picked: downloads, checks and installs the update, and restarts into
-/// it; the quit asks about unsaved changes first. Windows opens the download.
+/// it; the quit asks about unsaved changes first. An install that can't update itself (Windows,
+/// until its builds are signed) opens the download, and its button says Download update.
 pub fn update_now(_: &mut App, tx: &mut Tx) {
     match super::update_now() {
         UpdateNow::Restart => super::restart(),
@@ -157,7 +159,7 @@ fn stage(status: &Status) -> Option<(String, String, bool)> {
     let app = |v: &str| t::updates_app_version(NAME, v);
     Some(match status {
         Status::Available { version } => (t::update_now().into(), t::updates_available(version), false),
-        Status::Download { version, .. } => (t::update_now().into(), t::updates_available(version), false),
+        Status::Download { version, .. } => (t::download_update().into(), t::updates_available(version), false),
         Status::Downloading { version, percent } => (percent.map_or_else(|| t::updates_downloading_short().into(), |p| t::updates_downloading_percent(u64::from(p))), app(version), true),
         Status::Ready { version } => (t::restart_to_update().into(), app(version), false),
         _ => return None,
@@ -246,7 +248,7 @@ pub fn toast(s: &App, k: &Kit, window_w: Option<f32>) -> Option<El> {
             if restarting(s) { toast.lead(spinner(k)) } else { toast.lead(mark(k, &icons::DOWNLOAD)).action(k, t::restart_to_update(), true, now) }.build(k)
         }
         Status::Available { version } if new(version) => base(t::updates_out_title(NAME)).lead(mark(k, &icons::DOWNLOAD)).description(t::updates_available(version)).action(k, t::update_now(), true, now).build(k),
-        Status::Download { version, why: w } if new(version) => base(t::updates_out_title(NAME)).lead(mark(k, &icons::DOWNLOAD)).description(why(*w, version)).action(k, t::update_now(), true, now).build(k),
+        Status::Download { version, why: w } if new(version) => base(t::updates_out_title(NAME)).lead(mark(k, &icons::DOWNLOAD)).description(why(*w, version)).action(k, t::download_update(), true, now).build(k),
         _ if !s.updates.asked => return None,
         Status::Checking => base(t::updates_checking().to_string()).lead(spinner(k)).build(k),
         Status::Downloading { version, percent } => {
@@ -292,7 +294,7 @@ pub fn settings(s: &App, k: &Kit) -> Option<El> {
         Status::Downloading { version, percent } => (t::updates_downloading(version), false, Some(busy(&percent.map_or_else(|| t::updates_downloading_short().into(), |p| t::updates_downloading_percent(u64::from(p))), "updates-now"))),
         Status::Ready { version } if restarting(s) => (ready(version, s), false, Some(busy(t::restart_to_update(), "updates-now"))),
         Status::Ready { version } => (ready(version, s), false, Some(now(t::restart_to_update()))),
-        Status::Download { version, why: w } => (why(*w, version), false, Some(now(t::update_now()))),
+        Status::Download { version, why: w } => (why(*w, version), false, Some(now(t::download_update()))),
         Status::Switch { channel, version } => {
             let name = channel_name(channel);
             (t::updates_switch(version, name), false, Some(button(&t::updates_switch_to(name, version), "updates-switch", true, |_, _| super::confirm_switch())))

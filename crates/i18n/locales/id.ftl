@@ -711,6 +711,7 @@ update-channel-about = Stabil mendapatkan rilis yang sudah diuji. Dev mendapatka
 update-channel-stable = Stabil
 update-channel-dev = Dev
 update-now = Perbarui sekarang
+download-update = Unduh pembaruan
 updates-downloading-short = Mengunduh pembaruan…
 updates-downloading-percent = Mengunduh { $percent }%
 updates-available = Versi { $version } sudah tersedia.
