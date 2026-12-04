@@ -1249,12 +1249,15 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
     let mut gone: std::collections::HashSet<Ref> = std::collections::HashSet::new();
     let mut lost: HashMap<Ref, Vec<i64>> = HashMap::new();
     let mut contents: HashMap<Ref, Vec<u8>> = HashMap::new();
+    let picks = d.picks();
     for (p, rects) in areas {
         if rects.is_empty() {
             continue;
         }
         let pid = d.page(*p)?;
-        let g = PageGeom::of(d, pid);
+        let mut g = PageGeom::of(d, pid);
+        // With a page list, a turn since is kept in the page's pick, not its /Rotate.
+        g.rotate = (g.rotate + picks.get(*p).map_or(0, |k| k.rotate)).rem_euclid(360) / 90 * 90;
         let user: Vec<[f64; 4]> = rects.iter().map(|r| g.user_rect(*r)).collect();
         let mut pd = d.get_dict(pid).ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "page object missing"))?;
         // The page's content, all of its streams decoded and joined.

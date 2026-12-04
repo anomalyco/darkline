@@ -3,7 +3,7 @@
 
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
-use reader_ops::edit::{self, EditDoc, Op, SaveOptions, redact};
+use reader_ops::edit::{self, EditDoc, Op, Pick, SaveOptions, redact};
 use std::sync::Arc;
 
 /// A 200 x 200 page: a 4 x 4 white image over the whole page, then "SECRET" and "public" in
@@ -79,12 +79,27 @@ fn images_are_found_on_pages_turned_since() {
     assert!((tl[0] - 200.0).abs() < 0.01 && tl[1].abs() < 0.01, "{:?}", images[0].quad);
 }
 
-/// H-4: a second redaction keeps the first one's pixels; images are found on pages turned since.
+fn text_goes_on_a_page_turned_in_a_page_list() {
+    let mut d = open(&doc());
+    d.apply(Op::SetPages { picks: vec![Pick { source: 0, page: 0, rotate: 0 }], options: Default::default() }).unwrap();
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    // Turned 90 degrees clockwise, SECRET runs down the page near its right edge.
+    let areas = vec![(0, vec![[140.0, 10.0, 175.0, 110.0]])];
+    let images = redact::images_under(&d, &areas).unwrap();
+    d.apply(Op::Redact { areas, images, fill: None, terms: vec![], remove_hidden: false }).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    let text = Document::from_bytes(out, None).unwrap().text_page(0).unwrap().text();
+    assert!(!text.contains("SECRET") && text.contains("public"), "{text:?}");
+}
+
+/// H-4: a second redaction keeps the first one's pixels; images are found on pages turned since;
+/// text goes on a page turned after the page list changed.
 #[test]
 fn redaction_holds_on_edited_pages() {
     let cases: &[(&str, fn())] = &[
         ("a_second_redaction_keeps_the_first_ones_pixels", a_second_redaction_keeps_the_first_ones_pixels),
         ("images_are_found_on_pages_turned_since", images_are_found_on_pages_turned_since),
+        ("text_goes_on_a_page_turned_in_a_page_list", text_goes_on_a_page_turned_in_a_page_list),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

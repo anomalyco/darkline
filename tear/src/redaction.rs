@@ -28,8 +28,6 @@ const WORDS: [[[&str; 2]; 3]; 3] = [
 const ANNOTS: [(usize, Option<&str>, &str); 3] = [(0, Some("BRAVO"), "a-bravo"), (1, None, "n-kilo"), (2, Some("PAPA"), "a-papa")];
 /// Words held outside the pages too: HOTEL in an outline title, OSCAR in the Info /Title.
 const HIDDEN: [&str; 2] = ["HOTEL", "OSCAR"];
-/// The redactor's page rotation ignores a rotation kept in the page list (see `redact_words`).
-pub const PICK_ROTATION_BUG: &str = "redact-ignores-page-list-rotation";
 /// An area over several words passes them as one term; metadata holding one of them keeps it.
 /// A note elsewhere on the page whose text holds the redacted word keeps it.
 pub const NOTE_BUG: &str = "annotation-text-keeps-term";
@@ -308,22 +306,8 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
             s.hidden.retain(|h| !ws.contains(&h.as_str()));
         }
     }
-    // Known: the redactor maps areas through the page's own /Rotate (PageGeom::of), not the
-    // rotation the page list keeps once pages were reordered or deleted, so on such a page the
-    // areas land elsewhere.
     let after = app.view()?;
-    let picks = app.doc.picks();
-    let turned = areas.iter().any(|(p, _)| picks.get(*p).is_some_and(|k| k.rotate.rem_euclid(360) != 0));
     let (left, sample) = ok("leftover", redact::leftover(&after, &areas))?;
-    if turned {
-        let mut wrong = left > 0;
-        for (p, _) in &areas {
-            wrong |= shown(&after, *p)? != expected(s, *p);
-        }
-        if wrong {
-            return Err(common::bug(PICK_ROTATION_BUG));
-        }
-    }
     expect_eq!("nothing-left-under-areas", (left, sample), (0, String::new()));
     Ok(json!({ "terms": terms, "glyphs": report.glyphs_removed, "annots": report.annotations_removed, "hidden": report.hidden.len() }))
 }
