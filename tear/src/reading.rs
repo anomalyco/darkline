@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use tear_host::{expect_eq, g, Choice, Ctx, ErasedTest, Failure, GenDesc, Test, TestInfo};
 use crate::common;
 
-/// Planted in this host, not in Darkline: a search stopped by a cancel from its own callback
+/// Planted in this host, not in the core: a search stopped by a cancel from its own callback
 /// hands back the pages it delivered as if they were all.
 const BUG: &str = "cancelled-find-passes-partial";
 

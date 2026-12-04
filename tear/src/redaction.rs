@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tear_host::{expect_eq, Choice, Ctx, ErasedTest, Failure, Test, TestInfo};
 use crate::common::{self, ok};
 
-/// Planted in this host, not in Darkline: the areas cover only the left part of what was found.
+/// Planted in this host, not in the core: the areas cover only the left part of what was found.
 const BUG: &str = "shrunk-area";
 /// Each page's lines of two words, Helvetica 18 pt at x 40, baselines 250, 200 and 150.
 const WORDS: [[[&str; 2]; 3]; 3] = [

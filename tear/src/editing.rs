@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tear_host::{expect_eq, Choice, Ctx, ErasedTest, Failure, Test, TestInfo};
 use crate::common;
 
-/// Planted in this host, not in Darkline: Undo undoes two steps. Proves the checks can fail.
+/// Planted in this host, not in the core: Undo undoes two steps. Proves the checks can fail.
 const BUG: &str = "double-undo";
 /// The fixture's pages, told apart by their widths.
 const WIDTHS: [u32; 3] = [200, 300, 400];

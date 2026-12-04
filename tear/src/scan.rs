@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
 
-/// Planted in this host, not in Darkline: a run that ends in an error loses the pages it handed
+/// Planted in this host, not in the core: a run that ends in an error loses the pages it handed
 /// over. Proves the checks can fail.
 const BUG: &str = "drop-pages-on-error";
 /// The document's own pages, told apart by their widths (each 500 points high).

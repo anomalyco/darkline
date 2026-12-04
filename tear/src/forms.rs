@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
 
-/// Planted in this host, not in Darkline: choosing another radio button leaves the one that was
+/// Planted in this host, not in the core: choosing another radio button leaves the one that was
 /// on showing on. Proves the exclusivity checks can fail.
 const BUG: &str = "radio-left-on";
 /// The fixture's pages, told apart by their widths: the first two carry the widgets.
