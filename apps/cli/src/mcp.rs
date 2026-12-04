@@ -319,6 +319,10 @@ fn document_tool(name: &str, a: &Map<String, Value>) -> Result<Value, Fail> {
             (None, false, false) => return Err(Fail::usage(format!("{name} {} changes the document: give output (a new file), or in_place", s("op").unwrap_or_default()))),
             _ => crate::cmd::edit::target(&w, file, &all, false)?,
         };
+        // As export's copies: an agent's output never replaces a file that's there.
+        if !in_place && std::fs::symlink_metadata(&out).is_ok() {
+            return Err(Fail::new("exists", 2, format!("{out} is there already")).hint("pick a new name for output, or pass in_place to change the file itself"));
+        }
         crate::confine::write(&out)?;
         let written = crate::cmd::edit::save_doc(&doc, &out, in_place, &w, Default::default(), doc.page_count())?;
         v["written"] = json!(written);

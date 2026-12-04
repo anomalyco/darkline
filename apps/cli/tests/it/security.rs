@@ -241,6 +241,18 @@ fn mcp_reads_and_writes_stay_inside_the_root() {
     assert_eq!(r["isError"], false, "{r}");
 }
 
+// A document tool's output that's there already is refused, as an export's is: the file stays.
+fn mcp_document_tools_never_replace_a_file() {
+    let dir = tmp("sec-output-there");
+    let f = fixture(&dir);
+    let there = dir.join("there.pdf");
+    std::fs::write(&there, b"kept").unwrap();
+    let mut m = Mcp::start(&[], &dir);
+    let r = m.call("pages", json!({"op": "rotate", "file": s(&f), "pages": "1", "degrees": 90, "output": s(&there)})).expect("a reply");
+    assert_eq!(r["isError"], true, "{r}");
+    assert_eq!(std::fs::read(&there).unwrap(), b"kept", "replaced a file that was there: {r}");
+}
+
 fn mcp_takes_the_clients_roots() {
     let dir = tmp("sec-client-roots");
     let (a, b) = (dir.join("a"), dir.join("b"));
@@ -421,6 +433,7 @@ fn mcp_is_confined_and_honest() {
         ("mcp_tools_that_write_are_not_advertised_read_only", mcp_tools_that_write_are_not_advertised_read_only),
         ("mcp_never_reads_its_own_transport_as_a_file", mcp_never_reads_its_own_transport_as_a_file),
         ("mcp_reads_and_writes_stay_inside_the_root", mcp_reads_and_writes_stay_inside_the_root),
+        ("mcp_document_tools_never_replace_a_file", mcp_document_tools_never_replace_a_file),
         ("mcp_takes_the_clients_roots", mcp_takes_the_clients_roots),
         ("mcp_survives_a_document_that_panics", mcp_survives_a_document_that_panics),
         ("mcp_results_have_a_size_cap", mcp_results_have_a_size_cap),

@@ -24,8 +24,6 @@ pub const DUPLICATE_BUG: &str = "duplicate-shares-annotations";
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const HEIGHT: u32 = 500;
 const MAX_PAGES: usize = 6;
-/// An agent's output naming a file that's there replaces it (see write_call).
-pub const OUTPUT_BUG: &str = "output-replaces-existing-file";
 /// A turned page whose lines are short exports no text (see Export).
 pub const EXPORT_BUG: &str = "export-drops-turned-short-lines";
 const FILE: &str = "doc.pdf";
@@ -374,9 +372,6 @@ fn write_call(app: &mut Session, ctx: &mut Ctx<State>, tool: &str, mut args: Val
             expect_eq!("dry-run-pages", v["written"]["pages"], json!(after.pages.len()));
             Ok(v)
         }
-        // Known: output is checked only against the input (cmd/edit.rs target), so a copy made
-        // earlier is replaced, though copies never replace a file that's there.
-        Dest::OverCopy if !r.error => Err(common::bug(OUTPUT_BUG)),
         Dest::OverCopy | Dest::Input | Dest::NoDir => err_reply("write-refused", r),
         Dest::Outside => {
             let escaped = app.dir.join(&target);
@@ -427,7 +422,7 @@ impl Test for AgentToolsTest {
         let n = s.model.pages.len();
         let dests = [(Dest::InPlace, 6), (Dest::Copy, 3), (Dest::DryRun, 1), (Dest::Input, 1), (Dest::NoDir, 1), (Dest::Outside, 1)];
         let mut c = Vec::new();
-        // Rarely: the trial ends at it (OUTPUT_BUG).
+        // Rarely: a copy made earlier, as output.
         if !s.copies.is_empty() && ctx.step.is_multiple_of(4) {
             c.push(Choice::exact(Action::Rotate { page: 0, deg: 90, dest: Dest::OverCopy }));
         }
