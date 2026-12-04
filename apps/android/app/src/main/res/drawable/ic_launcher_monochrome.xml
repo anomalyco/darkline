@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Themed icons: the Halo's one-colour drawing, the ring bolder and its cut wider than the glossy
-     one's (ic_launcher_foreground.xml), on the same grid. The launcher tints it. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M226.44,459.2A290.4,290.4 0,0 1 797.56,459.2L716.49,459.2A211.2,211.2 0,0 0 307.51,459.2ZM797.56,564.8A290.4,290.4 0,0 1 226.44,564.8L307.51,564.8A211.2,211.2 0,0 0 716.49,564.8Z" />
-</vector>
