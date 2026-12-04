@@ -2,7 +2,7 @@
 # Cheap checks to run before pushing (a second or two; nothing is built): the core crates stay
 # UI-free, the product's name lives in brand.rs, every UI string goes through en.ftl and the
 # locales know only its messages and placeables, one Rune pin, no build output or benchmarks
-# tracked, the former product name nowhere in the tree, the mobile apps' strings made from the locales. Exits non-zero on any failure. Clippy, cargo test (which also checks the mobile apps'
+# tracked, the former product name nowhere in the tree, the mobile apps' strings made from the locales, tear/'s engine patches the root's. Exits non-zero on any failure. Clippy, cargo test (which also checks the mobile apps'
 # C header against its Rust, crates/ffi/tests/it/header.rs) and the iOS/Android check run
 # separately.
 #   scripts/guardrails.sh
@@ -121,5 +121,12 @@ named=$(git grep -n -i -I -E 'acro[b]at' -- . ':!vendor')
 # scripts), any case, binary files too; the pattern is spelled so this line doesn't match itself.
 old=$( { git grep -I -i -l -E 'derr[i]nger' -- .; git grep -a -i -l -E 'derr[i]nger' -- .; } | sort -u)
 [ -z "$old" ] || fail "the product's former name in the tree" "$old"
+
+# 10. tear/ (outside the workspace) builds the core with the root's patched engine crates: every
+# vendor/ patch the root makes is made there too, for each crate tear/Cargo.lock has.
+for c in $(sed -n 's/^\([a-z0-9_-]*\) = { path = "vendor\/.*/\1/p' Cargo.toml); do
+  grep -q "^name = \"$c\"$" tear/Cargo.lock || continue
+  grep -q "^$c = { path = \"\.\./vendor/$c\" }" tear/Cargo.toml || fail "tear/Cargo.toml doesn't patch $c as the root does"
+done
 
 [ "$fails" -eq 0 ] && echo "guardrails: ok" || { echo "guardrails: $fails failed"; exit 1; }

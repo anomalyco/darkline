@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/export", "crates/i18n", "crates/log", "crates/mcp", "crates/ocr", "crates/ops", "crates/render-gpu", "crates/scan", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
-exclude = ["vendor"]
+exclude = ["vendor", "tear"]
 
 [workspace.package]
 edition = "2024"
