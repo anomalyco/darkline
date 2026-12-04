@@ -36,7 +36,7 @@ fn curl() -> Command {
         let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         let mut c = Command::new(root.join(r"System32\curl.exe"));
         c.creation_flags(CREATE_NO_WINDOW);
-        return c;
+        c
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     Command::new("curl")
@@ -183,7 +183,7 @@ pub fn download(url: &str, user_agent: &str, target: &Target, directory: &Path, 
         let _ = fs::remove_file(&partial);
         return Err(e);
     }
-    fs::File::open(&partial).and_then(|f| f.sync_all()).and_then(|()| fs::rename(&partial, &file)).map_err(|e| e.to_string())?;
+    fs::OpenOptions::new().write(true).open(&partial).and_then(|f| f.sync_all()).and_then(|()| fs::rename(&partial, &file)).map_err(|e| e.to_string())?;
     Ok(file)
 }
 
