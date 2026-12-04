@@ -109,7 +109,7 @@ impl Test for EditingTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "editing".into(),
-            description: Some("Darkline's editing session: pages, highlights, undo/redo, saves and journal recovery".into()),
+            description: Some("The editing session: pages, highlights, undo/redo, saves and journal recovery".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
             services: None,
