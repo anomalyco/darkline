@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publishes Darkline's desktop and cli artifacts to Anomaly's release service
-# (https://anoma.ly/release) via its shared client.sh using the job's GitHub OIDC token.
+# (https://anoma.ly/release) using the job's GitHub OIDC token, through its shared client,
+# vendored as release-client.sh (as Hex's is), so nothing fetched at run time executes here.
 #
 #   release-service.sh publish <artifact> <dist> <notes-url>
 #
@@ -20,8 +21,7 @@ esac
 
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT HUP INT TERM
-curl -fsSL --retry 5 --retry-all-errors "$RELEASE/client.sh" -o "$temporary/client.sh"
-client() { RELEASE=$RELEASE bash "$temporary/client.sh" "$@"; }
+client() { RELEASE=$RELEASE bash "$(dirname "$0")/release-client.sh" "$@"; }
 
 targets() {
   case "$1" in
