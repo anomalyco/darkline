@@ -52,6 +52,13 @@ targets() {
       echo "linux-arm64-musl=$CLI-$v-linux-arm64-musl.tar.gz"
       echo "windows-x64=$CLI-$v-windows-x64.exe"
       echo "windows-arm64=$CLI-$v-windows-arm64.exe"
+      # What install.sh and install.ps1 read (they're published here too); the files they install
+      # are in SHA256SUMS, at files/<sha256>/<name>.
+      echo "sha256sums=SHA256SUMS"
+      echo "sha256sums-sig=SHA256SUMS.sig"
+      echo "sha256sums-sshsig=SHA256SUMS.sshsig"
+      echo "install-sh=install.sh"
+      echo "install-ps1=install.ps1"
       ;;
     *) die "Unknown artifact $1." ;;
   esac

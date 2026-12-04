@@ -1,8 +1,10 @@
 # Installs @NAME@ on Windows: the desktop app and its CLI, @CLI@, with the release's per-user
-# installer (no administrator).
+# installer (no administrator), from Anomaly's release service.
 #
-#   irm https://github.com/@REPO@/releases/latest/download/install.ps1 | iex
-#   & ([scriptblock]::Create((irm https://github.com/@REPO@/releases/latest/download/install.ps1))) -Uninstall
+#   irm @SERVICE@/cli/stable/install-ps1 | iex
+#   & ([scriptblock]::Create((irm @SERVICE@/cli/stable/install-ps1))) -Uninstall
+#
+# (cli/dev/install-ps1 until there is a stable release.)
 #
 # READER_CHANNEL, READER_VERSION, READER_RELEASE_URL and READER_ALLOW_UNVERIFIED as install.sh
 # takes them (environment variables, since `irm | iex` passes no arguments), and:
@@ -20,6 +22,7 @@ $name = '@NAME@'
 $id = '@ID@'
 $cli = '@CLI@'
 $repo = '@REPO@'
+$service = '@SERVICE@'
 $sshKey = '@SSH_KEY@'
 # The setup's Apps & features entry (apps/setup/src/register.rs).
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
@@ -45,7 +48,11 @@ if ($Uninstall) {
 $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 $arch = switch ($machine) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "unsupported architecture $machine" } }
 
-$private = "if https://github.com/$repo is private, fetch a release with 'gh release download <tag> -R $repo -D <dir>' and set READER_RELEASE_URL=file://<dir>"
+# A file comes from $base/<name> (READER_RELEASE_URL or a GitHub release), else from the release
+# service, which keeps every file at $service/files/<sha256>/<name>: the channel's manifest names
+# SHA256SUMS and its signatures, and SHA256SUMS names the rest.
+$base = $null
+$manifest = $null
 $channel = $env:READER_CHANNEL
 if ($env:READER_RELEASE_URL) {
   $base = $env:READER_RELEASE_URL.TrimEnd('/')
@@ -56,46 +63,43 @@ if ($env:READER_RELEASE_URL) {
 } else {
   if ($channel -and $channel -notin @('stable', 'dev')) { Fail "READER_CHANNEL must be stable or dev, not $channel" }
   if ($channel -ne 'dev') {
-    # GitHub redirects releases/latest to the newest stable release's tag.
-    $latest = $null
     try {
-      $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
-      $req.AllowAutoRedirect = $false
-      $res = $req.GetResponse(); $latest = $res.Headers['Location']; $res.Close()
-    } catch {}
-    if ($latest -match '/releases/tag/(v[^/]+)$') {
-      $base = "https://github.com/$repo/releases/download/$($Matches[1])"; $channel = 'stable'
-    } else {
-      if ($channel -eq 'stable') { Fail "no stable release at https://github.com/$repo/releases ($private)" }
+      $manifest = Invoke-RestMethod "$service/cli/stable.json"; $channel = 'stable'
+    } catch {
+      if (-not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { Fail "could not read $service/cli/stable.json ($($_.Exception.Message))" }
+      if ($channel -eq 'stable') { Fail "no stable release at $service yet" }
       Write-Host "$name has no stable release yet; installing the newest dev build (READER_CHANNEL=stable requires stable)."
       $channel = 'dev'
     }
   }
   if ($channel -eq 'dev') {
-    # Dev builds are prereleases tagged v0.0.0-dev-<run>; GitHub lists the newest first.
-    $tag = $null
-    try { $tag = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=30" | Where-Object { $_.tag_name -match '^v0\.0\.0-dev-[0-9.]+$' } | Select-Object -First 1).tag_name } catch {}
-    if (-not $tag) { Fail "no dev build at https://github.com/$repo/releases ($private)" }
-    $base = "https://github.com/$repo/releases/download/$tag"
+    try { $manifest = Invoke-RestMethod "$service/cli/dev.json" } catch { Fail "could not read $service/cli/dev.json" }
   }
 }
+$where = if ($base) { $base } else { "$service/cli/$channel.json" }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("$cli-install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $tmp | Out-Null
 # cmd (below) can't start in a UNC folder; its own temporary one it can.
 Push-Location $tmp
 try {
-  # Get <file> from the release into $tmp (file:// URLs copied as they are).
-  function Get-ReleaseFile([string]$file) {
+  # Get <file> into $tmp: from $base (file:// URLs copied as they are), else from <url> on the
+  # release service, or the manifest's <target> (its url a path on the service's host).
+  function Get-ReleaseFile([string]$file, [string]$url, [string]$target) {
     $to = Join-Path $tmp $file
     if ($base -match '^file://') {
       Copy-Item -LiteralPath ([Uri]"$base/$file").LocalPath -Destination $to
     } else {
-      Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $to
+      if ($base) { $url = "$base/$file" } elseif ($target) {
+        $path = $manifest.release.targets.$target.url
+        if (-not $path) { throw "the manifest names no $target" }
+        $url = ([Uri]$service).GetLeftPart('Authority') + $path
+      }
+      Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $to
     }
     $to
   }
-  try { $sums = Get-ReleaseFile 'SHA256SUMS' } catch { Fail "no SHA256SUMS at $base" }
+  try { $sums = Get-ReleaseFile 'SHA256SUMS' -target 'sha256sums' } catch { Fail "no SHA256SUMS at $where" }
 
   $unverified = $null
   if ($sshKey) {
@@ -104,7 +108,7 @@ try {
     # OpenSSH before 8.1 has no -Y, and says so; any other failure is the signature's.
     $hasY = $keygen -and -not ((& cmd.exe /d /c "`"$keygen`" -Y verify <NUL 2>&1") -match 'illegal option|unknown option|unsupported operation')
     if ($hasY) {
-      try { $sig = Get-ReleaseFile 'SHA256SUMS.sshsig' } catch { Fail "the release at $base has no signature ssh-keygen reads (no SHA256SUMS.sshsig)" }
+      try { $sig = Get-ReleaseFile 'SHA256SUMS.sshsig' -target 'sha256sums-sshsig' } catch { Fail "the release at $where has no signature ssh-keygen reads (no SHA256SUMS.sshsig)" }
       $signers = Join-Path $tmp 'signers'
       [IO.File]::WriteAllText($signers, "release namespaces=`"$id`" ssh-ed25519 $sshKey`n", [Text.Encoding]::ASCII)
       # The checksums go in byte for byte: cmd's redirection, not PowerShell's pipe, which re-encodes.
@@ -122,12 +126,12 @@ try {
 
   # The installer for this machine, from SHA256SUMS.
   $line = Get-Content $sums | Where-Object { $_ -match "^([0-9a-f]{64})\s+\*?($([regex]::Escape($cli))-setup-(.+)-windows-$arch\.exe)$" } | Select-Object -First 1
-  if (-not $line) { Fail "the release at $base has no windows-$arch installer" }
+  if (-not $line) { Fail "the release at $where has no windows-$arch installer" }
   $null = $line -match "^([0-9a-f]{64})\s+\*?(\S+)$"
   $expected = $Matches[1]; $setupName = $Matches[2]
   $version = $setupName -replace "^$([regex]::Escape($cli))-setup-", '' -replace "-windows-$arch\.exe$", ''
   Write-Host "Downloading $name $version ($channel) for windows-$arch..."
-  try { $setup = Get-ReleaseFile $setupName } catch { Fail "could not download $base/$setupName" }
+  try { $setup = Get-ReleaseFile $setupName -url "$service/files/$expected/$setupName" } catch { Fail "could not download $setupName from $where" }
   $actual = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
   if ($actual -ne $expected) { Fail "checksum mismatch for $setupName (expected $expected, got $actual)" }
 

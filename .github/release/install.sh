@@ -1,8 +1,10 @@
 #!/bin/sh
-# Installs @NAME@: the desktop app and its CLI, @CLI@.
+# Installs @NAME@: the desktop app and its CLI, @CLI@, from Anomaly's release service.
 #
-#   curl -fsSL https://github.com/@REPO@/releases/latest/download/install.sh | sh
-#   curl -fsSL https://github.com/@REPO@/releases/latest/download/install.sh | sh -s -- uninstall
+#   curl -fsSL @SERVICE@/cli/stable/install-sh | sh
+#   curl -fsSL @SERVICE@/cli/stable/install-sh | sh -s -- uninstall
+#
+# (cli/dev/install-sh until there is a stable release.)
 #
 # READER_CHANNEL       stable or dev (the newest dev build); unset, stable, or dev while there is
 #                      no stable release yet
@@ -12,8 +14,8 @@
 #                      when that isn't writable
 # READER_LIBC          Linux only: gnu or musl, instead of detecting it
 # READER_RELEASE_URL   a URL (https://, http:// or file://) of a directory holding a release's
-#                      files and SHA256SUMS, instead of GitHub: a mirror, a local build, or a
-#                      private repository's release fetched with `gh release download`
+#                      files and SHA256SUMS, instead of the release service: a mirror, a local
+#                      build, or a GitHub release fetched with `gh release download`
 #
 # Every download must match the release's SHA256SUMS. When this script carries a release key,
 # SHA256SUMS must carry its ed25519 signature, checked with OpenSSL 3 (SHA256SUMS.sig) or, where
@@ -31,6 +33,7 @@ name="@NAME@"
 id="@ID@"
 cli="@CLI@"
 repo="@REPO@"
+service="@SERVICE@"
 signing_key="@SIGNING_KEY@"
 ssh_key="@SSH_KEY@"
 app="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')-desktop"
@@ -43,7 +46,7 @@ fail() {
 case "$(uname -s)" in
   Linux) os="linux" ;;
   Darwin) os="darwin" ;;
-  *) fail "unsupported operating system $(uname -s); on Windows, run $cli-setup from https://github.com/$repo/releases" ;;
+  *) fail "unsupported operating system $(uname -s); on Windows, run install.ps1 from $service/cli/stable/install-ps1" ;;
 esac
 
 case "$(uname -m)" in
@@ -149,7 +152,10 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-private="if https://github.com/$repo is private, fetch a release with 'gh release download <tag> -R $repo -D <dir>' and set READER_RELEASE_URL=file://<dir>"
+# A file comes from $base/<name> (READER_RELEASE_URL or a GitHub release), else from the release
+# service, which keeps every file at $service/files/<sha256>/<name>: the channel's manifest names
+# SHA256SUMS and its signatures, and SHA256SUMS names the rest.
+base=""
 if [ -n "${READER_RELEASE_URL:-}" ]; then
   base="${READER_RELEASE_URL%/}"
   channel="${READER_CHANNEL:-local}"
@@ -163,27 +169,35 @@ else
     *) fail "READER_CHANNEL must be stable or dev, not $channel" ;;
   esac
   if [ "$channel" != dev ]; then
-    # GitHub redirects releases/latest to the newest stable release's tag.
-    latest="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest" 2>/dev/null || true)"
-    case "$latest" in
-      */releases/tag/v*) base="https://github.com/$repo/releases/download/${latest##*/releases/tag/}" channel="stable" ;;
-      *)
-        [ "$channel" != stable ] || fail "no stable release at https://github.com/$repo/releases ($private)"
+    status="$(curl -sSL -o "$tmp/manifest.json" -w '%{http_code}' "$service/cli/stable.json" 2>/dev/null || true)"
+    case "$status" in
+      200) channel="stable" ;;
+      404)
+        [ "$channel" != stable ] || fail "no stable release at $service yet"
         echo "$name has no stable release yet; installing the newest dev build (READER_CHANNEL=stable requires stable)." >&2
         channel="dev"
         ;;
+      *) fail "could not read $service/cli/stable.json (HTTP ${status:-none})" ;;
     esac
   fi
   if [ "$channel" = dev ]; then
-    # Dev builds are prereleases tagged v0.0.0-dev-<run>; GitHub lists the newest first.
-    tag="$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=30" 2>/dev/null |
-      grep -o '"tag_name": *"v0\.0\.0-dev-[0-9.]*"' | head -n 1 | sed 's/.*"\(v[^"]*\)"$/\1/' || true)"
-    [ -n "$tag" ] || fail "no dev build at https://github.com/$repo/releases ($private)"
-    base="https://github.com/$repo/releases/download/$tag"
+    curl -fsSL -o "$tmp/manifest.json" "$service/cli/dev.json" || fail "could not read $service/cli/dev.json"
   fi
 fi
+where="${base:-$service/cli/$channel.json}"
 
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "no SHA256SUMS at $base"
+# fetch <name> <target>: SHA256SUMS or a signature of it into $tmp, from $base or as the manifest's
+# <target> (its url is a path on the service's host; JSON read without jq, which few systems have).
+fetch() {
+  if [ -n "$base" ]; then
+    curl -fsSL -o "$tmp/$1" "$base/$1"
+  else
+    url="$(tr -d ' \t\r\n' < "$tmp/manifest.json" | grep -o "\"$2\":{[^}]*}" | grep -o '"url":"/[^"]*"' | sed 's/^"url":"//; s/"$//')"
+    [ -n "$url" ] && curl -fsSL -o "$tmp/$1" "${service%%/release/*}$url"
+  fi
+}
+
+fetch SHA256SUMS sha256sums || fail "no SHA256SUMS at $where"
 # Deadbolt's installer checks no signature and Hex's macOS install is the DMG alone, so neither
 # checks one on stock macOS: its /usr/bin/openssl is LibreSSL, which has no ed25519. Hex's Linux
 # installer requires OpenSSL 3, but this release runs on glibc 2.28 (RHEL 8, Ubuntu 20.04), which
@@ -193,14 +207,14 @@ verified=""
 unverified=""
 if [ -n "$signing_key" ]; then
   if command -v openssl >/dev/null 2>&1 && openssl pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
-    curl -fsSL -o "$tmp/SHA256SUMS.sig" "$base/SHA256SUMS.sig" || fail "the release at $base is not signed (no SHA256SUMS.sig)"
+    fetch SHA256SUMS.sig sha256sums-sig || fail "the release at $where is not signed (no SHA256SUMS.sig)"
     printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$signing_key" > "$tmp/release.pub"
     openssl pkeyutl -verify -pubin -inkey "$tmp/release.pub" -rawin -in "$tmp/SHA256SUMS" -sigfile "$tmp/SHA256SUMS.sig" >/dev/null 2>&1 ||
       fail "SHA256SUMS does not carry the release key's signature; refusing to install"
     verified="OpenSSL"
   # OpenSSH before 8.1 has no -Y, and says so; any other failure is the signature's.
   elif [ -n "$ssh_key" ] && command -v ssh-keygen >/dev/null 2>&1 && ! ssh-keygen -Y verify </dev/null 2>&1 | grep -qi -e 'illegal option' -e 'unknown option' -e 'unsupported operation'; then
-    curl -fsSL -o "$tmp/SHA256SUMS.sshsig" "$base/SHA256SUMS.sshsig" || fail "the release at $base has no signature ssh-keygen reads (no SHA256SUMS.sshsig)"
+    fetch SHA256SUMS.sshsig sha256sums-sshsig || fail "the release at $where has no signature ssh-keygen reads (no SHA256SUMS.sshsig)"
     printf 'release namespaces="%s" ssh-ed25519 %s\n' "$id" "$ssh_key" > "$tmp/signers"
     ssh-keygen -Y verify -f "$tmp/signers" -I release -n "$id" -s "$tmp/SHA256SUMS.sshsig" < "$tmp/SHA256SUMS" >/dev/null 2>&1 ||
       fail "SHA256SUMS does not carry the release key's signature; refusing to install"
@@ -223,14 +237,15 @@ release_file() {
 get() {
   expected="$(awk -v f="$1" '$2 == f { print $1 }' "$tmp/SHA256SUMS")"
   [ -n "$expected" ] || fail "SHA256SUMS lists no $1"
-  curl -fsSL -o "$tmp/$1" "$base/$1" || fail "could not download $base/$1"
+  url="${base:-$service/files/$expected}/$1"
+  curl -fsSL -o "$tmp/$1" "$url" || fail "could not download $url"
   actual="$(sha256 "$tmp/$1")"
   [ "$expected" = "$actual" ] || fail "checksum mismatch for $1 (expected $expected, got $actual)"
 }
 
 platform="$os-$arch$libc"
 tarball="$(release_file "^$cli-.+-$platform\\.tar\\.gz\$")"
-[ -n "$tarball" ] || fail "the release at $base has no $platform build"
+[ -n "$tarball" ] || fail "the release at $where has no $platform build"
 version="${tarball#"$cli-"}"
 version="${version%"-$platform.tar.gz"}"
 echo "Downloading $name $version ($channel) for $platform..."
@@ -266,7 +281,7 @@ fi
 
 if [ "$os" = darwin ]; then
   zip="$(release_file "^$name-.+-macos-universal\\.zip\$")"
-  [ -n "$zip" ] || fail "the release at $base has no macOS app"
+  [ -n "$zip" ] || fail "the release at $where has no macOS app"
   get "$zip"
   /usr/bin/ditto -x -k "$tmp/$zip" "$tmp/app"
   [ "$(bundle_id "$tmp/app/$name.app")" = "$id" ] || fail "$zip does not hold $name.app ($id)"
