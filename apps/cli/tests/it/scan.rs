@@ -23,6 +23,19 @@ fn scan_into_a_new_pdf() {
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["page_count"], 2);
 }
 
+/// A feeder left jammed doesn't fail a scan from the glass.
+#[test]
+fn a_jammed_feeder_leaves_the_glass_working() {
+    let fake = escl_fake::Fake::start(escl_fake::Script { sheets: 1, reports_feeder: true, jam_after: Some(0), ..Default::default() });
+    let root = tmp("scan-jam-glass");
+    let device = format!("escl:{}", fake.url);
+    let scan = |source: &str| Command::new(bin()).args(["scan", &device, "--source", source, "--dpi", "100", "--no-ocr", "--keep-blank", "-o", root.join(format!("{source}.pdf")).to_str().unwrap(), "--json"]).env("RUNE_DIRS_ROOT", &root).output().unwrap();
+    let o = scan("feeder");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("jam"), "{:?} {}", o.status, String::from_utf8_lossy(&o.stderr));
+    let o = scan("glass");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 
 /// A hostile "scanner" on 127.0.0.1: each connection's request head is recorded and answered
 /// with `reply` (or held open unanswered when it returns None).

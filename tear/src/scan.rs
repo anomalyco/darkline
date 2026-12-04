@@ -408,7 +408,6 @@ impl Test for ScanTest {
                 s.fake.clear();
             }
             Action::Scan { feeder, duplex, cancel_after } => {
-                let before = s.fake.clone();
                 let (want, want_err) = s.fake.run(feeder, duplex, cancel_after);
                 let settings = Settings { source: if feeder { Source::Feeder } else { Source::Flatbed }, duplex, ..Settings::default() };
                 let cancel = Cancel::new();
@@ -434,12 +433,6 @@ impl Test for ScanTest {
                     }
                 }
                 s.draft.extend((0..pages.len()).map(|_| DraftPage::default()));
-                // Known: a glass scan reads the feeder's state as its own, so a jammed or
-                // double-fed feeder fails it (escl/mod.rs: paper_error isn't told the source).
-                let feeder_trouble = matches!(before.paper, Paper::Jam | Paper::DoubleFeed);
-                if !feeder && feeder_trouble && (code, pages.len() as u32) != (want_err, want) {
-                    return Err(common::bug("glass-scan-fails-on-feeder-jam"));
-                }
                 expect_eq!("scan-outcome", (pages.len() as u32, code), (want, want_err));
                 // Each page announced, then handed over, in order; Done last only when it ends well.
                 let mut order = Vec::new();

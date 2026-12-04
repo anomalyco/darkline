@@ -237,7 +237,7 @@ impl Device for Escl {
                 let (_, f, _) = self.status_of(None, cancel)?;
                 return Err(match f {
                     Some(Feeder::Empty) if feeder => Error::new(ErrorKind::NoPaper, format!("{name}'s feeder is empty")),
-                    _ => self.paper_error(f, &JobState::default(), 0).unwrap_or_else(|| Error::new(ErrorKind::Busy, format!("{name} is busy{}", if state == State::Busy { " with another job" } else { "" }))),
+                    _ => self.paper_error(f, &JobState::default(), 0).filter(|_| feeder).unwrap_or_else(|| Error::new(ErrorKind::Busy, format!("{name} is busy{}", if state == State::Busy { " with another job" } else { "" }))),
                 });
             }
             s => return Err(Error::new(ErrorKind::Failed, format!("{name} refused the scan ({s}): {}", String::from_utf8_lossy(&r.body).chars().take(200).collect::<String>()))),
@@ -280,7 +280,8 @@ impl Device for Escl {
                 }
                 404 | 410 => {
                     let (_, f, js) = self.status_of(Some(&job), cancel)?;
-                    if let Some(e) = self.paper_error(f, &js, pages) {
+                    // The feeder's state says nothing about a scan from the glass.
+                    if let Some(e) = self.paper_error(f, &js, pages).filter(|_| feeder) {
                         break Err(e);
                     }
                     if js.going && retries < RETRIES {
@@ -301,7 +302,7 @@ impl Device for Escl {
                 }
                 s => {
                     let (_, f, js) = self.status_of(Some(&job), cancel).unwrap_or((State::Unknown, None, JobState::default()));
-                    break Err(self.paper_error(f, &js, pages).unwrap_or_else(|| Error::new(ErrorKind::Failed, format!("{name} failed on page {} ({s})", pages + 1))));
+                    break Err(self.paper_error(f, &js, pages).filter(|_| feeder).unwrap_or_else(|| Error::new(ErrorKind::Failed, format!("{name} failed on page {} ({s})", pages + 1))));
                 }
             }
         };
