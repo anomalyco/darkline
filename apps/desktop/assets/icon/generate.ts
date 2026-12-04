@@ -1,10 +1,10 @@
 // Regenerates the app icon's files from the SVGs beside this script: png/icon-<N>.png (Linux's
 // hicolor icons and window icon, About, the browser build's favicon), icon.icns (with macOS's
 // iconutil), icon.ico (Windows: the executable and the installer), png/apple-touch-icon.png and
-// iOS's app icon in its three appearances. The page stack: icon.svg is the art on the tile, drawn at
-// 64 px and up; icon-small.svg below that (the same, for now); icon-bleed.svg is the art edge to
-// edge (iOS masks the square itself) and icon-mono.svg its grey version (iOS's tinted icons).
-// Android's adaptive icon is the same art as bitmaps (apps/android/.../drawable-nodpi/ic_launcher_*.png).
+// iOS's app icon in its three appearances. The stroke on washi: icon.svg, one ink stroke on the tile,
+// is drawn at 64 px and up; icon-small.svg, the stroke thickened, below that; icon-bleed.svg is it
+// edge to edge (iOS masks the square itself) and icon-mono.svg the stroke alone (iOS's tinted icons).
+// Android's adaptive icon is the same stroke as vectors (apps/android/.../ic_launcher_*.xml).
 // Every build takes its icon from these files. On a Mac: bun install && bun run generate.ts, then
 // commit what changed.
 import { Resvg } from "@resvg/resvg-js"
