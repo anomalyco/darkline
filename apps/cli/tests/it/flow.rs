@@ -330,6 +330,15 @@ fn turned_pages(d: &Path) {
     for (name, content, rotate) in [("r90", c.clone(), " /Rotate 90"), ("r180", c.clone(), " /Rotate 180"), ("r270", c.clone(), " /Rotate 270"), ("cm", format!("q 0 1 -1 0 792 0 cm\n{c}Q\n"), "")] {
         assert_eq!(md(&page(name, &content, rotate)), upright, "{name}");
     }
+    // Lines of two words: once read as margin text, the page exported nothing.
+    let short = "BT /F1 12 Tf 50 300 Td (SECRET 7701) Tj ET\nBT /F1 12 Tf 50 280 Td (Short lines) Tj ET\n";
+    for (name, rotate) in [("short90", " /Rotate 90"), ("short270", " /Rotate 270")] {
+        let f = page(name, short, rotate);
+        for to in ["md", "txt", "json"] {
+            let out = ok(&["export", "--to", to, s(&f), "-o", "-"]);
+            assert!(out.contains("SECRET 7701") && out.contains("Short lines"), "{name} {to}: {out}");
+        }
+    }
 }
 
 fn lines_drawn_in_pieces(d: &Path) {

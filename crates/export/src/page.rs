@@ -542,10 +542,12 @@ impl Turn {
     /// The turn of `tp`'s text, when four fifths of it runs one way other than upright (a page set
     /// sideways is all of it; a figure drawn sideways beside upright text, the PDF Reference's G.7,
     /// half). Only lines of three words or more count: a chart's or an attention map's labels, a
-    /// word to a line set vertically (attention.pdf's Figures 3-5), turn no page.
+    /// word to a line set vertically (attention.pdf's Figures 3-5), turn no page. A page with no
+    /// such line counts all of its lines, so a turned page of short lines isn't left out whole.
     fn of(tp: &TextPage) -> Turn {
+        let long = tp.lines.iter().any(|l| l.words.len() >= 3);
         let mut by = [0usize; 4];
-        for l in tp.lines.iter().filter(|l| l.words.len() >= 3) {
+        for l in tp.lines.iter().filter(|l| !long || l.words.len() >= 3) {
             let cs = &tp.chars[l.chars.clone()];
             let Some(d) = cs.iter().find(|c| !c.synthetic).map(|c| c.quad.direction()) else { continue };
             let k = if d.x > 0.7 { 0 } else if d.y > 0.7 { 1 } else if d.x < -0.7 { 2 } else if d.y < -0.7 { 3 } else { continue };

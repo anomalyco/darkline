@@ -24,8 +24,6 @@ pub const DUPLICATE_BUG: &str = "duplicate-shares-annotations";
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const HEIGHT: u32 = 500;
 const MAX_PAGES: usize = 6;
-/// A turned page whose lines are short exports no text (see Export).
-pub const EXPORT_BUG: &str = "export-drops-turned-short-lines";
 const FILE: &str = "doc.pdf";
 /// Another PDF whose pages insert_file brings in: one blank page, told apart by its width.
 const EXTRA: &str = "extra.pdf";
@@ -597,12 +595,6 @@ impl Test for AgentToolsTest {
                 let out = common::ok("export-written", std::fs::read_to_string(&path))?;
                 expect_eq!("export-bytes", v["bytes"], json!(out.len()));
                 let expected = m.pages.iter().any(|p| p.secret);
-                // Known: a page turned a quarter is read upright only when it has lines of three
-                // words or more (reader-export's Turn::of); else each line reads as margin text
-                // and is left out. The fixture's lines are two words.
-                if expected && !out.contains(SECRET) && !m.pages.iter().any(|p| p.secret && p.rot % 180 == 0) {
-                    return Err(common::bug(EXPORT_BUG));
-                }
                 expect_eq!("export-holds-secret", out.contains(SECRET), expected);
                 ctx.state.files.insert(to, hash_file(&path).unwrap_or(0));
                 Ok(v)
