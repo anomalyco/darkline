@@ -45,6 +45,8 @@ pub fn json_lines(args: &[&str]) -> Vec<serde_json::Value> {
 
 pub fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("reader-cli-tests-{}", std::process::id())).join(name);
+    // A process id comes back: a dead run's files under it would say "is there already".
+    let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
