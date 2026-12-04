@@ -74,8 +74,11 @@ jobs:
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         with:
           packages: platform-tools
+      # setup-android has accepted the licences, so no `yes |`: the runner image already has these
+      # packages, sdkmanager exits without reading its input, and yes's broken pipe failed the step
+      # under pipefail (runs 47170760459, 47235711845).
       - name: Install Android SDK 37.1 and NDK 30.0.16248370
-        run: yes | sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;30.0.16248370" > /dev/null
+        run: sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "ndk;30.0.16248370" > /dev/null
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
           cache-disabled: true
@@ -139,11 +142,12 @@ jobs:
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           ANDROID_UPLOAD_KEY_ALIAS: ${{ vars.ANDROID_UPLOAD_KEY_ALIAS }}
         run: |
+          mkdir "$RUNNER_TEMP/signed"
           bash .github/release/with-secrets.sh \
             ANDROID_UPLOAD_KEYSTORE_BASE64=darkline/release/ANDROID_UPLOAD_KEYSTORE_BASE64 \
             ANDROID_UPLOAD_KEYSTORE_PASSWORD=darkline/release/ANDROID_UPLOAD_KEYSTORE_PASSWORD \
             -- bash .github/release/sign-android-bundle.sh \
-            "$RUNNER_TEMP/in/android-bundle/darkline.aab" "$RUNNER_TEMP/darkline-$ANDROID_VERSION.aab"
+            "$RUNNER_TEMP/in/android-bundle/darkline.aab" "$RUNNER_TEMP/signed/darkline-$ANDROID_VERSION.aab"
       - name: Sign APK with sideload key
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
@@ -154,7 +158,14 @@ jobs:
             ANDROID_SIDELOAD_KEYSTORE_BASE64=darkline/release/ANDROID_SIDELOAD_KEYSTORE_BASE64 \
             ANDROID_SIDELOAD_KEYSTORE_PASSWORD=darkline/release/ANDROID_SIDELOAD_KEYSTORE_PASSWORD \
             -- bash .github/release/sign-android-apk.sh \
-            "$RUNNER_TEMP/in/android-bundle/darkline.apk" "$RUNNER_TEMP/darkline-$ANDROID_VERSION.apk"
+            "$RUNNER_TEMP/in/android-bundle/darkline.apk" "$RUNNER_TEMP/signed/darkline-$ANDROID_VERSION.apk"
+      # The signed bundle and APK, kept with the run: Play takes a new app's first bundle only by
+      # hand in Play Console, and the APK is for sideloading.
+      - uses: ./.github/release/upload
+        with:
+          name: android-signed
+          path: ${{ runner.temp }}/signed
+          retention-days: 30
       - name: Upload to Google Play internal track
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
@@ -165,4 +176,4 @@ jobs:
           bash .github/release/with-secrets.sh \
             PLAY_SERVICE_ACCOUNT_JSON=darkline/release/PLAY_SERVICE_ACCOUNT_JSON \
             -- bash .github/release/ship-play.sh \
-            "$RUNNER_TEMP/darkline-$ANDROID_VERSION.aab" "$RUNNER_TEMP/in/android-bundle/mapping.txt"
+            "$RUNNER_TEMP/signed/darkline-$ANDROID_VERSION.aab" "$RUNNER_TEMP/in/android-bundle/mapping.txt"
