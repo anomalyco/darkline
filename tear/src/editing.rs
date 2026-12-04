@@ -19,8 +19,6 @@ const BUG: &str = "double-undo";
 /// The fixture's pages, told apart by their widths.
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const MAX_PAGES: usize = 6;
-/// A markup added after a duplicate shows on both copies (see `check`).
-pub const DUPLICATE_BUG: &str = "duplicate-shares-annotations";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PageM {
@@ -270,12 +268,6 @@ impl Test for EditingTest {
         let marks: Vec<usize> = (0..app.doc.page_count()).map(|i| live_marks(&app.doc, i)).collect::<Result<_, _>>()?;
         let expected: Vec<usize> = s.pages.iter().map(|p| p.marks).collect();
         let shown = written(&app.doc)?;
-        // Known: a markup added to one copy of a duplicated page shows on every copy, though
-        // assemble.rs gives each duplicate its own annotations.
-        let duplicated = s.pages.iter().enumerate().any(|(i, p)| s.pages[..i].iter().any(|q| q.w == p.w));
-        if duplicated && (marks != expected || shown != s.pages) {
-            return Err(common::bug(DUPLICATE_BUG));
-        }
         expect_eq!("live-highlights", marks, expected);
         expect_eq!("written-document", shown, s.pages);
         expect_eq!("can-undo", app.doc.can_undo(), !s.undo.is_empty());

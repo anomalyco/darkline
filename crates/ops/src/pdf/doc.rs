@@ -28,6 +28,11 @@ pub struct State {
     /// Source 0's pages after pages were put into its own page tree (`Op::InsertImages`): what
     /// picks of source 0 index (see `EditDoc::source_pages`).
     pub base_pages: Option<Vec<Ref>>,
+    /// Sources' pages followed by copies made of them (a page picked again gets an object of its
+    /// own: `edit::pages::copy`): what picks of that source index once it has one.
+    pub copied: HashMap<usize, Vec<Ref>>,
+    /// The page each copy shows (the first, for a copy of a copy).
+    pub copy_of: HashMap<Ref, Ref>,
     pub assemble: crate::edit::AssembleOptions,
     /// The trailer's /Info, when an edit replaced it.
     pub info: Option<Ref>,
@@ -202,6 +207,9 @@ impl EditDoc {
     /// Source `s`'s pages, which `Pick::page` indexes: the file's, or for source 0 its page tree
     /// as edited in place (pages inserted into it).
     pub fn source_pages(&self, s: usize) -> &[Ref] {
+        if let Some(p) = self.st.copied.get(&s) {
+            return p;
+        }
         if s == 0
             && let Some(p) = &self.st.base_pages
         {

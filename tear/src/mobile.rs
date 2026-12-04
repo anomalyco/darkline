@@ -20,8 +20,6 @@ use crate::common;
 /// Planted in this host, not in the core: a kill drops the journal first, as if the app
 /// discarded on its way out. Proves the checks can fail.
 const BUG: &str = "kill-discards";
-/// A markup added to one copy of a duplicated page shows on every copy.
-const DUPLICATE_BUG: &str = "duplicate-shares-annotations";
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const HEIGHT: u32 = 500;
 const MAX_PAGES: usize = 6;
@@ -138,19 +136,11 @@ fn expected(pages: &[PageM]) -> Vec<View> {
     pages.iter().map(|p| View { size: p.size(), marks: p.marks.clone() }).collect()
 }
 
-/// Compares what a reader sees with the model; markups differing only on pages with a twin are
-/// the known duplicate bug.
+/// Compares what a reader sees with the model.
 fn compare(name: &str, got: Vec<View>, pages: &[PageM]) -> Result<(), Failure> {
     let want = expected(pages);
-    if got.len() == want.len() && got.iter().zip(&want).enumerate().all(|(i, (g, w))| g.size == w.size && (g.marks == w.marks || twinned(pages, i))) && got != want {
-        return Err(common::bug(DUPLICATE_BUG));
-    }
     expect_eq!(name, got, want);
     Ok(())
-}
-
-fn twinned(pages: &[PageM], i: usize) -> bool {
-    pages.iter().enumerate().any(|(j, p)| j != i && p.base == pages[i].base)
 }
 
 impl Phone {
@@ -359,7 +349,7 @@ impl Test for MobileTest {
             Action::Unmark { page, nth } => {
                 let list = app.marks(page)?;
                 let Some(&(id, _, _)) = list.get(nth) else {
-                    return Err(if twinned(&s.pages, page) { common::bug(DUPLICATE_BUG) } else { Failure::assert("unmark-finds-markup", format!("page {page} lists {} markups", list.len())) });
+                    return Err(Failure::assert("unmark-finds-markup", format!("page {page} lists {} markups", list.len())));
                 };
                 status("delete-annots", unsafe { reader::reader_edit_delete_annots(e, page as u32, [id].as_ptr(), 1, null) })?;
                 s.pages[page].marks.remove(nth);

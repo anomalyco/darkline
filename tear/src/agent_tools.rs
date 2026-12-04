@@ -19,8 +19,6 @@ use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
 
 /// Planted in this host, not in the core: a copy is written over the file instead (in_place).
 const BUG: &str = "copy-written-in-place";
-/// A markup added after a duplicate shows on both copies.
-pub const DUPLICATE_BUG: &str = "duplicate-shares-annotations";
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const HEIGHT: u32 = 500;
 const MAX_PAGES: usize = 6;
@@ -292,17 +290,6 @@ fn size(p: &PageM) -> [f64; 2] {
     if p.rot % 180 == 0 { [p.w as f64, HEIGHT as f64] } else { [HEIGHT as f64, p.w as f64] }
 }
 
-/// Two pages from the same page of the fixture.
-fn duplicated(m: &Model) -> bool {
-    m.pages.iter().enumerate().any(|(i, p)| m.pages[..i].iter().any(|q| q.w == p.w))
-}
-
-/// held differs from want only in markups, and want has a duplicated page: the known bug.
-fn shared_marks(held: &Model, want: &Model) -> bool {
-    let strip = |m: &Model| Model { pages: m.pages.iter().map(|p| PageM { marks: 0, ..p.clone() }).collect(), field: m.field.clone() };
-    held != want && duplicated(want) && strip(held) == strip(want)
-}
-
 /// The model after a page edit; none when the call must be refused.
 fn edited(m: &Model, f: impl FnOnce(&mut Vec<PageM>)) -> Option<Model> {
     let mut m = m.clone();
@@ -341,9 +328,6 @@ fn write_call(app: &mut Session, ctx: &mut Ctx<State>, tool: &str, mut args: Val
             expect_eq!("written-pages", v["written"]["pages"], json!(after.pages.len()));
             expect_eq!("written-not-dry", v["dry_run"], json!(false));
             let held = read_model(&app.dir.join(FILE))?;
-            if shared_marks(&held, &after) {
-                return Err(common::bug(DUPLICATE_BUG));
-            }
             expect_eq!("file-after-in-place", held, after);
             s.model = after;
             s.files.insert(FILE.into(), hash_file(&app.dir.join(FILE)).unwrap_or(0));
@@ -356,9 +340,6 @@ fn write_call(app: &mut Session, ctx: &mut Ctx<State>, tool: &str, mut args: Val
                 return Err(Failure::assert("copy-written", format!("{target} wasn't written")));
             }
             let held = read_model(&path)?;
-            if shared_marks(&held, &after) {
-                return Err(common::bug(DUPLICATE_BUG));
-            }
             expect_eq!("copy-reads-back", held, after);
             s.files.insert(target.clone(), hash_file(&path).unwrap_or(0));
             s.copies.push(target);
@@ -559,9 +540,6 @@ impl Test for AgentToolsTest {
                     }
                 }
                 let expected: Vec<usize> = m.pages.iter().map(|p| p.marks).collect();
-                if per != expected && duplicated(&m) {
-                    return Err(common::bug(DUPLICATE_BUG));
-                }
                 expect_eq!("listed-markups", per, expected);
                 Ok(v)
             }

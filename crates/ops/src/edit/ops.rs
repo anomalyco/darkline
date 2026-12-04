@@ -158,7 +158,15 @@ impl Op {
                         return Err(reader_core::Error::page(p.page, n));
                     }
                 }
-                d.st.pages = Some(picks.clone());
+                let mut picks = picks.clone();
+                let mut seen = std::collections::HashSet::new();
+                for p in &mut picks {
+                    if !seen.insert((p.source, p.page)) {
+                        p.page = super::pages::copy(d, p.source, p.page);
+                    }
+                }
+                super::pages::widgets_to_first(d, &picks);
+                d.st.pages = Some(picks);
                 d.st.assemble = options.clone();
                 Ok(OpResult::None)
             }

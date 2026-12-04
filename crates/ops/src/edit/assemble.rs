@@ -250,10 +250,19 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     let mut first_page_of: HashMap<usize, Ref> = HashMap::new();
     let mut emitted: HashSet<Ref> = HashSet::new();
     let mut dup_widgets = false;
+    let mut heads: HashMap<Ref, Ref> = HashMap::new();
     for (i, p) in picks.iter().enumerate() {
         d.relax(i);
         let src_page = d.source_pages(p.source)[p.page];
         let first = emitted.insert(src_page);
+        // A page picked again keeps its widgets on the copy first in the list (`pages::widgets_to_first`).
+        let orig = d.st.copy_of.get(&src_page).copied().unwrap_or(src_page);
+        match heads.get(&orig) {
+            Some(&head) => dup_widgets |= d.get_dict(head).and_then(|hd| d.dget(&hd, b"Annots")).and_then(|a| a.as_array().cloned()).is_some_and(|a| a.iter().any(|x| super::pages::is_widget(d, x))),
+            None => {
+                heads.insert(orig, src_page);
+            }
+        }
         let mut pd = d.get_dict(src_page).unwrap_or_default();
         for k in [b"Parent".as_slice(), b"B", b"StructParents"] {
             pd.remove(k);

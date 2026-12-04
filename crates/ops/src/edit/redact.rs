@@ -1623,10 +1623,11 @@ pub fn images_under(d: &EditDoc, areas: &[(usize, Vec<[f64; 4]>)]) -> Result<Vec
         // (from images) isn't in the file the inspector reads: refused rather than leave its
         // pixels unpainted.
         let page_ref = d.source_pages(pick.source)[pick.page];
-        let Some(file_page) = src.page_refs().iter().position(|r| *r == page_ref) else {
+        let file_ref = d.st.copy_of.get(&page_ref).copied().unwrap_or(page_ref);
+        let Some(file_page) = src.page_refs().iter().position(|r| *r == file_ref) else {
             return Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} was added since the document was opened: save it before redacting there", p + 1)));
         };
-        let was = PageGeom::of(&EditDoc::open(src.clone()), page_ref);
+        let was = PageGeom::of(&EditDoc::open(src.clone()), file_ref);
         let mut now = PageGeom::of(d, page_ref);
         now.rotate = (now.rotate + pick.rotate).rem_euclid(360) / 90 * 90;
         let map = now.to_page() * was.to_page().inverse();

@@ -1,11 +1,11 @@
 //! Page and document edits: rotation, crop boxes, metadata.
 
-use super::{EditDoc, PageGeom, rect_obj};
-use crate::pdf::{Dict, Obj};
+use super::{EditDoc, PageGeom, Pick, rect_obj};
+use crate::pdf::{Dict, Obj, Ref};
 use crate::util::{decode_text, encode_text, invalid, pdf_date, to_pdf_date};
 use reader_core::Result;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Rotate pages by `degrees` (a multiple of 90), or set their rotation with `absolute`.
 pub fn rotate(d: &mut EditDoc, pages: &[usize], degrees: i32, absolute: bool) -> Result<()> {
@@ -30,6 +30,85 @@ pub fn rotate(d: &mut EditDoc, pages: &[usize], degrees: i32, absolute: bool) ->
         d.set(r, Obj::Dict(page));
     }
     Ok(())
+}
+
+/// A copy of page `page` of source `source` for a page list that picks it again: an object of its
+/// own, so what's added to one copy stays on it, with its own copies of the annotations (form
+/// widgets stay with the first, as a rewrite does). Returns its index among the source's pages.
+pub(crate) fn copy(d: &mut EditDoc, source: usize, page: usize) -> usize {
+    let mut list = d.source_pages(source).to_vec();
+    let from = list[page];
+    let mut pd = d.get_dict(from).unwrap_or_default();
+    let me = d.add(Obj::Null);
+    let mut own = Vec::new();
+    for a in d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default() {
+        let Some(mut ad) = d.resolve(&a).as_dict().cloned() else { continue };
+        if is_widget(d, &a) {
+            continue;
+        }
+        ad.remove(b"Popup");
+        ad.remove(b"Parent");
+        ad.set("P", me);
+        own.push(Obj::Ref(d.add(Obj::Dict(ad))));
+    }
+    if own.is_empty() {
+        pd.remove(b"Annots");
+    } else {
+        pd.set("Annots", Obj::Array(own));
+    }
+    d.set(me, Obj::Dict(pd));
+    let file_page = d.st.copy_of.get(&from).copied().unwrap_or(from);
+    d.st.copy_of.insert(me, file_page);
+    list.push(me);
+    let at = list.len() - 1;
+    d.st.copied.insert(source, list);
+    at
+}
+
+pub(crate) fn is_widget(d: &EditDoc, a: &Obj) -> bool {
+    d.resolve(a).as_dict().is_some_and(|ad| ad.name(b"Subtype") == Some(b"Widget"))
+}
+
+/// Puts the widgets of a page picked more than once on whichever of its copies comes first in
+/// `picks`, where a rewrite keeps them (a widget is on one page).
+pub(crate) fn widgets_to_first(d: &mut EditDoc, picks: &[Pick]) {
+    if d.st.copy_of.is_empty() {
+        return;
+    }
+    let mut first: HashMap<Ref, Ref> = HashMap::new();
+    for p in picks {
+        let r = d.source_pages(p.source)[p.page];
+        first.entry(d.st.copy_of.get(&r).copied().unwrap_or(r)).or_insert(r);
+    }
+    let mut members: Vec<(Ref, Ref)> = d.st.copy_of.iter().flat_map(|(&c, &o)| [(o, c), (o, o)]).collect();
+    members.sort();
+    members.dedup();
+    for (orig, m) in members {
+        let Some(&to) = first.get(&orig).filter(|&&to| to != m) else { continue };
+        let Some(mut md) = d.get_dict(m) else { continue };
+        let Some(Obj::Array(list)) = d.dget(&md, b"Annots") else { continue };
+        let (widgets, rest): (Vec<Obj>, Vec<Obj>) = list.into_iter().partition(|a| is_widget(d, a));
+        if widgets.is_empty() {
+            continue;
+        }
+        if rest.is_empty() {
+            md.remove(b"Annots");
+        } else {
+            md.set("Annots", Obj::Array(rest));
+        }
+        d.set(m, Obj::Dict(md));
+        let mut td = d.get_dict(to).unwrap_or_default();
+        let mut list = widgets.clone();
+        list.extend(d.dget(&td, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default());
+        td.set("Annots", Obj::Array(list));
+        d.set(to, Obj::Dict(td));
+        for w in widgets.iter().filter_map(|w| w.as_ref()) {
+            if let Some(mut wd) = d.get_dict(w) {
+                wd.set("P", to);
+                d.set(w, Obj::Dict(wd));
+            }
+        }
+    }
 }
 
 /// Set each page's crop box to a page-space rectangle. Returns the boxes in user space.

@@ -143,12 +143,42 @@ fn saves_replace_the_file_whole() {
     let _ = std::fs::remove_dir_all(&w);
 }
 
+/// A markup added to one copy of a duplicated page stays on it: in the session, the saved file,
+/// undo and redo, and the journal's replay.
+fn each_copy_keeps_its_own_markups() {
+    let w = dir("copies");
+    let path = w.join("a.pdf");
+    std::fs::write(&path, tiny("A")).unwrap();
+    let mut d = open(&path);
+    let mut picks = d.picks();
+    picks.push(picks[1]);
+    d.apply(Op::SetPages { picks, options: Default::default() }).unwrap();
+    for page in [0, 1] {
+        let markup = Markup { shape: Shape::Highlight(vec![[20.0, 20.0, 120.0, 40.0]]), color: [1.0, 0.9, 0.2], opacity: 0.4, width: 1.0, contents: None };
+        d.apply(Op::AddMarkup { page, markup, id: format!("m{page}"), date: "D:20261204000000Z".into() }).unwrap();
+    }
+    let marks = |d: &EditDoc| (0..d.page_count()).map(|p| annots::list(d, p).unwrap().len()).collect::<Vec<_>>();
+    let saved = |d: &EditDoc| marks(&edit::open(Arc::new(Bytes::Owned(d.to_bytes(&SaveOptions::default()).unwrap())), None, None).unwrap());
+    assert_eq!(marks(&d), [1, 1, 0]);
+    assert_eq!(saved(&d), [1, 1, 0]);
+    d.undo().unwrap();
+    assert_eq!(marks(&d), [1, 0, 0]);
+    d.redo().unwrap();
+    assert_eq!(marks(&d), [1, 1, 0]);
+    let back = Journal::read(&Journal::of(&d, 0).unwrap().write(&w.join("recovery")).unwrap()).unwrap();
+    let mut r = back.open(None).unwrap();
+    assert_eq!(back.replay(&mut r).1, None);
+    assert_eq!(saved(&r), [1, 1, 0]);
+    let _ = std::fs::remove_dir_all(&w);
+}
+
 /// Recovery: a journal brings the same document back; saves replace the file whole.
 #[test]
 fn recovery() {
     let cases: &[(&str, fn())] = &[
         ("a_journal_brings_the_same_document_back", a_journal_brings_the_same_document_back),
         ("saves_replace_the_file_whole", saves_replace_the_file_whole),
+        ("each_copy_keeps_its_own_markups", each_copy_keeps_its_own_markups),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");
