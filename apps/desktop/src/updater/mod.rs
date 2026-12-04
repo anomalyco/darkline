@@ -699,7 +699,9 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
         Decision::Install { version, target, .. } => {
             if let Some(why) = download_only {
                 let link = platform::download_target().and_then(|name| protocol::parse_manifest(&manifest)?.release.target(name).and_then(|t| protocol::resolve_url(&url, &t.url)));
-                return Ok(Phase::Available(Available::Download { version, url: link.unwrap_or_else(|| crate::brand::WEBSITE.into()), why }));
+                let link = link.unwrap_or_else(|| crate::brand::WEBSITE.into());
+                tracing::info!(?why, %link, "this install can't update itself: Update now opens the download");
+                return Ok(Phase::Available(Available::Download { version, url: link, why }));
             }
             let at = protocol::resolve_url(&url, &target.url).ok_or_else(|| format!("the update URL {} is not usable", target.url))?;
             {
