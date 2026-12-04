@@ -184,6 +184,25 @@ fn the_space_a_shorter_paragraph_leaves_closes_up_with_the_text_below_and_its_ma
 }
 
 #[test]
+fn a_paragraph_whose_last_line_has_a_descender_grows_into_the_blank_space_below_it() {
+    // A paragraph in Helvetica whose last line has a g, nothing below it.
+    let para = ["When the cat sat on the mat, the dog", "lay by the door and watched the rain", "fall on the garden all day long until", "night came."];
+    let content: String = para.iter().enumerate().map(|(k, t)| format!("BT /F1 12 Tf 72 {} Td ({t}) Tj ET\n", 700 - 14 * k)).collect();
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", content.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+    ]);
+    let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(bytes)), None, 0).unwrap()));
+    let lines: Vec<[f64; 4]> = text::runs(&d, 0).unwrap().into_iter().map(|r| r.rect).collect();
+    assert_eq!(lines.len(), 4);
+    let longer = format!("{} Then the cat went in and the dog followed it.", para.join(" "));
+    text::edit_block(&mut d, 0, &lines, &longer, text::Grow::Push).unwrap();
+}
+
+#[test]
 fn text_kept_between_two_changes_keeps_its_style() {
     let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
     let w = |s: &str| s.chars().map(|c| glyph(c).1).sum::<f64>() * 12.0 / 1000.0;

@@ -50,9 +50,6 @@ const PARAS: [&str; 4] = [
     "Caf\u{e9} (open) all day: the cat \\ the dog sat on the mat by the door, waiting for the rain to end.",
 ];
 const LEADING: f32 = 14.0;
-/// Known: a paragraph whose last line has a descender (g, p, y...) can't grow into the blank space
-/// below it: "It doesn't fit" (see the findings).
-const DESCENDER_BUG: &str = "paragraph-descender-leaves-no-room";
 const QUERIES: [&str; 6] = ["cat", "the", "dog", "a", "Cat", "at"];
 const WITH: [&str; 5] = ["dog", "cat", "", "kitten", "\u{e9}t\u{e9}"];
 
@@ -331,11 +328,13 @@ fn fits(e: *const ReaderEdit, page: usize, lines: &[ReaderRect], text: &str, run
     };
     let below = runs.last().map_or(PAGE_H as f32, |r| r.1[1]);
     let bottom = lines.last().map_or(0.0, |l| l.y1);
+    // The paragraph's lines under the block (reading mode told it as two) move down with it.
+    let rest = runs[..runs.len().saturating_sub(1)].iter().filter(|r| r.1[1] >= bottom - 0.5).map(|r| r.1[3]).fold(bottom, f32::max);
     // A descender's depth under the last baseline.
-    let new_bottom = low + 0.22 * 12.0;
-    let fit = if below - bottom < 1.6 * LEADING - 1.0 || new_bottom < below - 1.0 {
+    let new_bottom = low + 0.22 * 12.0 + rest - bottom;
+    let fit = if below - rest < 1.6 * LEADING - 1.0 || new_bottom < below - 1.0 {
         Some(true)
-    } else if below - bottom > 1.6 * LEADING + 1.0 && new_bottom > below + 1.0 {
+    } else if below - rest > 1.6 * LEADING + 1.0 && new_bottom > below + 1.0 {
         Some(false)
     } else {
         None
@@ -355,14 +354,6 @@ fn block_text(e: *const ReaderEdit, page: usize, lines: &[ReaderRect]) -> Result
         reader_paragraph_free(p);
         Ok(String::from_utf8_lossy(&buf).into_owned())
     }
-}
-
-/// Whether the paragraph's last line (its runs above the line below it, a set paragraph's line
-/// may be several) has ink under its box.
-fn descends(runs: &[(String, [f32; 4])]) -> bool {
-    let above = &runs[..runs.len().saturating_sub(1)];
-    let low = above.iter().map(|r| r.1[1]).fold(f32::MIN, f32::max);
-    above.iter().filter(|r| (r.1[1] - low).abs() < 0.5).any(|r| r.0.contains(['g', 'j', 'p', 'q', 'y', 'Q', ',', ';', '(', ')']))
 }
 
 /// After a save the session goes on from the saved file: nothing to undo or redo past it.
@@ -484,9 +475,6 @@ impl Test for TextTest {
                 let why = last_error();
                 if r != ReaderStatus::Ok && why.contains("doesn't fit") {
                     if fit == Some(true) {
-                        if descends(&runs[page]) {
-                            return Err(common::bug(DESCENDER_BUG));
-                        }
                         return Err(Failure::assert("paragraph-refused-with-room", format!("{why} (the preview's overflow {overflow})")));
                     }
                     // Too long for where it is: refused, nothing changed.
@@ -575,9 +563,6 @@ impl Test for TextTest {
                 // Refused for room (the paragraph's every match), where it's too long to fit.
                 if refused == in_para && kinds.iter().all(|k| k.0 as usize == pp && k.3 == READER_REFUSED_OTHER) && in_para > 0 {
                     if fit == Some(true) {
-                        if descends(&runs[pp]) {
-                            return Err(common::bug(DESCENDER_BUG));
-                        }
                         return Err(Failure::assert("replace-refused-with-room", format!("{kinds:?}")));
                     }
                     next[pp][0] = s.pages[pp][0].clone();

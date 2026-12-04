@@ -814,7 +814,10 @@ impl Prep {
     fn room(&mut self, d: &EditDoc, page: usize) -> Result<f64> {
         if self.room.is_nan() {
             let r = self.shows[self.old[self.old.len() - 1].runs[0]].rect;
-            self.room = super::super::verify::blank_below(d, page, [self.body_left(), r[3], self.edge(), r[3]], 20.0 * self.leading)?;
+            // (From a quarter em under its box, as [`Prep::chain`] pads text: its own descenders
+            // reach below it, and the lines set anew reach as far below theirs.)
+            let top = r[3] + 0.25 * self.slot().page_size;
+            self.room = super::super::verify::blank_below(d, page, [self.body_left(), top, self.edge(), top], 20.0 * self.leading)?;
         }
         Ok(self.room)
     }
