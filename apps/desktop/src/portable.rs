@@ -88,7 +88,7 @@ fn unpacked() -> Result<(PathBuf, bool), String> {
     let part = dir.join(format!("dxcompiler.dll.{}.part", std::process::id()));
     let placed = std::fs::write(&part, &bytes)
         .map_err(|e| format!("{}: {e}", part.display()))
-        .and_then(|()| microsoft_signed(&part))
+        .and_then(|()| signed_by(&part, "Microsoft Corporation"))
         .and_then(|()| std::fs::rename(&part, &dll).map_err(|e| format!("{}: {e}", dll.display())));
     let _ = std::fs::remove_file(&part);
     // A copy that started at once may have placed it first (and be using it).
@@ -106,11 +106,11 @@ fn unpacked() -> Result<(PathBuf, bool), String> {
     Ok((dll, true))
 }
 
-/// Whether `file` carries a valid Authenticode signature from Microsoft Corporation, as
-/// scripts/release-windows.sh asked of it at build time. Offline: no revocation check, nothing
-/// fetched.
+/// Whether `file` carries a valid Authenticode signature whose signer's organization is `org`: DXC
+/// Microsoft's, as scripts/release-windows.sh asked of it at build time, and an update's setup
+/// Anomaly's (`updater/windows.rs`). Offline: no revocation check, nothing fetched.
 #[allow(unsafe_code)]
-fn microsoft_signed(file: &Path) -> Result<(), String> {
+pub fn signed_by(file: &Path, org: &str) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Security::Cryptography::{CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_ORGANIZATION_NAME};
     use windows::Win32::Security::WinTrust::*;
@@ -128,7 +128,7 @@ fn microsoft_signed(file: &Path) -> Result<(), String> {
         ..Default::default()
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    let mut org = [0u16; 128];
+    let mut name = [0u16; 128];
     // SAFETY: `data`, `info` and `path` outlive both calls; the first opens the state, the second
     // closes it, and the signer's certificate is read between them, while the state holds it.
     let status = unsafe {
@@ -136,17 +136,17 @@ fn microsoft_signed(file: &Path) -> Result<(), String> {
         if status == 0 {
             let signer = WTHelperGetProvSignerFromChain(WTHelperProvDataFromStateData(data.hWVTStateData), 0, false, 0);
             if let Some(cert) = signer.as_ref().and_then(|s| s.pasCertChain.as_ref()) {
-                CertGetNameStringW(cert.pCert, CERT_NAME_ATTR_TYPE, 0, Some(szOID_ORGANIZATION_NAME.as_ptr().cast()), Some(&mut org));
+                CertGetNameStringW(cert.pCert, CERT_NAME_ATTR_TYPE, 0, Some(szOID_ORGANIZATION_NAME.as_ptr().cast()), Some(&mut name));
             }
         }
         data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast());
         status
     };
-    let org = String::from_utf16_lossy(&org[..org.iter().position(|&c| c == 0).unwrap_or(0)]);
-    match (status, org.as_str()) {
-        (0, "Microsoft Corporation") => Ok(()),
-        (0, other) => Err(format!("signed by {other:?}, not Microsoft")),
-        (status, _) => Err(format!("no valid signature ({:#x})", status as u32)),
+    let signer = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)]);
+    match status {
+        0 if signer == org => Ok(()),
+        0 => Err(format!("signed by {signer:?}, not {org:?}")),
+        status => Err(format!("no valid signature ({:#x})", status as u32)),
     }
 }

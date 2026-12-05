@@ -21,11 +21,10 @@ pub enum Off {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum Why {
-    /// Windows builds aren't signed yet: the app won't run an unsigned update.
-    Unsigned,
     /// macOS: the app is somewhere it can't replace itself (read-only, or translocated).
     ReadOnly,
-    /// Linux: not installed by the installer (no receipt), or by a package.
+    /// Linux: not installed by the installer (no receipt), or by a package; Windows: not the
+    /// setup's install (the portable app, a copy elsewhere).
     NotInstalled,
 }
 

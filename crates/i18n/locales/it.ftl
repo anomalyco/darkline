@@ -783,7 +783,6 @@ updates-downloading = Download della versione { $version }…
 updates-percent = { $percent }%
 updates-ready-title = È pronta una nuova versione di { $app }
 updates-out-title = È disponibile una nuova versione di { $app }
-updates-unsigned = È disponibile la versione { $version }. Su Windows { $app } non può ancora installare gli aggiornamenti da sola: scarica il programma di installazione ed eseguilo.
 updates-read-only = È disponibile la versione { $version }. { $app } non può sostituirsi nella posizione in cui si trova: scaricala e spostala in Applicazioni.
 updates-not-installed = È disponibile la versione { $version }. Questa copia non è stata installata dal programma di installazione di { $app }, quindi non può sostituirsi: scarica la nuova versione.
 updates-switch = La versione { $version } è la più recente del canale { $channel }. Se passi a questo canale, viene scaricata e si installa al riavvio.

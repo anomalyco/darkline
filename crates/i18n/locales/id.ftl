@@ -695,7 +695,6 @@ updates-downloading = Mengunduh versi { $version }…
 updates-percent = { $percent }%
 updates-ready-title = Versi baru { $app } sudah siap
 updates-out-title = Versi baru { $app } sudah tersedia
-updates-unsigned = Versi { $version } sudah tersedia. { $app } belum dapat menginstal pembaruan sendiri di Windows: unduh penginstalnya lalu jalankan.
 updates-read-only = Versi { $version } sudah tersedia. { $app } tidak dapat menggantikan dirinya sendiri di lokasi ini: unduh lalu pindahkan ke folder Aplikasi.
 updates-not-installed = Versi { $version } sudah tersedia. Salinan ini tidak diinstal oleh penginstal { $app }, jadi tidak dapat menggantikan dirinya sendiri: unduh versi baru.
 updates-switch = Versi { $version } adalah rilis { $channel } terbaru. Beralih akan mengunduhnya, lalu versi tersebut diinstal saat aplikasi dimulai ulang.

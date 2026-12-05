@@ -740,7 +740,6 @@ updates-downloading = संस्करण { $version } डाउनलोड �
 updates-percent = { $percent }%
 updates-ready-title = { $app } का नया संस्करण तैयार है
 updates-out-title = { $app } का नया संस्करण उपलब्ध है
-updates-unsigned = संस्करण { $version } उपलब्ध है। { $app } अभी Windows पर अपडेट खुद इंस्टॉल नहीं कर सकता: इंस्टॉलर डाउनलोड करें और उसे चलाएँ।
 updates-read-only = संस्करण { $version } उपलब्ध है। { $app } अपने मौजूदा स्थान पर खुद को बदल नहीं सकता: इसे डाउनलोड करें और Applications फ़ोल्डर में ले जाएँ।
 updates-not-installed = संस्करण { $version } उपलब्ध है। यह कॉपी { $app } के इंस्टॉलर से इंस्टॉल नहीं की गई थी, इसलिए यह खुद को बदल नहीं सकती: नया संस्करण डाउनलोड करें।
 updates-switch = संस्करण { $version } नवीनतम { $channel } रिलीज़ है। स्विच करने पर यह डाउनलोड होगा और रीस्टार्ट करने पर इंस्टॉल हो जाएगा।

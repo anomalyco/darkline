@@ -1363,11 +1363,9 @@ updates-ready-now = Version { $version } installs now. Your open documents come 
 updates-ready-unsaved = Version { $version } installs once your changes are saved. Your open documents come back.
 # Toast title when this copy can't install a new version itself.
 updates-out-title = A new version of { $app } is out
-# Windows: the app doesn't install new versions itself yet.
-updates-unsigned = Version { $version } is out. { $app } can’t install updates itself on Windows yet: download the installer and run it.
 # macOS: the app is in a place it can't replace itself (a disk image, a folder this user can't change).
 updates-read-only = Version { $version } is out. { $app } can’t replace itself where it is: download it and move it to Applications.
-# Linux: this copy came from a package or was put there by hand, not by the app's installer.
+# Linux: this copy came from a package or was put there by hand, not by the app's installer. Windows: the portable app, or a copy outside the setup's install.
 updates-not-installed = Version { $version } is out. This copy wasn’t installed by { $app }’s installer, so it can’t replace itself: download the new version.
 # Settings: the person chose another update channel; $channel is its name (Stable, Dev).
 updates-switch = Version { $version } is the newest { $channel } release. Switching downloads it, and it installs when you restart.

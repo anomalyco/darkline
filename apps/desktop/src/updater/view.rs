@@ -199,7 +199,6 @@ fn install_name(i: Install) -> &'static str {
 /// Why this copy links to the download, and what to do.
 fn why(why: Why, version: &str) -> String {
     match why {
-        Why::Unsigned => t::updates_unsigned(version, NAME),
         Why::ReadOnly => t::updates_read_only(version, NAME),
         Why::NotInstalled => t::updates_not_installed(version, NAME),
     }

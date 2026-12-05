@@ -843,7 +843,6 @@ updates-downloading = جارٍ تنزيل الإصدار { $version }…
 updates-percent = { $percent }%
 updates-ready-title = إصدار جديد من { $app } جاهز
 updates-out-title = يتوفر إصدار جديد من { $app }
-updates-unsigned = يتوفر الإصدار { $version }. لا يستطيع { $app } حتى الآن تثبيت التحديثات بنفسه على Windows: يلزم تنزيل المثبّت وتشغيله.
 updates-read-only = يتوفر الإصدار { $version }. لا يستطيع { $app } استبدال نفسه في موقعه الحالي: يلزم تنزيله ونقله إلى مجلد التطبيقات.
 updates-not-installed = يتوفر الإصدار { $version }. لم تُثبَّت هذه النسخة بواسطة مثبّت { $app }، لذا لا يمكنها استبدال نفسها: يلزم تنزيل الإصدار الجديد.
 updates-switch = الإصدار { $version } هو أحدث إصدار في قناة { $channel }. يؤدي التبديل إلى تنزيله، ويُثبَّت عند إعادة التشغيل.

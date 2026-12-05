@@ -695,7 +695,6 @@ updates-downloading = 버전 { $version } 다운로드 중…
 updates-percent = { $percent }%
 updates-ready-title = { $app }의 새 버전이 준비되었습니다
 updates-out-title = { $app }의 새 버전이 출시되었습니다
-updates-unsigned = 버전 { $version }이(가) 출시되었습니다. Windows에서는 아직 { $app }이(가) 업데이트를 직접 설치할 수 없으므로 설치 프로그램을 다운로드하여 실행해야 합니다.
 updates-read-only = 버전 { $version }이(가) 출시되었습니다. { $app }이(가) 현재 위치에서는 스스로를 교체할 수 없으므로 다운로드하여 응용 프로그램 폴더로 옮겨야 합니다.
 updates-not-installed = 버전 { $version }이(가) 출시되었습니다. 이 복사본은 { $app } 설치 프로그램으로 설치되지 않아 스스로를 교체할 수 없으므로 새 버전을 다운로드해야 합니다.
 updates-switch = 버전 { $version }이(가) 최신 { $channel } 릴리스입니다. 전환하면 다운로드되고 다시 시작할 때 설치됩니다.

@@ -5,7 +5,8 @@
 //! protocol's client rules (`protocol.rs`). For an install that can replace itself it downloads the
 //! target (at once, or when the person picks Update now with automatic downloads off), checks its
 //! size and SHA-256 against the manifest and its signature (macOS: Anomaly's notarized Developer
-//! ID; Linux: the release key's signature over the release's SHA256SUMS), and stages it. It
+//! ID; Linux: the release key's signature over the release's SHA256SUMS; Windows: Anomaly's
+//! Authenticode signature on the release's setup), and stages it. It
 //! installs when the person says (Install updates: when they quit or restart, when asked, or right
 //! away when nothing's unsaved), and never over unsaved work: the quit asks first. Checks go on while an update waits, so a newer release
 //! replaces it, and Restart to update checks once more before the app quits into it. Versions are
@@ -14,8 +15,7 @@
 //!
 //! Where Hex differs, this app doesn't need it yet: no package managers (it ships through none), no
 //! beta channel, no old clients to migrate, no dev notes (the release notes are in a private
-//! repository). Windows builds aren't signed yet, so Windows never applies an update: it links to
-//! the installer (`windows.rs`). Source builds (no `READER_VERSION` stamp), `READER_DISABLE_UPDATES=1`
+//! repository). Source builds (no `READER_VERSION` stamp), `READER_DISABLE_UPDATES=1`
 //! and installs whose administrator set `DisableUpdates` never check.
 
 mod protocol;
@@ -104,8 +104,7 @@ fn app() -> String {
 /// How this install receives updates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Method {
-    /// The app downloads, checks and stages updates itself (not yet on Windows).
-    #[cfg_attr(windows, allow(dead_code))]
+    /// The app downloads, checks and stages updates itself.
     Direct,
     /// An update links to its download, and why.
     DownloadOnly(Why),

@@ -743,7 +743,6 @@ updates-downloading = { $version } sürümü indiriliyor…
 updates-percent = %{ $percent }
 updates-ready-title = { $app } uygulamasının yeni bir sürümü hazır
 updates-out-title = { $app } uygulamasının yeni bir sürümü çıktı
-updates-unsigned = { $version } sürümü çıktı. { $app }, Windows’ta güncellemeleri henüz kendisi yükleyemiyor: yükleyiciyi indirip çalıştırın.
 updates-read-only = { $version } sürümü çıktı. { $app }, bulunduğu konumda kendini değiştiremiyor: indirip Uygulamalar klasörüne taşıyın.
 updates-not-installed = { $version } sürümü çıktı. Bu kopya { $app } yükleyicisiyle yüklenmediği için kendini değiştiremiyor: yeni sürümü indirin.
 updates-switch = { $channel } kanalının en yeni sürümü { $version }. Geçiş yaparsanız indirilir ve yeniden başlattığınızda yüklenir.

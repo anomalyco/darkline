@@ -695,7 +695,6 @@ updates-downloading = バージョン{ $version }をダウンロード中…
 updates-percent = { $percent }%
 updates-ready-title = { $app }の新しいバージョンの準備ができました
 updates-out-title = { $app }の新しいバージョンが公開されました
-updates-unsigned = バージョン{ $version }が公開されました。Windowsでは、{ $app }はまだアップデートを自動でインストールできません。インストーラをダウンロードして実行してください。
 updates-read-only = バージョン{ $version }が公開されました。{ $app }は現在の場所では自身を置き換えられません。ダウンロードして「アプリケーション」フォルダに移動してください。
 updates-not-installed = バージョン{ $version }が公開されました。このコピーは{ $app }のインストーラでインストールされていないため、自身を置き換えられません。新しいバージョンをダウンロードしてください。
 updates-switch = バージョン{ $version }は最新の{ $channel }リリースです。切り替えるとダウンロードされ、再起動時にインストールされます。

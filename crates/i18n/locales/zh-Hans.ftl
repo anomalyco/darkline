@@ -695,7 +695,6 @@ updates-downloading = 正在下载版本 { $version }…
 updates-percent = { $percent }%
 updates-ready-title = { $app } 的新版本已准备就绪
 updates-out-title = { $app } 有新版本可用
-updates-unsigned = 版本 { $version } 已发布。{ $app } 暂时无法在 Windows 上自行安装更新：请下载安装程序并运行。
 updates-read-only = 版本 { $version } 已发布。{ $app } 无法在当前位置替换自身：请下载新版本并将其移到“应用程序”文件夹。
 updates-not-installed = 版本 { $version } 已发布。此副本并非由 { $app } 的安装程序安装，因此无法替换自身：请下载新版本。
 updates-switch = 版本 { $version } 是 { $channel } 通道的最新版本。切换后将下载该版本，并在您重新启动时安装。

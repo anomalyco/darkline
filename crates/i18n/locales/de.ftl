@@ -758,7 +758,6 @@ updates-downloading = Version { $version } wird geladen …
 updates-percent = { $percent } %
 updates-ready-title = Eine neue Version von { $app } ist bereit
 updates-out-title = Eine neue Version von { $app } ist verfügbar
-updates-unsigned = Version { $version } ist verfügbar. { $app } kann Updates unter Windows noch nicht selbst installieren: Das Installationsprogramm herunterladen und ausführen.
 updates-read-only = Version { $version } ist verfügbar. { $app } kann sich an diesem Ort nicht selbst ersetzen: Die neue Version herunterladen und in den Ordner „Programme“ verschieben.
 updates-not-installed = Version { $version } ist verfügbar. Diese Kopie wurde nicht mit dem Installationsprogramm von { $app } installiert und kann sich daher nicht selbst ersetzen: Die neue Version herunterladen.
 updates-switch = Version { $version } ist die neueste { $channel }-Version. Beim Wechseln wird sie geladen und beim Neustart installiert.

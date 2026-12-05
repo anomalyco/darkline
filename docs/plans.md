@@ -24,7 +24,6 @@ What we chose not to do yet, why, and what would bring it back: one line each. A
 whenever something is deferred on purpose, and remove it when it's done. Plans only: how
 something works is the code's to say.
 
-- **Windows updates that install themselves**: Windows builds aren't signed, so the app only links to the installer (`src/updater/windows.rs`); Hex checks an update's Authenticode signer before it runs anything. Deferred 2026-12-04. Back when: the Release workflow's `AZURE_SIGNING_ENABLED` is on (Dax): download the setup, check its signer (Azure Artifact Signing's "Anomaly Innovations, Inc"), and run it with `--silent` at Restart to update.
 - **Linux updates refreshing the launcher's icons and desktop entry**: an update replaces the app and the CLI (`src/updater/linux.rs`), not the icons `install.sh` copied. Deferred 2026-12-04. Back when: the icon or the desktop entry changes again (copy the tarball's `icons/` where `install.sh` put them).
 - **What changed, beside Restart to update**: Hex lists a dev build's changes from its published dev notes; the release notes here link to a private repository. Deferred 2026-12-04. Back when: the Release workflow publishes public notes.
 - **Page text: glyphs a whole one-byte font has but its text never used**: an edit uses a fully embedded font's other glyphs only for two-byte TrueType fonts (a new font object shares the program); a one-byte font's would need a code of its own and its encoding's `Differences`. Deferred 2026-12-01. Back when: edits fall back on such a font's characters in the corpus check.
