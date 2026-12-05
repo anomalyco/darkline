@@ -37,6 +37,8 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
     private var grab: CGPoint = .zero
     private var autoScroll: CADisplayLink?
     private var autoSpeed: CGFloat = 0
+    /// The system's loupe over the text under the finger, while a handle or a long press drags.
+    private var loupe: UITextLoupeSession?
 
     init(host: ReaderController, document: PdfDocument) {
         self.host = host
@@ -46,6 +48,7 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
 
     /// Pages moved: let go, and select in `document` from now on.
     func reset(document: PdfDocument) {
+        endLoupe()
         clear()
         selection = document.makeSelection()
     }
@@ -199,6 +202,8 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
             guard let (page, point) = host.pagePoint(nearest: from) else { return }
             drag = .extend
             perform { $0.start(page: page, at: point, by: starting) }
+            // A finger's long press, as in a text view; not a pointer's drag or Highlight's stroke.
+            if g is UILongPressGestureRecognizer { loupe = UITextLoupeSession.begin(at: finger, fromSelectionWidgetView: nil, in: host.view) }
             if g is UIPanGestureRecognizer { follow() }
         case .changed:
             follow()
@@ -215,6 +220,8 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
             hideMenu()
             drag = .move(h.end)
             grab = CGPoint(x: h.caret.x - finger.x, y: h.caret.y - finger.y)
+            // No widget view: that's for the system's own handles, which it animates the loupe out of.
+            loupe = UITextLoupeSession.begin(at: h.caret, fromSelectionWidgetView: nil, in: host.view)
         case .changed:
             follow()
         default:
@@ -229,11 +236,33 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         case .extend: perform { $0.extend(page: page, to: point) }
         case let .move(end): perform { $0.move(end, page: page, to: point) }
         }
+        moveLoupe()
         updateAutoScroll()
+    }
+
+    /// The loupe along with the finger, as a text view's: a handle's stays on its caret, a long
+    /// press's follows the finger, given the caret of the end nearer it (it extends either way).
+    private func moveLoupe() {
+        guard let loupe, let drag else { return }
+        let shown = handles.filter { !$0.isHidden }
+        switch drag {
+        case let .move(end):
+            let caret = shown.first { $0.end == end }?.caretRect
+            loupe.move(to: finger, withCaretRect: caret ?? .null, trackingCaret: caret != nil)
+        case .extend:
+            let caret = shown.min { hypot($0.caret.x - finger.x, $0.caret.y - finger.y) < hypot($1.caret.x - finger.x, $1.caret.y - finger.y) }?.caretRect
+            loupe.move(to: finger, withCaretRect: caret ?? .null, trackingCaret: false)
+        }
+    }
+
+    private func endLoupe() {
+        loupe?.invalidate()
+        loupe = nil
     }
 
     private func endDrag() {
         drag = nil
+        endLoupe()
         stopAutoScroll()
         if host.session.highlighting { return }
         if running || pending != nil { menuWhenSettled = true } else if isActive { showMenu() }
@@ -285,6 +314,8 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
                 h.isHidden = true
             }
         }
+        // The selection caught up with the finger: the loupe onto the line it reached.
+        moveLoupe()
     }
 
     /// Over the selection's first line in view, else the middle of the view.
@@ -365,6 +396,8 @@ final class SelectionHandle: UIView {
     private let knob = UIView()
     /// The caret's middle, in the superview (a drag keeps it under the same part of the finger).
     private(set) var caret: CGPoint = .zero
+    /// The caret, the line's height, in the superview.
+    private(set) var caretRect: CGRect = .zero
     private static let knobSize: CGFloat = 10
 
     init(end: TextSelection.End) {
@@ -386,6 +419,7 @@ final class SelectionHandle: UIView {
     func place(line: CGRect) {
         let x = end == .start ? line.minX : line.maxX
         caret = CGPoint(x: x, y: line.midY)
+        caretRect = CGRect(x: x - 1, y: line.minY, width: 2, height: line.height)
         let k = Self.knobSize, h = line.height
         CATransaction.begin()
         CATransaction.setDisableActions(true)

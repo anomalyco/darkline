@@ -46,6 +46,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.widget.Magnifier
 import android.widget.OverScroller
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -280,6 +281,7 @@ class PageView(context: Context) : View(context) {
         pages?.removeListener(onLanded)
         pages?.removeSizeListener(onSizes)
         mode?.finish()
+        magnifier?.dismiss()
     }
 
     override fun onAttachedToWindow() {
@@ -1266,6 +1268,7 @@ class PageView(context: Context) : View(context) {
             selFirst = s.first
             selLast = s.last
             swapped()
+            magnify()
             invalidate()
             val next = selNext
             selNext = null
@@ -1306,6 +1309,7 @@ class PageView(context: Context) : View(context) {
         selRange = null
         selHits = emptyList()
         dragging = 0
+        magnify()
         pressed = false
         val m = mode
         mode = null
@@ -1415,6 +1419,55 @@ class PageView(context: Context) : View(context) {
             dragY = y
         }
         select { it.start(page, px, py, TextSelection.WORD) }
+        magnify()
+    }
+
+    /** The platform's text magnifier, made on the first drag. */
+    private var magnifier: Magnifier? = null
+
+    /**
+     * The magnifier over the text the finger moves while a handle drags or a long press extends: on
+     * the line of the end it moves, the finger's x kept within that line's piece (as TextView's), else
+     * where that text is ([dragTo]'s point); gone once the finger lifts. It copies the window, so it
+     * shows the pages as drawn, zoomed or not.
+     */
+    private fun magnify() {
+        // A long press that found no word (an image, say) has nothing to place.
+        if (dragging == 0 || !fingerDown || (selRange == null && !selBusy)) {
+            magnifier?.dismiss()
+            return
+        }
+        val range = selRange
+        var x = dragX
+        var y = if (dragging == 3) dragY else dragY - 24 * density
+        if (range != null) {
+            // The ends' lines in view: the start's first piece, the end's last.
+            var start: RectF? = null
+            var end: RectF? = null
+            for (h in selHits) {
+                if (h.rects.size < 4) continue
+                val l = pageLeft(h.page)
+                val t = pageTop(h.page)
+                val n = h.rects.size - 4
+                if (h.page == range[0]) start = RectF(l + h.rects[0] * scale, t + h.rects[1] * scale, l + h.rects[2] * scale, t + h.rects[3] * scale)
+                if (h.page == range[2]) end = RectF(l + h.rects[n] * scale, t + h.rects[n + 1] * scale, l + h.rects[n + 2] * scale, t + h.rects[n + 3] * scale)
+            }
+            // A long press extends whichever end is nearer the finger.
+            val line = when (dragging) {
+                1 -> start
+                2 -> end
+                else -> listOfNotNull(start, end).minByOrNull { abs(it.centerY() - y) }
+            }
+            if (line != null) {
+                x = x.coerceIn(line.left, line.right)
+                y = line.centerY()
+            }
+        }
+        // The only public way to the system's text magnifier style (its theme's size, corners and zoom,
+        // as a text field in Compose has); Magnifier.Builder starts from plainer framework defaults.
+        @Suppress("DEPRECATION")
+        val m = magnifier ?: Magnifier(this).also { magnifier = it }
+        m.show(x, y)
     }
 
     /** Moves the dragged end to the text under ([x], [y]), on whatever page that is. */
@@ -1578,6 +1631,7 @@ class PageView(context: Context) : View(context) {
                 dragX = e.x
                 dragY = e.y
                 dragTo(e.x, e.y)
+                magnify()
                 if (!autoScrolling) {
                     autoScrolling = true
                     postOnAnimation(autoScroll)
@@ -1586,6 +1640,7 @@ class PageView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 fingerDown = false
+                magnify()
                 if (dragging == 0) return false
                 dragging = 0
                 if (!selBusy) settle()
