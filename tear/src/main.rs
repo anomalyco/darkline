@@ -4,6 +4,9 @@
 //! person or an app would see after every step. A failure prints its shortest sequence and a
 //! replay token.
 //!
+//! selection reads a few pages of corpus/ (scripts/fetch-corpus.sh; READER_CORPUS for another
+//! folder) and fails without them.
+//!
 //! Build (agent-tools drives the CLI's mcp server: build it into the same target folder), then run
 //! (on the M4 through scripts/m4-run.sh):
 //!   cargo build --release -p reader-cli && cargo build --release --manifest-path tear/Cargo.toml
@@ -20,11 +23,12 @@ mod mobile;
 mod reading;
 mod redaction;
 mod scan;
+mod selection;
 mod text;
 mod updates;
 
 fn main() {
-    let tests = [editing::tests(), forms::tests(), mobile::tests(), redaction::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), updates::tests()].into_iter().flatten().collect();
+    let tests = [editing::tests(), forms::tests(), mobile::tests(), redaction::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), selection::tests(), updates::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);
