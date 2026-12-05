@@ -1352,7 +1352,9 @@ class PageView(context: Context) : View(context) {
     /** Where the pages the reader can see begin: under the bars while they show. A handle above it scrolls up. */
     var edgeTop = 0
 
-    /** The handles go over every page, so they're drawn last; an end off screen has none to grab. */
+    /** The handles go over every page, so they're drawn last; an end off screen has none to grab. The
+     *  dragged one isn't drawn while the magnifier shows: it copies the window, and TextView's handle
+     *  (a window of its own) stays out of its magnifier too. */
     private fun drawHandles(canvas: Canvas) {
         startHandle = null
         endHandle = null
@@ -1366,7 +1368,7 @@ class PageView(context: Context) : View(context) {
                 val x = (pageLeft(h.page) + h.rects[0] * scale).roundToInt()
                 val y = (pageTop(h.page) + h.rects[3] * scale).roundToInt()
                 l.setBounds(x - l.intrinsicWidth * 3 / 4, y, x + l.intrinsicWidth / 4, y + l.intrinsicHeight)
-                l.draw(canvas)
+                if (!magnifying || dragging != 1) l.draw(canvas)
                 startHandle = l
             }
             if (h.page == range[2] && rr != null) {
@@ -1374,7 +1376,7 @@ class PageView(context: Context) : View(context) {
                 val x = (pageLeft(h.page) + h.rects[n + 2] * scale).roundToInt()
                 val y = (pageTop(h.page) + h.rects[n + 3] * scale).roundToInt()
                 rr.setBounds(x - rr.intrinsicWidth / 4, y, x + rr.intrinsicWidth * 3 / 4, y + rr.intrinsicHeight)
-                rr.draw(canvas)
+                if (!magnifying || dragging != 2) rr.draw(canvas)
                 endHandle = rr
             }
         }
@@ -1422,8 +1424,9 @@ class PageView(context: Context) : View(context) {
         magnify()
     }
 
-    /** The platform's text magnifier, made on the first drag. */
+    /** The platform's text magnifier, made on the first drag, and whether it shows. */
     private var magnifier: Magnifier? = null
+    private var magnifying = false
 
     /**
      * The magnifier over the text the finger moves while a handle drags or a long press extends: on
@@ -1435,6 +1438,10 @@ class PageView(context: Context) : View(context) {
         // A long press that found no word (an image, say) has nothing to place.
         if (dragging == 0 || !fingerDown || (selRange == null && !selBusy)) {
             magnifier?.dismiss()
+            if (magnifying) {
+                magnifying = false
+                invalidate() // the dragged handle back
+            }
             return
         }
         val range = selRange
@@ -1468,6 +1475,10 @@ class PageView(context: Context) : View(context) {
         @Suppress("DEPRECATION")
         val m = magnifier ?: Magnifier(this).also { magnifier = it }
         m.show(x, y)
+        if (!magnifying) {
+            magnifying = true
+            invalidate()
+        }
     }
 
     /** Moves the dragged end to the text under ([x], [y]), on whatever page that is. */
