@@ -4,8 +4,8 @@
 //! person or an app would see after every step. A failure prints its shortest sequence and a
 //! replay token.
 //!
-//! selection reads a few pages of corpus/ (scripts/fetch-corpus.sh; READER_CORPUS for another
-//! folder) and fails without them.
+//! selection reads pages of corpus/udhr_ar.pdf and attention.pdf (scripts/fetch-corpus.sh, in every
+//! checkout's corpus; READER_CORPUS for another folder) and fails without them.
 //!
 //! Build (agent-tools drives the CLI's mcp server: build it into the same target folder), then run
 //! (on the M4 through scripts/m4-run.sh):

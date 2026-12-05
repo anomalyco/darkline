@@ -2,9 +2,9 @@
 //! selects a word or a line and a drag after it extends it, a pointer's press puts a caret and its
 //! drag extends that, a handle (either end) is dragged anywhere, past the other end and onto other
 //! lines and pages, the way the apps call reader_selection_move (they swap the end they move when
-//! the ends cross), select all, clear. On real pages (corpus/, scripts/fetch-corpus.sh: Arabic, an
-//! Arabic article, a two-column paper, an English paper) after a Hebrew page written here, put in
-//! one document. After every step, against the core's own text pages: the selection runs forward
+//! the ends cross), select all, clear. On a Hebrew page and a two-column page written here, then
+//! real pages (corpus/, scripts/fetch-corpus.sh: Arabic prose, an Arabic article with numbered
+//! paragraphs, an English paper), put in one document. After every step, against the core's own text pages: the selection runs forward
 //! and covers every character between its ends and nothing else, page by page (contiguous in
 //! reading order); its text is those characters; a handle's drag keeps the other end where it was
 //! and puts the dragged one at the finger, swapping when they cross rather than collapsing; each
@@ -26,9 +26,10 @@ use tear_host::{Choice, Ctx, ErasedTest, Failure, GenDesc, Test, TestInfo, expec
 /// the ends cross, as the iPhone app did (#60), so every move re-anchors at the finger's last point.
 const BUG: &str = "drag-moves-first-end";
 
-/// The corpus pages (0-based) after the Hebrew one: Arabic prose with a Latin word in it, an Arabic
-/// article with numbers, a two-column page (a sidebar beside the text), an English paper's first.
-const CORPUS: [(&str, usize); 4] = [("udhr_ar.pdf", 1), ("fidelity/wikipedia-ar-cairo.pdf", 0), ("fidelity/paper-plos.pdf", 1), ("attention.pdf", 0)];
+/// The corpus pages (0-based) after the two written here: Arabic prose with a Latin word in it, an
+/// Arabic article with numbered paragraphs, an English paper's first. Files on the fetch script's
+/// first list, so every checkout's corpus has them (the M4's shared one included).
+const CORPUS: [(&str, &[usize]); 2] = [("udhr_ar.pdf", &[1, 33]), ("attention.pdf", &[0])];
 
 /// Where on a word a finger goes: across it (before, at its left, middle, right edge, after), in
 /// the gap above its line, or out at the page's left or right edge level with it.
@@ -124,7 +125,32 @@ fn hebrew_page() -> Vec<u8> {
     ])
 }
 
-/// The test's document, made once: the Hebrew page, then the corpus pages.
+/// Two columns of 24 lines, drawn a column at a time as a paper is (so the core reads the left one
+/// to its foot before the right), under a heading across both.
+fn two_columns() -> Vec<u8> {
+    let words: Vec<&str> = "selection follows the reading order of a page set in two columns so a drag from one column to the other takes the rest of the first and the start of the second as a reader would read them down one and up to the next".split(' ').collect();
+    let mut s = String::from("BT /F1 16 Tf 72 740 Td (A page in two columns) Tj ET\n");
+    for (x, mut k) in [(72, 0), (320, 7)] {
+        for row in 0..24 {
+            let mut line = String::new();
+            while line.len() < 40 {
+                line.push_str(words[k % words.len()]);
+                line.push(' ');
+                k += 3;
+            }
+            s.push_str(&format!("BT /F1 10 Tf {x} {} Td ({}) Tj ET\n", 700 - 14 * row, line.trim_end()));
+        }
+    }
+    common::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ])
+}
+
+/// The test's document, made once: the Hebrew page, the two-column page, then the corpus pages.
 fn fixture() -> Result<&'static [u8], Failure> {
     static DOC: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
     let made = DOC.get_or_init(|| {
@@ -132,12 +158,13 @@ fn fixture() -> Result<&'static [u8], Failure> {
         let corpus = std::env::var_os("READER_CORPUS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../corpus")));
         let he = source(Arc::new(reader_ops::Bytes::Owned(hebrew_page())), None, None, 0).map_err(|e| e.to_string())?;
         let mut doc = EditDoc::open(Arc::new(he));
-        let mut picks = vec![Pick { source: 0, page: 0, rotate: 0 }];
-        for (k, (file, page)) in CORPUS.iter().enumerate() {
+        let cols = doc.add_source(Arc::new(source(Arc::new(reader_ops::Bytes::Owned(two_columns())), None, None, 1).map_err(|e| e.to_string())?));
+        let mut picks = vec![Pick { source: 0, page: 0, rotate: 0 }, Pick { source: cols, page: 0, rotate: 0 }];
+        for (k, (file, pages)) in CORPUS.iter().enumerate() {
             let path = corpus.join(file);
             let bytes = reader_ops::Bytes::open(&path).map_err(|e| format!("{e}: the corpus (scripts/fetch-corpus.sh, or READER_CORPUS)"))?;
-            let s = doc.add_source(Arc::new(source(Arc::new(bytes), None, Some(&path), k as u16 + 1).map_err(|e| e.to_string())?));
-            picks.push(Pick { source: s, page: *page, rotate: 0 });
+            let s = doc.add_source(Arc::new(source(Arc::new(bytes), None, Some(&path), k as u16 + 2).map_err(|e| e.to_string())?));
+            picks.extend(pages.iter().map(|&page| Pick { source: s, page, rotate: 0 }));
         }
         let options = AssembleOptions { outline: OutlineMode::None, forms: false, attachments: false, metadata_from: 0 };
         doc.apply(Op::SetPages { picks, options }).map_err(|e| e.to_string())?;
@@ -282,7 +309,7 @@ impl Test for SelectionTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "selection".into(),
-            description: Some("Text selection through the C interface on real pages (Hebrew, Arabic, two columns): presses, carets, handle drags past the other end, select all, clear".into()),
+            description: Some("Text selection through the C interface on Hebrew, Arabic, two-column and English pages: presses, carets, handle drags past the other end, select all, clear".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
             services: None,
