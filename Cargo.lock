@@ -3729,7 +3729,6 @@ dependencies = [
  "jpeg-encoder",
  "kurbo 0.13.1",
  "libc",
- "md-5",
  "memmap2",
  "png 0.18.1",
  "rayon",

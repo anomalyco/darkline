@@ -1288,7 +1288,7 @@ impl Run<'_> {
                 let to = self.new_file(op)?;
                 let enc = if op == "encrypt" {
                     let pw = self.need_str("password", op)?;
-                    Some(edit::EncryptOptions { user_password: pw.into(), owner_password: pw.into(), method: edit::Method::Aes256, print: true, print_high_quality: true, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true })
+                    Some(edit::EncryptOptions { user_password: pw.into(), owner_password: pw.into(), print: true, print_high_quality: true, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true })
                 } else {
                     None
                 };

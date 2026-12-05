@@ -57,9 +57,9 @@ fn dir(name: &str) -> std::path::PathBuf {
 /// `pdf(label)` encrypted (AES-256) with `password` to open it (none: opens without one), as
 /// reader-ops writes it.
 fn encrypted(label: &str, password: &str) -> Vec<u8> {
-    use reader_ops::edit::{EncryptOptions, Method, SaveMode, SaveOptions};
+    use reader_ops::edit::{EncryptOptions, SaveMode, SaveOptions};
     let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(pdf(label))), None, None).unwrap();
-    let e = EncryptOptions { user_password: password.into(), owner_password: "owner".into(), method: Method::Aes256, print: true, print_high_quality: true, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true };
+    let e = EncryptOptions { user_password: password.into(), owner_password: "owner".into(), print: true, print_high_quality: true, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true };
     doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, encrypt: Some(e), ..Default::default() }).unwrap()
 }
 

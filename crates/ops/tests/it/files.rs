@@ -5,7 +5,7 @@
 //! crash the process.
 
 use reader_ops::Bytes;
-use reader_ops::edit::{self, EncryptOptions, Method, Op, SaveMode, SaveOptions, journal};
+use reader_ops::edit::{self, EncryptOptions, Op, SaveMode, SaveOptions, journal};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -73,7 +73,6 @@ fn encrypt(pw: &str) -> SaveOptions {
     let e = EncryptOptions {
         user_password: pw.into(),
         owner_password: pw.into(),
-        method: Method::Aes256,
         print: true,
         print_high_quality: true,
         modify: true,

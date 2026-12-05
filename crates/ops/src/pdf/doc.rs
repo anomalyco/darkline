@@ -865,18 +865,18 @@ impl EditDoc {
                 let s = *s;
                 let data = self.stream_take(s.data).unwrap_or(Cow::Borrowed(&[]));
                 let data: Cow<[u8]> = match crypt {
-                    Some(c) => Cow::Owned(c.encrypt(num, gn, &data)),
+                    Some(c) => Cow::Owned(c.encrypt(&data)),
                     None => data,
                 };
                 let mut d = s.dict;
                 strip_crypt_filter(&mut d);
-                let mut em = Enc { inner: m, crypt, num, gn };
+                let mut em = Enc { inner: m, crypt };
                 let dict = stream_dict_bytes(&d, &mut em, data.len());
                 wr.stream(num, gn, &dict, &data).map_err(io)
             }
             other => {
                 let mut b = Vec::with_capacity(64);
-                let mut em = Enc { inner: m, crypt, num, gn };
+                let mut em = Enc { inner: m, crypt };
                 write_obj(&mut b, &other, &mut em);
                 wr.object(num, gn, b, false).map_err(io)
             }
@@ -900,7 +900,7 @@ impl EditDoc {
         };
         let fetch = |r: Ref| -> Option<Obj> { extra.get(&r).cloned().or_else(|| self.get(r)) };
         let base = self.sources.first();
-        // A new document's ID (part of an RC4 or AES-128 key): random, or the save fails.
+        // A new document's ID: random, or the save fails.
         let id0: Vec<u8> = match base.and_then(|b| b.trailer.id.as_ref()).and_then(|i| i.first().cloned()) {
             Some(id) => id,
             None => {
@@ -909,7 +909,7 @@ impl EditDoc {
                 v
             }
         };
-        let crypt = o.encrypt.as_ref().map(|e| Encryptor::new(e, &id0)).transpose()?;
+        let crypt = o.encrypt.as_ref().map(Encryptor::new).transpose()?;
         let mut version = self.sources.iter().map(|s| s.version()).max().unwrap_or_else(|| "1.7".into());
         if let Some(c) = &crypt
             && version.as_str() < c.min_version()
@@ -941,13 +941,11 @@ impl EditDoc {
         let mut per = if copies { 32usize } else { 512 };
         while !m.queue.is_empty() {
             let batch: Vec<Ref> = m.queue.drain(..m.queue.len().min(per)).collect();
-            let nums: Vec<u32> = batch.iter().map(|r| m.map[r]).collect();
             // Reading, (re)compressing and encrypting stream data run in parallel; numbering and
             // writing stay in order.
             let prepared: Vec<Prepared> = batch
                 .par_iter()
-                .zip(nums.par_iter())
-                .map(|(&r, &num)| {
+                .map(|&r| {
                     let Some(obj) = fetch(r) else { return Prepared::Missing };
                     match obj {
                         Obj::Stream(s) => {
@@ -971,10 +969,10 @@ impl EditDoc {
                                         self.sources[src as usize].release(b);
                                     }
                                 }
-                                return encrypt_prepared(Prepared::Stream(d, Cow::Owned(packed), None), crypt.as_ref(), num, o, self);
+                                return encrypt_prepared(Prepared::Stream(d, Cow::Owned(packed), None), crypt.as_ref(), o, self);
                             }
                             let src = if let Data::Source { src, .. } = s.data { Some(src) } else { None };
-                            encrypt_prepared(Prepared::Stream(d, data, src), crypt.as_ref(), num, o, self)
+                            encrypt_prepared(Prepared::Stream(d, data, src), crypt.as_ref(), o, self)
                         }
                         other => Prepared::Plain(other),
                     }
@@ -991,12 +989,12 @@ impl EditDoc {
                         let mut b = Vec::with_capacity(64);
                         // Inside an object stream strings aren't encrypted one by one (the
                         // whole stream is).
-                        let mut em = Enc { inner: &mut m, crypt: if packing { None } else { crypt.as_ref() }, num, gn: 0 };
+                        let mut em = Enc { inner: &mut m, crypt: if packing { None } else { crypt.as_ref() } };
                         write_obj(&mut b, &obj, &mut em);
                         wr.object(num, 0, b, true).map_err(io)?;
                     }
                     Prepared::Stream(d, data, src) => {
-                        let mut em = Enc { inner: &mut m, crypt: crypt.as_ref(), num, gn: 0 };
+                        let mut em = Enc { inner: &mut m, crypt: crypt.as_ref() };
                         let dict = stream_dict_bytes(&d, &mut em, data.len());
                         wr.stream(num, 0, &dict, &data).map_err(io)?;
                         if let (Some(src), Cow::Borrowed(b)) = (src, &data) {
@@ -1114,12 +1112,12 @@ impl EditDoc {
 }
 
 /// Encrypt a prepared stream's data (in the parallel step), releasing the source pages read.
-fn encrypt_prepared<'a>(p: Prepared<'a>, crypt: Option<&Encryptor>, num: u32, o: &SaveOptions, doc: &EditDoc) -> Prepared<'a> {
+fn encrypt_prepared<'a>(p: Prepared<'a>, crypt: Option<&Encryptor>, o: &SaveOptions, doc: &EditDoc) -> Prepared<'a> {
     let (Some(c), Prepared::Stream(d, data, src)) = (crypt, &p) else { return p };
     if d.is_type(b"Metadata") && o.encrypt.as_ref().is_some_and(|e| !e.encrypt_metadata) {
         return p;
     }
-    let enc = c.encrypt(num, 0, data);
+    let enc = c.encrypt(data);
     if let (Some(s), Cow::Borrowed(b)) = (src, data) {
         doc.sources[*s as usize].release(b);
     }
@@ -1218,8 +1216,6 @@ impl RefMap for FullMap<'_> {
 struct Enc<'a, 'b> {
     inner: &'a mut (dyn RefMap + 'b),
     crypt: Option<&'a Encryptor>,
-    num: u32,
-    gn: u16,
 }
 
 impl RefMap for Enc<'_, '_> {
@@ -1227,6 +1223,6 @@ impl RefMap for Enc<'_, '_> {
         self.inner.map(r)
     }
     fn string(&mut self, s: &[u8]) -> Option<Vec<u8>> {
-        self.crypt.map(|c| c.encrypt(self.num, self.gn, s))
+        self.crypt.map(|c| c.encrypt(s))
     }
 }

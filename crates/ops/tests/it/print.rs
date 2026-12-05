@@ -6,7 +6,7 @@
 
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
-use reader_ops::edit::{self, EditDoc, EncryptOptions, Method, SaveOptions};
+use reader_ops::edit::{self, EditDoc, EncryptOptions, SaveOptions};
 use reader_ops::print::{self, PrintOptions, PrintPermission, Scale, Sheet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -127,7 +127,7 @@ fn pages_land_on_the_paper_turned_and_scaled_once() {
 
 fn encrypted(print: bool, high: bool) -> Vec<u8> {
     let d = open(&turned());
-    let e = EncryptOptions { user_password: String::new(), owner_password: "owner".into(), method: Method::Aes256, print, print_high_quality: high, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true };
+    let e = EncryptOptions { user_password: String::new(), owner_password: "owner".into(), print, print_high_quality: high, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true };
     d.to_bytes(&SaveOptions { encrypt: Some(e), ..Default::default() }).unwrap()
 }
 

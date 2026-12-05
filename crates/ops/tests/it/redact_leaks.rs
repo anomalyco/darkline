@@ -451,7 +451,6 @@ fn encrypted(bytes: &[u8]) -> Vec<u8> {
         encrypt: Some(reader_ops::pdf::crypt::EncryptOptions {
         user_password: "pw".into(),
         owner_password: "owner".into(),
-        method: reader_ops::pdf::crypt::Method::Aes256,
         print: true,
         print_high_quality: true,
         modify: true,

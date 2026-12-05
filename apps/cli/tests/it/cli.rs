@@ -155,9 +155,6 @@ fn security_and_metadata() {
     ok(&["decrypt", s(&enc), "--password-file", &password_file(&d, "pw"), "-o", s(&dec)]);
     assert!(text_of(s(&dec)).contains("Hello World"));
     qpdf_check(s(&dec));
-    let aes128 = d.join("enc128.pdf");
-    ok(&["encrypt", f, "--user-password-file", &password_file(&d, "x"), "--method", "aes128", "-o", s(&aes128)]);
-    assert_eq!(json(&["info", s(&aes128), "--password-file", &password_file(&d, "x")])["structure"]["security"]["method"], "AES-128");
     let meta = d.join("meta.pdf");
     ok(&["metadata", "set", f, "--title", "Neu Ü", "--set", "Company=ACME", "--unset", "author", "-o", s(&meta)]);
     let m = json(&["metadata", "get", s(&meta)]);

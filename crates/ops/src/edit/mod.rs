@@ -39,7 +39,7 @@ mod verify;
 pub(crate) mod stamp;
 pub mod xmp;
 
-pub use crate::pdf::crypt::{EncryptOptions, Method};
+pub use crate::pdf::crypt::EncryptOptions;
 pub use crate::pdf::{CompressOptions, EditDoc, SaveMode, SaveOptions, SaveReport, Source};
 pub use images::{ImageInput, PageSize, images_to_pdf, natural_page};
 pub use ops::{Op, OpResult, ReplaceImage};

@@ -107,7 +107,7 @@ impl<W: Write> PdfWriter<W> {
                 head.extend_from_slice(&body);
                 let mut data = deflate(&head, level);
                 if let Some(c) = crypt {
-                    data = c.encrypt(num, 0, &data);
+                    data = c.encrypt(&data);
                 }
                 let dict = format!("<</Type/ObjStm/N {}/First {first_off}/Filter/FlateDecode/Length {}>>", g.len(), data.len()).into_bytes();
                 (num, dict, data)

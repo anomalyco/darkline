@@ -745,13 +745,6 @@ pub fn decrypt(a: &DecryptArgs, g: &Global) -> Result<(), Fail> {
     })
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
-pub enum MethodArg {
-    Aes256,
-    Aes128,
-    Rc4,
-}
-
 #[derive(Args, Debug)]
 pub struct EncryptArgs {
     #[command(flatten)]
@@ -763,8 +756,6 @@ pub struct EncryptArgs {
     /// A file holding the password that lifts the restrictions (default: the user password).
     #[arg(long, value_name = "PATH")]
     pub owner_password_file: Option<String>,
-    #[arg(long, value_enum, default_value_t = MethodArg::Aes256)]
-    pub method: MethodArg,
     /// What readers may do: `all`, `none`, or a list of print, print-hq, modify, copy, annotate, fill, accessibility, assemble.
     #[arg(long, value_delimiter = ',', default_value = "all")]
     pub allow: Vec<String>,
@@ -787,11 +778,6 @@ pub fn encrypt(a: &EncryptArgs, g: &Global) -> Result<(), Fail> {
     let eo = edit::EncryptOptions {
         user_password: user.to_string(),
         owner_password: owner.to_string(),
-        method: match a.method {
-            MethodArg::Aes256 => edit::Method::Aes256,
-            MethodArg::Aes128 => edit::Method::Aes128,
-            MethodArg::Rc4 => edit::Method::Rc4,
-        },
         print: has("print"),
         print_high_quality: has("print-hq"),
         modify: has("modify"),
@@ -807,7 +793,7 @@ pub fn encrypt(a: &EncryptArgs, g: &Global) -> Result<(), Fail> {
     }
     edit_each("encrypt", &a.files, g, |_, _| {
         let o = SaveOptions { mode: SaveMode::Rewrite, encrypt: Some(eo.clone()), ..Default::default() };
-        Ok((o, serde_json::json!({"method": format!("{:?}", a.method).to_lowercase(), "user_password": !eo.user_password.is_empty(), "allow": a.allow}), vec![]))
+        Ok((o, serde_json::json!({"method": "aes256", "user_password": !eo.user_password.is_empty(), "allow": a.allow}), vec![]))
     })
 }
 

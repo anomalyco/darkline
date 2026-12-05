@@ -2,7 +2,7 @@
 //! the way to the keys, are wiped before their memory is freed. An allocator that looks at each
 //! block as it's freed finds them if they aren't; its own test binary, as it's the process's.
 
-use reader_ops::edit::{EncryptOptions, Method, SaveMode, SaveOptions};
+use reader_ops::edit::{EncryptOptions, SaveMode, SaveOptions};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -56,13 +56,11 @@ fn pdf() -> Vec<u8> {
 fn passwords_are_wiped_before_their_memory_is_freed() {
     let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(pdf())), None, None).unwrap();
     WATCHING.store(true, Ordering::SeqCst);
-    for method in [Method::Aes256, Method::Aes128, Method::Rc4] {
-        let e = EncryptOptions { user_password: USER.into(), owner_password: OWNER.into(), method, print: true, print_high_quality: true, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true };
-        let o = SaveOptions { mode: SaveMode::Rewrite, encrypt: Some(e), ..Default::default() };
-        let out = doc.to_bytes(&o).unwrap();
-        drop(o);
-        assert!(!out.is_empty());
-    }
+    let e = EncryptOptions { user_password: USER.into(), owner_password: OWNER.into(), print: true, print_high_quality: true, modify: true, copy: true, annotate: true, fill_forms: true, accessibility: true, assemble: true, encrypt_metadata: true };
+    let o = SaveOptions { mode: SaveMode::Rewrite, encrypt: Some(e), ..Default::default() };
+    let out = doc.to_bytes(&o).unwrap();
+    drop(o);
+    assert!(!out.is_empty());
     WATCHING.store(false, Ordering::SeqCst);
     assert_eq!(FOUND.load(Ordering::SeqCst), 0, "blocks freed with a password still in them");
 }

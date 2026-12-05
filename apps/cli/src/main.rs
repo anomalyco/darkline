@@ -117,7 +117,7 @@ pub enum Command {
     Decrypt(cmd::edit::DecryptArgs),
     /// What a damaged file needed repairing (rebuilt cross-reference table, wrong stream lengths, page tree, unreadable object streams) and a whole new file written from the repaired reading. `--check` only reports, and exits 1 when there was damage.
     Repair(cmd::repair::RepairArgs),
-    /// Encrypt with AES-256 (or AES-128), with a user and owner password and permissions.
+    /// Encrypt with AES-256, with a user and owner password and permissions.
     Encrypt(cmd::edit::EncryptArgs),
     /// Read or change document metadata (title, author, dates...).
     Metadata(cmd::edit::MetadataArgs),

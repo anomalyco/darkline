@@ -7,7 +7,7 @@
 use reader_i18n::{Msg, msg, t};
 use crate::app::App;
 use reader_core::Document;
-use reader_ops::edit::{self, EditDoc, EncryptOptions, Method, Metadata, Op, SaveMode, SaveOptions};
+use reader_ops::edit::{self, EditDoc, EncryptOptions, Metadata, Op, SaveMode, SaveOptions};
 use rune::{El, FileDialogOptions, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, TextInput};
 use rune_theme_opencode::icons as ic;
@@ -96,7 +96,6 @@ pub fn encryption(pw: &str) -> EncryptOptions {
     EncryptOptions {
         user_password: pw.into(),
         owner_password: pw.into(),
-        method: Method::Aes256,
         print: true,
         print_high_quality: true,
         modify: true,
