@@ -321,8 +321,8 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
             1: span.flatMap { s in rects[s.endPage]?.last.map { host.rectInView($0, page: s.endPage) } },
         ]
         for (i, h) in handles.enumerated() {
-            if let r = ends[i] ?? nil {
-                h.place(line: r)
+            if let r = ends[i] ?? nil, let span {
+                h.place(line: r, rtl: i == 0 ? span.startRTL : span.endRTL)
                 h.isHidden = false
             } else {
                 h.isHidden = true
@@ -429,9 +429,10 @@ final class SelectionHandle: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// At the selection's first line (start) or last (end), `line` in the superview.
-    func place(line: CGRect) {
-        let x = end == .start ? line.minX : line.maxX
+    /// At the selection's first line (start) or last (end), `line` in the superview: at its left
+    /// (start) or right (end), the other side where the line reads right to left (`rtl`).
+    func place(line: CGRect, rtl: Bool) {
+        let x = (end == .start) != rtl ? line.minX : line.maxX
         caret = CGPoint(x: x, y: line.midY)
         caretRect = CGRect(x: x - 1, y: line.minY, width: 2, height: line.height)
         let k = Self.knobSize, h = line.height

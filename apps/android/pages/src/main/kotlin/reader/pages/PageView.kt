@@ -1235,7 +1235,7 @@ class PageView(context: Context) : View(context) {
     // a word, a drag after it extends by words across pages, a handle moves its end. Each call runs
     // on Pages' data thread; while one is out, only the newest waits (a drag's latest point).
 
-    /** Where the selection runs (start page, character, end page, character); null: none. */
+    /** Where the selection runs (start page, character, end page, character; 1 where the start's and the end's lines read right to left); null: none. */
     private var selRange: IntArray? = null
     /** Its highlight on pages [selFirst] to [selLast], those in view when it was asked for. */
     private var selHits: List<SearchHit> = emptyList()
@@ -1317,14 +1317,15 @@ class PageView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** The platform's own selection handles, from the theme. */
-    private val handleDrawables: Pair<Drawable?, Drawable?> by lazy {
+    /** The platform's own selection handles, from the theme, pointing left and right: the start's and
+     *  the end's (both ends may want the same one). */
+    private val handleDrawables: List<Pair<Drawable?, Drawable?>> by lazy {
         fun handle(attr: Int): Drawable? {
             val v = TypedValue()
             // Its own copy, so a tint (handleTint) stays off every other user of the drawable.
             return if (context.theme.resolveAttribute(attr, v, true)) context.getDrawable(v.resourceId)?.mutate() else null
         }
-        handle(android.R.attr.textSelectHandleLeft) to handle(android.R.attr.textSelectHandleRight)
+        List(2) { handle(android.R.attr.textSelectHandleLeft) to handle(android.R.attr.textSelectHandleRight) }
     }
     private var startHandle: Drawable? = null
     private var endHandle: Drawable? = null
@@ -1334,7 +1335,7 @@ class PageView(context: Context) : View(context) {
         set(v) {
             if (field == v) return
             field = v
-            for (d in handleDrawables.toList()) if (v == 0) d?.setTintList(null) else d?.setTint(v)
+            for (d in handleDrawables.flatMap { it.toList() }) if (v == 0) d?.setTintList(null) else d?.setTint(v)
             invalidate()
         }
 
@@ -1359,25 +1360,31 @@ class PageView(context: Context) : View(context) {
         startHandle = null
         endHandle = null
         val range = selRange ?: return
-        val (l, rr) = handleDrawables
-        // The platform's hotspots (TextView's Editor): the left handle's at 3/4 of its width, the right's at 1/4.
+        // As TextView's Editor: each end's caret at its line piece's side where that end's text begins or
+        // ends (the start's on the left, the right where the line reads right to left; the end's the
+        // other way), its handle pointing away from the selection; the platform's hotspots, the
+        // left-pointing handle's at 3/4 of its width, the right-pointing's at 1/4.
+        fun place(d: Drawable, x: Float, y: Float, left: Boolean): Drawable {
+            val l = x.roundToInt() - if (left) d.intrinsicWidth * 3 / 4 else d.intrinsicWidth / 4
+            d.setBounds(l, y.roundToInt(), l + d.intrinsicWidth, y.roundToInt() + d.intrinsicHeight)
+            return d
+        }
+        val (startRtl, endRtl) = (range[4] == 1) to (range[5] == 1)
         for (i in selHits.indices) {
             val h = selHits[i]
             if (h.rects.size < 4) continue
-            if (h.page == range[0] && l != null) {
-                val x = (pageLeft(h.page) + h.rects[0] * scale).roundToInt()
-                val y = (pageTop(h.page) + h.rects[3] * scale).roundToInt()
-                l.setBounds(x - l.intrinsicWidth * 3 / 4, y, x + l.intrinsicWidth / 4, y + l.intrinsicHeight)
-                if (!magnifying || dragging != 1) l.draw(canvas)
-                startHandle = l
+            val pl = pageLeft(h.page)
+            val pt = pageTop(h.page)
+            val s = if (startRtl) handleDrawables[0].second else handleDrawables[0].first
+            if (h.page == range[0] && s != null) {
+                startHandle = place(s, pl + h.rects[if (startRtl) 2 else 0] * scale, pt + h.rects[3] * scale, !startRtl)
+                if (!magnifying || dragging != 1) s.draw(canvas)
             }
-            if (h.page == range[2] && rr != null) {
+            val e = if (endRtl) handleDrawables[1].first else handleDrawables[1].second
+            if (h.page == range[2] && e != null) {
                 val n = h.rects.size - 4
-                val x = (pageLeft(h.page) + h.rects[n + 2] * scale).roundToInt()
-                val y = (pageTop(h.page) + h.rects[n + 3] * scale).roundToInt()
-                rr.setBounds(x - rr.intrinsicWidth / 4, y, x + rr.intrinsicWidth * 3 / 4, y + rr.intrinsicHeight)
-                if (!magnifying || dragging != 2) rr.draw(canvas)
-                endHandle = rr
+                endHandle = place(e, pl + h.rects[n + if (endRtl) 0 else 2] * scale, pt + h.rects[n + 3] * scale, endRtl)
+                if (!magnifying || dragging != 2) e.draw(canvas)
             }
         }
     }

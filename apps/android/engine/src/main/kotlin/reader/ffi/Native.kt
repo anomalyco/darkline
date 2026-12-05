@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 33
+    const val ABI = 34
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -110,7 +110,7 @@ object Native {
     external fun selectionMove(selection: Long, end: Int, page: Int, x: Float, y: Float): Int
     external fun selectionAll(selection: Long): Int
     external fun selectionClear(selection: Long)
-    /** 1 when it covers text; [range]: startPage, startIndex, endPage, endIndex. */
+    /** 1 when it covers text; [range] (six long): startPage, startIndex, endPage, endIndex, startRtl, endRtl. */
     external fun selectionRange(selection: Long, range: IntArray): Int
     /** A search handle (searchHits, searchRects, searchFree): one hit per page in view. */
     external fun selectionRects(selection: Long, firstPage: Int, pageCount: Int): Long

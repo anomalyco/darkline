@@ -1,7 +1,8 @@
 //! The C interface, called as C calls it: hostile input (garbage, a looping page tree, deep nesting,
 //! null pointers, buffers too small, absurd sizes) fails cleanly with a status, never a panic
 //! (a panic across the boundary takes the phone app down); a descriptor save never rewrites bytes
-//! a document maps (H-6); a placed stamp moves (a real bug); the C header is cbindgen's.
+//! a document maps (H-6); a placed stamp moves (a real bug); a selection's ends say which way their
+//! lines read (a real bug); the C header is cbindgen's.
 
 // The crate is empty on Windows (src/lib.rs); these run on Linux and macOS.
 #![cfg(not(windows))]
@@ -110,5 +111,53 @@ fn hostile_input_fails_with_a_status_and_never_panics() {
         reader_trim(99);
         reader_close(ptr::null_mut());
         reader_text_free(ptr::null_mut());
+    }
+}
+
+/// A selection's ends say which way their lines read, so the phones put a handle at the right side
+/// (a real bug: in Hebrew and Arabic both apps drew the handles where left-to-right text ends).
+#[test]
+fn a_selections_ends_say_which_way_their_lines_read() {
+    // A Hebrew line (Helvetica's "abc def", read back as Hebrew letters by its ToUnicode map) over an
+    // English one.
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Hebrew def /CMapType 2 def \
+        1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfrange <20> <20> <0020> <61> <66> <05D0> endbfrange \
+        endcmap CMapName currentdict /CMap defineresource pop end end";
+    let text = "BT /F1 24 Tf 72 700 Td (abc def) Tj ET BT /F2 24 Tf 72 650 Td (abc def) Tj ET";
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
+    ]);
+    let (s, d) = open(&bytes);
+    assert_eq!(s, ReaderStatus::Ok);
+    unsafe {
+        let mut sel = ptr::null_mut();
+        assert_eq!(reader_selection_new(d, &mut sel), ReaderStatus::Ok);
+        let ends = |sel: *mut ReaderSelection| {
+            let mut r = ReaderSelectionRange::default();
+            assert_eq!(reader_selection_range(sel, &mut r), 1);
+            (r.start_rtl, r.end_rtl)
+        };
+        // Everything: from the Hebrew line's start to the English line's end.
+        assert_eq!(reader_selection_all(sel), ReaderStatus::Ok);
+        let mut t = ptr::null_mut();
+        assert_eq!(reader_selection_text(sel, &mut t), ReaderStatus::Ok);
+        let mut n = 0;
+        let copied = String::from_utf8_lossy(std::slice::from_raw_parts(reader_string_utf8(t, &mut n), n)).into_owned();
+        reader_string_free(t);
+        assert!(copied.starts_with('\u{05D5}') && copied.ends_with("def"), "{copied:?}");
+        assert_eq!(ends(sel), (1, 0));
+        // Each line on its own (page space from the top: the Hebrew line about 85 down, the English 135).
+        assert_eq!(reader_selection_start(sel, 0, 100.0, 85.0, READER_SELECT_LINE), ReaderStatus::Ok);
+        assert_eq!(ends(sel), (1, 1));
+        assert_eq!(reader_selection_start(sel, 0, 100.0, 135.0, READER_SELECT_LINE), ReaderStatus::Ok);
+        assert_eq!(ends(sel), (0, 0));
+        reader_selection_free(sel);
+        reader_close(d);
     }
 }

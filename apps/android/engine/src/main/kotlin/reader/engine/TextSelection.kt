@@ -29,8 +29,9 @@ class TextSelection internal constructor(private var handle: Long) : Closeable {
 
     fun clear() = Native.selectionClear(handle)
 
-    /** Where it runs: start page, start character, end page, end character (exclusive); null when it covers no text. */
-    fun range(): IntArray? = IntArray(4).takeIf { Native.selectionRange(handle, it) == 1 }
+    /** Where it runs: start page, start character, end page, end character (exclusive), and 1 where the
+     *  start's and the end's lines read right to left (else 0); null when it covers no text. */
+    fun range(): IntArray? = IntArray(6).takeIf { Native.selectionRange(handle, it) == 1 }
 
     /** Its highlight on pages [first] to [first] + [count]: one hit a page with a rectangle a line. */
     fun rects(first: Int, count: Int): List<SearchHit> = Document.readHits(Native.selectionRects(handle, first, count))

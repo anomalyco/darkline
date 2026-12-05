@@ -74,7 +74,7 @@
 //!     external fun selectionMove(selection: Long, end: Int, page: Int, x: Float, y: Float): Int  // end: START 0, END 1
 //!     external fun selectionAll(selection: Long): Int
 //!     external fun selectionClear(selection: Long)
-//!     // 1 when it covers text; range: [startPage, startIndex, endPage, endIndex]
+//!     // 1 when it covers text; range: [startPage, startIndex, endPage, endIndex, startRtl, endRtl]
 //!     external fun selectionRange(selection: Long, range: IntArray): Int
 //!     // a search handle (searchHits, searchRects, searchFree): one hit per page
 //!     external fun selectionRects(selection: Long, firstPage: Int, pageCount: Int): Long
@@ -573,12 +573,12 @@ extern "system" fn selection_range(env: *mut JNIEnv, _: jclass, sel: jlong, rang
         let mut r = ReaderSelectionRange::default();
         let some = reader_selection_range(sel as *const ReaderSelection, &mut r);
         if !range.is_null() {
-            if len(env, range) < 4 {
+            if len(env, range) < 6 {
                 status(ReaderStatus::InvalidArgument);
                 return 0;
             }
-            let v: [jint; 4] = [r.start_page, r.start_index, r.end_page, r.end_index].map(|x| x.min(i32::MAX as u32) as jint);
-            (**env).SetIntArrayRegion.unwrap()(env, range, 0, 4, v.as_ptr());
+            let v: [jint; 6] = [r.start_page, r.start_index, r.end_page, r.end_index, r.start_rtl, r.end_rtl].map(|x| x.min(i32::MAX as u32) as jint);
+            (**env).SetIntArrayRegion.unwrap()(env, range, 0, 6, v.as_ptr());
         }
         some as jint
     })

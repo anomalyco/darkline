@@ -33,7 +33,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 33
+#define READER_ABI_VERSION 34
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -700,13 +700,18 @@ typedef struct ReaderLink {
 
 /**
  * Where a selection runs: from character `start_index` of page `start_page` to before
- * `end_index` of `end_page` (carets, as the text's character indices).
+ * `end_index` of `end_page` (carets, as the text's character indices). `start_rtl` and
+ * `end_rtl` are 1 when the line its first or last character is on reads right to left: that
+ * end's caret is then at the right of its line's piece of reader_selection_rects, the start's (at
+ * the left left to right), and the end's at the left, so a handle goes there.
  */
 typedef struct ReaderSelectionRange {
   uint32_t start_page;
   uint32_t start_index;
   uint32_t end_page;
   uint32_t end_index;
+  uint32_t start_rtl;
+  uint32_t end_rtl;
 } ReaderSelectionRange;
 
 /**

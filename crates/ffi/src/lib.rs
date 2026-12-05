@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 33;
+pub const READER_ABI_VERSION: u32 = 34;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -341,7 +341,10 @@ pub struct ReaderSelection {
 }
 
 /// Where a selection runs: from character `start_index` of page `start_page` to before
-/// `end_index` of `end_page` (carets, as the text's character indices).
+/// `end_index` of `end_page` (carets, as the text's character indices). `start_rtl` and
+/// `end_rtl` are 1 when the line its first or last character is on reads right to left: that
+/// end's caret is then at the right of its line's piece of reader_selection_rects, the start's (at
+/// the left left to right), and the end's at the left, so a handle goes there.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ReaderSelectionRange {
@@ -349,6 +352,8 @@ pub struct ReaderSelectionRange {
     pub start_index: u32,
     pub end_page: u32,
     pub end_index: u32,
+    pub start_rtl: u32,
+    pub end_rtl: u32,
 }
 
 /// A string a call made (a selection's text). Opaque.
@@ -1406,7 +1411,16 @@ pub unsafe extern "C" fn reader_selection_range(selection: *const ReaderSelectio
             let (a, b) = sel.range();
             // A selection to a page's end (select all) says where that is.
             let end = if b.index == usize::MAX { d.text_page(b.page).map_or(u32::MAX, |t| t.chars.len() as u32) } else { b.index as u32 };
-            found = ReaderSelectionRange { start_page: a.page as u32, start_index: a.index as u32, end_page: b.page as u32, end_index: end };
+            // The base direction of the line a character is on (the pieces' are their lines').
+            let rtl = |page: usize, index: usize| d.text_page(page).ok().and_then(|t| t.line_of(index).map(|l| t.lines[l].rtl as u32)).unwrap_or(0);
+            found = ReaderSelectionRange {
+                start_page: a.page as u32,
+                start_index: a.index as u32,
+                end_page: b.page as u32,
+                end_index: end,
+                start_rtl: rtl(a.page, a.index),
+                end_rtl: rtl(b.page, (end as usize).saturating_sub(1)),
+            };
             some = 1;
             Ok(())
         })

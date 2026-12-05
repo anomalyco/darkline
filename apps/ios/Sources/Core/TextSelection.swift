@@ -15,10 +15,12 @@ final class TextSelection: @unchecked Sendable {
         let index: Int
     }
 
-    /// Where it runs, its ends' carets.
+    /// Where it runs, its ends' carets, and whether each end's line reads right to left.
     struct Span: Equatable, Sendable {
         let start: Caret
         let end: Caret
+        let startRTL: Bool
+        let endRTL: Bool
         var startPage: Int { start.page }
         var endPage: Int { end.page }
     }
@@ -66,9 +68,10 @@ final class TextSelection: @unchecked Sendable {
 
     /// Where it runs, or nil when it covers no text.
     var span: Span? {
-        var r = ReaderSelectionRange(start_page: 0, start_index: 0, end_page: 0, end_index: 0)
+        var r = ReaderSelectionRange()
         guard reader_selection_range(handle, &r) != 0 else { return nil }
-        return Span(start: Caret(page: Int(r.start_page), index: Int(r.start_index)), end: Caret(page: Int(r.end_page), index: Int(r.end_index)))
+        return Span(start: Caret(page: Int(r.start_page), index: Int(r.start_index)), end: Caret(page: Int(r.end_page), index: Int(r.end_index)),
+                    startRTL: r.start_rtl != 0, endRTL: r.end_rtl != 0)
     }
 
     /// Its highlight on `pages` (those in view): a rectangle a line, page points, by page.
