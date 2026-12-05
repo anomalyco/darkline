@@ -32,6 +32,8 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
     }
 
     private var drag: Drag?
+    /// A handle's drag: the end that stays.
+    private var fixed: TextSelection.Caret?
     /// Where the finger is, in the host's view; for a handle, where its caret is under the finger.
     private var finger: CGPoint = .zero
     private var grab: CGPoint = .zero
@@ -101,6 +103,10 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
                     self.running = false
                     self.span = span
                     self.rects = rects
+                    // Dragged past the other end: the finger holds the end that was the other.
+                    if case .move = self.drag, let fixed = self.fixed, let span {
+                        self.drag = .move(span.start == fixed ? .end : .start)
+                    }
                     self.host.selectionChanged()
                     self.placeHandles()
                     if self.pending == nil, self.markWhenSettled {
@@ -219,6 +225,7 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         case .began:
             hideMenu()
             drag = .move(h.end)
+            fixed = h.end == .start ? span?.end : span?.start
             grab = CGPoint(x: h.caret.x - finger.x, y: h.caret.y - finger.y)
             // No widget view: that's for the system's own handles, which it animates the loupe out of.
             loupe = UITextLoupeSession.begin(at: h.caret, fromSelectionWidgetView: nil, in: host.view)
@@ -234,7 +241,7 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         guard let drag, let (page, point) = host.pagePoint(nearest: CGPoint(x: finger.x + grab.x, y: finger.y + grab.y)) else { return }
         switch drag {
         case .extend: perform { $0.extend(page: page, to: point) }
-        case let .move(end): perform { $0.move(end, page: page, to: point) }
+        case .move: moveEnd(page: page, to: point)
         }
         moveLoupe()
         updateAutoScroll()
@@ -262,6 +269,7 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
 
     private func endDrag() {
         drag = nil
+        fixed = nil
         endLoupe()
         stopAutoScroll()
         if host.session.highlighting { return }
@@ -289,8 +297,14 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         guard let drag, let (page, point) = host.pagePoint(nearest: CGPoint(x: finger.x + grab.x, y: finger.y + grab.y)) else { return }
         switch drag {
         case .extend: perform { $0.extend(page: page, to: point) }
-        case let .move(end): perform { $0.move(end, page: page, to: point) }
+        case .move: moveEnd(page: page, to: point)
         }
+    }
+
+    /// The dragged handle's end to `point`, the other staying; past it, they swap.
+    private func moveEnd(page: Int, to point: CGPoint) {
+        guard let fixed else { return }
+        perform { $0.move(keeping: fixed, page: page, to: point) }
     }
 
     private func stopAutoScroll() {

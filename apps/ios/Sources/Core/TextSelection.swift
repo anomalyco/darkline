@@ -9,10 +9,18 @@ final class TextSelection: @unchecked Sendable {
     enum Granularity { case character, word, line }
     enum End { case start, end }
 
-    /// The pages it runs over.
+    /// A caret: before character `index` of `page`'s text.
+    struct Caret: Equatable, Sendable {
+        let page: Int
+        let index: Int
+    }
+
+    /// Where it runs, its ends' carets.
     struct Span: Equatable, Sendable {
-        let startPage: Int
-        let endPage: Int
+        let start: Caret
+        let end: Caret
+        var startPage: Int { start.page }
+        var endPage: Int { end.page }
     }
 
     private let handle: OpaquePointer
@@ -44,20 +52,23 @@ final class TextSelection: @unchecked Sendable {
         _ = reader_selection_extend(handle, UInt32(page), Float(point.x), Float(point.y))
     }
 
-    /// Moves one end (a handle dragged), the other staying; past it, they swap.
-    func move(_ end: End, page: Int, to point: CGPoint) {
-        _ = reader_selection_move(handle, UInt32(end == .start ? READER_SELECTION_START : READER_SELECTION_END), UInt32(page), Float(point.x), Float(point.y))
+    /// Moves the end that isn't `fixed` (a handle dragged, the other end staying). Past `fixed` the
+    /// ends swap: the moving one is the end then, and stays the one moved, as on Android
+    /// (the core anchors at the end that stays, so moving the end that started would re-anchor there).
+    func move(keeping fixed: Caret, page: Int, to point: CGPoint) {
+        let end = span?.start == fixed ? READER_SELECTION_END : READER_SELECTION_START
+        _ = reader_selection_move(handle, UInt32(end), UInt32(page), Float(point.x), Float(point.y))
     }
 
     func all() { _ = reader_selection_all(handle) }
 
     func clear() { reader_selection_clear(handle) }
 
-    /// The pages it covers, or nil when it covers no text.
+    /// Where it runs, or nil when it covers no text.
     var span: Span? {
         var r = ReaderSelectionRange(start_page: 0, start_index: 0, end_page: 0, end_index: 0)
         guard reader_selection_range(handle, &r) != 0 else { return nil }
-        return Span(startPage: Int(r.start_page), endPage: Int(r.end_page))
+        return Span(start: Caret(page: Int(r.start_page), index: Int(r.start_index)), end: Caret(page: Int(r.end_page), index: Int(r.end_index)))
     }
 
     /// Its highlight on `pages` (those in view): a rectangle a line, page points, by page.
