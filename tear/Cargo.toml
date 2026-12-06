@@ -22,7 +22,8 @@ reader-scan = { path = "../crates/scan" }
 jpeg-encoder = "0.6"
 tear-host = { git = "ssh://git@github.com/anomalyco/tear.git", rev = "3b20f144e30b6e1313cbc2bce7d91d046167411c" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Exact floats: answers cross tear's channel as JSON and are compared with ones made in-process.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 # The root Cargo.toml's patched engine crates, for the ones this crate builds
 # (scripts/guardrails.sh checks they match).

@@ -11,12 +11,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use tear_host::{expect_eq, g, Choice, ErasedTest, Failure, GenDesc, TestInfo};
-use crate::common::{self, AppTest, Ctx};
+use tear_host::{expect_eq, g, Choice, ErasedTest, Failure, GenDesc, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
+use crate::common;
 
 /// Planted in this host, not in the core: a search stopped by a cancel from its own callback
 /// hands back the pages it delivered as if they were all.
 const BUG: &str = "cancelled-find-passes-partial";
+const HOST: &str = "shelf";
 
 /// The written fixture's pages, told apart by their sizes.
 const SIZES: [(u32, u32); 6] = [(300, 420), (320, 400), (340, 440), (300, 420), (360, 380), (310, 450)];
@@ -488,7 +489,6 @@ fn reference(a: &Action) -> Answer {
 
 pub struct Shelf {
     docs: Vec<Document>,
-    pages: Vec<usize>,
     tokens: Mutex<Vec<CancelToken>>,
     dir: PathBuf,
     bug: bool,
@@ -522,25 +522,22 @@ fn tidy(v: &Value) -> Value {
     }
 }
 
-/// A reply short enough to read in a step list.
-fn short(v: &Value) -> Value {
-    let s = v.to_string();
-    if s.len() <= 80 {
-        return tidy(v);
-    }
-    let cut = s.char_indices().map(|(i, _)| i).take_while(|&i| i <= 72).last().unwrap_or(0);
-    json!(format!("{}… ({} bytes)", &s[..cut], s.len()))
+/// What a call answered: its answer, or that it was cancelled (and whether its token was).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Got {
+    Answer(Value),
+    Cancelled { token_cancelled: bool, message: String },
 }
 
-/// Performs a on the shared document and judges its answer against the reference.
-fn apply(app: &Shelf, a: Action, expected: Option<Answer>) -> Result<Value, Failure> {
+/// Performs a on the shared document.
+fn perform(app: &Shelf, a: Action) -> Got {
     if let Action::Cancel { token, delay } = a {
         let t = app.tokens.lock().unwrap()[token].clone();
         for _ in 0..DELAYS[delay] {
             std::hint::spin_loop();
         }
         t.cancel();
-        return Ok(json!("cancelled"));
+        return Got::Answer(json!("cancelled"));
     }
     let mode = a.cancel();
     let token = match mode {
@@ -565,23 +562,31 @@ fn apply(app: &Shelf, a: Action, expected: Option<Answer>) -> Result<Value, Fail
         }),
         _ => call(&app.docs[a.doc()], &a, &token, app.bug),
     };
-    let Some(expected) = expected else { return Ok(answer_json(&got)) };
+    match got {
+        Err(e) if e.kind == ErrorKind::Cancelled => Got::Cancelled { token_cancelled: token.is_cancelled(), message: e.to_string() },
+        got => Got::Answer(answer_json(&got)),
+    }
+}
+
+/// A call's answer judged against the reference: the same, or cancelled when it was asked to be,
+/// or a placeholder of the right size when one was asked for.
+fn judge(a: &Action, got: Got) -> Result<(), Failure> {
     let name = a.name();
-    match (&got, &expected) {
-        (Err(e), _) if e.kind == ErrorKind::Cancelled => {
-            if mode == Cancel::No || !token.is_cancelled() {
-                return Err(Failure::assert(format!("{name}-cancelled-only-when-asked"), format!("{e} with no cancel")));
+    let expected = answer_json(&reference(a));
+    match got {
+        Got::Cancelled { token_cancelled, message } => {
+            if a.cancel() == Cancel::No || !token_cancelled {
+                return Err(Failure::assert(format!("{name}-cancelled-only-when-asked"), format!("{message} with no cancel")));
             }
-            Ok(json!("cancelled"))
+            Ok(())
         }
-        (Ok(v), Ok(r)) if v == r => Ok(short(v)),
+        Got::Answer(v) if v == expected => Ok(()),
         // A placeholder asked for, and marked as one: the region's size is all it promises.
-        (Ok(v), Ok(r)) if v["provisional"] == json!(true) && matches!(a, Action::Render { quick: true, .. }) => {
-            expect_eq!("placeholder-size", [&v["w"], &v["h"]], [&r["w"], &r["h"]]);
-            Ok(json!("placeholder"))
+        Got::Answer(v) if v["provisional"] == json!(true) && matches!(a, Action::Render { quick: true, .. }) => {
+            expect_eq!("placeholder-size", [&v["w"], &v["h"]], [&expected["w"], &expected["h"]]);
+            Ok(())
         }
-        (Err(e), Err(r)) if e == r => Ok(answer_json(&got)),
-        _ => Err(Failure::mismatch(format!("{name}-matches-reference"), answer_json(&expected), answer_json(&got))),
+        Got::Answer(v) => Err(Failure::mismatch(format!("{name}-matches-reference"), expected, v)),
     }
 }
 
@@ -603,13 +608,63 @@ fn variant(name: &str, fields: Vec<(&str, GenDesc)>) -> GenDesc {
     g::object([(name, g::object(fields))])
 }
 
-pub struct ReadingTest;
+/// The documents, opened once from their written files for a trial, read from several threads.
+pub struct ShelfHost;
 
-impl AppTest for ReadingTest {
+impl Host for ShelfHost {
     type App = Shelf;
     type Action = Action;
-    type Reply = Value;
-    type State = ();
+    type Reply = Got;
+    type Snap = Value;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Shelf, Failure> {
+        let dir = common::trial_dir(ctx, "reading")?;
+        let mut docs = Vec::new();
+        for (name, bytes) in documents() {
+            let path = dir.join(name);
+            common::ok("write-fixture", std::fs::write(&path, bytes))?;
+            docs.push(common::ok("open", Document::open(&path))?);
+        }
+        let tokens = Mutex::new((0..TOKENS).map(|_| CancelToken::new()).collect());
+        Ok(Shelf { docs, tokens, dir, bug: ctx.bug.as_deref() == Some(BUG) })
+    }
+
+    fn act(&self, app: &mut Shelf, action: Action, _ctx: &HostCtx) -> Result<Got, Failure> {
+        app.renew_tokens();
+        Ok(perform(app, action))
+    }
+
+    // A concurrent step's calls start together, each on a thread of its own.
+    fn round(&self, app: &mut Shelf, actions: Vec<Action>, _ctx: &HostCtx) -> Result<Vec<Got>, Failure> {
+        app.renew_tokens();
+        tear_host::parallel_round(app, actions, |app, a| Ok(perform(app, a)))
+    }
+
+    // Only the count: reading every page's size here would settle what the actions should
+    // reach in either order.
+    fn observe(&self, app: &Shelf, _ctx: &HostCtx) -> Option<Value> {
+        let tokens: Vec<bool> = app.tokens.lock().unwrap().iter().map(|t| t.is_cancelled()).collect();
+        Some(json!({ "pages": app.docs.iter().map(Document::page_count).collect::<Vec<_>>(), "tokens_cancelled": tokens }))
+    }
+
+    fn close(&self, app: Shelf, _ctx: &HostCtx) {
+        let dir = app.dir.clone();
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Each document's page count, as a fresh copy of its bytes has it.
+#[derive(Serialize)]
+pub struct State {
+    pub pages: Vec<usize>,
+}
+
+pub struct ReadingTest;
+
+impl Test for ReadingTest {
+    type State = State;
+    type Action = Action;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -622,22 +677,17 @@ impl AppTest for ReadingTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<()>) -> Result<Shelf, Failure> {
-        let dir = common::trial_dir(&ctx.host, "reading")?;
-        let (mut docs, mut pages) = (Vec::new(), Vec::new());
-        for (name, bytes) in documents() {
-            let path = dir.join(name);
-            common::ok("write-fixture", std::fs::write(&path, bytes))?;
-            docs.push(common::ok("open", Document::open(&path))?);
-            pages.push(common::ok("open-reference", Document::from_bytes(bytes.clone(), None))?.page_count());
-        }
-        let tokens = Mutex::new((0..TOKENS).map(|_| CancelToken::new()).collect());
-        Ok(Shelf { docs, pages, tokens, dir, bug: ctx.bug.as_deref() == Some(BUG) })
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, ShelfHost)
     }
 
-    fn choices(&self, app: &Shelf, _ctx: &Ctx<()>) -> Vec<Choice<Action>> {
+    fn state(&self) -> State {
+        State { pages: documents().iter().map(|(_, bytes)| Document::from_bytes(bytes.clone(), None).map_or(0, |d| d.page_count())).collect() }
+    }
+
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
         let mut c = Vec::new();
-        for (d, &n) in app.pages.iter().enumerate() {
+        for (d, &n) in w.state.pages.iter().enumerate() {
             // The written fixture is what the apps read; the figures (zoomed tiles) and the long one
             // (text let go) often; the rest now and then.
             let w = match d {
@@ -671,46 +721,29 @@ impl AppTest for ReadingTest {
         c
     }
 
-    fn act(&self, app: &mut Shelf, action: Action, _ctx: &mut Ctx<()>) -> Result<Value, Failure> {
-        app.renew_tokens();
-        let expected = action.judged().then(|| reference(&action));
-        apply(app, action, expected)
-    }
-
-    fn round(&self, app: &mut Shelf, actions: Vec<Action>, _ctx: &mut Ctx<()>) -> Result<Vec<Value>, Failure> {
-        app.renew_tokens();
-        // References first, so none is made while the round's calls run.
-        let work: Vec<(Action, Option<Answer>)> = actions
-            .into_iter()
-            .map(|a| {
-                let r = a.judged().then(|| reference(&a));
-                (a, r)
-            })
-            .collect();
-        tear_host::parallel_round(app, work, |app, (a, r)| apply(app, a, r))
-    }
-
-    // Only the count: reading every page's size here would settle what the actions should
-    // reach in either order.
-    fn check(&self, app: &Shelf, _ctx: &Ctx<()>) -> Result<(), Failure> {
-        for (d, doc) in app.docs.iter().enumerate() {
-            expect_eq!(&format!("page-count-{d}"), doc.page_count(), app.pages[d]);
-        }
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        w.send(HOST, action);
         Ok(())
     }
 
-    fn observe(&self, app: &Shelf) -> Value {
-        let tokens: Vec<bool> = app.tokens.lock().unwrap().iter().map(|t| t.is_cancelled()).collect();
-        json!({ "pages": app.pages, "tokens_cancelled": tokens })
+    fn reply(&self, _w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let a: Action = sent.decode()?;
+        if !a.judged() {
+            return Ok(());
+        }
+        let got: Got = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        judge(&a, got)
     }
 
-    fn close(&self, app: Shelf) {
-        let dir = app.dir.clone();
-        drop(app);
-        let _ = std::fs::remove_dir_all(dir);
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let shown = w.snapshot(HOST).map(|s| s["pages"].clone()).unwrap_or_default();
+        for (d, n) in w.state.pages.iter().enumerate() {
+            expect_eq!(&format!("page-count-{d}"), &shown[d], &json!(n));
+        }
+        Ok(())
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(ReadingTest)]
+    vec![Box::new(ReadingTest)]
 }
