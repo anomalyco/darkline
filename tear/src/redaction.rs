@@ -9,15 +9,16 @@ use reader_ops::edit::{self, redact, EditDoc, Op, OpResult, Pick, SaveMode, Save
 use reader_ops::pdf::{Obj, Source};
 use reader_ops::Bytes;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tear_host::{expect_eq, Choice, ErasedTest, Failure, TestInfo};
-use crate::common::{self, ok, AppTest, Ctx};
+use tear_host::{expect_eq, Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
+use crate::common::{self, ok};
 
 /// Planted in this host, not in the core: the areas cover only the left part of what was found.
 const BUG: &str = "shrunk-area";
+const HOST: &str = "session";
 /// Each page's lines of two words, Helvetica 18 pt at x 40, baselines 250, 200 and 150.
 const WORDS: [[[&str; 2]; 3]; 3] = [
     [["ALPHA", "BRAVO"], ["CHARLIE", "DELTA"], ["ECHO", "FOXTROT"]],
@@ -73,6 +74,8 @@ pub struct State {
     pub now: Model,
     pub undo: Vec<(Model, Kind)>,
     pub redo: Vec<(Model, Kind)>,
+    /// A save under way: whether it may append (every step since the last save turned pages only).
+    pub pending: Option<bool>,
 }
 
 impl Model {
@@ -89,6 +92,8 @@ pub struct Session {
     base: Document,
     dir: PathBuf,
     bug: bool,
+    /// Calls so far, naming the copies saved.
+    calls: usize,
 }
 
 impl Session {
@@ -237,57 +242,112 @@ fn scan(bytes: &[u8]) -> Result<Vec<(u32, bool, String)>, Failure> {
     Ok(out)
 }
 
-/// The model's pages against a document: words, letters, annotations.
-fn check_pages(stage: &str, view: &Document, doc: &EditDoc, m: &Model) -> Result<(), Failure> {
-    expect_eq!(&format!("{stage}-page-count"), view.page_count(), m.pages.len());
-    for i in 0..m.pages.len() {
-        let (words, letters) = shown(view, i)?;
-        let (want_words, want_letters) = expected(m, i);
-        expect_eq!(&format!("{stage}-page-words"), (i, words), (i, want_words));
-        expect_eq!(&format!("{stage}-page-letters"), (i, letters), (i, want_letters));
-        expect_eq!(&format!("{stage}-annotations"), (i, annots_of(doc, i)?), (i, m.annots_on(i)));
-    }
-    Ok(())
-}
-
 fn set_pages(doc: &mut EditDoc, picks: Vec<Pick>) -> Result<(), Failure> {
     ok("set-pages", doc.apply(Op::SetPages { picks, options: Default::default() })).map(|_| ())
 }
 
-fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: bool) -> Result<Value, Failure> {
+/// What the app is asked: a redaction (one word wherever a search finds it, or, on a page, one
+/// area over the words of a line), a page edit, undo or redo, a save (and reopening the copy).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Call {
+    Redact { page: Option<usize>, words: Vec<String>, keep_hidden: bool },
+    Rotate { page: usize },
+    Delete { page: usize },
+    Move { from: usize, to: usize },
+    Undo,
+    Redo,
+    Save { incremental: bool, reopen: bool },
+}
+
+/// A page as a reader sees it: the fixture words a search finds, its letters sorted, the /NM of its
+/// annotations.
+type PageView = (Vec<String>, String, BTreeSet<String>);
+
+/// Where a fixture word is in a saved file: the first object holding it that isn't an outline item,
+/// the properties or an annotation; the first that is; whether its bytes are in the file at all.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Held {
+    pub plain: Option<(u32, String)>,
+    pub hidden: Option<(u32, String)>,
+    pub bytes: bool,
+}
+
+/// A saved copy read back: its pages, its text, where each fixture word is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Saved {
+    pub mode: String,
+    pub pages: Vec<PageView>,
+    pub texts: Vec<String>,
+    pub held: BTreeMap<String, Held>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Reply {
+    Done,
+    /// The areas found, and what's left under them after (glyphs, a sample).
+    Redacted { found: usize, left: (usize, String) },
+    Saved(Saved),
+    Refused(String),
+}
+
+/// The edited document as the app and the agent tools read it: its pages, their text, which of the
+/// hidden words the outline, properties or notes still hold; undo and redo.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Shown {
+    pub pages: Vec<PageView>,
+    pub texts: Vec<String>,
+    pub hidden: BTreeSet<String>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+fn pages_of(view: &Document, doc: &EditDoc) -> Result<Vec<PageView>, Failure> {
+    (0..view.page_count())
+        .map(|i| {
+            let (words, letters) = shown(view, i)?;
+            Ok((words, letters, annots_of(doc, i)?))
+        })
+        .collect()
+}
+
+/// The model's pages against what a reader sees: words, letters, annotations.
+fn check_pages(stage: &str, pages: &[PageView], m: &Model) -> Result<(), Failure> {
+    expect_eq!(&format!("{stage}-page-count"), pages.len(), m.pages.len());
+    for (i, (words, letters, annots)) in pages.iter().enumerate() {
+        let (want_words, want_letters) = expected(m, i);
+        expect_eq!(&format!("{stage}-page-words"), (i, words), (i, &want_words));
+        expect_eq!(&format!("{stage}-page-letters"), (i, letters), (i, &want_letters));
+        expect_eq!(&format!("{stage}-annotations"), (i, annots), (i, &m.annots_on(i)));
+    }
+    Ok(())
+}
+
+fn redact_areas(app: &mut Session, page: Option<usize>, words: &[String], keep_hidden: bool) -> Result<Reply, Failure> {
     let view = app.view()?;
-    // The areas, and the words they take at each page position.
     let mut areas: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
-    let mut words: Vec<(usize, Vec<&'static str>)> = Vec::new();
-    // An area over several words redacts them as one phrase: bookmarks, properties and notes lose
-    // only what holds the whole phrase (text_under's terms), not a word of it alone.
-    let mut phrase = false;
-    match target {
-        Target::Word(w) => {
-            for i in 0..s.pages.len() {
-                let rs = page_rects(&view, i, w)?;
+    match page {
+        None => {
+            for i in 0..view.page_count() {
+                let rs = page_rects(&view, i, &words[0])?;
                 if !rs.is_empty() {
                     areas.push((i, rs));
                 }
             }
-            let word = WORDS.iter().flatten().flatten().copied().find(|x| x == w).unwrap_or_default();
-            words.extend((0..s.pages.len()).filter(|i| s.alive(*i).contains(&word)).map(|i| (i, vec![word])));
         }
-        Target::Line(i, l) => {
-            let alive: Vec<&'static str> = WORDS[s.pages[*i]][*l].iter().copied().filter(|w| !s.gone.contains(*w)).collect();
+        Some(i) => {
             let mut rs = Vec::new();
-            for w in &alive {
-                rs.extend(page_rects(&view, *i, w)?);
+            for w in words {
+                rs.extend(page_rects(&view, i, w)?);
             }
             if !rs.is_empty() {
-                areas.push((*i, vec![union(&rs)]));
+                areas.push((i, vec![union(&rs)]));
             }
-            phrase = alive.len() > 1;
-            words.push((*i, alive));
         }
     }
     let found: usize = areas.iter().map(|a| a.1.len()).sum();
-    expect_eq!("search-finds-the-words", found > 0, true);
+    if found == 0 {
+        return Ok(Reply::Redacted { found, left: (0, String::new()) });
+    }
     if app.bug {
         for r in areas.iter_mut().flat_map(|a| a.1.iter_mut()) {
             r[2] = r[0] + (r[2] - r[0]) * 0.4;
@@ -295,69 +355,38 @@ fn redact_words(app: &mut Session, s: &mut Model, target: &Target, keep_hidden: 
     }
     let terms = ok("text-under", redact::text_under(&view, &areas))?;
     let images = ok("images-under", redact::images_under(&app.doc, &areas))?;
-    let res = ok("redact", app.doc.apply(Op::Redact { areas: areas.clone(), images, fill: Some([0.0, 0.0, 0.0]), terms: terms.clone(), remove_hidden: !keep_hidden }))?;
-    let OpResult::Redacted(report) = res else { return Err(Failure::assert("redact-reports", "no report")) };
-    for (i, ws) in &words {
-        s.gone.extend(ws.iter().map(|w| w.to_string()));
-        s.annots.retain(|nm| !ANNOTS.iter().any(|a| a.2 == nm && a.0 == s.pages[*i] && a.1.is_some_and(|w| ws.contains(&w))));
-        if !keep_hidden && !phrase {
-            s.hidden.retain(|h| !ws.contains(&h.as_str()));
-        }
-    }
-    let after = app.view()?;
-    let (left, sample) = ok("leftover", redact::leftover(&after, &areas))?;
-    expect_eq!("nothing-left-under-areas", (left, sample), (0, String::new()));
-    Ok(json!({ "terms": terms, "glyphs": report.glyphs_removed, "annots": report.annotations_removed, "hidden": report.hidden.len() }))
+    let res = ok("redact", app.doc.apply(Op::Redact { areas: areas.clone(), images, fill: Some([0.0, 0.0, 0.0]), terms, remove_hidden: !keep_hidden }))?;
+    let OpResult::Redacted(_) = res else { return Err(Failure::assert("redact-reports", "no report")) };
+    let left = ok("leftover", redact::leftover(&app.view()?, &areas))?;
+    Ok(Reply::Redacted { found, left })
 }
 
-/// Save a copy and read it back; with `reopen` the copy becomes the document. Returns the
-/// reply and whether it was reopened.
-fn save(app: &mut Session, s: &mut Model, kinds: &[Kind], incremental: bool, reopen: bool, step: usize) -> Result<(Value, bool), Failure> {
-    let out = app.dir.join(format!("copy-{step}.pdf"));
+/// Save a copy and read it back; with `reopen` the copy becomes the document.
+fn save(app: &mut Session, incremental: bool, reopen: bool) -> Result<Reply, Failure> {
+    let out = app.dir.join(format!("copy-{}.pdf", app.calls));
     let mode = if incremental { SaveMode::Incremental } else { SaveMode::Rewrite };
-    // Anything but turning pages removes data or changes the page list: only a rewrite may save it.
-    let may_append = kinds.iter().all(|k| *k == Kind::Rotate);
-    let r = app.doc.save(&out, false, &SaveOptions { mode, ..Default::default() });
-    if incremental && !may_append {
-        return match r {
-            Err(e) if e.message.contains("can't append an update") => Ok((json!({ "refused": true }), false)),
-            Err(e) => Err(Failure::assert("save", e.to_string())),
-            Ok(_) => Err(Failure::assert("incremental-refused-after-removal", "an update was appended over removed data")),
-        };
-    }
-    let rep = ok("save", r)?;
-    expect_eq!("save-mode", rep.mode.as_str(), if incremental { "incremental" } else { "rewrite" });
+    let rep = match app.doc.save(&out, false, &SaveOptions { mode, ..Default::default() }) {
+        Ok(rep) => rep,
+        Err(e) => return Ok(Reply::Refused(e.to_string())),
+    };
     let bytes = ok("read-saved", std::fs::read(&out))?;
     let (doc, base) = open_file(&out)?;
-    check_pages("saved", &base, &doc, s)?;
     let objs = scan(&bytes)?;
-    for w in &s.gone {
-        let kept = s.hidden.contains(w);
-        if let Some((num, _, text)) = objs.iter().find(|(_, hid, t)| t.contains(w.as_str()) && !(kept && *hid)) {
-            return Err(Failure::assert("saved-file-holds-redacted-word", format!("{w} in object {num}: {}", text.chars().take(120).collect::<String>())));
-        }
-        if !kept && bytes.windows(w.len()).any(|b| b == w.as_bytes()) {
-            return Err(Failure::assert("saved-bytes-hold-redacted-word", w.clone()));
-        }
-    }
-    // A written outline keeps only entries pointing at kept pages: HOTEL's points at its page.
-    // KILO's note is on the same page and goes with it.
-    let mut hidden = s.hidden.clone();
-    if !s.pages.contains(&1) {
-        hidden.remove("HOTEL");
-        hidden.remove("KILO");
-    }
-    for h in HIDDEN {
-        let held = objs.iter().any(|(_, hid, t)| *hid && t.contains(h));
-        expect_eq!("saved-hidden-text", (h, held), (h, hidden.contains(h)));
-    }
+    let held = WORDS
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|w| {
+            let first = |hid: bool| objs.iter().find(|(_, h, t)| *h == hid && t.contains(w)).map(|(num, _, t)| (*num, t.chars().take(120).collect()));
+            (w.to_string(), Held { plain: first(false), hidden: first(true), bytes: bytes.windows(w.len()).any(|b| b == w.as_bytes()) })
+        })
+        .collect();
+    let saved = Saved { mode: rep.mode.clone(), pages: pages_of(&base, &doc)?, texts: texts(&base)?, held };
     if reopen {
-        s.hidden = hidden;
         app.doc = doc;
         app.base = base;
-        s.texts = texts(&app.base)?;
     }
-    Ok((json!({ "saved": rep.mode, "reopened": reopen }), reopen))
+    Ok(Reply::Saved(saved))
 }
 
 /// Whether an action means something in this state.
@@ -375,13 +404,70 @@ fn applies(a: &Action, s: &State) -> bool {
     }
 }
 
+pub struct SessionHost;
+
+impl Host for SessionHost {
+    type App = Session;
+    type Action = Call;
+    type Reply = Reply;
+    type Snap = Result<Shown, String>;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Session, Failure> {
+        let dir = common::trial_dir(ctx, "redaction")?;
+        let file = dir.join("doc.pdf");
+        ok("write-fixture", std::fs::write(&file, fixture()))?;
+        let (doc, base) = open_file(&file)?;
+        Ok(Session { doc, base, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+    }
+
+    fn act(&self, app: &mut Session, call: Call, _ctx: &HostCtx) -> Result<Reply, Failure> {
+        app.calls += 1;
+        match call {
+            Call::Redact { page, words, keep_hidden } => return redact_areas(app, page, &words, keep_hidden),
+            Call::Rotate { page } => {
+                ok("rotate", app.doc.apply(Op::Rotate { pages: vec![page], degrees: 90, absolute: false }))?;
+            }
+            Call::Delete { page } => {
+                let picks = app.doc.picks().into_iter().enumerate().filter(|(i, _)| *i != page).map(|(_, p)| p).collect();
+                set_pages(&mut app.doc, picks)?;
+            }
+            Call::Move { from, to } => {
+                let mut picks = app.doc.picks();
+                let p = picks.remove(from);
+                picks.insert(to, p);
+                set_pages(&mut app.doc, picks)?;
+            }
+            Call::Undo => ok("undo", app.doc.undo())?,
+            Call::Redo => ok("redo", app.doc.redo())?,
+            Call::Save { incremental, reopen } => return save(app, incremental, reopen),
+        }
+        Ok(Reply::Done)
+    }
+
+    fn observe(&self, app: &Session, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
+        let shown = (|| {
+            let view = app.view()?;
+            let hidden = HIDDEN.iter().filter(|h| !redact::hidden(&app.doc, &[h.to_string()]).is_empty()).map(|h| h.to_string()).collect();
+            Ok(Shown { pages: pages_of(&view, &app.doc)?, texts: texts(&view)?, hidden, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo() })
+        })();
+        Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
+    }
+
+    fn close(&self, app: Session, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+}
+
+fn shown_of(w: &World<'_, State>) -> Result<Shown, Failure> {
+    let shown: Result<Shown, String> = serde_json::from_value(w.snapshot(HOST).cloned().unwrap_or_default()).map_err(|e| Failure::assert("snapshot", e.to_string()))?;
+    shown.map_err(|e| Failure::assert("read-document", e))
+}
+
 pub struct RedactionTest;
 
-impl AppTest for RedactionTest {
-    type App = Session;
-    type Action = Action;
-    type Reply = Value;
+impl Test for RedactionTest {
     type State = State;
+    type Action = Action;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -393,12 +479,13 @@ impl AppTest for RedactionTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(&ctx.host, "redaction")?;
-        let file = dir.join("doc.pdf");
-        ok("write-fixture", std::fs::write(&file, fixture()))?;
-        let (doc, base) = open_file(&file)?;
-        let texts = texts(&base)?;
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, SessionHost)
+    }
+
+    fn state(&self) -> State {
+        // The fixture's text, as a fresh copy of it reads.
+        let texts = Document::from_bytes(fixture(), None).ok().and_then(|d| texts(&d).ok()).unwrap_or_default();
         let now = Model {
             pages: vec![0, 1, 2],
             gone: BTreeSet::new(),
@@ -406,15 +493,14 @@ impl AppTest for RedactionTest {
             hidden: HIDDEN.iter().map(|h| h.to_string()).collect(),
             texts,
         };
-        ctx.state = State { now, undo: vec![], redo: vec![] };
-        Ok(Session { doc, base, dir, bug: ctx.bug.as_deref() == Some(BUG) })
+        State { now, undo: vec![], redo: vec![], pending: None }
     }
 
-    fn choices(&self, _app: &Session, ctx: &Ctx<State>) -> Vec<Choice<Action>> {
-        let s = &ctx.state;
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
+        let s = &*w.state;
         let n = s.now.pages.len();
-        // The same list in every state, so a shrunk run's steps keep their meaning; what doesn't
-        // apply now is a rare no-op.
+        // The same list in every state, so a shrunk run's steps keep their meaning (choices are
+        // taken by position); what doesn't apply now is a rare no-op.
         let mut all = Vec::new();
         for w in WORDS.iter().flatten().flatten() {
             all.push((Action::Redact { target: Target::Word(w.to_string()), keep_hidden: false }, 3));
@@ -439,102 +525,161 @@ impl AppTest for RedactionTest {
                 all.push((Action::Save { incremental, reopen }, 4));
             }
         }
-        all.into_iter().map(|(a, w)| {
-            let w = if applies(&a, s) { w } else { 1 };
-            Choice::exact(a).weight(w)
-        }).collect()
+        all.into_iter()
+            .map(|(a, w)| {
+                let w = if applies(&a, s) { w } else { 1 };
+                Choice::exact(a).weight(w)
+            })
+            .collect()
     }
 
-    fn act(&self, app: &mut Session, action: Action, ctx: &mut Ctx<State>) -> Result<Value, Failure> {
-        let step = ctx.step;
-        if !applies(&action, &ctx.state) {
-            return Ok(json!("skipped"));
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        let st = &mut *w.state;
+        if !applies(&action, st) {
+            return Ok(());
         }
-        let st = &mut ctx.state;
         let before = st.now.clone();
-        let kind;
-        let reply = match action {
+        let m = &mut st.now;
+        let (call, kind) = match action {
             Action::Redact { target, keep_hidden } => {
-                kind = Kind::Redact;
-                redact_words(app, &mut st.now, &target, keep_hidden)?
+                // The words it takes at each page position.
+                let (page, words): (Option<usize>, Vec<(usize, Vec<&'static str>)>) = match &target {
+                    Target::Word(w) => {
+                        let word = WORDS.iter().flatten().flatten().copied().find(|x| x == w).unwrap_or_default();
+                        (None, (0..m.pages.len()).filter(|i| m.alive(*i).contains(&word)).map(|i| (i, vec![word])).collect())
+                    }
+                    Target::Line(i, l) => (Some(*i), vec![(*i, WORDS[m.pages[*i]][*l].iter().copied().filter(|w| !m.gone.contains(*w)).collect())]),
+                };
+                // An area over several words redacts them as one phrase: bookmarks, properties and
+                // notes lose only what holds the whole phrase, not a word of it alone.
+                let phrase = page.is_some() && words.first().is_some_and(|(_, ws)| ws.len() > 1);
+                let sent: Vec<String> = match &target {
+                    Target::Word(w) => vec![w.clone()],
+                    Target::Line(..) => words[0].1.iter().map(|w| w.to_string()).collect(),
+                };
+                for (i, ws) in &words {
+                    m.gone.extend(ws.iter().map(|w| w.to_string()));
+                    let shown = m.pages[*i];
+                    m.annots.retain(|nm| !ANNOTS.iter().any(|a| a.2 == nm && a.0 == shown && a.1.is_some_and(|w| ws.contains(&w))));
+                    if !keep_hidden && !phrase {
+                        m.hidden.retain(|h| !ws.contains(&h.as_str()));
+                    }
+                }
+                (Call::Redact { page, words: sent, keep_hidden }, Kind::Redact)
             }
-            Action::Rotate { page } => {
-                kind = Kind::Rotate;
-                ok("rotate", app.doc.apply(Op::Rotate { pages: vec![page], degrees: 90, absolute: false }))?;
-                json!("ok")
-            }
+            Action::Rotate { page } => (Call::Rotate { page }, Kind::Rotate),
             Action::Delete { page } => {
-                kind = Kind::Pages;
-                let picks = app.doc.picks().into_iter().enumerate().filter(|(i, _)| *i != page).map(|(_, p)| p).collect();
-                set_pages(&mut app.doc, picks)?;
-                st.now.pages.remove(page);
-                json!("ok")
+                m.pages.remove(page);
+                (Call::Delete { page }, Kind::Pages)
             }
             Action::Move { from, to } => {
-                kind = Kind::Pages;
-                let mut picks = app.doc.picks();
-                let p = picks.remove(from);
-                picks.insert(to, p);
-                set_pages(&mut app.doc, picks)?;
-                let m = st.now.pages.remove(from);
-                st.now.pages.insert(to, m);
-                json!("ok")
+                let p = m.pages.remove(from);
+                m.pages.insert(to, p);
+                (Call::Move { from, to }, Kind::Pages)
             }
             Action::Undo => {
-                ok("undo", app.doc.undo())?;
                 let (prev, k) = st.undo.pop().ok_or_else(|| Failure::assert("undo-offered", "nothing to undo"))?;
                 st.redo.push((std::mem::replace(&mut st.now, prev), k));
-                return Ok(json!("ok"));
+                w.send(HOST, Call::Undo);
+                return Ok(());
             }
             Action::Redo => {
-                ok("redo", app.doc.redo())?;
                 let (next, k) = st.redo.pop().ok_or_else(|| Failure::assert("redo-offered", "nothing to redo"))?;
                 st.undo.push((std::mem::replace(&mut st.now, next), k));
-                return Ok(json!("ok"));
+                w.send(HOST, Call::Redo);
+                return Ok(());
             }
             Action::Save { incremental, reopen } => {
-                let kinds: Vec<Kind> = st.undo.iter().map(|u| u.1).collect();
-                let (reply, reopened) = save(app, &mut st.now, &kinds, incremental, reopen, step)?;
-                if reopened {
+                // Anything but turning pages removes data or changes the page list: only a
+                // rewrite may save it.
+                st.pending = Some(st.undo.iter().all(|u| u.1 == Kind::Rotate));
+                w.send(HOST, Call::Save { incremental, reopen });
+                return Ok(());
+            }
+        };
+        st.undo.push((before, kind));
+        st.redo.clear();
+        w.send(HOST, call);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let call: Call = sent.decode()?;
+        let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        let shown = shown_of(w)?;
+        let st = &mut *w.state;
+        match (call, reply) {
+            (Call::Redact { .. }, Reply::Redacted { found, left }) => {
+                expect_eq!("search-finds-the-words", found > 0, true);
+                expect_eq!("nothing-left-under-areas", left, (0, String::new()));
+            }
+            (Call::Save { incremental, .. }, reply) if incremental && st.pending == Some(false) => match reply {
+                Reply::Refused(why) if why.contains("can't append an update") => {}
+                Reply::Refused(why) => return Err(Failure::assert("save", why)),
+                _ => return Err(Failure::assert("incremental-refused-after-removal", "an update was appended over removed data")),
+            },
+            (Call::Save { .. }, Reply::Refused(why)) => return Err(Failure::assert("save", why)),
+            (Call::Save { incremental, reopen }, Reply::Saved(saved)) => {
+                let m = &mut st.now;
+                expect_eq!("save-mode", saved.mode.as_str(), if incremental { "incremental" } else { "rewrite" });
+                check_pages("saved", &saved.pages, m)?;
+                for w in &m.gone {
+                    let kept = m.hidden.contains(w);
+                    let held = saved.held.get(w).cloned().unwrap_or_default();
+                    if let Some((num, text)) = held.plain.or(if kept { None } else { held.hidden.clone() }) {
+                        return Err(Failure::assert("saved-file-holds-redacted-word", format!("{w} in object {num}: {text}")));
+                    }
+                    if !kept && held.bytes {
+                        return Err(Failure::assert("saved-bytes-hold-redacted-word", w.clone()));
+                    }
+                }
+                // A written outline keeps only entries pointing at kept pages: HOTEL's points at its
+                // page. KILO's note is on the same page and goes with it.
+                let mut hidden = m.hidden.clone();
+                if !m.pages.contains(&1) {
+                    hidden.remove("HOTEL");
+                    hidden.remove("KILO");
+                }
+                for h in HIDDEN {
+                    let held = saved.held.get(h).is_some_and(|x| x.hidden.is_some());
+                    expect_eq!("saved-hidden-text", (h, held), (h, hidden.contains(h)));
+                }
+                if reopen {
+                    m.hidden = hidden;
+                    m.texts = saved.texts;
                     st.undo.clear();
                     st.redo.clear();
                 }
-                return Ok(reply);
+                st.pending = None;
+                return Ok(());
             }
-        };
-        st.now.texts = texts(&app.view()?)?;
-        st.undo.push((before, kind));
-        st.redo.clear();
-        Ok(reply)
+            _ => {}
+        }
+        // Each page's text as the app shows it now: undo must bring it back exactly.
+        if !matches!(sent.decode::<Call>()?, Call::Undo | Call::Redo | Call::Save { .. }) {
+            st.now.texts = shown.texts;
+        }
+        Ok(())
     }
 
-    fn check(&self, app: &Session, ctx: &Ctx<State>) -> Result<(), Failure> {
-        let s = &ctx.state;
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let s = &*w.state;
         let m = &s.now;
-        let view = app.view()?;
-        check_pages("live", &view, &app.doc, m)?;
-        expect_eq!("text-as-it-was", texts(&view)?, m.texts);
+        let shown = shown_of(w)?;
+        check_pages("live", &shown.pages, m)?;
+        expect_eq!("text-as-it-was", shown.texts, m.texts);
         for h in HIDDEN {
-            let held = !redact::hidden(&app.doc, &[h.to_string()]).is_empty();
+            let held = shown.hidden.contains(h);
             // The note is looked for on the pages there are: gone with its page.
             let want = m.hidden.contains(h) && (h != "KILO" || m.pages.contains(&1));
             expect_eq!("hidden-text", (h, held), (h, want));
         }
-        expect_eq!("can-undo", app.doc.can_undo(), !s.undo.is_empty());
-        expect_eq!("can-redo", app.doc.can_redo(), !s.redo.is_empty());
+        expect_eq!("can-undo", shown.can_undo, !s.undo.is_empty());
+        expect_eq!("can-redo", shown.can_redo, !s.redo.is_empty());
         Ok(())
-    }
-
-    fn observe(&self, app: &Session) -> Value {
-        let texts = app.view().ok().and_then(|v| texts(&v).ok());
-        json!({ "texts": texts, "history": app.doc.history().len(), "can_undo": app.doc.can_undo(), "can_redo": app.doc.can_redo() })
-    }
-
-    fn close(&self, app: Session) {
-        let _ = std::fs::remove_dir_all(&app.dir);
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(RedactionTest)]
+    vec![Box::new(RedactionTest)]
 }
