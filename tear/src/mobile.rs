@@ -245,7 +245,7 @@ impl AppTest for MobileTest {
     }
 
     fn open(&self, ctx: &mut Ctx<State>) -> Result<Phone, Failure> {
-        let dir = common::trial_dir(ctx, "mobile")?;
+        let dir = common::trial_dir(&ctx.host, "mobile")?;
         let home = dir.join("doc.pdf");
         common::ok("fixture", std::fs::write(&home, common::pages_by_width(&WIDTHS)))?;
         let pages: Vec<PageM> = WIDTHS.iter().enumerate().map(|(i, &w)| PageM { w, rot: 0, marks: vec![], uid: i as u32, base: i as u32 }).collect();

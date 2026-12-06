@@ -382,7 +382,7 @@ impl AppTest for AgentToolsTest {
     }
 
     fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(ctx, "agent-tools")?;
+        let dir = common::trial_dir(&ctx.host, "agent-tools")?;
         let dir = common::ok("trial-dir", dir.canonicalize())?;
         let file = dir.join(FILE);
         common::ok("fixture", std::fs::write(&file, fixture()))?;

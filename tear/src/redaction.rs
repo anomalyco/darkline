@@ -394,7 +394,7 @@ impl AppTest for RedactionTest {
     }
 
     fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(ctx, "redaction")?;
+        let dir = common::trial_dir(&ctx.host, "redaction")?;
         let file = dir.join("doc.pdf");
         ok("write-fixture", std::fs::write(&file, fixture()))?;
         let (doc, base) = open_file(&file)?;

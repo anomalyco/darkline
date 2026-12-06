@@ -318,7 +318,7 @@ impl AppTest for SelectionTest {
 
     fn open(&self, ctx: &mut Ctx<()>) -> Result<Session, Failure> {
         let bytes = fixture()?;
-        let dir = common::trial_dir(ctx, "selection")?;
+        let dir = common::trial_dir(&ctx.host, "selection")?;
         let file = dir.join("pages.pdf");
         common::ok("tmp", std::fs::write(&file, bytes))?;
         let core = common::ok("core-open", Document::open(&file))?;

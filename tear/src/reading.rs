@@ -623,7 +623,7 @@ impl AppTest for ReadingTest {
     }
 
     fn open(&self, ctx: &mut Ctx<()>) -> Result<Shelf, Failure> {
-        let dir = common::trial_dir(ctx, "reading")?;
+        let dir = common::trial_dir(&ctx.host, "reading")?;
         let (mut docs, mut pages) = (Vec::new(), Vec::new());
         for (name, bytes) in documents() {
             let path = dir.join(name);

@@ -10,7 +10,7 @@
 #[allow(dead_code, clippy::all)]
 mod escl_fake;
 
-use crate::common::{self, AppTest, Ctx};
+use crate::common;
 use reader::{
     READER_PAGE_SIZES_EXACT, ReaderEdit, ReaderEditState, ReaderScan, ReaderScanPageInfo, ReaderScanWord, ReaderSize, ReaderStatus, reader_close, reader_edit_begin, reader_edit_document,
     reader_edit_end, reader_edit_insert_scan, reader_edit_recover, reader_edit_recoverable, reader_edit_redo, reader_edit_save, reader_edit_state, reader_edit_undo, reader_last_error,
@@ -24,7 +24,7 @@ use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq};
 
 /// Planted in this host, not in the core: a run that ends in an error loses the pages it handed
 /// over. Proves the checks can fail.
@@ -34,9 +34,11 @@ const WIDTHS: [u32; 2] = [200, 300];
 const MAX_DRAFT: usize = 8;
 const MAX_DOC: usize = 16;
 const UUID: &str = "4509a320-00a0-008f-00b6-002507510eca";
+const SCANNER: &str = "scanner";
+const APP: &str = "app";
 
-/// One fake scanner for the process (its listener lives as long as the process): each trial
-/// resets its paper.
+/// One fake scanner for the process (its listener lives as long as the process): the scanner host
+/// resets its paper each trial, and the app reaches it at its address.
 fn fake() -> &'static escl_fake::Fake {
     static F: OnceLock<escl_fake::Fake> = OnceLock::new();
     F.get_or_init(|| escl_fake::Fake::start(escl_fake::Script { reports_feeder: true, images: Arc::new(vec![escl_fake::jpeg(0)]), ..Default::default() }))
@@ -147,6 +149,8 @@ pub struct State {
     /// Each step's document before it, and the operations it took.
     pub undo: Vec<(Vec<Size>, usize)>,
     pub redo: Vec<(Vec<Size>, usize)>,
+    /// The scan under way: the pages it should hand over and its error's code.
+    pub scanning: Option<(u32, Option<String>)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -297,13 +301,208 @@ fn listing(id: DeviceId, uuid: String) -> DeviceInfo {
     DeviceInfo { id, name: "Fake MFP-9000".into(), connection: Connection::Network, uuid: Some(uuid), address: Some("127.0.0.1".into()) }
 }
 
-pub struct ScanTest;
+/// The fake scanner's paper, handled from outside.
+pub struct ScannerHost;
 
-impl AppTest for ScanTest {
-    type App = App;
+impl Host for ScannerHost {
+    type App = ();
     type Action = Action;
     type Reply = Value;
+    type Snap = ();
+
+    fn open(&self, _ctx: &HostCtx) -> Result<(), Failure> {
+        control("load=0,clear,busy=0")
+    }
+
+    fn act(&self, _app: &mut (), action: Action, _ctx: &HostCtx) -> Result<Value, Failure> {
+        match action {
+            Action::Load { sheets } => control(&format!("load={sheets}"))?,
+            Action::Jam { at } => control(&format!("jam={at}"))?,
+            Action::DoubleFeed { at } => control(&format!("double={at}"))?,
+            Action::Busy { on } => control(&format!("busy={}", on as u32))?,
+            Action::Clear => control("clear")?,
+            _ => return Err(Failure::assert("scanner-action", "an app action reached the scanner")),
+        }
+        Ok(json!("ok"))
+    }
+}
+
+/// What the app answers: a scan's pages, events and error; what discovery found; a retake's
+/// index; the pages put in; the saved file's pages; what a restart recovered.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Reply {
+    pub pages: u32,
+    pub error: Option<String>,
+    pub events: Vec<String>,
+    pub found: Vec<String>,
+    pub opened: Option<String>,
+    pub index: Option<usize>,
+    pub draft_gone: Option<bool>,
+    pub sizes: Vec<Size>,
+    pub recovered: usize,
+}
+
+/// The scanner as the app's device sees it, the draft (its pages and its manifest on disk) and the
+/// edit session (its state and its document's pages), each or what reading it failed with.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Snap {
+    pub scanner: Result<String, String>,
+    pub draft: Result<Vec<(u32, u32, u32, u32)>, String>,
+    pub on_disk: Result<Vec<(u64, u64, usize)>, String>,
+    pub edit: Result<(usize, bool, bool, bool, bool), String>,
+    pub document: Result<Vec<Size>, String>,
+}
+
+fn read<T>(r: Result<T, Failure>) -> Result<T, String> {
+    r.map_err(|f| format!("{}: {}", f.name.unwrap_or_default(), f.message))
+}
+
+/// The scanning app: its eSCL device, the scan draft and the edit session (the C interface's).
+pub struct AppHost;
+
+impl Host for AppHost {
+    type App = App;
+    type Action = Action;
+    type Reply = Reply;
+    type Snap = Snap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<App, Failure> {
+        let dir = common::trial_dir(ctx, "scan")?;
+        std::fs::write(dir.join("doc.pdf"), common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
+        let scanners = Scanners::with(vec![Arc::new(reader_scan::escl::Backend::new())]);
+        let device = common::ok("device-open", scanners.open(&DeviceId::new("escl", &fake().url)))?;
+        let scan = open_scan(&dir.join("draft"))?;
+        let edit = open_edit(&dir.join("doc.pdf"), &dir.join("journals"))?;
+        Ok(App { dir, device: Mutex::new(device), scan, edit, bug: ctx.bug.as_deref() == Some(BUG) })
+    }
+
+    fn act(&self, app: &mut App, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
+        let mut reply = Reply::default();
+        match action {
+            Action::Load { .. } | Action::Jam { .. } | Action::DoubleFeed { .. } | Action::Busy { .. } | Action::Clear => return Err(Failure::assert("app-action", "the scanner's paper reached the app")),
+            Action::Scan { feeder, duplex, cancel_after } => {
+                let settings = Settings { source: if feeder { Source::Feeder } else { Source::Flatbed }, duplex, ..Settings::default() };
+                let cancel = Cancel::new();
+                let (mut events, mut pages) = (Vec::new(), Vec::new());
+                let r = app.device.lock().unwrap_or_else(|e| e.into_inner()).scan(&settings, &cancel, &mut |e| {
+                    events.push(match &e {
+                        Event::PageStarted { page, side } => format!("started {page} {side:?}"),
+                        Event::Page(p) => {
+                            pages.push(p.image.data.clone());
+                            if cancel_after == Some(p.page) {
+                                cancel.cancel();
+                            }
+                            format!("page {} {:?}", p.page, p.side)
+                        }
+                        Event::Warning(w) => format!("warning {}", w.message),
+                        Event::Done(d) => format!("done {}", d.pages),
+                    })
+                });
+                if !(app.bug && r.is_err()) {
+                    for jpeg in &pages {
+                        status("scan-add", unsafe { reader_scan_add(app.scan, jpeg.as_ptr(), jpeg.len(), std::ptr::null(), 0, -1, std::ptr::null_mut()) })?;
+                    }
+                }
+                reply.pages = pages.len() as u32;
+                reply.error = r.err().map(|e| e.code().to_string());
+                reply.events = events;
+            }
+            Action::Discover => {
+                let other = listing(DeviceId::new("escl", "http://127.0.0.1:9/eSCL"), "6a1e0f00-0000-0000-0000-000000000001".into());
+                let ica = listing(DeviceId::new("ica", "fake-mfp-9000"), UUID.to_uppercase());
+                let escl = listing(DeviceId::new("escl", &fake().url), format!("urn:uuid:{}", UUID.replace('-', "")));
+                let scanners = Scanners::with(vec![Arc::new(Listed { name: "ica", found: vec![ica.clone()] }), Arc::new(Listed { name: "escl", found: vec![escl, other] })]);
+                let found = scanners.discover(Duration::ZERO, &Cancel::new(), &mut |_| {});
+                reply.found = found.iter().map(|d| d.id.to_string()).collect();
+                reply.opened = common::ok("open-discovered", scanners.open(&ica.id))?.info().uuid.clone();
+            }
+            Action::Set { page, mode, turn } => status("scan-set", unsafe { reader_scan_set(app.scan, page as u32, std::ptr::null(), mode, turn) })?,
+            Action::Words { page } => {
+                let texts = [c"scanned", c"page"];
+                let words: Vec<ReaderScanWord> = texts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let x = 0.1 + 0.4 * i as f32;
+                        ReaderScanWord { text: t.as_ptr(), text_len: t.count_bytes(), quad: [x, 0.1, x + 0.3, 0.1, x + 0.3, 0.2, x, 0.2] }
+                    })
+                    .collect();
+                status("scan-set-words", unsafe { reader_scan_set_words(app.scan, page as u32, words.as_ptr(), words.len()) })?;
+            }
+            Action::Retake { page } => {
+                let jpeg = escl_fake::jpeg(1);
+                let mut index = u32::MAX;
+                status("scan-retake", unsafe { reader_scan_add(app.scan, jpeg.as_ptr(), jpeg.len(), std::ptr::null(), 0, page as i32, &mut index) })?;
+                reply.index = Some(index as usize);
+            }
+            Action::Move { from, to } => status("scan-move", unsafe { reader_scan_move(app.scan, from as u32, to as u32) })?,
+            Action::Delete { page } => status("scan-delete", unsafe { reader_scan_delete(app.scan, page as u32) })?,
+            Action::RestartDraft => {
+                unsafe { reader_scan_close(app.scan) };
+                app.scan = std::ptr::null_mut();
+                app.scan = open_scan(&app.draft())?;
+            }
+            Action::DiscardDraft => {
+                let r = unsafe { reader_scan_discard(app.scan) };
+                app.scan = std::ptr::null_mut();
+                status("scan-discard", r)?;
+                reply.draft_gone = Some(!app.draft().exists());
+                app.scan = open_scan(&app.draft())?;
+            }
+            Action::Insert { at } => {
+                let n = unsafe { reader_scan_page_count(app.scan) } as usize;
+                let mut st = ReaderEditState::default();
+                status("insert-scan", unsafe { reader_edit_insert_scan(app.edit, app.scan, at as u32, &mut st) })?;
+                for i in 0..n {
+                    let inf = info(app.scan, i)?;
+                    reply.sizes.push([inf.width, inf.height]);
+                }
+            }
+            Action::Undo => status("undo", unsafe { reader_edit_undo(app.edit, std::ptr::null_mut()) })?,
+            Action::Redo => status("redo", unsafe { reader_edit_redo(app.edit, std::ptr::null_mut()) })?,
+            Action::Save => {
+                status("save", unsafe { reader_edit_save(app.edit, -1, std::ptr::null_mut(), std::ptr::null_mut()) })?;
+                reply.sizes = file_sizes(&app.file())?;
+            }
+            Action::Crash => {
+                unsafe { reader_edit_end(app.edit) };
+                app.edit = std::ptr::null_mut();
+                app.edit = open_edit(&app.file(), &app.dir.join("journals"))?;
+                reply.recovered = unsafe { reader_edit_recoverable(app.edit) } as usize;
+                if reply.recovered > 0 {
+                    status("recover", unsafe { reader_edit_recover(app.edit, std::ptr::null_mut()) })?;
+                }
+            }
+        }
+        Ok(reply)
+    }
+
+    fn observe(&self, app: &App, _ctx: &HostCtx) -> Option<Snap> {
+        let scanner = common::ok("scanner-status", app.device.lock().unwrap_or_else(|e| e.into_inner()).status()).map(|st| format!("{:?} {:?}", st.state, st.feeder));
+        let n = unsafe { reader_scan_page_count(app.scan) } as usize;
+        let draft = (0..n).map(|i| info(app.scan, i).map(|inf| (inf.mode, inf.turn, inf.words, inf.exif))).collect();
+        let edit = edit_state(app.edit).map(|e| (e.page_count as usize, e.can_undo == 1, e.can_redo == 1, e.unsaved == 1, e.journaled == 1));
+        Some(Snap { scanner: read(scanner), draft: read(draft), on_disk: read(manifest(&app.draft())), edit: read(edit), document: read(edited_sizes(app.edit)) })
+    }
+
+    fn close(&self, app: App, _ctx: &HostCtx) {
+        unsafe {
+            reader_edit_end(app.edit);
+            reader_scan_close(app.scan);
+        }
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+}
+
+fn shown<T>(name: &str, r: Result<T, String>) -> Result<T, Failure> {
+    r.map_err(|e| Failure::assert(name, e))
+}
+
+pub struct ScanTest;
+
+impl Test for ScanTest {
     type State = State;
+    type Action = Action;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -315,20 +514,16 @@ impl AppTest for ScanTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<State>) -> Result<App, Failure> {
-        let dir = common::trial_dir(ctx, "scan")?;
-        std::fs::write(dir.join("doc.pdf"), common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
-        control("load=0,clear,busy=0")?;
-        let scanners = Scanners::with(vec![Arc::new(reader_scan::escl::Backend::new())]);
-        let device = common::ok("device-open", scanners.open(&DeviceId::new("escl", &fake().url)))?;
-        let scan = open_scan(&dir.join("draft"))?;
-        let edit = open_edit(&dir.join("doc.pdf"), &dir.join("journals"))?;
-        ctx.state = State { doc: WIDTHS.iter().map(|&w| [w as f32, 500.0]).collect(), ..State::default() };
-        Ok(App { dir, device: Mutex::new(device), scan, edit, bug: ctx.bug.as_deref() == Some(BUG) })
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(SCANNER, ScannerHost).host(APP, AppHost)
     }
 
-    fn choices(&self, _app: &App, ctx: &Ctx<State>) -> Vec<Choice<Action>> {
-        let s = &ctx.state;
+    fn state(&self) -> State {
+        State { doc: WIDTHS.iter().map(|&w| [w as f32, 500.0]).collect(), ..State::default() }
+    }
+
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
+        let s = &*w.state;
         let f = &s.fake;
         let mut c = vec![Choice::exact(Action::Load { sheets: 0 })];
         for n in 1..=3 {
@@ -383,183 +578,141 @@ impl AppTest for ScanTest {
         c
     }
 
-    fn act(&self, app: &mut App, action: Action, ctx: &mut Ctx<State>) -> Result<Value, Failure> {
-        let s = &mut ctx.state;
-        match action {
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        let s = &mut *w.state;
+        let host = match &action {
             Action::Load { sheets } => {
-                control(&format!("load={sheets}"))?;
-                s.fake.load(sheets);
+                s.fake.load(*sheets);
+                SCANNER
             }
             Action::Jam { at } => {
-                control(&format!("jam={at}"))?;
-                s.fake.jam = Some(at);
+                s.fake.jam = Some(*at);
+                SCANNER
             }
             Action::DoubleFeed { at } => {
-                control(&format!("double={at}"))?;
-                s.fake.double = Some(at);
+                s.fake.double = Some(*at);
+                SCANNER
             }
             Action::Busy { on } => {
-                control(&format!("busy={}", on as u32))?;
-                s.fake.busy = on;
+                s.fake.busy = *on;
+                SCANNER
             }
             Action::Clear => {
-                control("clear")?;
                 s.fake.clear();
+                SCANNER
             }
             Action::Scan { feeder, duplex, cancel_after } => {
-                let (want, want_err) = s.fake.run(feeder, duplex, cancel_after);
-                let settings = Settings { source: if feeder { Source::Feeder } else { Source::Flatbed }, duplex, ..Settings::default() };
-                let cancel = Cancel::new();
-                let (mut events, mut pages) = (Vec::new(), Vec::new());
-                let r = app.device.lock().unwrap_or_else(|e| e.into_inner()).scan(&settings, &cancel, &mut |e| {
-                    events.push(match &e {
-                        Event::PageStarted { page, side } => format!("started {page} {side:?}"),
-                        Event::Page(p) => {
-                            pages.push(p.image.data.clone());
-                            if cancel_after == Some(p.page) {
-                                cancel.cancel();
-                            }
-                            format!("page {} {:?}", p.page, p.side)
-                        }
-                        Event::Warning(w) => format!("warning {}", w.message),
-                        Event::Done(d) => format!("done {}", d.pages),
-                    })
-                });
-                let code = r.as_ref().err().map(|e| e.code());
-                if !(app.bug && r.is_err()) {
-                    for jpeg in &pages {
-                        status("scan-add", unsafe { reader_scan_add(app.scan, jpeg.as_ptr(), jpeg.len(), std::ptr::null(), 0, -1, std::ptr::null_mut()) })?;
-                    }
+                let (pages, error) = s.fake.run(*feeder, *duplex, *cancel_after);
+                s.scanning = Some((pages, error.map(str::to_owned)));
+                APP
+            }
+            Action::Set { page, mode, turn } => {
+                let p = &mut s.draft[*page];
+                // Words turn with the page when what it was shown at, and is now, are known (a
+                // turn of the person's, or one found by processing since the draft was opened).
+                if p.turn != *turn && ((p.turn == 0 || *turn == 0) && !p.made) {
+                    p.words = 0;
                 }
-                s.draft.extend((0..pages.len()).map(|_| DraftPage::default()));
-                expect_eq!("scan-outcome", (pages.len() as u32, code), (want, want_err));
+                (p.mode, p.turn) = (*mode, *turn);
+                APP
+            }
+            Action::Words { page } => {
+                s.draft[*page].words = 2;
+                APP
+            }
+            Action::Retake { page } => {
+                // A retake keeps the page's mode; its turns and words were the old photo's.
+                let mode = s.draft[*page].mode;
+                s.draft[*page] = DraftPage { mode, ..DraftPage::default() };
+                APP
+            }
+            Action::Move { from, to } => {
+                let p = s.draft.remove(*from);
+                s.draft.insert(*to, p);
+                APP
+            }
+            Action::Delete { page } => {
+                s.draft.remove(*page);
+                APP
+            }
+            Action::RestartDraft => {
+                s.draft.iter_mut().for_each(|p| p.made = false);
+                APP
+            }
+            Action::DiscardDraft => {
+                s.draft.clear();
+                APP
+            }
+            Action::Undo => {
+                let (before, ops) = s.undo.pop().unwrap_or_default();
+                s.redo.push((std::mem::replace(&mut s.doc, before), ops));
+                APP
+            }
+            Action::Redo => {
+                let (after, ops) = s.redo.pop().unwrap_or_default();
+                s.undo.push((std::mem::replace(&mut s.doc, after), ops));
+                APP
+            }
+            Action::Save => {
+                s.undo.clear();
+                s.redo.clear();
+                APP
+            }
+            Action::Discover | Action::Insert { .. } | Action::Crash => APP,
+        };
+        w.send(host, action);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let s = &mut *w.state;
+        if sent.host == SCANNER {
+            return Ok(());
+        }
+        let r: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        match sent.decode::<Action>()? {
+            Action::Scan { duplex, .. } => {
+                let (want, want_err) = s.scanning.take().unwrap_or_default();
+                s.draft.extend((0..r.pages).map(|_| DraftPage::default()));
+                expect_eq!("scan-outcome", (r.pages, &r.error), (want, &want_err));
                 // Each page announced, then handed over, in order; Done last only when it ends well.
                 let mut order = Vec::new();
-                for (i, _) in pages.iter().enumerate() {
+                for i in 0..r.pages {
                     let side = if duplex && i % 2 == 1 { Side::Back } else { Side::Front };
                     order.push(format!("started {i} {side:?}"));
                     order.push(format!("page {i} {side:?}"));
                 }
-                if r.is_ok() {
-                    order.push(format!("done {}", pages.len()));
+                if r.error.is_none() {
+                    order.push(format!("done {}", r.pages));
                 }
-                expect_eq!("scan-events", events, order);
-                return Ok(json!({ "pages": pages.len(), "error": code }));
+                expect_eq!("scan-events", r.events, order);
             }
             Action::Discover => {
-                let other = listing(DeviceId::new("escl", "http://127.0.0.1:9/eSCL"), "6a1e0f00-0000-0000-0000-000000000001".into());
-                let ica = listing(DeviceId::new("ica", "fake-mfp-9000"), UUID.to_uppercase());
-                let escl = listing(DeviceId::new("escl", &fake().url), format!("urn:uuid:{}", UUID.replace('-', "")));
-                let scanners = Scanners::with(vec![Arc::new(Listed { name: "ica", found: vec![ica.clone()] }), Arc::new(Listed { name: "escl", found: vec![escl, other.clone()] })]);
-                let found = scanners.discover(Duration::ZERO, &Cancel::new(), &mut |_| {});
-                let mut ids: Vec<String> = found.iter().map(|d| d.id.to_string()).collect();
-                ids.sort();
-                let mut want = vec![ica.id.to_string(), other.id.to_string()];
+                let mut found = r.found;
+                found.sort();
+                let mut want = vec![DeviceId::new("ica", "fake-mfp-9000").to_string(), DeviceId::new("escl", "http://127.0.0.1:9/eSCL").to_string()];
                 want.sort();
                 // The fake once, as the preferred backend's; the other scanner on its own.
-                expect_eq!("discovered-once-each", ids, want);
-                let d = common::ok("open-discovered", scanners.open(&ica.id))?;
-                expect_eq!("discovered-opens", d.info().uuid.as_deref(), Some(UUID));
+                expect_eq!("discovered-once-each", found, want);
+                expect_eq!("discovered-opens", r.opened.as_deref(), Some(UUID));
             }
-            Action::Set { page, mode, turn } => {
-                status("scan-set", unsafe { reader_scan_set(app.scan, page as u32, std::ptr::null(), mode, turn) })?;
-                let p = &mut s.draft[page];
-                // Words turn with the page when what it was shown at, and is now, are known (a
-                // turn of the person's, or one found by processing since the draft was opened).
-                if p.turn != turn && ((p.turn == 0 || turn == 0) && !p.made) {
-                    p.words = 0;
-                }
-                (p.mode, p.turn) = (mode, turn);
-            }
-            Action::Words { page } => {
-                let texts = [c"scanned", c"page"];
-                let words: Vec<ReaderScanWord> = texts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| {
-                        let x = 0.1 + 0.4 * i as f32;
-                        ReaderScanWord { text: t.as_ptr(), text_len: t.count_bytes(), quad: [x, 0.1, x + 0.3, 0.1, x + 0.3, 0.2, x, 0.2] }
-                    })
-                    .collect();
-                status("scan-set-words", unsafe { reader_scan_set_words(app.scan, page as u32, words.as_ptr(), words.len()) })?;
-                s.draft[page].words = words.len() as u32;
-            }
-            Action::Retake { page } => {
-                let jpeg = escl_fake::jpeg(1);
-                let mut index = u32::MAX;
-                status("scan-retake", unsafe { reader_scan_add(app.scan, jpeg.as_ptr(), jpeg.len(), std::ptr::null(), 0, page as i32, &mut index) })?;
-                expect_eq!("retake-index", index as usize, page);
-                // A retake keeps the page's mode; its turns and words were the old photo's.
-                let mode = s.draft[page].mode;
-                s.draft[page] = DraftPage { mode, ..DraftPage::default() };
-            }
-            Action::Move { from, to } => {
-                status("scan-move", unsafe { reader_scan_move(app.scan, from as u32, to as u32) })?;
-                let p = s.draft.remove(from);
-                s.draft.insert(to, p);
-            }
-            Action::Delete { page } => {
-                status("scan-delete", unsafe { reader_scan_delete(app.scan, page as u32) })?;
-                s.draft.remove(page);
-            }
-            Action::RestartDraft => {
-                unsafe { reader_scan_close(app.scan) };
-                app.scan = std::ptr::null_mut();
-                app.scan = open_scan(&app.draft())?;
-                s.draft.iter_mut().for_each(|p| p.made = false);
-            }
-            Action::DiscardDraft => {
-                let r = unsafe { reader_scan_discard(app.scan) };
-                app.scan = std::ptr::null_mut();
-                status("scan-discard", r)?;
-                expect_eq!("discarded-draft-gone", app.draft().exists(), false);
-                app.scan = open_scan(&app.draft())?;
-                s.draft.clear();
-            }
+            Action::Retake { page } => expect_eq!("retake-index", r.index, Some(page)),
+            Action::DiscardDraft => expect_eq!("discarded-draft-gone", r.draft_gone, Some(true)),
             Action::Insert { at } => {
-                let mut st = ReaderEditState::default();
-                status("insert-scan", unsafe { reader_edit_insert_scan(app.edit, app.scan, at as u32, &mut st) })?;
-                let mut sizes = Vec::new();
-                for i in 0..s.draft.len() {
-                    let inf = info(app.scan, i)?;
-                    if !(inf.width > 0.0 && inf.height > 0.0) {
-                        return Err(Failure::assert("inserted-pages-made", format!("draft page {i} has no size after going in: {inf:?}")));
-                    }
-                    sizes.push([inf.width, inf.height]);
+                if let Some(i) = r.sizes.iter().position(|z| !(z[0] > 0.0 && z[1] > 0.0)) {
+                    return Err(Failure::assert("inserted-pages-made", format!("draft page {i} has no size after going in: {:?}", r.sizes[i])));
                 }
+                expect_eq!("inserted-pages", r.sizes.len(), s.draft.len());
                 let ops = 1 + s.draft.iter().filter(|p| p.words > 0).count();
                 s.undo.push((s.doc.clone(), ops));
                 s.redo.clear();
-                s.doc.splice(at..at, sizes);
+                s.doc.splice(at..at, r.sizes);
                 s.draft.iter_mut().for_each(|p| p.made = true);
-                return Ok(json!({ "ops": ops, "pages_moved": st.pages_moved }));
             }
-            Action::Undo => {
-                status("undo", unsafe { reader_edit_undo(app.edit, std::ptr::null_mut()) })?;
-                let (before, ops) = s.undo.pop().unwrap_or_default();
-                s.redo.push((std::mem::replace(&mut s.doc, before), ops));
-            }
-            Action::Redo => {
-                status("redo", unsafe { reader_edit_redo(app.edit, std::ptr::null_mut()) })?;
-                let (after, ops) = s.redo.pop().unwrap_or_default();
-                s.undo.push((std::mem::replace(&mut s.doc, after), ops));
-            }
-            Action::Save => {
-                status("save", unsafe { reader_edit_save(app.edit, -1, std::ptr::null_mut(), std::ptr::null_mut()) })?;
-                s.undo.clear();
-                s.redo.clear();
-                same_sizes("saved-file-reads-back", &file_sizes(&app.file())?, &s.doc)?;
-            }
+            Action::Save => same_sizes("saved-file-reads-back", &r.sizes, &s.doc)?,
             Action::Crash => {
-                unsafe { reader_edit_end(app.edit) };
-                app.edit = std::ptr::null_mut();
-                app.edit = open_edit(&app.file(), &app.dir.join("journals"))?;
                 let journaled: usize = s.undo.iter().map(|u| u.1).sum();
-                let n = unsafe { reader_edit_recoverable(app.edit) } as usize;
-                expect_eq!("recoverable-edits", n, journaled);
-                if n > 0 {
-                    status("recover", unsafe { reader_edit_recover(app.edit, std::ptr::null_mut()) })?;
-                }
+                expect_eq!("recoverable-edits", r.recovered, journaled);
                 // Each recovered operation is a step of its own; redo doesn't survive.
                 let mut steps = Vec::new();
                 for (i, (before, ops)) in s.undo.iter().enumerate() {
@@ -569,54 +722,32 @@ impl AppTest for ScanTest {
                 }
                 s.undo = steps;
                 s.redo.clear();
-                return Ok(json!({ "recovered": n }));
             }
+            _ => {}
         }
-        Ok(json!("ok"))
+        Ok(())
     }
 
-    fn check(&self, app: &App, ctx: &Ctx<State>) -> Result<(), Failure> {
-        let s = &ctx.state;
-        let st = common::ok("scanner-status", app.device.lock().unwrap_or_else(|e| e.into_inner()).status())?;
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let s = &*w.state;
+        let snap: Snap = serde_json::from_value(w.snapshot(APP).cloned().unwrap_or_default()).map_err(|e| Failure::assert("snapshot", e.to_string()))?;
         let feeder = match s.fake.paper {
             Paper::Empty => Feeder::Empty,
             Paper::Loaded => Feeder::Loaded,
             Paper::Jam => Feeder::Jam,
             Paper::DoubleFeed => Feeder::DoubleFeed,
         };
-        expect_eq!("scanner-status", format!("{:?} {:?}", st.state, st.feeder), format!("{:?} {:?}", if s.fake.busy { Scanner::Busy } else { Scanner::Idle }, Some(feeder)));
-
-        let n = unsafe { reader_scan_page_count(app.scan) } as usize;
-        let mut pages = Vec::new();
-        for i in 0..n {
-            let inf = info(app.scan, i)?;
-            pages.push((inf.mode, inf.turn, inf.words, inf.exif));
-        }
+        expect_eq!("scanner-status", shown("scanner-status", snap.scanner)?, format!("{:?} {:?}", if s.fake.busy { Scanner::Busy } else { Scanner::Idle }, Some(feeder)));
         let want: Vec<(u32, u32, u32, u32)> = s.draft.iter().map(|p| (p.mode, p.turn, p.words, 0)).collect();
-        expect_eq!("draft-pages", pages, want);
+        expect_eq!("draft-pages", shown("scan-page", snap.draft)?, want);
         let want: Vec<(u64, u64, usize)> = s.draft.iter().map(|p| (p.mode as u64, p.turn as u64, p.words as usize)).collect();
-        expect_eq!("draft-on-disk", manifest(&app.draft())?, want);
-
-        let e = edit_state(app.edit)?;
+        expect_eq!("draft-on-disk", shown("manifest-read", snap.on_disk)?, want);
         let unsaved = !s.undo.is_empty();
-        expect_eq!("edit-state", (e.page_count as usize, e.can_undo == 1, e.can_redo == 1, e.unsaved == 1, e.journaled == 1), (s.doc.len(), unsaved, !s.redo.is_empty(), unsaved, unsaved));
-        same_sizes("document-pages", &edited_sizes(app.edit)?, &s.doc)
-    }
-
-    fn observe(&self, app: &App) -> Value {
-        let draft = unsafe { reader_scan_page_count(app.scan) };
-        json!({ "draft_pages": draft, "document": edited_sizes(app.edit).ok(), "edit": edit_state(app.edit).ok().map(|e| json!({ "pages": e.page_count, "can_undo": e.can_undo, "can_redo": e.can_redo })) })
-    }
-
-    fn close(&self, app: App) {
-        unsafe {
-            reader_edit_end(app.edit);
-            reader_scan_close(app.scan);
-        }
-        let _ = std::fs::remove_dir_all(&app.dir);
+        expect_eq!("edit-state", shown("edit-state", snap.edit)?, (s.doc.len(), unsaved, !s.redo.is_empty(), unsaved, unsaved));
+        same_sizes("document-pages", &shown("edit-document", snap.document)?, &s.doc)
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(ScanTest)]
+    vec![Box::new(ScanTest)]
 }

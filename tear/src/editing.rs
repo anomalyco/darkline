@@ -115,7 +115,7 @@ impl AppTest for EditingTest {
     }
 
     fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(ctx, "editing")?;
+        let dir = common::trial_dir(&ctx.host, "editing")?;
         let file = dir.join("doc.pdf");
         std::fs::write(&file, common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
         let doc = open_file(&file)?;

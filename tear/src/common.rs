@@ -15,7 +15,7 @@ pub struct Ctx<S> {
     pub step: usize,
     pub seed: u64,
     pub bug: Option<String>,
-    pub data_dir: String,
+    pub host: HostCtx,
 }
 
 /// A test of one app that keeps its model beside the app: act calls the app, moves the model and
@@ -74,7 +74,7 @@ impl<T: AppTest> Host for SingleHost<T> {
     type Snap = Value;
 
     fn open(&self, ctx: &HostCtx) -> Result<Trial<T>, Failure> {
-        let mut ctx = Ctx { state: T::State::default(), step: 0, seed: ctx.seed, bug: ctx.bug.clone(), data_dir: ctx.data_dir.clone() };
+        let mut ctx = Ctx { state: T::State::default(), step: 0, seed: ctx.seed, bug: ctx.bug.clone(), host: ctx.clone() };
         let app = self.0.open(&mut ctx)?;
         Ok(Trial { app, ctx })
     }
@@ -168,7 +168,7 @@ pub fn pages_by_width(widths: &[u32]) -> Vec<u8> {
 }
 
 /// A new, empty folder for one trial, under tear's data folder for it.
-pub fn trial_dir<S>(ctx: &Ctx<S>, name: &str) -> Result<PathBuf, Failure> {
+pub fn trial_dir(ctx: &HostCtx, name: &str) -> Result<PathBuf, Failure> {
     let base = if ctx.data_dir.is_empty() { std::env::temp_dir().join(format!("reader-tear-{}", std::process::id())) } else { PathBuf::from(&ctx.data_dir) };
     let dir = base.join(format!("{name}-{}", ctx.seed));
     let _ = std::fs::remove_dir_all(&dir);

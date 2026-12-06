@@ -376,7 +376,7 @@ impl AppTest for TextTest {
     }
 
     fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(ctx, "page-text")?;
+        let dir = common::trial_dir(&ctx.host, "page-text")?;
         let file = dir.join("doc.pdf");
         common::ok("tmp", std::fs::write(&file, fixture()))?;
         let (doc, edit) = open_file(&file)?;
