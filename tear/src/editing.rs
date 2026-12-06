@@ -8,17 +8,18 @@ use reader_ops::edit::journal::{Fit, Journal};
 use reader_ops::edit::{self, EditDoc, Op, Pick, SaveMode, SaveOptions};
 use reader_ops::Bytes;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tear_host::{expect_eq, Choice, ErasedTest, Failure, TestInfo};
-use crate::common::{self, AppTest, Ctx};
+use tear_host::{expect_eq, Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
+use crate::common;
 
 /// Planted in this host, not in the core: Undo undoes two steps. Proves the checks can fail.
 const BUG: &str = "double-undo";
 /// The fixture's pages, told apart by their widths.
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const MAX_PAGES: usize = 6;
+const HOST: &str = "session";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PageM {
@@ -52,6 +53,8 @@ pub struct Session {
     doc: EditDoc,
     dir: PathBuf,
     bug: bool,
+    /// Calls so far, naming the highlights and copies they make.
+    calls: usize,
 }
 
 fn open_file(path: &std::path::Path) -> Result<EditDoc, Failure> {
@@ -96,13 +99,131 @@ fn set_pages(doc: &mut EditDoc, picks: Vec<Pick>) -> Result<(), Failure> {
     doc.apply(Op::SetPages { picks, options: Default::default() }).map(|_| ()).map_err(|e| Failure::assert("set-pages", e.to_string()))
 }
 
-pub struct EditingTest;
+/// What the session answers: a copy saved (read back) or refused, what a crash's journal replayed,
+/// whether a highlight was there to remove.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Reply {
+    Done,
+    Saved { mode: String, pages: Vec<PageM> },
+    Refused(String),
+    Replayed(usize),
+    NoHighlight,
+}
 
-impl AppTest for EditingTest {
+/// The session as a reader sees it: the live highlights page by page, the document saving would
+/// write, and whether undo and redo are offered.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Shown {
+    pub marks: Vec<usize>,
+    pub written: Vec<PageM>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub history: usize,
+}
+
+pub struct SessionHost;
+
+impl Host for SessionHost {
     type App = Session;
     type Action = Action;
-    type Reply = Value;
+    type Reply = Reply;
+    type Snap = Result<Shown, String>;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Session, Failure> {
+        let dir = common::trial_dir(ctx, "editing")?;
+        let file = dir.join("doc.pdf");
+        std::fs::write(&file, common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
+        let doc = open_file(&file)?;
+        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+    }
+
+    fn act(&self, app: &mut Session, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
+        app.calls += 1;
+        match action {
+            Action::Rotate { page, deg } => {
+                app.doc.apply(Op::Rotate { pages: vec![page], degrees: deg, absolute: false }).map_err(|e| Failure::assert("rotate", e.to_string()))?;
+            }
+            Action::Delete { page } => {
+                let picks = app.doc.picks().into_iter().enumerate().filter(|(i, _)| *i != page).map(|(_, p)| p).collect();
+                set_pages(&mut app.doc, picks)?;
+            }
+            Action::Move { from, to } => {
+                let mut picks = app.doc.picks();
+                let p = picks.remove(from);
+                picks.insert(to, p);
+                set_pages(&mut app.doc, picks)?;
+            }
+            Action::Duplicate { page } => {
+                let mut picks = app.doc.picks();
+                picks.insert(page + 1, picks[page]);
+                set_pages(&mut app.doc, picks)?;
+            }
+            Action::Highlight { page } => {
+                let id = format!("m{}", app.calls);
+                app.doc.apply(Op::AddMarkup { page, markup: highlight(), id, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("highlight", e.to_string()))?;
+            }
+            Action::Unmark { page } => {
+                let list = annots::list(&app.doc, page).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
+                let Some(a) = list.iter().find(|a| a.subtype == "Highlight") else { return Ok(Reply::NoHighlight) };
+                app.doc.apply(Op::DeleteAnnots { items: vec![(page, a.annot)] }).map_err(|e| Failure::assert("unmark", e.to_string()))?;
+            }
+            Action::Undo => {
+                if app.bug && app.doc.can_undo() {
+                    let _ = app.doc.undo_many(2);
+                } else {
+                    app.doc.undo().map_err(|e| Failure::assert("undo", e.to_string()))?;
+                }
+            }
+            Action::Redo => {
+                app.doc.redo().map_err(|e| Failure::assert("redo", e.to_string()))?;
+            }
+            Action::SaveCopy { incremental } => {
+                let out = app.dir.join(format!("copy-{}.pdf", app.calls));
+                let mode = if incremental { SaveMode::Incremental } else { SaveMode::Rewrite };
+                return match app.doc.save(&out, false, &SaveOptions { mode, ..Default::default() }) {
+                    Ok(r) => Ok(Reply::Saved { mode: format!("{:?}", r.mode), pages: pages_of(&open_file(&out)?)? }),
+                    Err(e) => Ok(Reply::Refused(e.message)),
+                };
+            }
+            Action::Crash => {
+                let j = Journal::of(&app.doc, 0).map_err(|e| Failure::assert("journal", e.to_string()))?;
+                let jdir = app.dir.join("journals");
+                let path = j.write(&jdir).map_err(|e| Failure::assert("journal-write", e.to_string()))?;
+                let back = Journal::read(&path).map_err(|e| Failure::assert("journal-read", e.to_string()))?;
+                if !matches!(back.fit(), Fit::Same) {
+                    return Err(Failure::assert("journal-fits", "the unchanged file doesn't fit its journal".to_string()));
+                }
+                let mut doc = back.open(None).map_err(|e| Failure::assert("journal-open", e.to_string()))?;
+                let (n, err) = back.replay(&mut doc);
+                if let Some(e) = err {
+                    return Err(Failure::assert("journal-replays", format!("stopped after {n}: {e}")));
+                }
+                app.doc = doc;
+                let _ = std::fs::remove_file(&path);
+                return Ok(Reply::Replayed(n));
+            }
+        }
+        Ok(Reply::Done)
+    }
+
+    fn observe(&self, app: &Session, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
+        let shown = (|| {
+            let marks = (0..app.doc.page_count()).map(|i| live_marks(&app.doc, i)).collect::<Result<_, _>>()?;
+            Ok(Shown { marks, written: written(&app.doc)?, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo(), history: app.doc.history().len() })
+        })();
+        Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
+    }
+
+    fn close(&self, app: Session, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+}
+
+pub struct EditingTest;
+
+impl Test for EditingTest {
     type State = State;
+    type Action = Action;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -114,17 +235,16 @@ impl AppTest for EditingTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(&ctx.host, "editing")?;
-        let file = dir.join("doc.pdf");
-        std::fs::write(&file, common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
-        let doc = open_file(&file)?;
-        ctx.state = State { pages: WIDTHS.iter().map(|&w| PageM { w, rot: 0, marks: 0 }).collect(), undo: vec![], redo: vec![] };
-        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG) })
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, SessionHost)
     }
 
-    fn choices(&self, _app: &Session, ctx: &Ctx<State>) -> Vec<Choice<Action>> {
-        let s = &ctx.state;
+    fn state(&self) -> State {
+        State { pages: WIDTHS.iter().map(|&w| PageM { w, rot: 0, marks: 0 }).collect(), undo: vec![], redo: vec![] }
+    }
+
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
+        let s = &*w.state;
         let n = s.pages.len();
         let mut c = Vec::new();
         for (i, p) in s.pages.iter().enumerate() {
@@ -153,136 +273,80 @@ impl AppTest for EditingTest {
         c
     }
 
-    fn act(&self, app: &mut Session, action: Action, ctx: &mut Ctx<State>) -> Result<Value, Failure> {
-        let s = &mut ctx.state;
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        let s = &mut *w.state;
         let before = s.pages.clone();
         let mut edited = true;
-        let reply;
-        match action {
-            Action::Rotate { page, deg } => {
-                app.doc.apply(Op::Rotate { pages: vec![page], degrees: deg, absolute: false }).map_err(|e| Failure::assert("rotate", e.to_string()))?;
-                s.pages[page].rot = (s.pages[page].rot + deg).rem_euclid(360);
-                reply = json!("ok");
-            }
+        match &action {
+            Action::Rotate { page, deg } => s.pages[*page].rot = (s.pages[*page].rot + deg).rem_euclid(360),
             Action::Delete { page } => {
-                let picks = app.doc.picks().into_iter().enumerate().filter(|(i, _)| *i != page).map(|(_, p)| p).collect();
-                set_pages(&mut app.doc, picks)?;
-                s.pages.remove(page);
-                reply = json!("ok");
+                s.pages.remove(*page);
             }
             Action::Move { from, to } => {
-                let mut picks = app.doc.picks();
-                let p = picks.remove(from);
-                picks.insert(to, p);
-                set_pages(&mut app.doc, picks)?;
-                let m = s.pages.remove(from);
-                s.pages.insert(to, m);
-                reply = json!("ok");
+                let m = s.pages.remove(*from);
+                s.pages.insert(*to, m);
             }
             Action::Duplicate { page } => {
-                let mut picks = app.doc.picks();
-                picks.insert(page + 1, picks[page]);
-                set_pages(&mut app.doc, picks)?;
-                let m = s.pages[page].clone();
+                let m = s.pages[*page].clone();
                 s.pages.insert(page + 1, m);
-                reply = json!("ok");
             }
-            Action::Highlight { page } => {
-                let id = format!("m{}", ctx.step);
-                app.doc.apply(Op::AddMarkup { page, markup: highlight(), id, date: "D:20261204000000Z".into() }).map_err(|e| Failure::assert("highlight", e.to_string()))?;
-                s.pages[page].marks += 1;
-                reply = json!("ok");
-            }
-            Action::Unmark { page } => {
-                let list = annots::list(&app.doc, page).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
-                let a = list.iter().find(|a| a.subtype == "Highlight").ok_or_else(|| Failure::assert("unmark-finds-highlight", format!("page {page} shows no highlight")))?;
-                app.doc.apply(Op::DeleteAnnots { items: vec![(page, a.annot)] }).map_err(|e| Failure::assert("unmark", e.to_string()))?;
-                s.pages[page].marks -= 1;
-                reply = json!("ok");
-            }
+            Action::Highlight { page } => s.pages[*page].marks += 1,
+            Action::Unmark { page } => s.pages[*page].marks -= 1,
             Action::Undo => {
                 edited = false;
-                if app.bug && app.doc.can_undo() {
-                    let _ = app.doc.undo_many(2);
-                } else {
-                    app.doc.undo().map_err(|e| Failure::assert("undo", e.to_string()))?;
-                }
-                let prev = s.undo.pop().unwrap();
+                let prev = s.undo.pop().unwrap_or_default();
                 s.redo.push(std::mem::replace(&mut s.pages, prev));
-                reply = json!("ok");
             }
             Action::Redo => {
                 edited = false;
-                app.doc.redo().map_err(|e| Failure::assert("redo", e.to_string()))?;
-                let next = s.redo.pop().unwrap();
+                let next = s.redo.pop().unwrap_or_default();
                 s.undo.push(std::mem::replace(&mut s.pages, next));
-                reply = json!("ok");
             }
-            Action::SaveCopy { incremental } => {
-                edited = false;
-                let out = app.dir.join(format!("copy-{}.pdf", ctx.step));
-                let mode = if incremental { SaveMode::Incremental } else { SaveMode::Rewrite };
-                match app.doc.save(&out, false, &SaveOptions { mode, ..Default::default() }) {
-                    Ok(r) => {
-                        let saved = pages_of(&open_file(&out)?)?;
-                        expect_eq!("saved-copy-reads-back", saved, s.pages);
-                        reply = json!({ "saved": r.mode });
-                    }
-                    // An incremental update the policy refuses is an answer, not a failure.
-                    Err(e) if incremental && e.message.contains("can't append an update") => reply = json!({ "refused": e.message }),
-                    Err(e) => return Err(Failure::assert("save", e.to_string())),
-                }
-            }
+            Action::SaveCopy { .. } => edited = false,
+            // The journal keeps what undo can replay; redo doesn't survive a crash.
             Action::Crash => {
                 edited = false;
-                let j = Journal::of(&app.doc, 0).map_err(|e| Failure::assert("journal", e.to_string()))?;
-                let jdir = app.dir.join("journals");
-                let path = j.write(&jdir).map_err(|e| Failure::assert("journal-write", e.to_string()))?;
-                let back = Journal::read(&path).map_err(|e| Failure::assert("journal-read", e.to_string()))?;
-                if !matches!(back.fit(), Fit::Same) {
-                    return Err(Failure::assert("journal-fits", "the unchanged file doesn't fit its journal".to_string()));
-                }
-                let mut doc = back.open(None).map_err(|e| Failure::assert("journal-open", e.to_string()))?;
-                let (n, err) = back.replay(&mut doc);
-                if let Some(e) = err {
-                    return Err(Failure::assert("journal-replays", format!("stopped after {n}: {e}")));
-                }
-                app.doc = doc;
-                let _ = std::fs::remove_file(&path);
-                // The journal keeps what undo can replay; redo doesn't survive a crash.
                 s.redo.clear();
-                reply = json!({ "replayed": n });
             }
         }
         if edited {
             s.undo.push(before);
             s.redo.clear();
         }
-        Ok(reply)
-    }
-
-    fn check(&self, app: &Session, ctx: &Ctx<State>) -> Result<(), Failure> {
-        let s = &ctx.state;
-        expect_eq!("page-count", app.doc.page_count(), s.pages.len());
-        let marks: Vec<usize> = (0..app.doc.page_count()).map(|i| live_marks(&app.doc, i)).collect::<Result<_, _>>()?;
-        let expected: Vec<usize> = s.pages.iter().map(|p| p.marks).collect();
-        let shown = written(&app.doc)?;
-        expect_eq!("live-highlights", marks, expected);
-        expect_eq!("written-document", shown, s.pages);
-        expect_eq!("can-undo", app.doc.can_undo(), !s.undo.is_empty());
-        expect_eq!("can-redo", app.doc.can_redo(), !s.redo.is_empty());
+        w.send(HOST, action);
         Ok(())
     }
 
-    fn observe(&self, app: &Session) -> Value {
-        json!({ "pages": written(&app.doc).ok(), "history": app.doc.history().len(), "can_undo": app.doc.can_undo(), "can_redo": app.doc.can_redo() })
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let s = &*w.state;
+        let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        match (sent.decode::<Action>()?, reply) {
+            (Action::Unmark { page }, Reply::NoHighlight) => Err(Failure::assert("unmark-finds-highlight", format!("page {page} shows no highlight"))),
+            (Action::SaveCopy { .. }, Reply::Saved { pages, .. }) => {
+                expect_eq!("saved-copy-reads-back", pages, s.pages);
+                Ok(())
+            }
+            // An incremental update the policy refuses is an answer, not a failure.
+            (Action::SaveCopy { incremental: true }, Reply::Refused(why)) if why.contains("can't append an update") => Ok(()),
+            (Action::SaveCopy { .. }, Reply::Refused(why)) => Err(Failure::assert("save", why)),
+            _ => Ok(()),
+        }
     }
 
-    fn close(&self, app: Session) {
-        let _ = std::fs::remove_dir_all(&app.dir);
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let s = &*w.state;
+        let shown: Result<Shown, String> = serde_json::from_value(w.snapshot(HOST).cloned().unwrap_or_default()).map_err(|e| Failure::assert("snapshot", e.to_string()))?;
+        let shown = shown.map_err(|e| Failure::assert("read-session", e))?;
+        expect_eq!("page-count", shown.marks.len(), s.pages.len());
+        let expected: Vec<usize> = s.pages.iter().map(|p| p.marks).collect();
+        expect_eq!("live-highlights", shown.marks, expected);
+        expect_eq!("written-document", shown.written, s.pages);
+        expect_eq!("can-undo", shown.can_undo, !s.undo.is_empty());
+        expect_eq!("can-redo", shown.can_redo, !s.redo.is_empty());
+        Ok(())
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(EditingTest)]
+    vec![Box::new(EditingTest)]
 }
