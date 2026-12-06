@@ -9,17 +9,18 @@ use reader::{
     ReaderRect, ReaderSaveReport, ReaderSize, ReaderStatus,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq};
 
-use crate::common::{self, AppTest, Ctx};
+use crate::common;
 
 /// Planted in this host, not in the core: a kill drops the journal first, as if the app
 /// discarded on its way out. Proves the checks can fail.
 const BUG: &str = "kill-discards";
+const HOST: &str = "phone";
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const HEIGHT: u32 = 500;
 const MAX_PAGES: usize = 6;
@@ -48,8 +49,8 @@ impl PageM {
 }
 
 /// A page as a reader of a document sees it.
-#[derive(Debug, PartialEq, Serialize)]
-struct View {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
     size: [u32; 2],
     marks: Vec<u32>,
 }
@@ -79,6 +80,8 @@ pub struct State {
     pub saved: Vec<PageM>,
     pub rev: u64,
     pub uids: u32,
+    /// The pages before the step's call.
+    pub before: Vec<PageM>,
 }
 
 pub struct Phone {
@@ -89,6 +92,8 @@ pub struct Phone {
     home: PathBuf,
     key: String,
     bug: bool,
+    /// Calls so far, naming the copies saved.
+    calls: usize,
 }
 
 // SAFETY: the handles are used from one thread at a time (tear calls hooks in turn), which the
@@ -226,13 +231,155 @@ fn placed(got: ReaderRect, want: &[f32]) -> bool {
     near(got.x0, want[0]) && near(got.y0, want[1]) && (want.len() == 2 || (near(got.x1, want[2]) && near(got.y1, want[3])))
 }
 
-pub struct MobileTest;
+/// What the session says after a call: its revision, whether pages moved, its page map.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct After {
+    pub revision: u64,
+    pub pages_moved: bool,
+    pub map: Vec<i32>,
+}
 
-impl AppTest for MobileTest {
+/// What a call answered: the markup on top of its page after an add, a markup to delete not found,
+/// the saved file as read back, what a kill found when the app started again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Reply {
+    Done(After),
+    Added { top: Option<(u32, [f32; 4])>, after: After },
+    NoMarkup(usize),
+    Saved { back: Result<Vec<View>, String>, after: After },
+    Killed { fresh_pages: usize, recoverable: usize, after: After },
+}
+
+/// The session as the phone sees it: its state, each page's markups (kinds, bottom to top), the
+/// edited document as a reader sees it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Shown {
+    pub pages: usize,
+    pub revision: u64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub unsaved: bool,
+    pub journaled: bool,
+    pub marks: Vec<Vec<u32>>,
+    pub edited: Vec<View>,
+}
+
+fn after(app: &Phone) -> Result<After, Failure> {
+    let st = app.state()?;
+    Ok(After { revision: st.revision, pages_moved: st.pages_moved == 1, map: app.page_map() })
+}
+
+pub struct PhoneHost;
+
+impl Host for PhoneHost {
     type App = Phone;
     type Action = Action;
-    type Reply = Value;
+    type Reply = Reply;
+    type Snap = Result<Shown, String>;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Phone, Failure> {
+        let dir = common::trial_dir(ctx, "mobile")?;
+        let home = dir.join("doc.pdf");
+        common::ok("fixture", std::fs::write(&home, common::pages_by_width(&WIDTHS)))?;
+        let doc = open_path(&home)?;
+        let mut app = Phone { doc, edit: ptr::null_mut(), journals: dir.join("journals"), dir, home, key: "content://docs/doc".into(), bug: ctx.bug.as_deref() == Some(BUG), calls: 0 };
+        app.begin()?;
+        Ok(app)
+    }
+
+    fn act(&self, app: &mut Phone, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
+        app.calls += 1;
+        let n = unsafe { reader::reader_edit_page_map(app.edit, ptr::null_mut(), 0) } as u32;
+        let e = app.edit;
+        let null = ptr::null_mut();
+        match action {
+            Action::Rotate { page, deg } => status("rotate", unsafe { reader::reader_edit_rotate_pages(e, [page as u32].as_ptr(), 1, deg, null) })?,
+            Action::Delete { page } => app.set_pages(&(0..n).filter(|&i| i as usize != page).collect::<Vec<_>>())?,
+            Action::Move { from, to } => {
+                let mut order: Vec<u32> = (0..n).collect();
+                let p = order.remove(from);
+                order.insert(to, p);
+                app.set_pages(&order)?;
+            }
+            Action::Duplicate { page } => {
+                let mut order: Vec<u32> = (0..n).collect();
+                order.insert(page + 1, page as u32);
+                app.set_pages(&order)?;
+            }
+            Action::Square { page } | Action::Note { page } => {
+                if matches!(action, Action::Square { .. }) {
+                    let [x0, y0, x1, y1] = SQUARE;
+                    status("add-shape", unsafe { reader::reader_edit_add_shape(e, page as u32, READER_MARKUP_SQUARE, x0, y0, x1, y1, &STYLE, null) })?;
+                } else {
+                    let text = cstr("checked")?;
+                    status("add-note", unsafe { reader::reader_edit_add_note(e, page as u32, NOTE[0], NOTE[1], text.as_ptr(), &STYLE, null) })?;
+                }
+                let top = app.marks(page)?.last().map(|&(_, k, r)| (k, [r.x0, r.y0, r.x1, r.y1]));
+                return Ok(Reply::Added { top, after: after(app)? });
+            }
+            Action::Unmark { page, nth } => {
+                let list = app.marks(page)?;
+                let Some(&(id, _, _)) = list.get(nth) else { return Ok(Reply::NoMarkup(list.len())) };
+                status("delete-annots", unsafe { reader::reader_edit_delete_annots(e, page as u32, [id].as_ptr(), 1, null) })?;
+            }
+            Action::Undo => status("undo", unsafe { reader::reader_edit_undo(e, null) })?,
+            Action::Redo => status("redo", unsafe { reader::reader_edit_redo(e, null) })?,
+            Action::Save | Action::SaveAs => {
+                let mut rep = ReaderSaveReport::default();
+                if matches!(action, Action::Save) {
+                    status("save", unsafe { reader::reader_edit_save(e, -1, &mut rep, null) })?;
+                } else {
+                    let path = app.dir.join(format!("copy-{}.pdf", app.calls));
+                    let key = format!("content://docs/copy-{}", app.calls);
+                    let (p, k) = (cstr(&path.display().to_string())?, cstr(&key)?);
+                    status("save-as", unsafe { reader::reader_edit_save_as(e, p.as_ptr(), -1, k.as_ptr(), &mut rep, null) })?;
+                    (app.home, app.key) = (path, key);
+                }
+                let d = open_path(&app.home)?;
+                let back = view(d).map_err(|f| f.message);
+                unsafe { reader::reader_close(d) };
+                return Ok(Reply::Saved { back, after: after(app)? });
+            }
+            Action::Kill { recover } => {
+                if app.bug {
+                    let _ = unsafe { reader::reader_edit_discard(e, null) };
+                }
+                app.end();
+                app.doc = open_path(&app.home)?;
+                app.begin()?;
+                let fresh_pages = app.state()?.page_count as usize;
+                let recoverable = unsafe { reader::reader_edit_recoverable(app.edit) } as usize;
+                if recover {
+                    status("recover", unsafe { reader::reader_edit_recover(app.edit, null) })?;
+                } else {
+                    status("discard", unsafe { reader::reader_edit_discard(app.edit, null) })?;
+                }
+                return Ok(Reply::Killed { fresh_pages, recoverable, after: after(app)? });
+            }
+        }
+        Ok(Reply::Done(after(app)?))
+    }
+
+    fn observe(&self, app: &Phone, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
+        let shown = (|| {
+            let st = app.state()?;
+            let marks = (0..st.page_count as usize).map(|i| Ok(app.marks(i)?.into_iter().map(|a| a.1).collect())).collect::<Result<_, Failure>>()?;
+            Ok(Shown { pages: st.page_count as usize, revision: st.revision, can_undo: st.can_undo == 1, can_redo: st.can_redo == 1, unsaved: st.unsaved == 1, journaled: st.journaled == 1, marks, edited: app.edited()? })
+        })();
+        Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
+    }
+
+    fn close(&self, mut app: Phone, _ctx: &HostCtx) {
+        app.end();
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+}
+
+pub struct MobileTest;
+
+impl Test for MobileTest {
     type State = State;
+    type Action = Action;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -244,20 +391,17 @@ impl AppTest for MobileTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<State>) -> Result<Phone, Failure> {
-        let dir = common::trial_dir(&ctx.host, "mobile")?;
-        let home = dir.join("doc.pdf");
-        common::ok("fixture", std::fs::write(&home, common::pages_by_width(&WIDTHS)))?;
-        let pages: Vec<PageM> = WIDTHS.iter().enumerate().map(|(i, &w)| PageM { w, rot: 0, marks: vec![], uid: i as u32, base: i as u32 }).collect();
-        ctx.state = State { saved: pages.clone(), pages, uids: WIDTHS.len() as u32, ..Default::default() };
-        let doc = open_path(&home)?;
-        let mut app = Phone { doc, edit: ptr::null_mut(), journals: dir.join("journals"), dir, home, key: "content://docs/doc".into(), bug: ctx.bug.as_deref() == Some(BUG) };
-        app.begin()?;
-        Ok(app)
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, PhoneHost)
     }
 
-    fn choices(&self, _app: &Phone, ctx: &Ctx<State>) -> Vec<Choice<Action>> {
-        let s = &ctx.state;
+    fn state(&self) -> State {
+        let pages: Vec<PageM> = WIDTHS.iter().enumerate().map(|(i, &w)| PageM { w, rot: 0, marks: vec![], uid: i as u32, base: i as u32 }).collect();
+        State { saved: pages.clone(), pages, uids: WIDTHS.len() as u32, ..Default::default() }
+    }
+
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
+        let s = &*w.state;
         let n = s.pages.len();
         let mut c = Vec::new();
         for (i, p) in s.pages.iter().enumerate() {
@@ -290,97 +434,74 @@ impl AppTest for MobileTest {
         c
     }
 
-    fn act(&self, app: &mut Phone, action: Action, ctx: &mut Ctx<State>) -> Result<Value, Failure> {
-        let step = ctx.step;
-        let s = &mut ctx.state;
-        let before = s.pages.clone();
-        let e = app.edit;
-        let null = ptr::null_mut();
-        let mut reply = json!("ok");
-        // An edit: a new undo step. A change: anything that moves the revision on.
-        let (mut edited, mut changed) = (true, true);
-        match action {
-            Action::Rotate { page, deg } => {
-                status("rotate", unsafe { reader::reader_edit_rotate_pages(e, [page as u32].as_ptr(), 1, deg, null) })?;
-                s.pages[page].rot = (s.pages[page].rot + deg).rem_euclid(360);
-            }
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        let s = &mut *w.state;
+        s.before = s.pages.clone();
+        let edited = !matches!(action, Action::Undo | Action::Redo | Action::Save | Action::SaveAs | Action::Kill { .. });
+        match &action {
+            Action::Rotate { page, deg } => s.pages[*page].rot = (s.pages[*page].rot + deg).rem_euclid(360),
             Action::Delete { page } => {
-                let order: Vec<u32> = (0..s.pages.len() as u32).filter(|&i| i as usize != page).collect();
-                app.set_pages(&order)?;
-                s.pages.remove(page);
+                s.pages.remove(*page);
             }
             Action::Move { from, to } => {
-                let mut order: Vec<u32> = (0..s.pages.len() as u32).collect();
-                let p = order.remove(from);
-                order.insert(to, p);
-                app.set_pages(&order)?;
-                let m = s.pages.remove(from);
-                s.pages.insert(to, m);
+                let m = s.pages.remove(*from);
+                s.pages.insert(*to, m);
             }
             Action::Duplicate { page } => {
-                let mut order: Vec<u32> = (0..s.pages.len() as u32).collect();
-                order.insert(page + 1, page as u32);
-                app.set_pages(&order)?;
-                let mut m = s.pages[page].clone();
+                let mut m = s.pages[*page].clone();
                 m.uid = s.uids;
                 s.uids += 1;
                 s.pages.insert(page + 1, m);
             }
-            Action::Square { page } | Action::Note { page } => {
-                let (kind, at): (u32, &[f32]) = if matches!(action, Action::Square { .. }) {
-                    let [x0, y0, x1, y1] = SQUARE;
-                    status("add-shape", unsafe { reader::reader_edit_add_shape(e, page as u32, READER_MARKUP_SQUARE, x0, y0, x1, y1, &STYLE, null) })?;
-                    (READER_MARKUP_SQUARE, &SQUARE)
-                } else {
-                    let text = cstr("checked")?;
-                    status("add-note", unsafe { reader::reader_edit_add_note(e, page as u32, NOTE[0], NOTE[1], text.as_ptr(), &STYLE, null) })?;
-                    (READER_MARKUP_NOTE, &NOTE)
-                };
-                // The newest is on top, where it was put on the page as shown.
-                let top = app.marks(page)?.last().copied();
-                match top {
-                    Some((_, k, r)) if k == kind && !placed(r, at) => return Err(Failure::mismatch("markup-placed", at, [r.x0, r.y0, r.x1, r.y1])),
-                    Some((_, k, _)) if k == kind => {}
-                    _ => return Err(Failure::mismatch("markup-on-top", kind, top.map(|t| t.1))),
-                }
-                s.pages[page].marks.push(kind);
-            }
+            Action::Square { page } => s.pages[*page].marks.push(READER_MARKUP_SQUARE),
+            Action::Note { page } => s.pages[*page].marks.push(READER_MARKUP_NOTE),
             Action::Unmark { page, nth } => {
-                let list = app.marks(page)?;
-                let Some(&(id, _, _)) = list.get(nth) else {
-                    return Err(Failure::assert("unmark-finds-markup", format!("page {page} lists {} markups", list.len())));
-                };
-                status("delete-annots", unsafe { reader::reader_edit_delete_annots(e, page as u32, [id].as_ptr(), 1, null) })?;
-                s.pages[page].marks.remove(nth);
+                s.pages[*page].marks.remove(*nth);
             }
             Action::Undo => {
-                edited = false;
-                status("undo", unsafe { reader::reader_edit_undo(e, null) })?;
                 let prev = s.undo.pop().ok_or_else(|| Failure::assert("undo-offered", "nothing to undo"))?;
                 s.redo.push(std::mem::replace(&mut s.pages, prev));
             }
             Action::Redo => {
-                edited = false;
-                status("redo", unsafe { reader::reader_edit_redo(e, null) })?;
                 let next = s.redo.pop().ok_or_else(|| Failure::assert("redo-offered", "nothing to redo"))?;
                 s.undo.push(std::mem::replace(&mut s.pages, next));
             }
-            Action::Save | Action::SaveAs => {
-                edited = false;
-                let mut rep = ReaderSaveReport::default();
-                if matches!(action, Action::Save) {
-                    status("save", unsafe { reader::reader_edit_save(e, -1, &mut rep, null) })?;
-                } else {
-                    let path = app.dir.join(format!("copy-{step}.pdf"));
-                    let key = format!("content://docs/copy-{step}");
-                    let (p, k) = (cstr(&path.display().to_string())?, cstr(&key)?);
-                    status("save-as", unsafe { reader::reader_edit_save_as(e, p.as_ptr(), -1, k.as_ptr(), &mut rep, null) })?;
-                    (app.home, app.key) = (path, key);
+            Action::Save | Action::SaveAs | Action::Kill { .. } => {}
+        }
+        if edited {
+            let before = s.before.clone();
+            s.undo.push(before);
+            s.redo.clear();
+        }
+        w.send(HOST, action);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let s = &mut *w.state;
+        let action: Action = sent.decode()?;
+        let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        let before = s.before.clone();
+        // A change: anything that moves the revision on.
+        let mut changed = true;
+        let after = match reply {
+            Reply::NoMarkup(n) => {
+                let Action::Unmark { page, .. } = action else { return Err(Failure::assert("reply", "no markup for another call")) };
+                return Err(Failure::assert("unmark-finds-markup", format!("page {page} lists {n} markups")));
+            }
+            Reply::Done(after) => after,
+            Reply::Added { top, after } => {
+                // The newest is on top, where it was put on the page as shown.
+                let (kind, at): (u32, &[f32]) = if matches!(action, Action::Square { .. }) { (READER_MARKUP_SQUARE, &SQUARE) } else { (READER_MARKUP_NOTE, &NOTE) };
+                match top {
+                    Some((k, r)) if k == kind && !placed(ReaderRect { x0: r[0], y0: r[1], x1: r[2], y1: r[3] }, at) => return Err(Failure::mismatch("markup-placed", at, r)),
+                    Some((k, _)) if k == kind => {}
+                    _ => return Err(Failure::mismatch("markup-on-top", kind, top.map(|t| t.0))),
                 }
-                let d = open_path(&app.home)?;
-                let back = view(d);
-                unsafe { reader::reader_close(d) };
-                compare("saved-file-reads-back", back?, &s.pages)?;
+                after
+            }
+            Reply::Saved { back, after } => {
+                compare("saved-file-reads-back", back.map_err(|e| Failure::assert("read-saved", e))?, &s.pages)?;
                 // The saved file's pages are each their own now.
                 for p in &mut s.pages {
                     p.base = p.uid;
@@ -388,102 +509,71 @@ impl AppTest for MobileTest {
                 s.saved = s.pages.clone();
                 s.undo.clear();
                 s.redo.clear();
-                reply = json!({ "incremental": rep.incremental, "bytes": rep.bytes });
+                after
             }
-            Action::Kill { recover } => {
-                edited = false;
-                if app.bug {
-                    let _ = unsafe { reader::reader_edit_discard(e, null) };
-                }
-                app.end();
-                app.doc = open_path(&app.home)?;
-                app.begin()?;
-                let fresh = app.state()?;
-                expect_eq!("killed-reopens-saved-pages", fresh.page_count as usize, s.saved.len());
-                let n = unsafe { reader::reader_edit_recoverable(app.edit) };
+            Reply::Killed { fresh_pages, recoverable, after } => {
+                let Action::Kill { recover } = action else { return Err(Failure::assert("reply", "a kill's reply for another call")) };
+                expect_eq!("killed-reopens-saved-pages", fresh_pages, s.saved.len());
                 // Every unsaved step was one operation, each journaled.
-                expect_eq!("recoverable", n as usize, s.undo.len());
+                expect_eq!("recoverable", recoverable, s.undo.len());
                 s.rev = 0;
                 s.redo.clear();
-                changed = !recover || n > 0;
-                if recover {
-                    status("recover", unsafe { reader::reader_edit_recover(app.edit, null) })?;
-                } else {
-                    status("discard", unsafe { reader::reader_edit_discard(app.edit, null) })?;
+                changed = !recover || recoverable > 0;
+                if !recover {
                     s.pages = s.saved.clone();
                     s.undo.clear();
                 }
                 // What the restore moved is told against the file as it opened.
                 if changed {
-                    check_map(&app.page_map(), &s.saved, &s.pages)?;
+                    check_map(&after.map, &s.saved, &s.pages)?;
                 }
-                reply = json!({ "recoverable": n });
+                after
             }
-        }
-        let st = app.state()?;
+        };
         if changed {
-            if st.revision <= s.rev {
-                return Err(Failure::mismatch("revision-grows", format!("> {}", s.rev), st.revision));
+            if after.revision <= s.rev {
+                return Err(Failure::mismatch("revision-grows", format!("> {}", s.rev), after.revision));
             }
-            s.rev = st.revision;
+            s.rev = after.revision;
         } else {
-            expect_eq!("revision-still", st.revision, s.rev);
+            expect_eq!("revision-still", after.revision, s.rev);
         }
         // Twins (the same page of the file, turned alike) swapped leave the page list as it was.
         let ids = |p: &[PageM]| p.iter().map(|x| (x.base, x.size())).collect::<Vec<_>>();
         let relaid = ids(&before) != ids(&s.pages);
-        if edited || matches!(action, Action::Undo | Action::Redo) {
-            check_map(&app.page_map(), &before, &s.pages)?;
+        if !matches!(action, Action::Save | Action::SaveAs | Action::Kill { .. }) {
+            check_map(&after.map, &before, &s.pages)?;
             // Must say moved when the layout changed; must not when no page moved or turned (twins
             // swapped, or a page turned full circle, may go either way).
             let still = before.iter().map(|x| (x.uid, x.rot)).eq(s.pages.iter().map(|x| (x.uid, x.rot)));
             if relaid || still {
-                expect_eq!("pages-moved", st.pages_moved == 1, relaid);
+                expect_eq!("pages-moved", after.pages_moved, relaid);
             }
-        } else if matches!(action, Action::Kill { .. }) && ids(&s.saved) != ids(&s.pages) && st.pages_moved != 1 {
+        } else if matches!(action, Action::Kill { .. }) && ids(&s.saved) != ids(&s.pages) && !after.pages_moved {
             // A restore's moves are told against the file the new session opened.
-            return Err(Failure::mismatch("pages-moved-after-restore", 1, st.pages_moved));
+            return Err(Failure::mismatch("pages-moved-after-restore", 1, 0));
         }
-        if edited {
-            s.undo.push(before);
-            s.redo.clear();
-        }
-        Ok(reply)
-    }
-
-    fn check(&self, app: &Phone, ctx: &Ctx<State>) -> Result<(), Failure> {
-        let s = &ctx.state;
-        let st = app.state()?;
-        let unsaved = !s.undo.is_empty();
-        expect_eq!("page-count", st.page_count as usize, s.pages.len());
-        expect_eq!("revision", st.revision, s.rev);
-        expect_eq!("can-undo", st.can_undo == 1, unsaved);
-        expect_eq!("can-redo", st.can_redo == 1, !s.redo.is_empty());
-        expect_eq!("unsaved", st.unsaved == 1, unsaved);
-        expect_eq!("journaled", st.journaled == 1, unsaved);
-        let live = (0..s.pages.len())
-            .map(|i| Ok(View { size: s.pages[i].size(), marks: app.marks(i)?.into_iter().map(|a| a.1).collect() }))
-            .collect::<Result<Vec<_>, Failure>>()?;
-        compare("session-markups", live, &s.pages)?;
-        compare("edited-document", app.edited()?, &s.pages)?;
         Ok(())
     }
 
-    fn observe(&self, app: &Phone) -> Value {
-        let st = app.state().ok();
-        json!({
-            "state": st.map(|s| json!({ "revision": s.revision, "pages": s.page_count, "moved": s.pages_moved, "undo": s.can_undo, "redo": s.can_redo, "unsaved": s.unsaved, "journaled": s.journaled })),
-            "edited": app.edited().ok(),
-            "page_map": app.page_map(),
-        })
-    }
-
-    fn close(&self, mut app: Phone) {
-        app.end();
-        let _ = std::fs::remove_dir_all(&app.dir);
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let s = &*w.state;
+        let shown: Result<Shown, String> = serde_json::from_value(w.snapshot(HOST).cloned().unwrap_or_default()).map_err(|e| Failure::assert("snapshot", e.to_string()))?;
+        let app = shown.map_err(|e| Failure::assert("read-session", e))?;
+        let unsaved = !s.undo.is_empty();
+        expect_eq!("page-count", app.pages, s.pages.len());
+        expect_eq!("revision", app.revision, s.rev);
+        expect_eq!("can-undo", app.can_undo, unsaved);
+        expect_eq!("can-redo", app.can_redo, !s.redo.is_empty());
+        expect_eq!("unsaved", app.unsaved, unsaved);
+        expect_eq!("journaled", app.journaled, unsaved);
+        let live = app.marks.into_iter().zip(&s.pages).map(|(marks, p)| View { size: p.size(), marks }).collect();
+        compare("session-markups", live, &s.pages)?;
+        compare("edited-document", app.edited, &s.pages)?;
+        Ok(())
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(MobileTest)]
+    vec![Box::new(MobileTest)]
 }
