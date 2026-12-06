@@ -13,7 +13,6 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, T
 pub struct Ctx<S> {
     pub state: S,
     pub step: usize,
-    pub seed: u64,
     pub bug: Option<String>,
     pub host: HostCtx,
 }
@@ -74,7 +73,7 @@ impl<T: AppTest> Host for SingleHost<T> {
     type Snap = Value;
 
     fn open(&self, ctx: &HostCtx) -> Result<Trial<T>, Failure> {
-        let mut ctx = Ctx { state: T::State::default(), step: 0, seed: ctx.seed, bug: ctx.bug.clone(), host: ctx.clone() };
+        let mut ctx = Ctx { state: T::State::default(), step: 0, bug: ctx.bug.clone(), host: ctx.clone() };
         let app = self.0.open(&mut ctx)?;
         Ok(Trial { app, ctx })
     }
