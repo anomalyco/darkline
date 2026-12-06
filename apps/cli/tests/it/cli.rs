@@ -442,3 +442,26 @@ fn find_patterns_and_redact_by_id() {
     let again = run(&["redact", s(&out), "--id", ids[0].as_str(), "-o", s(&d.join("again.pdf"))]);
     assert!(!again.status.success() && String::from_utf8_lossy(&again.stderr).contains("before the document changed"), "an id outlived its file");
 }
+
+/// Calls an agent makes at once on one file each land: the MCP server runs them on its workers,
+/// and edits in place each read the file, changed it and wrote it back over the others' (eight
+/// pages added, five kept), or failed their check on the pages another had just written.
+#[test]
+fn mcp_in_place_calls_at_once_each_land() {
+    let d = tmp("mcp-at-once");
+    let f = fixture(&d);
+    let mut msgs = vec![
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+    ];
+    for id in 2..10 {
+        msgs.push(serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"pages","arguments":{"op":"insert_blank","file":s(&f),"before":1,"count":1,"in_place":true}}}).to_string());
+    }
+    let o = run_stdin(&["mcp", "--root", s(&d)], format!("{}\n", msgs.join("\n")).as_bytes());
+    let replies: Vec<serde_json::Value> = String::from_utf8(o.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    for id in 2..10 {
+        let r = replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply to {id}"));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+    }
+    assert_eq!(json(&["info", s(&f)])["page_count"], 11);
+}

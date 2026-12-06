@@ -16,7 +16,7 @@ use reader_mcp::pdf::{self, Kind};
 use reader_mcp::{Backend, Call, Failure, Info, Limits, Reply, Tool};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[derive(Args, Debug)]
 pub struct McpArgs {
@@ -371,8 +371,19 @@ impl Backend for Commands {
         tool_list()
     }
 
+    // Calls run on reader-mcp's workers, several at once. One that changes a file in place reads
+    // it, edits it and writes it back: two at once on a file each wrote over the other's change
+    // (eight pages inserted at once, two kept), and a call reading it meanwhile could find it half
+    // written. So a call in place runs alone, and every other call alongside the rest.
     fn call(&self, c: &Call) -> Reply {
-        call(&c.name, &c.arguments)
+        static FILES: RwLock<()> = RwLock::new(());
+        if c.arguments.get("in_place").and_then(Value::as_bool) == Some(true) {
+            let _alone = FILES.write().unwrap_or_else(|e| e.into_inner());
+            call(&c.name, &c.arguments)
+        } else {
+            let _shared = FILES.read().unwrap_or_else(|e| e.into_inner());
+            call(&c.name, &c.arguments)
+        }
     }
 
     fn failure(&self, f: Failure) -> Reply {
