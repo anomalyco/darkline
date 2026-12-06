@@ -3,17 +3,18 @@
 //! The test keeps what each line of each page should say and checks the edited document's runs
 //! and its text (as reader-core reads it) against that after every step.
 
-use crate::common::{self, AppTest, Ctx};
+use crate::common;
 use reader::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq};
 
 /// Planted in this host, not in the core: a run is set to its text without the last character.
 const BUG: &str = "set-text-drops-last-char";
+const HOST: &str = "session";
 const PAGE_H: f64 = 792.0;
 
 /// The fixture's lines, page by page: font resource, size, baseline (from the page's foot) and
@@ -67,6 +68,24 @@ pub struct State {
     pub redo: Vec<Vec<Vec<String>>>,
     /// How far closing up the space the last paragraph edit left would pull the text below up.
     pub offer: Option<f32>,
+    /// The runs as they were before each step undo can take back, and after each redo can.
+    pub before: Vec<Runs>,
+    pub after: Vec<Runs>,
+    /// The step under way.
+    pub step: Step,
+}
+
+/// What a step began from: the lines and the runs, whether it edits the paragraph, the close-up
+/// it takes; for a replace, the lines as replaced, the matches, those in the paragraph.
+#[derive(Default, Serialize)]
+pub struct Step {
+    pub prev: Vec<Vec<String>>,
+    pub runs: Runs,
+    pub para: bool,
+    pub by: Option<f32>,
+    pub next: Vec<Vec<String>>,
+    pub want: usize,
+    pub in_para: usize,
 }
 
 /// Each page's runs as the session lists them: text and box, exactly.
@@ -77,9 +96,8 @@ pub struct Session {
     edit: *mut ReaderEdit,
     dir: PathBuf,
     bug: bool,
-    /// The runs as they were before each step undo can take back, and after each redo can.
-    before: Vec<Runs>,
-    after: Vec<Runs>,
+    /// Calls so far, naming the copies saved.
+    calls: usize,
 }
 
 // SAFETY: the handles are this trial's alone, used from one thread at a time; the interface
@@ -348,22 +366,225 @@ fn block_text(e: *const ReaderEdit, page: usize, lines: &[ReaderRect]) -> Result
     }
 }
 
+/// What the app is asked: as the actions, the replace with what the paragraph would read as
+/// replaced (so a preview can tell whether it fits).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Call {
+    SetText { page: usize, line: usize, text: String },
+    Replace { query: String, with: String, case: bool, para_now: Option<String> },
+    Undo,
+    Redo,
+    SaveAs { reopen: bool },
+    Save,
+    SetParagraph { text: String },
+    CloseUp,
+}
+
+/// A paragraph edit: down to a line (no paragraph to edit), none found (each block's lines and why),
+/// or the block's text as the edit started, whether its preview said it fits (none: too close to
+/// tell) and overflows, and then the close-up offered, or the refusal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Para {
+    OneLine,
+    NotFound(String),
+    Set { from: String, fit: Option<bool>, overflow: bool, offer: Option<f32> },
+    Refused { from: String, fit: Option<bool>, overflow: bool, why: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Reply {
+    Done,
+    /// The run on the line (none found: nothing set), and what checking the text refused.
+    SetText { run: Option<u32>, refused: u32 },
+    Paragraph(Para),
+    /// The replace's status (and its message), how many it replaced, what it refused (eight at
+    /// most, and how many), and whether the paragraph would fit replaced.
+    Replaced { status: String, why: String, n: u32, kinds: Vec<(u32, u32, u32, u32)>, refused: usize, fit: Option<bool> },
+    /// The saved copy's text as reader-core reads it.
+    Saved(Vec<Vec<String>>),
+}
+
+/// The session as the app shows it: each page's runs (text and box), the edited document's text,
+/// its state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Shown {
+    pub runs: Runs,
+    pub text: Vec<Vec<String>>,
+    pub pages: usize,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+fn set_paragraph(app: &mut Session, text: &str, runs: &Runs) -> Result<Para, Failure> {
+    let page = LINES.len();
+    let (mut found, mut whys) = paragraphs(app.edit, page, None)?;
+    // Grown into the space above the line below, the paragraph reads as one block with it: split
+    // by hand, as a person would.
+    if found.is_empty() && runs[page].len() > 2 {
+        let r = runs[page].last().unwrap().1;
+        (found, whys) = paragraphs(app.edit, page, Some([r[0], r[1]]))?;
+    }
+    let Some(lines) = found.first() else {
+        // Down to a line (a replace emptied words), it's no paragraph: edited as a run.
+        return Ok(if runs[page].len() > 2 { Para::NotFound(format!("{whys:?} {:?}", runs[page])) } else { Para::OneLine });
+    };
+    // Reading mode may tell the paragraph as two blocks: the edit sets the first one's.
+    let from = norm(&block_text(app.edit, page, lines)?);
+    let (fit, overflow) = fits(app.edit, page, lines, text, &runs[page])?;
+    let t = c(text);
+    let (mut close, mut st) = (ReaderCloseUp::default(), ReaderEditState::default());
+    // SAFETY: a live session; `lines` holds its count; out-records of ours.
+    let r = unsafe { reader_edit_set_paragraph(app.edit, page as u32, lines.as_ptr(), lines.len(), t.as_ptr(), READER_GROW_PUSH, 0.0, &mut close, &mut st) };
+    let why = last_error();
+    if r != ReaderStatus::Ok && why.contains("doesn't fit") {
+        return Ok(Para::Refused { from, fit, overflow, why });
+    }
+    status("set-paragraph", r)?;
+    Ok(Para::Set { from, fit, overflow, offer: (close.offered != 0).then_some(close.by) })
+}
+
+pub struct SessionHost;
+
+impl Host for SessionHost {
+    type App = Session;
+    type Action = Call;
+    type Reply = Reply;
+    type Snap = Result<Shown, String>;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Session, Failure> {
+        let dir = common::trial_dir(ctx, "page-text")?;
+        let file = dir.join("doc.pdf");
+        common::ok("tmp", std::fs::write(&file, fixture()))?;
+        let (doc, edit) = open_file(&file)?;
+        Ok(Session { doc, edit, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+    }
+
+    fn act(&self, app: &mut Session, call: Call, _ctx: &HostCtx) -> Result<Reply, Failure> {
+        app.calls += 1;
+        let pages = LINES.len() + 1;
+        let mut st = ReaderEditState::default();
+        Ok(match call {
+            Call::SetParagraph { text } => {
+                let runs = runs_of(app.edit, pages)?;
+                Reply::Paragraph(set_paragraph(app, &text, &runs)?)
+            }
+            Call::CloseUp => {
+                // SAFETY: a live session.
+                status("close-up", unsafe { reader_edit_close_up(app.edit, &mut st) })?;
+                Reply::Done
+            }
+            Call::SetText { page, line, text } => {
+                let Some(index) = run_on(app.edit, page, line)? else { return Ok(Reply::SetText { run: None, refused: 0 }) };
+                let typed = if app.bug && text.chars().count() > 3 { text[..text.char_indices().last().unwrap().0].to_string() } else { text.clone() };
+                let t = c(&typed);
+                let mut set = ReaderTextSetting::default();
+                // SAFETY: a live session; out-records of ours.
+                unsafe {
+                    status("check-text", reader_edit_check_text(app.edit, page as u32, index, t.as_ptr(), &mut set))?;
+                    if set.refused == 0 {
+                        status("set-text", reader_edit_set_text(app.edit, page as u32, index, t.as_ptr(), &mut set, &mut st))?;
+                    }
+                }
+                Reply::SetText { run: Some(index), refused: set.refused }
+            }
+            Call::Replace { query, with, case, para_now } => {
+                // The paragraph's matches are one edit: whether it fits as replaced, judged first.
+                let pp = LINES.len();
+                let runs = runs_of(app.edit, pages)?;
+                let fit = match (paragraphs(app.edit, pp, None)?.0.first(), &para_now) {
+                    (Some(lines), Some(now)) => fits(app.edit, pp, lines, now, &runs[pp])?.0,
+                    _ => None,
+                };
+                let (mut n, mut refused) = (0u32, 0usize);
+                let mut why = [ReaderRefusal::default(); 8];
+                let flags = if case { READER_SEARCH_CASE_SENSITIVE } else { 0 };
+                let (q, w) = (c(&query), c(&with));
+                // SAFETY: a live session; out-records of ours, `why` holding 8.
+                let r = unsafe { reader_edit_replace(app.edit, q.as_ptr(), flags, -1, 0, 0, w.as_ptr(), &mut n, why.as_mut_ptr(), why.len(), &mut refused, &mut st) };
+                let kinds = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
+                Reply::Replaced { status: format!("{r:?}"), why: last_error(), n, kinds, refused, fit }
+            }
+            Call::Undo => {
+                // SAFETY: a live session.
+                status("undo", unsafe { reader_edit_undo(app.edit, &mut st) })?;
+                Reply::Done
+            }
+            Call::Redo => {
+                // SAFETY: a live session.
+                status("redo", unsafe { reader_edit_redo(app.edit, &mut st) })?;
+                Reply::Done
+            }
+            Call::SaveAs { reopen } => {
+                let out = app.dir.join(format!("copy-{}.pdf", app.calls));
+                let path = c(out.to_str().unwrap());
+                let mut rep = ReaderSaveReport::default();
+                // SAFETY: a live session; out-records of ours.
+                status("save-as", unsafe { reader_edit_save_as(app.edit, path.as_ptr(), -1, ptr::null(), &mut rep, &mut st) })?;
+                let mut d = ptr::null_mut();
+                // SAFETY: a document of ours, closed once.
+                let read = unsafe {
+                    status("open-saved", reader_open_path(path.as_ptr(), ptr::null(), 0, &mut d))?;
+                    let t = text_of(d);
+                    reader_close(d);
+                    t?
+                };
+                if reopen {
+                    let (doc, edit) = open_file(&out)?;
+                    // SAFETY: ours, ended and closed once.
+                    unsafe {
+                        reader_edit_end(app.edit);
+                        reader_close(app.doc);
+                    }
+                    (app.doc, app.edit) = (doc, edit);
+                }
+                Reply::Saved(read)
+            }
+            Call::Save => {
+                let mut rep = ReaderSaveReport::default();
+                // SAFETY: a live session opened from a path.
+                status("save", unsafe { reader_edit_save(app.edit, -1, &mut rep, &mut st) })?;
+                Reply::Done
+            }
+        })
+    }
+
+    fn observe(&self, app: &Session, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
+        let shown = (|| {
+            let st = edit_state(app.edit)?;
+            Ok(Shown { runs: runs_of(app.edit, st.page_count as usize)?, text: shown(app.edit)?, pages: st.page_count as usize, can_undo: st.can_undo != 0, can_redo: st.can_redo != 0 })
+        })();
+        Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
+    }
+
+    fn close(&self, app: Session, _ctx: &HostCtx) {
+        // SAFETY: ours, ended and closed once.
+        unsafe {
+            reader_edit_end(app.edit);
+            reader_close(app.doc);
+        }
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+}
+
+fn shown_of(w: &World<'_, State>) -> Result<Shown, Failure> {
+    let shown: Result<Shown, String> = serde_json::from_value(w.snapshot(HOST).cloned().unwrap_or_default()).map_err(|e| Failure::assert("snapshot", e.to_string()))?;
+    shown.map_err(|e| Failure::assert("read-session", e))
+}
+
 /// After a save the session goes on from the saved file: nothing to undo or redo past it.
-fn saved(app: &mut Session, s: &mut State) {
+fn saved(s: &mut State) {
     s.undo.clear();
     s.redo.clear();
     s.offer = None;
-    app.before.clear();
-    app.after.clear();
+    s.before.clear();
+    s.after.clear();
 }
 
 pub struct TextTest;
 
-impl AppTest for TextTest {
-    type App = Session;
-    type Action = Action;
-    type Reply = Value;
+impl Test for TextTest {
     type State = State;
+    type Action = Action;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -375,19 +596,18 @@ impl AppTest for TextTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(&ctx.host, "page-text")?;
-        let file = dir.join("doc.pdf");
-        common::ok("tmp", std::fs::write(&file, fixture()))?;
-        let (doc, edit) = open_file(&file)?;
-        let mut pages: Vec<Vec<String>> = LINES.iter().map(|p| p.iter().map(|l| l.3.to_string()).collect()).collect();
-        pages.push(vec![PARA.join(" "), BELOW.into()]);
-        ctx.state = State { pages, ..Default::default() };
-        Ok(Session { doc, edit, dir, bug: ctx.bug.as_deref() == Some(BUG), before: vec![], after: vec![] })
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, SessionHost)
     }
 
-    fn choices(&self, _app: &Session, ctx: &Ctx<State>) -> Vec<Choice<Action>> {
-        let s = &ctx.state;
+    fn state(&self) -> State {
+        let mut pages: Vec<Vec<String>> = LINES.iter().map(|p| p.iter().map(|l| l.3.to_string()).collect()).collect();
+        pages.push(vec![PARA.join(" "), BELOW.into()]);
+        State { pages, ..Default::default() }
+    }
+
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
+        let s = &*w.state;
         let mut c = Vec::new();
         for (p, lines) in s.pages.iter().enumerate().take(LINES.len()) {
             for (l, now) in lines.iter().enumerate() {
@@ -426,219 +646,161 @@ impl AppTest for TextTest {
         c
     }
 
-    fn act(&self, app: &mut Session, action: Action, ctx: &mut Ctx<State>) -> Result<Value, Failure> {
-        let s = &mut ctx.state;
-        let pages = s.pages.len();
-        let prev = s.pages.clone();
-        let runs = runs_of(app.edit, pages)?;
-        let mut st = ReaderEditState::default();
-        let offer = s.offer.take();
-        let para = matches!(action, Action::SetParagraph { .. } | Action::CloseUp) || matches!(&action, Action::Replace { query, with, case } if replaced(&s.pages[LINES.len()][0], query, with, *case).1 > 0);
-        let reply = match action {
-            Action::SetParagraph { text } => {
-                let page = LINES.len();
-                let (mut found, mut whys) = paragraphs(app.edit, page, None)?;
-                // Grown into the space above the line below, the paragraph reads as one block with
-                // it: split by hand, as a person would.
-                if found.is_empty() && runs[page].len() > 2 {
-                    let r = runs[page].last().unwrap().1;
-                    (found, whys) = paragraphs(app.edit, page, Some([r[0], r[1]]))?;
-                }
-                let Some(lines) = found.first() else {
-                    // Down to a line (a replace emptied words), it's no paragraph: edited as a run.
-                    if runs[page].len() > 2 {
-                        return Err(Failure::assert("paragraph-found", format!("no paragraph on page {page}: {whys:?} {:?}", runs[page])));
-                    }
-                    return Ok(json!("one line"));
-                };
-                // Reading mode may tell the paragraph as two blocks: the edit sets the first one's.
-                let from = norm(&block_text(app.edit, page, lines)?);
-                let whole = norm(&s.pages[page][0]);
-                let Some(at) = whole.find(&from) else {
-                    return Err(Failure::assert("paragraph-text-as-shown", format!("block {from:?} isn't in {whole:?}")));
-                };
-                let whole_now = format!("{}{}{}", &whole[..at], text, &whole[at + from.len()..]);
-                let (fit, overflow) = fits(app.edit, page, lines, &text, &runs[page])?;
-                let t = c(&text);
-                let mut close = ReaderCloseUp::default();
-                // SAFETY: a live session; `lines` holds its count; out-records of ours.
-                let r = unsafe { reader_edit_set_paragraph(app.edit, page as u32, lines.as_ptr(), lines.len(), t.as_ptr(), READER_GROW_PUSH, 0.0, &mut close, &mut st) };
-                let why = last_error();
-                if r != ReaderStatus::Ok && why.contains("doesn't fit") {
-                    if fit == Some(true) {
-                        return Err(Failure::assert("paragraph-refused-with-room", format!("{why} (the preview's overflow {overflow})")));
-                    }
-                    // Too long for where it is: refused, nothing changed.
-                    return Ok(json!({ "refused": why, "overflow": overflow }));
-                }
-                status("set-paragraph", r)?;
-                s.pages[page][0] = whole_now;
-                s.offer = (close.offered != 0).then_some(close.by);
-                json!({ "lines": lines.len(), "close_up": s.offer })
-            }
-            Action::CloseUp => {
-                let by = offer.unwrap();
-                // SAFETY: a live session.
-                status("close-up", unsafe { reader_edit_close_up(app.edit, &mut st) })?;
-                // The line below comes up by what was offered, and only it moves.
-                let page = LINES.len();
-                let now = runs_of(app.edit, pages)?;
-                let (was, is) = (runs[page].last().unwrap(), now[page].last().unwrap());
-                expect_eq!("close-up-keeps-the-line-below", &is.0, &was.0);
-                if ((was.1[1] - is.1[1]) - by).abs() > 0.05 {
-                    return Err(Failure::assert("close-up-moves-it-as-offered", format!("offered {by}, it went from {:?} to {:?}", was.1, is.1)));
-                }
-                json!({ "by": by })
-            }
-            Action::SetText { page, line, text } => {
-                let index = run_on(app.edit, page, line)?.ok_or_else(|| Failure::assert("run-on-its-line", format!("page {page} line {line}: no run there")))?;
-                let typed = if app.bug && text.chars().count() > 3 { text[..text.char_indices().last().unwrap().0].to_string() } else { text.clone() };
-                let t = c(&typed);
-                let mut set = ReaderTextSetting::default();
-                // SAFETY: a live session; out-records of ours.
-                unsafe {
-                    status("check-text", reader_edit_check_text(app.edit, page as u32, index, t.as_ptr(), &mut set))?;
-                    expect_eq!("check-refuses-nothing", set.refused, 0);
-                    status("set-text", reader_edit_set_text(app.edit, page as u32, index, t.as_ptr(), &mut set, &mut st))?;
-                }
-                s.pages[page][line] = text;
-                json!({ "run": index, "substituted": set.substituted })
-            }
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        // The runs as the step began, as the snapshot at quiet shows them.
+        let runs = shown_of(w)?.runs;
+        let s = &mut *w.state;
+        let by = s.offer.take();
+        let pp = LINES.len();
+        let para = matches!(action, Action::SetParagraph { .. } | Action::CloseUp) || matches!(&action, Action::Replace { query, with, case } if replaced(&s.pages[pp][0], query, with, *case).1 > 0);
+        s.step = Step { prev: s.pages.clone(), runs, para, by, ..Step::default() };
+        let call = match action {
+            Action::SetText { page, line, text } => Call::SetText { page, line, text },
             Action::Replace { query, with, case } => {
-                let mut want = 0;
                 let mut next = s.pages.clone();
                 for l in next.iter_mut().flatten() {
                     let (t, n) = replaced(l, &query, &with, case);
                     *l = t;
-                    want += n;
+                    s.step.want += n;
                 }
-                // The paragraph's matches are one edit: whether it fits as replaced, judged first.
-                let pp = LINES.len();
-                let (in_para, para_now) = { let (t, k) = replaced(&s.pages[pp][0], &query, &with, case); (k, t) };
-                let fit = match paragraphs(app.edit, pp, None)?.0.first() {
-                    Some(lines) if in_para > 0 => fits(app.edit, pp, lines, &para_now, &runs[pp])?.0,
-                    _ => None,
-                };
-                let (mut n, mut refused) = (0u32, 0usize);
-                let mut why = [ReaderRefusal::default(); 8];
-                let flags = if case { READER_SEARCH_CASE_SENSITIVE } else { 0 };
-                let (q, w) = (c(&query), c(&with));
-                // SAFETY: a live session; out-records of ours, `why` holding 8.
-                let r = unsafe { reader_edit_replace(app.edit, q.as_ptr(), flags, -1, 0, 0, w.as_ptr(), &mut n, why.as_mut_ptr(), why.len(), &mut refused, &mut st) };
+                let (para_now, in_para) = replaced(&s.pages[pp][0], &query, &with, case);
+                (s.step.next, s.step.in_para) = (next, in_para);
+                Call::Replace { query, with, case, para_now: (in_para > 0).then_some(para_now) }
+            }
+            Action::Undo => {
+                let back = s.undo.pop().unwrap_or_default();
+                s.redo.push(std::mem::replace(&mut s.pages, back));
+                Call::Undo
+            }
+            Action::Redo => {
+                let next = s.redo.pop().unwrap_or_default();
+                s.undo.push(std::mem::replace(&mut s.pages, next));
+                Call::Redo
+            }
+            Action::SaveAs { reopen } => Call::SaveAs { reopen },
+            Action::Save => Call::Save,
+            Action::SetParagraph { text } => Call::SetParagraph { text },
+            Action::CloseUp => Call::CloseUp,
+        };
+        w.send(HOST, call);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let call: Call = sent.decode()?;
+        let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        let now = shown_of(w)?;
+        let s = &mut *w.state;
+        let pp = LINES.len();
+        let step = std::mem::take(&mut s.step);
+        match (call, reply) {
+            (Call::SetText { page, line, text }, Reply::SetText { run, refused }) => {
+                if run.is_none() {
+                    return Err(Failure::assert("run-on-its-line", format!("page {page} line {line}: no run there")));
+                }
+                expect_eq!("check-refuses-nothing", refused, 0);
+                s.pages[page][line] = text;
+            }
+            (Call::Replace { .. }, Reply::Replaced { status, why, n, mut kinds, refused, fit }) => {
+                let (mut next, mut want) = (step.next.clone(), step.want);
                 if want == 0 {
                     // Nothing changed, so no undo step either.
-                    let kinds: Vec<_> = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
-                    if r != ReaderStatus::InvalidArgument {
-                        return Err(Failure::assert("replace-without-a-match-refused", format!("{r:?}: replaced {n}, refused {kinds:?}; the text now {:?}", shown(app.edit)?)));
+                    if status != format!("{:?}", ReaderStatus::InvalidArgument) {
+                        return Err(Failure::assert("replace-without-a-match-refused", format!("{status}: replaced {n}, refused {kinds:?}; the text now {:?}", now.text)));
                     }
-                    return Ok(json!({ "matches": 0 }));
+                    return Ok(());
                 }
-                status("replace", r)?;
-                let mut kinds: Vec<_> = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
+                if status != format!("{:?}", ReaderStatus::Ok) {
+                    return Err(Failure::assert("replace", format!("{status}: {why}")));
+                }
                 // Refused for room (the paragraph's every match), where it's too long to fit.
-                if refused == in_para && kinds.iter().all(|k| k.0 as usize == pp && k.3 == READER_REFUSED_OTHER) && in_para > 0 {
+                if refused == step.in_para && kinds.iter().all(|k| k.0 as usize == pp && k.3 == READER_REFUSED_OTHER) && step.in_para > 0 {
                     if fit == Some(true) {
                         return Err(Failure::assert("replace-refused-with-room", format!("{kinds:?}")));
                     }
-                    next[pp][0] = s.pages[pp][0].clone();
-                    want -= in_para;
+                    next[pp][0] = step.prev[pp][0].clone();
+                    want -= step.in_para;
                     kinds.clear();
                 }
                 expect_eq!("replace-refuses-nothing", kinds, Vec::<(u32, u32, u32, u32)>::new());
                 expect_eq!("replace-count", n as usize, want);
                 s.pages = next;
-                json!({ "replaced": n })
             }
-            Action::Undo => {
-                // SAFETY: a live session.
-                status("undo", unsafe { reader_edit_undo(app.edit, &mut st) })?;
-                let back = s.undo.pop().unwrap();
-                s.redo.push(std::mem::replace(&mut s.pages, back));
-                let was = app.before.pop().unwrap();
-                expect_eq!("undo-restores-runs-exactly", runs_of(app.edit, pages)?, was);
-                app.after.push(runs);
-                return Ok(json!("undone"));
-            }
-            Action::Redo => {
-                // SAFETY: a live session.
-                status("redo", unsafe { reader_edit_redo(app.edit, &mut st) })?;
-                let next = s.redo.pop().unwrap();
-                s.undo.push(std::mem::replace(&mut s.pages, next));
-                let was = app.after.pop().unwrap();
-                expect_eq!("redo-restores-runs-exactly", runs_of(app.edit, pages)?, was);
-                app.before.push(runs);
-                return Ok(json!("redone"));
-            }
-            Action::SaveAs { reopen } => {
-                let out = app.dir.join(format!("copy-{}.pdf", ctx.step));
-                let path = c(out.to_str().unwrap());
-                let mut rep = ReaderSaveReport::default();
-                // SAFETY: a live session; out-records of ours.
-                status("save-as", unsafe { reader_edit_save_as(app.edit, path.as_ptr(), -1, ptr::null(), &mut rep, &mut st) })?;
-                let mut d = ptr::null_mut();
-                // SAFETY: a document of ours, closed once.
-                let read = unsafe {
-                    status("open-saved", reader_open_path(path.as_ptr(), ptr::null(), 0, &mut d))?;
-                    let t = text_of(d);
-                    reader_close(d);
-                    t?
+            (Call::SetParagraph { text }, Reply::Paragraph(p)) => {
+                let (from, fit, overflow, offer, refused) = match p {
+                    Para::OneLine => return Ok(()),
+                    Para::NotFound(whys) => return Err(Failure::assert("paragraph-found", format!("no paragraph on page {pp}: {whys}"))),
+                    Para::Set { from, fit, overflow, offer } => (from, fit, overflow, offer, None),
+                    Para::Refused { from, fit, overflow, why } => (from, fit, overflow, None, Some(why)),
                 };
-                expect_eq!("saved-copy-reads-back", shaped(read), expected(&s.pages));
-                if reopen {
-                    let (doc, edit) = open_file(&out)?;
-                    // SAFETY: ours, ended and closed once.
-                    unsafe {
-                        reader_edit_end(app.edit);
-                        reader_close(app.doc);
+                let whole = norm(&step.prev[pp][0]);
+                let Some(at) = whole.find(&from) else {
+                    return Err(Failure::assert("paragraph-text-as-shown", format!("block {from:?} isn't in {whole:?}")));
+                };
+                if let Some(why) = refused {
+                    if fit == Some(true) {
+                        return Err(Failure::assert("paragraph-refused-with-room", format!("{why} (the preview's overflow {overflow})")));
                     }
-                    (app.doc, app.edit) = (doc, edit);
+                    // Too long for where it is: refused, nothing changed.
+                    return Ok(());
                 }
-                saved(app, s);
-                return Ok(json!({ "incremental": rep.incremental, "kept_text": rep.kept_text, "reopened": reopen }));
+                s.pages[pp][0] = format!("{}{}{}", &whole[..at], text, &whole[at + from.len()..]);
+                s.offer = offer;
             }
-            Action::Save => {
-                let mut rep = ReaderSaveReport::default();
-                // SAFETY: a live session opened from a path.
-                status("save", unsafe { reader_edit_save(app.edit, -1, &mut rep, &mut st) })?;
-                saved(app, s);
-                return Ok(json!({ "incremental": rep.incremental, "kept_text": rep.kept_text }));
+            (Call::CloseUp, Reply::Done) => {
+                // The line below comes up by what was offered, and only it moves.
+                let by = step.by.unwrap_or_default();
+                let (was, is) = (step.runs[pp].last().cloned().unwrap_or_default(), now.runs[pp].last().cloned().unwrap_or_default());
+                expect_eq!("close-up-keeps-the-line-below", &is.0, &was.0);
+                if ((was.1[1] - is.1[1]) - by).abs() > 0.05 {
+                    return Err(Failure::assert("close-up-moves-it-as-offered", format!("offered {by}, it went from {:?} to {:?}", was.1, is.1)));
+                }
             }
-        };
-        untouched(&prev, &s.pages, para, &runs, &runs_of(app.edit, pages)?)?;
-        s.undo.push(prev);
+            (Call::Undo, _) => {
+                let was = s.before.pop().unwrap_or_default();
+                expect_eq!("undo-restores-runs-exactly", now.runs, was);
+                s.after.push(step.runs);
+                return Ok(());
+            }
+            (Call::Redo, _) => {
+                let was = s.after.pop().unwrap_or_default();
+                expect_eq!("redo-restores-runs-exactly", now.runs, was);
+                s.before.push(step.runs);
+                return Ok(());
+            }
+            (Call::SaveAs { .. }, Reply::Saved(read)) => {
+                expect_eq!("saved-copy-reads-back", shaped(read), expected(&s.pages));
+                saved(s);
+                return Ok(());
+            }
+            (Call::Save, _) => {
+                saved(s);
+                return Ok(());
+            }
+            (call, reply) => return Err(Failure::assert("reply", format!("{reply:?} to {call:?}"))),
+        }
+        untouched(&step.prev, &s.pages, step.para, &step.runs, &now.runs)?;
+        s.undo.push(step.prev);
         s.redo.clear();
-        app.before.push(runs);
-        app.after.clear();
-        Ok(reply)
-    }
-
-    fn check(&self, app: &Session, ctx: &Ctx<State>) -> Result<(), Failure> {
-        let s = &ctx.state;
-        let want = expected(&s.pages);
-        let runs = runs_of(app.edit, s.pages.len())?.into_iter().map(|p| p.into_iter().map(|r| norm(&r.0)).filter(|t| !t.is_empty()).collect()).collect();
-        expect_eq!("runs-read-as-typed", shaped(runs), want);
-        expect_eq!("document-text", shaped(shown(app.edit)?), want);
-        let st = edit_state(app.edit)?;
-        expect_eq!("page-count", st.page_count as usize, s.pages.len());
-        expect_eq!("can-undo", st.can_undo != 0, !s.undo.is_empty());
-        expect_eq!("can-redo", st.can_redo != 0, !s.redo.is_empty());
+        s.before.push(step.runs);
+        s.after.clear();
         Ok(())
     }
 
-    fn observe(&self, app: &Session) -> Value {
-        json!({ "text": shown(app.edit).ok(), "state": edit_state(app.edit).ok().map(|s| json!({ "can_undo": s.can_undo, "can_redo": s.can_redo, "unsaved": s.unsaved })) })
-    }
-
-    fn close(&self, app: Session) {
-        // SAFETY: ours, ended and closed once.
-        unsafe {
-            reader_edit_end(app.edit);
-            reader_close(app.doc);
-        }
-        let _ = std::fs::remove_dir_all(&app.dir);
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let s = &*w.state;
+        let now = shown_of(w)?;
+        let want = expected(&s.pages);
+        let runs = now.runs.into_iter().map(|p| p.into_iter().map(|r| norm(&r.0)).filter(|t| !t.is_empty()).collect()).collect();
+        expect_eq!("runs-read-as-typed", shaped(runs), want);
+        expect_eq!("document-text", shaped(now.text), want);
+        expect_eq!("page-count", now.pages, s.pages.len());
+        expect_eq!("can-undo", now.can_undo, !s.undo.is_empty());
+        expect_eq!("can-redo", now.can_redo, !s.redo.is_empty());
+        Ok(())
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(TextTest)]
+    vec![Box::new(TextTest)]
 }
