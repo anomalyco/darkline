@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
 
-use crate::common;
+use crate::common::{self, AppTest, Ctx};
 
 /// Planted in this host, not in the core: a kill drops the journal first, as if the app
 /// discarded on its way out. Proves the checks can fail.
@@ -228,7 +228,7 @@ fn placed(got: ReaderRect, want: &[f32]) -> bool {
 
 pub struct MobileTest;
 
-impl Test for MobileTest {
+impl AppTest for MobileTest {
     type App = Phone;
     type Action = Action;
     type Reply = Value;
@@ -240,8 +240,7 @@ impl Test for MobileTest {
             description: Some("The phones' edit session over the C interface: pages, markups, undo/redo, saves, and a kill recovered from the journal".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -486,5 +485,5 @@ impl Test for MobileTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(MobileTest)]
+    vec![common::test(MobileTest)]
 }

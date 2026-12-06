@@ -3,14 +3,14 @@
 //! The test keeps what each line of each page should say and checks the edited document's runs
 //! and its text (as reader-core reads it) against that after every step.
 
-use crate::common;
+use crate::common::{self, AppTest, Ctx};
 use reader::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
 
 /// Planted in this host, not in the core: a run is set to its text without the last character.
 const BUG: &str = "set-text-drops-last-char";
@@ -359,7 +359,7 @@ fn saved(app: &mut Session, s: &mut State) {
 
 pub struct TextTest;
 
-impl Test for TextTest {
+impl AppTest for TextTest {
     type App = Session;
     type Action = Action;
     type Reply = Value;
@@ -371,8 +371,7 @@ impl Test for TextTest {
             description: Some("Page text edits through the C interface: runs set, find and replace, undo/redo, saves reopened".into()),
             max_steps: Some(20),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -641,5 +640,5 @@ impl Test for TextTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(TextTest)]
+    vec![common::test(TextTest)]
 }

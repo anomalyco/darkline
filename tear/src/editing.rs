@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tear_host::{expect_eq, Choice, Ctx, ErasedTest, Failure, Test, TestInfo};
-use crate::common;
+use tear_host::{expect_eq, Choice, ErasedTest, Failure, TestInfo};
+use crate::common::{self, AppTest, Ctx};
 
 /// Planted in this host, not in the core: Undo undoes two steps. Proves the checks can fail.
 const BUG: &str = "double-undo";
@@ -98,7 +98,7 @@ fn set_pages(doc: &mut EditDoc, picks: Vec<Pick>) -> Result<(), Failure> {
 
 pub struct EditingTest;
 
-impl Test for EditingTest {
+impl AppTest for EditingTest {
     type App = Session;
     type Action = Action;
     type Reply = Value;
@@ -110,8 +110,7 @@ impl Test for EditingTest {
             description: Some("The editing session: pages, highlights, undo/redo, saves and journal recovery".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -285,5 +284,5 @@ impl Test for EditingTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(EditingTest)]
+    vec![common::test(EditingTest)]
 }

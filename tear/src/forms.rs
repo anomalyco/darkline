@@ -6,7 +6,7 @@
 //! every step the session's fields, the fields of what saving would write (read by the editor and
 //! by the inspector), radio exclusivity and the widgets' appearances are checked against the model.
 
-use crate::common;
+use crate::common::{self, AppTest, Ctx};
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
 use reader_ops::edit::forms::{self, Kind, Value};
@@ -20,7 +20,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
 
 /// Planted in this host, not in the core: choosing another radio button leaves the one that was
 /// on showing on. Proves the exclusivity checks can fail.
@@ -479,7 +479,7 @@ fn values_for(s: &State, name: &str) -> Vec<Value> {
 
 pub struct FormsTest;
 
-impl Test for FormsTest {
+impl AppTest for FormsTest {
     type App = Session;
     type Action = Action;
     type Reply = Json;
@@ -491,8 +491,7 @@ impl Test for FormsTest {
             description: Some("Form filling: values, radio exclusivity and appearances through undo/redo, page edits, an inserted copy, saves, reopening and journal recovery".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -730,5 +729,5 @@ impl Test for FormsTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(FormsTest)]
+    vec![common::test(FormsTest)]
 }

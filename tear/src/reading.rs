@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use tear_host::{expect_eq, g, Choice, Ctx, ErasedTest, Failure, GenDesc, Test, TestInfo};
-use crate::common;
+use tear_host::{expect_eq, g, Choice, ErasedTest, Failure, GenDesc, TestInfo};
+use crate::common::{self, AppTest, Ctx};
 
 /// Planted in this host, not in the core: a search stopped by a cancel from its own callback
 /// hands back the pages it delivered as if they were all.
@@ -605,7 +605,7 @@ fn variant(name: &str, fields: Vec<(&str, GenDesc)>) -> GenDesc {
 
 pub struct ReadingTest;
 
-impl Test for ReadingTest {
+impl AppTest for ReadingTest {
     type App = Shelf;
     type Action = Action;
     type Reply = Value;
@@ -617,8 +617,8 @@ impl Test for ReadingTest {
             description: Some("Reading one shared document from several threads: sizes, text, search, outline, selection, renders, cancels".into()),
             max_steps: Some(20),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: Some(3),
+            concurrency: Some(3),
+            ..Default::default()
         }
     }
 
@@ -712,5 +712,5 @@ impl Test for ReadingTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(ReadingTest)]
+    vec![common::test(ReadingTest)]
 }

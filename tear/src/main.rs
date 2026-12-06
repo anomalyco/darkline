@@ -7,13 +7,13 @@
 //! selection reads pages of corpus/udhr_ar.pdf and attention.pdf (scripts/fetch-corpus.sh, in every
 //! checkout's corpus; READER_CORPUS for another folder) and fails without them.
 //!
-//! Build (agent-tools drives the CLI's mcp server: build it into the same target folder), then run
+//! Run with tear/run.sh, which builds this host and the CLI's mcp server agent-tools drives into
+//! one target folder and runs tear test on it with the tear CLI from tear-host's pinned revision
 //! (on the M4 through scripts/m4-run.sh):
-//!   cargo build --release -p reader-cli && cargo build --release --manifest-path tear/Cargo.toml
-//!   tear test --host target/release/reader-tear --runs 1000           # every test (the suite's count)
-//!   tear test --host target/release/reader-tear --test editing --plant-bug
-//!   tear test --host target/release/reader-tear --test editing --replay tpbt1_…
-//! The tear CLI: cargo install --locked --git ssh://git@github.com/anomalyco/tear tear-cli.
+//!   tear/run.sh --runs 1000                 # every test, the suite's count (~10 min on the M4)
+//!   tear/run.sh --test editing --runs 1000 --time 8m
+//!   tear/run.sh --test editing --plant-bug
+//!   tear/run.sh --test editing --replay tpbt1_…
 
 mod agent_tools;
 mod common;

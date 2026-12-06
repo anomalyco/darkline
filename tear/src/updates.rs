@@ -28,7 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use state::{Available, Core, Off, Phase, Plan, Restart, StagedUpdate, Status, UpdateNow};
 use std::collections::{BTreeMap, BTreeSet};
-use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
+use crate::common::{self, AppTest, Ctx};
+use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
 
 /// Planted in this host, not in the app: a switch offered is taken as if confirmed. Proves the
 /// consent checks can fail.
@@ -216,7 +217,7 @@ fn finished(app: &mut Updater, s: &State, result: Result<Phase, String>, restart
 
 pub struct UpdatesTest;
 
-impl Test for UpdatesTest {
+impl AppTest for UpdatesTest {
     type App = Updater;
     type Action = Action;
     type Reply = Value;
@@ -228,8 +229,7 @@ impl Test for UpdatesTest {
             description: Some("The desktop updater's decisions: releases on two channels, checks, downloads, settings, Update now, switches, restarts and quits".into()),
             max_steps: Some(32),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -505,5 +505,5 @@ impl Test for UpdatesTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(UpdatesTest)]
+    vec![common::test(UpdatesTest)]
 }

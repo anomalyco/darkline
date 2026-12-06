@@ -11,7 +11,7 @@
 //! end says which way its line reads; a long press holds the character under it; select all runs
 //! from the first character to the last; a cleared selection selects nothing.
 
-use crate::common;
+use crate::common::{self, AppTest, Ctx};
 use reader::*;
 use reader_core::{Document, Point, TextPage};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, OnceLock};
-use tear_host::{Choice, Ctx, ErasedTest, Failure, GenDesc, Test, TestInfo, expect_eq, g};
+use tear_host::{Choice, ErasedTest, Failure, GenDesc, TestInfo, expect_eq, g};
 
 /// Planted in this host, not in the core: a handle's drag keeps moving the end it began on after
 /// the ends cross, as the iPhone app did (#60), so every move re-anchors at the finger's last point.
@@ -300,7 +300,7 @@ fn variant(name: &str, fields: Vec<(&str, GenDesc)>) -> GenDesc {
     g::object([(name, g::object(fields))])
 }
 
-impl Test for SelectionTest {
+impl AppTest for SelectionTest {
     type App = Session;
     type Action = Action;
     type Reply = Value;
@@ -312,8 +312,7 @@ impl Test for SelectionTest {
             description: Some("Text selection through the C interface on Hebrew, Arabic, two-column and English pages: presses, carets, handle drags past the other end, select all, clear".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -444,5 +443,5 @@ impl Test for SelectionTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(SelectionTest)]
+    vec![common::test(SelectionTest)]
 }

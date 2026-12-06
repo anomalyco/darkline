@@ -10,7 +10,7 @@
 #[allow(dead_code, clippy::all)]
 mod escl_fake;
 
-use crate::common;
+use crate::common::{self, AppTest, Ctx};
 use reader::{
     READER_PAGE_SIZES_EXACT, ReaderEdit, ReaderEditState, ReaderScan, ReaderScanPageInfo, ReaderScanWord, ReaderSize, ReaderStatus, reader_close, reader_edit_begin, reader_edit_document,
     reader_edit_end, reader_edit_insert_scan, reader_edit_recover, reader_edit_recoverable, reader_edit_redo, reader_edit_save, reader_edit_state, reader_edit_undo, reader_last_error,
@@ -24,7 +24,7 @@ use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
 
 /// Planted in this host, not in the core: a run that ends in an error loses the pages it handed
 /// over. Proves the checks can fail.
@@ -299,7 +299,7 @@ fn listing(id: DeviceId, uuid: String) -> DeviceInfo {
 
 pub struct ScanTest;
 
-impl Test for ScanTest {
+impl AppTest for ScanTest {
     type App = App;
     type Action = Action;
     type Reply = Value;
@@ -311,8 +311,7 @@ impl Test for ScanTest {
             description: Some("Scanning: the fake eSCL scanner's runs and paper problems, the scan draft across restarts, and its pages into a document as one undo step".into()),
             max_steps: Some(28),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -619,5 +618,5 @@ impl Test for ScanTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(ScanTest)]
+    vec![common::test(ScanTest)]
 }

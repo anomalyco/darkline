@@ -5,7 +5,7 @@
 //! hold (page by page: width, rotation, markups, the secret text; the form's value) and the bytes
 //! of every file it expects to stay as they are, and checks each reply and the folder against them.
 
-use crate::common;
+use crate::common::{self, AppTest, Ctx};
 use reader_ops::Bytes;
 use reader_ops::edit::{self, EditDoc, annots, forms};
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
-use tear_host::{Choice, Ctx, ErasedTest, Failure, Test, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
 
 /// Planted in this host, not in the core: a copy is written over the file instead (in_place).
 const BUG: &str = "copy-written-in-place";
@@ -365,7 +365,7 @@ fn write_call(app: &mut Session, ctx: &mut Ctx<State>, tool: &str, mut args: Val
 
 pub struct AgentToolsTest;
 
-impl Test for AgentToolsTest {
+impl AppTest for AgentToolsTest {
     type App = Session;
     type Action = Action;
     type Reply = Value;
@@ -377,8 +377,7 @@ impl Test for AgentToolsTest {
             description: Some("The document tools over the CLI's mcp server on a file: page edits, markups, forms, redaction, info and export, written in place, as copies, dry or refused".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -611,5 +610,5 @@ impl Test for AgentToolsTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(AgentToolsTest)]
+    vec![common::test(AgentToolsTest)]
 }

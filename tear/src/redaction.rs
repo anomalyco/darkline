@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tear_host::{expect_eq, Choice, Ctx, ErasedTest, Failure, Test, TestInfo};
-use crate::common::{self, ok};
+use tear_host::{expect_eq, Choice, ErasedTest, Failure, TestInfo};
+use crate::common::{self, ok, AppTest, Ctx};
 
 /// Planted in this host, not in the core: the areas cover only the left part of what was found.
 const BUG: &str = "shrunk-area";
@@ -377,7 +377,7 @@ fn applies(a: &Action, s: &State) -> bool {
 
 pub struct RedactionTest;
 
-impl Test for RedactionTest {
+impl AppTest for RedactionTest {
     type App = Session;
     type Action = Action;
     type Reply = Value;
@@ -389,8 +389,7 @@ impl Test for RedactionTest {
             description: Some("Redaction by term and by area, with page edits, undo/redo and saves: the words go from everywhere, the rest stays".into()),
             max_steps: Some(20),
             bug: Some(BUG.into()),
-            services: None,
-            rounds: None,
+            ..Default::default()
         }
     }
 
@@ -537,5 +536,5 @@ impl Test for RedactionTest {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(RedactionTest)]
+    vec![common::test(RedactionTest)]
 }
