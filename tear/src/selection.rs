@@ -11,20 +11,21 @@
 //! end says which way its line reads; a long press holds the character under it; select all runs
 //! from the first character to the last; a cleared selection selects nothing.
 
-use crate::common::{self, AppTest, Ctx};
+use crate::common;
 use reader::*;
 use reader_core::{Document, Point, TextPage};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::ffi::{CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, OnceLock};
-use tear_host::{Choice, ErasedTest, Failure, GenDesc, TestInfo, expect_eq, g};
+use tear_host::{Choice, ErasedTest, Failure, GenDesc, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq, g};
 
 /// Planted in this host, not in the core: a handle's drag keeps moving the end it began on after
 /// the ends cross, as the iPhone app did (#60), so every move re-anchors at the finger's last point.
 const BUG: &str = "drag-moves-first-end";
+const HOST: &str = "phone";
 
 /// The corpus pages (0-based) after the two written here: Arabic prose with a Latin word in it, an
 /// Arabic article with numbered paragraphs, an English paper's first. Files on the fetch script's
@@ -68,11 +69,7 @@ struct Held {
 pub struct Session {
     doc: *mut ReaderDocument,
     sel: *mut ReaderSelection,
-    /// The same file, read by the core: the oracle's text pages.
-    pages: Vec<Arc<TextPage>>,
     held: Option<Held>,
-    /// A press is still down (a drag extends it).
-    pressing: bool,
     bug: bool,
     _dir: PathBuf,
 }
@@ -216,11 +213,63 @@ fn norm(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '\u{AD}').collect()
 }
 
+/// The core's own text pages of the test's document, read once: the oracle.
+fn oracle() -> Result<&'static [Arc<TextPage>], Failure> {
+    static PAGES: OnceLock<Result<Vec<Arc<TextPage>>, String>> = OnceLock::new();
+    let read = PAGES.get_or_init(|| {
+        let bytes = fixture().map_err(|f| f.message)?.to_vec();
+        let core = Document::from_bytes(bytes, None).map_err(|e| e.to_string())?;
+        (0..core.page_count()).map(|p| core.text_page(p).map_err(|e| e.to_string())).collect()
+    });
+    read.as_deref().map_err(|e| Failure::assert("oracle", e.clone()))
+}
+
+/// Where a finger at `spot` of word `word` of `page` (counted round) is, page space.
+fn point(pages: &[Arc<TextPage>], page: usize, word: usize, spot: usize) -> (usize, Point) {
+    let page = page % pages.len();
+    (page, spot_point(&pages[page], word, spot))
+}
+
+/// What the app is told: a press (word, line or a pointer's caret) or the finger moved after it, a
+/// handle taken and moved, let go, select all, clear.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Call {
+    Start { page: usize, x: f32, y: f32, granularity: u32 },
+    Extend { page: usize, x: f32, y: f32 },
+    Grab { end: usize },
+    Drag { page: usize, x: f32, y: f32 },
+    Release,
+    All,
+    Clear,
+}
+
+/// A selection's ends and which way each one's line reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Range {
+    pub start: Caret,
+    pub end: Caret,
+    pub start_rtl: u32,
+    pub end_rtl: u32,
+}
+
+/// The selection as the apps show it: its range, its highlight (page, first character, end), its text.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Shown {
+    pub range: Option<Range>,
+    pub hits: Vec<(usize, usize, usize)>,
+    pub text: String,
+}
+
 impl Session {
-    fn range(&self) -> Option<ReaderSelectionRange> {
+    fn range(&self) -> Option<Range> {
         let mut r = ReaderSelectionRange::default();
         // SAFETY: this trial's selection.
-        (unsafe { reader_selection_range(self.sel, &mut r) } == 1).then_some(r)
+        (unsafe { reader_selection_range(self.sel, &mut r) } == 1).then_some(Range {
+            start: Caret { page: r.start_page as usize, index: r.start_index as usize },
+            end: Caret { page: r.end_page as usize, index: r.end_index as usize },
+            start_rtl: r.start_rtl,
+            end_rtl: r.end_rtl,
+        })
     }
 
     fn text(&self) -> Result<String, Failure> {
@@ -241,7 +290,7 @@ impl Session {
         let mut h = ptr::null_mut();
         // SAFETY: this trial's selection; the search handle is read, then freed.
         unsafe {
-            status("selection-rects", reader_selection_rects(self.sel, 0, self.pages.len() as u32, &mut h))?;
+            status("selection-rects", reader_selection_rects(self.sel, 0, reader_page_count(self.doc), &mut h))?;
             let mut n = 0;
             let p = reader_search_hits(h, &mut n);
             let out = if p.is_null() { vec![] } else { std::slice::from_raw_parts(p, n).iter().map(|x| (x.page as usize, x.start as usize, x.end as usize)).collect() };
@@ -249,21 +298,16 @@ impl Session {
             Ok(out)
         }
     }
-
-    fn point(&self, page: usize, word: usize, spot: usize) -> (usize, Point) {
-        let page = page % self.pages.len();
-        (page, spot_point(&self.pages[page], word, spot))
-    }
 }
 
-/// What every step leaves true of the selection.
-fn invariants(app: &Session) -> Result<Value, Failure> {
-    let Some(r) = app.range() else {
-        expect_eq!("nothing-highlighted", app.hits()?, Vec::<(usize, usize, usize)>::new());
-        expect_eq!("no-text", app.text()?, String::new());
-        return Ok(Value::Null);
+/// What every step leaves true of the selection, against the core's text pages.
+fn invariants(pages: &[Arc<TextPage>], shown: &Shown) -> Result<(), Failure> {
+    let Some(r) = shown.range else {
+        expect_eq!("nothing-highlighted", &shown.hits, &Vec::<(usize, usize, usize)>::new());
+        expect_eq!("no-text", &shown.text, &String::new());
+        return Ok(());
     };
-    let (a, b) = (Caret { page: r.start_page as usize, index: r.start_index as usize }, Caret { page: r.end_page as usize, index: r.end_index as usize });
+    let (a, b) = (r.start, r.end);
     if (a.page, a.index) >= (b.page, b.index) {
         return Err(Failure::assert("runs-forward", format!("{a:?} to {b:?}")));
     }
@@ -271,27 +315,99 @@ fn invariants(app: &Session) -> Result<Value, Failure> {
     let mut want = Vec::new();
     let mut chars = String::new();
     for p in a.page..=b.page {
-        let n = app.pages[p].chars.len();
+        let n = pages.get(p).map_or(0, |tp| tp.chars.len());
         let lo = if p == a.page { a.index } else { 0 };
         let hi = if p == b.page { b.index } else { n };
-        if lo > n || hi > n {
+        if p >= pages.len() || lo > n || hi > n {
             return Err(Failure::assert("ends-on-the-page", format!("{a:?} to {b:?}, page {p} has {n}")));
         }
         if lo < hi {
             want.push((p, lo, hi));
-            chars.extend(app.pages[p].chars[lo..hi].iter().map(|c| c.c));
+            chars.extend(pages[p].chars[lo..hi].iter().map(|c| c.c));
         }
     }
-    expect_eq!("contiguous", app.hits()?, want);
-    expect_eq!("text-between-ends", norm(&app.text()?), norm(&chars));
+    expect_eq!("contiguous", &shown.hits, &want);
+    expect_eq!("text-between-ends", norm(&shown.text), norm(&chars));
     // Each end says which way its line reads, where its letters settle it.
-    if let Some(rtl) = reads_rtl(&app.pages[a.page], a.index) {
+    if let Some(rtl) = reads_rtl(&pages[a.page], a.index) {
         expect_eq!("start-direction", r.start_rtl, rtl as u32);
     }
-    if let Some(rtl) = reads_rtl(&app.pages[b.page], b.index.saturating_sub(1)) {
+    if let Some(rtl) = reads_rtl(&pages[b.page], b.index.saturating_sub(1)) {
         expect_eq!("end-direction", r.end_rtl, rtl as u32);
     }
-    Ok(json!({ "from": [a.page, a.index], "to": [b.page, b.index], "rtl": [r.start_rtl, r.end_rtl] }))
+    Ok(())
+}
+
+pub struct PhoneHost;
+
+impl Host for PhoneHost {
+    type App = Session;
+    type Action = Call;
+    type Reply = ();
+    type Snap = Result<Shown, String>;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Session, Failure> {
+        let bytes = fixture()?;
+        let dir = common::trial_dir(ctx, "selection")?;
+        let file = dir.join("pages.pdf");
+        common::ok("tmp", std::fs::write(&file, bytes))?;
+        let c = CString::new(file.to_str().unwrap_or_default()).map_err(|e| Failure::assert("path", e.to_string()))?;
+        let (mut doc, mut sel) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: a path and out-pointers; the handles are freed when the session drops.
+        unsafe {
+            status("open", reader_open_path(c.as_ptr(), ptr::null(), 0, &mut doc))?;
+            status("selection-new", reader_selection_new(doc, &mut sel))?;
+        }
+        Ok(Session { doc, sel, held: None, bug: ctx.bug.as_deref() == Some(BUG), _dir: dir })
+    }
+
+    fn act(&self, app: &mut Session, call: Call, _ctx: &HostCtx) -> Result<(), Failure> {
+        let sel = app.sel;
+        match call {
+            // SAFETY (each call): this trial's selection.
+            Call::Start { page, x, y, granularity } => status("press", unsafe { reader_selection_start(sel, page as u32, x, y, granularity) })?,
+            Call::Extend { page, x, y } => status("extend", unsafe { reader_selection_extend(sel, page as u32, x, y) })?,
+            Call::Grab { end } => {
+                let r = app.range().ok_or_else(|| Failure::assert("grab", "no selection to grab"))?;
+                let moving = if end == 0 { READER_SELECTION_START } else { READER_SELECTION_END };
+                app.held = Some(Held { fixed: if end == 0 { r.end } else { r.start }, moving });
+            }
+            Call::Drag { page, x, y } => {
+                let now = app.range();
+                let bug = app.bug;
+                let held = app.held.as_mut().ok_or_else(|| Failure::assert("drag", "no handle held"))?;
+                // As the apps: the end that isn't the one staying moves (past it the ends swap, and
+                // the finger holds the end that was the other); the planted bug keeps the first.
+                if !bug {
+                    held.moving = if now.map(|r| r.start) == Some(held.fixed) { READER_SELECTION_END } else { READER_SELECTION_START };
+                }
+                let moving = held.moving;
+                status("drag", unsafe { reader_selection_move(sel, moving, page as u32, x, y) })?;
+            }
+            Call::Release => app.held = None,
+            Call::All => status("all", unsafe { reader_selection_all(sel) })?,
+            Call::Clear => unsafe { reader_selection_clear(sel) },
+        }
+        Ok(())
+    }
+
+    fn observe(&self, app: &Session, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
+        let shown = (|| Ok(Shown { range: app.range(), hits: app.hits()?, text: app.text()? }))();
+        Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
+    }
+}
+
+/// What the person is doing: a press still down (a move extends it), a handle held (and the end
+/// that stays).
+#[derive(Default, Serialize)]
+pub struct State {
+    pub pressing: bool,
+    pub held: Option<Caret>,
+}
+
+fn shown_of(w: &World<'_, State>) -> Result<Shown, Failure> {
+    let shown: Result<Shown, String> = serde_json::from_value(w.snapshot(HOST).cloned().unwrap_or_default()).map_err(|e| Failure::assert("snapshot", e.to_string()))?;
+    shown.map_err(|e| Failure::assert("read-selection", e))
 }
 
 pub struct SelectionTest;
@@ -300,11 +416,9 @@ fn variant(name: &str, fields: Vec<(&str, GenDesc)>) -> GenDesc {
     g::object([(name, g::object(fields))])
 }
 
-impl AppTest for SelectionTest {
-    type App = Session;
+impl Test for SelectionTest {
+    type State = State;
     type Action = Action;
-    type Reply = Value;
-    type State = ();
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -316,27 +430,19 @@ impl AppTest for SelectionTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<()>) -> Result<Session, Failure> {
-        let bytes = fixture()?;
-        let dir = common::trial_dir(&ctx.host, "selection")?;
-        let file = dir.join("pages.pdf");
-        common::ok("tmp", std::fs::write(&file, bytes))?;
-        let core = common::ok("core-open", Document::open(&file))?;
-        let pages = (0..core.page_count()).map(|p| common::ok("text-page", core.text_page(p))).collect::<Result<Vec<_>, _>>()?;
-        let c = CString::new(file.to_str().unwrap_or_default()).map_err(|e| Failure::assert("path", e.to_string()))?;
-        let (mut doc, mut sel) = (ptr::null_mut(), ptr::null_mut());
-        // SAFETY: a path and out-pointers; the handles are freed when the session drops.
-        unsafe {
-            status("open", reader_open_path(c.as_ptr(), ptr::null(), 0, &mut doc))?;
-            status("selection-new", reader_selection_new(doc, &mut sel))?;
-        }
-        Ok(Session { doc, sel, pages, held: None, pressing: false, bug: ctx.bug.as_deref() == Some(BUG), _dir: dir })
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, PhoneHost)
     }
 
-    fn choices(&self, app: &Session, _ctx: &Ctx<()>) -> Vec<Choice<Action>> {
-        let at = || vec![("page", g::int(0, app.pages.len() as i64 - 1)), ("word", g::int(0, 400)), ("spot", g::int(0, SPOTS - 1))];
+    fn state(&self) -> State {
+        State::default()
+    }
+
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
+        let n = oracle().map_or(1, |p| p.len().max(1));
+        let at = || vec![("page", g::int(0, n as i64 - 1)), ("word", g::int(0, 400)), ("spot", g::int(0, SPOTS - 1))];
         let mut c = Vec::new();
-        if app.held.is_some() {
+        if w.state.held.is_some() {
             c.push(Choice::generated("drag", variant("Drag", at())).weight(12));
             c.push(Choice::exact(Action::Release).weight(3));
             return c;
@@ -345,10 +451,10 @@ impl AppTest for SelectionTest {
         press.push(("line", g::frequency([(6, g::constant(false)), (1, g::constant(true))])));
         c.push(Choice::generated("press", variant("Press", press)).weight(6));
         c.push(Choice::generated("point", variant("Point", at())).weight(2));
-        if app.pressing {
+        if w.state.pressing {
             c.push(Choice::generated("extend", variant("Extend", at())).weight(8));
         }
-        if app.range().is_some() {
+        if w.snapshot(HOST).is_some_and(|s| !s["Ok"]["range"].is_null()) {
             c.push(Choice::generated("grab", variant("Grab", vec![("end", g::int(0, 1))])).weight(8));
             c.push(Choice::exact(Action::Clear).weight(1));
         }
@@ -356,92 +462,87 @@ impl AppTest for SelectionTest {
         c
     }
 
-    fn act(&self, app: &mut Session, action: Action, _ctx: &mut Ctx<()>) -> Result<Value, Failure> {
-        let sel = app.sel;
-        match action {
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        let pages = oracle()?;
+        let call = match action {
             Action::Press { page, word, spot, line } => {
-                let (p, at) = app.point(page, word, spot);
-                let g = if line { READER_SELECT_LINE } else { READER_SELECT_WORD };
-                // SAFETY: this trial's selection.
-                status("press", unsafe { reader_selection_start(sel, p as u32, at.x, at.y, g) })?;
-                app.pressing = true;
+                let (p, at) = point(pages, page, word, spot);
+                w.state.pressing = true;
+                Call::Start { page: p, x: at.x, y: at.y, granularity: if line { READER_SELECT_LINE } else { READER_SELECT_WORD } }
+            }
+            Action::Point { page, word, spot } => {
+                let (p, at) = point(pages, page, word, spot);
+                w.state.pressing = true;
+                Call::Start { page: p, x: at.x, y: at.y, granularity: READER_SELECT_CHAR }
+            }
+            Action::Extend { page, word, spot } => {
+                let (p, at) = point(pages, page, word, spot);
+                Call::Extend { page: p, x: at.x, y: at.y }
+            }
+            Action::Grab { end } => {
+                let r = shown_of(w)?.range.ok_or_else(|| Failure::assert("grab", "no selection to grab"))?;
+                w.state.held = Some(if end == 0 { r.end } else { r.start });
+                w.state.pressing = false;
+                Call::Grab { end }
+            }
+            Action::Drag { page, word, spot } => {
+                let (p, at) = point(pages, page, word, spot);
+                Call::Drag { page: p, x: at.x, y: at.y }
+            }
+            Action::Release => {
+                w.state.held = None;
+                Call::Release
+            }
+            Action::All => {
+                w.state.pressing = false;
+                Call::All
+            }
+            Action::Clear => {
+                w.state.pressing = false;
+                Call::Clear
+            }
+        };
+        w.send(HOST, call);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, _reply: Value) -> Result<(), Failure> {
+        let pages = oracle()?;
+        let shown = shown_of(w)?;
+        match sent.decode::<Call>()? {
+            Call::Start { page, x, y, granularity } if granularity != READER_SELECT_CHAR => {
                 // It holds the character pressed (or the nearest, on the nearest line).
-                if let (Some(i), Some(r)) = (app.pages[p].char_near(at), app.range()) {
-                    let inside = (r.start_page as usize, r.start_index as usize) <= (p, i) && (p, i + 1) <= (r.end_page as usize, r.end_index as usize);
-                    if !inside && !app.pages[p].chars[i].c.is_whitespace() {
-                        return Err(Failure::assert("press-holds-its-character", format!("character {i} of page {p} outside {r:?}")));
+                if let (Some(i), Some(r)) = (pages[page].char_near(Point::new(x, y)), shown.range) {
+                    let inside = (r.start.page, r.start.index) <= (page, i) && (page, i + 1) <= (r.end.page, r.end.index);
+                    if !inside && !pages[page].chars[i].c.is_whitespace() {
+                        return Err(Failure::assert("press-holds-its-character", format!("character {i} of page {page} outside {r:?}")));
                     }
                 }
             }
-            Action::Point { page, word, spot } => {
-                let (p, at) = app.point(page, word, spot);
-                // SAFETY: this trial's selection.
-                status("point", unsafe { reader_selection_start(sel, p as u32, at.x, at.y, READER_SELECT_CHAR) })?;
-                app.pressing = true;
-                expect_eq!("a-caret-selects-nothing", app.range().is_some(), false);
-            }
-            Action::Extend { page, word, spot } => {
-                let (p, at) = app.point(page, word, spot);
-                // SAFETY: this trial's selection.
-                status("extend", unsafe { reader_selection_extend(sel, p as u32, at.x, at.y) })?;
-            }
-            Action::Grab { end } => {
-                let r = app.range().ok_or_else(|| Failure::assert("grab", "no selection to grab"))?;
-                let (start, stop) = (Caret { page: r.start_page as usize, index: r.start_index as usize }, Caret { page: r.end_page as usize, index: r.end_index as usize });
-                let moving = if end == 0 { READER_SELECTION_START } else { READER_SELECTION_END };
-                app.held = Some(Held { fixed: if end == 0 { stop } else { start }, moving });
-                app.pressing = false;
-            }
-            Action::Drag { page, word, spot } => {
-                let (p, at) = app.point(page, word, spot);
-                let now = app.range();
-                let bug = app.bug;
-                let held = app.held.as_mut().ok_or_else(|| Failure::assert("drag", "no handle held"))?;
-                let fixed = held.fixed;
-                // As the apps: the end that isn't the one staying moves (past it the ends swap, and
-                // the finger holds the end that was the other); the planted bug keeps the first.
-                if !bug {
-                    let start = now.map(|r| Caret { page: r.start_page as usize, index: r.start_index as usize });
-                    held.moving = if start == Some(fixed) { READER_SELECTION_END } else { READER_SELECTION_START };
-                }
-                // SAFETY: this trial's selection.
-                let moving = held.moving;
-                status("drag", unsafe { reader_selection_move(sel, moving, p as u32, at.x, at.y) })?;
+            Call::Start { .. } => expect_eq!("a-caret-selects-nothing", shown.range.is_some(), false),
+            Call::Drag { page, x, y } => {
                 // The other end stays; the dragged one is at the finger's caret; empty only when they meet.
-                let finger = Caret { page: p, index: app.pages[p].caret_at(at) };
+                let fixed = w.state.held.ok_or_else(|| Failure::assert("drag", "no handle held"))?;
+                let finger = Caret { page, index: pages[page].caret_at(Point::new(x, y)) };
                 let (lo, hi) = if (finger.page, finger.index) < (fixed.page, fixed.index) { (finger, fixed) } else { (fixed, finger) };
-                let got = app.range().map(|r| (Caret { page: r.start_page as usize, index: r.start_index as usize }, Caret { page: r.end_page as usize, index: r.end_index as usize }));
                 let want = (lo != hi).then_some((lo, hi));
-                expect_eq!("drag-keeps-the-other-end", got, want);
+                expect_eq!("drag-keeps-the-other-end", shown.range.map(|r| (r.start, r.end)), want);
             }
-            Action::Release => app.held = None,
-            Action::All => {
-                // SAFETY: this trial's selection.
-                status("all", unsafe { reader_selection_all(sel) })?;
-                app.pressing = false;
-                let last = app.pages.len() - 1;
-                let r = app.range().map(|r| (r.start_page as usize, r.start_index as usize, r.end_page as usize, r.end_index as usize));
-                expect_eq!("all-is-everything", r, Some((0, 0, last, app.pages[last].chars.len())));
+            Call::All => {
+                let last = pages.len() - 1;
+                expect_eq!("all-is-everything", shown.range.map(|r| (r.start, r.end)), Some((Caret { page: 0, index: 0 }, Caret { page: last, index: pages[last].chars.len() })));
             }
-            Action::Clear => {
-                // SAFETY: this trial's selection.
-                unsafe { reader_selection_clear(sel) };
-                app.pressing = false;
-                expect_eq!("cleared-selects-nothing", app.range().is_some(), false);
-            }
+            Call::Clear => expect_eq!("cleared-selects-nothing", shown.range.is_some(), false),
+            _ => {}
         }
-        invariants(app)
+        Ok(())
     }
 
-    fn check(&self, app: &Session, _ctx: &Ctx<()>) -> Result<(), Failure> {
-        invariants(app).map(|_| ())
-    }
-
-    fn observe(&self, app: &Session) -> Value {
-        app.range().map_or(Value::Null, |r| json!([r.start_page, r.start_index, r.end_page, r.end_index, r.start_rtl, r.end_rtl]))
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        invariants(oracle()?, &shown_of(w)?)
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(SelectionTest)]
+    vec![Box::new(SelectionTest)]
 }
