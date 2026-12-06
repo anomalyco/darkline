@@ -6,7 +6,7 @@
 //! every step the session's fields, the fields of what saving would write (read by the editor and
 //! by the inspector), radio exclusivity and the widgets' appearances are checked against the model.
 
-use crate::common::{self, AppTest, Ctx};
+use crate::common;
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
 use reader_ops::edit::forms::{self, Kind, Value};
@@ -20,11 +20,12 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tear_host::{Choice, ErasedTest, Failure, TestInfo, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq};
 
 /// Planted in this host, not in the core: choosing another radio button leaves the one that was
 /// on showing on. Proves the exclusivity checks can fail.
 const BUG: &str = "radio-left-on";
+const HOST: &str = "session";
 /// The fixture's pages, told apart by their widths: the first two carry the widgets.
 const WIDTHS: [u32; 3] = [300, 320, 340];
 const MAX_PAGES: usize = 8;
@@ -174,7 +175,7 @@ pub enum Action {
 }
 
 /// A field as read: its value and where each of its widgets is (none: on no page).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FieldV {
     pub value: Value,
     pub widgets: BTreeMap<String, Option<usize>>,
@@ -290,6 +291,8 @@ pub struct Session {
     doc: EditDoc,
     dir: PathBuf,
     bug: bool,
+    /// Calls so far, naming the files saves write.
+    calls: usize,
 }
 
 fn open_file(path: &Path) -> Result<EditDoc, Failure> {
@@ -477,13 +480,191 @@ fn values_for(s: &State, name: &str) -> Vec<Value> {
     }
 }
 
-pub struct FormsTest;
+/// Whether a document's widgets show their fields' values (looks); otherwise the check that failed
+/// and what it found.
+type Look = Result<(), (String, String)>;
 
-impl AppTest for FormsTest {
+fn look(doc: &EditDoc, at: &str) -> Look {
+    looks(doc, at).map_err(|f| (f.name.unwrap_or_default(), f.message))
+}
+
+fn shown<T>(r: Result<T, (String, String)>) -> Result<T, Failure> {
+    r.map_err(|(name, message)| Failure::assert(name, message))
+}
+
+/// What the session answers: a fill of a field it hasn't, a bad fill taken or not, a copy inserted
+/// (its document's index), a save and what reading it back found, or a refusal; a crash's replay.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Reply {
+    Done,
+    NoField(String),
+    BadFill { taken: bool, history_kept: bool },
+    Inserted { added: usize },
+    Saved { fields: View, looks: Look, drawn: Look },
+    Refused(String),
+    Replayed(usize),
+}
+
+/// The session as a reader sees it: its fields and their widgets' looks; what saving would write
+/// (rewritten), read by the editor and by the inspector; what appending would write; undo and redo.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Shown {
+    pub pages: usize,
+    pub session: View,
+    pub session_looks: Look,
+    pub written: View,
+    pub written_looks: Look,
+    pub inspected: Inspected,
+    pub appended: Result<(View, Look), String>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+pub struct SessionHost;
+
+impl Host for SessionHost {
     type App = Session;
     type Action = Action;
-    type Reply = Json;
+    type Reply = Reply;
+    type Snap = Result<Shown, String>;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Session, Failure> {
+        let dir = common::trial_dir(ctx, "forms")?;
+        let file = dir.join("form.pdf");
+        common::ok("tmp", std::fs::write(&file, fixture()))?;
+        let doc = open_file(&file)?;
+        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+    }
+
+    fn act(&self, app: &mut Session, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
+        app.calls += 1;
+        match action {
+            Action::Fill { values } => {
+                let all = forms::fields(&app.doc);
+                let mut refs = Vec::new();
+                for (n, v) in &values {
+                    let Some(f) = all.iter().find(|f| f.name == *n) else { return Ok(Reply::NoField(n.clone())) };
+                    refs.push((f.field, v.clone()));
+                }
+                common::ok("set-fields", app.doc.apply(Op::SetFields { values: refs }))?;
+                for (n, v) in values {
+                    let before = all.iter().find(|f| f.name == n).map(|f| f.value.clone());
+                    if app.bug
+                        && family(&n) == "size"
+                        && let Some(Value::On(Some(was))) = &before
+                        && before.as_ref() != Some(&v)
+                    {
+                        // The planted bug: the button that was on keeps showing on.
+                        let f = forms::fields(&app.doc).into_iter().find(|f| f.name == n);
+                        if let Some(w) = f.and_then(|f| f.widgets.into_iter().find(|w| w.on.as_ref() == Some(was)))
+                            && let Some(mut wd) = app.doc.get_dict(w.annot)
+                        {
+                            wd.set("AS", Obj::name(was.as_bytes()));
+                            app.doc.set(w.annot, Obj::Dict(wd));
+                        }
+                    }
+                }
+            }
+            Action::FillBad { values } => {
+                let all = forms::fields(&app.doc);
+                let refs = values.iter().filter_map(|(n, v)| all.iter().find(|f| f.name == *n).map(|f| (f.field, v.clone()))).collect();
+                let history = app.doc.history().len();
+                let taken = app.doc.apply(Op::SetFields { values: refs }).is_ok();
+                return Ok(Reply::BadFill { taken, history_kept: app.doc.history().len() == history });
+            }
+            Action::Delete { page, forms } => {
+                let picks = app.doc.picks().into_iter().enumerate().filter(|(i, _)| *i != page).map(|(_, p)| p).collect();
+                set_pages(&mut app.doc, picks, forms)?;
+            }
+            Action::Move { from, to } => {
+                let mut picks = app.doc.picks();
+                let p = picks.remove(from);
+                picks.insert(to, p);
+                set_pages(&mut app.doc, picks, true)?;
+            }
+            Action::Duplicate { page } => {
+                let mut picks = app.doc.picks();
+                picks.insert(page + 1, picks[page]);
+                set_pages(&mut app.doc, picks, true)?;
+            }
+            Action::Insert { at, plain } => {
+                // As the phones insert a file: its bytes, a document of the session's own.
+                let (bytes, pages) = if plain { (common::pages_by_width(&[PLAIN]), 1) } else { (fixture(), WIDTHS.len()) };
+                let index = app.doc.source_count();
+                let src = common::ok("insert-source", edit::source(Arc::new(Bytes::Owned(bytes)), None, None, index as u16))?;
+                let added = app.doc.add_source(Arc::new(src));
+                let mut picks = app.doc.picks();
+                picks.splice(at..at, (0..pages).map(|page| Pick { source: added, page, rotate: 0 }));
+                set_pages(&mut app.doc, picks, true)?;
+                return Ok(Reply::Inserted { added });
+            }
+            Action::Undo => common::ok("undo", app.doc.undo())?,
+            Action::Redo => common::ok("redo", app.doc.redo())?,
+            Action::SaveCopy { incremental } | Action::Reopen { incremental } => {
+                let out = app.dir.join(format!("save-{}.pdf", app.calls));
+                let mode = if incremental { SaveMode::Incremental } else { SaveMode::Rewrite };
+                return match app.doc.save(&out, false, &SaveOptions { mode, ..Default::default() }) {
+                    Ok(_) => {
+                        let saved = open_file(&out)?;
+                        let reply = Reply::Saved { fields: view_of(&saved), looks: look(&saved, "saved"), drawn: drawn(&common::ok("read-saved", std::fs::read(&out))?, "saved").map_err(|f| (f.name.unwrap_or_default(), f.message)) };
+                        if matches!(action, Action::Reopen { .. }) {
+                            app.doc = saved;
+                        }
+                        Ok(reply)
+                    }
+                    Err(e) => Ok(Reply::Refused(e.message)),
+                };
+            }
+            Action::Crash => {
+                let j = common::ok("journal", Journal::of(&app.doc, 0))?;
+                let path = common::ok("journal-write", j.write(&app.dir.join("journals")))?;
+                let back = common::ok("journal-read", Journal::read(&path))?;
+                if !matches!(back.fit(), Fit::Same) {
+                    return Err(Failure::assert("journal-fits", "the unchanged file doesn't fit its journal"));
+                }
+                let mut doc = common::ok("journal-open", back.open(None))?;
+                let (n, err) = back.replay(&mut doc);
+                if let Some(e) = err {
+                    return Err(Failure::assert("journal-replays", format!("stopped after {n}: {e}")));
+                }
+                app.doc = doc;
+                let _ = std::fs::remove_file(&path);
+                return Ok(Reply::Replayed(n));
+            }
+        }
+        Ok(Reply::Done)
+    }
+
+    fn observe(&self, app: &Session, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
+        let shown = (|| {
+            let bytes = common::ok("to-bytes", app.doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, new_file: true, ..Default::default() }))?;
+            let again = reopen_bytes(bytes.clone())?;
+            let appended = app.doc.to_bytes(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() }).map_err(|e| e.to_string()).and_then(|b| reopen_bytes(b).map_err(|f| f.message)).map(|d| (view_of(&d), look(&d, "appended")));
+            Ok(Shown {
+                pages: app.doc.page_count(),
+                session: view_of(&app.doc),
+                session_looks: look(&app.doc, "session"),
+                written: view_of(&again),
+                written_looks: look(&again, "written"),
+                inspected: inspect(bytes)?,
+                appended,
+                can_undo: app.doc.can_undo(),
+                can_redo: app.doc.can_redo(),
+            })
+        })();
+        Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
+    }
+
+    fn close(&self, app: Session, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+}
+
+pub struct FormsTest;
+
+impl Test for FormsTest {
     type State = State;
+    type Action = Action;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -495,23 +676,22 @@ impl AppTest for FormsTest {
         }
     }
 
-    fn open(&self, ctx: &mut Ctx<State>) -> Result<Session, Failure> {
-        let dir = common::trial_dir(&ctx.host, "forms")?;
-        let file = dir.join("form.pdf");
-        common::ok("tmp", std::fs::write(&file, fixture()))?;
-        let doc = open_file(&file)?;
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, SessionHost)
+    }
+
+    fn state(&self) -> State {
         let first = fixture_model();
-        ctx.state = State {
+        State {
             cur: Snap { values: first.values.clone(), pages: WIDTHS.iter().enumerate().map(|(page, &w)| PageM { w, src: 0, page }).collect(), edited: false, forms: true },
             srcs: vec![first],
             undo: vec![],
             redo: vec![],
-        };
-        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG) })
+        }
     }
 
-    fn choices(&self, _app: &Session, ctx: &Ctx<State>) -> Vec<Choice<Action>> {
-        let s = &ctx.state;
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
+        let s = &*w.state;
         let mut c = Vec::new();
         for f in &s.srcs[0].fields {
             let weight = if family(f) == "size" { 2 } else { 1 };
@@ -560,174 +740,109 @@ impl AppTest for FormsTest {
         c
     }
 
-    fn act(&self, app: &mut Session, action: Action, ctx: &mut Ctx<State>) -> Result<Json, Failure> {
-        let s = &mut ctx.state;
-        let mut reply = json!("ok");
-        match action {
+    fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        let s = &mut *w.state;
+        match &action {
             Action::Fill { values } => {
                 s.snap();
-                let all = forms::fields(&app.doc);
-                let refs = values
-                    .iter()
-                    .map(|(n, v)| all.iter().find(|f| f.name == *n).map(|f| (f.field, v.clone())).ok_or_else(|| Failure::assert("field-found", format!("no field {n}"))))
-                    .collect::<Result<Vec<_>, _>>()?;
-                common::ok("set-fields", app.doc.apply(Op::SetFields { values: refs }))?;
                 for (n, v) in values {
-                    let before = s.cur.values.insert(n.clone(), v.clone());
-                    if app.bug
-                        && family(&n) == "size"
-                        && let Some(Value::On(Some(was))) = &before
-                        && before.as_ref() != Some(&v)
-                    {
-                        // The planted bug: the button that was on keeps showing on.
-                        let f = forms::fields(&app.doc).into_iter().find(|f| f.name == n);
-                        if let Some(w) = f.and_then(|f| f.widgets.into_iter().find(|w| w.on.as_ref() == Some(was)))
-                            && let Some(mut wd) = app.doc.get_dict(w.annot)
-                        {
-                            wd.set("AS", Obj::name(was.as_bytes()));
-                            app.doc.set(w.annot, Obj::Dict(wd));
-                        }
-                    }
+                    s.cur.values.insert(n.clone(), v.clone());
                 }
-            }
-            Action::FillBad { values } => {
-                let all = forms::fields(&app.doc);
-                let refs = values.iter().filter_map(|(n, v)| all.iter().find(|f| f.name == *n).map(|f| (f.field, v.clone()))).collect();
-                let history = app.doc.history().len();
-                match app.doc.apply(Op::SetFields { values: refs }) {
-                    Ok(_) => return Err(Failure::assert("bad-fill-refused", "a radio state no button has was taken")),
-                    Err(e) => reply = json!({ "refused": e.to_string() }),
-                }
-                expect_eq!("bad-fill-not-in-history", app.doc.history().len(), history);
             }
             Action::Delete { page, forms } => {
                 s.snap();
-                let picks = app.doc.picks().into_iter().enumerate().filter(|(i, _)| *i != page).map(|(_, p)| p).collect();
-                set_pages(&mut app.doc, picks, forms)?;
-                s.cur.pages.remove(page);
-                (s.cur.edited, s.cur.forms) = (true, forms);
+                s.cur.pages.remove(*page);
+                (s.cur.edited, s.cur.forms) = (true, *forms);
             }
             Action::Move { from, to } => {
                 s.snap();
-                let mut picks = app.doc.picks();
-                let p = picks.remove(from);
-                picks.insert(to, p);
-                set_pages(&mut app.doc, picks, true)?;
-                let m = s.cur.pages.remove(from);
-                s.cur.pages.insert(to, m);
+                let m = s.cur.pages.remove(*from);
+                s.cur.pages.insert(*to, m);
                 (s.cur.edited, s.cur.forms) = (true, true);
             }
             Action::Duplicate { page } => {
                 s.snap();
-                let mut picks = app.doc.picks();
-                picks.insert(page + 1, picks[page]);
-                set_pages(&mut app.doc, picks, true)?;
-                let m = s.cur.pages[page].clone();
+                let m = s.cur.pages[*page].clone();
                 s.cur.pages.insert(page + 1, m);
                 (s.cur.edited, s.cur.forms) = (true, true);
             }
-            Action::Insert { at, plain } => {
-                s.snap();
-                // As the phones insert a file: its bytes, a document of the session's own.
-                let (bytes, model, widths) = if plain { (common::pages_by_width(&[PLAIN]), SrcM { widgets: vec![vec![]], fields: vec![], values: BTreeMap::new() }, vec![PLAIN]) } else { (fixture(), fixture_model(), WIDTHS.to_vec()) };
-                let index = app.doc.source_count();
-                let src = common::ok("insert-source", edit::source(Arc::new(Bytes::Owned(bytes)), None, None, index as u16))?;
-                let added = app.doc.add_source(Arc::new(src));
-                let mut picks = app.doc.picks();
-                picks.splice(at..at, (0..widths.len()).map(|page| Pick { source: added, page, rotate: 0 }));
-                set_pages(&mut app.doc, picks, true)?;
-                s.srcs.push(model);
-                let new = widths.iter().enumerate().map(|(page, &w)| PageM { w, src: added, page });
-                s.cur.pages.splice(at..at, new);
-                (s.cur.edited, s.cur.forms) = (true, true);
-            }
+            // The rest when the copy's index comes back.
+            Action::Insert { .. } => s.snap(),
             Action::Undo => {
-                common::ok("undo", app.doc.undo())?;
                 let prev = s.undo.pop().ok_or_else(|| Failure::assert("undo-offered", "nothing to undo"))?;
                 s.redo.push(std::mem::replace(&mut s.cur, prev));
             }
             Action::Redo => {
-                common::ok("redo", app.doc.redo())?;
                 let next = s.redo.pop().ok_or_else(|| Failure::assert("redo-offered", "nothing to redo"))?;
                 s.undo.push(std::mem::replace(&mut s.cur, next));
             }
-            Action::SaveCopy { incremental } | Action::Reopen { incremental } => {
-                let reopen = matches!(action, Action::Reopen { .. });
-                let out = app.dir.join(format!("save-{}.pdf", ctx.step));
-                let mode = if incremental { SaveMode::Incremental } else { SaveMode::Rewrite };
-                match app.doc.save(&out, false, &SaveOptions { mode, ..Default::default() }) {
-                    Ok(r) => {
-                        expect_eq!("append-refused-iff-assembled", false, incremental && s.assembles());
-                        let saved = open_file(&out)?;
-                        expect_eq!("saved-fields", view_of(&saved), s.written().into_iter().collect::<View>());
-                        looks(&saved, "saved")?;
-                        drawn(&common::ok("read-saved", std::fs::read(&out))?, "saved")?;
-                        reply = json!({ "saved": r.mode });
-                        if reopen {
-                            app.doc = saved;
-                            s.reopened();
-                        }
-                    }
-                    Err(e) if incremental && e.message.contains("can't append an update") => {
-                        expect_eq!("append-refused-iff-assembled", true, s.assembles());
-                        reply = json!({ "refused": e.message });
-                    }
-                    Err(e) => return Err(Failure::assert("save", e.to_string())),
-                }
-            }
-            Action::Crash => {
-                let j = common::ok("journal", Journal::of(&app.doc, 0))?;
-                let path = common::ok("journal-write", j.write(&app.dir.join("journals")))?;
-                let back = common::ok("journal-read", Journal::read(&path))?;
-                if !matches!(back.fit(), Fit::Same) {
-                    return Err(Failure::assert("journal-fits", "the unchanged file doesn't fit its journal"));
-                }
-                let mut doc = common::ok("journal-open", back.open(None))?;
-                let (n, err) = back.replay(&mut doc);
-                if let Some(e) = err {
-                    return Err(Failure::assert("journal-replays", format!("stopped after {n}: {e}")));
-                }
-                app.doc = doc;
-                let _ = std::fs::remove_file(&path);
-                // The journal keeps what undo can replay; redo doesn't survive a crash.
-                s.redo.clear();
-                reply = json!({ "replayed": n });
-            }
+            // The journal keeps what undo can replay; redo doesn't survive a crash.
+            Action::Crash => s.redo.clear(),
+            Action::FillBad { .. } | Action::SaveCopy { .. } | Action::Reopen { .. } => {}
         }
-        Ok(reply)
-    }
-
-    fn check(&self, app: &Session, ctx: &Ctx<State>) -> Result<(), Failure> {
-        let s = &ctx.state;
-        expect_eq!("page-count", app.doc.page_count(), s.cur.pages.len());
-        expect_eq!("session-fields", view_of(&app.doc), s.live());
-        looks(&app.doc, "session")?;
-        let want = s.written();
-        let bytes = common::ok("to-bytes", app.doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, new_file: true, ..Default::default() }))?;
-        let again = reopen_bytes(bytes.clone())?;
-        expect_eq!("written-fields", view_of(&again), want.iter().cloned().collect::<View>());
-        looks(&again, "written")?;
-        expect_eq!("inspected-fields", inspect(bytes)?, expected_inspected(&want));
-        if !s.assembles() {
-            let appended = common::ok("to-bytes-appended", app.doc.to_bytes(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() }))?;
-            let again = reopen_bytes(appended)?;
-            expect_eq!("appended-fields", view_of(&again), want.into_iter().collect::<View>());
-            looks(&again, "appended")?;
-        }
-        expect_eq!("can-undo", app.doc.can_undo(), !s.undo.is_empty());
-        expect_eq!("can-redo", app.doc.can_redo(), !s.redo.is_empty());
+        w.send(HOST, action);
         Ok(())
     }
 
-    fn observe(&self, app: &Session) -> Json {
-        json!({ "fields": view_of(&app.doc), "pages": app.doc.page_count(), "can_undo": app.doc.can_undo(), "can_redo": app.doc.can_redo() })
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, reply: Json) -> Result<(), Failure> {
+        let s = &mut *w.state;
+        let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
+        let action: Action = sent.decode()?;
+        match (&action, reply) {
+            (_, Reply::NoField(n)) => return Err(Failure::assert("field-found", format!("no field {n}"))),
+            (_, Reply::BadFill { taken, history_kept }) => {
+                if taken {
+                    return Err(Failure::assert("bad-fill-refused", "a radio state no button has was taken"));
+                }
+                expect_eq!("bad-fill-not-in-history", history_kept, true);
+            }
+            (Action::Insert { at, plain }, Reply::Inserted { added }) => {
+                let (model, widths) = if *plain { (SrcM { widgets: vec![vec![]], fields: vec![], values: BTreeMap::new() }, vec![PLAIN]) } else { (fixture_model(), WIDTHS.to_vec()) };
+                s.srcs.push(model);
+                let new = widths.iter().enumerate().map(|(page, &w)| PageM { w, src: added, page });
+                s.cur.pages.splice(*at..*at, new);
+                (s.cur.edited, s.cur.forms) = (true, true);
+            }
+            (Action::SaveCopy { incremental } | Action::Reopen { incremental }, Reply::Saved { fields, looks, drawn }) => {
+                expect_eq!("append-refused-iff-assembled", false, *incremental && s.assembles());
+                expect_eq!("saved-fields", fields, s.written().into_iter().collect::<View>());
+                shown(looks)?;
+                shown(drawn)?;
+                if matches!(action, Action::Reopen { .. }) {
+                    s.reopened();
+                }
+            }
+            (Action::SaveCopy { incremental: true } | Action::Reopen { incremental: true }, Reply::Refused(why)) if why.contains("can't append an update") => {
+                expect_eq!("append-refused-iff-assembled", true, s.assembles());
+            }
+            (_, Reply::Refused(why)) => return Err(Failure::assert("save", why)),
+            _ => {}
+        }
+        Ok(())
     }
 
-    fn close(&self, app: Session) {
-        let _ = std::fs::remove_dir_all(&app.dir);
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let s = &*w.state;
+        let shown_: Result<Shown, String> = serde_json::from_value(w.snapshot(HOST).cloned().unwrap_or_default()).map_err(|e| Failure::assert("snapshot", e.to_string()))?;
+        let app = shown_.map_err(|e| Failure::assert("read-session", e))?;
+        expect_eq!("page-count", app.pages, s.cur.pages.len());
+        expect_eq!("session-fields", app.session, s.live());
+        shown(app.session_looks)?;
+        let want = s.written();
+        expect_eq!("written-fields", app.written, want.iter().cloned().collect::<View>());
+        shown(app.written_looks)?;
+        expect_eq!("inspected-fields", app.inspected, expected_inspected(&want));
+        if !s.assembles() {
+            let (fields, looks) = app.appended.map_err(|e| Failure::assert("to-bytes-appended", e))?;
+            expect_eq!("appended-fields", fields, want.into_iter().collect::<View>());
+            shown(looks)?;
+        }
+        expect_eq!("can-undo", app.can_undo, !s.undo.is_empty());
+        expect_eq!("can-redo", app.can_redo, !s.redo.is_empty());
+        Ok(())
     }
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![common::test(FormsTest)]
+    vec![Box::new(FormsTest)]
 }
