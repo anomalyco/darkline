@@ -23,6 +23,9 @@ pub(crate) struct Shape {
     pub predicted: bool,
 }
 
+/// The longest row of samples repacked (see `shape`).
+const MAX_ROW_BYTES: usize = 4 << 20;
+
 /// How many samples a pixel of this colour space holds, or none when it can't be told.
 fn components(o: &Obj, fetch: &dyn Fn(Ref) -> Option<Obj>, depth: u8) -> Option<usize> {
     if depth > 4 {
@@ -103,7 +106,12 @@ pub(crate) fn shape(d: &Dict, fetch: &dyn Fn(Ref) -> Option<Obj>) -> Option<Shap
             return None;
         }
     }
-    Some(Shape { row_bytes: comps * w as usize, bytes_per_pixel: comps, rows: h as usize, predicted: predictor >= 10 })
+    // `walk` sizes four row buffers from the header before a byte of the stream is read: a crafted
+    // /Width made them gigabytes, or more than can be asked for, and a colour space of no
+    // components made rows of nothing to walk without end. 4 MB is a CMYK row 2^20 pixels wide,
+    // a 1,200 dpi image 74 feet wide.
+    let row_bytes = usize::try_from(w).ok()?.checked_mul(comps).filter(|rb| (1..=MAX_ROW_BYTES).contains(rb))?;
+    Some(Shape { row_bytes, bytes_per_pixel: comps, rows: usize::try_from(h).ok()?, predicted: predictor >= 10 })
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {

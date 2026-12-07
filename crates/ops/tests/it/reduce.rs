@@ -658,3 +658,31 @@ fn a_flate_image_is_repacked_with_a_predictor_and_drawn_exactly_as_before() {
         assert_eq!(before, after, "{what}: the page is drawn differently");
     }
 }
+
+/// An image whose header declares a width no real image has (a crafted file of a few hundred
+/// bytes) is left as it is, and the copy is made: the row buffers were sized from the header
+/// before a byte of the stream was read, gigabytes for /Width 2000000000, and past what can be
+/// asked for at all for 2^62 RGB pixels (a panic). A colour space of no components walked rows of
+/// nothing, one per /Height, without end.
+#[test]
+fn an_image_declaring_a_huge_width_is_left_alone() {
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+    std::io::Write::write_all(&mut e, &[0x55u8; 256]).unwrap();
+    let data = e.finish().unwrap();
+    for image in [
+        "/Width 2000000000 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1",
+        "/Width 2000000000 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        "/Width 4611686018427387904 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        "/Width 1 /Height 4611686018427387904 /ColorSpace [/DeviceN [] /DeviceGray null] /BitsPerComponent 8",
+    ] {
+        let original = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
+            stream("", b"q 300 0 0 400 0 0 cm /Im1 Do Q"),
+            stream(&format!("/Type /XObject /Subtype /Image {image} /Filter /FlateDecode"), &data),
+        ]);
+        let out = compress::reduce_to_bytes(&open(original, None), Level::Lossless, &go()).unwrap_or_else(|e| panic!("{image}: {e}")).0;
+        assert_eq!(Document::from_bytes(out, None).unwrap().page_count(), 1, "{image}");
+    }
+}

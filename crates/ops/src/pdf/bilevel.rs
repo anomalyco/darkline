@@ -33,6 +33,11 @@ const INK_BUDGET: u64 = 64 << 20;
 /// pixel, and a 1,188 dpi map sheet is 720 megapixels. 48 MB of it is enough for a 600 dpi A4.
 const JBIG2_MAX_PIXELS: u64 = 48 << 20;
 
+/// The widest image re-encoded: `reencode` sizes its row buffers from the header before a byte of
+/// the stream is read, which for a crafted /Width 2000000000 was gigabytes. 2^20 pixels is a
+/// 1,200 dpi image 74 feet wide.
+const MAX_WIDTH: i64 = 1 << 20;
+
 struct Budget {
     free: Mutex<u64>,
     wake: Condvar,
@@ -102,7 +107,7 @@ pub(crate) fn size(d: &Dict) -> Option<(u32, u32)> {
         return None;
     }
     let (w, h) = (num(b"Width")?, num(b"Height")?);
-    (w > 0 && h > 0).then_some((w as u32, h as u32))
+    (w > 0 && h > 0 && w <= MAX_WIDTH && h <= u32::MAX as i64).then_some((w as u32, h as u32))
 }
 
 /// `stored` (Flate-compressed when `flate`) re-encoded, or none when neither codec is smaller.
