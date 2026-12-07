@@ -89,10 +89,21 @@ impl Pdf {
         self.xref.is_encrypted()
     }
 
+    /// Patched (ours): the standard security handler's permissions integer (`/P`), `None`
+    /// without encryption. Its low 16 bits are the permissions (ISO 32000-2 Table 22).
+    pub fn permissions(&self) -> Option<u32> {
+        self.xref.permissions()
+    }
+
     /// Patched: whether it was opened with the owner password, which lifts its restrictions.
     /// Told for AES-256 (revisions 5 and 6); older revisions open with the user password only.
     pub fn opened_with_owner_password(&self) -> bool {
         self.xref.opened_with_owner_password()
+    }
+
+    /// Patched (ours): `opened_with_owner_password`, under the name the media policy reads.
+    pub fn is_owner_authenticated(&self) -> bool {
+        self.opened_with_owner_password()
     }
 
     /// Return the number of objects present in the PDF file.

@@ -316,6 +316,7 @@ impl XRef {
             map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
             noted: Arc::new(Noted::default()),
             decryptor: Arc::new(Decryptor::None),
+            permissions: None,
             has_ocgs: false,
             metadata: Arc::new(Metadata::default()),
             trailer_data,
@@ -327,7 +328,7 @@ impl XRef {
         // time to resolve the catalog dictionary, etc. This allows us to support catalog dictionaries
         // that are stored in an encrypted object stream.
 
-        let decryptor = {
+        let (decryptor, permissions) = {
             match input {
                 XRefInput::TrailerDictData(trailer_dict_data) => {
                     let mut r = Reader::new(trailer_dict_data);
@@ -338,7 +339,7 @@ impl XRef {
 
                     get_decryptor(&trailer_dict, password)?
                 }
-                XRefInput::RootRef(_) => Decryptor::None,
+                XRefInput::RootRef(_) => (Decryptor::None, None),
             }
         };
 
@@ -347,6 +348,7 @@ impl XRef {
             Inner::Some(r) => {
                 let mutable = Arc::make_mut(r);
                 mutable.decryptor = Arc::new(decryptor.clone());
+                mutable.permissions = permissions;
             }
         }
 
@@ -400,6 +402,7 @@ impl XRef {
                 let mutable = Arc::make_mut(r);
                 mutable.trailer_data = trailer_data;
                 mutable.decryptor = Arc::new(decryptor);
+                mutable.permissions = permissions;
                 mutable.has_ocgs = has_ocgs;
                 mutable.metadata = Arc::new(metadata);
             }
@@ -448,6 +451,15 @@ impl XRef {
         match &self.0 {
             Inner::Dummy => false,
             Inner::Some(r) => !matches!(r.decryptor.as_ref(), Decryptor::None),
+        }
+    }
+
+    /// Patched (ours): the standard security handler's permissions integer (`/P`), `None`
+    /// without encryption. Its low 16 bits are the permissions (ISO 32000-2 Table 22).
+    pub fn permissions(&self) -> Option<u32> {
+        match &self.0 {
+            Inner::Dummy => None,
+            Inner::Some(r) => r.permissions,
         }
     }
 
@@ -813,6 +825,8 @@ struct SomeRepr {
     noted: Arc<Noted>,
     metadata: Arc<Metadata>,
     decryptor: Arc<Decryptor>,
+    /// The encryption dictionary's `/P`, once read.
+    permissions: Option<u32>,
     has_ocgs: bool,
     password: Vec<u8>,
     trailer_data: TrailerData,
@@ -1300,7 +1314,10 @@ fn read_xref_table_trailer<'a>(
     reader.read_with_context::<Dict<'_>>(ctx)
 }
 
-fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Decryptor, XRefError> {
+fn get_decryptor(
+    trailer_dict: &Dict<'_>,
+    password: &[u8],
+) -> Result<(Decryptor, Option<u32>), XRefError> {
     if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
         let id = if let Some(id) = trailer_dict
             .get::<Array<'_>>(ID)
@@ -1312,9 +1329,11 @@ fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Decryptor, 
             vec![]
         };
 
-        get(&encryption_dict, &id, password).map_err(XRefError::Encryption)
+        get(&encryption_dict, &id, password)
+            .map(|d| (d, crate::crypto::permissions(&encryption_dict)))
+            .map_err(XRefError::Encryption)
     } else {
-        Ok(Decryptor::None)
+        Ok((Decryptor::None, None))
     }
 }
 

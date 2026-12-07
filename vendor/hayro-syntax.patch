@@ -79,7 +79,39 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
  };
  use crate::object::{Dict, Name, ObjectIdentifier};
  use crate::sync::HashMap;
-@@ -105,6 +106,8 @@
+@@ -69,7 +70,9 @@
+     None,
+     Rc4 { key: Vec<u8> },
+     Aes128 { key: Vec<u8>, dict: DecryptorData },
+-    Aes256 { key: Vec<u8>, dict: DecryptorData },
++    /// Patched: `owner`, opened with the owner password (told for revisions 5 and 6 only: older
++    /// ones are opened with the user password).
++    Aes256 { key: Vec<u8>, dict: DecryptorData, owner: bool },
+ }
+ 
+ #[derive(Debug, Copy, Clone)]
+@@ -80,6 +83,11 @@
+ }
+ 
+ impl Decryptor {
++    /// Patched: whether the password given was the owner password.
++    pub(crate) fn owner(&self) -> bool {
++        matches!(self, Self::Aes256 { owner: true, .. })
++    }
++
+     pub(crate) fn decrypt(
+         &self,
+         id: ObjectIdentifier,
+@@ -96,7 +104,7 @@
+                 DecryptionTarget::Named(_) => None,
+                 _ => decrypt_rc4(key, data, id),
+             },
+-            Self::Aes128 { key, dict } | Self::Aes256 { key, dict } => {
++            Self::Aes128 { key, dict } | Self::Aes256 { key, dict, .. } => {
+                 let crypt_dict = match target {
+                     DecryptionTarget::String => dict.string_filter,
+                     DecryptionTarget::Stream => dict.stream_filter,
+@@ -105,6 +113,8 @@
  
                  match crypt_dict.cfm {
                      DecryptorTag::None => Some(data.to_vec()),
@@ -88,18 +120,39 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
                      DecryptorTag::Rc4 => decrypt_rc4(key, data, id),
                      DecryptorTag::Aes128 => decrypt_aes128(key, data, id),
                      DecryptorTag::Aes256 => decrypt_aes256(key, data),
-@@ -169,8 +172,8 @@
+@@ -114,6 +124,19 @@
+     }
+ }
+ 
++/// Patched (ours): the permissions integer (`/P`) of a standard security handler, as the
++/// unsigned 32-bit value the permission bits are read from. `None` without an encryption
++/// dictionary. Read whether or not the document was opened (a wrong password's bits don't
++/// matter: the file couldn't be read with them).
++pub(crate) fn permissions(dict: &Dict<'_>) -> Option<u32> {
++    let raw = dict.get::<i64>(P)?;
++    Some(if raw < 0 {
++        u32::from_be_bytes((raw as i32).to_be_bytes())
++    } else {
++        raw as u32
++    })
++}
++
+ pub(crate) fn get(
+     dict: &Dict<'_>,
+     id: &[u8],
+@@ -169,8 +192,9 @@
          }
      };
  
 -    let mut decryption_key = if revision <= 4 {
 -        let key = decryption_key_rev1234(
++    let mut owner = false;
 +    let authenticated = if revision <= 4 {
 +        decryption_key_rev1234(
              password,
              encrypt_metadata,
              revision,
-@@ -178,16 +181,27 @@
+@@ -178,16 +202,30 @@
              &owner_string,
              permissions,
              id,
@@ -113,7 +166,10 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
 +        })
      } else {
 -        decryption_key_rev56(dict, revision, password, &owner_string, &user_string)?
-+        decryption_key_rev56(dict, revision, password, &owner_string, &user_string)
++        decryption_key_rev56(dict, revision, password, &owner_string, &user_string).map(|(key, o)| {
++            owner = o;
++            key
++        })
 +    };
 +    let mut decryption_key = match authenticated {
 +        Ok(key) => key,
@@ -133,7 +189,15 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
          decryption_key.resize(16, 0);
      }
  
-@@ -287,6 +301,10 @@
+@@ -203,6 +241,7 @@
+         DecryptorTag::Aes256 => Ok(Decryptor::Aes256 {
+             key: decryption_key,
+             dict: data.unwrap(),
++            owner,
+         }),
+     }
+ }
+@@ -287,6 +326,10 @@
      stream_filter: CryptDictionary,
      string_filter: CryptDictionary,
      crypt_filters: HashMap<Vec<u8>, CryptDictionary>,
@@ -144,7 +208,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
  }
  
  impl DecryptorData {
-@@ -309,11 +327,19 @@
+@@ -309,11 +352,19 @@
          let str_f = *mappings
              .get(dict.get::<Name<'_>>(STR_F)?.deref())
              .unwrap_or(&CryptDictionary::identity(default_length));
@@ -164,7 +228,42 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
          })
      }
  }
-@@ -686,3 +712,70 @@
+@@ -604,13 +655,15 @@
+ }
+ 
+ /// Algorithm 2.A: Retrieving the file encryption key from an encrypted document in order to decrypt it (revision 6 and later)
++///
++/// Patched: with whether `password` is the owner password.
+ fn decryption_key_rev56(
+     dict: &Dict<'_>,
+     revision: u8,
+     password: &[u8],
+     owner_string: &object::String<'_>,
+     user_string: &object::String<'_>,
+-) -> Result<Vec<u8>, DecryptionError> {
++) -> Result<(Vec<u8>, bool), DecryptionError> {
+     // a) The UTF-8 password string shall be generated from Unicode input by processing the input string with
+     // the SASLprep (Internet RFC 4013) profile of stringprep (Internet RFC 3454) using the Normalize and BiDi
+     // options, and then converting to a UTF-8 representation.
+@@ -656,7 +709,7 @@
+         let cipher = AES256Cipher::new(&intermediate_owner_key).ok_or(InvalidEncryption)?;
+         let zero_iv = [0_u8; 16];
+ 
+-        Ok(cipher.decrypt_cbc(&oe_string, &zero_iv, false))
++        Ok((cipher.decrypt_cbc(&oe_string, &zero_iv, false), true))
+     } else if compute_hash_rev56(password, user_validation_salt, None, revision)? == user_hash {
+         // e) Compute an intermediate user key by computing a hash using algorithm 2.B with an input string
+         // consisting of the UTF-8 user password concatenated with the 8 bytes of user Key Salt. The 32-byte result
+@@ -675,7 +728,7 @@
+         let cipher = AES256Cipher::new(&intermediate_key).ok_or(InvalidEncryption)?;
+         let zero_iv = [0_u8; 16];
+ 
+-        Ok(cipher.decrypt_cbc(&ue_string, &zero_iv, false))
++        Ok((cipher.decrypt_cbc(&ue_string, &zero_iv, false), false))
+     } else {
+         Err(DecryptionError::PasswordProtected)
+     }
+@@ -686,3 +739,70 @@
      // "b". Bytes 0-3 of the decrypted Perms entry, treated as a little-endian integer, are the user
      // permissions. They shall match the value in the P key.
  }
@@ -1089,7 +1188,7 @@ diff -ruN a/src/page.rs b/src/page.rs
  
  /// Attributes that can be inherited.
  #[derive(Debug, Clone)]
-@@ -40,22 +40,75 @@
+@@ -40,22 +40,78 @@
  
  /// A structure holding the pages of a PDF document.
  pub struct Pages<'a> {
@@ -1108,6 +1207,8 @@ diff -ruN a/src/page.rs b/src/page.rs
 +    /// Page-tree nodes already read during lookups, by where their dictionary sits in the
 +    /// file's bytes (stable, and unique per object; direct and indirect alike).
 +    nodes: Mutex<FxHashMap<usize, Arc<Node<'a>>>>,
++    /// Set by `settle`: from then on the pages keep their places.
++    settled: OnceLock<()>,
 +}
 +
 +/// A kid in a page-tree node: an indirect object, or an index into `Node::direct`.
@@ -1147,6 +1248,7 @@ diff -ruN a/src/page.rs b/src/page.rs
 +                slots: (0..count).map(|_| OnceLock::new()).collect(),
 +                walked: OnceLock::new(),
 +                nodes: Mutex::new(FxHashMap::default()),
++                settled: OnceLock::new(),
 +            });
 +        }
 +
@@ -1157,19 +1259,19 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        if node_count(pages_dict) != Some(pages.len()) {
 +            xref.note_page_tree(false);
 +        }
- 
--        Some(Self { pages, xref })
++
 +        Some(Self::from_walk(pages, ctx, xref))
 +    }
-+
+ 
+-        Some(Self { pages, xref })
 +    fn from_walk(pages: Vec<Page<'a>>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Self {
 +        let walked = OnceLock::new();
 +        let _ = walked.set(pages);
-+        Self { xref, ctx: ctx.clone(), root: None, slots: Vec::new(), walked, nodes: Mutex::new(FxHashMap::default()) }
++        Self { xref, ctx: ctx.clone(), root: None, slots: Vec::new(), walked, nodes: Mutex::new(FxHashMap::default()), settled: OnceLock::new() }
      }
  
      /// Create a new `Pages` object by bruteforce-searching.
-@@ -76,22 +129,215 @@
+@@ -76,22 +132,273 @@
          if pages.is_empty() {
              return None;
          }
@@ -1202,10 +1304,30 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        }
 +        let root = self.root.as_ref()?;
 +        let slot = self.slots.get(index)?;
-+        match slot.get_or_init(|| self.descend(root, index)) {
++        match slot.get_or_init(|| self.lookup(root, index)) {
 +            Some(page) => Some(page),
 +            // The tree contradicts its counts: walk it, as for an untrusted tree.
 +            None => self.walk().get(index),
++        }
++    }
++
++    /// Patched: the pages keep their places from now on. Until then (while the document is
++    /// opened, on one thread) a lookup that finds the tree contradicting its counts walks it, and
++    /// the pages are the ones the walk finds; after, a page the counts lead nowhere for is a blank
++    /// page in its place (as PDFium and MuPDF show it), the others where the counts put them. Read
++    /// in parallel, whichever page found the contradiction first renumbered the pages the other
++    /// threads had yet to read: issue22011.pdf's unreadable page 40 dropped out, the pages after
++    /// it read as their neighbours, a different set each run.
++    pub fn settle(&self) {
++        let _ = self.settled.set(());
++    }
++
++    /// Page `index` by the kids' counts; once settled, a blank page where they lead nowhere.
++    fn lookup(&self, root: &Dict<'a>, index: usize) -> Option<Page<'a>> {
++        match self.descend(root, index) {
++            Ok(page) => Some(page),
++            Err(ctx) if self.settled.get().is_some() => Page::new(&Dict::empty(), &ctx, &self.ctx, false),
++            Err(_) => None,
 +        }
 +    }
 +
@@ -1220,6 +1342,22 @@ diff -ruN a/src/page.rs b/src/page.rs
 +            return;
 +        }
 +        let Some(root) = &self.root else { return };
++        // The counts followed through the whole tree: the pages a lookup each would find. The
++        // walk below may find others (it reads a page listed twice once: bug_1506.pdf's 4 pages
++        // are 2), so it is no substitute for lookups made already, or to come once settled.
++        let mut pages = vec![];
++        if self.counted(root, PagesContext::new(), 0, &mut pages).is_some() && pages.len() == self.slots.len() {
++            for (slot, page) in self.slots.iter().zip(pages) {
++                let _ = slot.set(Some(page));
++            }
++            return;
++        }
++        if self.settled.get().is_some() {
++            for i in 0..self.slots.len() {
++                let _ = self.get(i);
++            }
++            return;
++        }
 +        let mut pages = vec![];
 +        let _ = resolve_pages(root, &mut pages, PagesContext::new(), &self.ctx);
 +        if pages.len() == self.slots.len() {
@@ -1297,33 +1435,55 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        Some(node)
 +    }
 +
-+    /// Find page `index` by its kids' counts. `None` when the tree contradicts them.
-+    fn descend(&self, root: &Dict<'a>, mut index: usize) -> Option<Page<'a>> {
++    /// Find page `index` by its kids' counts. When the tree contradicts them, the attributes
++    /// inherited down to where it did.
++    fn descend(&self, root: &Dict<'a>, mut index: usize) -> Result<Page<'a>, PagesContext<'a>> {
 +        let mut dict = root.clone();
 +        let mut ctx = PagesContext::new();
 +        for _ in 0..MAX_TREE_DEPTH {
 +            // Not `PageTreeFrame::new`: reading `/Kids` scans the whole array, which made each
 +            // lookup in a flat 50k-page tree cost 0.3 ms. The node holds the kids already.
 +            ctx = inherit(&dict, ctx);
-+            let node = self.node(&dict)?;
++            let Some(node) = self.node(&dict) else { return Err(ctx) };
 +            let (kid, before) = if node.ends.is_empty() {
-+                (*node.kids.get(index)?, 0)
++                (node.kids.get(index).copied(), 0)
 +            } else {
 +                let j = node.ends.partition_point(|&e| e as usize <= index);
-+                (*node.kids.get(j)?, if j == 0 { 0 } else { node.ends[j - 1] as usize })
++                (node.kids.get(j).copied(), if j == 0 { 0 } else { node.ends[j - 1] as usize })
 +            };
-+            let kid = self.load_kid(&node, kid)?;
++            let Some(kid) = kid.and_then(|k| self.load_kid(&node, k)) else { return Err(ctx) };
 +            index -= before;
 +            if !is_pages_node(&kid) {
 +                // A flat node's kid must be a page; any node's leaf is the page asked for.
-+                return Page::new(&kid, &ctx, &self.ctx, false);
++                return Page::new(&kid, &ctx, &self.ctx, false).ok_or(ctx);
 +            }
 +            if node.ends.is_empty() {
-+                return None;
++                return Err(ctx);
 +            }
 +            dict = kid;
 +        }
-+        None
++        Err(ctx)
++    }
++
++    /// Every page under `dict`, in order, as `descend` finds each. `None` where the tree
++    /// contradicts the counts (then each page is looked up on its own).
++    fn counted(&self, dict: &Dict<'a>, ctx: PagesContext<'a>, depth: usize, out: &mut Vec<Page<'a>>) -> Option<()> {
++        if depth == MAX_TREE_DEPTH {
++            return None;
++        }
++        let ctx = inherit(dict, ctx);
++        let node = self.node(dict)?;
++        for &kid in &node.kids {
++            match self.load_kid(&node, kid) {
++                Some(kid) if !is_pages_node(&kid) => out.push(Page::new(&kid, &ctx, &self.ctx, false)?),
++                // In a flat node every kid is a page.
++                _ if node.ends.is_empty() => return None,
++                Some(kid) => self.counted(&kid, ctx.clone(), depth + 1, out)?,
++                // An unreadable kid holds no pages, as `node` counts it.
++                None => {}
++            }
++        }
++        Some(())
 +    }
 +}
 +
@@ -1333,10 +1493,8 @@ diff -ruN a/src/page.rs b/src/page.rs
 +    fn index(&self, index: usize) -> &Self::Output {
 +        self.get(index).expect("page index out of range")
 +    }
- }
- 
--impl<'a> Deref for Pages<'a> {
--    type Target = [Page<'a>];
++}
++
 +/// The attributes a page-tree node passes down to its pages.
 +fn inherit<'a>(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> PagesContext<'a> {
 +    ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
@@ -1347,23 +1505,25 @@ diff -ruN a/src/page.rs b/src/page.rs
 +    }
 +    ctx
 +}
- 
--    fn deref(&self) -> &Self::Target {
--        &self.pages
++
 +fn is_pages_node(dict: &Dict<'_>) -> bool {
 +    dict.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES)
-+}
-+
+ }
+ 
+-impl<'a> Deref for Pages<'a> {
+-    type Target = [Page<'a>];
 +fn node_count(dict: &Dict<'_>) -> Option<usize> {
 +    usize::try_from(dict.get::<i64>(COUNT)?).ok()
 +}
-+
+ 
+-    fn deref(&self) -> &Self::Target {
+-        &self.pages
 +/// The root's `/Count`, when it is believable and its kids' counts add up to it.
 +fn trusted_count<'a>(root: &Dict<'a>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Option<usize> {
 +    let count = node_count(root)?;
 +    if count == 0 || count > MAX_LAZY_PAGES || count > xref.len() {
 +        return None;
-+    }
+     }
 +    let kids = root.get::<Array<'a>>(KIDS)?;
 +    // A flat tree (every kid a page) is checked page by page as it is read.
 +    if kids.raw_iter().count() == count {
@@ -1385,12 +1545,12 @@ diff -ruN a/src/page.rs b/src/page.rs
 +            Some(_) => 1,
 +            None => 0,
 +        };
-     }
++    }
 +    (sum == count).then_some(count)
  }
  
  struct PageTreeFrame<'a> {
-@@ -191,7 +437,10 @@
+@@ -191,7 +498,10 @@
      media_box: Rect,
      crop_box: Rect,
      rotation: Rotation,
@@ -1402,7 +1562,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      resources: Resources<'a>,
      ctx: ReaderContext<'a>,
  }
-@@ -209,7 +458,7 @@
+@@ -209,7 +519,7 @@
              return None;
          }
  
@@ -1411,7 +1571,7 @@ diff -ruN a/src/page.rs b/src/page.rs
  
          let crop_box = dict
              .get::<Rect>(CROP_BOX)
-@@ -240,11 +489,28 @@
+@@ -240,11 +550,28 @@
              crop_box,
              rotation,
              page_streams: OnceLock::new(),
@@ -1440,7 +1600,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      fn operations_impl(&self) -> Option<UntypedIter<'_>> {
          let stream = self.page_stream()?;
          let iter = UntypedIter::new(stream);
-@@ -254,36 +520,49 @@
+@@ -254,36 +581,49 @@
  
      /// Return the decoded content stream of the page.
      pub fn page_stream(&self) -> Option<&[u8]> {
@@ -1514,7 +1674,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      }
  
      /// Get the resources of the page.
-@@ -312,13 +591,13 @@
+@@ -312,13 +652,13 @@
      }
  
      /// Return the base dimensions of the page (same as `intersected_crop_box`, but with special
@@ -1530,7 +1690,7 @@ diff -ruN a/src/page.rs b/src/page.rs
          } else {
              (
                  crop_box.width().max(1.0) as f32,
-@@ -495,6 +774,15 @@
+@@ -495,6 +835,15 @@
      y1: 297.0 * POINTS_PER_MM,
  };
  
@@ -1546,7 +1706,7 @@ diff -ruN a/src/page.rs b/src/page.rs
  pub(crate) mod cached {
      use crate::page::Pages;
      use crate::reader::ReaderContext;
-@@ -537,7 +825,51 @@
+@@ -537,7 +886,51 @@
          }
  
          pub(crate) fn get(&self) -> &Pages<'_> {
@@ -1610,7 +1770,7 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
  use crate::xref::{XRef, XRefError, fallback, root_xref};
  
  pub use crate::crypto::DecryptionError;
-@@ -68,6 +69,26 @@
+@@ -68,6 +69,43 @@
          })
      }
  
@@ -1634,10 +1794,27 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
 +        self.xref.is_encrypted()
 +    }
 +
++    /// Patched (ours): the standard security handler's permissions integer (`/P`), `None`
++    /// without encryption. Its low 16 bits are the permissions (ISO 32000-2 Table 22).
++    pub fn permissions(&self) -> Option<u32> {
++        self.xref.permissions()
++    }
++
++    /// Patched: whether it was opened with the owner password, which lifts its restrictions.
++    /// Told for AES-256 (revisions 5 and 6); older revisions open with the user password only.
++    pub fn opened_with_owner_password(&self) -> bool {
++        self.xref.opened_with_owner_password()
++    }
++
++    /// Patched (ours): `opened_with_owner_password`, under the name the media policy reads.
++    pub fn is_owner_authenticated(&self) -> bool {
++        self.opened_with_owner_password()
++    }
++
      /// Return the number of objects present in the PDF file.
      pub fn len(&self) -> usize {
          self.xref.len()
-@@ -169,7 +190,11 @@
+@@ -169,7 +207,11 @@
  
      #[test]
      fn pdf_version_header() {
@@ -1650,7 +1827,7 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
          let pdf = Pdf::new(data).unwrap();
  
          assert_eq!(pdf.version(), PdfVersion::Pdf17);
-@@ -177,7 +202,11 @@
+@@ -177,7 +219,11 @@
  
      #[test]
      fn pdf_version_catalog() {
@@ -1928,21 +2105,6 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 -                            for (idx, (obj_num, offset)) in obj_stream.offsets.iter().enumerate() {
 -                                if offset.is_none() {
 -                                    continue;
--                                }
--
--                                let id = ObjectIdentifier::new(*obj_num, 0);
--                                // If we already found an entry for that object number that was not
--                                // inside an object stream. Somewhat arbitrary and maybe
--                                // we can do better, but that seems to work for the current
--                                // set of tests.
--                                if xref_map
--                                    .get(&id)
--                                    .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
--                                {
--                                    xref_map.insert(
--                                        id,
--                                        EntryType::ObjStream(last_obj_num.obj_number, idx as u32),
--                                    );
 +                ScanEvent::Trailer(dict) => trailer_dicts.push(dict),
 +                ScanEvent::Catalog => root_ref = last_obj_num,
 +                ScanEvent::ObjStm(entries) => {
@@ -1960,6 +2122,21 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +                                if !matches!(e, EntryType::Normal(_)) {
 +                                    *e = entry;
                                  }
+-
+-                                let id = ObjectIdentifier::new(*obj_num, 0);
+-                                // If we already found an entry for that object number that was not
+-                                // inside an object stream. Somewhat arbitrary and maybe
+-                                // we can do better, but that seems to work for the current
+-                                // set of tests.
+-                                if xref_map
+-                                    .get(&id)
+-                                    .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
+-                                {
+-                                    xref_map.insert(
+-                                        id,
+-                                        EntryType::ObjStream(last_obj_num.obj_number, idx as u32),
+-                                    );
+-                                }
 -                            }
 -                        }
 +                            })
@@ -2052,12 +2229,13 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  /// An xref table.
  #[derive(Debug, Clone)]
  pub struct XRef(Inner);
-@@ -288,11 +314,13 @@
+@@ -288,18 +314,21 @@
          let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
              data: Arc::new(Data::new(data)),
              map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
 +            noted: Arc::new(Noted::default()),
              decryptor: Arc::new(Decryptor::None),
++            permissions: None,
              has_ocgs: false,
              metadata: Arc::new(Metadata::default()),
              trailer_data,
@@ -2066,7 +2244,40 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          })));
  
          // We read the trailer twice, once to determine the encryption used and then a second
-@@ -384,6 +412,29 @@
+         // time to resolve the catalog dictionary, etc. This allows us to support catalog dictionaries
+         // that are stored in an encrypted object stream.
+ 
+-        let decryptor = {
++        let (decryptor, permissions) = {
+             match input {
+                 XRefInput::TrailerDictData(trailer_dict_data) => {
+                     let mut r = Reader::new(trailer_dict_data);
+@@ -310,7 +339,7 @@
+ 
+                     get_decryptor(&trailer_dict, password)?
+                 }
+-                XRefInput::RootRef(_) => Decryptor::None,
++                XRefInput::RootRef(_) => (Decryptor::None, None),
+             }
+         };
+ 
+@@ -319,6 +348,7 @@
+             Inner::Some(r) => {
+                 let mutable = Arc::make_mut(r);
+                 mutable.decryptor = Arc::new(decryptor.clone());
++                mutable.permissions = permissions;
+             }
+         }
+ 
+@@ -372,6 +402,7 @@
+                 let mutable = Arc::make_mut(r);
+                 mutable.trailer_data = trailer_data;
+                 mutable.decryptor = Arc::new(decryptor);
++                mutable.permissions = permissions;
+                 mutable.has_ocgs = has_ocgs;
+                 mutable.metadata = Arc::new(metadata);
+             }
+@@ -384,6 +415,29 @@
          &DUMMY_XREF
      }
  
@@ -2096,7 +2307,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn len(&self) -> usize {
          match &self.0 {
              Inner::Dummy => 0,
-@@ -391,6 +442,57 @@
+@@ -391,6 +445,74 @@
          }
      }
  
@@ -2106,6 +2317,23 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +        match &self.0 {
 +            Inner::Dummy => false,
 +            Inner::Some(r) => !matches!(r.decryptor.as_ref(), Decryptor::None),
++        }
++    }
++
++    /// Patched (ours): the standard security handler's permissions integer (`/P`), `None`
++    /// without encryption. Its low 16 bits are the permissions (ISO 32000-2 Table 22).
++    pub fn permissions(&self) -> Option<u32> {
++        match &self.0 {
++            Inner::Dummy => None,
++            Inner::Some(r) => r.permissions,
++        }
++    }
++
++    /// Patched: whether it was opened with the owner password (AES-256 only; see `Decryptor`).
++    pub fn opened_with_owner_password(&self) -> bool {
++        match &self.0 {
++            Inner::Dummy => false,
++            Inner::Some(r) => r.decryptor.owner(),
 +        }
 +    }
 +
@@ -2154,7 +2382,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn trailer_data(&self) -> &TrailerData {
          match &self.0 {
              Inner::Dummy => unreachable!(),
-@@ -532,6 +634,20 @@
+@@ -532,6 +654,20 @@
              return None;
          };
  
@@ -2175,7 +2403,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          // The flag must describe the map this entry came from.
          let (entry, was_repaired) = {
              let locked = repr.map.get();
-@@ -583,7 +699,10 @@
+@@ -583,7 +719,10 @@
  
                  ctx.parent_chain_push(id);
  
@@ -2187,13 +2415,15 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
                  if object_stream.obj_number(index) == Some(id.obj_number) {
                      return object_stream.get(index, &ctx);
-@@ -683,11 +802,13 @@
+@@ -683,11 +822,15 @@
  struct SomeRepr {
      data: Arc<Data>,
      map: Arc<RwLock<MapRepr>>,
 +    noted: Arc<Noted>,
      metadata: Arc<Metadata>,
      decryptor: Arc<Decryptor>,
++    /// The encryption dictionary's `/P`, once read.
++    permissions: Option<u32>,
      has_ocgs: bool,
      password: Vec<u8>,
      trailer_data: TrailerData,
@@ -2201,7 +2431,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  #[derive(Debug, Clone)]
-@@ -741,6 +862,159 @@
+@@ -741,6 +884,159 @@
      populate_xref_impl_inner(data, pos, xref_map, &mut visited)
  }
  
@@ -2361,7 +2591,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  /// Maximum number of allowed xref `Prev` pointers before we abort.
  const MAX_XREF_CHAIN_DEPTH: usize = 256;
  
-@@ -821,6 +1095,11 @@
+@@ -821,6 +1117,11 @@
          populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
      }
  
@@ -2373,13 +2603,39 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
          reader.skip_white_spaces();
  
-@@ -862,6 +1141,7 @@
+@@ -862,6 +1163,7 @@
      }
  
      let size = stream.dict().get::<u32>(SIZE)?;
 +    insert_map.reserve((size as usize).saturating_sub(insert_map.len()).min(MAX_RESERVE));
  
      let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
+ 
+@@ -1012,7 +1314,10 @@
+     reader.read_with_context::<Dict<'_>>(ctx)
+ }
+ 
+-fn get_decryptor(trailer_dict: &Dict<'_>, password: &[u8]) -> Result<Decryptor, XRefError> {
++fn get_decryptor(
++    trailer_dict: &Dict<'_>,
++    password: &[u8],
++) -> Result<(Decryptor, Option<u32>), XRefError> {
+     if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
+         let id = if let Some(id) = trailer_dict
+             .get::<Array<'_>>(ID)
+@@ -1024,9 +1329,11 @@
+             vec![]
+         };
+ 
+-        get(&encryption_dict, &id, password).map_err(XRefError::Encryption)
++        get(&encryption_dict, &id, password)
++            .map(|d| (d, crate::crypto::permissions(&encryption_dict)))
++            .map_err(XRefError::Encryption)
+     } else {
+-        Ok(Decryptor::None)
++        Ok((Decryptor::None, None))
+     }
+ }
  
 diff -ruN a/tests/limits.rs b/tests/limits.rs
 --- a/tests/limits.rs

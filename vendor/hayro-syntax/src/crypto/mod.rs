@@ -124,6 +124,19 @@ impl Decryptor {
     }
 }
 
+/// Patched (ours): the permissions integer (`/P`) of a standard security handler, as the
+/// unsigned 32-bit value the permission bits are read from. `None` without an encryption
+/// dictionary. Read whether or not the document was opened (a wrong password's bits don't
+/// matter: the file couldn't be read with them).
+pub(crate) fn permissions(dict: &Dict<'_>) -> Option<u32> {
+    let raw = dict.get::<i64>(P)?;
+    Some(if raw < 0 {
+        u32::from_be_bytes((raw as i32).to_be_bytes())
+    } else {
+        raw as u32
+    })
+}
+
 pub(crate) fn get(
     dict: &Dict<'_>,
     id: &[u8],
