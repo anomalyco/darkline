@@ -437,7 +437,11 @@ impl Session {
             | Op::EditText { page, .. }
             | Op::EditBlock { page, .. }
             | Op::CloseUp { page, .. }
-            | Op::AddTextLayer { page, .. } => vec![whole(*page)],
+            | Op::AddTextLayer { page, .. }
+            | Op::Draw { page, .. }
+            | Op::AddText { page, .. } => vec![whole(*page)],
+            // New pages move every page after them.
+            Op::InsertBlank { .. } => every(),
             Op::Rotate { pages: p, .. } | Op::Uncrop { pages: p } | Op::Resize { pages: p, .. } => pages(p.clone()),
             Op::Crop { boxes } => pages(boxes.iter().map(|(p, _)| *p).collect()),
             // Areas alone are their pages'; an image redacted is redrawn wherever it shows, and terms

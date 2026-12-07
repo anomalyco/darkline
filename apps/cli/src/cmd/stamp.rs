@@ -4,16 +4,8 @@ use crate::Global;
 use crate::cmd::edit::{EditFiles, edit_each};
 use crate::input::parse_pages;
 use crate::out::Fail;
-use clap::{Args, ValueEnum};
+use clap::Args;
 use reader_ops::edit::{self, Anchor, StampFont, StampSpec};
-
-#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
-pub enum FontArg {
-    Helvetica,
-    HelveticaBold,
-    Courier,
-    CourierBold,
-}
 
 /// Placement and look, shared by `stamp` and `number`.
 #[derive(Args, Clone, Debug)]
@@ -24,8 +16,16 @@ pub struct Look {
     /// Font size in points.
     #[arg(long)]
     pub size: Option<f64>,
-    #[arg(long, value_enum, default_value_t = FontArg::Helvetica)]
-    pub font: FontArg,
+    /// A standard font's name (Helvetica, Helvetica-Bold, Times-Roman, Times-Bold, Courier,
+    /// Courier-Bold, Symbol, ZapfDingbats...) or a system family.
+    #[arg(long, default_value = "Helvetica")]
+    pub font: String,
+    /// A TTF, OTF or collection to embed instead (subsetted to the stamp's text).
+    #[arg(long, value_name = "PATH")]
+    pub font_file: Option<String>,
+    /// The face's index in a collection (0 is the first).
+    #[arg(long, default_value_t = 0)]
+    pub font_index: u32,
     /// Colour: a name (black, red, gray...) or #rrggbb.
     #[arg(long)]
     pub color: Option<String>,
@@ -50,6 +50,35 @@ pub struct Look {
 }
 
 impl Look {
+    /// The font a stamp is set in: a file to embed, or a standard font (the four the stamps have
+    /// always taken stay theirs, the others and a system family go through their own face).
+    fn face(&self) -> Result<Option<edit::FontSpec>, Fail> {
+        if let Some(path) = &self.font_file {
+            crate::confine::read(path)?;
+            let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+            if bytes.is_empty() {
+                return Err(Fail::usage(format!("{path} is empty")));
+            }
+            let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+            return Ok(Some(edit::FontSpec::Embedded { bytes: std::sync::Arc::new(bytes), index: self.font_index, name }));
+        }
+        Ok(match edit::StandardFont::from_name(&self.font) {
+            Some(edit::StandardFont::Helvetica | edit::StandardFont::HelveticaBold | edit::StandardFont::Courier | edit::StandardFont::CourierBold) => None,
+            Some(s) => Some(edit::FontSpec::Standard(s)),
+            None => Some(edit::FontSpec::System(self.font.clone())),
+        })
+    }
+
+    /// The legacy stamp font the four names map to (the others go through `face`).
+    fn legacy(&self) -> StampFont {
+        match edit::StandardFont::from_name(&self.font) {
+            Some(edit::StandardFont::HelveticaBold) => StampFont::HelveticaBold,
+            Some(edit::StandardFont::Courier) => StampFont::Courier,
+            Some(edit::StandardFont::CourierBold) => StampFont::CourierBold,
+            _ => StampFont::Helvetica,
+        }
+    }
+
     fn spec(&self, position: Anchor, size: f64, color: &str, opacity: f64, rotate: f64) -> Result<StampSpec, Fail> {
         let anchor = match &self.position {
             Some(p) => Anchor::parse(p).ok_or_else(|| Fail::usage(format!("--position `{p}` is not one of top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right")))?,
@@ -67,12 +96,7 @@ impl Look {
             None => (0.0, 0.0),
         };
         Ok(StampSpec {
-            font: match self.font {
-                FontArg::Helvetica => StampFont::Helvetica,
-                FontArg::HelveticaBold => StampFont::HelveticaBold,
-                FontArg::Courier => StampFont::Courier,
-                FontArg::CourierBold => StampFont::CourierBold,
-            },
+            font: self.legacy(),
             size: self.size.unwrap_or(size),
             color: [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0],
             opacity: self.opacity.unwrap_or(opacity).clamp(0.0, 1.0),
@@ -81,6 +105,7 @@ impl Look {
             margin: self.margin,
             offset,
             under: self.under,
+            face: self.face()?,
         })
     }
 }

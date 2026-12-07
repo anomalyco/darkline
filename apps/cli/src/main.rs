@@ -130,6 +130,14 @@ pub enum Command {
     Number(cmd::stamp::NumberArgs),
     /// Make a PDF from images (JPEG embedded as is, PNG lossless), one per page.
     ImagesToPdf(cmd::edit::ImagesToPdfArgs),
+    /// Create a brand-new PDF from scratch, its pages blank (a size, a count), to draw and write on.
+    Create(cmd::create::CreateArgs),
+    /// Draw shapes on a page: rectangles (rounded), lines, ellipses, polygons, polylines and paths, filled and stroked.
+    Draw(cmd::draw::DrawArgs),
+    /// Set text on a page in a standard font, a font file (TTF/OTF) or a system family, in a box or at a point.
+    AddText(cmd::draw::AddTextArgs),
+    /// Place an image (JPEG or PNG) on a page: a box, turned, faded, beneath or over the page.
+    AddImage(cmd::draw::AddImageArgs),
     /// Move, resize (--to) or remove (--remove) an image a page draws, given by page and its place among the page's images.
     EditImage(cmd::edit::EditImageArgs),
     /// Change a run of page text where it stands (given by page and its place among the page's runs): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned).
@@ -191,6 +199,10 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Stamp(a) => cmd::stamp::stamp(a, g),
         Command::Number(a) => cmd::stamp::number(a, g),
         Command::ImagesToPdf(a) => cmd::edit::images_to_pdf(a, g),
+        Command::Create(a) => cmd::create::create(a, g),
+        Command::Draw(a) => cmd::draw::draw(a, g),
+        Command::AddText(a) => cmd::draw::add_text(a, g),
+        Command::AddImage(a) => cmd::draw::add_image(a, g),
         Command::EditImage(a) => cmd::edit::edit_image(a, g),
         Command::EditText(a) => cmd::edit::edit_text(a, g),
         Command::Scan(a) => cmd::scan::run(a, g),

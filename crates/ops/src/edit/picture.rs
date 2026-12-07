@@ -80,8 +80,38 @@ fn nums(m: Affine) -> Vec<Obj> {
     m.as_coeffs().iter().map(|v| super::real(*v)).collect()
 }
 
+/// How an image is placed: turned about its own centre, at constant opacity, beneath the page's
+/// content, and in an optional content group (layer).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct PlaceOpts {
+    /// Degrees counter-clockwise, about the image's box centre.
+    #[serde(default)]
+    pub rotate_deg: f64,
+    /// 0 (invisible) to 1 (opaque); none: 1.
+    #[serde(default)]
+    pub opacity: Option<f64>,
+    /// Draw beneath the page's own content.
+    #[serde(default)]
+    pub under: bool,
+    /// An optional content group the image belongs to.
+    #[serde(default)]
+    pub ocg: Option<crate::pdf::Ref>,
+}
+
+impl PlaceOpts {
+    /// How opaque it is drawn (1 when nothing is set).
+    pub fn alpha(&self) -> f64 {
+        self.opacity.unwrap_or(1.0).clamp(0.0, 1.0)
+    }
+}
+
 /// Put an image on page `page` (0-based) filling `rect` (page space), marked `id`.
 pub fn add(d: &mut EditDoc, page: usize, rect: [f64; 4], image: &ImageData, id: &str) -> Result<()> {
+    add_with(d, page, rect, image, id, &PlaceOpts::default())
+}
+
+/// [`add`], with the image turned, faded, beneath or in a layer.
+pub fn add_with(d: &mut EditDoc, page: usize, rect: [f64; 4], image: &ImageData, id: &str, opts: &PlaceOpts) -> Result<()> {
     if !(rect[2] > rect[0] && rect[3] > rect[1]) {
         return Err(invalid("an image needs some size"));
     }
@@ -90,19 +120,41 @@ pub fn add(d: &mut EditDoc, page: usize, rect: [f64; 4], image: &ImageData, id: 
     let (im, _) = super::images::image_object(d, &image.name, &image.bytes)?;
     let mut pd = d.get_dict(pid).ok_or_else(|| invalid("page object missing"))?;
     let name = add_resource(d, pid, &mut pd, b"XObject", "RdrIm", im);
-    // Drawn after the page's own content, which add_content closes in q … Q: the matrix is the
-    // page's default here.
+    // About the box's centre: the page-space rectangle the image is drawn into.
+    let (cx, cy) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+    let turn = Affine::translate((cx, cy)) * Affine::rotate(-opts.rotate_deg.to_radians()) * Affine::translate((-cx, -cy));
+    let matrix = g.to_page().inverse() * turn * Affine::new([rect[2] - rect[0], 0.0, 0.0, -(rect[3] - rect[1]), rect[0], rect[3]]);
+    let mut ops = Vec::new();
+    let alpha = opts.alpha();
+    if alpha < 1.0 {
+        let mut gs = crate::pdf::Dict::new();
+        gs.set("Type", Obj::name(b"ExtGState"));
+        gs.set("ca", super::real(alpha));
+        gs.set("CA", super::real(alpha));
+        let r = d.add(Obj::Dict(gs));
+        let gs_name = add_resource(d, pid, &mut pd, b"ExtGState", "RdrGS", r);
+        ops.insert(0, Operation::new("gs", vec![Obj::Name(gs_name.into_bytes())]));
+    }
+    // The marked-content section stays the image's own; a layer wraps it.
     let mut props = crate::pdf::Dict::new();
     props.set("Id", Obj::Str(encode_text(id)));
-    let ops = [
+    let mut body = vec![
         Operation::new("BDC", vec![Obj::Name(TAG.to_vec()), Obj::Dict(props)]),
         Operation::new("q", vec![]),
-        Operation::new("cm", nums(placement(&g, Affine::IDENTITY, rect))),
+    ];
+    body.extend(ops);
+    body.extend([
+        Operation::new("cm", nums(matrix)),
         Operation::new("Do", vec![Obj::Name(name.into_bytes())]),
         Operation::new("Q", vec![]),
         Operation::new("EMC", vec![]),
-    ];
-    add_content(d, &mut pd, &encode(&ops), false);
+    ]);
+    if let Some(ocg) = opts.ocg {
+        let oc = add_resource(d, pid, &mut pd, b"Properties", "RdrOC", ocg);
+        body.insert(0, Operation::new("BDC", vec![Obj::Name(b"OC".to_vec()), Obj::Name(oc.into_bytes())]));
+        body.push(Operation::new("EMC", vec![]));
+    }
+    add_content(d, &mut pd, &encode(&body), opts.under);
     d.set(pid, Obj::Dict(pd));
     Ok(())
 }

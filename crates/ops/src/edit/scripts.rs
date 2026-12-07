@@ -616,7 +616,9 @@ fn type0(d: &mut EditDoc, face: &Face, used: &Used, opentype: bool) -> Option<Re
     let mut desc = Dict::new();
     desc.set("Type", Obj::name(b"FontDescriptor"));
     desc.set("FontName", Obj::name(base.as_bytes()));
-    desc.set("Flags", Obj::Int(4));
+    // Nonsymbolic (bit 6), and italic (bit 7) where the face slants: these are text fonts read
+    // through a ToUnicode map, not symbol sets.
+    desc.set("Flags", Obj::Int(32 | if m.italic_angle.abs() > 1.0 { 64 } else { 0 }));
     desc.set("FontBBox", Obj::Array(bbox.iter().map(|v| Obj::Int((*v as f64 * k).round() as i64)).collect()));
     desc.set("ItalicAngle", Obj::Int(m.italic_angle.round() as i64));
     desc.set("Ascent", Obj::Int((m.ascent as f64 * k).round() as i64));
@@ -635,6 +637,8 @@ fn type0(d: &mut EditDoc, face: &Face, used: &Used, opentype: bool) -> Option<Re
     cid.set("BaseFont", Obj::name(base.as_bytes()));
     cid.set("CIDSystemInfo", Obj::Dict(info));
     cid.set("FontDescriptor", Obj::Ref(desc));
+    // Every glyph's own width is in /W (space included); 1000 is the default for any not listed.
+    cid.set("DW", Obj::Int(1000));
     if !cff {
         cid.set("CIDToGIDMap", Obj::name(b"Identity"));
     }

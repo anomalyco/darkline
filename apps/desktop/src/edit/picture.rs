@@ -128,7 +128,7 @@ fn insert(s: &mut App, page: usize, at: [f64; 2], path: &Path) {
     let y = (at[1] - h / 2.0).clamp(0.0, (ph - h).max(0.0));
     let id = reader_ops::edit::annots::stamp().0;
     let image = ImageData { name: name.clone(), bytes: Arc::new(bytes) };
-    if super::apply(s, Op::AddImage { page, rect: [x, y, x + w, y + h], image, id: id.clone() }).is_some() {
+    if super::apply(s, Op::AddImage { page, rect: [x, y, x + w, y + h], image, id: id.clone(), opts: Default::default() }).is_some() {
         if s.trace {
             eprintln!("trace: image {name} added to page {} at {:?}", page + 1, [x, y, x + w, y + h].map(|v| v.round()));
         }

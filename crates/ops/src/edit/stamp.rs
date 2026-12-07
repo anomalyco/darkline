@@ -135,25 +135,34 @@ pub struct StampSpec {
     pub offset: (f64, f64),
     /// Draw beneath the page content instead of over it.
     pub under: bool,
+    /// A font file or system family to set the text in instead of `font` (kept for callers that
+    /// only have a standard font name).
+    #[serde(default)]
+    pub face: Option<super::fonts::FontSpec>,
+}
+
+/// A character's code in WinAnsi (what the standard Type 1 fonts take), where it has one.
+pub(crate) fn win_ansi_code(c: char) -> Option<u8> {
+    Some(match c as u32 {
+        0x20..=0x7E | 0xA0..=0xFF => c as u8,
+        0x20AC => 0x80,
+        0x2022 => 0x95,
+        0x2013 => 0x96,
+        0x2014 => 0x97,
+        0x2018 => 0x91,
+        0x2019 => 0x92,
+        0x201C => 0x93,
+        0x201D => 0x94,
+        0x2026 => 0x85,
+        0x2122 => 0x99,
+        _ => return None,
+    })
 }
 
 /// Text as WinAnsi bytes (what the standard fonts can show).
 pub(crate) fn win_ansi(s: &str) -> Result<Vec<u8>> {
     s.chars()
-        .map(|c| match c as u32 {
-            0x20..=0x7E | 0xA0..=0xFF => Ok(c as u8),
-            0x20AC => Ok(0x80),
-            0x2022 => Ok(0x95),
-            0x2013 => Ok(0x96),
-            0x2014 => Ok(0x97),
-            0x2018 => Ok(0x91),
-            0x2019 => Ok(0x92),
-            0x201C => Ok(0x93),
-            0x201D => Ok(0x94),
-            0x2026 => Ok(0x85),
-            0x2122 => Ok(0x99),
-            _ => Err(invalid(format!("`{c}` can't be drawn with the standard fonts; stamps support Latin-1 text"))),
-        })
+        .map(|c| win_ansi_code(c).ok_or_else(|| invalid(format!("`{c}` can't be drawn with the standard fonts; stamps support Latin-1 text"))))
         .collect()
 }
 
@@ -194,8 +203,9 @@ fn resources(d: &EditDoc, page: Ref, pd: &mut Dict) -> Option<Ref> {
     }
 }
 
-/// Add `value` under a fresh name in resource category `cat` (`Font`, `ExtGState`, `XObject`)
-/// of the page; changed objects go to the overlay. Returns the name.
+/// Add `value` under a fresh name in resource category `cat` (`Font`, `ExtGState`, `XObject`,
+/// `Properties` for optional content) of the page; changed objects go to the overlay. Returns the
+/// name.
 pub(crate) fn add_resource(d: &mut EditDoc, page: Ref, pd: &mut Dict, cat: &[u8], prefix: &str, value: Ref) -> String {
     let res_ref = resources(d, page, pd);
     let mut res = match res_ref {
@@ -296,13 +306,18 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
     if !(spec.size > 0.0 && spec.size < 2000.0) {
         return Err(invalid("the font size must be between 0 and 2000 points"));
     }
-    let mut font = Dict::new();
-    font.set("Type", Obj::name(b"Font"));
-    font.set("Subtype", Obj::name(b"Type1"));
-    font.set("BaseFont", Obj::name(spec.font.base()));
-    font.set("Encoding", Obj::name(b"WinAnsiEncoding"));
-    let font_id = d.add(Obj::Dict(font));
-    let gs_id = (spec.opacity < 1.0).then(|| {
+    // The standard-font path writes its font and opacity state once for every page; a caller's
+    // face needs its subset per page (the page's resources are), which `fonts::draw_line` makes.
+    let legacy = spec.face.is_none();
+    let font_id = legacy.then(|| {
+        let mut font = Dict::new();
+        font.set("Type", Obj::name(b"Font"));
+        font.set("Subtype", Obj::name(b"Type1"));
+        font.set("BaseFont", Obj::name(spec.font.base()));
+        font.set("Encoding", Obj::name(b"WinAnsiEncoding"));
+        d.add(Obj::Dict(font))
+    });
+    let gs_id = (legacy && spec.opacity < 1.0).then(|| {
         let mut gs = Dict::new();
         gs.set("Type", Obj::name(b"ExtGState"));
         gs.set("ca", Obj::Real(spec.opacity.clamp(0.0, 1.0)));
@@ -313,15 +328,21 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
     for (i, (p, text)) in items.iter().enumerate() {
         d.relax(i);
         let id = d.page(*p)?;
-        let bytes = win_ansi(text)?;
+        let size = spec.size;
+        let bytes = legacy.then(|| win_ansi(text)).transpose()?;
+        let (w, cap, desc) = match &spec.face {
+            Some(face) => {
+                let w = super::fonts::measure(face, text, size)?;
+                let (cap, desc) = super::fonts::vertical_metrics(face, size);
+                (w, cap, desc)
+            }
+            None => {
+                let bytes = bytes.as_ref().expect("read for the standard font");
+                (bytes.iter().map(|&c| spec.font.width(c)).sum::<f64>() * size / 1000.0, stamp_ascent(spec.font, size), stamp_descent(spec.font, size))
+            }
+        };
         let g = PageGeom::of(d, id);
         let (pw, ph) = g.size();
-        let size = spec.size;
-        let w = bytes.iter().map(|&c| spec.font.width(c)).sum::<f64>() * size / 1000.0;
-        let (cap, desc) = match spec.font {
-            StampFont::Courier | StampFont::CourierBold => (0.57 * size, 0.157 * size),
-            _ => (0.718 * size, 0.207 * size),
-        };
         let (ha, va) = spec.anchor.align();
         let m = spec.margin;
         let ax = [m, pw / 2.0, pw - m][ha as usize] + spec.offset.0;
@@ -329,8 +350,6 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
         let dx = [0.0, -w / 2.0, -w][ha as usize];
         let dy = [cap, cap / 2.0, -desc][va as usize];
         let local = Affine::translate((ax, ay)) * Affine::rotate(-spec.rotate.to_radians()) * Affine::translate((dx, dy));
-        let user = g.to_page().inverse() * local * Affine::new([size, 0.0, 0.0, -size, 0.0, 0.0]);
-        let c = user.as_coeffs();
         let corners = [(0.0, desc), (w, desc), (w, -cap), (0.0, -cap)].map(|(x, y)| local * kurbo::Point::new(x, y));
         boxes.push([
             corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min),
@@ -338,19 +357,48 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
             corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
             corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max),
         ]);
-        let mut pd = d.get_dict(id).ok_or_else(|| invalid("page object missing"))?;
-        let fname = add_resource(d, id, &mut pd, b"Font", "RdrF", font_id);
-        let gs = match gs_id {
-            Some(g) => format!("/{} gs ", add_resource(d, id, &mut pd, b"ExtGState", "RdrGS", g)),
-            None => String::new(),
-        };
-        let [r, gg, b] = spec.color;
-        let content = format!(
-            "q {gs}{} {} {} rg BT /{fname} 1 Tf {} {} {} {} {} {} Tm {} Tj ET Q\n",
-            fmt(r), fmt(gg), fmt(b), fmt(c[0]), fmt(c[1]), fmt(c[2]), fmt(c[3]), fmt(c[4]), fmt(c[5]), pdf_string(&bytes)
-        );
-        add_content(d, &mut pd, content.as_bytes(), spec.under);
-        d.set(id, Obj::Dict(pd));
+        match (&spec.face, &bytes) {
+            (Some(face), _) => {
+                // The text starts where it did, turned about the anchor as before.
+                let o = local * kurbo::Point::new(0.0, 0.0);
+                let place = super::fonts::LinePlace { origin: [o.x, o.y], rotate: spec.rotate, color: spec.color, opacity: spec.opacity, under: spec.under };
+                super::fonts::draw_line(d, id, face, text, size, &place)?;
+            }
+            (None, Some(bytes)) => {
+                let mut pd = d.get_dict(id).ok_or_else(|| invalid("page object missing"))?;
+                let fname = add_resource(d, id, &mut pd, b"Font", "RdrF", font_id.expect("made for the standard font"));
+                let gs = match gs_id {
+                    Some(g) => format!("/{} gs ", add_resource(d, id, &mut pd, b"ExtGState", "RdrGS", g)),
+                    None => String::new(),
+                };
+                let [r, gg, b] = spec.color;
+                let user = g.to_page().inverse() * local * Affine::new([size, 0.0, 0.0, -size, 0.0, 0.0]);
+                let c = user.as_coeffs();
+                let content = format!(
+                    "q {gs}{} {} {} rg BT /{fname} 1 Tf {} {} {} {} {} {} Tm {} Tj ET Q\n",
+                    fmt(r), fmt(gg), fmt(b), fmt(c[0]), fmt(c[1]), fmt(c[2]), fmt(c[3]), fmt(c[4]), fmt(c[5]), pdf_string(bytes)
+                );
+                add_content(d, &mut pd, content.as_bytes(), spec.under);
+                d.set(id, Obj::Dict(pd));
+            }
+            (None, None) => unreachable!("the standard font's text was read"),
+        }
     }
     Ok(boxes)
+}
+
+/// A standard stamp font's ascent (points at `size`).
+fn stamp_ascent(font: StampFont, size: f64) -> f64 {
+    match font {
+        StampFont::Courier | StampFont::CourierBold => 0.57 * size,
+        _ => 0.718 * size,
+    }
+}
+
+/// A standard stamp font's descent (points at `size`).
+fn stamp_descent(font: StampFont, size: f64) -> f64 {
+    match font {
+        StampFont::Courier | StampFont::CourierBold => 0.157 * size,
+        _ => 0.207 * size,
+    }
 }

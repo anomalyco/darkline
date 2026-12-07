@@ -32,6 +32,13 @@ pub enum Op {
     SetMetadata { changes: Vec<(String, Option<String>)>, clear: bool, strip_xmp: bool },
     /// Draw text on pages.
     Stamp { items: Vec<(usize, String)>, spec: StampSpec },
+    /// Insert blank pages before page `at` (0-based, the page count to append), each `size`
+    /// points (see [`super::blank`]).
+    InsertBlank { at: usize, count: usize, size: [f64; 2] },
+    /// Draw shapes on page `page` (0-based), page space (see [`super::draw`]).
+    Draw { page: usize, items: Vec<super::draw::DrawItem> },
+    /// Set a box of text on page `page` (0-based), page space (see [`super::draw`]).
+    AddText { page: usize, item: super::fonts::TextBox },
     /// Remove what is under areas (see [`super::redact`]).
     Redact {
         areas: Vec<(usize, Vec<[f64; 4]>)>,
@@ -65,7 +72,15 @@ pub enum Op {
     /// Move or resize an annotation (a signature, any stamp): `rect` in page space.
     SetAnnotRect { page: usize, annot: Ref, rect: [f64; 4], date: String },
     /// Add an image to a page, filling `rect` (page space), marked `id` (see [`super::picture`]).
-    AddImage { page: usize, rect: [f64; 4], image: super::picture::ImageData, id: String },
+    AddImage {
+        page: usize,
+        rect: [f64; 4],
+        image: super::picture::ImageData,
+        id: String,
+        /// Turned, faded, beneath, in a layer (defaults keep older journals readable).
+        #[serde(default)]
+        opts: super::picture::PlaceOpts,
+    },
     /// Move or resize an added image.
     MoveImage { page: usize, id: String, rect: [f64; 4] },
     /// Remove an added image.
@@ -161,6 +176,9 @@ impl Op {
             Op::Resize { pages, size, fit } => super::crop::resize(d, pages, *size, *fit).map(|_| OpResult::None),
             Op::SetMetadata { changes, clear, strip_xmp } => super::pages::set_metadata(d, changes, *clear, *strip_xmp).map(|_| OpResult::None),
             Op::Stamp { items, spec } => super::stamp::stamp(d, items, spec).map(OpResult::Boxes),
+            Op::InsertBlank { at, count, size } => super::blank::insert_blank(d, *at, *count, *size).map(|_| OpResult::None),
+            Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
+            Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(|_| OpResult::None),
             Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
             Op::SetPages { picks, options } => {
                 if picks.is_empty() {
@@ -193,7 +211,7 @@ impl Op {
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::SetOutline { items } => super::outline::set(d, items).map(|_| OpResult::None),
-            Op::AddImage { page, rect, image, id } => super::picture::add(d, *page, *rect, image, id).map(|_| OpResult::None),
+            Op::AddImage { page, rect, image, id, opts } => super::picture::add_with(d, *page, *rect, image, id, opts).map(|_| OpResult::None),
             Op::MoveImage { page, id, rect } => super::picture::set_rect(d, *page, id, *rect).map(|_| OpResult::None),
             Op::RemoveImage { page, id } => super::picture::remove(d, *page, id).map(|_| OpResult::None),
             Op::MovePageImage { page, index, rect } => super::page_images::change(d, *page, *index, super::page_images::Change::To(*rect)).map(|_| OpResult::None),

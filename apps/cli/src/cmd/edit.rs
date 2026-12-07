@@ -131,7 +131,7 @@ pub fn edit_each(
             let input = Input::open(name, e.password.get()?)?;
             let mut doc = open(&input, e.password.get()?)?;
             let (mut o, details, mut warnings) = f(&input, &mut doc)?;
-            if command != "decrypt" && o.encrypt.is_none() {
+            if command != "decrypt" && o.encrypt.is_none() && doc.source_count() > 0 {
                 o.encrypt = crypt::kept(doc.source(0)).map_err(Fail::from)?;
             }
             let (out, in_place) = target(&e.write, name, &files, many)?;

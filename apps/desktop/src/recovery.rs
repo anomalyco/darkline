@@ -366,7 +366,9 @@ fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
             | Op::RemovePageImage { page, .. }
             | Op::EditText { page, .. }
             | Op::EditBlock { page, .. }
-            | Op::CloseUp { page, .. },
+            | Op::CloseUp { page, .. }
+            | Op::Draw { page, .. }
+            | Op::AddText { page, .. },
         ) => vec![*page],
         _ => Vec::new(),
     };

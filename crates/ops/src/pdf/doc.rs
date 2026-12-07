@@ -690,7 +690,15 @@ impl EditDoc {
         // its own, or is listed twice, isn't in `page_count`, and a save that would drop it is
         // refused.
         let unlisted = if self.st.pages.is_none() && self.sources.len() == 1 { self.sources[0].engine_pages().saturating_sub(self.source_pages(0).len()) } else { 0 };
-        let pages = (self.st.root.is_none() && !self.sources.is_empty()).then(|| self.page_count() + unlisted);
+        // A document made from nothing (images, a scan, blank pages) has no source to count its
+        // pages from: the page tree the edits built is what must read back with them.
+        let pages = if self.st.root.is_some() {
+            Some(self.page_count())
+        } else if !self.sources.is_empty() {
+            Some(self.page_count() + unlisted)
+        } else {
+            None
+        };
         let last = Source::check(bytes, password, pages).map_err(bad)?;
         if appended_to.is_some_and(|len| last < len) {
             return Err(bad("ends without the update's cross-reference data".into()));
