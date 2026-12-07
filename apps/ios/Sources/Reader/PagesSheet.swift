@@ -620,7 +620,7 @@ private final class ThumbnailCell: UICollectionViewCell {
     private let paper = UIView()
     private let image = CALayer()
     private let number = UILabel()
-    /// Selecting, a picked page's mark (the selection's blue).
+    /// Selecting, a picked page's mark (the accent).
     private let check = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
     private var page = -1
     private var selecting = false
@@ -694,12 +694,12 @@ private final class ThumbnailCell: UICollectionViewCell {
         mark()
     }
 
-    /// The current page ringed; selecting, a picked page ringed in the selection's blue, with its mark.
+    /// The current page ringed; selecting, a picked page ringed in the accent, with its mark.
     private func mark() {
         let picked = selecting && isSelected
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        paper.layer.borderColor = picked ? Palette.accent.cgColor : Palette.current.resolvedColor(with: traitCollection).cgColor
+        paper.layer.borderColor = picked ? Palette.accent.resolvedColor(with: traitCollection).cgColor : Palette.current.resolvedColor(with: traitCollection).cgColor
         paper.layer.borderWidth = picked ? 3 : current ? 2 : 0
         check.isHidden = !picked
         CATransaction.commit()

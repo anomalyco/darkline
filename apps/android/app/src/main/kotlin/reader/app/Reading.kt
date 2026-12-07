@@ -77,6 +77,7 @@ import reader.app.ui.DarkTokens
 import reader.app.ui.LightTokens
 import reader.app.ui.LocalTokens
 import reader.app.ui.TokensTheme
+import reader.app.ui.paperAccent
 import reader.app.ui.rememberOpenSheet
 import reader.app.ui.themed
 import reader.engine.Cancel
@@ -153,7 +154,8 @@ fun ReadingSurface(
 ) {
     val resources = LocalResources.current
     val dark = isSystemInDarkTheme()
-    val accent = LocalTokens.current.accent.toArgb()
+    // The accent for the reading theme's paper, light or dark whatever the app's.
+    val accent = paperAccent(AppThemeColor.current(LocalContext.current), reading.style.dark(dark)).toArgb()
     // Text selected in the flow: Back clears it first.
     var selecting by remember { mutableStateOf(false) }
     BackHandler(enabled = selecting) { reading.flow?.clearSelection() }

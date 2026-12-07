@@ -96,7 +96,7 @@ struct StampSheet: View {
         .onAppear { focused = true }
     }
 
-    /// Where a stamp goes: a small page with nine places, the one picked in the selection's blue.
+    /// Where a stamp goes: a small page with nine places, the one picked in the accent.
     private var grid: some View {
         Grid(horizontalSpacing: 0, verticalSpacing: 0) {
             ForEach(0..<3) { row in

@@ -53,7 +53,7 @@ struct ReadingPanel: View {
         }
     }
 
-    /// A theme: its paper with its ink (Auto half each), ringed in the selection's blue when chosen.
+    /// A theme: its paper with its ink (Auto half each), ringed in the accent when chosen.
     private func themeButton(_ t: ReadingStyle.Theme) -> some View {
         let on = style.theme == t
         let light = ReadingStyle.Colors.light, dark = ReadingStyle.Colors.dark, sepia = ReadingStyle.Colors.sepia

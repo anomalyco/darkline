@@ -1018,7 +1018,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.forms = edits != null
                         v.setFieldColor(t.accent.toArgb())
                         // Read here, a state AndroidView's update observes: a new colour tints them at once.
-                        v.handleTint = if (AppThemeColor.current(frame.context) != null) t.accent.toArgb() else 0
+                        v.handleTint = t.accent.toArgb()
                         v.focusedField = focus
                         // Notes' markers in the theme's colour (its contrast fill), on or off, the open one kept.
                         v.noteFill = t.contrast.toArgb()
@@ -1950,13 +1950,13 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
                                     .background(if (picked) t.accent else Color.White.copy(alpha = 0.85f)).border(1.dp, if (picked) t.accent else t.borderStrong, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (picked) Icon(painterResource(R.drawable.ic_r_check), null, Modifier.size(15.dp), tint = Color.White)
+                                if (picked) Icon(painterResource(R.drawable.ic_r_check), null, Modifier.size(15.dp), tint = t.onAccent)
                             }
                         }
                         // Dragging several: how many go with it.
                         if (dragging == i && picks.picked.size > 1) {
                             Box(Modifier.align(Alignment.TopStart).padding(6.dp).heightIn(min = 22.dp).clip(RoundedCornerShape(11.dp)).background(t.accent).padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
-                                Text("${picks.picked.size}", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), color = Color.White)
+                                Text("${picks.picked.size}", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), color = t.onAccent)
                             }
                         }
                     }

@@ -3,17 +3,20 @@ import UIKit
 
 /// The few colours the app draws itself; the rest is the system's. Highlights sit on paper, which
 /// is white in both appearances, so they use the desktop theme's light scales:
-/// search hits amber 9 at 40%, the current hit ember 9 at 45%, the selection the accent at 28%.
+/// search hits amber 9 at 40%, the current hit ember 9 at 45%, the selection the accent at 28%
+/// (Black and white's light one, its ink).
 /// The theme's own colours are the asset catalog's, made by scripts/mobile-theme.sh from Rune's.
 enum Palette {
-    /// What marks the selection and focus: Rune's accent, blue, or the theme colour's accent in
-    /// light's tone (it marks paper). UIKit views read it when they draw and again on
-    /// `ThemeColor.didChange`; SwiftUI views read it through `WithThemeColor`.
+    /// What marks the selection and focus: the theme colour's accent in light's tone (it marks
+    /// paper), or Black and white's, neutral: Rune's ink in light, in dark a graphite that holds
+    /// on white paper (3.36:1) as on the chrome (3.38:1 or more). UIKit views read it when they draw
+    /// and again on `ThemeColor.didChange`; SwiftUI views read it through `WithThemeColor`.
     static var accent: UIColor { accent(ThemeColor.chosen) }
-    static func accent(_ c: ThemeColor?) -> UIColor { c.map { ThemeColor.rgb($0.accentLight) } ?? UIColor(named: "RuneAccent")! }
+    static func accent(_ c: ThemeColor?) -> UIColor { c.map { ThemeColor.rgb($0.accentLight) } ?? mono }
+    private static let mono = UIColor { ThemeColor.rgb($0.userInterfaceStyle == .dark ? ThemeColor.monoAccentDark : ThemeColor.monoAccentLight) }
     /// The accent where light or dark can differ from the app's (reading mode's themes): the theme
-    /// colour's light or dark accent, Rune's blue in Black and white.
-    static var adaptiveAccent: UIColor { ThemeColor.chosen.map { c in UIColor { $0.userInterfaceStyle == .dark ? ThemeColor.rgb(c.accentDark) : ThemeColor.rgb(c.accentLight) } } ?? accent }
+    /// colour's light or dark accent, Black and white's ink or graphite.
+    static var adaptiveAccent: UIColor { ThemeColor.chosen.map { c in UIColor { $0.userInterfaceStyle == .dark ? ThemeColor.rgb(c.accentDark) : ThemeColor.rgb(c.accentLight) } } ?? mono }
     /// The current page's ring: the app's tint (Rune's text), or the theme colour's accent.
     static var current: UIColor { ThemeColor.chosen.map { c in UIColor { $0.userInterfaceStyle == .dark ? ThemeColor.rgb(c.accentDark) : ThemeColor.rgb(c.accentLight) } } ?? .tintColor }
     /// The primary action's fill without a theme colour (Rune's contrast) and what's on it: views
@@ -25,7 +28,7 @@ enum Palette {
     static let canvas = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.07, alpha: 1) : UIColor(white: 0.93, alpha: 1) }
     static let hit = UIColor(red: 1.0, green: 0.773, blue: 0.239, alpha: 0.40)
     static let currentHit = UIColor(red: 0.969, green: 0.420, blue: 0.082, alpha: 0.45)
-    static var selection: UIColor { accent.withAlphaComponent(0.28) }
+    static var selection: UIColor { (ThemeColor.chosen == nil ? ThemeColor.rgb(ThemeColor.monoAccentLight) : accent).withAlphaComponent(0.28) }
     /// Markup colours, the desktop's six (apps/desktop/src/edit/markup.rs, the theme's light scales:
     /// annotations sit on paper in both appearances): highlights and notes take a colour's step 9,
     /// highlights at 40% as search hits are; ink, shapes, lines and text its step 11, opaque.
@@ -86,7 +89,7 @@ enum Palette {
         }
     }
 
-    /// A form's fields to fill: a faint tint of the accent's blue; the one typed in, outlined.
+    /// A form's fields to fill: a faint tint of the accent; the one typed in, outlined.
     static var field: UIColor { accent.withAlphaComponent(0.08) }
     static var fieldFocus: UIColor { accent }
     /// Paper with that tint over it: what covers a field's value while it's typed over.
@@ -195,6 +198,6 @@ extension View {
     func primaryBackground(in shape: some Shape) -> some View { WithThemeColor { self.background(Palette.primary($0), in: shape) } }
     func controlTint() -> some View { WithThemeColor { self.tint(Palette.control($0)) } }
     /// The accent as ink on the chrome: a theme colour's in the appearance's tone (its light accent,
-    /// made for paper, is under 3:1 on the dark sheets), Rune's blue in Black and white.
-    func accentInk() -> some View { WithThemeColor { self.foregroundStyle(Color($0 == nil ? Palette.accent(nil) : Palette.adaptiveAccent)) } }
+    /// made for paper, is under 3:1 on the dark sheets), Black and white's ink or graphite.
+    func accentInk() -> some View { WithThemeColor { _ in self.foregroundStyle(Color(Palette.adaptiveAccent)) } }
 }

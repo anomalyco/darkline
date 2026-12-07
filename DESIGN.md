@@ -35,7 +35,7 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 - No greyed-out buttons: show the step that unblocks the action; a running action keeps its button's width, with a spinner. *(abattoir UI)*
 - A switch applies at once; a choice that waits for Apply is a checkbox. *(abattoir UI)*
 - Destructive items go last in a menu, after a separator, in the danger colour. *(abattoir UI)*
-- One theme colour, the brand's Verdigris by default or one from msg-bot's palette, fills the primary buttons and the checked switches and checkboxes, white on it; its accent marks meaning (the selection, focus, the current page, the active tool, progress). Black and white, the neutral choice, keeps the text colour and Rune's blue. *(owner; msg-bot)*
+- One theme colour, the brand's Verdigris by default or one from msg-bot's palette, fills the primary buttons and the checked switches and checkboxes, white on it; its accent marks meaning (the selection, focus, the current page, the active tool, progress). Black and white, the neutral choice, keeps the text colour, and its accent is neutral too: ink in light, a graphite in dark that holds on white paper. *(owner; msg-bot)*
 
 ### Bars and pills
 

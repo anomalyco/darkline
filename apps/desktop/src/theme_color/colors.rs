@@ -14,3 +14,7 @@ pub const ALL: [ThemeColor; 9] = [
     ThemeColor { id: "slate", name: t::theme_colour_slate, light: "#627389", dark: "#4F5F74", ink: "#FFFFFF", accent_light: "#54657A", accent_dark: "#ADC0D8" },
     ThemeColor { id: "heather", name: t::theme_colour_heather, light: "#82668A", dark: "#6D5276", ink: "#FFFFFF", accent_light: "#73577B", accent_dark: "#D0B1D9" },
 ];
+
+/// Black and white's accent in light and dark: Rune's ink, and a graphite that holds on white paper.
+pub const MONO_ACCENT_LIGHT: &str = "#242424";
+pub const MONO_ACCENT_DARK: &str = "#8C8C8C";

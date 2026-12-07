@@ -21,8 +21,8 @@ pub struct Ink {
     pub accent: Color,
     pub hit: Color,
     pub current: Color,
-    /// The selection: the theme's accent (blue in Auto, a theme colour's when chosen, as the
-    /// page view's), light enough under the text in each reading theme.
+    /// The selection: the theme colour's accent (Black and white's ink or graphite), as the page
+    /// view's, light enough under the text in each reading theme.
     pub selection: Color,
     pub dark: bool,
 }

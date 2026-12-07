@@ -68,13 +68,15 @@ data class Tokens(
     val buttonNeutralRing: Color,
     val buttonNeutralTop: Color,
     val buttonNeutralShadow: Color,
-    /** Keyboard focus (with the selection, the only blue). */
+    /** Keyboard focus: the accent. */
     val focus: Color,
     /** Around the pages. */
     val surround: Color,
     val hit: Color,
     val currentHit: Color,
     val selection: Color,
+    /** What's on a fill of [accent] (a picked page's check, the count dragged). */
+    val onAccent: Color = Color.White,
 )
 
 // Highlights sit on paper, white in both appearances: search hits the light amber 9 at 40%, the
@@ -111,12 +113,21 @@ val DarkTokens = RuneDark.run {
 val LocalTokens = staticCompositionLocalOf { LightTokens }
 
 /**
- * [base] in the theme colour [c] (Settings ▸ Theme colour; none: Black and white, as it is): its primary fills
+ * [base] in the theme colour [c] (Settings ▸ Theme colour; none: Black and white): its primary fills
  * the main action and the checked switches, white on it; its accent marks meaning (the selection,
- * focus, the current page, reading mode on, the load bar) in place of Rune's blue.
+ * focus, the current page, reading mode on, the load bar) in place of Rune's blue. Black and white
+ * keeps Rune's primary and marks meaning in a neutral accent, Rune's ink in light and a graphite in
+ * dark, which holds on white paper (3.36:1) as on the chrome (3.38:1 or more), so one colour does
+ * for both there (with the page's near-black on a fill of it, 5.38:1).
  */
 internal fun themed(base: Tokens, c: ThemeColor?, dark: Boolean): Tokens {
-    if (c == null) return base
+    if (c == null) {
+        val accent = paperAccent(null, dark)
+        return base.copy(
+            accent = accent, textAccent = accent, focus = accent, selection = MonoAccentLight.copy(alpha = 0.25f),
+            onAccent = if (dark) RuneDark.bgBase else Color.White,
+        )
+    }
     val fill = if (dark) c.dark else c.light
     // Its accent, as msg-bot's: on the chrome in the appearance's tone, on paper (the selection,
     // fields, the picked pages' fill) in light's.
@@ -126,6 +137,12 @@ internal fun themed(base: Tokens, c: ThemeColor?, dark: Boolean): Tokens {
         accent = c.accentLight, textAccent = accent, focus = accent, active = accent, selection = c.accentLight.copy(alpha = 0.25f),
     )
 }
+
+/**
+ * The accent on paper in light or dark (the pages, reading mode's column): a theme colour's light
+ * accent, or Black and white's ink or graphite.
+ */
+internal fun paperAccent(c: ThemeColor?, dark: Boolean) = c?.accentLight ?: if (dark) MonoAccentDark else MonoAccentLight
 
 private fun inter(weight: Int) = Font(R.font.inter, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight)))
 
@@ -177,8 +194,8 @@ fun ReaderTheme(content: @Composable () -> Unit) {
     val colour = AppThemeColor.current(LocalContext.current)
     val t = themed(if (dark) DarkTokens else LightTokens, colour, dark)
     MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, typography = typography, shapes = shapes) {
-        // A text field's handles and selection in the colour's accent; Black and white keeps Material's.
-        val selection = if (colour == null) LocalTextSelectionColors.current else TextSelectionColors(handleColor = t.textAccent, backgroundColor = t.textAccent.copy(alpha = 0.4f))
+        // A text field's handles and selection in the accent.
+        val selection = TextSelectionColors(handleColor = t.textAccent, backgroundColor = t.textAccent.copy(alpha = 0.4f))
         CompositionLocalProvider(LocalTokens provides t, LocalTextSelectionColors provides selection, content = content)
     }
 }
@@ -196,8 +213,8 @@ private val lightScheme = scheme(LightTokens, lightColorScheme())
 private val darkScheme = scheme(DarkTokens, darkColorScheme())
 
 /**
- * The one main action of a screen: Rune's contrast fill and its text. Everything else is neutral;
- * the accent's blue is only for the text selection and keyboard focus.
+ * The one main action of a screen: Rune's contrast fill and its text (or the theme colour's).
+ * Everything else is neutral; the accent only marks meaning (the selection, focus, what's current).
  */
 @Composable
 fun mainButtonColors() = LocalTokens.current.let { ButtonDefaults.buttonColors(containerColor = it.contrast, contentColor = it.onContrast) }

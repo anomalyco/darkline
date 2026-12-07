@@ -170,7 +170,7 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
     }
     private val rendering = HashMap<String, Cancel>()
 
-    /** The app's accent (its theme colour's, blue in Black and white): the selection's colour. */
+    /** The accent for the reading theme's paper (`paperAccent`): the selection, its handles and the place marked. */
     var accent = MARK
         set(v) {
             if (field == v) return
@@ -997,7 +997,7 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
             val (a, b) = selected() ?: return
             val ra = rowOf(a.key)
             val rb = rowOf(b.key)
-            // The theme's accent (blue in Black and white, the theme colour's when one's chosen), light enough under each reading theme's text.
+            // The accent (the theme colour's, or Black and white's ink or graphite), light enough under each reading theme's text.
             paint.color = (accent and 0xFFFFFF) or ((if (style.dark(systemDark)) 0.38f else 0.28f) * 255).roundToInt().shl(24)
             for (j in 0 until parent.childCount) {
                 val v = parent.getChildAt(j)
@@ -1323,6 +1323,7 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
             }
             val h = max(min(textH - at, line * 3), min(line, textH.toFloat()))
             val x = max(4 * dp, leftMargin() - 14 * dp)
+            paint.color = accent
             paint.alpha = (alpha * 255).roundToInt()
             val y0 = v.top + top + at
             c.drawRoundRect(x, y0, x + 3 * dp, y0 + h, 1.5f * dp, 1.5f * dp, paint)
@@ -1920,7 +1921,7 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
         private const val KEPT_PAGES = 48
         /** Screens of rows kept ready beyond each end. */
         private const val AHEAD = 4
-        /** The place marked: the accent's blue. */
+        /** The accent until the host sets one. */
         private val MARK = 0xFF3B5CF6.toInt()
 
         /** The query's occurrences in [s], case- and accent-insensitive (index ranges into [s]). */

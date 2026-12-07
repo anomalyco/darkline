@@ -215,7 +215,7 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
             (input as? UITextField)?.autocorrectionType = .no
             (input as? UITextField)?.spellCheckingType = .no
         }
-        // The selection's blue: the accent is white in dark mode, on white paper.
+        // The accent, made for paper: the chrome's near-white tint would vanish on white paper in dark mode.
         input.tintColor = Palette.handle
         input.accessibilityLabel = f.label
         input.accessibilityIdentifier = "field-input"

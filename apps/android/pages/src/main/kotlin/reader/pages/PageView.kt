@@ -1330,7 +1330,7 @@ class PageView(context: Context) : View(context) {
     private var startHandle: Drawable? = null
     private var endHandle: Drawable? = null
 
-    /** The handles' tint: 0 keeps the platform's (Auto), else the theme colour's accent. */
+    /** The handles' tint, the app's accent; 0 keeps the platform's. */
     var handleTint = 0
         set(v) {
             if (field == v) return

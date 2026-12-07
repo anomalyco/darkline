@@ -123,7 +123,7 @@ fn scanning(s: &App, w: &Working) -> Option<(u64, usize)> {
 
 /// The pill while an agent works: a dark capsule at the foot of the pages, under the status pills
 /// (`viewer::pane`), so it covers no control and moves nothing. Its grid (`grid`), its name, the step
-/// in a few words, and Stop beside it; waiting for the person, a blue ring; done, a word and it
+/// in a few words, and Stop beside it; waiting for the person, a ring in the focus colour; done, a word and it
 /// leaves; failed, Dismiss; stopped, Undo its changes and Resume.
 ///
 /// Whole on its first frame, and its words and buttons change at once (DESIGN.md); only its
@@ -239,7 +239,7 @@ pub fn tab_mark(s: &App, tab: u64, k: &Kit) -> Option<El> {
 }
 
 /// The outlines an agent points at on page `i` (at zoom `z`), as the app marks what has focus:
-/// the focus ring's blue, rounded, over a faint wash of it. Not saved.
+/// the focus ring's colour, rounded, over a faint wash of it. Not saved.
 pub fn pointers(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     let Some(tab) = s.tab() else { return e };
     let Some((doc, page, rects)) = &s.agents.pointers else { return e };

@@ -50,7 +50,6 @@ amber9 amber-light-9
 # other named Accent: Xcode's asset symbols drop a trailing Color, so it would clash with the tint's).
 IOS='
 text AccentColor
-accent RuneAccent
 contrast Contrast
 onContrast OnContrast
 buttonNeutral ButtonNeutral
@@ -93,6 +92,14 @@ slate 255 .040
 heather 318 .065
 '
 INK=FFFFFF
+# Black and white's accent (no theme colour), light then dark, what marks meaning as a theme
+# colour's accent does, neutral. Light's is Rune's ink, its primary there (bg-icon-button-contrast):
+# 15.5:1 on white, 12:1 or more on every light surface, sepia's paper included. Dark's is a graphite:
+# what's marked on the pages (the selection's handles, fields, frames) sits on white paper in dark
+# too, where Rune's near-white ink would be 1.38:1; #8C8C8C is 3.36:1 there and 3.38:1 or more on
+# every dark surface (5.38:1 on the page).
+MONO='242424 8C8C8C'
+mono_light=${MONO% *} mono_dark=${MONO#* }
 
 # Each "<appearance> <key> <#rrggbbaa>" in the theme: its colours, then each shadow's layers numbered.
 all=$(awk '
@@ -185,6 +192,10 @@ mkdir -p "$(dirname "$rs")"
   echo "pub const ALL: [ThemeColor; $n] = ["
   each '    ThemeColor { id: \"$id\", name: t::theme_colour_$id, light: \"#$light\", dark: \"#$dark\", ink: \"#$INK\", accent_light: \"#$accent_light\", accent_dark: \"#$accent_dark\" },'
   echo "];"
+  echo
+  echo "/// Black and white's accent in light and dark: Rune's ink, and a graphite that holds on white paper."
+  echo "pub const MONO_ACCENT_LIGHT: &str = \"#$mono_light\";"
+  echo "pub const MONO_ACCENT_DARK: &str = \"#$mono_dark\";"
 } > "$rs"
 
 {
@@ -199,6 +210,10 @@ mkdir -p "$(dirname "$rs")"
   echo "internal enum class ThemeColor(val id: String, @StringRes val title: Int, val light: Color, val dark: Color, val ink: Color, val accentLight: Color, val accentDark: Color) {"
   each '    $(echo $id | tr a-z A-Z)(\"$id\", R.string.theme_colour_$id, Color(0xFF$light), Color(0xFF$dark), Color(0xFF$INK), Color(0xFF$accent_light), Color(0xFF$accent_dark)),'
   echo "}"
+  echo
+  echo "/** Black and white's accent in light and dark: Rune's ink, and a graphite that holds on white paper. */"
+  echo "internal val MonoAccentLight = Color(0xFF$mono_light)"
+  echo "internal val MonoAccentDark = Color(0xFF$mono_dark)"
 } > apps/android/app/src/main/kotlin/reader/app/ui/ThemeColors.kt
 
 {
@@ -226,6 +241,10 @@ mkdir -p "$(dirname "$rs")"
   done
   echo
   echo "    var ink: UInt32 { 0x$INK }"
+  echo
+  echo "    /// Black and white's accent in light and dark: Rune's ink, and a graphite that holds on white paper."
+  echo "    static let monoAccentLight: UInt32 = 0x$mono_light"
+  echo "    static let monoAccentDark: UInt32 = 0x$mono_dark"
   echo "}"
 } > apps/ios/Sources/Support/ThemeColors.swift
 [ "$(grep -c '#[0-9A-F]\{6\}", dark: "#[0-9A-F]\{6\}"' "$rs")" = "$n" ] || { echo "mobile-theme.sh: $rs is missing theme colours" >&2; exit 1; }

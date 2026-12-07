@@ -275,7 +275,7 @@ pub struct PageMenu {
 }
 
 /// A right-click on thumbnail `i` (or the Menu key, Shift+F10 on it) acts on the selection: a
-/// page not selected becomes the selection first, so the menu's pages are the blue ones.
+/// page not selected becomes the selection first, so the menu's pages are the marked ones.
 fn page_menu(s: &mut App, i: usize, at: Option<(f32, f32)>) {
     let Some(tab) = s.tab_mut() else { return };
     if !tab.edit.selected.contains(&i) {

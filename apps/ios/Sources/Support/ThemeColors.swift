@@ -78,4 +78,8 @@ enum ThemeColor: String, CaseIterable, Identifiable, Sendable {
     }
 
     var ink: UInt32 { 0xFFFFFF }
+
+    /// Black and white's accent in light and dark: Rune's ink, and a graphite that holds on white paper.
+    static let monoAccentLight: UInt32 = 0x242424
+    static let monoAccentDark: UInt32 = 0x8C8C8C
 }

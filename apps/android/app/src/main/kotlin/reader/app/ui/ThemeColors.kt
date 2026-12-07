@@ -17,3 +17,7 @@ internal enum class ThemeColor(val id: String, @StringRes val title: Int, val li
     SLATE("slate", R.string.theme_colour_slate, Color(0xFF627389), Color(0xFF4F5F74), Color(0xFFFFFFFF), Color(0xFF54657A), Color(0xFFADC0D8)),
     HEATHER("heather", R.string.theme_colour_heather, Color(0xFF82668A), Color(0xFF6D5276), Color(0xFFFFFFFF), Color(0xFF73577B), Color(0xFFD0B1D9)),
 }
+
+/** Black and white's accent in light and dark: Rune's ink, and a graphite that holds on white paper. */
+internal val MonoAccentLight = Color(0xFF242424)
+internal val MonoAccentDark = Color(0xFF8C8C8C)

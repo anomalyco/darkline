@@ -120,7 +120,7 @@ final class FlowController: UIViewController, UITableViewDataSource, UITableView
         table.accessibilityCustomRotors = [UIAccessibilityCustomRotor(name: Strings.pages) { [weak self] in self?.nextPage($0) }]
         regions.countLimit = 24
         view.addSubview(table)
-        // The theme colour's accent for the column's light or dark (blue in Black and white): the place marker, and
+        // The theme colour's accent for the column's light or dark (Black and white's ink or graphite): the place marker, and
         // the text's selection and handles, as the pages' are.
         ThemeColor.observe(self) { [unowned self] in
             marker.backgroundColor = Palette.adaptiveAccent

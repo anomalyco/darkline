@@ -6,7 +6,8 @@
 //! lightness .50 in light and .80 in dark, or the brand's own for Verdigris: 4.8:1 or more on every
 //! surface) marks meaning in place of Rune's blue: the selection,
 //! focus rings, the current page, the active tool (`chrome::on_kit`), reading mode on and progress
-//! (`chrome::progress`). Black and white keeps the blue.
+//! (`chrome::progress`). Black and white's is neutral: Rune's ink in light, a graphite in dark
+//! (`colors::MONO_ACCENT_*`, 3.36:1 or more on white paper and every surface).
 //! Decided by the owner 2026-12-01: the colour defines meaning, as msg-bot's does; 2026-12-03:
 //! Verdigris by default.
 //!
@@ -23,6 +24,7 @@ use rune_kit::Kit;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use colors::ALL;
+use colors::{MONO_ACCENT_DARK, MONO_ACCENT_LIGHT};
 
 /// The setting's key in settings.toml.
 pub const KEY: &str = "theme-color";
@@ -95,11 +97,10 @@ pub fn primary(n: usize, dark: bool) -> Option<(Color, Color)> {
 }
 
 /// Colour `n`'s accent in an appearance, msg-bot's `--accent`: the selection, focus, the current
-/// page, the active tool and progress take it; none for Black and white (Rune's blue, and the
-/// muted ink).
+/// page, the active tool and progress take it; Black and white's neutral ink or graphite.
 pub fn accent(n: usize, dark: bool) -> Option<Color> {
-    let c = ALL.get(n.checked_sub(1)?)?;
-    rune::color::hex(if dark { c.accent_dark } else { c.accent_light })
+    let pair = n.checked_sub(1).and_then(|i| ALL.get(i)).map_or((MONO_ACCENT_LIGHT, MONO_ACCENT_DARK), |c| (c.accent_light, c.accent_dark));
+    rune::color::hex(if dark { pair.1 } else { pair.0 })
 }
 
 /// Settings ▸ General's row: Black and white, then the palette, a swatch each (Black and white's

@@ -25,6 +25,6 @@ mobile_theme_sum() {
     cat scripts/mobile-theme.sh apps/android/app/src/main/kotlin/reader/app/ui/RuneColors.kt apps/android/app/src/main/kotlin/reader/app/ui/ThemeColors.kt \
       apps/ios/Sources/Support/ThemeColors.swift apps/desktop/src/theme_color/colors.rs
     grep -A2 '^name = "rune-theme-opencode"' Cargo.lock
-    for d in RuneAccent AccentColor BgBase Border BorderStrong ButtonNeutral ButtonNeutralRing ButtonNeutralShadow ButtonNeutralTop Contrast Danger Icon Layer01 Layer02 Layer03 OnContrast TextFaint TextMuted; do cat apps/ios/Sources/Assets.xcassets/$d.colorset/Contents.json; done
+    for d in AccentColor BgBase Border BorderStrong ButtonNeutral ButtonNeutralRing ButtonNeutralShadow ButtonNeutralTop Contrast Danger Icon Layer01 Layer02 Layer03 OnContrast TextFaint TextMuted; do cat apps/ios/Sources/Assets.xcassets/$d.colorset/Contents.json; done
   ) | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1
 }
