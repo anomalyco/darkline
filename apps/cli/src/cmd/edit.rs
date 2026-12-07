@@ -677,17 +677,25 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
             let mut o = edit::compress::options();
             // An encrypted input stays encrypted, with its password and permissions.
             o.encrypt = reader_ops::pdf::crypt::kept(doc.source(0)).map_err(Fail::from)?;
-            let (mut written, srep) = save_doc_report(&doc, &out, in_place, &e.write, o, doc.page_count())?;
+            // Written beside where it goes and put there only when it's kept: a rewrite that isn't
+            // smaller leaves an input written in place as it was, and writes it unchanged to -o.
+            let staged = (!e.write.dry_run && out != "-").then(|| reader_ops::pdf::durable::temp_beside(Path::new(&out), "compress"));
+            let to = staged.as_ref().map_or_else(|| out.clone(), |t| t.to_string_lossy().into_owned());
+            let (mut written, srep) = save_doc_report(&doc, &to, false, &e.write, o, doc.page_count())?;
             rep.duplicates_removed = srep.duplicates_merged.unwrap_or(0);
             rep.streams_recompressed = srep.streams_recompressed.unwrap_or(0);
             let mut warnings = Vec::new();
-            if written.bytes >= in_bytes && !force && !e.write.dry_run && out != "-" {
-                warnings.push("the rewritten file wasn't smaller; the input is written unchanged (--force keeps the rewrite)".into());
-                if !in_place {
-                    let tmp = format!("{out}.copy-tmp");
-                    std::fs::copy(name, &tmp).and_then(|_| std::fs::rename(&tmp, &out)).map_err(|e| Fail::io(format!("{out}: {e}")))?;
-                }
-                written.bytes = in_bytes;
+            if let Some(tmp) = staged {
+                let put = if written.bytes < in_bytes || force {
+                    reader_ops::pdf::durable::replace(&tmp, Path::new(&out))
+                } else {
+                    warnings.push("the rewritten file wasn't smaller; the input is written unchanged (--force keeps the rewrite)".into());
+                    written.bytes = in_bytes;
+                    if in_place { Ok(()) } else { reader_ops::pdf::durable::write(Path::new(&out), input.bytes.as_ref().as_ref()) }
+                };
+                let _ = std::fs::remove_file(&tmp);
+                put.map_err(|e| Fail::io(format!("{out}: {e}")))?;
+                written.path = out.clone();
             }
             rep.input_bytes = in_bytes;
             rep.output_bytes = written.bytes;
