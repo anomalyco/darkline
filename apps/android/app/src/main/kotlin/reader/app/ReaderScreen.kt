@@ -1147,6 +1147,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (edits?.unsaved == true) MenuRow(R.drawable.ic_m_save, stringResource(R.string.save), onClick = act { model.save() })
                                 if (edits != null) MenuRow(R.drawable.ic_m_save_copy, stringResource(R.string.save_copy), onClick = act { model.askSaveCopy() })
                                 MenuRow(R.drawable.ic_m_export, stringResource(R.string.export_menu), onClick = act { model.askExport() })
+                                if (edits != null) MenuRow(R.drawable.ic_m_reduce, stringResource(R.string.reduce_file_size), onClick = act { model.askReduce() })
                                 MenuDivider()
                                 MenuRow(R.drawable.ic_m_share, stringResource(R.string.share), onClick = act { onShare() })
                                 // The original file goes to the printer; a password-protected one can't be previewed there.
@@ -1395,6 +1396,35 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             val filled = text.replace("{file}", name.removeSuffix(".pdf").removeSuffix(".PDF"))
             model.addStamp(list ?: (0 until count).toList(), filled, place, style(SWATCHES[c].color, size, opacity), done)
         }, onDismiss = { stampFor = null })
+    }
+    // Reduce file size: the copy's size is said in the sheet; Save copy… asks where (SAF), Share
+    // hands the cache's copy to the share sheet, Replace original… asks first.
+    val reduceSheet by model.reduce.collectAsStateWithLifecycle()
+    val reducedFile by model.reduced.collectAsStateWithLifecycle()
+    var replacingWithReduced by remember { mutableStateOf(false) }
+    val saveReduced = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { u -> u?.let(model::saveReducedTo) }
+    LaunchedEffect(reducedFile) {
+        val u = reducedFile ?: return@LaunchedEffect
+        model.sharedReduced()
+        val send = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { context.startActivity(Intent.createChooser(send, null)) }
+    }
+    reduceSheet?.let { r ->
+        ReduceSheet(
+            r,
+            unsaved = edits?.unsaved == true,
+            onLevel = model::setReduceLevel,
+            onShare = model::shareReduced,
+            onSave = { saveReduced.launch(model.reduceName()) },
+            onReplace = { replacingWithReduced = true },
+            onDismiss = model::dismissReduce,
+        )
+        if (replacingWithReduced) {
+            ReplaceWithReducedDialog(name, onReplace = {
+                replacingWithReduced = false
+                model.replaceWithReduced()
+            }) { replacingWithReduced = false }
+        }
     }
     exportSheet?.let { e ->
         ExportSheet(e, onFormat = model::setExportFormat, onShare = model::exportToShare, onFiles = {

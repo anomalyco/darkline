@@ -412,6 +412,34 @@ class Edit private constructor(private var handle: Long) : Closeable {
     /** Saves to a new file [fd] (emptied first) and goes on from it, journaled as [key]. */
     fun saveAs(fd: Int, key: String) = change(Native.editSaveAs(handle, null, fd, key, null))
 
+    /** A reduced copy (Reduce file size): the file's size now and the copy's, whether it's smaller, how many images were replaced. */
+    class Reduced(val before: Long, val after: Long, val smaller: Boolean, val images: Int) {
+        /** How much smaller, in percent of the file's size. */
+        val percent get() = 100 - after * 100.0 / before.coerceAtLeast(1)
+    }
+
+    /**
+     * The document as edited reduced at [level] ([REDUCE_LOSSLESS]...[REDUCE_SMALLEST]) and written whole to
+     * [path], checked to open with every page and kept encrypted as the document is; null when it couldn't be
+     * made ([Native.lastError] says why, [STATUS_CANCELLED] when [cancel] stopped it). By path, not a
+     * descriptor: the core then streams the copy to disk instead of holding it, and a big scan's copy would be
+     * hundreds of megabytes. Seconds for one: the session isn't held while it works, so edits and saves go on
+     * meanwhile.
+     */
+    fun reduce(level: Int, path: String, cancel: Cancel): Reduced? {
+        val report = LongArray(4)
+        status = Native.editReduce(handle, level, path, -1, cancel.handle, report)
+        if (status != 0) return null
+        return Reduced(report[0], report[1], report[2] != 0L, report[3].toInt())
+    }
+
+    /** The status of the last [reduce]. */
+    var status = 0
+        private set
+
+    /** How many digital signatures the document has (0: not signed); a reduced copy is a rewrite, so it has none. */
+    fun signatures(): Int = Native.editSignatures(handle)
+
     override fun close() {
         if (handle != 0L) Native.editEnd(handle)
         handle = 0L
@@ -480,6 +508,11 @@ class Edit private constructor(private var handle: Long) : Closeable {
         const val PUSH = 0
         const val OVERLAP = 1
         const val FIT = 2
+
+        // READER_REDUCE_*: Reduce file size's levels, in the order the sheet offers them.
+        const val REDUCE_LOSSLESS = 0
+        const val REDUCE_BALANCED = 1
+        const val REDUCE_SMALLEST = 2
 
         // READER_STAMP_*: the places row by row, then the watermark.
         const val STAMP_TOP_LEFT = 0

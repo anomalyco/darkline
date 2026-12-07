@@ -8,10 +8,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import reader.ffi.Native
 
 /**
  * The critical path through the real JNI library on a device or emulator: open a PDF, render a
- * tile, read its text, search it. Opt-in: it runs only with `./gradlew :engine:connectedAndroidTest`.
+ * tile, read its text, search it, and reduce its file size. Opt-in: it runs only with `./gradlew :engine:connectedAndroidTest`.
  */
 @RunWith(AndroidJUnit4::class)
 class OpenRenderSmoke {
@@ -52,5 +53,88 @@ class OpenRenderSmoke {
             Cancel().use { assertEquals(1, doc.search("READER", 0, 1, it).size) }
         }
         file.delete()
+    }
+
+    /**
+     * One page drawing a side x side unfiltered RGB image: smooth shades with grain, as a photo or
+     * a scan is, so packing it beats storing it and JPEG beats packing it (a flat ramp packs so
+     * well that no JPEG could).
+     */
+    private fun imagePdf(side: Int): ByteArray {
+        var seed = 1L
+        val px = ByteArray(side * side * 3)
+        for (i in 0 until side * side) {
+            seed = seed * 6364136223846793005L + 1442695040888963407L
+            val grain = ((seed ushr 33) % 24).toInt() - 12
+            val x = i % side
+            val y = i / side
+            px[i * 3] = ((x * 255 / side + grain).coerceIn(0, 255)).toByte()
+            px[i * 3 + 1] = ((y * 255 / side + grain).coerceIn(0, 255)).toByte()
+            px[i * 3 + 2] = (((x + y) * 255 / (side * 2) + grain).coerceIn(0, 255)).toByte()
+        }
+        fun str(s: String) = s.toByteArray(Charsets.ISO_8859_1)
+        val content = str("q 100 0 0 100 50 50 cm /Im1 Do Q")
+        val objs = listOf(
+            str("<< /Type /Catalog /Pages 2 0 R >>"),
+            str("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>"),
+            str("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>"),
+            str("<< /Length ${content.size} >>\nstream\n") + content + str("\nendstream"),
+            str("<< /Type /XObject /Subtype /Image /Width $side /Height $side /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ${px.size} >>\nstream\n") + px + str("\nendstream"),
+        )
+        var out = str("%PDF-1.7\n")
+        val offsets = mutableListOf<Int>()
+        objs.forEachIndexed { i, o ->
+            offsets.add(out.size)
+            out += str("${i + 1} 0 obj\n") + o + str("\nendobj\n")
+        }
+        val xref = out.size
+        out += str("xref\n0 ${objs.size + 1}\n0000000000 65535 f\r\n")
+        offsets.forEach { out += str(String.format("%010d 00000 n\r\n", it)) }
+        out += str("trailer\n<< /Size ${objs.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        return out
+    }
+
+    /**
+     * Reduce file size through the real library: every level writes a copy that opens with every
+     * page, the lossy levels replace the image and come out smaller than the lossless one, a
+     * cancel leaves nothing, and an unsigned document says it has no signatures.
+     */
+    @Test
+    fun reducesAtEveryLevel() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val file = File(dir, "reduce.pdf").apply { writeBytes(imagePdf(600)) }
+        val journal = File(dir, "reduce-journal").apply { mkdirs() }
+        val sizes = mutableMapOf<Int, Long>()
+        Document.open(file.path).use { doc ->
+            Edit.begin(doc, null, journal.path, file.path)!!.use { edit ->
+                assertEquals(0, edit.signatures())
+                for (level in listOf(Edit.REDUCE_LOSSLESS, Edit.REDUCE_BALANCED, Edit.REDUCE_SMALLEST)) {
+                    val copy = File(dir, "reduced-$level.pdf")
+                    val made = Cancel().use { edit.reduce(level, copy.path, it) }
+                    assertTrue("level $level: " + Native.lastError(), made != null)
+                    assertEquals(file.length(), made!!.before)
+                    assertTrue("level $level isn't smaller (${made.after} of ${made.before})", made.smaller)
+                    assertEquals(if (level == Edit.REDUCE_LOSSLESS) 0 else 1, made.images)
+                    Document.open(copy.path).use { assertEquals(1, it.pageCount) }
+                    sizes[level] = made.after
+                    copy.delete()
+                }
+                assertTrue("the lossy levels shrink the image: $sizes", sizes[Edit.REDUCE_BALANCED]!! < sizes[Edit.REDUCE_LOSSLESS]!!)
+                assertTrue("72 dpi is smaller than 150 dpi: $sizes", sizes[Edit.REDUCE_SMALLEST]!! < sizes[Edit.REDUCE_BALANCED]!!)
+                // A cancel: no copy, and the status says why.
+                val stopped = File(dir, "stopped.pdf")
+                val none = Cancel().use { it.cancel(); edit.reduce(Edit.REDUCE_SMALLEST, stopped.path, it) }
+                assertEquals(null, none)
+                assertEquals(CANCELLED, edit.status)
+                assertTrue("a cancelled copy was left behind", !stopped.exists())
+            }
+        }
+        file.delete()
+        journal.deleteRecursively()
+    }
+
+    private companion object {
+        /** READER_STATUS_CANCELLED. */
+        const val CANCELLED = 6
     }
 }

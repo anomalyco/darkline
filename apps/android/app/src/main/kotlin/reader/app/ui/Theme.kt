@@ -53,6 +53,8 @@ data class Tokens(
     val textAccent: Color,
     val danger: Color,
     val dangerBg: Color,
+    /** A caution that isn't a failure (a reduced copy drops the signature): the desktop's warning colour. */
+    val warning: Color,
     /** The one main action's fill, and its text: Rune's contrast, or the theme colour and white on it. */
     val contrast: Color,
     val onContrast: Color,
@@ -81,11 +83,16 @@ private val hit = RuneLight.amber9.copy(alpha = 0.4f)
 private val currentHit = Color(0xCCFF8B3D)
 private val selection = RuneLight.accent.copy(alpha = 0.25f)
 
+// A warning's words, legible on the page in both appearances: amber 11 on white, Rune's amber 9 on
+// black (amber 9 alone fails on white).
+private val warningLight = Color(0xFF8A5300)
+private val warningDark = RuneDark.amber9
+
 val LightTokens = RuneLight.run {
     Tokens(
         bgBase = bgBase, bgDeep = bgDeep, layer01 = layer01, layer02 = layer02, layer03 = layer03,
         text = text, textMuted = textMuted, textFaint = textFaint, icon = icon, border = border, borderMuted = borderMuted, borderStrong = borderStrong,
-        accent = accent, textAccent = textAccent, danger = danger, dangerBg = dangerBg, contrast = contrast, onContrast = onContrast, switchOn = text, switchKnob = bgBase, active = text,
+        accent = accent, textAccent = textAccent, danger = danger, dangerBg = dangerBg, warning = warningLight, contrast = contrast, onContrast = onContrast, switchOn = text, switchKnob = bgBase, active = text,
         buttonNeutral = buttonNeutral, buttonNeutralRing = buttonNeutralRing, buttonNeutralTop = buttonNeutralTop, buttonNeutralShadow = buttonNeutralShadow, focus = focus,
         surround = layer02, hit = hit, currentHit = currentHit, selection = selection,
     )
@@ -95,7 +102,7 @@ val DarkTokens = RuneDark.run {
     Tokens(
         bgBase = bgBase, bgDeep = bgDeep, layer01 = layer01, layer02 = layer02, layer03 = layer03,
         text = text, textMuted = textMuted, textFaint = textFaint, icon = icon, border = border, borderMuted = borderMuted, borderStrong = borderStrong,
-        accent = accent, textAccent = textAccent, danger = danger, dangerBg = dangerBg, contrast = contrast, onContrast = onContrast, switchOn = text, switchKnob = bgBase, active = text,
+        accent = accent, textAccent = textAccent, danger = danger, dangerBg = dangerBg, warning = warningDark, contrast = contrast, onContrast = onContrast, switchOn = text, switchKnob = bgBase, active = text,
         buttonNeutral = buttonNeutral, buttonNeutralRing = buttonNeutralRing, buttonNeutralTop = buttonNeutralTop, buttonNeutralShadow = buttonNeutralShadow, focus = focus,
         surround = bgDeep, hit = hit, currentHit = currentHit, selection = selection,
     )
