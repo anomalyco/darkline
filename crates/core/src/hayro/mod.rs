@@ -13,6 +13,7 @@ mod structure;
 pub(crate) mod system_fonts;
 mod text;
 
+use crate::action::JsProbe;
 use crate::backend::{Backend, DocInfo, PageContent, Rasterizer};
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::Size;
@@ -52,6 +53,9 @@ pub struct HayroBackend {
     edited: bool,
     /// Each page's object, for destinations (outline, links): read once, on first need.
     page_refs: OnceLock<Arc<std::collections::HashMap<hayro_interpret::hayro_syntax::object::ObjRef, usize>>>,
+    /// What the catalog says about scripts, read when it opens: the fast path that keeps a
+    /// scriptless document from ever reaching a script engine (`Backend::js_probe`).
+    js_probe: JsProbe,
 }
 
 fn page_dims(p: &hayro_interpret::hayro_syntax::page::Page<'_>) -> Size {
@@ -107,8 +111,9 @@ impl HayroBackend {
         let _ = pages.get(pages.len() - 1);
         pages.settle();
         let count = pages.len();
+        let js_probe = probe(&pdf);
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings: settings(), count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new() })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings: settings(), count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new(), js_probe })
     }
 
     fn check(&self, page: usize) -> Result<()> {
@@ -174,6 +179,56 @@ fn has_form(pdf: &Pdf) -> bool {
     let xref = pdf.xref();
     let fields = xref.get::<Dict<'_>>(xref.root_id()).and_then(|c| c.get::<Dict<'_>>(b"AcroForm")).and_then(|f| f.get::<Array<'_>>(b"Fields"));
     fields.is_some_and(|a| a.iter::<Object<'_>>().next().is_some())
+}
+
+/// What the catalog says about scripts, from the catalog and the one `/AcroForm` dictionary it
+/// names: a handful of dictionary lookups (~2-6 us), no page, no string, no stream decoded.
+/// `with_overlay` opens a new backend and probes the edited catalog again.
+fn probe(pdf: &Pdf) -> JsProbe {
+    use hayro_interpret::hayro_syntax::object::Dict;
+    let xref = pdf.xref();
+    let Some(cat) = xref.get::<Dict<'_>>(xref.root_id()) else { return JsProbe::EMPTY };
+    let mut probe = JsProbe::EMPTY;
+    if cat.get::<Dict<'_>>(b"Names").is_some_and(|n| n.contains_key(b"JavaScript")) {
+        probe.insert(JsProbe::HAS_NAMES_JS);
+    }
+    if cat.contains_key(b"OpenAction") {
+        probe.insert(JsProbe::HAS_OPEN_ACTION);
+        if let Some(open) = cat.get::<Dict<'_>>(b"OpenAction")
+            && chain_js(&open, 0)
+        {
+            probe.insert(JsProbe::HAS_OPEN_ACTION_JS);
+        }
+    }
+    if cat.contains_key(b"AA") {
+        probe.insert(JsProbe::HAS_DOC_AA);
+    }
+    if let Some(form) = cat.get::<Dict<'_>>(b"AcroForm") {
+        probe.insert(JsProbe::HAS_ACROFORM);
+        if form.contains_key(b"CO") {
+            probe.insert(JsProbe::HAS_CO);
+        }
+        if form.contains_key(b"XFA") {
+            probe.insert(JsProbe::HAS_XFA);
+        }
+    }
+    probe
+}
+
+/// Whether an action, or one its `/Next` chains to (a dictionary or an array), is JavaScript:
+/// 16 links deep, so a chain that loops ends.
+fn chain_js(action: &hayro_interpret::hayro_syntax::object::Dict<'_>, depth: usize) -> bool {
+    use hayro_interpret::hayro_syntax::object::{Array, Dict, Name};
+    if depth > 16 {
+        return false;
+    }
+    if action.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "JavaScript") {
+        return true;
+    }
+    if action.get::<Dict<'_>>(b"Next").is_some_and(|n| chain_js(&n, depth + 1)) {
+        return true;
+    }
+    action.get::<Array<'_>>(b"Next").is_some_and(|a| a.iter::<Dict<'_>>().any(|n| chain_js(&n, depth + 1)))
 }
 
 /// Open documents (backends alive), for checking that closed ones go.
@@ -250,6 +305,10 @@ impl Backend for HayroBackend {
             direction: catalog_name(&self.pdf, &[b"ViewerPreferences", b"Direction"]),
             has_form: has_form(&self.pdf),
         }
+    }
+
+    fn js_probe(&self) -> JsProbe {
+        self.js_probe
     }
 
     fn outline(&self) -> Vec<OutlineItem> {

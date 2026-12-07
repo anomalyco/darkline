@@ -6,6 +6,7 @@ pub mod crypt;
 pub mod doc;
 pub mod durable;
 pub mod obj;
+pub mod names;
 mod overlay;
 pub mod parse;
 mod predict;

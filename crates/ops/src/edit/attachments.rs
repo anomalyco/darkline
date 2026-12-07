@@ -103,7 +103,7 @@ fn icon(d: &mut EditDoc) -> Ref {
     dict.set("BBox", Obj::Array(vec![Obj::Int(0), Obj::Int(0), Obj::Int(18), Obj::Int(18)]));
     dict.set("Resources", Obj::Dict(Dict::new()));
     dict.set("Filter", Obj::name(b"FlateDecode"));
-    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(PAPERCLIP, 6)) })))
+    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(PAPERCLIP, 6).into()) })))
 }
 
 fn file_spec(d: &mut EditDoc, spec: &AttachmentSpec) -> Result<Ref> {
@@ -116,7 +116,7 @@ fn file_spec(d: &mut EditDoc, spec: &AttachmentSpec) -> Result<Ref> {
     }
     sd.set("Params", Obj::Dict(params));
     sd.set("Filter", Obj::name(b"FlateDecode"));
-    let stream = d.add(Obj::Stream(Box::new(StreamObj { dict: sd, data: Data::Bytes(crate::pdf::write::deflate(&spec.bytes, 6)) })));
+    let stream = d.add(Obj::Stream(Box::new(StreamObj { dict: sd, data: Data::Bytes(crate::pdf::write::deflate(&spec.bytes, 6).into()) })));
     let mut fs = Dict::new();
     fs.set("Type", Obj::name(b"Filespec"));
     fs.set("F", Obj::Str(ascii_name(&spec.name)));

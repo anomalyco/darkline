@@ -573,7 +573,7 @@ fn glyph_ops(glyphs: &[Glyph], widths: &BTreeMap<u16, f64>, size: f64, one_byte:
 
 fn stream(d: &mut EditDoc, mut dict: Dict, data: Vec<u8>) -> Ref {
     dict.set("Filter", Obj::name(b"FlateDecode"));
-    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(&data, 6)) })))
+    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(&data, 6).into()) })))
 }
 
 /// `face`'s subset of the glyphs `used` as a Type0 font (Identity-H, the subset's glyph ids its

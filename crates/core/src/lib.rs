@@ -9,6 +9,7 @@
 //!
 //! Coordinates are in page space: points, origin top-left of the displayed page, y down.
 
+pub mod action;
 pub mod backend;
 pub mod compare;
 pub mod display;
@@ -36,10 +37,12 @@ pub mod text;
 pub mod text_index;
 pub mod tiles;
 
+pub use action::{ActionChain, ActionOwner, ActionTrigger, DocumentAction, HideTarget, JsProbe, NamedAction, OcgStateChange};
 pub use backend::{Backend, DocInfo, FontInfo, Overlay, PageContent, Rasterizer, RawGlyph, Repair, StructHeading};
 pub use document::{Document, OcrParams, PageAnalysis, PageKind};
 pub use error::{Error, ErrorKind, Result};
 pub use hayro::raster::{display_list_usage, fill_paths, fill_paths_each, set_display_list_budget, trim_caches, trim_thread_caches};
+pub use hayro::strings::{decode_js_bytes, decode_text_raw};
 pub use hayro::render::set_glyph_budget;
 
 /// Documents open in this process (parsed and not yet dropped).

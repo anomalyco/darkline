@@ -483,7 +483,7 @@ fn appearance(d: &mut EditDoc, drawn: &Drawn, angle: f64, rotate: i32) -> Obj {
     } else {
         data
     };
-    Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data) }))
+    Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data.into()) }))
 }
 
 /// Today as YYYY-MM-DD (the CLI's default date; the apps write it in their language).
@@ -728,7 +728,7 @@ pub fn set_opacity(d: &mut EditDoc, page: usize, annot: Ref, opacity: f64, date:
     s.dict.remove(b"DecodeParms");
     s.dict.remove(b"Length");
     s.dict.set("Filter", Obj::name(b"FlateDecode"));
-    s.data = Data::Bytes(crate::pdf::write::deflate(&body, 6));
+    s.data = Data::Bytes(crate::pdf::write::deflate(&body, 6).into());
     let nr = d.add(Obj::Stream(s));
     let mut apd = Dict::new();
     apd.set("N", nr);

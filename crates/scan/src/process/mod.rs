@@ -201,7 +201,7 @@ impl Processed {
             height: i.height,
             dpi: i.dpi,
             rotate: self.rotate,
-            data: reader_ops::pdf::Data::Bytes(i.data.clone()),
+            data: reader_ops::pdf::Data::Bytes(i.data.clone().into()),
         }
     }
 }

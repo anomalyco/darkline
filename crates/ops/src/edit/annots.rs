@@ -1157,7 +1157,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     } else {
         content
     };
-    Ok((base, Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data) }))))
+    Ok((base, Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data.into()) }))))
 }
 
 fn with_appearance(d: &mut EditDoc, mut a: Dict, ap: Obj) -> Dict {

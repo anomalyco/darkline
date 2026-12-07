@@ -61,7 +61,10 @@ impl EditDoc {
             }
             shown = self.page_tree(picks, &mut extra)?;
         }
-        let mut m = Map { map: HashMap::new(), queue: VecDeque::new(), next: base.trailer.size.max(1), cut: &cut, shown: &shown };
+        // As an incremental update: a stale `/Size` below an object in use would give a new
+        // object a number that already exists.
+        let next = base.trailer.size.max(base.max_object_number().saturating_add(1)).max(1);
+        let mut m = Map { map: HashMap::new(), queue: VecDeque::new(), next, cut: &cut, shown: &shown };
         let mut changed: Vec<Ref> = self.st.objs.keys().chain(extra.keys()).filter(|r| r.src == 0).copied().collect();
         changed.sort();
         changed.dedup();
@@ -83,7 +86,7 @@ impl EditDoc {
         match o {
             Obj::Stream(s) => {
                 let s = *s;
-                let data = self.stream_take(s.data).unwrap_or_default();
+                let data = self.stream_raw(&s.data).unwrap_or_default();
                 out.data.extend_from_slice(&stream_dict_bytes(&s.dict, m, data.len()));
                 out.data.extend_from_slice(b"\nstream\n");
                 out.data.extend_from_slice(&data);

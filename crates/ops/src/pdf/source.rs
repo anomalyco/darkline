@@ -9,7 +9,7 @@ use hayro_interpret::hayro_syntax::object::{Dict as HDict, Object, ObjectIdentif
 use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use reader_core::{Error, ErrorKind, Result};
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// What the last trailer says (hayro keeps it private, so it is read here).
 #[derive(Clone, Debug, Default)]
@@ -42,6 +42,9 @@ pub struct Source {
     root: Ref,
     /// Pages as a viewer shows them (`engine_pages`).
     view_pages: usize,
+    /// The highest object number the cross-reference data uses, read when an appended update
+    /// first needs it (`max_object_number`).
+    max_obj: OnceLock<u32>,
 }
 
 impl Source {
@@ -78,7 +81,7 @@ impl Source {
         let rid = pdf.xref().root_id();
         let root = Ref { src: index, num: rid.obj_number, gn: rid.gen_number as u16 };
         let password = password.filter(|p| !p.is_empty()).map(str::to_owned);
-        let mut s = Source { pdf, bytes, index, trailer: Trailer::default(), path: None, password, pages, root, view_pages };
+        let mut s = Source { pdf, bytes, index, trailer: Trailer::default(), path: None, password, pages, root, view_pages, max_obj: OnceLock::new() };
         s.trailer = s.read_trailer();
         Ok(s)
     }
@@ -272,6 +275,31 @@ impl Source {
     pub fn decoded(&self, num: u32, gn: u16) -> Option<Vec<u8>> {
         let s = self.pdf.xref().get::<Stream<'_>>(Self::oid(num, gn))?;
         s.decoded().ok().map(|d| d.into_owned())
+    }
+
+    /// A stream's bytes with its filters applied, refusing anything past `max_bytes`: without a
+    /// limit a 100-byte Flate stream may decode to a gigabyte (the filter's default cap). The
+    /// limit is one byte past `max_bytes`, so a stream that would decode larger is refused
+    /// cleanly instead of being silently cut.
+    pub fn decoded_bounded(&self, num: u32, gn: u16, max_bytes: usize) -> Option<Vec<u8>> {
+        let s = self.pdf.xref().get::<Stream<'_>>(Self::oid(num, gn))?;
+        let data = hayro_interpret::hayro_syntax::with_max_decoded_len(max_bytes.saturating_add(1), || s.decoded().ok())?;
+        (data.len() <= max_bytes).then(|| data.into_owned())
+    }
+
+    /// The highest object number in the cross-reference data (the trailer's `/Size` is not
+    /// reliable: a stale one may be lower than objects that exist). An appended update numbers
+    /// its new objects above it, so a new appearance stream can't shadow a field or a page.
+    pub fn max_object_number(&self) -> u32 {
+        *self.max_obj.get_or_init(|| {
+            let mut max = self.trailer.size.saturating_sub(1);
+            for section in self.sections() {
+                for (num, _, _) in section.entries {
+                    max = max.max(num);
+                }
+            }
+            max
+        })
     }
 
     /// The xref chain, for the compaction decision.

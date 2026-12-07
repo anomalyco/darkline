@@ -306,6 +306,12 @@ impl Document {
     pub fn info(&self) -> DocInfo {
         self.inner.backend.info()
     }
+
+    /// What the catalog says about scripts, read when the document opened (a few dictionary
+    /// lookups): a scriptless document is known to be one without reading a page or a stream.
+    pub fn js_probe(&self) -> crate::action::JsProbe {
+        self.inner.backend.js_probe()
+    }
     /// What reading the file has needed repairing so far, in memory (none for a sound file): the
     /// file on disk is untouched. Cheap: nothing is read to answer.
     pub fn repairs(&self) -> Vec<crate::backend::Repair> {

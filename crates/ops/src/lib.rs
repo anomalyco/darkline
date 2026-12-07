@@ -17,6 +17,7 @@
 // A file is closed before it's renamed (drop(f)); in the browser build std's File has no Drop.
 #![cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
 
+pub mod action;
 pub mod edit;
 pub mod inspect;
 pub mod pdf;

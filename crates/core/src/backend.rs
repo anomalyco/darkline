@@ -9,6 +9,7 @@
 //!   own crate that depends on `wgpu`, takes the same document, and is handed to the app
 //!   instead; the core never names a GPU type.
 
+use crate::action::JsProbe;
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::{Quad, Size};
 use crate::outline::OutlineItem;
@@ -191,6 +192,11 @@ pub trait Backend: Send + Sync {
         false
     }
     fn info(&self) -> DocInfo;
+    /// What the catalog says about scripts (see [`JsProbe`]): a few dictionary lookups at open,
+    /// no page and no stream read. An engine that doesn't say claims none.
+    fn js_probe(&self) -> JsProbe {
+        JsProbe::EMPTY
+    }
     /// Whether the file is encrypted (opened with a password, or the empty one): what's read
     /// from it then never goes to disk in clear (the OCR cache).
     fn is_encrypted(&self) -> bool {

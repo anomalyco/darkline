@@ -26,7 +26,7 @@ use hayro_interpret::util::TransformExt;
 use kurbo::Affine;
 use reader_core::{Error, ErrorKind, Point, Quad, Rect, Result};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 /// An open document, for structure reports.
@@ -286,14 +286,15 @@ impl Inspector {
     pub fn summary(&self) -> Summary {
         let data = self.bytes.as_ref().as_ref();
         let cat = self.catalog();
-        let names = cat.as_ref().and_then(|c| c.get::<Dict<'_>>(b"Names"));
         let xmp = cat.as_ref().and_then(|c| c.get::<hayro_interpret::hayro_syntax::object::Stream<'_>>(b"Metadata")).and_then(|s| s.decoded().ok().map(|d| d.into_owned()));
         let pdfa = xmp.as_deref().and_then(pdfa_claim);
-        // Reported, never run: the document's names, its opening action, and (in the page pass
-        // below) additional actions on the catalog, pages and annotations, and links' actions.
-        let mut js = names.as_ref().is_some_and(|n| n.contains_key(b"JavaScript"))
+        // Reported, never run: the document's names (non-empty, not just present), its opening
+        // action, its additional actions, the form's and outline's, and (in the page pass below)
+        // pages', annotations' and links' actions.
+        let mut js = cat.as_ref().is_some_and(|c| self.names_js(c))
             || cat.as_ref().and_then(|c| c.get::<Dict<'_>>(b"OpenAction")).is_some_and(|a| js_action(&a, 0))
             || cat.as_ref().is_some_and(aa_js);
+        js |= self.form_aa_js() || self.outline_aa_js();
         let res = self.resource_summary();
         let mut annotation_types = BTreeMap::new();
         let mut annotations = 0;
@@ -336,6 +337,75 @@ impl Inspector {
             layers: self.layers().len(),
             security: self.security(),
         }
+    }
+
+    /// Whether the catalog's `/Names /JavaScript` tree holds an entry (a `/JavaScript` key with
+    /// an empty tree runs nothing).
+    fn names_js(&self, cat: &Dict<'_>) -> bool {
+        let Some(names) = cat.get::<Dict<'_>>(b"Names") else { return false };
+        let Some(tree) = names.get_raw::<Object<'_>>(b"JavaScript") else { return false };
+        !crate::pdf::names::walk_hayro(&self.pdf, tree).is_empty()
+    }
+
+    /// Whether the form's own `/AA`, or any node in its `/Fields` tree (a split parent as well as
+    /// a widget, a field with no widget), runs JavaScript. The old check read only widget
+    /// dictionaries and missed the rest.
+    fn form_aa_js(&self) -> bool {
+        let Some(form) = self.catalog().and_then(|c| c.get::<Dict<'_>>(b"AcroForm")) else { return false };
+        if aa_js(&form) {
+            return true;
+        }
+        let Some(fields) = form.get::<Array<'_>>(b"Fields") else { return false };
+        let mut stack: Vec<(Dict<'_>, usize)> = fields.iter::<Dict<'_>>().map(|d| (d, 0)).collect();
+        let mut seen = HashSet::new();
+        let mut budget = 100_000usize;
+        while let Some((d, depth)) = stack.pop() {
+            if depth > 32 || budget == 0 {
+                break;
+            }
+            budget -= 1;
+            if let Some(id) = d.obj_id()
+                && !seen.insert(id)
+            {
+                continue;
+            }
+            if aa_js(&d) {
+                return true;
+            }
+            if let Some(kids) = d.get::<Array<'_>>(b"Kids") {
+                stack.extend(kids.iter::<Dict<'_>>().map(|k| (k, depth + 1)));
+            }
+        }
+        false
+    }
+
+    /// Whether an outline item's `/A` or `/AA` runs JavaScript.
+    fn outline_aa_js(&self) -> bool {
+        let Some(first) = self.catalog().and_then(|c| c.get::<Dict<'_>>(b"Outlines")).and_then(|o| o.get::<Dict<'_>>(b"First")) else { return false };
+        let mut stack = vec![(first, 0usize)];
+        let mut seen = HashSet::new();
+        let mut budget = 100_000usize;
+        while let Some((d, depth)) = stack.pop() {
+            if depth > 64 || budget == 0 {
+                break;
+            }
+            budget -= 1;
+            if let Some(id) = d.obj_id()
+                && !seen.insert(id)
+            {
+                continue;
+            }
+            if d.get::<Dict<'_>>(b"A").is_some_and(|a| js_action(&a, 0)) || aa_js(&d) {
+                return true;
+            }
+            if let Some(next) = d.get::<Dict<'_>>(b"Next") {
+                stack.push((next, depth + 1));
+            }
+            if let Some(kid) = d.get::<Dict<'_>>(b"First") {
+                stack.push((kid, depth + 1));
+            }
+        }
+        false
     }
 }
 

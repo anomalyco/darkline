@@ -265,7 +265,7 @@ pub fn set_metadata(d: &mut EditDoc, changes: &[(String, Option<String>)], clear
             let mut sd = Dict::new();
             sd.set("Type", Obj::name(b"Metadata"));
             sd.set("Subtype", Obj::name(b"XML"));
-            d.set(mr, Obj::Stream(Box::new(crate::pdf::StreamObj { dict: sd, data: crate::pdf::Data::Bytes(new.into_bytes()) })));
+            d.set(mr, Obj::Stream(Box::new(crate::pdf::StreamObj { dict: sd, data: crate::pdf::Data::Bytes(new.into_bytes().into()) })));
         }
     }
     if strip_xmp

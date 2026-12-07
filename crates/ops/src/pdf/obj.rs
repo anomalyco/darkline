@@ -47,7 +47,9 @@ pub struct Dict(pub Vec<(Vec<u8>, Obj)>);
 #[derive(Clone, Debug)]
 pub enum Data {
     Source { src: u16, num: u32, gn: u16 },
-    Bytes(Vec<u8>),
+    /// In memory, shared: a snapshot of the edits (`State`) or a preview clones the refcount,
+    /// not the megabytes of an image or a stream. Its bytes are `Arc<[u8]>`, not a `Vec`.
+    Bytes(std::sync::Arc<[u8]>),
     /// A slice of a shared buffer (a spill file of recompressed images, memory-mapped).
     Shared { bytes: std::sync::Arc<crate::util::Bytes>, off: usize, len: usize },
 }
@@ -57,7 +59,7 @@ impl serde::Serialize for Data {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         match self {
             Data::Source { src, num, gn } => DataRepr::Source { src: *src, num: *num, gn: *gn },
-            Data::Bytes(b) => DataRepr::Bytes(b.clone()),
+            Data::Bytes(b) => DataRepr::Bytes(b.as_ref().to_vec()),
             Data::Shared { bytes, off, len } => DataRepr::Bytes(bytes.as_ref().as_ref().get(*off..off + len).unwrap_or_default().to_vec()),
         }
         .serialize(s)
@@ -68,7 +70,7 @@ impl<'de> serde::Deserialize<'de> for Data {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         Ok(match DataRepr::deserialize(d)? {
             DataRepr::Source { src, num, gn } => Data::Source { src, num, gn },
-            DataRepr::Bytes(b) => Data::Bytes(b),
+            DataRepr::Bytes(b) => Data::Bytes(b.into()),
         })
     }
 }

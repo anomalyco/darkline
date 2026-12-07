@@ -685,7 +685,7 @@ fn finish(s: &mut Session, sink: &mut dyn FnMut(ScanEvent) -> Result<(), Fail>) 
         .map(|p| {
             let data = std::fs::read(dir.join(&p.file)).map_err(|e| Fail::io(format!("{}: {e}", p.file)))?;
             let m = &p.page;
-            Ok(ScanPage { encoding: m.encoding, colour: m.colour, width: m.width, height: m.height, dpi: m.dpi, rotate: m.rotate, data: reader_ops::pdf::Data::Bytes(data) })
+            Ok(ScanPage { encoding: m.encoding, colour: m.colour, width: m.width, height: m.height, dpi: m.dpi, rotate: m.rotate, data: reader_ops::pdf::Data::Bytes(data.into()) })
         })
         .collect::<Result<_, Fail>>()?;
     let n = pages.len();

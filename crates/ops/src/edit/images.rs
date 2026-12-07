@@ -298,7 +298,7 @@ pub(crate) fn image_object(doc: &mut EditDoc, name: &str, bytes: &[u8]) -> Resul
         md.set("ColorSpace", Obj::name(b"DeviceGray"));
         md.set("BitsPerComponent", Obj::Int(8));
         md.set("Filter", Obj::name(b"FlateDecode"));
-        let m = doc.add(Obj::Stream(Box::new(StreamObj { dict: md, data: Data::Bytes(crate::pdf::write::deflate(&a, 6)) })));
+        let m = doc.add(Obj::Stream(Box::new(StreamObj { dict: md, data: Data::Bytes(crate::pdf::write::deflate(&a, 6).into()) })));
         dict.set("SMask", m);
     }
     let data = if jpeg_data {
@@ -307,6 +307,6 @@ pub(crate) fn image_object(doc: &mut EditDoc, name: &str, bytes: &[u8]) -> Resul
         dict.set("Filter", Obj::name(b"FlateDecode"));
         crate::pdf::write::deflate(&dec.data, 6)
     };
-    let im = doc.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(data) })));
+    let im = doc.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(data.into()) })));
     Ok((im, ImageMade { w: dec.w, h: dec.h, dpi: dec.dpi }))
 }

@@ -709,7 +709,7 @@ pub(crate) fn form_xobject(w: f64, h: f64, content: String, font: Option<&Font>,
         res.set("Font", Obj::Dict(fonts));
     }
     f.set("Resources", Obj::Dict(res));
-    Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(content.into_bytes()) }))
+    Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(content.into_bytes().into()) }))
 }
 
 /// A check box or radio button's appearances: both states, each with the box (or circle) and its

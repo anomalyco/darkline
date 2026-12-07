@@ -1,6 +1,7 @@
 //! reader-ops' integration tests.
 //! Each file here was its own test binary, linked on its own; one binary links once.
 
+mod actions;
 mod annots;
 mod common;
 mod files;

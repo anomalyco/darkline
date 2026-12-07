@@ -290,15 +290,40 @@ impl EditDoc {
         !self.redo.is_empty()
     }
 
+    /// Replay `ops` into a state of their own: a failure leaves the document as it was.
+    fn replay(&self, ops: &[Op]) -> Result<State> {
+        self.replay_from(self.fresh_state(), ops)
+    }
+
+    fn replay_from(&self, st: State, ops: &[Op]) -> Result<State> {
+        let mut tmp = EditDoc {
+            sources: self.sources.clone(),
+            history: Vec::new(),
+            redo: Vec::new(),
+            marks: Vec::new(),
+            next_mark: 0,
+            st,
+            rev: 0,
+            faces: self.faces.clone(),
+        };
+        for op in ops {
+            op.apply(&mut tmp)?;
+        }
+        Ok(tmp.st)
+    }
+
     /// Take back the last operation (the state is rebuilt from the remaining ones).
     pub fn undo(&mut self) -> Result<()> {
-        let Some(op) = self.history.pop() else { return Ok(()) };
-        self.redo.push((op, self.marks.pop().unwrap_or(0)));
-        self.rev += 1;
-        self.st = self.fresh_state();
-        for op in self.history.clone() {
-            op.apply(self)?;
+        if self.history.is_empty() {
+            return Ok(());
         }
+        let keep = self.history.len() - 1;
+        let st = self.replay(&self.history[..keep])?;
+        if let Some(op) = self.history.pop() {
+            self.redo.push((op, self.marks.pop().unwrap_or(0)));
+        }
+        self.st = st;
+        self.rev += 1;
         Ok(())
     }
 
@@ -310,21 +335,21 @@ impl EditDoc {
             return Ok(());
         }
         let keep = self.history.len() - n;
+        let st = self.replay(&self.history[..keep])?;
         let taken: Vec<(Op, u64)> = self.history.drain(keep..).zip(self.marks.drain(keep..)).rev().collect();
         self.redo.extend(taken);
+        self.st = st;
         self.rev += 1;
-        self.st = self.fresh_state();
-        for op in self.history.clone() {
-            op.apply(self)?;
-        }
         Ok(())
     }
 
     pub fn redo(&mut self) -> Result<()> {
-        let Some((op, mark)) = self.redo.pop() else { return Ok(()) };
-        op.apply(self)?;
+        let Some((op, mark)) = self.redo.last().cloned() else { return Ok(()) };
+        let st = self.replay_from(self.st.clone(), std::slice::from_ref(&op))?;
+        self.redo.pop();
         self.history.push(op);
         self.marks.push(mark);
+        self.st = st;
         self.rev += 1;
         Ok(())
     }
@@ -400,21 +425,22 @@ impl EditDoc {
         r
     }
 
-    /// A stream's bytes as stored.
-    pub fn stream_raw<'a>(&'a self, data: &'a Data) -> Option<Cow<'a, [u8]>> {
+    /// A stream's bytes as stored, taking the data (a parallel prepare returns a value that must
+    /// own in-memory bytes; a snapshot of the edits cloned only a refcount to get here).
+    pub fn stream_take(&self, data: Data) -> Option<Cow<'_, [u8]>> {
         match data {
-            Data::Bytes(b) => Some(Cow::Borrowed(b)),
-            Data::Shared { bytes, off, len } => bytes.as_ref().as_ref().get(*off..off + len).map(Cow::Borrowed),
-            Data::Source { src, num, gn } => self.sources.get(*src as usize)?.raw(*num, *gn),
+            Data::Bytes(b) => Some(Cow::Owned(b.as_ref().to_vec())),
+            Data::Shared { bytes, off, len } => bytes.as_ref().as_ref().get(off..off + len).map(|s| Cow::Owned(s.to_vec())),
+            Data::Source { src, num, gn } => self.sources.get(src as usize)?.raw(num, gn),
         }
     }
 
-    /// A stream's bytes as stored, taking the data (in-memory bytes are moved, not copied).
-    pub fn stream_take(&self, data: Data) -> Option<Cow<'_, [u8]>> {
+    /// A stream's bytes as stored, borrowed where it can be (a write copies nothing).
+    pub fn stream_raw<'a>(&'a self, data: &'a Data) -> Option<Cow<'a, [u8]>> {
         match data {
-            Data::Bytes(b) => Some(Cow::Owned(b)),
-            Data::Shared { bytes, off, len } => bytes.as_ref().as_ref().get(off..off + len).map(|s| Cow::Owned(s.to_vec())),
-            Data::Source { src, num, gn } => self.sources.get(src as usize)?.raw(num, gn),
+            Data::Bytes(b) => Some(Cow::Borrowed(b.as_ref())),
+            Data::Shared { bytes, off, len } => bytes.as_ref().as_ref().get(*off..off + len).map(Cow::Borrowed),
+            Data::Source { src, num, gn } => self.sources.get(*src as usize)?.raw(*num, *gn),
         }
     }
 
@@ -426,9 +452,29 @@ impl EditDoc {
                 let b = self.stream_raw(&s.data)?;
                 match s.dict.get(b"Filter") {
                     None => Some(b.into_owned()),
-                    Some(Obj::Name(n)) if n == b"FlateDecode" => inflate(&b),
+                    Some(Obj::Name(n)) if n == b"FlateDecode" || n == b"Fl" => inflate_bounded(&b, 1 << 31),
+                    Some(Obj::Array(a)) if a.len() == 1 && matches!(a[0].as_name(), Some(b"FlateDecode") | Some(b"Fl")) => inflate_bounded(&b, 1 << 31),
                     _ => None,
                 }
+            }
+        }
+    }
+
+    /// A stream's bytes decoded, but no more than `max_bytes`: a `/JS` or form-data stream that
+    /// inflates past it is refused rather than read into memory. A source stream is decoded with
+    /// hayro's own limit (`Source::decoded_bounded`); in-memory bytes go through the same bound.
+    pub fn stream_decoded_bounded(&self, s: &super::obj::StreamObj, max_bytes: usize) -> Option<Vec<u8>> {
+        match &s.data {
+            Data::Source { src, num, gn } => self.sources.get(*src as usize)?.decoded_bounded(*num, *gn, max_bytes),
+            Data::Bytes(_) | Data::Shared { .. } => {
+                let b = self.stream_raw(&s.data)?;
+                let flate = match s.dict.get(b"Filter") {
+                    None => return (b.len() <= max_bytes).then(|| b.into_owned()),
+                    Some(Obj::Name(n)) if n == b"FlateDecode" || n == b"Fl" => true,
+                    Some(Obj::Array(a)) if a.len() == 1 && matches!(a[0].as_name(), Some(b"FlateDecode") | Some(b"Fl")) => true,
+                    _ => false,
+                };
+                flate.then(|| inflate_bounded(&b, max_bytes)).flatten()
             }
         }
     }
@@ -875,7 +921,10 @@ impl EditDoc {
         }
         let mut wr = PdfWriter::new(w, start);
         wr.raw(b"\n").map_err(io)?;
-        let mut m = IncMap { map: HashMap::new(), queue: VecDeque::new(), next: base.trailer.size.max(1) };
+        // Above every object the file uses: a stale `/Size` below the highest object number used
+        // would give a new appearance stream a number that already exists, shadowing a field.
+        let next = base.trailer.size.max(base.max_object_number().saturating_add(1)).max(1);
+        let mut m = IncMap { map: HashMap::new(), queue: VecDeque::new(), next };
         changed.sort();
         let info = self.info_ref();
         if let Some(i) = info {
@@ -923,7 +972,7 @@ impl EditDoc {
         match o {
             Obj::Stream(s) => {
                 let s = *s;
-                let data = self.stream_take(s.data).unwrap_or(Cow::Borrowed(&[]));
+                let data = self.stream_raw(&s.data).unwrap_or(Cow::Borrowed(&[]));
                 let data: Cow<[u8]> = match crypt {
                     Some(c) => Cow::Owned(c.encrypt(&data)),
                     None => data,
@@ -1141,7 +1190,7 @@ impl EditDoc {
         if s.dict.is_type(b"XRef") || s.dict.is_type(b"ObjStm") {
             return None;
         }
-        let data = self.stream_take(s.data.clone())?;
+        let data = self.stream_raw(&s.data)?;
         let mut db = Vec::new();
         super::obj::write_dict(&mut db, &s.dict, &mut super::obj::Identity, &[b"Length"]);
         let h1 = {
@@ -1194,10 +1243,13 @@ fn random_id() -> Result<Vec<u8>> {
     Ok(v)
 }
 
-fn inflate(b: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(b.len() * 3);
-    flate2::read::ZlibDecoder::new(b).take(1 << 31).read_to_end(&mut out).ok()?;
-    Some(out)
+/// Inflate `b`, refusing anything past `max_bytes` (a small compressed stream can expand to
+/// gigabytes): the output is read up to one byte past the cap, so a bomb is refused, not cut.
+/// The buffer starts no larger than the cap (or the input's plausible expansion, 1 MiB at most).
+fn inflate_bounded(b: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(b.len().saturating_mul(2).min(max_bytes).min(1 << 20));
+    flate2::read::ZlibDecoder::new(b).take(max_bytes.saturating_add(1) as u64).read_to_end(&mut out).ok()?;
+    (out.len() <= max_bytes).then_some(out)
 }
 
 /// Drop a Crypt filter (the output is decrypted or encrypted as a whole) and its parameters.
@@ -1232,7 +1284,7 @@ fn metadata_must_stay_plain(doc: &EditDoc, o: &SaveOptions, doc_xmp: Option<Ref>
     let Some(raw) = doc.stream_raw(&s.data) else { return false };
     let xmp = match s.dict.get(b"Filter") {
         None => Cow::Borrowed(&raw[..]),
-        _ => match inflate(&raw) {
+        _ => match inflate_bounded(&raw, 64 << 20) {
             Some(v) => Cow::Owned(v),
             // Metadata we can't read: leave it, and every other metadata stream, alone.
             None => return true,

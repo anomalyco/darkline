@@ -490,7 +490,7 @@ fn write(streams: &[Stream], d: &mut EditDoc, pid: Ref, mut s: usize, mut ops: V
                 dict.remove(b"DecodeParms");
                 dict.set("Filter", Obj::name(b"FlateDecode"));
                 dict.set("Resources", Obj::Dict(res));
-                let f = d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(&encode(&ops), 6)) })));
+                let f = d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(&encode(&ops), 6).into()) })));
                 copy = Some((f, *at));
                 ops = (*streams[*parent].ops).clone();
                 s = *parent;

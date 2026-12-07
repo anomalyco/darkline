@@ -353,7 +353,7 @@ fn scratch(name: &str) -> std::io::Result<std::path::PathBuf> {
 /// A small new stream, stored unfiltered: the few bytes that place a page or an annotation
 /// aren't worth a compressor's set-up, once per page.
 fn plain_stream(d: &mut EditDoc, data: &[u8]) -> Ref {
-    d.add(Obj::Stream(Box::new(StreamObj { dict: Dict::new(), data: crate::pdf::Data::Bytes(data.to_vec()) })))
+    d.add(Obj::Stream(Box::new(StreamObj { dict: Dict::new(), data: crate::pdf::Data::Bytes(data.to_vec().into()) })))
 }
 
 /// Kids per page-tree node.

@@ -158,26 +158,14 @@ pub(crate) fn rect4(r: reader_core::Rect) -> [f32; 4] {
     [r2(r.x0 as f64), r2(r.y0 as f64), r2(r.x1 as f64), r2(r.y1 as f64)]
 }
 
-/// PDFDocEncoding 0x80..=0xA0 (the rest matches Latin-1 closely enough).
-const PDF_DOC_HIGH: [char; 33] = [
-    '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{0192}', '\u{2044}', '\u{2039}', '\u{203A}', '\u{2212}',
-    '\u{2030}', '\u{201E}', '\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}', '\u{201A}', '\u{2122}', '\u{FB01}', '\u{FB02}', '\u{0141}',
-    '\u{0152}', '\u{0160}', '\u{0178}', '\u{017D}', '\u{0131}', '\u{0142}', '\u{0153}', '\u{0161}', '\u{017E}', '\u{FFFD}', '\u{20AC}',
-];
+// One decoder for the core and the editor: a text string's bytes are the same in both, and the
+// two copies of Annex D had already drifted (the editor's dropped 0x18-0x1F).
+pub use reader_core::{decode_js_bytes, decode_text_raw};
 
-/// Decode a PDF text string: UTF-16 or UTF-8 with a byte-order mark, else PDFDocEncoding.
+/// Decode a PDF text string for display: [`decode_text_raw`], then blank-line and control
+/// characters out, as a label or a title wants it. Values and scripts use the raw decoder.
 pub(crate) fn decode_text(b: &[u8]) -> String {
-    let s = if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-        String::from_utf16_lossy(&units)
-    } else if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        String::from_utf16_lossy(&units)
-    } else if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        String::from_utf8_lossy(rest).into_owned()
-    } else {
-        b.iter().map(|&c| if (0x80..=0xA0).contains(&c) { PDF_DOC_HIGH[(c - 0x80) as usize] } else { c as char }).collect()
-    };
+    let s = decode_text_raw(b);
     s.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect::<String>().trim().to_string()
 }
 

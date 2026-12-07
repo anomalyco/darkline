@@ -186,7 +186,7 @@ pub(crate) fn pdf_string(b: &[u8]) -> String {
 pub(crate) fn new_stream(d: &mut EditDoc, data: &[u8]) -> Ref {
     let mut dict = Dict::new();
     dict.set("Filter", Obj::name(b"FlateDecode"));
-    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(data, 6)) })))
+    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(data, 6).into()) })))
 }
 
 /// The page's own resource dictionary, made from the inherited one when it has none. Returns

@@ -330,7 +330,7 @@ pub(crate) fn content(sig: &Signature) -> Result<(String, Option<Obj>)> {
                 d.set("ColorSpace", Obj::name(cs));
                 d.set("BitsPerComponent", Obj::Int(8));
                 d.set("Filter", Obj::name(b"FlateDecode"));
-                StreamObj { dict: d, data: Data::Bytes(crate::pdf::write::deflate(data, 6)) }
+                StreamObj { dict: d, data: Data::Bytes(crate::pdf::write::deflate(data, 6).into()) }
             };
             let mut im = image(b"DeviceRGB", &rgb);
             im.dict.set("SMask", Obj::Stream(Box::new(image(b"DeviceGray", &alpha))));
@@ -379,7 +379,7 @@ fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
     } else {
         data
     };
-    Ok(Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data) })))
+    Ok(Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data.into()) })))
 }
 
 /// Put `sig` on page `page` (0-based) filling `rect` (page space). Returns the annotation.

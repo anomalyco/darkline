@@ -10,23 +10,18 @@ const PDF_DOC_HIGH: [char; 33] = [
     '\u{0152}', '\u{0160}', '\u{0178}', '\u{017D}', '\u{0131}', '\u{0142}', '\u{0153}', '\u{0161}', '\u{017E}', '\u{FFFD}', '\u{20AC}',
 ];
 
-/// Decode a PDF text string: UTF-16BE or UTF-8 with a byte-order mark, else PDFDocEncoding.
-pub(crate) fn decode_text_string(b: &[u8]) -> String {
-    clean(&decode(b))
-}
+/// PDFDocEncoding 0x18..=0x1F (ISO 32000-1 Annex D): the accents PDF's own encoding puts where
+/// Latin-1 has control characters. They were dropped, with every other control character, by the
+/// display decoder; a script or a form value must keep them.
+const PDF_DOC_LOW: [char; 8] = ['\u{02D8}', '\u{02C7}', '\u{02C6}', '\u{02D9}', '\u{02DD}', '\u{02DB}', '\u{02DA}', '\u{02DC}'];
 
-/// A text string of paragraphs, as an annotation's `/Contents`: the spec breaks them with
-/// carriage returns (ISO 32000-2 12.5.6.2), other writers with line feeds or both; each is one
-/// line break here.
-pub(crate) fn decode_text_lines(b: &[u8]) -> String {
-    clean(&decode(b).replace("\r\n", "\n").replace('\r', "\n"))
-}
-
-fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control() || *c == '\n').collect::<String>().trim().to_string()
-}
-
-fn decode(b: &[u8]) -> String {
+/// Decode a PDF text string as it is: UTF-16BE or UTF-16LE with a byte-order mark, UTF-8 with a
+/// byte-order mark, else PDFDocEncoding (Annex D, 0x18-0x1F and 0x80-0xA0 included).
+///
+/// Never trims or strips: a NUL ends nothing, a line feed stays, and a lone UTF-16 surrogate
+/// becomes U+FFFD instead of cutting the string short. `/JS`, `/V`, `/DV`, `/T`, `/Opt`, `/TU`
+/// and `/MK /CA` are read with it; display text goes through `decode_text_string` after.
+pub fn decode_text_raw(b: &[u8]) -> String {
     if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
@@ -36,8 +31,45 @@ fn decode(b: &[u8]) -> String {
     } else if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         String::from_utf8_lossy(rest).into_owned()
     } else {
-        b.iter().map(|&c| if (0x80..=0xA0).contains(&c) { PDF_DOC_HIGH[(c - 0x80) as usize] } else { c as char }).collect()
+        b.iter()
+            .map(|&c| match c {
+                0x18..=0x1F => PDF_DOC_LOW[(c - 0x18) as usize],
+                0x80..=0xA0 => PDF_DOC_HIGH[(c - 0x80) as usize],
+                _ => c as char,
+            })
+            .collect()
     }
+}
+
+/// Decode a JavaScript string or stream: a byte-order mark wins, then valid UTF-8 (PDF 2.0 lets
+/// a `/JS` string be UTF-8 without one; legacy writers also put UTF-8 there), else PDFDocEncoding.
+/// Every space, tab and line break is kept, as a script needs them.
+pub fn decode_js_bytes(b: &[u8]) -> String {
+    if b.starts_with(&[0xFE, 0xFF]) || b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return decode_text_raw(b);
+    }
+    // A valid ASCII string decodes the same either way; trying UTF-8 first only matters for the
+    // multi-byte sequences a PDFDocEncoding byte string can't make sense of.
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => decode_text_raw(b),
+    }
+}
+
+/// Decode a PDF text string: UTF-16BE or UTF-8 with a byte-order mark, else PDFDocEncoding.
+pub(crate) fn decode_text_string(b: &[u8]) -> String {
+    clean(&decode_text_raw(b))
+}
+
+/// A text string of paragraphs, as an annotation's `/Contents`: the spec breaks them with
+/// carriage returns (ISO 32000-2 12.5.6.2), other writers with line feeds or both; each is one
+/// line break here.
+pub(crate) fn decode_text_lines(b: &[u8]) -> String {
+    clean(&decode_text_raw(b).replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() || *c == '\n').collect::<String>().trim().to_string()
 }
 
 /// A PDF date (`D:YYYYMMDDHHmmSSOHH'mm'`, everything after the year optional) as ISO 8601, as

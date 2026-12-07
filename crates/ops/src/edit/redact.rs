@@ -344,7 +344,7 @@ fn fill_rasters(d: &mut EditDoc, page: usize, patches: &[(Ref, reader_core::Pixe
         nd.set("ColorSpace", Obj::name(b"DeviceRGB"));
         nd.set("BitsPerComponent", Obj::Int(8));
         nd.set("Filter", Obj::name(b"FlateDecode"));
-        d.set(*id, Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&rgb, 6)) })));
+        d.set(*id, Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&rgb, 6).into()) })));
     }
     Ok(())
 }
@@ -926,7 +926,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                                             nd.set("BBox", Obj::Array(gbox.iter().map(|v| Obj::Real(*v)).collect()));
                                             nd.set("Resources", Obj::Dict(gres));
                                             nd.set("Filter", Obj::name(b"FlateDecode"));
-                                            let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6)) })));
+                                            let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
                                             let name = format!("RdrT{}", id.num).into_bytes();
                                             forms.push((b"XObject", name.clone(), id));
                                             glyph_forms.push((name, m));
@@ -1029,7 +1029,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                             gd.remove(b"DecodeParms");
                             gd.set("Filter", Obj::name(b"FlateDecode"));
                             gd.set("Resources", Obj::Dict(gres));
-                            let gid = d.add(Obj::Stream(Box::new(StreamObj { dict: gd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6)) })));
+                            let gid = d.add(Obj::Stream(Box::new(StreamObj { dict: gd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
                             let mut sm2 = sm.clone();
                             sm2.set("G", gid);
                             let mut eg2 = eg.clone();
@@ -1068,7 +1068,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                             nd.remove(b"DecodeParms");
                             nd.set("Filter", Obj::name(b"FlateDecode"));
                             nd.set("Resources", Obj::Dict(fres));
-                            let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6)) })));
+                            let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
                             let new_name = format!("RdrX{}", id.num).into_bytes();
                             forms.push((b"XObject", new_name.clone(), id));
                             cx.report.forms_rewritten += 1;
@@ -1144,7 +1144,7 @@ fn redact_cell(d: &mut EditDoc, res: &Dict, name: &[u8], base: Affine, areas: &[
     nd.remove(b"DecodeParms");
     nd.set("Filter", Obj::name(b"FlateDecode"));
     nd.set("Resources", Obj::Dict(pres));
-    let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&ops), 6)) })));
+    let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&ops), 6).into()) })));
     Some((b"Pattern", name.to_vec(), id))
 }
 
@@ -1236,7 +1236,7 @@ fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &RedactImage, areas: &[[f64; 4]]) 
     if let Some(m) = s.dict.get(b"Matte") {
         nd.set("Matte", m.clone());
     }
-    Some(d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&painted, 6)) }))))
+    Some(d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&painted, 6).into()) }))))
 }
 
 /// Redact `areas` (0-based page, page-space rectangles) with a `fill` colour box over each.
@@ -1362,7 +1362,7 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
             Some(_) => report.masks_redacted += 1,
             None => {}
         }
-        d.set(img.image, Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&pixels, 6)) })));
+        d.set(img.image, Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&pixels, 6).into()) })));
         report.images_redacted += 1;
     }
     scrub_form(d, &gone, &terms, &mut report);
