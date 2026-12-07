@@ -27,7 +27,8 @@ while (($#)); do
 done
 $given || args+=(--out "$out")
 build=(bash "$rune/scripts/web-build.sh" reader-desktop --no-default-features)
-# --watch rebuilds until stopped, so its page stays Rune's own: no icon, titled Rune.
+# --watch rebuilds until stopped, so its page stays Rune's own: no icon, titled Rune, and no fonts
+# for editing page text to fall back to.
 $watch && exec "${build[@]}" "${args[@]}"
 # The page is this script's (apps/desktop/assets/web): the loading screen, the title and the icons.
 build+=(--no-html)
@@ -57,6 +58,10 @@ web=apps/desktop/assets/web
 cp "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" "$icons/icon-192.png" "$icons/icon-512.png" \
   "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
 cp "$web/boot.js" "$web/pwa.js" "$out/"
+# The fonts an edit of page text falls back to, which the browser build fetches after its first
+# page rather than carry in app_bg.wasm (crates/ops/src/edit/chain.rs), with their licences.
+mkdir -p "$out/fonts"
+cp crates/ops/fonts/*.ttf.z crates/ops/fonts/LICENSE-*.txt "$out/fonts/"
 dev=$dev python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
 import base64, gzip, hashlib, html, json, os, pathlib, sys
 out, web, icon, name, version = sys.argv[1:]

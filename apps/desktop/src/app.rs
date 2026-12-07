@@ -529,6 +529,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         // After the first page is up: whatever agents connection the person switched on.
         crate::agents::start();
         crate::updater::view::start();
+        #[cfg(target_arch = "wasm32")]
+        crate::edit::text_fonts::fetch();
         let deferred = std::mem::take(&mut s.deferred);
         if !deferred.is_empty() {
             let (renderer, tx) = (s.renderer.clone(), s.opened_tx.clone());

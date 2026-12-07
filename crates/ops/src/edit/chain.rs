@@ -20,6 +20,11 @@
 //! `pyftsubset F --unicodes=U+20-7E,U+A0-24F,U+250-2FF,U+300-36F,U+370-3FF,U+400-52F,U+1E00-1EFF,U+2000-206F,U+20A0-20CF,U+2100-214F,U+2190-22FF,U+25A0-25FF,U+FB00-FB06 --layout-features='*' --name-IDs=0,1,2,3,4,5,6,13,14 --no-hinting --notdef-outline --no-glyph-names --drop-tables+=FFTM,DSIG`,
 //! then `zlib.compress(level=9)`. No hinting: it cost 1 MB more (2.5 MB), and the renderer hints
 //! only up to 32 pixels to the em, which phone and Retina text is past at its reading size.
+//!
+//! The browser build doesn't carry them: in app_bg.wasm they were 1.56 MB that no compression
+//! shrinks, 17.7% of its download. Its page has them beside it, the app fetches them after its
+//! first page is up and hands them over ([`add_bundled`]), and until all of them are in the chain
+//! offers none ([`bundled_ready`]).
 
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
@@ -73,28 +78,82 @@ const SERIF: usize = 1;
 const MONO: usize = 2;
 
 macro_rules! faces {
-    ($($f:literal),*) => { [$([
-        include_bytes!(concat!("../../fonts/", $f, "-Regular.ttf.z")).as_slice(),
-        include_bytes!(concat!("../../fonts/", $f, "-Bold.ttf.z")).as_slice(),
-        include_bytes!(concat!("../../fonts/", $f, "-Italic.ttf.z")).as_slice(),
-        include_bytes!(concat!("../../fonts/", $f, "-BoldItalic.ttf.z")).as_slice(),
-    ]),*] };
+    ($($f:literal),*) => {
+        /// The bundled faces' files in `crates/ops/fonts`, by family (`FAMILIES`) and style.
+        pub const BUNDLED_FILES: [[&str; 4]; 5] = [$([
+            concat!($f, "-Regular.ttf.z"),
+            concat!($f, "-Bold.ttf.z"),
+            concat!($f, "-Italic.ttf.z"),
+            concat!($f, "-BoldItalic.ttf.z"),
+        ]),*];
+        #[cfg(not(target_arch = "wasm32"))]
+        static PACKED: [[&[u8]; 4]; 5] = [$([
+            include_bytes!(concat!("../../fonts/", $f, "-Regular.ttf.z")).as_slice(),
+            include_bytes!(concat!("../../fonts/", $f, "-Bold.ttf.z")).as_slice(),
+            include_bytes!(concat!("../../fonts/", $f, "-Italic.ttf.z")).as_slice(),
+            include_bytes!(concat!("../../fonts/", $f, "-BoldItalic.ttf.z")).as_slice(),
+        ]),*];
+    };
 }
 
-static PACKED: [[&[u8]; 4]; 5] = faces!("LiberationSans", "LiberationSerif", "LiberationMono", "Carlito", "Caladea");
+faces!("LiberationSans", "LiberationSerif", "LiberationMono", "Carlito", "Caladea");
 static OPEN: [[OnceLock<Data>; 4]; 5] = [const { [const { OnceLock::new() }; 4] }; 5];
 
+/// The browser's bundled faces as they arrived, still compressed, and how many have.
+#[cfg(target_arch = "wasm32")]
+static ARRIVED: [[OnceLock<Vec<u8>>; 4]; 5] = [const { [const { OnceLock::new() }; 4] }; 5];
+#[cfg(target_arch = "wasm32")]
+static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A bundled face's file as fetched (`file`: one of [`BUNDLED_FILES`]): true once every one is in.
+#[cfg(target_arch = "wasm32")]
+pub fn add_bundled(file: &str, packed: Vec<u8>) -> bool {
+    let at = BUNDLED_FILES.iter().enumerate().find_map(|(family, files)| Some((family, files.iter().position(|f| *f == file)?)));
+    if let Some((family, style)) = at
+        && ARRIVED[family][style].set(packed).is_ok()
+    {
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    bundled_ready()
+}
+
+/// Whether the chain has its bundled faces: always, but in the browser only once all of them have
+/// arrived. All or none, so that an edit never sets text in the kind's stand-in for want of the
+/// look-alike still on its way.
+pub fn bundled_ready() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        COUNT.load(std::sync::atomic::Ordering::Acquire) == FAMILIES.len() * 4
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        true
+    }
+}
+
+/// A bundled face's compressed bytes, if the chain has them.
+fn packed(family: usize, style: usize) -> Option<&'static [u8]> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        bundled_ready().then(|| ARRIVED[family][style].get().map(Vec::as_slice)).flatten()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Some(PACKED[family][style])
+    }
+}
+
 /// A bundled face, inflated once.
-fn bundled(family: usize, bold: bool, italic: bool) -> Data {
+fn bundled(family: usize, bold: bool, italic: bool) -> Option<Data> {
     let style = bold as usize + 2 * italic as usize;
-    OPEN[family][style]
-        .get_or_init(|| {
-            let mut out = Vec::new();
-            // Our own bytes: inflating them can't fail.
-            let _ = flate2::read::ZlibDecoder::new(PACKED[family][style]).read_to_end(&mut out);
-            Arc::new(out)
-        })
-        .clone()
+    let packed = packed(family, style)?;
+    let data = OPEN[family][style].get_or_init(|| {
+        let mut out = Vec::new();
+        // Our own bytes: inflating them can't fail.
+        let _ = flate2::read::ZlibDecoder::new(packed).read_to_end(&mut out);
+        Arc::new(out)
+    });
+    Some(data.clone())
 }
 
 /// A bundled face's family name (none for any other face).
@@ -190,12 +249,14 @@ pub(crate) fn candidates(name: &str, style: Style, widths: &[(char, f64)]) -> Ve
         out.push(Candidate { data, index, kind: Kind::Same });
     }
     let alike = look_alike(&family);
-    if let Some(f) = alike {
-        out.push(Candidate { data: bundled(f, style.bold, style.italic), index: 0, kind: Kind::LookAlike });
+    if let Some(data) = alike.and_then(|f| bundled(f, style.bold, style.italic)) {
+        out.push(Candidate { data, index: 0, kind: Kind::LookAlike });
     }
     let kind = if style.mono { MONO } else if style.serif { SERIF } else { SANS };
-    if alike != Some(kind) {
-        out.push(Candidate { data: bundled(kind, style.bold, style.italic), index: 0, kind: Kind::Standin });
+    if alike != Some(kind)
+        && let Some(data) = bundled(kind, style.bold, style.italic)
+    {
+        out.push(Candidate { data, index: 0, kind: Kind::Standin });
     }
     out
 }

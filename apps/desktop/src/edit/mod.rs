@@ -25,6 +25,8 @@ pub mod stamping;
 pub mod stamps;
 pub mod text_box;
 pub mod text_edit;
+#[cfg(target_arch = "wasm32")]
+pub mod text_fonts;
 
 use reader_i18n::t;
 use crate::app::App;

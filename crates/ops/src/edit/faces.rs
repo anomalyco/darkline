@@ -411,14 +411,15 @@ fn prepare_from_scratch(d: &EditDoc, page: usize) {
     discover_rest(d);
 }
 
-/// Whether [`prepare`] is done for page `page`: until it is, an indexed look may find less than
-/// it will.
+/// Whether [`prepare`] is done for page `page`, and the font chain has its bundled faces (the
+/// browser's arrive after its first page): until both are, an indexed look may find less than it
+/// will.
 pub fn ready(d: &EditDoc, page: usize) -> bool {
-    lock(d).ready.contains(&page)
+    lock(d).ready.contains(&page) && super::chain::bundled_ready()
 }
 
-/// Counts what changes what an indexed look ([`Search::Indexed`]) finds: a look made again once
-/// it changes may find more.
+/// Counts what changes what an indexed look ([`Search::Indexed`]) finds, the bundled faces'
+/// arriving included: a look made again once it changes may find more.
 pub fn generation(d: &EditDoc) -> u64 {
-    lock(d).generation
+    lock(d).generation + u64::from(super::chain::bundled_ready())
 }

@@ -30,7 +30,9 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-pub use super::chain::{Fallback, Kind as FallbackKind};
+#[cfg(target_arch = "wasm32")]
+pub use super::chain::add_bundled;
+pub use super::chain::{BUNDLED_FILES, Fallback, Kind as FallbackKind, bundled_ready};
 pub use super::faces::{Search, generation as fonts_generation, ready as fonts_ready, set_font_cache_dir};
 
 /// Build what edits on `page` look fonts up in, ahead (on a worker, as the app does when Edit

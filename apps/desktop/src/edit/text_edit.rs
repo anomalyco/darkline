@@ -481,8 +481,11 @@ pub fn poll(s: &App) -> bool {
     engine::fonts_generation(&ed.doc) != o.generation.get()
 }
 
-/// Edit text started on the page in view: the document's font index built for it.
+/// Edit text started on the page in view: the document's font index built for it (and in the
+/// browser, the fallback fonts asked for if they haven't all come).
 pub fn started(s: &App) {
+    #[cfg(target_arch = "wasm32")]
+    super::text_fonts::fetch();
     let viewport = s.viewport;
     let Some(tab) = s.tab() else { return };
     let page = tab.view.current_page(viewport);
