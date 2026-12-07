@@ -38,6 +38,9 @@
 			</array>
 		</dict>
 	</array>
+	<!-- The core encrypts PDFs with its own AES (and reads RC4), so App Store Connect asks for export compliance. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>
