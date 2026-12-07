@@ -42,6 +42,9 @@ pub struct State {
     pub open: Option<Which>,
     /// Reduce File Size: 0 lossless, 1 images to 150 dpi, 2 images to 72 dpi.
     pub level: usize,
+    /// Reduce File Size: the document is digitally signed, so the copy (a rewrite) has no
+    /// signature. Counted once as the dialog opens: walking the form fields costs on a big form.
+    signed: bool,
     job: u64,
     /// Stops the copy under way: another level picked, or the dialog closed.
     cancel: Option<reader_core::CancelToken>,
@@ -153,7 +156,10 @@ pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
     st.open = Some(which);
     st.error = None;
     match which {
-        Which::Reduce => start_compress(s),
+        Which::Reduce => {
+            s.edit.dc.signed = s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|e| e.doc.signatures() > 0);
+            start_compress(s);
+        }
         Which::Encrypt => {
             st.pw = TextEdit::new("");
             st.pw2 = TextEdit::new("");
@@ -309,6 +315,11 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     };
     let mut body = col().w_full().px(16.0).gap(10.0).child(pick.build(k).key("compress-level")).child(text(what).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
     body = body.child(text(outcome).font(k.ty.ui_medium).color(if ready { k.c.text_base } else { k.c.text_muted }).wrap().w_full().key("compress-size"));
+    // A signed file's copy keeps no signature (it's a rewrite): said where the outcome is, not as
+    // another dialog, since Save copy leaves the signed file as it is.
+    if st.signed {
+        body = body.child(text(t::reduce_signed()).font(k.ty.small).color(k.c.warning.fg).wrap().w_full().key("reduce-signed"));
+    }
     if s.tab().is_some_and(|t| t.edit.dirty()) {
         body = body.child(text(t::reduce_unsaved_kept()).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
     }

@@ -957,4 +957,44 @@
     <string name="note_marker">Note: %1$s</string>
     <!-- Both apps: a highlight's comment marker, as VoiceOver and TalkBack name it; $quote is the highlighted words, $text the comment's first words. -->
     <string name="comment_marker">Comment on “%1$s”: %2$s</string>
+    <!-- Both apps, the reader's More menu: makes a smaller copy of the PDF (as the desktop's reduce-file-size). -->
+    <string name="reduce_file_size">Reduce file size…</string>
+    <!-- Both apps, the Reduce file size sheet's title. -->
+    <string name="reduce_title">Reduce file size</string>
+    <!-- Both apps, the Reduce file size sheet: a compression level (one word each, as the desktop's). -->
+    <string name="reduce_lossless">Lossless</string>
+    <!-- Both apps, the Reduce file size sheet: a compression level. -->
+    <string name="reduce_balanced">Balanced</string>
+    <!-- Both apps, the Reduce file size sheet: a compression level. -->
+    <string name="reduce_smallest">Smallest</string>
+    <!-- Both apps, the Reduce file size sheet: the levels' group, as VoiceOver and TalkBack name it. -->
+    <string name="reduce_compression">Compression</string>
+    <!-- Both apps, the Reduce file size sheet: what Lossless does. -->
+    <string name="reduce_lossless_about">Streams are packed and recompressed; the pages look exactly the same.</string>
+    <!-- Both apps, the Reduce file size sheet: what Balanced does. -->
+    <string name="reduce_balanced_about">Also: images finer than 150 dpi are scaled down and saved as JPEG, good for reading and printing.</string>
+    <!-- Both apps, the Reduce file size sheet: what Smallest does. -->
+    <string name="reduce_smallest_about">Also: images finer than 72 dpi are scaled down and saved as JPEG at lower quality, for the screen.</string>
+    <!-- Both apps, the Reduce file size sheet: while the smaller copy is made. -->
+    <string name="reduce_working">Working out the size…</string>
+    <!-- Both apps, the Reduce file size sheet: the copy couldn't be made; $error is the core's reason. -->
+    <string name="reduce_cant">Can’t compress: %1$s</string>
+    <!-- Both apps, the Reduce file size sheet: $size is the file's size (12.5 MB); nothing is offered to save. -->
+    <string name="reduce_no_smaller">%1$s now; compressing wouldn’t make it smaller.</string>
+    <!-- Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number: "12.5 MB → 3.1 MB, 75% smaller". -->
+    <string name="reduce_smaller">%1$s → %2$s, %3$s%% smaller</string>
+    <!-- Both apps, the Reduce file size sheet: said when the document is digitally signed. -->
+    <string name="reduce_signed">Reducing removes the digital signature; Save copy keeps the signed file.</string>
+    <!-- Both apps, the Reduce file size sheet: said when the document has unsaved edits. -->
+    <string name="reduce_unsaved_kept">Your unsaved changes are saved with it.</string>
+    <!-- Both apps, the Reduce file size sheet's button: saves the smaller copy where the person picks, beside the original to start with. -->
+    <string name="reduce_save_copy">Save copy…</string>
+    <!-- Both apps: the smaller copy's suggested name; $name is the document's name. -->
+    <string name="reduce_file_name">%1$s (reduced).pdf</string>
+    <!-- Both apps, the Reduce file size sheet: puts the smaller copy in the original file's place (asks first). -->
+    <string name="reduce_replace">Replace original…</string>
+    <!-- Both apps: asked before the smaller copy replaces the original; $name is the document's name. -->
+    <string name="reduce_replace_question">Replace “%1$s” with the smaller copy?</string>
+    <!-- Both apps: the question's button that replaces the original; $name is the document's name. -->
+    <string name="reduce_replace_button">Replace “%1$s”</string>
 </resources>

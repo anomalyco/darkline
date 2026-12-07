@@ -512,4 +512,24 @@
     </plurals>
     <string name="note_marker">Notiz: %1$s</string>
     <string name="comment_marker">Kommentar zu „%1$s“: %2$s</string>
+    <string name="reduce_file_size">Dateigröße reduzieren …</string>
+    <string name="reduce_title">Dateigröße reduzieren</string>
+    <string name="reduce_lossless">Verlustfrei</string>
+    <string name="reduce_balanced">Ausgewogen</string>
+    <string name="reduce_smallest">Kleinste</string>
+    <string name="reduce_compression">Komprimierung</string>
+    <string name="reduce_lossless_about">Streams werden gepackt und neu komprimiert; die Seiten sehen genau gleich aus.</string>
+    <string name="reduce_balanced_about">Außerdem: Bilder mit mehr als 150 dpi werden verkleinert und als JPEG gespeichert, gut zum Lesen und Drucken.</string>
+    <string name="reduce_smallest_about">Außerdem: Bilder mit mehr als 72 dpi werden verkleinert und als JPEG mit geringerer Qualität gespeichert, für den Bildschirm.</string>
+    <string name="reduce_working">Die Größe wird ermittelt …</string>
+    <string name="reduce_cant">Komprimierung nicht möglich: %1$s</string>
+    <string name="reduce_no_smaller">Aktuell %1$s; Komprimieren würde es nicht kleiner machen.</string>
+    <string name="reduce_smaller">Von %1$s auf %2$s, %3$s %% kleiner</string>
+    <string name="reduce_signed">Das Reduzieren entfernt die digitale Signatur; „Kopie sichern“ behält die signierte Datei.</string>
+    <string name="reduce_unsaved_kept">Ungesicherte Änderungen werden mit der Kopie gesichert.</string>
+    <string name="reduce_save_copy">Kopie sichern …</string>
+    <string name="reduce_file_name">%1$s (reduziert).pdf</string>
+    <string name="reduce_replace">Original ersetzen …</string>
+    <string name="reduce_replace_question">„%1$s“ durch die kleinere Kopie ersetzen?</string>
+    <string name="reduce_replace_button">„%1$s“ ersetzen</string>
 </resources>

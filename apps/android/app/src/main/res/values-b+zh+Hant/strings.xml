@@ -490,4 +490,24 @@
     </plurals>
     <string name="note_marker">註記：%1$s</string>
     <string name="comment_marker">對「%1$s」的評論：%2$s</string>
+    <string name="reduce_file_size">縮減檔案大小…</string>
+    <string name="reduce_title">縮減檔案大小</string>
+    <string name="reduce_lossless">無損</string>
+    <string name="reduce_balanced">平衡</string>
+    <string name="reduce_smallest">最小</string>
+    <string name="reduce_compression">壓縮</string>
+    <string name="reduce_lossless_about">資料流會重新封裝並重新壓縮，頁面看起來完全相同。</string>
+    <string name="reduce_balanced_about">此外：解析度高於 150 dpi 的影像會縮小並儲存為 JPEG，適合閱讀與列印。</string>
+    <string name="reduce_smallest_about">此外：解析度高於 72 dpi 的影像會縮小，並以較低品質儲存為 JPEG，適合螢幕顯示。</string>
+    <string name="reduce_working">正在計算大小…</string>
+    <string name="reduce_cant">無法壓縮：%1$s</string>
+    <string name="reduce_no_smaller">目前為 %1$s；再壓縮也不會更小。</string>
+    <string name="reduce_smaller">%1$s → %2$s，縮小了 %3$s%%</string>
+    <string name="reduce_signed">縮減會移除數位簽章；「儲存副本」會保留已簽署的檔案。</string>
+    <string name="reduce_unsaved_kept">尚未儲存的更動會一併儲存。</string>
+    <string name="reduce_save_copy">儲存副本…</string>
+    <string name="reduce_file_name">%1$s（縮減）.pdf</string>
+    <string name="reduce_replace">取代原始檔案…</string>
+    <string name="reduce_replace_question">要以縮減副本取代「%1$s」嗎？</string>
+    <string name="reduce_replace_button">取代「%1$s」</string>
 </resources>

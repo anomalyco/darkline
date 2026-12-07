@@ -556,4 +556,24 @@
     </plurals>
     <string name="note_marker">Примечание: %1$s</string>
     <string name="comment_marker">Комментарий к «%1$s»: %2$s</string>
+    <string name="reduce_file_size">Уменьшить размер файла…</string>
+    <string name="reduce_title">Уменьшить размер файла</string>
+    <string name="reduce_lossless">Без потерь</string>
+    <string name="reduce_balanced">Сбалансированное</string>
+    <string name="reduce_smallest">Максимальное</string>
+    <string name="reduce_compression">Сжатие</string>
+    <string name="reduce_lossless_about">Потоки упаковываются и сжимаются заново; страницы выглядят точно так же.</string>
+    <string name="reduce_balanced_about">Кроме того: изображения с разрешением выше 150 dpi уменьшаются и сохраняются как JPEG — это удобно для чтения и печати.</string>
+    <string name="reduce_smallest_about">Кроме того: изображения с разрешением выше 72 dpi уменьшаются и сохраняются как JPEG с пониженным качеством — для экрана.</string>
+    <string name="reduce_working">Вычисление размера…</string>
+    <string name="reduce_cant">Не удаётся сжать: %1$s</string>
+    <string name="reduce_no_smaller">Сейчас %1$s; при сжатии меньше не станет.</string>
+    <string name="reduce_smaller">%1$s → %2$s, на %3$s%% меньше</string>
+    <string name="reduce_signed">При сжатии цифровая подпись удаляется; «Сохранить копию» оставляет подписанный файл.</string>
+    <string name="reduce_unsaved_kept">Несохранённые изменения сохраняются вместе с копией.</string>
+    <string name="reduce_save_copy">Сохранить копию…</string>
+    <string name="reduce_file_name">%1$s (уменьшено).pdf</string>
+    <string name="reduce_replace">Заменить оригинал…</string>
+    <string name="reduce_replace_question">Заменить «%1$s» уменьшенной копией?</string>
+    <string name="reduce_replace_button">Заменить «%1$s»</string>
 </resources>

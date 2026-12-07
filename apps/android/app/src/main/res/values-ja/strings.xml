@@ -490,4 +490,24 @@
     </plurals>
     <string name="note_marker">ノート: %1$s</string>
     <string name="comment_marker">「%1$s」へのコメント: %2$s</string>
+    <string name="reduce_file_size">ファイルサイズを小さくする…</string>
+    <string name="reduce_title">ファイルサイズを小さくする</string>
+    <string name="reduce_lossless">可逆</string>
+    <string name="reduce_balanced">バランス</string>
+    <string name="reduce_smallest">最小</string>
+    <string name="reduce_compression">圧縮</string>
+    <string name="reduce_lossless_about">ストリームをまとめて再圧縮します。ページの見た目は変わりません。</string>
+    <string name="reduce_balanced_about">さらに、150 dpiを超える画像は縮小してJPEGで保存します。閲覧とプリントに適しています。</string>
+    <string name="reduce_smallest_about">さらに、72 dpiを超える画像は縮小し、低い品質でJPEGに保存します。画面表示向けです。</string>
+    <string name="reduce_working">サイズを計算しています…</string>
+    <string name="reduce_cant">圧縮できません：%1$s</string>
+    <string name="reduce_no_smaller">現在%1$sです。圧縮しても小さくなりません。</string>
+    <string name="reduce_smaller">%1$s → %2$s、%3$s%%小さくなります</string>
+    <string name="reduce_signed">縮小すると電子署名は失われます。「コピーを保存」なら署名済みのファイルは残ります。</string>
+    <string name="reduce_unsaved_kept">保存されていない変更も一緒に保存されます。</string>
+    <string name="reduce_save_copy">コピーを保存…</string>
+    <string name="reduce_file_name">%1$s（縮小）.pdf</string>
+    <string name="reduce_replace">元のファイルを置き換える…</string>
+    <string name="reduce_replace_question">「%1$s」を縮小コピーで置き換えますか？</string>
+    <string name="reduce_replace_button">「%1$s」を置き換える</string>
 </resources>

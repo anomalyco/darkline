@@ -534,4 +534,24 @@
     </plurals>
     <string name="note_marker">Nota: %1$s</string>
     <string name="comment_marker">Commento su «%1$s»: %2$s</string>
+    <string name="reduce_file_size">Riduci dimensione file…</string>
+    <string name="reduce_title">Riduci dimensione file</string>
+    <string name="reduce_lossless">Senza perdita</string>
+    <string name="reduce_balanced">Bilanciata</string>
+    <string name="reduce_smallest">Minima</string>
+    <string name="reduce_compression">Compressione</string>
+    <string name="reduce_lossless_about">I flussi vengono compattati e ricompressi; le pagine restano identiche.</string>
+    <string name="reduce_balanced_about">Inoltre: le immagini con risoluzione superiore a 150 dpi vengono ridimensionate e salvate in JPEG, adatte alla lettura e alla stampa.</string>
+    <string name="reduce_smallest_about">Inoltre: le immagini con risoluzione superiore a 72 dpi vengono ridimensionate e salvate in JPEG a qualità inferiore, per lo schermo.</string>
+    <string name="reduce_working">Calcolo della dimensione…</string>
+    <string name="reduce_cant">Impossibile comprimere: %1$s</string>
+    <string name="reduce_no_smaller">Ora %1$s; comprimerlo non lo renderebbe più piccolo.</string>
+    <string name="reduce_smaller">%1$s → %2$s, %3$s%% in meno</string>
+    <string name="reduce_signed">La riduzione rimuove la firma digitale; “Salva copia” mantiene il file firmato.</string>
+    <string name="reduce_unsaved_kept">Le modifiche non salvate vengono incluse nella copia.</string>
+    <string name="reduce_save_copy">Salva copia…</string>
+    <string name="reduce_file_name">%1$s (ridotta).pdf</string>
+    <string name="reduce_replace">Sostituisci l’originale…</string>
+    <string name="reduce_replace_question">Sostituire “%1$s” con la copia più piccola?</string>
+    <string name="reduce_replace_button">Sostituisci “%1$s”</string>
 </resources>

@@ -512,4 +512,24 @@
     </plurals>
     <string name="note_marker">Not: %1$s</string>
     <string name="comment_marker">“%1$s” hakkında yorum: %2$s</string>
+    <string name="reduce_file_size">Dosya Boyutunu Küçült…</string>
+    <string name="reduce_title">Dosya Boyutunu Küçült</string>
+    <string name="reduce_lossless">Kayıpsız</string>
+    <string name="reduce_balanced">Dengeli</string>
+    <string name="reduce_smallest">En Küçük</string>
+    <string name="reduce_compression">Sıkıştırma</string>
+    <string name="reduce_lossless_about">Akışlar paketlenir ve yeniden sıkıştırılır; sayfalar tamamen aynı görünür.</string>
+    <string name="reduce_balanced_about">Ayrıca: 150 dpi’den daha yüksek çözünürlüklü görüntüler küçültülür ve JPEG olarak kaydedilir; okuma ve yazdırma için uygundur.</string>
+    <string name="reduce_smallest_about">Ayrıca: 72 dpi’den daha yüksek çözünürlüklü görüntüler küçültülür ve ekran için daha düşük kalitede JPEG olarak kaydedilir.</string>
+    <string name="reduce_working">Boyut hesaplanıyor…</string>
+    <string name="reduce_cant">Sıkıştırılamıyor: %1$s</string>
+    <string name="reduce_no_smaller">Şu an %1$s; sıkıştırmak dosyayı daha küçük yapmaz.</string>
+    <string name="reduce_smaller">%1$s → %2$s, %%%3$s daha küçük</string>
+    <string name="reduce_signed">Küçültme dijital imzayı kaldırır; “Kopyayı Kaydet” imzalı dosyayı korur.</string>
+    <string name="reduce_unsaved_kept">Kaydedilmemiş değişiklikleriniz onunla birlikte kaydedilir.</string>
+    <string name="reduce_save_copy">Kopyayı Kaydet…</string>
+    <string name="reduce_file_name">%1$s (küçültülmüş).pdf</string>
+    <string name="reduce_replace">Orijinali Değiştir…</string>
+    <string name="reduce_replace_question">“%1$s” daha küçük kopyayla değiştirilsin mi?</string>
+    <string name="reduce_replace_button">“%1$s” Belgesini Değiştir</string>
 </resources>

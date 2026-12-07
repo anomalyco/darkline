@@ -490,4 +490,24 @@
     </plurals>
     <string name="note_marker">메모: %1$s</string>
     <string name="comment_marker">‘%1$s’에 대한 댓글: %2$s</string>
+    <string name="reduce_file_size">파일 크기 줄이기…</string>
+    <string name="reduce_title">파일 크기 줄이기</string>
+    <string name="reduce_lossless">무손실</string>
+    <string name="reduce_balanced">균형</string>
+    <string name="reduce_smallest">최소</string>
+    <string name="reduce_compression">압축</string>
+    <string name="reduce_lossless_about">스트림을 묶어 다시 압축하며, 페이지 모양은 그대로입니다.</string>
+    <string name="reduce_balanced_about">또한 150dpi보다 높은 해상도의 이미지는 축소해 JPEG로 저장하며, 읽고 프린트하기에 적합합니다.</string>
+    <string name="reduce_smallest_about">또한 72dpi보다 높은 해상도의 이미지는 화면용으로 축소해 낮은 품질의 JPEG로 저장합니다.</string>
+    <string name="reduce_working">크기 계산 중…</string>
+    <string name="reduce_cant">압축할 수 없습니다: %1$s</string>
+    <string name="reduce_no_smaller">현재 %1$s입니다. 압축해도 더 작아지지 않습니다.</string>
+    <string name="reduce_smaller">%1$s → %2$s, %3$s%% 감소</string>
+    <string name="reduce_signed">크기를 줄이면 전자 서명이 제거됩니다. “복사본 저장”은 서명된 파일을 그대로 둡니다.</string>
+    <string name="reduce_unsaved_kept">저장하지 않은 변경 사항도 함께 저장됩니다.</string>
+    <string name="reduce_save_copy">복사본 저장…</string>
+    <string name="reduce_file_name">%1$s (축소).pdf</string>
+    <string name="reduce_replace">원본 대체…</string>
+    <string name="reduce_replace_question">“%1$s”을(를) 더 작은 복사본으로 대체하시겠습니까?</string>
+    <string name="reduce_replace_button">“%1$s” 대체</string>
 </resources>

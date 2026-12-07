@@ -1177,4 +1177,56 @@ enum Strings {
     static func commentMarker(_ quote: String, _ text: String) -> String {
         String(format: NSLocalizedString("mobile-comment-marker", comment: ""), locale: locale, quote, text)
     }
+    /// Both apps, the reader's More menu: makes a smaller copy of the PDF (as the desktop's reduce-file-size).
+    static var reduceFileSize: String { NSLocalizedString("mobile-reduce-file-size", comment: "") }
+    /// Both apps, the Reduce file size sheet's title.
+    static var reduceTitle: String { NSLocalizedString("mobile-reduce-title", comment: "") }
+    /// Both apps, the Reduce file size sheet: a compression level (one word each, as the desktop's).
+    static var reduceLossless: String { NSLocalizedString("mobile-reduce-lossless", comment: "") }
+    /// Both apps, the Reduce file size sheet: a compression level.
+    static var reduceBalanced: String { NSLocalizedString("mobile-reduce-balanced", comment: "") }
+    /// Both apps, the Reduce file size sheet: a compression level.
+    static var reduceSmallest: String { NSLocalizedString("mobile-reduce-smallest", comment: "") }
+    /// Both apps, the Reduce file size sheet: the levels' group, as VoiceOver and TalkBack name it.
+    static var reduceCompression: String { NSLocalizedString("mobile-reduce-compression", comment: "") }
+    /// Both apps, the Reduce file size sheet: what Lossless does.
+    static var reduceLosslessAbout: String { NSLocalizedString("mobile-reduce-lossless-about", comment: "") }
+    /// Both apps, the Reduce file size sheet: what Balanced does.
+    static var reduceBalancedAbout: String { NSLocalizedString("mobile-reduce-balanced-about", comment: "") }
+    /// Both apps, the Reduce file size sheet: what Smallest does.
+    static var reduceSmallestAbout: String { NSLocalizedString("mobile-reduce-smallest-about", comment: "") }
+    /// Both apps, the Reduce file size sheet: while the smaller copy is made.
+    static var reduceWorking: String { NSLocalizedString("mobile-reduce-working", comment: "") }
+    /// Both apps, the Reduce file size sheet: the copy couldn't be made; $error is the core's reason.
+    static func reduceCant(_ error: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-cant", comment: ""), locale: locale, error)
+    }
+    /// Both apps, the Reduce file size sheet: $size is the file's size (12.5 MB); nothing is offered to save.
+    static func reduceNoSmaller(_ size: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-no-smaller", comment: ""), locale: locale, size)
+    }
+    /// Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number: "12.5 MB → 3.1 MB, 75% smaller".
+    static func reduceSmaller(_ before: String, _ after: String, _ percent: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-smaller", comment: ""), locale: locale, before, after, percent)
+    }
+    /// Both apps, the Reduce file size sheet: said when the document is digitally signed.
+    static var reduceSigned: String { NSLocalizedString("mobile-reduce-signed", comment: "") }
+    /// Both apps, the Reduce file size sheet: said when the document has unsaved edits.
+    static var reduceUnsavedKept: String { NSLocalizedString("mobile-reduce-unsaved-kept", comment: "") }
+    /// Both apps, the Reduce file size sheet's button: saves the smaller copy where the person picks, beside the original to start with.
+    static var reduceSaveCopy: String { NSLocalizedString("mobile-reduce-save-copy", comment: "") }
+    /// Both apps: the smaller copy's suggested name; $name is the document's name.
+    static func reduceFileName(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-file-name", comment: ""), locale: locale, name)
+    }
+    /// Both apps, the Reduce file size sheet: puts the smaller copy in the original file's place (asks first).
+    static var reduceReplace: String { NSLocalizedString("mobile-reduce-replace", comment: "") }
+    /// Both apps: asked before the smaller copy replaces the original; $name is the document's name.
+    static func reduceReplaceQuestion(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-replace-question", comment: ""), locale: locale, name)
+    }
+    /// Both apps: the question's button that replaces the original; $name is the document's name.
+    static func reduceReplaceButton(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-replace-button", comment: ""), locale: locale, name)
+    }
 }

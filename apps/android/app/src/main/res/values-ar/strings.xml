@@ -600,4 +600,24 @@
     </plurals>
     <string name="note_marker">ملاحظة: ⁨%1$s⁩</string>
     <string name="comment_marker">تعليق على \"⁨%1$s⁩\": ⁨%2$s⁩</string>
+    <string name="reduce_file_size">تقليل حجم الملف…</string>
+    <string name="reduce_title">تقليل حجم الملف</string>
+    <string name="reduce_lossless">بلا فقد</string>
+    <string name="reduce_balanced">متوازن</string>
+    <string name="reduce_smallest">الأصغر</string>
+    <string name="reduce_compression">الضغط</string>
+    <string name="reduce_lossless_about">تُحزم التدفقات ويُعاد ضغطها؛ وتبقى الصفحات كما هي تمامًا.</string>
+    <string name="reduce_balanced_about">أيضًا: تُصغَّر الصور التي تتجاوز دقتها 150 dpi وتُحفظ بصيغة JPEG، وهي مناسبة للقراءة والطباعة.</string>
+    <string name="reduce_smallest_about">أيضًا: تُصغَّر الصور التي تتجاوز دقتها 72 dpi وتُحفظ بصيغة JPEG بجودة أقل، للعرض على الشاشة.</string>
+    <string name="reduce_working">جارٍ حساب الحجم…</string>
+    <string name="reduce_cant">تعذّر الضغط: ⁨%1$s⁩</string>
+    <string name="reduce_no_smaller">الحجم الآن ⁨%1$s⁩؛ الضغط لن يجعله أصغر.</string>
+    <string name="reduce_smaller">من ⁨%1$s⁩ إلى ⁨%2$s⁩، أصغر بنسبة ⁨%3$s⁩%%</string>
+    <string name="reduce_signed">يؤدي التقليل إلى إزالة التوقيع الرقمي؛ أما «حفظ نسخة» فيُبقي الملف الموقَّع كما هو.</string>
+    <string name="reduce_unsaved_kept">تُحفظ تغييراتك غير المحفوظة معها.</string>
+    <string name="reduce_save_copy">حفظ نسخة…</string>
+    <string name="reduce_file_name">⁨%1$s⁩ (نسخة مصغّرة).pdf</string>
+    <string name="reduce_replace">استبدال الأصل…</string>
+    <string name="reduce_replace_question">هل تريد استبدال «⁨%1$s⁩» بالنسخة الأصغر؟</string>
+    <string name="reduce_replace_button">استبدال «⁨%1$s⁩»</string>
 </resources>

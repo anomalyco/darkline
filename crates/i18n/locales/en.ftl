@@ -743,6 +743,9 @@ reduce-cant = Can’t compress: { $error }
 reduce-no-smaller = { $size } now; compressing wouldn’t make it smaller.
 # $before and $after are sizes, $percent a number: "12.5 MB → 3.1 MB, 75% smaller".
 reduce-smaller = { $before } → { $after }, { $percent }% smaller
+# Said in the Reduce File Size dialog when the document is digitally signed: the copy is a
+# rewrite, so it has no signature; the signed file itself is untouched.
+reduce-signed = Reducing removes the digital signature; Save copy keeps the signed file.
 reduce-unsaved-kept = Your unsaved changes are saved with it.
 # Button: saves the smaller copy.
 reduce-save-copy = Save copy…
@@ -3042,3 +3045,44 @@ mobile-note-replies = { $count ->
 mobile-note-marker = Note: { $text }
 # Both apps: a highlight's comment marker, as VoiceOver and TalkBack name it; $quote is the highlighted words, $text the comment's first words.
 mobile-comment-marker = Comment on “{ $quote }”: { $text }
+
+# Both apps, the reader's More menu: makes a smaller copy of the PDF (as the desktop's reduce-file-size).
+mobile-reduce-file-size = Reduce file size…
+# Both apps, the Reduce file size sheet's title.
+mobile-reduce-title = Reduce file size
+# Both apps, the Reduce file size sheet: a compression level (one word each, as the desktop's).
+mobile-reduce-lossless = Lossless
+# Both apps, the Reduce file size sheet: a compression level.
+mobile-reduce-balanced = Balanced
+# Both apps, the Reduce file size sheet: a compression level.
+mobile-reduce-smallest = Smallest
+# Both apps, the Reduce file size sheet: the levels' group, as VoiceOver and TalkBack name it.
+mobile-reduce-compression = Compression
+# Both apps, the Reduce file size sheet: what Lossless does.
+mobile-reduce-lossless-about = Streams are packed and recompressed; the pages look exactly the same.
+# Both apps, the Reduce file size sheet: what Balanced does.
+mobile-reduce-balanced-about = Also: images finer than 150 dpi are scaled down and saved as JPEG, good for reading and printing.
+# Both apps, the Reduce file size sheet: what Smallest does.
+mobile-reduce-smallest-about = Also: images finer than 72 dpi are scaled down and saved as JPEG at lower quality, for the screen.
+# Both apps, the Reduce file size sheet: while the smaller copy is made.
+mobile-reduce-working = Working out the size…
+# Both apps, the Reduce file size sheet: the copy couldn't be made; $error is the core's reason.
+mobile-reduce-cant = Can’t compress: { $error }
+# Both apps, the Reduce file size sheet: $size is the file's size (12.5 MB); nothing is offered to save.
+mobile-reduce-no-smaller = { $size } now; compressing wouldn’t make it smaller.
+# Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number: "12.5 MB → 3.1 MB, 75% smaller".
+mobile-reduce-smaller = { $before } → { $after }, { $percent }% smaller
+# Both apps, the Reduce file size sheet: said when the document is digitally signed.
+mobile-reduce-signed = Reducing removes the digital signature; Save copy keeps the signed file.
+# Both apps, the Reduce file size sheet: said when the document has unsaved edits.
+mobile-reduce-unsaved-kept = Your unsaved changes are saved with it.
+# Both apps, the Reduce file size sheet's button: saves the smaller copy where the person picks, beside the original to start with.
+mobile-reduce-save-copy = Save copy…
+# Both apps: the smaller copy's suggested name; $name is the document's name.
+mobile-reduce-file-name = { $name } (reduced).pdf
+# Both apps, the Reduce file size sheet: puts the smaller copy in the original file's place (asks first).
+mobile-reduce-replace = Replace original…
+# Both apps: asked before the smaller copy replaces the original; $name is the document's name.
+mobile-reduce-replace-question = Replace “{ $name }” with the smaller copy?
+# Both apps: the question's button that replaces the original; $name is the document's name.
+mobile-reduce-replace-button = Replace “{ $name }”

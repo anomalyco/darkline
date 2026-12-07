@@ -512,4 +512,24 @@
     </plurals>
     <string name="note_marker">नोट: %1$s</string>
     <string name="comment_marker">“%1$s” पर टिप्पणी: %2$s</string>
+    <string name="reduce_file_size">फ़ाइल का आकार घटाएँ…</string>
+    <string name="reduce_title">फ़ाइल का आकार घटाएँ</string>
+    <string name="reduce_lossless">लॉसलेस</string>
+    <string name="reduce_balanced">संतुलित</string>
+    <string name="reduce_smallest">सबसे छोटा</string>
+    <string name="reduce_compression">संपीड़न</string>
+    <string name="reduce_lossless_about">स्ट्रीम को पैक और फिर से संपीड़ित किया जाता है; पृष्ठ बिल्कुल वैसे ही दिखते हैं।</string>
+    <string name="reduce_balanced_about">साथ ही: 150 dpi से बारीक छवियों को छोटा करके JPEG के रूप में सहेजा जाता है, जो पढ़ने और प्रिंट करने के लिए अच्छा है।</string>
+    <string name="reduce_smallest_about">साथ ही: 72 dpi से बारीक छवियों को छोटा करके कम गुणवत्ता पर JPEG के रूप में सहेजा जाता है, स्क्रीन पर देखने के लिए।</string>
+    <string name="reduce_working">आकार निकाला जा रहा है…</string>
+    <string name="reduce_cant">संपीड़ित नहीं किया जा सकता: %1$s</string>
+    <string name="reduce_no_smaller">अभी %1$s है; संपीड़ित करने पर यह और छोटा नहीं होगा।</string>
+    <string name="reduce_smaller">%1$s → %2$s, %3$s%% छोटा</string>
+    <string name="reduce_signed">आकार घटाने से डिजिटल हस्ताक्षर हट जाता है; “प्रति सहेजें” से हस्ताक्षरित फ़ाइल बनी रहती है।</string>
+    <string name="reduce_unsaved_kept">आपके बिना सहेजे गए बदलाव इसके साथ सहेजे जाते हैं।</string>
+    <string name="reduce_save_copy">प्रति सहेजें…</string>
+    <string name="reduce_file_name">%1$s (छोटी).pdf</string>
+    <string name="reduce_replace">मूल फ़ाइल बदलें…</string>
+    <string name="reduce_replace_question">“%1$s” को छोटी प्रति से बदलें?</string>
+    <string name="reduce_replace_button">“%1$s” बदलें</string>
 </resources>
