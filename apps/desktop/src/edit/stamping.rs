@@ -189,7 +189,9 @@ fn refresh_cells(s: &mut App) {
     if lib(s).is_none() {
         return;
     }
-    let drawn_for = format!("{}|{}|{}", reader_i18n::Language::current().tag(), engine::today(), name(s));
+    // In the browser the words' font arrives after the first page (text_fonts.rs): drawn again
+    // once it is in.
+    let drawn_for = format!("{}|{}|{}|{}", reader_i18n::Language::current().tag(), engine::today(), name(s), reader_ops::edit::text::bundled_ready());
     if s.edit.sp.cells.as_ref().is_some_and(|c| c.1 == drawn_for) {
         return;
     }
@@ -572,6 +574,9 @@ fn open_menu(s: &mut App) {
         return;
     }
     s.edit.sg.menu_open = false;
+    // The browser's stamps are drawn in a font it fetches: asked for again if it hasn't come.
+    #[cfg(target_arch = "wasm32")]
+    super::text_fonts::fetch();
     refresh_cells(s);
     s.edit.sp.menu_open = true;
 }

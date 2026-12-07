@@ -288,13 +288,25 @@ fn outline(text: &str, size: f32, base: f32, faces: &mut super::scripts::Faces) 
 }
 
 fn faces_for(text: &str) -> super::scripts::Faces {
+    faces_from(text, FAMILIES)
+}
+
+/// The faces a stamp's words are drawn in: the first of the system's `families` there is, bold.
+/// Where the system has none of them (the browser's build has no system fonts: its stamps drew
+/// nothing, so none could be placed), the bold sans the app carries for editing text.
+fn faces_from(text: &str, families: &[&str]) -> super::scripts::Faces {
     let mut faces = super::scripts::Faces::new(text, false);
-    for fam in FAMILIES {
+    for fam in families {
         if let Some((data, index)) = reader_core::fonts::family(fam, true, false)
             && faces.seed(data, index)
         {
             break;
         }
+    }
+    if faces.list.is_empty()
+        && let Some(data) = super::chain::sans_bold()
+    {
+        faces.seed(data, 0);
     }
     faces
 }
@@ -1080,4 +1092,21 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
     std::fs::rename(&tmp, path).map_err(|e| invalid(format!("couldn't keep the stamps: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stamp's words have a face to be drawn in where the system gives none (the browser's
+    /// build, which has no system fonts): the bundled bold sans, and they draw from it.
+    #[test]
+    fn a_stamp_draws_without_the_systems_fonts() {
+        let mut faces = faces_from("APPROVED", &[]);
+        assert!(faces.list.first().is_some_and(|f| "APPROVED".chars().all(|c| f.has(c))), "no face of our own for a stamp's words");
+        let (outlines, width) = outline("APPROVED", TITLE, 0.0, &mut faces).unwrap();
+        assert!(!outlines.is_empty() && width > 0.0);
+        // Still one face: nothing was asked of the system.
+        assert_eq!(faces.list.len(), 1);
+    }
 }

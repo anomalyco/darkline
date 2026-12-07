@@ -156,6 +156,13 @@ fn bundled(family: usize, bold: bool, italic: bool) -> Option<Data> {
     Some(data.clone())
 }
 
+/// The chain's own bold sans (Liberation Sans Bold), for words drawn where the system has no font
+/// to give: a stamp's, in the browser's build, which has no system fonts at all. None there until
+/// the bundled faces have arrived ([`bundled_ready`]).
+pub(crate) fn sans_bold() -> Option<Data> {
+    bundled(SANS, true, false)
+}
+
 /// A bundled face's family name (none for any other face).
 fn bundled_name(data: &Data) -> Option<&'static str> {
     let p = (**data).as_ref().as_ptr();
