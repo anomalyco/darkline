@@ -1121,7 +1121,11 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
         .children(crate::scan::row_el(s, k))
         // The pages: F6's `main` region, which the keyboard can land on (a click doesn't focus
         // it), the page's keys working with it focused (keymap.rs). Its ring is the frame's, over
-        // the pages (an element's own ring is under its children, which the pages cover).
+        // the pages (an element's own ring is under its children, which the pages cover), and
+        // only for the keyboard's focus, as `:focus-visible`: a click on Open… focuses the
+        // button, and as the PDF opens Rune's focus rescue hands focus from it to the pages,
+        // which keep the keys but show no ring. Taken as focus arrives, so the arrows and Page
+        // Down that scroll the pages don't light it.
         .child(
             col()
                 .key("document")
@@ -1130,7 +1134,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
                 .focusable(true)
                 .keyboard_focus_only()
                 .no_focus_ring()
-                .on_focus_change(|s: &mut App, on: bool, _: &mut Tx| s.document_focused = on)
+                .on_focus_change(|s: &mut App, on: bool, tx: &mut Tx| s.document_focused = on && tx.focus_visible())
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)

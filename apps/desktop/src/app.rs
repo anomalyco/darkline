@@ -102,7 +102,7 @@ pub struct App {
     pub viewer: crate::reading::images::Viewer,
     /// A PDF is being dragged over the window.
     pub drop_hover: bool,
-    /// The pages have the keyboard (F6): the frame draws the focus ring over them.
+    /// The keyboard put focus on the pages (F6, Tab): the frame draws the focus ring over them.
     pub document_focused: bool,
     /// A pop-up menu for the app to draw (Linux, where Rune has no native ones).
     pub popup: Option<rune::PopupMenuRequest>,
