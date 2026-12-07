@@ -53,7 +53,16 @@ pub struct Config {
     pub debug: bool,
     /// The saved switch, read on the log's thread so start-up never waits for it.
     pub saved: Option<fn() -> Option<bool>>,
+    /// Where lines go when there's no log file (`dir` is `None`): the host's own, such as the
+    /// browser's console. It gets each line the debug switch lets through, with its level and
+    /// target, and nothing reads a clock for it (the browser build has none). `None` adds nothing.
+    pub sink: Option<Sink>,
 }
+
+/// A host's own place for log lines (`Config::sink`): the level, the target and the line.
+pub type Sink = fn(Level, &str, &str);
+
+pub use tracing::Level;
 
 struct State {
     filter: reload::Handle<EnvFilter, Registry>,
@@ -82,24 +91,30 @@ pub fn init(cfg: Config) {
     };
     let (filter, handle) = reload::Layer::new(file_filter);
     let path = cfg.dir.as_ref().map(|d| d.join(cfg.file));
-    let to_file = path.as_ref().map(|p| {
-        let saved = cfg.saved.filter(|_| pinned.is_none());
-        let first: Box<dyn FnOnce() + Send> = Box::new(move || {
-            if let Some(on) = saved.and_then(|f| f()) {
-                set_debug(on);
-            }
-        });
-        let header = format!("{}; {}; pid {}", cfg.header, system::os(), std::process::id());
-        let _ = SINK.set(file::Sink::new(p.clone(), header, first));
-        fmt::layer().with_ansi(false).with_thread_names(true).with_writer(ToFile).with_filter(filter)
-    });
+    let saved = cfg.saved.filter(|_| pinned.is_none());
+    // The debug switch's filter goes with the file, else with the host's sink.
+    let to_log: Option<Box<dyn tracing_subscriber::Layer<Registry> + Send + Sync>> = match (&path, cfg.sink) {
+        (Some(p), _) => {
+            let first: Box<dyn FnOnce() + Send> = Box::new(move || {
+                if let Some(on) = saved.and_then(|f| f()) {
+                    set_debug(on);
+                }
+            });
+            let header = format!("{}; {}; pid {}", cfg.header, system::os(), std::process::id());
+            let _ = SINK.set(file::Sink::new(p.clone(), header, first));
+            Some(fmt::layer().with_ansi(false).with_thread_names(true).with_writer(ToFile).with_filter(filter).boxed())
+        }
+        (None, Some(sink)) => Some(ToSink(sink).with_filter(filter).boxed()),
+        (None, None) => None,
+    };
+    let sink_saved = (path.is_none() && cfg.sink.is_some()).then_some(saved).flatten();
     let stderr = match (pinned, cfg.stderr) {
         (Some(v), _) => Some(EnvFilter::new(v)),
         (None, Some(d)) => Some(EnvFilter::new(format!("{d},{PANIC}=off"))),
         (None, None) => None,
     };
     let to_stderr = stderr.map(|f| fmt::layer().with_ansi(false).with_writer(std::io::stderr).with_filter(f));
-    if tracing::subscriber::set_global_default(Registry::default().with(to_file).with(to_stderr)).is_err() {
+    if tracing::subscriber::set_global_default(Registry::default().with(to_log).with(to_stderr)).is_err() {
         return;
     }
     // `log` records (Rune, wgpu): warnings and errors only, unless the environment asks for
@@ -113,6 +128,10 @@ pub fn init(cfg: Config) {
     }
     log_panics();
     let _ = STATE.set(State { filter: handle, targets: cfg.targets, pinned: pinned.is_some(), file: path });
+    // Without a file there's no log thread to read the saved switch on: it's read now.
+    if let Some(on) = sink_saved.and_then(|f| f()) {
+        set_debug(on);
+    }
     if env.is_some() && pinned.is_none() {
         tracing::warn!("{} isn't a filter tracing understands; ignored", cfg.env);
     }
@@ -253,6 +272,31 @@ impl tracing_log::log::Log for FromLog {
     }
     fn flush(&self) {
         self.0.flush();
+    }
+}
+
+/// The host's sink as a layer (`Config::sink`): each event's message, then its other fields.
+struct ToSink(Sink);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ToSink {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        let m = event.metadata();
+        (self.0)(*m.level(), m.target(), &line.0);
+    }
+}
+
+/// An event's fields as one line: the message as it reads, the rest as `name=value`.
+struct Line(String);
+
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let gap = if self.0.is_empty() { "" } else { " " };
+        let _ = match field.name() {
+            "message" => write!(self.0, "{gap}{value:?}"),
+            name => write!(self.0, "{gap}{name}={value:?}"),
+        };
     }
 }
 

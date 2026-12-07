@@ -251,6 +251,7 @@ fn main() -> ExitCode {
         eager: false,
         debug: true,
         saved: None,
+        sink: None,
     });
     let cli = Cli::parse();
     out::set_quiet(cli.global.quiet);

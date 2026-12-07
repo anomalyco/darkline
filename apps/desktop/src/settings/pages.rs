@@ -10,8 +10,7 @@ use rune_theme_opencode::icons as ic;
 
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
 pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(all(windows, feature = "ocr-native")), view: text_recognition };
-// Not in the browser, which gives the app no folder for a log file and no stderr: no log to show.
-pub(super) const TROUBLESHOOTING: Page = Page { id: "troubleshooting", title: t::troubleshooting, icon: &ic::HELP, shown: |_| cfg!(feature = "fs"), view: troubleshooting };
+pub(super) const TROUBLESHOOTING: Page = Page { id: "troubleshooting", title: t::troubleshooting, icon: &ic::HELP, shown: |_| true, view: troubleshooting };
 pub(super) const ABOUT: Page = Page { id: "about", title: t::about_back, icon: &ic::INFO, shown: |_| true, view: about };
 
 /// What showing a file is called here (as the tab's menu says it).
@@ -179,7 +178,12 @@ fn troubleshooting(_: &App, k: &Kit) -> El {
     let where_ = file.map_or_else(|| t::log_not_written().to_string(), shown);
     // Show in folder once there's a file to show (DESIGN.md: no greyed-out buttons).
     let log = super::setting_with(k, "logs", t::log_file(), Some(text(where_).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().selectable(true).w_full()), file.is_some().then_some(show));
-    section(k, "troubleshooting", None, vec![setting(k, "debug-logs", t::debug_logs(), Some(t::debug_logs_about()), Some(switch)), log])
+    let mut rows = vec![setting(k, "debug-logs", t::debug_logs(), Some(t::debug_logs_about()), Some(switch))];
+    // The browser has no log file: its log is the console (logs.rs).
+    if cfg!(feature = "fs") {
+        rows.push(log);
+    }
+    section(k, "troubleshooting", None, rows)
 }
 
 fn text_recognition(_: &App, k: &Kit) -> El {

@@ -342,10 +342,6 @@ fn check(doc: &EditDoc, written: Result<Document>) -> std::result::Result<(), Fa
     Ok(())
 }
 
-fn io(e: std::io::Error) -> Error {
-    Error::new(ErrorKind::Io, e.to_string())
-}
-
 /// Downsample `channels`-sample pixels by a box filter to `nw` x `nh`.
 ///
 /// A box filter is an average over the source pixels a destination pixel covers, which is the
@@ -447,12 +443,7 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     }
     // Pass 2: decode only those, a batch of pages at a time; JPEGs go to the spill file.
     let skip = Mutex::new(infos.keys().filter(|id| !wanted.contains(*id)).cloned().collect::<HashSet<_>>());
-    // Images decoded from what may be an encrypted document: a new 0600 file under a random name.
-    let (spill_path, spill) = reader_core::private::create_in(&std::env::temp_dir(), &format!("reader-images-{}-", std::process::id()), ".bin").map_err(io)?;
-    #[cfg(test)]
-    tests::spilled(&spill);
-    let mut spill = std::io::BufWriter::new(spill);
-    let _cleanup = Cleanup(spill_path.clone());
+    let mut spill = Spill::new()?;
     let mut placed: Vec<(Ref, u32, u32, bool, u64, usize, i64)> = Vec::new();
     let mut off = 0u64;
     // (image, width, height, gray, JPEG bytes)
@@ -509,15 +500,13 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
                 _ => continue,
             };
             if (jpeg.len() as i64) < old * 9 / 10 {
-                std::io::Write::write_all(&mut spill, &jpeg).map_err(io)?;
+                spill.write(&jpeg)?;
                 placed.push((r, w, h, gray, off, jpeg.len(), old - jpeg.len() as i64));
                 off += jpeg.len() as u64;
             }
         }
     }
-    std::io::Write::flush(&mut spill).map_err(io)?;
-    drop(spill);
-    let bytes = Arc::new(Bytes::open(&spill_path)?);
+    let bytes = Arc::new(spill.bytes()?);
     let saved = placed.iter().map(|p| p.6).sum();
     let list: Vec<ReplaceImage> = placed.iter().map(|&(image, width, height, gray, off, len, _)| ReplaceImage { image, width, height, gray, data: Data::Shared { bytes: bytes.clone(), off: off as usize, len } }).collect();
     let n = list.len();
@@ -634,11 +623,62 @@ fn decode_batches(pages: &[usize], first: &HashMap<String, usize>, wanted: &Hash
     out
 }
 
-/// Removes a temporary file when dropped (the spill file is mapped, so it goes after saving).
-struct Cleanup(std::path::PathBuf);
-impl Drop for Cleanup {
+/// Where the re-encoded JPEGs wait for the copy. Images decoded from what may be an encrypted
+/// document: a new 0600 file under a random name, mapped back once written, so memory holds only
+/// the pages in flight, and removed when dropped (after the copy is made from the map).
+#[cfg(not(target_arch = "wasm32"))]
+struct Spill {
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    path: std::path::PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Spill {
+    fn new() -> Result<Self> {
+        let (path, f) = reader_core::private::create_in(&std::env::temp_dir(), "reader-images-", ".bin").map_err(io)?;
+        #[cfg(test)]
+        tests::spilled(&f);
+        Ok(Spill { out: Some(std::io::BufWriter::new(f)), path })
+    }
+    fn write(&mut self, jpeg: &[u8]) -> Result<()> {
+        self.out.as_mut().map_or(Ok(()), |o| std::io::Write::write_all(o, jpeg)).map_err(io)
+    }
+    fn bytes(&mut self) -> Result<Bytes> {
+        if let Some(mut o) = self.out.take() {
+            std::io::Write::flush(&mut o).map_err(io)?;
+        }
+        Bytes::open(&self.path)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn io(e: std::io::Error) -> Error {
+    Error::new(ErrorKind::Io, e.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Spill {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The browser has no files (std's temp folder panics there): the JPEGs wait in memory, a small
+/// part of the peak decoding their pixels takes.
+#[cfg(target_arch = "wasm32")]
+struct Spill(Vec<u8>);
+
+#[cfg(target_arch = "wasm32")]
+impl Spill {
+    fn new() -> Result<Self> {
+        Ok(Spill(Vec::new()))
+    }
+    fn write(&mut self, jpeg: &[u8]) -> Result<()> {
+        self.0.extend_from_slice(jpeg);
+        Ok(())
+    }
+    fn bytes(&mut self) -> Result<Bytes> {
+        Ok(Bytes::Owned(std::mem::take(&mut self.0)))
     }
 }
 
