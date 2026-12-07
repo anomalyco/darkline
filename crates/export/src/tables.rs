@@ -1080,7 +1080,29 @@ fn stream(tp: &TextPage, words: &[Word], used: &mut [bool], out: &mut Vec<Found>
                     rows[r].iter().any(|w| w.bbox.height() > 1.4 * m)
                 };
                 let mixed = keyed.iter().filter(|&&r| larger(r)).count() * 2 >= keyed.len();
-                if mixed || (!figures && !regular && !headed) || justified_list(&table) {
+                // The page's own columns, not a table's: the same columns go on, line after line
+                // at the same left edges, as far past the rows as they are tall. A report set in
+                // three columns reads as rows wherever a few of its lines happen to be short
+                // enough (census P60-282 page 10, where four rows of body text came out a table
+                // and left the columns around them spliced into one paragraph); a table's columns
+                // start where the rest of the page's lines don't.
+                let at_anchors = |r: usize| anchors.iter().all(|&a| cells[r].iter().any(|c| (c.0 - a).abs() < 0.5 * gap));
+                let top = |r: usize| rows[r].iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
+                // The rows' own spacing, so that a run goes on line by line and doesn't jump a
+                // gap to the next block of the page.
+                let pitch = median((i..j - 1).map(|r| top(r + 1) - top(r)).collect()).max(size);
+                let run_on = |mut r: usize, step: isize| {
+                    let mut n = 0;
+                    while let Some(next) = r.checked_add_signed(step).filter(|&q| q < rows.len()) {
+                        if !at_anchors(next) || (top(next) - top(r)).abs() > 1.5 * pitch {
+                            break;
+                        }
+                        (r, n) = (next, n + 1);
+                    }
+                    n
+                };
+                let page_columns = anchors.len() >= 3 && run_on(i, -1) + run_on(j - 1, 1) >= j - i;
+                if mixed || page_columns || (!figures && !regular && !headed) || justified_list(&table) {
                     i = j;
                     continue;
                 }
