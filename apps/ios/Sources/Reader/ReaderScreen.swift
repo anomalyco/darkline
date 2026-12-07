@@ -151,9 +151,13 @@ struct ReaderScreen: View {
         .modifier(ToolGroup(session: session, regular: regular, labels: labelsFit))
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
+                // An action that failed, above the dock till it's closed or its fix works (bars hidden too).
+                if let e = session.actionError {
+                    ErrorPill(error: e) { session.actionError = nil }.frame(maxWidth: 640).id(e.id)
+                }
                 if session.typing != nil {
                     FieldBar(session: session)
-                } else if let b = session.textBox, b.selected {
+                } else if let b = session.textBox, b.selected || b.problem != nil {
                     TextBoxBar(session: session, state: b).frame(maxWidth: 640)
                 } else if let e = session.textEdit {
                     TextEditBar(entry: e, session: session).frame(maxWidth: 640)
@@ -251,13 +255,10 @@ struct ReaderScreen: View {
                 .presentationDetents([.medium, .large])
                 .ignoresSafeArea()
         }
-        .alert(session.exportProblem?.message ?? "", isPresented: Binding(get: { session.exportProblem != nil }, set: { if !$0 { session.exportProblem = nil } }), presenting: session.exportProblem) { p in
-            if p == .noTables {
-                Button(Strings.exportToWord) { session.export(.word, toFiles: false) }
-                Button(Strings.cancel, role: .cancel) {}
-            } else {
-                Button(Strings.ok, role: .cancel) {}
-            }
+        // Share's Excel with no tables: a choice, Word instead (a failure is the error pill's).
+        .alert(session.exportProblem?.message ?? "", isPresented: Binding(get: { session.exportProblem != nil }, set: { if !$0 { session.exportProblem = nil } }), presenting: session.exportProblem) { _ in
+            Button(Strings.exportToWord) { session.export(.word, toFiles: false) }
+            Button(Strings.cancel, role: .cancel) {}
         }
         .sheet(isPresented: $contentsShown) { ContentsSheet(session: session) }
         .photosPicker(isPresented: $session.imagePicking, selection: $photo, matching: .images)
@@ -714,7 +715,7 @@ private struct ReplaceNoticePill: View {
     var body: some View {
         HStack(spacing: 4) {
             if !timed {
-                Image(systemName: "exclamationmark.triangle").padding(.leading, 8).accessibilityHidden(true)
+                Image(systemName: "exclamationmark.circle").foregroundStyle(Color(.danger)).padding(.leading, 8).accessibilityHidden(true)
             }
             Text(notice.title)
                 .lineLimit(2)

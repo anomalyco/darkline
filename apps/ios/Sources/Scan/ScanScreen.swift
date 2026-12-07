@@ -205,9 +205,11 @@ private struct Outline: View {
     }
 }
 
-/// One line of guidance, a tip or the page just added; with a button (Turn on light, Undo) after a
-/// divider; on two rows where the two don't fit on one. Changes in place, no fade. One that goes on
-/// its own drains its time along its foot, held while a finger or VoiceOver is on it.
+/// One line of guidance, a tip, the page just added, or what wasn't kept (the warning circle in the
+/// danger colour before it, Close, and no time: it stays till closed or a page is kept); with a
+/// button (Turn on light, Undo, Close) after a divider; on two rows where the two don't fit on one.
+/// Changes in place, no fade. One that goes on its own drains its time along its foot, held while
+/// a finger or VoiceOver is on it.
 private struct GuidancePill: View {
     let model: ScanModel
     let maxWidth: CGFloat
@@ -229,8 +231,12 @@ private struct GuidancePill: View {
         .onChange(of: touched || onText || onAction) { _, held in model.hold(held) }
     }
 
-    private func label(_ text: String) -> some View {
-        Text(text).font(.system(size: size, weight: .semibold)).accessibilityFocused($onText)
+    private func label(_ pill: ScanModel.Pill) -> some View {
+        HStack(spacing: 6) {
+            if pill.error { Image(systemName: "exclamationmark.circle").foregroundStyle(Color(.danger)).accessibilityHidden(true) }
+            Text(pill.text).accessibilityFocused($onText)
+        }
+        .font(.system(size: size, weight: .semibold))
     }
 
     @ViewBuilder private var drain: some View {
@@ -257,12 +263,13 @@ private struct GuidancePill: View {
         case .none: nil
         case .light: Strings.tipDarkAction
         case .undo: Strings.undo
+        case .close: Strings.close
         }
     }
 
     private func oneRow(_ pill: ScanModel.Pill) -> some View {
         HStack(spacing: 0) {
-            label(pill.text).lineLimit(1)
+            label(pill).lineLimit(1)
             if Self.title(pill.action) != nil {
                 Rectangle().fill(.primary.opacity(0.3)).frame(width: 1, height: 18).padding(.horizontal, 12).accessibilityHidden(true)
                 action(pill)
@@ -276,7 +283,7 @@ private struct GuidancePill: View {
 
     private func twoRows(_ pill: ScanModel.Pill) -> some View {
         VStack(spacing: 0) {
-            label(pill.text).lineLimit(2).multilineTextAlignment(.center).padding(.bottom, 8)
+            label(pill).lineLimit(2).multilineTextAlignment(.center).padding(.bottom, 8)
             if Self.title(pill.action) != nil {
                 Rectangle().fill(.primary.opacity(0.2)).frame(height: 1).padding(.horizontal, -18).accessibilityHidden(true)
                 action(pill).frame(maxWidth: .infinity).padding(.top, 2)
@@ -528,7 +535,7 @@ struct ReviewSheet: View {
                 Text(Strings.pageCount(pages.count)).font(.system(size: 22, weight: .bold)).foregroundStyle(Color(.accent))
                 Group {
                     if let problem = model.problem ?? (model.saveFailed ? Strings.scanNotSaved(pages.count) : nil) {
-                        Text(problem).foregroundStyle(Color(.danger))
+                        Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(Color(.danger))
                     } else {
                         Text(Strings.scanSize(Self.bytes(total))).foregroundStyle(Color(.textMuted)).opacity(total > 0 ? 1 : 0)
                     }

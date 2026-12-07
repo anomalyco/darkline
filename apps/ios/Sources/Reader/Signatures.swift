@@ -231,11 +231,7 @@ struct NewSignature: View {
                 default: pictured
                 }
                 if mode != 2 { inks }
-                if let note {
-                    Label(note, systemImage: "exclamationmark.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                }
+                if let note { InlineError(note) }
             }
             .padding(16)
         }

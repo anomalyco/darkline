@@ -254,10 +254,11 @@ struct ReduceSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             if let said = model.said {
                 let failed = if case .failed = model.outcome { true } else { false }
-                Text(said)
-                    .font(.body.weight(.medium).monospacedDigit())
-                    .foregroundStyle(failed ? Color(.systemRed) : .primary)
-                    .accessibilityIdentifier("reduce-size")
+                Group {
+                    if failed { InlineError(said) } else { Text(said).foregroundStyle(.primary) }
+                }
+                .font(.body.weight(.medium).monospacedDigit())
+                .accessibilityIdentifier("reduce-size")
             } else {
                 HStack(spacing: 8) {
                     ProgressView().accessibilityHidden(true)

@@ -33,14 +33,9 @@ struct NameSheet: View {
                 .padding(12)
                 .background(.fill.tertiary, in: .rect(cornerRadius: 12))
                 .overlay {
-                    if problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(.red, lineWidth: 1) }
+                    if problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.danger), lineWidth: 1) }
                 }
-                if let problem {
-                    Label(problem, systemImage: "exclamationmark.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                if let problem { InlineError(problem) }
                 Spacer(minLength: 0)
             }
             .padding(16)

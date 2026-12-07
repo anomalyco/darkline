@@ -49,7 +49,7 @@ extension ReaderSession {
         editing.run({ try $0.extract(pages: pages, to: url) }) { [weak self] r in
             switch r {
             case .success: self?.sharedPages = ExportedFile(url: url)
-            case let .failure(e): self?.show(hint: Strings.errorOther((e as? DocumentEdit.Failure)?.detail ?? ""))
+            case let .failure(e): self?.fail(Strings.couldntSharePages, error: e) { [weak self] in self?.sharePages(pages) }
             }
         }
     }

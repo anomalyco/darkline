@@ -239,7 +239,9 @@ private struct StampsSection: View {
     @State private var name = StampLibrary.shared.name
     @State private var file: URL?
     @State private var importing = false
+    /// What Import did, and whether it failed (said as an error).
     @State private var note: String?
+    @State private var noteFailed = false
 
     var body: some View {
         Section {
@@ -258,11 +260,17 @@ private struct StampsSection: View {
                     guard case let .success(url) = r else { return }
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    do { note = Strings.stampsImported(try library.importFile(url)) } catch { note = Strings.stampsCantFile((error as? DocumentEdit.Failure)?.detail ?? "") }
+                    do {
+                        note = Strings.stampsImported(try library.importFile(url))
+                        noteFailed = false
+                    } catch {
+                        note = Strings.stampsCantFile((error as? DocumentEdit.Failure)?.detail ?? "")
+                        noteFailed = true
+                    }
                     file = try? library.export()
                 }
         } footer: {
-            if let note { Text(note) }
+            if let note { if noteFailed { InlineError(note) } else { Text(note) } }
         }
         .onAppear { file = try? library.export() }
     }

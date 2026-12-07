@@ -2,14 +2,15 @@ import ReaderFFI
 import SwiftUI
 import UIKit
 
-/// The text box typed in place, for its bar (TextBoxBar): its size and colour, and whether text in
-/// it is selected (the bar shows then).
+/// The text box typed in place, for its bar (TextBoxBar): its size and colour, whether text in it
+/// is selected (the bar shows then), and why what's typed can't be set (the bar shows then too).
 @MainActor
 @Observable
 final class TextBoxState {
     var size: CGFloat
     var color: (Float, Float, Float)
     var selected = false
+    var problem: String?
 
     init(size: CGFloat, color: (Float, Float, Float)) {
         self.size = size
@@ -27,7 +28,9 @@ final class TextBoxState {
 /// where the glyphs are (the candidate bar opens there). A tap elsewhere keeps it as one edit,
 /// the box picked; one left empty goes. While text in it is selected, the bar over the keyboard
 /// has its colours, size and Delete (TextBoxBar). A box kept stays drawn, as typed, until the
-/// page's tiles show it.
+/// page's tiles show it. What's typed is checked as it's typed, as a paragraph's is: a letter no
+/// font has outlines the box in the danger colour and is said in its bar, and the box stays open
+/// with what was typed (a tap elsewhere or Done doesn't keep it) until it's fixed or closed.
 @MainActor
 final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// The text view that takes the keys, its own text unseen: its caret and marked text are where
@@ -147,7 +150,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// A new box on `page`: the caret at page point `p`, growing with its text, or (with `toX`)
     /// wrapping at the width dragged to there.
     func begin(page: Int, at p: CGPoint, toX: CGFloat?) {
-        end()
+        guard end() else { return }
         session.surface?.endTextEdit()
         let size = session.textBoxSize
         let st = (session.colours[.textBox] ?? .black).style(.textBox)
@@ -161,7 +164,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
 
     /// Type in text box `a` of `page` again, the caret at page point `p` (nil: its end).
     func begin(editing a: DocumentEdit.Annotation, page: Int, at p: CGPoint?) {
-        end()
+        guard end() else { return }
         session.surface?.endTextEdit()
         let id = a.id
         session.editing?.run({ $0.annotPlace(page: page, id: id) }) { [weak self] r in
@@ -192,22 +195,34 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     }
 
     /// Keeps what was typed: a new box made, the box changed, or (left empty) taken away; one
-    /// edit. The box is picked after; drawn on, as typed, until the page's tiles show it.
-    func end() {
-        guard let o = open else { return }
+    /// edit. The box is picked after; drawn on, as typed, until the page's tiles show it. False,
+    /// and the box stays open saying why, when what's typed can't be set.
+    @discardableResult
+    func end() -> Bool {
+        guard let o = open else { return true }
         input.unmarkText()
         let text = (input.text ?? "").replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        // Checked now, not by the last setting (it may not be back yet): a layout, no drawing.
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           TextBoxSet.make(text: text, rect: layoutRect(o), size: o.size, color: o.color, scale: 0) == nil {
+            refuse(Strings.textUnsupported)
+            if !input.isFirstResponder { input.becomeFirstResponder() }
+            Feedback.notify(.warning)
+            return false
+        }
         let shown = set
         let kept = snapshot()
         close()
         let page = o.page, rect = layoutRect(o), grows = o.grows, size = o.size, c = o.color
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             kept.removeFromSuperview()
-            guard let id = o.id else { return }
-            return session.edit({ try $0.delete(page: page, ids: [id]) }) { [weak self] _ in self?.host.annotationChanged() }
+            guard let id = o.id else { return true }
+            session.edit({ try $0.delete(page: page, ids: [id]) }) { [weak self] _ in self?.host.annotationChanged() }
+            return true
         }
         if let w = o.was, w.text == text, w.size == size, w.color == c {
-            return kept.removeFromSuperview()
+            kept.removeFromSuperview()
+            return true
         }
         if shown?.text == text { leaving.append((page, nil, kept)) } else { kept.removeFromSuperview() }
         let style = DocumentEdit.Style(red: c.0, green: c.1, blue: c.2, opacity: 1, width: Float(size))
@@ -224,11 +239,33 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
                 if let i { self.leaving[i].until = self.session.revision(of: page) }
                 self.host.settleNow(page)
                 if let id { self.host.pickAnnotation(page: page, id: id) } else { self.host.pickNewest(page: page, kind: .textBox) }
+            case .failure(is ReaderSession.RestoredFirst):
+                if let i { self.leaving.remove(at: i).view.removeFromSuperview() }
             case let .failure(e):
                 if let i { self.leaving.remove(at: i).view.removeFromSuperview() }
-                if let e = e as? DocumentEdit.Failure, e.status == READER_STATUS_UNSUPPORTED { self.session.show(hint: Strings.textUnsupported) }
+                let unsupported = (e as? DocumentEdit.Failure)?.status == READER_STATUS_UNSUPPORTED
+                // Open again with what was typed, saying why under it; with another box open by
+                // now, in the error pill.
+                guard self.open == nil else { return self.session.fail(Strings.couldntKeepTextBox, about: unsupported ? Strings.textUnsupported : Strings.asItWas, error: e) }
+                self.show(o, text: text)
+                self.refuse(unsupported ? Strings.textUnsupported : Strings.couldntKeepTextBox)
             }
         }
+        return true
+    }
+
+    /// Why what's typed can't be set (nil: it can), said in the bar, the box outlined in the
+    /// danger colour (as the page's paper has it, light).
+    private func refuse(_ problem: String?) {
+        if session.textBox?.problem != problem { session.textBox?.problem = problem }
+        border.strokeColor = (problem == nil ? Palette.handle : UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))).cgColor
+    }
+
+    /// The box typed in closed without keeping what's typed (its error's Close): a new one isn't
+    /// made; one there stays as it was.
+    func cancel() {
+        guard open != nil else { return }
+        close()
     }
 
     /// Takes the box typed in away (its bar's Delete): a new one isn't made, one there goes.
@@ -255,6 +292,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         open = nil
         set = nil
         asked += 1
+        border.strokeColor = Palette.handle.cgColor
         input.unmarkText()
         input.resignFirstResponder()
         canvas.removeFromSuperview()
@@ -313,7 +351,11 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
             let s = TextBoxSet.make(text: text, rect: rect, size: size, color: color, scale: scale)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { [weak self] in
-                    guard let self, n == self.asked, var o = self.open, let s else { return }
+                    guard let self, n == self.asked, var o = self.open else { return }
+                    // A letter no font has: said till it's fixed, what could be set still drawn.
+                    guard let s else { return self.refuse(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Strings.textUnsupported) }
+                    // Fixed (a keep that failed otherwise still says so, till Done tries again).
+                    if self.session.textBox?.problem == Strings.textUnsupported { self.refuse(nil) }
                     // A box its text doesn't wrap in (placed with a tap, or never made narrower) goes on growing.
                     if o.was != nil, self.set == nil, !o.grows, s.wrapsNowhere {
                         o.grows = true
@@ -632,13 +674,38 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     func textViewDidChangeSelection(_ textView: UITextView) { draw() }
 }
 
-/// The bar over the keyboard while text in the box typed in is selected: its colours, its size and
-/// Delete, for the box; Done keeps it.
+/// The bar over the keyboard while text in the box typed in is selected, or what's typed can't be
+/// set: its colours, its size and Delete, for the box; Done keeps it. Over it, why it can't be
+/// kept (the warning circle and its words in the danger colour) and Close, which closes the box
+/// without it, until it's fixed (as the paragraph editor's bar says it).
 struct TextBoxBar: View {
     let session: ReaderSession
     let state: TextBoxState
 
     var body: some View {
+        VStack(spacing: 8) {
+            if let p = state.problem {
+                HStack(spacing: 4) {
+                    InlineError(p)
+                        .padding(.leading, 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("text-box-problem")
+                    Button { session.surface?.textBox.cancel() } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityLabel(Strings.close)
+                    .accessibilityIdentifier("text-box-close")
+                }
+                .padding(4)
+                .surface(in: .capsule)
+                .padding(.horizontal, 8)
+            }
+            bar
+        }
+    }
+
+    private var bar: some View {
         HStack(spacing: 2) {
             ForEach(Palette.Markup.allCases) { c in
                 let st = c.style(.textBox)

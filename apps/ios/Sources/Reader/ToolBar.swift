@@ -161,7 +161,7 @@ struct BarLabel<Icon: View>: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .foregroundStyle(danger ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+        .foregroundStyle(danger ? AnyShapeStyle(Color(.danger)) : AnyShapeStyle(.primary))
         .frame(maxWidth: .infinity, minHeight: ToolBar.item)
         // While it's on, its cell's own capsule: concentric with the bar's.
         .background(on ? Color.primary.opacity(0.12) : .clear, in: .capsule)
@@ -198,14 +198,9 @@ struct TextEntrySheet: View {
                     .padding(12)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 12))
                     .overlay {
-                        if entry.problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(.red, lineWidth: 1) }
+                        if entry.problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.danger), lineWidth: 1) }
                     }
-                if let problem = entry.problem {
-                    Label(problem, systemImage: "exclamationmark.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                if let problem = entry.problem { InlineError(problem) }
                 Spacer(minLength: 0)
             }
             .padding(16)

@@ -47,12 +47,7 @@ struct StampSheet: View {
                         .focused($focused)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("stamp-text")
-                    if let p = entry.problem {
-                        Label(p, systemImage: "exclamationmark.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    if let p = entry.problem { InlineError(p) }
                 } footer: {
                     Text(Strings.stampTextHelp("{page}", "{pages}", "{file}"))
                 }

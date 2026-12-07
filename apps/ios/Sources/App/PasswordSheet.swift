@@ -38,7 +38,7 @@ struct PasswordSheet: View {
                             .background(.fill.tertiary, in: .rect(cornerRadius: 12))
                             .overlay {
                                 if prompt.problem != nil {
-                                    RoundedRectangle(cornerRadius: 12).strokeBorder(.red, lineWidth: 1)
+                                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.danger), lineWidth: 1)
                                 }
                             }
                         // Its line's room kept before there's anything to say (the longer of the two),
@@ -83,10 +83,6 @@ struct PasswordSheet: View {
     }
 
     private func problemLabel(_ text: String) -> some View {
-        Label(text, systemImage: "exclamationmark.circle")
-            .font(.subheadline)
-            .foregroundStyle(.red)
-            .padding(.horizontal, 4)
-            .fixedSize(horizontal: false, vertical: true)
+        InlineError(text).padding(.horizontal, 4)
     }
 }

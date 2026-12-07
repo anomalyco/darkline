@@ -106,19 +106,6 @@ struct HomeView: View {
             if case let .success(url) = result { if pickingFolder { pdfs.add(url) } else { window.open(url: url) } }
             pickingFolder = false
         }
-        .alert(Strings.cantOpenDocument, isPresented: Binding(get: { window.failure != nil }, set: { if !$0 { window.failure = nil } }), presenting: window.failure) { f in
-            if f.reopens {
-                Button(Strings.openFromFiles) { pickingFolder = false; importing = true }
-                if let id = f.entry {
-                    Button(Strings.removeRecent, role: .destructive) { remove([id]) }
-                }
-                Button(Strings.cancel, role: .cancel) {}
-            } else {
-                Button(Strings.ok) {}
-            }
-        } message: { f in
-            Text(Strings.couldntOpen(f.name, f.reason))
-        }
         // A document left, saved as an update to its signed file: the text replaced is still in it.
         .alert(Strings.textSavedSigned, isPresented: $window.keptText) {
             Button(Strings.ok) {}

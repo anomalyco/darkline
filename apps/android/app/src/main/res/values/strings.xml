@@ -300,11 +300,11 @@
     <string name="page_number">Page number, 1 to %1$d</string>
     <!-- Both apps, the button that shares the document with another app. -->
     <string name="share">Share</string>
-    <!-- Android, the title of the screen shown when a document can't be opened; $name is its file name. -->
+    <!-- Both apps, the title of the view shown in a document's place when it can't be opened; $name is its file name. -->
     <string name="cant_open">Can’t open “%1$s”</string>
     <!-- Android, under that title; $reason is one sentence saying why (without its full stop). -->
     <string name="cant_open_body">%1$s. Open it again from where it’s stored, or open another file.</string>
-    <!-- Android, that screen's button. -->
+    <!-- Both apps, that view's button (opens the file picker). -->
     <string name="open_another">Open another file</string>
     <!-- Android, why a document can't be opened: the file it came from isn't there any more. -->
     <string name="gone">It may have been moved or deleted, or the app it came from no longer lets us read it</string>

@@ -60,11 +60,13 @@ enum ScanImages {
 final class ScanModel: Identifiable {
     enum Access { case asking, allowed, denied, failed }
 
-    /// What the pill over the preview says, and the button beside it, if any.
+    /// What the pill over the preview says, and the button beside it, if any; `error`: something
+    /// wasn't kept (the warning circle before it, in the danger colour).
     struct Pill: Equatable {
-        enum Action: Equatable { case none, light, undo(UUID) }
+        enum Action: Equatable { case none, light, undo(UUID), close }
         var text: String
         var action: Action = .none
+        var error = false
     }
 
     let id = UUID()
@@ -122,10 +124,9 @@ final class ScanModel: Identifiable {
     private(set) var saving = false
     /// Saving failed: the pages are kept.
     var saveFailed = false
-    /// A page or a change couldn't be written to the device (said in the pill and the review).
+    /// A page or a change couldn't be written to the device (said in the pill and the review), till
+    /// it's closed or a page is kept.
     private(set) var problem: String?
-    @ObservationIgnored private var problemAt: CFTimeInterval = 0
-    @ObservationIgnored private var problemTime: Countdown?
     /// A finger or VoiceOver on the pill.
     @ObservationIgnored private var held = false
     @ObservationIgnored private var afterWords: (() -> Void)?
@@ -251,18 +252,17 @@ final class ScanModel: Identifiable {
 
     // MARK: The pill
 
-    /// The pill as it should be now: the page just added, a problem, the page found, or (no page)
-    /// the line-up line or a tip, by the spec's timing.
+    /// The pill as it should be now: a problem (it stays, no countdown), the page just added, the
+    /// page found, or (no page) the line-up line or a tip, by the spec's timing.
     private func evaluate() {
         let now = CACurrentMediaTime()
         var next: Pill
         var time: Countdown?
-        if let a = added, a.time.remaining(now) > 0 {
+        if let problem {
+            next = Pill(text: problem, action: .close, error: true)
+        } else if let a = added, a.time.remaining(now) > 0 {
             next = Pill(text: Strings.scanPageAdded(a.page), action: .undo(a.id))
             time = a.time
-        } else if let problem, let t = problemTime, t.remaining(now) > 0 {
-            next = Pill(text: problem)
-            time = t
         } else if detection.quad != nil {
             shownTip = nil
             nextTip = nil
@@ -338,7 +338,6 @@ final class ScanModel: Identifiable {
         held = on
         let now = CACurrentMediaTime()
         added?.time.hold(on, now)
-        problemTime?.hold(on, now)
         evaluate()
     }
 
@@ -349,9 +348,12 @@ final class ScanModel: Identifiable {
         return c
     }
 
-    /// The pill's button: the torch on, or the page just added taken out.
+    /// The pill's button: the torch on, the page just added taken out, or the problem closed.
     func act(_ a: Pill.Action) {
         switch a {
+        case .close:
+            problem = nil
+            evaluate()
         case .light:
             torch = true
             shownTip = nil
@@ -396,6 +398,8 @@ final class ScanModel: Identifiable {
             guard let self else { return }
             self.capturing = false
             guard let page else { return self.failed() }
+            // Kept: what wasn't before is fixed.
+            self.problem = nil
             // Auto's page: the success haptic and the note. The shutter's: a light tap.
             if auto { Feedback.pageAdded() } else { Feedback.impact(.light) }
             self.process(page, recognise: true)
@@ -415,28 +419,12 @@ final class ScanModel: Identifiable {
         report(Strings.pageNotKept)
     }
 
-    /// Something wasn't kept: said, with the warning haptic, for four seconds (longer while the
-    /// pill's held).
+    /// Something wasn't kept: said, with the warning haptic, until it's closed or a page is kept
+    /// (as Android's; DESIGN.md: an error stays until it's fixed, never on a timer).
     private func report(_ text: String) {
         Feedback.notify(.warning)
         problem = text
-        let at = CACurrentMediaTime()
-        problemAt = at
-        problemTime = timed(4)
         evaluate()
-        expire(at, after: 4)
-    }
-
-    /// The problem said `at` taken back once its time's up.
-    private func expire(_ at: CFTimeInterval, after delay: TimeInterval) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard self.problemAt == at, let t = self.problemTime else { return }
-            let left = t.remaining(CACurrentMediaTime())
-            if left > 0 { return self.expire(at, after: t.held ? 0.25 : left) }
-            self.problem = nil
-            self.problemTime = nil
-            self.evaluate()
-        }
     }
 
     // MARK: Saving

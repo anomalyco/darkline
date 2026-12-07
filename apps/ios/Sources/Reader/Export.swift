@@ -83,7 +83,14 @@ extension ReaderSession {
                     }
                     try? FileManager.default.removeItem(at: dir)
                     let problem: ExportProblem = noTables ? .noTables : status == READER_STATUS_IO ? .write : .failed(error)
-                    if toFiles { self.exportNote = problem } else { self.exportProblem = problem }
+                    if toFiles {
+                        self.exportNote = problem
+                    } else if noTables {
+                        // A choice: Word instead.
+                        self.exportProblem = problem
+                    } else {
+                        self.fail(Strings.couldntExport, detail: problem.message) { [weak session = self] in session?.export(format, toFiles: false) }
+                    }
                 }
             }
         }
@@ -118,9 +125,7 @@ struct ExportSheet: View {
                     choice(.word)
                     choice(.excel)
                 } footer: {
-                    if let note = session.exportNote, note != .noTables {
-                        Text(note.message).foregroundStyle(Color(.systemRed))
-                    }
+                    if let note = session.exportNote, note != .noTables { InlineError(note.message) }
                 }
             }
             .navigationTitle(Strings.export)
@@ -173,7 +178,7 @@ struct ExportSheet: View {
                     Text(f.title).foregroundStyle(.primary)
                     Text(f.about).font(.subheadline).foregroundStyle(.secondary)
                     if f == .excel, session.exportNote == .noTables {
-                        Text(Strings.exportNoTables).font(.subheadline).foregroundStyle(Color(.systemRed))
+                        InlineError(Strings.exportNoTables)
                     }
                 }
                 Spacer()

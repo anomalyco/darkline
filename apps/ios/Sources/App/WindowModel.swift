@@ -10,7 +10,8 @@ import UIKit
 @Observable
 final class WindowModel {
     /// A document that didn't open: why, in a sentence, and what kind of why (it says what can be done).
-    struct Failure: Identifiable {
+    /// Shown in the document's place (CantOpenView) until another opens or it's left.
+    struct Failure: Identifiable, Hashable {
         enum Kind {
             /// The file isn't where it was: pick it again.
             case moved
@@ -58,7 +59,10 @@ final class WindowModel {
     /// A document left was saved as an update to its signed file, the text replaced still in it.
     var keptText = false
     var copyingLeft = false
-    var failure: Failure?
+    var failure: Failure? {
+        // In the document's place: the one open goes (saved as it closes), as a file that opens replaces it.
+        didSet { if failure != nil { session = nil } }
+    }
     /// The name of a document taking more than a moment to open.
     private(set) var opening: String?
     /// The window's size and scale, for the first screen's renders (they start as the document
@@ -167,7 +171,10 @@ final class WindowModel {
             }
             var t = Transaction()
             t.disablesAnimations = !a.animated
-            withTransaction(t) { session = s }
+            withTransaction(t) {
+                failure = nil
+                session = s
+            }
             if let p = pendingInsert, p.entry == id {
                 pendingInsert = nil
                 p.insert(s)

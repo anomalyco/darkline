@@ -1889,20 +1889,16 @@ mobile-share = Share
 mobile-copy = Copy
 # iOS, the home screen while a document opens; $name is its file name.
 mobile-opening = Opening “{ $name }”…
-# Android, the title of the screen shown when a document can't be opened; $name is its file name.
+# Both apps, the title of the view shown in a document's place when it can't be opened; $name is its file name.
 mobile-cant-open = Can’t open “{ $name }”
 # Android, under that title; $reason is one sentence saying why (without its full stop).
 mobile-cant-open-body = { $reason }. Open it again from where it’s stored, or open another file.
-# Android, that screen's button.
+# Both apps, that view's button (opens the file picker).
 mobile-open-another = Open another file
 # Android, why a document can't be opened: the file it came from isn't there any more.
 mobile-gone = It may have been moved or deleted, or the app it came from no longer lets us read it
 # Android, the name shown for a document whose file name isn't known.
 mobile-document = Document
-# iOS, the title of the alert when a document can't be opened.
-mobile-cant-open-document = Couldn’t open the document
-# iOS, that alert's text; $name is the file name and $reason one sentence saying why.
-mobile-couldnt-open = Couldn’t open “{ $name }”. { $reason }
 # iOS, why a document can't be opened: it's protected by a password.
 mobile-error-encrypted = It’s encrypted in a way this app can’t open.
 # Both apps, why a document can't be opened: reading the file failed.
@@ -1994,7 +1990,7 @@ mobile-match-total = { $count ->
     [one] { $count } match
    *[other] { $count } matches
 }
-# iOS, the button of the alert when a document can't be found or read any more: opens the file picker to choose it again.
+# iOS, the button of the view in a document's place when it can't be found or read any more: opens the file picker to choose it again.
 mobile-open-from-files = Open from Files…
 # iOS, why a document can't be opened: the app or place it came from no longer lets this app read it.
 mobile-no-access = This app may no longer read it there. Open it again from Files.
@@ -2594,6 +2590,22 @@ mobile-extracted-name = { $count ->
 mobile-extracted = Saved “{ $name }”
 # Both apps, said when every page is picked and Delete is tapped: a PDF can't have none.
 mobile-keep-one-page = A document keeps at least one page
+# iOS, the error pill when turning, deleting, duplicating, moving or adding pages failed.
+mobile-couldnt-change-pages = Couldn’t change the pages
+# iOS, the error pill when Delete is tapped with every page picked (mobile-keep-one-page under it).
+mobile-couldnt-delete-pages = Couldn’t delete every page
+# iOS, the error pill when a PDF couldn't be put in after a page; $name is its file name.
+mobile-couldnt-add-file = Couldn’t add “{ $name }”
+# iOS, the error pill when the pages picked couldn't be saved as a new PDF (Extract).
+mobile-couldnt-save-pages = Couldn’t save the pages
+# iOS, the error pill when the pages picked couldn't be made into a PDF to share.
+mobile-couldnt-share-pages = Couldn’t share the pages
+# iOS, the error pill when Share's Word or Excel file couldn't be made.
+mobile-couldnt-export = Couldn’t export the document
+# iOS, the error pill when a text box typed on the page couldn't be kept.
+mobile-couldnt-keep-text-box = Couldn’t keep the text box
+# iOS, under an error pill's title: nothing was changed, and what to do.
+mobile-as-it-was = The document is as it was. Try again.
 # Both apps, a wide window's top bar: the small ▾ beside a tool, which opens its options; $name is the tool (Highlight), as the desktop's tool-options.
 mobile-tool-options = { $name } options
 # Both apps, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).

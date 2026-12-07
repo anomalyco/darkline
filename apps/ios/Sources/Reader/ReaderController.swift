@@ -917,9 +917,10 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     @objc private func singleTap(_ g: UITapGestureRecognizer) {
         // A line being changed is set (or its message dismissed) first; a text box typed in is kept
-        // (and the tap goes on: it picks what's there, or a tool puts down another).
+        // (and the tap goes on: it picks what's there, or a tool puts down another), unless what's
+        // typed can't be set: it stays open, saying so.
         if textEditor.isEditing { return textEditor.finish() }
-        if textBox.isEditing { textBox.end() }
+        if textBox.isEditing, !textBox.end() { return }
         // Add's note or text box goes where the tap is.
         if let t = session.tool, !t.isDrawing { return markup.place(t, at: g.location(in: view)) }
         // A picked annotation (a signature just placed) lets go first.

@@ -101,9 +101,8 @@ final class TextEditor: NSObject, UITextFieldDelegate {
     /// `shown` hears when what it opened is on screen, in that same turn (the selection stays till then).
     func begin(page: Int, area: CGRect, oneLine: Bool = false, shown: (@MainActor () -> Void)? = nil) {
         finish()
-        // One thing typed in at a time: a text box typed in is kept first.
-        host.textBox.end()
-        guard let editing = session.editing else { return shown?() ?? () }
+        // One thing typed in at a time: a text box typed in is kept first (one that can't be stays).
+        guard host.textBox.end(), let editing = session.editing else { return shown?() ?? () }
         let manual = self.manual[page] ?? []
         let scale = host.traitCollection.displayScale
         enum Begun: @unchecked Sendable {
@@ -512,12 +511,14 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         (blocks[page] ?? []).filter { $0 != b && $0.rect.minY >= b.rect.maxY - 1 && $0.rect.minX < b.rect.maxX && $0.rect.maxX > b.rect.minX }.min { $0.rect.minY < $1.rect.minY }
     }
 
-    /// A paragraph let overlap what's below it, marked in red until saved.
+    /// A paragraph let overlap what's below it, marked in the danger colour (as the page's paper
+    /// has it, light) until saved.
     private func mark(page: Int, rect: CGRect) {
         let v = UIView()
         v.isUserInteractionEnabled = false
-        v.backgroundColor = UIColor.systemRed.withAlphaComponent(0.08)
-        v.layer.borderColor = UIColor.systemRed.cgColor
+        let danger = UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        v.backgroundColor = danger.withAlphaComponent(0.08)
+        v.layer.borderColor = danger.cgColor
         v.layer.borderWidth = 1.5
         v.accessibilityIdentifier = "paragraph-overlap"
         host.addOverPages(v)
@@ -591,7 +592,8 @@ final class TextEditor: NSObject, UITextFieldDelegate {
 }
 
 /// Under the pages while text is changed: a note on what the fonts do with what's typed (quietly,
-/// a standard font standing in; in the danger colour, characters no font has), and Done. A
+/// a standard font standing in; in the danger colour after the warning circle, characters no font
+/// has), and Done. A
 /// paragraph's bar also offers to change only the caret's line, and to split or join a block told
 /// wrong; one too long for the room below it asks: set smaller, let it overlap, undo. The note
 /// keeps two lines while typing, so the bar doesn't grow as it changes. Text that can't be changed
@@ -665,11 +667,11 @@ struct TextEditBar: View {
         if entry.block != nil {
             Group {
                 if entry.refused > 0 {
-                    Text(Strings.textUnsupported).foregroundStyle(.red)
+                    problem(Strings.textUnsupported)
                 } else if let p = entry.problem {
-                    Text(p).foregroundStyle(.red)
+                    problem(p)
                 } else if entry.overflow {
-                    Text(entry.asked && entry.fit == nil ? "\(Strings.textWontFit)\n\(Strings.textFitNone)" : Strings.textWontFit).foregroundStyle(.red)
+                    problem(entry.asked && entry.fit == nil ? "\(Strings.textWontFit)\n\(Strings.textFitNone)" : Strings.textWontFit)
                 } else if let other = entry.standIn {
                     Text(Strings.textSubstituted(entry.substituted, entry.block?.font ?? "", other)).foregroundStyle(.secondary)
                 } else {
@@ -680,9 +682,9 @@ struct TextEditBar: View {
         } else if let run = entry.run, entry.editable {
             Group {
                 if entry.refused > 0 {
-                    Text(Strings.textCantSet(entry.refused, run.font)).foregroundStyle(.red)
+                    problem(Strings.textCantSet(entry.refused, run.font))
                 } else if let p = entry.problem {
-                    Text(p).foregroundStyle(.red)
+                    problem(p)
                 } else if let other = entry.standIn {
                     Text(Strings.textSubstituted(entry.substituted, run.font, other)).foregroundStyle(.secondary)
                 } else if let why = entry.why {
@@ -694,11 +696,17 @@ struct TextEditBar: View {
             .lineLimit(2, reservesSpace: true)
         } else {
             VStack(alignment: .leading, spacing: 2) {
-                Label(Strings.textNotEditable, systemImage: "exclamationmark.circle")
-                    .fontWeight(.semibold)
+                problem(Strings.textNotEditable).fontWeight(.semibold)
                 if let why = entry.run?.blocked, !why.isEmpty { Text(verbatim: why).foregroundStyle(.secondary) }
             }
         }
+    }
+}
+
+extension TextEditBar {
+    /// What can't be done with what's typed: the warning circle and its words in the danger colour.
+    fileprivate func problem(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.circle").foregroundStyle(Color(.danger))
     }
 }
 

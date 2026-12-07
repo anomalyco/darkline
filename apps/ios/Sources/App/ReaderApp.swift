@@ -79,6 +79,8 @@ struct WindowRoot: View {
         NavigationStack {
             HomeView(library: library, pdfs: pdfs, window: window)
                 .navigationDestination(item: $window.session) { ReaderScreen(session: $0) }
+                // A document that can't be opened: in its place, as one that opens would be.
+                .navigationDestination(item: $window.failure) { f in CantOpenView(failure: f) { window.open(url: $0) } }
         }
         .background(Appearance(choice: appearance))
         .sheet(item: $window.prompt) { PasswordSheet(prompt: $0, window: window) }

@@ -59,7 +59,7 @@ struct StampsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let problem {
-                        Text(problem).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("stamps-problem")
+                        InlineError(problem).accessibilityIdentifier("stamps-problem")
                     }
                     if !library.mine.isEmpty {
                         section(Strings.stampsMine) {
@@ -222,7 +222,7 @@ struct NewTextStamp: View {
                     field(Strings.stampsFieldPage, "page")
                 }
             } header: { Text(Strings.stampsWords) } footer: {
-                if let problem { Text(problem).accessibilityIdentifier("stamp-problem") }
+                if let problem { InlineError(problem).accessibilityIdentifier("stamp-problem") }
             }
             Section {
                 HStack(spacing: 14) {

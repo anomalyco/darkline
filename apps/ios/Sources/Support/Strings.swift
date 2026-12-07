@@ -343,7 +343,7 @@ enum Strings {
     static func opening(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-opening", comment: ""), locale: locale, name)
     }
-    /// Android, the title of the screen shown when a document can't be opened; $name is its file name.
+    /// Both apps, the title of the view shown in a document's place when it can't be opened; $name is its file name.
     static func cantOpen(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-cant-open", comment: ""), locale: locale, name)
     }
@@ -351,18 +351,12 @@ enum Strings {
     static func cantOpenBody(_ reason: String) -> String {
         String(format: NSLocalizedString("mobile-cant-open-body", comment: ""), locale: locale, reason)
     }
-    /// Android, that screen's button.
+    /// Both apps, that view's button (opens the file picker).
     static var openAnother: String { NSLocalizedString("mobile-open-another", comment: "") }
     /// Android, why a document can't be opened: the file it came from isn't there any more.
     static var gone: String { NSLocalizedString("mobile-gone", comment: "") }
     /// Android, the name shown for a document whose file name isn't known.
     static var document: String { NSLocalizedString("mobile-document", comment: "") }
-    /// iOS, the title of the alert when a document can't be opened.
-    static var cantOpenDocument: String { NSLocalizedString("mobile-cant-open-document", comment: "") }
-    /// iOS, that alert's text; $name is the file name and $reason one sentence saying why.
-    static func couldntOpen(_ name: String, _ reason: String) -> String {
-        String(format: NSLocalizedString("mobile-couldnt-open", comment: ""), locale: locale, name, reason)
-    }
     /// iOS, why a document can't be opened: it's protected by a password.
     static var errorEncrypted: String { NSLocalizedString("mobile-error-encrypted", comment: "") }
     /// Both apps, why a document can't be opened: reading the file failed.
@@ -465,7 +459,7 @@ enum Strings {
     static func matchTotal(_ count: Int) -> String {
         String(format: NSLocalizedString("mobile-match-total", comment: ""), locale: locale, count)
     }
-    /// iOS, the button of the alert when a document can't be found or read any more: opens the file picker to choose it again.
+    /// iOS, the button of the view in a document's place when it can't be found or read any more: opens the file picker to choose it again.
     static var openFromFiles: String { NSLocalizedString("mobile-open-from-files", comment: "") }
     /// iOS, why a document can't be opened: the app or place it came from no longer lets this app read it.
     static var noAccess: String { NSLocalizedString("mobile-no-access", comment: "") }
@@ -1101,6 +1095,24 @@ enum Strings {
     }
     /// Both apps, said when every page is picked and Delete is tapped: a PDF can't have none.
     static var keepOnePage: String { NSLocalizedString("mobile-keep-one-page", comment: "") }
+    /// iOS, the error pill when turning, deleting, duplicating, moving or adding pages failed.
+    static var couldntChangePages: String { NSLocalizedString("mobile-couldnt-change-pages", comment: "") }
+    /// iOS, the error pill when Delete is tapped with every page picked (mobile-keep-one-page under it).
+    static var couldntDeletePages: String { NSLocalizedString("mobile-couldnt-delete-pages", comment: "") }
+    /// iOS, the error pill when a PDF couldn't be put in after a page; $name is its file name.
+    static func couldntAddFile(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-couldnt-add-file", comment: ""), locale: locale, name)
+    }
+    /// iOS, the error pill when the pages picked couldn't be saved as a new PDF (Extract).
+    static var couldntSavePages: String { NSLocalizedString("mobile-couldnt-save-pages", comment: "") }
+    /// iOS, the error pill when the pages picked couldn't be made into a PDF to share.
+    static var couldntSharePages: String { NSLocalizedString("mobile-couldnt-share-pages", comment: "") }
+    /// iOS, the error pill when Share's Word or Excel file couldn't be made.
+    static var couldntExport: String { NSLocalizedString("mobile-couldnt-export", comment: "") }
+    /// iOS, the error pill when a text box typed on the page couldn't be kept.
+    static var couldntKeepTextBox: String { NSLocalizedString("mobile-couldnt-keep-text-box", comment: "") }
+    /// iOS, under an error pill's title: nothing was changed, and what to do.
+    static var asItWas: String { NSLocalizedString("mobile-as-it-was", comment: "") }
     /// Both apps, a wide window's top bar: the small ▾ beside a tool, which opens its options; $name is the tool (Highlight), as the desktop's tool-options.
     static func toolOptions(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-tool-options", comment: ""), locale: locale, name)

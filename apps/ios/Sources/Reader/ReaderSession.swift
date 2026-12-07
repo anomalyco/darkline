@@ -90,7 +90,7 @@ final class ReaderSession: Hashable, Identifiable {
     }
 
     /// Shows `hint` at once, for a couple of seconds (longer while a finger or VoiceOver is on it),
-    /// its time draining along its foot.
+    /// its time draining along its foot. Hints and confirmations only: an error is `fail`'s.
     func show(hint h: String) {
         hint = h
         hintShown += 1
@@ -271,6 +271,38 @@ final class ReaderSession: Hashable, Identifiable {
     var signing: SignTarget?
     /// A save that didn't go through: the file can't be changed where it is, or writing it failed.
     var saveFailure: SaveFailure?
+    /// An action that failed, in the error pill above the dock till it's closed or its fix works.
+    var actionError: ActionError?
+
+    /// Says that an action failed, in the error pill (it stays; ErrorPill): `title` "Couldn't
+    /// <verb> <noun>", what to do, and its fix (`retry`, as Try again; without one, `error`'s
+    /// words from the core, or `detail`, behind Show details).
+    func fail(_ title: String, about: String? = Strings.asItWas, error: Error? = nil, detail: String? = nil, retry: (@MainActor () -> Void)? = nil) {
+        let detail = detail ?? (error as? DocumentEdit.Failure)?.detail ?? error.map { ($0 as NSError).localizedDescription }
+        var e = ActionError(title: title, about: about, detail: detail)
+        if let retry {
+            let id = e.id
+            e.fix = ActionError.Fix(title: Strings.tryAgain) { [weak self] in
+                // The pill goes as its fix starts; it comes back if the fix fails too.
+                if self?.actionError?.id == id { self?.actionError = nil }
+                retry()
+            }
+        }
+        actionError = e
+        Feedback.notify(.warning)
+    }
+
+    /// The pages changed by `change` (a page command), one step to undo; a failure said in the
+    /// error pill, the document as it was. `then` hears of a success.
+    private func editPages(_ change: @escaping @Sendable (DocumentEdit) throws -> DocumentEdit.Change, then: (@MainActor () -> Void)? = nil) {
+        edit(change) { [weak self] r in
+            switch r {
+            case .success: then?()
+            case .failure(is RestoredFirst): break
+            case let .failure(e): self?.fail(Strings.couldntChangePages, error: e)
+            }
+        }
+    }
     /// A copy written with the edits, for the reader to put somewhere.
     var copyToPlace: URL?
     /// Reduce file size's sheet, while it's open.
@@ -600,8 +632,9 @@ final class ReaderSession: Hashable, Identifiable {
     }
     /// Pages extracted to a new file, for the reader to put somewhere.
     var extracted: URL?
-    /// Export: the one under way; Share's file (for the share sheet) or why it made none; the Export
-    /// sheet's file (to save where the reader picks) or why it made none (said in the sheet).
+    /// Export: the one under way; Share's file (for the share sheet) or, Excel with no tables, the
+    /// offer of Word instead (a failure is the error pill's); the Export sheet's file (to save where
+    /// the reader picks) or why it made none (said in the sheet).
     var exporting: ExportJob?
     var exported: ExportedFile?
     var exportProblem: ExportProblem?
@@ -619,16 +652,16 @@ final class ReaderSession: Hashable, Identifiable {
 
     /// Pages turned a quarter turn (90: clockwise), one step to undo; they stay selected.
     func rotatePages(_ pages: [Int], by degrees: Int) {
-        edit { try $0.rotate(pages: pages, by: degrees) }
+        editPages { try $0.rotate(pages: pages, by: degrees) }
     }
 
     /// Pages removed, one step to undo; not all of them: a document keeps a page (it says so).
     func deletePages(_ pages: [Int]) {
         let gone = Set(pages)
         let order = (0..<document.pageCount).filter { !gone.contains($0) }
-        guard !order.isEmpty else { return show(hint: Strings.keepOnePage) }
+        guard !order.isEmpty else { return fail(Strings.couldntDeletePages, about: Strings.keepOnePage) }
         selectedPages = []
-        edit { try $0.setPages(order) }
+        editPages { try $0.setPages(order) }
     }
 
     /// Each page a copy right after it, one step to undo (the pages listed twice in the new order).
@@ -636,7 +669,7 @@ final class ReaderSession: Hashable, Identifiable {
         let twice = Set(pages)
         let order = (0..<document.pageCount).flatMap { twice.contains($0) ? [$0, $0] : [$0] }
         selectedPages = []
-        edit { try $0.setPages(order) }
+        editPages { try $0.setPages(order) }
     }
 
     /// The PDF at `url`, every page, after page `after`: one step to undo. The reader goes to its
@@ -659,7 +692,10 @@ final class ReaderSession: Hashable, Identifiable {
                 self.insertLine = after
                 self.insertLocked = LockedInsert(url: url, after: after, wrong: e.status == READER_STATUS_PASSWORD_WRONG)
             case .failure(is RestoredFirst): break
-            case let .failure(e): self.show(hint: Strings.errorOther((e as? DocumentEdit.Failure)?.detail ?? ""))
+            case let .failure(e):
+                self.fail(Strings.couldntAddFile(url.deletingPathExtension().lastPathComponent), error: e) { [weak self] in
+                    self?.insertFile(url, after: after, password: password)
+                }
             }
         }
     }
@@ -677,8 +713,8 @@ final class ReaderSession: Hashable, Identifiable {
     /// An empty page after `insertAfter`, its size: one step to undo. The picked pages stay picked.
     func insertBlankPage() {
         let after = insertAfter
-        edit({ try $0.insertBlankPage(after: after) }) { [weak self] r in
-            guard case .success = r, let self else { return }
+        editPages({ try $0.insertBlankPage(after: after) }) { [weak self] in
+            guard let self else { return }
             self.selectedPages = Set(self.selectedPages.map { $0 > after ? $0 + 1 : $0 })
         }
     }
@@ -723,9 +759,7 @@ final class ReaderSession: Hashable, Identifiable {
         let picked = selectingPages ? Set(at..<at + pages.count) : []
         selectedPages = []
         let o = order
-        edit({ try $0.setPages(o) }) { [weak self] r in
-            if case .success = r { self?.selectedPages = picked }
-        }
+        editPages({ try $0.setPages(o) }) { [weak self] in self?.selectedPages = picked }
     }
 
     /// Pages saved as a new PDF (named for the document and the pages, "report, pages 2–3, 5",
@@ -738,7 +772,7 @@ final class ReaderSession: Hashable, Identifiable {
         editing.run({ try $0.extract(pages: pages, to: url) }) { [weak self] r in
             switch r {
             case .success: self?.extracted = url
-            case let .failure(e): self?.show(hint: Strings.errorOther((e as? DocumentEdit.Failure)?.detail ?? ""))
+            case let .failure(e): self?.fail(Strings.couldntSavePages, error: e) { [weak self] in self?.extractPages(pages) }
             }
         }
     }

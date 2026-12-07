@@ -191,6 +191,8 @@ final class ImageViewerController: UIViewController, UICollectionViewDataSource,
         note.layer.cornerRadius = 12
         note.clipsToBounds = true
         note.alpha = 0
+        // A failure stays till it's tapped away (or the next is said).
+        note.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeNote)))
         view.addSubview(note)
 
         dismissPan.addTarget(self, action: #selector(panned(_:)))
@@ -296,15 +298,32 @@ final class ImageViewerController: UIViewController, UICollectionViewDataSource,
         view.setNeedsLayout()
     }
 
-    /// Said for a moment above the foot (and to VoiceOver).
-    private func say(_ s: String) {
-        note.text = s
+    /// Said above the foot (and to VoiceOver): for a moment; a failure (`failed`) after the warning
+    /// circle in the danger colour, until it's tapped away (DESIGN.md: an error stays until it's
+    /// dismissed, never on a timer).
+    private func say(_ s: String, failed: Bool = false) {
+        if failed {
+            let danger = UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+            let sign = NSTextAttachment(image: UIImage(systemName: "exclamationmark.circle")!.withTintColor(danger, renderingMode: .alwaysOriginal))
+            let words = NSMutableAttributedString(attachment: sign)
+            words.append(NSAttributedString(string: " " + s))
+            note.attributedText = words
+        } else {
+            note.text = s
+        }
+        note.isUserInteractionEnabled = failed
+        note.accessibilityCustomActions = failed ? [UIAccessibilityCustomAction(name: Strings.close) { [weak self] _ in self?.closeNote(); return true }] : nil
         view.setNeedsLayout()
         view.layoutIfNeeded()
         note.layer.removeAllAnimations()
         note.alpha = 1
-        UIView.animate(withDuration: 0.25, delay: 1.4, options: [.beginFromCurrentState]) { self.note.alpha = 0 }
+        if !failed { UIView.animate(withDuration: 0.25, delay: 1.4, options: [.beginFromCurrentState]) { self.note.alpha = 0 } }
         UIAccessibility.post(notification: .announcement, argument: s)
+    }
+
+    @objc private func closeNote() {
+        note.isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.2) { self.note.alpha = 0 }
     }
 
     // MARK: Pictures
@@ -475,7 +494,12 @@ final class ImageViewerController: UIViewController, UICollectionViewDataSource,
                 MainActor.assumeIsolated {
                     self.copyButton.isEnabled = true
                     self.shareButton.isEnabled = true
-                    if let made { then(made.url, made.image) } else { self.say(Strings.imageSaveFailed) }
+                    if let made {
+                        if self.note.isUserInteractionEnabled { self.closeNote() }
+                        then(made.url, made.image)
+                    } else {
+                        self.say(Strings.imageSaveFailed, failed: true)
+                    }
                 }
             }
         }
