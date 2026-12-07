@@ -43,7 +43,7 @@ pub fn kept(src: &super::Source) -> Result<Option<EncryptOptions>> {
     let pw = src.password().unwrap_or("").to_string();
     let open = src.opens_without_password();
     let user = if open { String::new() } else { pw.clone() };
-    let owner = if !pw.is_empty() {
+    let owner = if !pw.is_empty() && src.opened_with_owner_password() {
         pw
     } else {
         let mut b = [0u8; 16];
@@ -321,6 +321,39 @@ pub(crate) mod tests {
         FAIL_RANDOM.with(|f| f.set(false));
         let saved = keep.and_then(|keep| doc.to_bytes(&crate::pdf::SaveOptions { encrypt: keep, ..Default::default() }));
         assert!(saved.map_or(true, |b| b.windows(8).any(|w| w == b"/Encrypt")), "saved without its encryption");
+    }
+
+    /// A restricted document opened with its user password and saved encrypted as it was (`kept`,
+    /// as Reduce File Size, redaction and the apps' saves do): that password became the owner
+    /// password too, so anyone with it could lift the restrictions (a reader gives the owner
+    /// password every right). The owner password is kept only when it's the one given.
+    #[test]
+    fn a_kept_encryption_gives_the_user_password_no_owner_rights() {
+        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", "<< /Type /Page /Parent 2 0 R >>"];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let x = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 4\n0000000000 65535 f\r\n");
+        for o in offs {
+            pdf.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n").as_bytes());
+        let open = |b: Vec<u8>, pw: Option<&str>| crate::edit::open(std::sync::Arc::new(crate::util::Bytes::Owned(b)), pw, None).unwrap();
+        let mut restricted = options();
+        (restricted.copy, restricted.modify) = (false, false);
+        let locked = open(pdf, None).to_bytes(&crate::pdf::SaveOptions { mode: crate::pdf::SaveMode::Rewrite, encrypt: Some(restricted), ..Default::default() }).unwrap();
+        for (given, owner) in [("u", false), ("o", true)] {
+            let doc = open(locked.clone(), Some(given));
+            assert_eq!(doc.source(0).opened_with_owner_password(), owner, "opened with {given:?}: the original's owner password");
+            let keep = kept(doc.source(0)).unwrap();
+            let copy = open(doc.to_bytes(&crate::pdf::SaveOptions { encrypt: keep, ..Default::default() }).unwrap(), Some(given));
+            assert_eq!(copy.source(0).opened_with_owner_password(), owner, "opened with {given:?}: the copy's owner password");
+            assert_eq!(copy.source(0).trailer.permissions, doc.source(0).trailer.permissions, "opened with {given:?}: the permissions");
+        }
     }
 
     /// M-4 (security audit), L-2 (security review): nothing is encrypted with a zero IV, an encrypted save fails, and one keeping its encryption fails rather than dropping it, when there are no random numbers.

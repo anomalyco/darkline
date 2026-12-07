@@ -451,6 +451,14 @@ impl XRef {
         }
     }
 
+    /// Patched: whether it was opened with the owner password (AES-256 only; see `Decryptor`).
+    pub fn opened_with_owner_password(&self) -> bool {
+        match &self.0 {
+            Inner::Dummy => false,
+            Inner::Some(r) => r.decryptor.owner(),
+        }
+    }
+
     /// What reading the file has needed repairing so far (`Repair`).
     pub fn repairs(&self) -> Vec<Repair> {
         let Inner::Some(r) = &self.0 else { return Vec::new() };

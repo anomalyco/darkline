@@ -195,6 +195,12 @@ impl Source {
         self.password.as_deref()
     }
 
+    /// Whether it was opened with its owner password (told for AES-256; older encryption opens
+    /// with the user password only).
+    pub fn opened_with_owner_password(&self) -> bool {
+        self.pdf.opened_with_owner_password()
+    }
+
     /// Whether it opens without a password (an empty user password: encrypted only to restrict).
     pub fn opens_without_password(&self) -> bool {
         Pdf::new_with_password(PdfData::from(self.bytes.clone()), "").is_ok()

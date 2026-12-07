@@ -89,6 +89,12 @@ impl Pdf {
         self.xref.is_encrypted()
     }
 
+    /// Patched: whether it was opened with the owner password, which lifts its restrictions.
+    /// Told for AES-256 (revisions 5 and 6); older revisions open with the user password only.
+    pub fn opened_with_owner_password(&self) -> bool {
+        self.xref.opened_with_owner_password()
+    }
+
     /// Return the number of objects present in the PDF file.
     pub fn len(&self) -> usize {
         self.xref.len()

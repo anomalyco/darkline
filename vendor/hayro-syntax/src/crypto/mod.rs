@@ -70,7 +70,9 @@ pub(crate) enum Decryptor {
     None,
     Rc4 { key: Vec<u8> },
     Aes128 { key: Vec<u8>, dict: DecryptorData },
-    Aes256 { key: Vec<u8>, dict: DecryptorData },
+    /// Patched: `owner`, opened with the owner password (told for revisions 5 and 6 only: older
+    /// ones are opened with the user password).
+    Aes256 { key: Vec<u8>, dict: DecryptorData, owner: bool },
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -81,6 +83,11 @@ pub(crate) enum DecryptionTarget<'a> {
 }
 
 impl Decryptor {
+    /// Patched: whether the password given was the owner password.
+    pub(crate) fn owner(&self) -> bool {
+        matches!(self, Self::Aes256 { owner: true, .. })
+    }
+
     pub(crate) fn decrypt(
         &self,
         id: ObjectIdentifier,
@@ -97,7 +104,7 @@ impl Decryptor {
                 DecryptionTarget::Named(_) => None,
                 _ => decrypt_rc4(key, data, id),
             },
-            Self::Aes128 { key, dict } | Self::Aes256 { key, dict } => {
+            Self::Aes128 { key, dict } | Self::Aes256 { key, dict, .. } => {
                 let crypt_dict = match target {
                     DecryptionTarget::String => dict.string_filter,
                     DecryptionTarget::Stream => dict.stream_filter,
@@ -172,6 +179,7 @@ pub(crate) fn get(
         }
     };
 
+    let mut owner = false;
     let authenticated = if revision <= 4 {
         decryption_key_rev1234(
             password,
@@ -186,7 +194,10 @@ pub(crate) fn get(
             authenticate_user_password_rev234(revision, &key, id, &user_string).map(|_| key)
         })
     } else {
-        decryption_key_rev56(dict, revision, password, &owner_string, &user_string)
+        decryption_key_rev56(dict, revision, password, &owner_string, &user_string).map(|(key, o)| {
+            owner = o;
+            key
+        })
     };
     let mut decryption_key = match authenticated {
         Ok(key) => key,
@@ -217,6 +228,7 @@ pub(crate) fn get(
         DecryptorTag::Aes256 => Ok(Decryptor::Aes256 {
             key: decryption_key,
             dict: data.unwrap(),
+            owner,
         }),
     }
 }
@@ -630,13 +642,15 @@ fn user_password_rev34(decryption_key: &[u8], id: &[u8]) -> Vec<u8> {
 }
 
 /// Algorithm 2.A: Retrieving the file encryption key from an encrypted document in order to decrypt it (revision 6 and later)
+///
+/// Patched: with whether `password` is the owner password.
 fn decryption_key_rev56(
     dict: &Dict<'_>,
     revision: u8,
     password: &[u8],
     owner_string: &object::String<'_>,
     user_string: &object::String<'_>,
-) -> Result<Vec<u8>, DecryptionError> {
+) -> Result<(Vec<u8>, bool), DecryptionError> {
     // a) The UTF-8 password string shall be generated from Unicode input by processing the input string with
     // the SASLprep (Internet RFC 4013) profile of stringprep (Internet RFC 3454) using the Normalize and BiDi
     // options, and then converting to a UTF-8 representation.
@@ -682,7 +696,7 @@ fn decryption_key_rev56(
         let cipher = AES256Cipher::new(&intermediate_owner_key).ok_or(InvalidEncryption)?;
         let zero_iv = [0_u8; 16];
 
-        Ok(cipher.decrypt_cbc(&oe_string, &zero_iv, false))
+        Ok((cipher.decrypt_cbc(&oe_string, &zero_iv, false), true))
     } else if compute_hash_rev56(password, user_validation_salt, None, revision)? == user_hash {
         // e) Compute an intermediate user key by computing a hash using algorithm 2.B with an input string
         // consisting of the UTF-8 user password concatenated with the 8 bytes of user Key Salt. The 32-byte result
@@ -701,7 +715,7 @@ fn decryption_key_rev56(
         let cipher = AES256Cipher::new(&intermediate_key).ok_or(InvalidEncryption)?;
         let zero_iv = [0_u8; 16];
 
-        Ok(cipher.decrypt_cbc(&ue_string, &zero_iv, false))
+        Ok((cipher.decrypt_cbc(&ue_string, &zero_iv, false), false))
     } else {
         Err(DecryptionError::PasswordProtected)
     }
