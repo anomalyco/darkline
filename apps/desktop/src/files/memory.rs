@@ -65,7 +65,7 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
 /// file of that name open) gets a folder of its own, `/2/NAME`, so neither replaces the other.
 pub fn hold(name: &str, bytes: Vec<u8>) -> PathBuf {
     with(|h| {
-        let path = (1..).map(|n| if n == 1 { PathBuf::from(format!("/{name}")) } else { PathBuf::from(format!("/{n}/{name}")) }).find(|p| !h.files.contains_key(p)).expect("a free name");
+        let path = (1..).map(|n| if n == 1 { PathBuf::from(format!("/{name}")) } else { PathBuf::from(format!("/{n}/{name}")) }).find(|p| !h.files.contains_key(p) && !h.targets.contains_key(p)).expect("a free name");
         h.files.insert(path.clone(), Arc::new(bytes));
         path
     })
@@ -216,11 +216,16 @@ pub fn file_name(target: &Target) -> String {
     target.name().to_string()
 }
 
-/// The path that stands for the file `target` names; its saves go to `target` from now on.
+/// The path that stands for the file `target` names; its saves go to `target` from now on. A name
+/// already held (the file opened under it, or another save's) gets a folder of its own, as in
+/// `hold`: under the opened file's own path, Save As would find nothing changed and write nothing.
 pub fn path_of(target: &Target) -> PathBuf {
-    let path = PathBuf::from(format!("/{}", target.name()));
-    with(|h| h.targets.insert(path.clone(), target.clone()));
-    path
+    with(|h| {
+        let name = target.name();
+        let path = (1..).map(|n| if n == 1 { PathBuf::from(format!("/{name}")) } else { PathBuf::from(format!("/{n}/{name}")) }).find(|p| !h.files.contains_key(p) && !h.targets.contains_key(p)).expect("a free name");
+        h.targets.insert(path.clone(), target.clone());
+        path
+    })
 }
 
 /// The browser's save picker (a download where it has none); `then` with the handle.

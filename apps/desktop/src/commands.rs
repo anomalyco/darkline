@@ -22,9 +22,9 @@ enum Title {
     Colour(u8),
 }
 
-/// What a build can do that another can't (Cargo.toml's features). A command that needs what the
-/// build left out isn't in it: in no menu, toolbar, palette, keys or Settings (`all`), and the
-/// pages' menus ask `built` for theirs. DESIGN.md: no greyed or do-nothing items.
+/// What a build can do that another can't (Cargo.toml's features, and the browser). A command
+/// that needs what the build left out isn't in it: in no menu, toolbar, palette, keys or Settings
+/// (`all`), and the pages' menus ask `built` for theirs. DESIGN.md: no greyed or do-nothing items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Needs {
     Scanner,
@@ -32,6 +32,9 @@ enum Needs {
     Agents,
     /// A release build, which checks for updates (src/updater).
     Updates,
+    /// An app of its own to quit: not a page in the browser, which closes it (Quit would stop
+    /// the page's app and leave it frozen).
+    Quit,
 }
 
 impl Needs {
@@ -41,6 +44,7 @@ impl Needs {
             Needs::Scanner => cfg!(feature = "scanner"),
             Needs::Printing => cfg!(feature = "printing"),
             Needs::Agents => cfg!(feature = "agents"),
+            Needs::Quit => !cfg!(target_arch = "wasm32"),
         }
     }
 }
@@ -580,7 +584,7 @@ fn table() -> Vec<Command> {
         item("File", msg::SHORTCUTS_TITLE, per("", "ctrl+shift+slash", "ctrl+shift+slash"), crate::settings::open_shortcuts).app_menu_().always_(),
         separator("File").app_menu_(),
         // macOS: the app menu's own ⌘Q; Windows: Alt+F4, the window's.
-        item("File", if cfg!(target_os = "windows") { msg::EXIT } else { msg::QUIT }, per("", "", "ctrl+q"), |_, tx| tx.quit()).popup_only_().always_().system_(per("cmd+q", "alt+f4", "")),
+        item("File", if cfg!(target_os = "windows") { msg::EXIT } else { msg::QUIT }, per("", "", "ctrl+q"), |_, tx| tx.quit()).popup_only_().always_().system_(per("cmd+q", "alt+f4", "")).needs(Needs::Quit),
         item("Edit", msg::UNDO, same("mod+z"), |s, _| crate::edit::undo(s)).popup_only_().when(crate::edit::can_undo),
         item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y", "ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(crate::edit::can_redo),
         separator("Edit").popup_only_(),

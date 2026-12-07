@@ -6,7 +6,6 @@
 
 use reader_i18n::{Msg, msg, t};
 use crate::app::App;
-use reader_core::Document;
 use reader_ops::edit::{self, EditDoc, EncryptOptions, Metadata, Op, SaveMode, SaveOptions};
 use rune::{El, FileDialogOptions, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, TextInput};
@@ -446,14 +445,32 @@ fn target_row(st: &State, k: &Kit) -> El {
 
 // ---- Passwords: encrypt, change, remove ----
 
-fn write_protected(s: &mut App, pw: Option<String>) {
+/// The document saved with password `pw` (none: removed) where it is. In the browser a file
+/// opened has nowhere to be written back (files.rs): it asks where first, as Save does.
+fn write_protected(s: &mut App, pw: Option<String>, tx: &mut Tx) {
+    let Some(tab) = s.tab() else { return };
+    if crate::files::has_place(&tab.path) {
+        let path = tab.path.clone();
+        return write_protected_to(s, pw, path);
+    }
+    let (id, name) = (tab.id, tab.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, ..Default::default() }.filter("PDF", &["pdf"]);
+    crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
+        if s.tab().is_some_and(|t| t.id == id) {
+            write_protected_to(s, pw, crate::files::path_of(&target));
+        }
+    });
+}
+
+fn write_protected_to(s: &mut App, pw: Option<String>, path: PathBuf) {
     let i = s.active;
-    let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
+    let in_place = s.tab().is_some_and(|t| t.path == path);
     super::forms::commit(s);
     let Some(ed) = super::editor(s) else { return };
     let o = SaveOptions { mode: SaveMode::Rewrite, encrypt: pw.as_deref().map(encryption), ..Default::default() };
     let t0 = rune::time::now();
-    let r = ed.doc.save(&path, true, &o).map_err(|e| e.to_string()).and_then(|_| Document::open_with_password(&path, pw.as_deref()).map_err(t::result_doesnt_open));
+    // Through `files`, as every save: in the browser the file is held in the page.
+    let r = crate::files::save_doc(&ed.doc, &path, in_place, &o).map_err(|e| e.to_string()).and_then(|_| crate::files::open_document(&path, pw.as_deref()).map_err(t::result_doesnt_open));
     match r {
         Ok(_) => {
             if s.trace {
@@ -468,19 +485,19 @@ fn write_protected(s: &mut App, pw: Option<String>) {
     }
 }
 
-fn encrypt(s: &mut App) {
+fn encrypt(s: &mut App, tx: &mut Tx) {
     let (a, b) = (s.edit.dc.pw.text.clone(), s.edit.dc.pw2.text.clone());
     if a.is_empty() {
         s.edit.dc.error = Some(t::password_needed().into());
     } else if a != b {
         s.edit.dc.error = Some(t::passwords_differ().into());
     } else {
-        write_protected(s, Some(a));
+        write_protected(s, Some(a), tx);
     }
 }
 
 fn secure(edit: &TextEdit, key: &str, label: &str, pick: fn(&mut App) -> &mut TextEdit, k: &Kit) -> El {
-    TextInput::new(edit).secure().label(label).width(None).on_edit(pick).on_change(|s: &mut App, _tx: &mut Tx| s.edit.dc.error = None).on_submit(|s: &mut App, _tx: &mut Tx| encrypt(s)).build(k).key(key.to_string())
+    TextInput::new(edit).secure().label(label).width(None).on_edit(pick).on_change(|s: &mut App, _tx: &mut Tx| s.edit.dc.error = None).on_submit(encrypt).build(k).key(key.to_string())
 }
 
 fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
@@ -497,12 +514,12 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let mut actions = actions(k);
     // An encrypted file's dialog is Password: a new one, or none.
     if encrypted(s) {
-        actions = actions.child(Button::new(t::password_remove()).variant(ButtonVariant::Outline).on_press(|s: &mut App| write_protected(s, None)).build(k).key("decrypt-ok")).child(el().grow(1.0));
+        actions = actions.child(Button::new(t::password_remove()).variant(ButtonVariant::Outline).on_press_tx(|s: &mut App, tx: &mut Tx| write_protected(s, None, tx)).build(k).key("decrypt-ok")).child(el().grow(1.0));
     }
     let label = if encrypted(s) { t::password_change() } else { t::encrypt_button() };
     let actions = actions
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .child(Button::new(label).on_press(encrypt).build(k).key("encrypt-ok"));
+        .child(Button::new(label).on_press_tx(encrypt).build(k).key("encrypt-ok"));
     d.child(body).child(actions)
 }
 

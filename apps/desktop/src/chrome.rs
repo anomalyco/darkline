@@ -125,9 +125,6 @@ pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool) -> [f32; 2] {
     [window.0 - side, window.1 - TITLEBAR_H - INSET - TOOLBAR_H - row - INSET]
 }
 
-/// Below this frame width the toolbar drops zoom − and +, Reading mode and Notes (into ⋯).
-const NARROW: f32 = 380.0;
-
 /// The row a mode puts under the toolbar (Crop's, scanning's), its hairline included.
 pub const ROW_H: f32 = 40.0;
 
@@ -318,7 +315,8 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .group()
         .item_if(other, Item::new("split", t::open_in_split_view()).icon(&ic::SPLIT))
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
-        .item(Item::new("reveal", reveal).icon(&ic::FOLDER))
+        // A file on disk to show; the browser's are held in the page.
+        .item_if(cfg!(feature = "fs"), Item::new("reveal", reveal).icon(&ic::FOLDER))
         .done();
     crate::own_menu::open(s, t::close_tab(), rows, p, move |s, picked, tx| {
         let at = s.tabs.iter().position(|t| t.id == id);
@@ -390,9 +388,10 @@ pub fn goto_field(s: &App, k: &Kit) -> El {
         .focus_return("page")
 }
 
-/// A frame too narrow for the toolbar's zoom − and +, Reading mode's button and Notes (in ⋯ then).
+/// A frame too narrow for the toolbar's zoom − and +, Reading mode's button and Notes (in ⋯ then):
+/// with them, its leading end would clip Reading mode's button out of sight (`tools::wide_w`).
 pub fn narrow_frame(s: &App) -> bool {
-    s.canvas[0] > 0.0 && s.canvas[0] < NARROW
+    s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, kit(false))
 }
 
 /// The frame's one toolbar: the sidebar toggle and the page at its leading end; the tool group

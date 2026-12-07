@@ -153,9 +153,15 @@ pub fn show_sub(s: &mut App, id: &str) {
     }
 }
 
+/// A window narrower than this can't hold a menu and its submenu side by side (a menu with
+/// shortcuts is about 300 pt wide, and a squeezed submenu cuts its words to a letter): there a
+/// submenu opens in its menu's place, as the phones' menus do, under a row back to its parent.
+const IN_PLACE_BELOW: f32 = 600.0;
+
 /// The open menu, over the window. `under`: the box an `At::Under` or `At::Selection` menu opens
-/// beneath, from the layout (none yet: it opens next frame).
-pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, layer: &mut Vec<El>) {
+/// beneath, from the layout (none yet: it opens next frame); `window_w`: the window's width;
+/// `touch`: a finger is the pointer, so no keyboard to show shortcuts for.
+pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, window_w: Option<f32>, touch: bool, layer: &mut Vec<El>) {
     let Some(o) = &s.own_menu else { return };
     let (x, y) = match &o.at {
         At::Point(x, y) => (*x, *y),
@@ -165,21 +171,61 @@ pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, layer: &mut Vec<El>) {
         },
     };
     let mut m = Menu::new("own-menu").label(o.label.clone()).open(true).min_width(200.0).at(x, y).on_close(|s: &mut App| s.own_menu = None);
+    let keys = !touch;
+    if window_w.is_some_and(|w| w < IN_PLACE_BELOW) {
+        // The submenu open (`o.sub`, from the top) in the menu's place, under its parent's name.
+        let (mut rows, mut parent) = (&o.rows, None);
+        for &i in &o.sub {
+            let Some(Row::Item(it)) = rows.get(i) else { break };
+            if it.sub.is_empty() {
+                break;
+            }
+            (rows, parent) = (&it.sub, Some(it));
+        }
+        if let Some(p) = parent {
+            let back = rune::icon(&rune_theme_opencode::icons::CHEVRON_LEFT, k.text_size(14.0)).color(k.c.icon_base).mirror_in_rtl();
+            m = m
+                .item(MenuItem::new(p.label.clone()).key("own-menu-back").lead(back).on_select(|s: &mut App| {
+                    if let Some(o) = &mut s.own_menu {
+                        o.sub.pop();
+                    }
+                }))
+                .separator();
+        }
+        let pad = inset(rows);
+        for (i, row) in rows.iter().enumerate() {
+            m = match row {
+                Row::Separator => m.separator(),
+                Row::Item(it) if it.sub.is_empty() => m.item(leaf(it, pad, keys, &o.pick)),
+                Row::Item(it) => {
+                    let path = [o.sub.as_slice(), &[i]].concat();
+                    // Its chevron, with nothing beside it: picked, the submenu takes the menu's place.
+                    m.item(base(it, pad, keys).submenu(Vec::new(), false).on_select(move |s: &mut App| {
+                        if let Some(o) = &mut s.own_menu {
+                            o.sub = path.clone();
+                        }
+                    }))
+                }
+            };
+        }
+        let _ = m.build(k, layer);
+        return;
+    }
     let pad = inset(&o.rows);
     for (i, row) in o.rows.iter().enumerate() {
         m = match row {
             Row::Separator => m.separator(),
-            Row::Item(it) => m.item(item(it, pad, vec![i], &o.sub, &o.pick)),
+            Row::Item(it) => m.item(item(it, pad, keys, vec![i], &o.sub, &o.pick)),
         };
     }
     let _ = m.build(k, layer);
 }
 
 /// Row `it` at `path` (its index in each menu from the top), `pad` when a row beside it has an
-/// icon; `open` the submenus open.
-fn item(it: &Item, pad: bool, path: Vec<usize>, open: &[usize], pick: &Pick) -> MenuItem {
+/// icon, `keys` to show its shortcut; `open` the submenus open.
+fn item(it: &Item, pad: bool, keys: bool, path: Vec<usize>, open: &[usize], pick: &Pick) -> MenuItem {
     if it.sub.is_empty() {
-        return leaf(it, pad, pick);
+        return leaf(it, pad, keys, pick);
     }
     let sub_pad = inset(&it.sub);
     let entries = it
@@ -188,11 +234,11 @@ fn item(it: &Item, pad: bool, path: Vec<usize>, open: &[usize], pick: &Pick) -> 
         .enumerate()
         .map(|(j, r)| match r {
             Row::Separator => MenuEntry::Separator,
-            Row::Item(sub) => MenuEntry::item(item(sub, sub_pad, [path.as_slice(), &[j]].concat(), open, pick)),
+            Row::Item(sub) => MenuEntry::item(item(sub, sub_pad, keys, [path.as_slice(), &[j]].concat(), open, pick)),
         })
         .collect();
     let shown = open.starts_with(&path);
-    base(it, pad).submenu(entries, shown).on_submenu(move |s: &mut App, on| {
+    base(it, pad, keys).submenu(entries, shown).on_submenu(move |s: &mut App, on| {
         if let Some(o) = &mut s.own_menu {
             if on {
                 o.sub = path.clone();
@@ -203,8 +249,8 @@ fn item(it: &Item, pad: bool, path: Vec<usize>, open: &[usize], pick: &Pick) -> 
     })
 }
 
-/// A row's look: label, icon (or room for one, `pad`), shortcut and check.
-fn base(it: &Item, pad: bool) -> MenuItem {
+/// A row's look: label, icon (or room for one, `pad`), shortcut (with `keys`) and check.
+fn base(it: &Item, pad: bool, keys: bool) -> MenuItem {
     let mut m = MenuItem::new(it.label.clone()).key(format!("own-menu-{}", it.id));
     match (it.swatch, it.icon) {
         (Some(c), _) => m = m.lead(crate::edit::markup::swatch(c, 14.0, crate::chrome::kit(false))),
@@ -212,7 +258,7 @@ fn base(it: &Item, pad: bool) -> MenuItem {
         (None, None) if pad => m = m.icon(&BLANK),
         (None, None) => {}
     }
-    if !it.shortcut.is_empty() {
+    if keys && !it.shortcut.is_empty() {
         m = m.shortcut(it.shortcut.clone());
     }
     if let Some(c) = it.checked {
@@ -224,9 +270,9 @@ fn base(it: &Item, pad: bool) -> MenuItem {
     m.danger(it.danger)
 }
 
-fn leaf(it: &Item, pad: bool, pick: &Pick) -> MenuItem {
+fn leaf(it: &Item, pad: bool, keys: bool, pick: &Pick) -> MenuItem {
     let (id, pick) = (it.id.clone(), pick.clone());
-    base(it, pad).on_select_tx(move |s: &mut App, tx: &mut Tx| {
+    base(it, pad, keys).on_select_tx(move |s: &mut App, tx: &mut Tx| {
         s.own_menu = None;
         pick(s, &id, tx);
     })

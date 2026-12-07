@@ -82,9 +82,20 @@ fn button_w(k: &Kit, words: &str, icon: bool) -> f32 {
 /// The toolbar's ends with the group's words or without: the sidebar, page and Read buttons on
 /// the left; page layout, zoom, Find, Notes and ⋯ on the right (chrome::toolbar).
 fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
-    let narrow = crate::chrome::narrow_frame(s);
-    let n = s.tab().map_or(1, |t| t.view.layout.len());
     let zoom = s.tab().map_or(1.0, |t| t.view.zoom());
+    ends_as(s, k, labels, crate::chrome::narrow_frame(s), zoom)
+}
+
+/// The width the toolbar needs for zoom − and +, Reading mode's button and Notes: both ends whole
+/// (the group's tools go into ⋯ first), its padding and the gaps around the group, where the ends
+/// share what the group leaves (chrome::toolbar). At 100%, so zooming doesn't move the line.
+pub fn wide_w(s: &App, k: &Kit) -> f32 {
+    let (lead, trail) = ends_as(s, k, false, false, 1.0);
+    8.0 + 16.0 + (lead + trail).max(2.0 * lead)
+}
+
+fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32) {
+    let n = s.tab().map_or(1, |t| t.view.layout.len());
     let read = match (narrow, labels) {
         (true, _) => 0.0,
         (false, true) => button_w(k, t::reading_read(), true) + 2.0,

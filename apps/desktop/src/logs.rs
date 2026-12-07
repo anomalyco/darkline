@@ -23,7 +23,9 @@ pub fn init() {
         ),
         targets: vec!["reader"],
         env: brand::env_var("LOG"),
-        stderr: Some("warn"),
+        // The browser has no stderr (what's written there is dropped), and writing a line reads
+        // the system clock, which panics there: a warning would take the page down.
+        stderr: (!cfg!(target_arch = "wasm32")).then_some("warn"),
         eager: true,
         // On until the owner says otherwise.
         debug: true,
