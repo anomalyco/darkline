@@ -52,7 +52,7 @@ pub enum Tool {
 
 impl Tool {
     /// A text mark: marks the selection.
-    fn marks(self) -> bool {
+    pub fn marks(self) -> bool {
         matches!(self, Tool::Highlight | Tool::Underline | Tool::StrikeOut)
     }
     /// Drawing, the one mode.
