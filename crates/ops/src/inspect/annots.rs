@@ -142,7 +142,7 @@ pub struct OutlineEntry {
 const FLAGS: [&str; 10] = ["invisible", "hidden", "print", "no_zoom", "no_rotate", "no_view", "read_only", "locked", "toggle_no_view", "locked_contents"];
 
 impl Inspector {
-    fn named_dests(&self) -> &HashMap<Vec<u8>, Dest> {
+    pub(crate) fn named_dests(&self) -> &HashMap<Vec<u8>, Dest> {
         self.dests.get_or_init(|| {
             let mut out = HashMap::new();
             let Some(cat) = self.catalog() else { return out };
@@ -252,12 +252,28 @@ impl Inspector {
         dest
     }
 
+    /// What opening the document does (`/Catalog /OpenAction`), if anything.
+    pub fn open_action(&self) -> Option<Action> {
+        let o = self.catalog()?.get::<Object<'_>>(b"OpenAction")?;
+        match o {
+            // The action's own dictionary (an /S with its operands), not an annotation's.
+            Object::Dict(d) if d.contains_key(b"S") => self.action_from(&d),
+            Object::Dict(d) => self.action_of(&d),
+            other => Some(Action { kind: "goto".into(), dest: self.dest_of(&other, 0), ..Default::default() }),
+        }
+    }
+
     pub(crate) fn action_of(&self, d: &Dict<'_>) -> Option<Action> {
         if let Some(o) = d.get::<Object<'_>>(b"Dest") {
             return Some(Action { kind: "goto".into(), dest: self.dest_of(&o, 0), ..Default::default() });
         }
         let a = d.get::<Dict<'_>>(b"A")?;
-        let s = name(&a, b"S").unwrap_or_default();
+        self.action_from(&a)
+    }
+
+    /// An action dictionary's own /S and operands.
+    fn action_from(&self, a: &Dict<'_>) -> Option<Action> {
+        let s = name(a, b"S").unwrap_or_default();
         let file = || match a.get::<Object<'_>>(b"F") {
             Some(Object::String(s)) => Some(crate::util::decode_text(&s)),
             Some(Object::Dict(fs)) => text(&fs, b"UF").or_else(|| text(&fs, b"F")),
@@ -283,7 +299,7 @@ impl Inspector {
                 Action { kind: "goto_remote".into(), file: file(), dest, ..Default::default() }
             }
             "Launch" => Action { kind: "launch".into(), file: file(), ..Default::default() },
-            "Named" => Action { kind: "named".into(), name: name(&a, b"N"), ..Default::default() },
+            "Named" => Action { kind: "named".into(), name: name(a, b"N"), ..Default::default() },
             "JavaScript" => Action { kind: "javascript".into(), ..Default::default() },
             "SubmitForm" => Action { kind: "submit_form".into(), uri: match a.get::<Object<'_>>(b"F") {
                 Some(Object::Dict(fs)) => text(&fs, b"F"),

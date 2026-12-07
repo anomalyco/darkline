@@ -629,3 +629,75 @@ pub fn blocks(a: &BlocksArgs, g: &Global) -> Result<(), Fail> {
         Ok(())
     })
 }
+
+// ---- destinations ----
+
+#[derive(Args, Debug)]
+pub struct DestinationsArgs {
+    #[command(flatten)]
+    pub docs: Docs,
+}
+
+/// `reader.destinations/1`
+#[derive(Serialize, JsonSchema)]
+pub struct DestinationsDoc {
+    schema: String,
+    file: String,
+    count: usize,
+    destinations: Vec<reader_ops::inspect::NamedDestInfo>,
+}
+
+pub fn destinations(a: &DestinationsArgs, g: &Global) -> Result<(), Fail> {
+    a.docs.each(g.json, |input| {
+        let list = input.inspector()?.destinations();
+        if g.json {
+            return print_json(&DestinationsDoc { schema: schema("destinations"), file: input.name.clone(), count: list.len(), destinations: list });
+        }
+        if list.is_empty() {
+            note(format!("{}: no named destinations", input.name));
+        }
+        for d in &list {
+            let page = d.page.map(|p| format!("page {p}")).unwrap_or_else(|| "no page".into());
+            let top = d.top.map(|t| format!("  top {t:.1}")).unwrap_or_default();
+            line(format!("{} -> {page} {}{top}", d.name, d.fit.as_deref().unwrap_or("-")))?;
+        }
+        Ok(())
+    })
+}
+
+// ---- page labels ----
+
+#[derive(Args, Debug)]
+pub struct LabelsArgs {
+    #[command(flatten)]
+    pub docs: Docs,
+}
+
+/// `reader.labels/1`
+#[derive(Serialize, JsonSchema)]
+pub struct LabelsDoc {
+    schema: String,
+    file: String,
+    ranges: Vec<reader_ops::inspect::PageLabelRangeInfo>,
+    pages: Vec<reader_ops::inspect::PageLabelInfo>,
+}
+
+pub fn labels(a: &LabelsArgs, g: &Global) -> Result<(), Fail> {
+    a.docs.each(g.json, |input| {
+        let (ranges, pages) = input.inspector()?.page_labels();
+        if g.json {
+            return print_json(&LabelsDoc { schema: schema("labels"), file: input.name.clone(), ranges, pages });
+        }
+        if ranges.is_empty() {
+            note(format!("{}: no page labels", input.name));
+        }
+        for r in &ranges {
+            let prefix = r.prefix.clone().unwrap_or_default();
+            line(format!("from page {}: {} {prefix}{}...", r.start_page, r.style, r.start_num))?;
+        }
+        for p in &pages {
+            line(format!("page {}: {}", p.page, p.label))?;
+        }
+        Ok(())
+    })
+}

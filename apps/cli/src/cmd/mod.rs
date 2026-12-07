@@ -1,6 +1,7 @@
 pub mod annotate;
 pub mod create;
 pub mod diff;
+pub mod document;
 pub mod draw;
 pub mod edit;
 pub mod export;

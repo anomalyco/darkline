@@ -8,12 +8,14 @@ mod annots;
 mod files;
 mod forms;
 mod images;
+mod labels;
 mod resources;
 
 pub use annots::{Action, Annotation, Dest, Link, OutlineEntry};
 pub use files::Attachment;
 pub use forms::{Field, Form, Widget};
 pub use images::{ExtractMode, ImageInfo, ImagePlacement, PageImages, PixelData};
+pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
 pub use resources::{FontInfo, Layer};
 
 use crate::util::{Bytes, bad_pdf, decode_text, pdf_date};
@@ -97,6 +99,9 @@ pub struct Summary {
     /// The order pages are read in: `/ViewerPreferences /Direction`, `L2R` or `R2L`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
+    /// What opening the document does (`/OpenAction`), if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_action: Option<Action>,
     pub fonts: usize,
     /// Distinct image objects referenced from page resources.
     pub images: usize,
@@ -318,6 +323,7 @@ impl Inspector {
             page_layout: cat.as_ref().and_then(|c| name(c, b"PageLayout")),
             page_mode: cat.as_ref().and_then(|c| name(c, b"PageMode")),
             direction: cat.as_ref().and_then(|c| c.get::<Dict<'_>>(b"ViewerPreferences")).and_then(|v| name(&v, b"Direction")),
+            open_action: self.open_action(),
             fonts: res.fonts,
             images: res.images,
             links: annotation_types.get("Link").copied().unwrap_or(0),

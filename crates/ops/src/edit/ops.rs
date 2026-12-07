@@ -131,6 +131,30 @@ pub enum Op {
     FlattenForm { pages: Option<Vec<usize>> },
     /// Replace the outline (bookmarks) with this tree (see [`super::outline`]).
     SetOutline { items: Vec<super::outline::Entry> },
+    /// Add a layer (an optional content group), shown or hidden, locked or not.
+    AddLayer { spec: super::layers::LayerSpec },
+    /// Change a layer, by object id (`"12 0"`) or exact name.
+    EditLayer { layer: String, patch: super::layers::LayerPatch },
+    /// Remove a layer from the document's lists, by id or name.
+    DeleteLayer { layer: String },
+    /// Put the layers in this order in the default configuration.
+    SetLayerOrder { layers: Vec<String> },
+    /// Put everything page `page` draws in a layer, by id or name.
+    AssignContentLayer { page: usize, layer: String },
+    /// Embed a file, in the document's list or as a page's paperclip.
+    AddAttachment { spec: super::attachments::AttachmentSpec },
+    /// Remove an attachment (and any file attachment annotation naming it).
+    RemoveAttachment { name: String },
+    /// Add (or replace) named destinations, keeping the entries not named.
+    SetDests { dests: Vec<super::catalog::NamedDest>, replace: bool },
+    /// Remove named destinations by name.
+    DeleteDests { names: Vec<String> },
+    /// Set the page labels (empty removes them).
+    SetPageLabels { ranges: Vec<super::catalog::PageLabelRange> },
+    /// Set what opening the document does, or remove it.
+    SetOpenAction { action: super::catalog::OpenAction },
+    /// Set how a viewer presents the document.
+    SetViewerSettings { settings: super::catalog::ViewerSettings },
 }
 
 /// What applying an operation produced, for reports.
@@ -162,6 +186,11 @@ impl Op {
             Op::DeleteAnnots { .. } | Op::DeleteLinks { .. } => Some("removing annotations"),
             Op::DeleteFields { .. } => Some("removing form fields"),
             Op::FlattenForm { .. } => Some("flattening form fields"),
+            Op::DeleteLayer { .. } => Some("removing layers"),
+            Op::RemoveAttachment { .. } => Some("removing attachments"),
+            Op::DeleteDests { .. } => Some("removing destinations"),
+            Op::SetPageLabels { ranges } if ranges.is_empty() => Some("removing page labels"),
+            Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
             _ => None,
         }
     }
@@ -220,6 +249,21 @@ impl Op {
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::SetOutline { items } => super::outline::set(d, items).map(|_| OpResult::None),
+            Op::AddLayer { spec } => super::layers::add_layer(d, spec).map(|_| OpResult::None),
+            Op::EditLayer { layer, patch } => super::layers::edit_layer(d, layer, patch).map(|_| OpResult::None),
+            Op::DeleteLayer { layer } => super::layers::delete_layer(d, layer).map(|_| OpResult::None),
+            Op::SetLayerOrder { layers: order } => super::layers::set_order(d, order).map(|_| OpResult::None),
+            Op::AssignContentLayer { page, layer } => {
+                let ocg = super::layers::find_layer(d, layer)?;
+                super::layers::assign_content_layer(d, *page, ocg).map(|_| OpResult::None)
+            }
+            Op::AddAttachment { spec } => super::attachments::add_attachment(d, spec).map(|_| OpResult::None),
+            Op::RemoveAttachment { name } => super::attachments::remove_attachment(d, name).map(|_| OpResult::None),
+            Op::SetDests { dests, replace } => super::catalog::set_dests(d, dests, *replace).map(|_| OpResult::None),
+            Op::DeleteDests { names } => super::catalog::delete_dests(d, names).map(|_| OpResult::None),
+            Op::SetPageLabels { ranges } => super::catalog::set_page_labels(d, ranges).map(|_| OpResult::None),
+            Op::SetOpenAction { action } => super::catalog::set_open_action(d, action).map(|_| OpResult::None),
+            Op::SetViewerSettings { settings } => super::catalog::set_viewer_settings(d, settings).map(|_| OpResult::None),
             Op::AddImage { page, rect, image, id, opts } => super::picture::add_with(d, *page, *rect, image, id, opts).map(|_| OpResult::None),
             Op::MoveImage { page, id, rect } => super::picture::set_rect(d, *page, id, *rect).map(|_| OpResult::None),
             Op::RemoveImage { page, id } => super::picture::remove(d, *page, id).map(|_| OpResult::None),

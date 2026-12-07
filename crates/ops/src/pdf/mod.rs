@@ -10,6 +10,7 @@ mod overlay;
 pub mod parse;
 mod predict;
 pub mod source;
+pub mod trees;
 pub mod write;
 
 pub use doc::{CompressOptions, EditDoc, SaveMode, SaveOptions, SaveReport};

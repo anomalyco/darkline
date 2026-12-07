@@ -215,6 +215,20 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
         if let Some(pdfa) = &s.pdfa {
             line(format!("pdf/a:     {pdfa}"))?;
         }
+        if let Some(mode) = &s.page_mode {
+            line(format!("{:<10} {mode}", "page mode:"))?;
+        }
+        if let Some(layout) = &s.page_layout {
+            line(format!("{:<10} {layout}", "page layout:"))?;
+        }
+        if let Some(a) = &s.open_action {
+            let what = match (&a.dest, &a.uri) {
+                (Some(dest), _) => dest.page.map(|p| format!("goto page {p}")).or_else(|| dest.name.clone()).unwrap_or_else(|| "goto".into()),
+                (_, Some(uri)) => uri.clone(),
+                _ => a.kind.clone(),
+            };
+            line(format!("{:<10} {what}", "open:"))?;
+        }
     }
     for p in &info.pages {
         let kind = p.kind.map(|k| format!("{k:?}")).unwrap_or_default();

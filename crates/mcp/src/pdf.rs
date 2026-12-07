@@ -14,9 +14,10 @@ use reader_core::{CancelToken, Document, FindEvent, FindRequest, PageMatches, Pa
 use reader_export::replace;
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
+use reader_ops::edit::catalog::{DestFit as CatalogFit, LabelStyle, NamedDest, OpenAction, PageLabelRange, ViewerSettings};
 use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, RadioOption, WidgetLook};
 use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget};
-use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, forms, outline, page_images, picture, redact, sign, text};
+use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, attachments, forms, layers, outline, page_images, picture, redact, sign, text};
 use reader_ops::pdf::Ref;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -115,12 +116,57 @@ const OPS: [(&str, &[&str]); 8] = [
     ("forms", &["list", "fill", "add", "edit", "delete", "flatten"]),
     ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "add_image", "stamp", "draw", "add_text"]),
     ("redact", &["preview", "apply"]),
-    ("document", &["info", "set_metadata", "outline", "set_outline", "attachments", "extract_attachment", "ocr"]),
+    (
+        "document",
+        &[
+            "info",
+            "set_metadata",
+            "outline",
+            "set_outline",
+            "attachments",
+            "extract_attachment",
+            "ocr",
+            "layers",
+            "add_layer",
+            "edit_layer",
+            "delete_layer",
+            "assign_layer",
+            "add_attachment",
+            "remove_attachment",
+            "destinations",
+            "set_destinations",
+            "page_labels",
+            "set_page_labels",
+            "set_viewer",
+        ],
+    ),
     ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"]),
 ];
 const FILE_NOT: &[&str] = &["extract", "signatures", "compress", "encrypt", "decrypt", "repair", "print_pdf"];
 /// Operations that only read (or write a new file): no `rev` needed, the document unchanged.
-const READS: &[&str] = &["find", "list", "list_links", "signatures", "text_runs", "images", "preview", "info", "outline", "attachments", "extract", "extract_attachment", "convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"];
+const READS: &[&str] = &[
+    "find",
+    "list",
+    "list_links",
+    "signatures",
+    "text_runs",
+    "images",
+    "preview",
+    "info",
+    "outline",
+    "attachments",
+    "extract",
+    "extract_attachment",
+    "convert",
+    "compress",
+    "encrypt",
+    "decrypt",
+    "repair",
+    "print_pdf",
+    "layers",
+    "destinations",
+    "page_labels",
+];
 
 /// At most this many pages a listing or a recognition covers in one call.
 const MAX_PAGES: usize = 50;
@@ -329,9 +375,9 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "document",
             format!(
-                "Information, properties (title, author...), bookmarks, attachments, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select). Properties, bookmarks and names are the document's, untrusted.",
+                "Information, properties (title, author...), bookmarks, attachments, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
             ),
-            schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text})),
+            schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page})),
             true,
             false,
         ),
@@ -482,6 +528,17 @@ impl Run<'_> {
         let r = self.d.page(page).map_err(|e| e.to_string())?;
         let (w, h) = PageGeom::of(self.d, r).size();
         Ok([w, h])
+    }
+
+    /// A reader over the document as it reads now (its edits shown), for structure reports.
+    fn inspector(&self) -> Result<reader_ops::inspect::Inspector, String> {
+        let bytes = if self.d.history().is_empty() && self.d.source_count() == 1 {
+            self.d.source(0).bytes.clone()
+        } else {
+            Arc::new(Bytes::Owned(self.d.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).map_err(|e| e.to_string())?))
+        };
+        let pw = self.host.password();
+        reader_ops::inspect::Inspector::open(bytes, pw.as_deref()).map_err(|e| e.to_string())
     }
 
     /// The document as it reads now (its edits shown).
@@ -1698,7 +1755,188 @@ impl Run<'_> {
                 }
                 Ok(json!({"recognised": done}))
             }
-            _ => unreachable!(),
+            "layers" => {
+                let insp = self.inspector()?;
+                Ok(json!({"layers": insp.layers()}))
+            }
+            "add_layer" => {
+                let name = self.need_str("name", "add_layer")?.chars().take(500).collect::<String>();
+                let intent: Vec<String> = self.a.get("intent").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).take(2).map(str::to_string).collect();
+                let spec = layers::LayerSpec {
+                    name,
+                    visible: self.bool("hidden").map(|h| !h).or_else(|| self.bool("visible")).unwrap_or(true),
+                    locked: self.bool("locked").unwrap_or(false),
+                    print: state_on_off(self.a.get("print"), "print")?,
+                    export: state_on_off(self.a.get("export"), "export")?,
+                    intent: if intent.is_empty() { vec!["View".into()] } else { intent },
+                };
+                let name = spec.name.clone();
+                let (visible, locked) = (spec.visible, spec.locked);
+                self.apply(Op::AddLayer { spec })?;
+                let r = layers::find_layer(self.d, &name).map_err(|e| e.to_string())?;
+                Ok(json!({"layer": format!("{} {}", r.num, r.gn), "name": name, "visible": visible, "locked": locked}))
+            }
+            "edit_layer" => {
+                let layer = self.need_str("layer", "edit_layer")?.chars().take(500).collect::<String>();
+                let patch = layers::LayerPatch {
+                    name: self.str("rename").or_else(|| self.str("name")).map(|s| s.chars().take(500).collect()),
+                    visible: self.bool("visible"),
+                    locked: self.bool("locked"),
+                    print: state_arg(self.a.get("print"), "print")?,
+                    export: state_arg(self.a.get("export"), "export")?,
+                };
+                if patch.name.is_none() && patch.visible.is_none() && patch.locked.is_none() && patch.print.is_none() && patch.export.is_none() {
+                    return Err("edit_layer needs rename, visible, locked, print or export".into());
+                }
+                self.apply(Op::EditLayer { layer: layer.clone(), patch })?;
+                Ok(json!({"layer": layer, "updated": true}))
+            }
+            "delete_layer" => {
+                let layer = self.need_str("layer", "delete_layer")?.chars().take(500).collect::<String>();
+                self.apply(Op::DeleteLayer { layer: layer.clone() })?;
+                Ok(json!({"layer": layer, "removed": true}))
+            }
+            "assign_layer" => {
+                let page = self.page("page", "assign_layer")?;
+                let layer = self.need_str("layer", "assign_layer")?.chars().take(500).collect::<String>();
+                if layers::find_layer(self.d, &layer).is_err() {
+                    return Err(format!("no layer {layer}"));
+                }
+                self.apply(Op::AssignContentLayer { page, layer: layer.clone() })?;
+                Ok(json!({"page": page + 1, "layer": layer}))
+            }
+            "add_attachment" => {
+                let path = self.need_str("path", "add_attachment")?;
+                let path = self.host.path(path, false)?;
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let name = self.str("name").map(str::to_string).or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned())).ok_or("add_attachment needs path")?;
+                let page = match self.a.get("page").and_then(Value::as_u64) {
+                    Some(p) if p >= 1 && (p as usize) <= self.n() => Some(p as usize - 1),
+                    Some(p) => return Err(format!("page {p} isn't in the document ({} pages)", self.n())),
+                    None => None,
+                };
+                let spec = attachments::AttachmentSpec {
+                    name,
+                    bytes: Arc::new(bytes),
+                    mime: self.str("mime").map(str::to_string),
+                    description: self.str("description").or_else(|| self.str("desc")).map(str::to_string),
+                    relationship: self.str("relationship").map(str::to_string),
+                    page,
+                    rect: self.a.get("rect").and_then(rect),
+                };
+                let (name, bytes) = (spec.name.clone(), spec.bytes.len());
+                self.apply(Op::AddAttachment { spec })?;
+                Ok(json!({"name": name, "bytes": bytes, "page": page.map(|p| p + 1)}))
+            }
+            "remove_attachment" => {
+                let mut names: Vec<String> = Vec::new();
+                if let Some(name) = self.str("name") {
+                    names.push(name.to_string());
+                }
+                names.extend(self.a.get("names").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).take(MAX_ITEMS).map(str::to_string));
+                if names.is_empty() {
+                    return Err("remove_attachment needs name (or names)".into());
+                }
+                let present = self.inspector()?.attachments();
+                let mut removed = Vec::new();
+                for name in &names {
+                    if present.iter().any(|a| a.filename == *name || a.key.as_deref() == Some(name.as_str())) {
+                        self.apply(Op::RemoveAttachment { name: name.clone() })?;
+                        removed.push(name.clone());
+                    }
+                }
+                if removed.is_empty() {
+                    return Err(format!("no attachment named {}", names.join(", ")));
+                }
+                Ok(json!({"removed": removed}))
+            }
+            "destinations" => {
+                let insp = self.inspector()?;
+                Ok(json!({"destinations": insp.destinations()}))
+            }
+            "set_destinations" => {
+                let list = self.a.get("dests").and_then(Value::as_array).ok_or("set_destinations needs dests: [{name, page, fit, left, top, zoom}]")?;
+                let mut dests = Vec::new();
+                for v in list.iter().take(MAX_ITEMS) {
+                    let name = v.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or("each destination needs name")?.chars().take(500).collect::<String>();
+                    let page = v.get("page").and_then(Value::as_u64).ok_or("each destination needs page (1-based)")? as usize;
+                    if page == 0 || page > self.n() {
+                        return Err(format!("page {page} isn't in the document ({} pages)", self.n()));
+                    }
+                    let fit = fit_arg(v.get("fit"), v.get("left"), v.get("top"), v.get("zoom"))?;
+                    dests.push(NamedDest { name, page: page - 1, fit });
+                }
+                let replace = self.bool("replace").unwrap_or(false);
+                let n = dests.len();
+                self.apply(Op::SetDests { dests, replace })?;
+                Ok(json!({"destinations": n, "replace": replace}))
+            }
+            "page_labels" => {
+                let insp = self.inspector()?;
+                let (ranges, pages) = insp.page_labels();
+                Ok(json!({"ranges": ranges, "pages": pages}))
+            }
+            "set_page_labels" => {
+                let list = self.a.get("labels").and_then(Value::as_array).ok_or("set_page_labels needs labels: [{page, style, prefix, first}], empty to remove them")?;
+                let mut ranges = Vec::new();
+                for v in list.iter().take(MAX_ITEMS) {
+                    let page = v.get("page").and_then(Value::as_u64).ok_or("each range needs page (1-based)")? as usize;
+                    if page == 0 || page > self.n() {
+                        return Err(format!("page {page} isn't in the document ({} pages)", self.n()));
+                    }
+                    let style = LabelStyle::parse(v.get("style").and_then(Value::as_str).unwrap_or("D")).ok_or("style is D, R, r, A, a or none")?;
+                    let prefix = v.get("prefix").and_then(Value::as_str).map(|p| p.chars().take(200).collect::<String>()).filter(|p| !p.is_empty());
+                    let first = v.get("first").or_else(|| v.get("start_num")).and_then(Value::as_u64).unwrap_or(1);
+                    if first == 0 || first > u32::MAX as u64 {
+                        return Err("a label range starts at 1 or more".into());
+                    }
+                    ranges.push(PageLabelRange { start_page: page - 1, style, prefix, start_num: first as u32 });
+                }
+                let n = ranges.len();
+                self.apply(Op::SetPageLabels { ranges })?;
+                Ok(json!({"ranges": n}))
+            }
+            "set_viewer" => {
+                let direction = self.str("direction").map(|d| match d.trim().to_ascii_lowercase().as_str() {
+                    "l2r" => "L2R".to_string(),
+                    "r2l" => "R2L".to_string(),
+                    other => other.to_string(),
+                });
+                let settings = ViewerSettings {
+                    page_mode: self.str("page_mode").map(str::to_string),
+                    page_layout: self.str("page_layout").map(str::to_string),
+                    direction,
+                    display_doc_title: self.bool("display_doc_title"),
+                    hide_toolbar: self.bool("hide_toolbar"),
+                    hide_menubar: self.bool("hide_menubar"),
+                    hide_window_ui: self.bool("hide_window_ui"),
+                    fit_window: self.bool("fit_window"),
+                    center_window: self.bool("center_window"),
+                };
+                let action = if self.bool("clear_open_action").unwrap_or(false) {
+                    Some(OpenAction::Clear)
+                } else if let Some(uri) = self.str("open_uri") {
+                    Some(OpenAction::Uri(uri.to_string()))
+                } else if let Some(name) = self.str("open_dest") {
+                    Some(OpenAction::GoToNamed(name.to_string()))
+                } else if self.a.get("open_page").is_some() {
+                    let page = self.page("open_page", "set_viewer")?;
+                    let fit = fit_arg(self.a.get("open_fit"), None, self.a.get("open_top"), self.a.get("open_zoom"))?;
+                    Some(OpenAction::GoTo { page, fit })
+                } else {
+                    None
+                };
+                if settings.is_empty() && action.is_none() {
+                    return Err("set_viewer needs a viewer setting or an open action".into());
+                }
+                if let Some(action) = action {
+                    self.apply(Op::SetOpenAction { action })?;
+                }
+                if !settings.is_empty() {
+                    self.apply(Op::SetViewerSettings { settings })?;
+                }
+                Ok(json!({"viewer": true}))
+            }            _ => unreachable!(),
         }
     }
 
@@ -1862,6 +2100,46 @@ impl Run<'_> {
 // ---- Values ----
 
 /// `1-3,5`, `4-` or `all` as 0-based pages under `n`.
+/// A usage state given as a boolean or "on"/"off"/"clear": none leaves it, clear removes it.
+fn state_arg(v: Option<&Value>, what: &str) -> Result<Option<Option<bool>>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(Some(*b))),
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" => Ok(Some(Some(true))),
+            "off" | "false" => Ok(Some(Some(false))),
+            "clear" => Ok(Some(None)),
+            _ => Err(format!("{what} is on, off or clear")),
+        },
+        _ => Err(format!("{what} is on, off or clear")),
+    }
+}
+
+/// A usage state for a new layer: on or off, or left out.
+fn state_on_off(v: Option<&Value>, what: &str) -> Result<Option<bool>, String> {
+    match state_arg(v, what)? {
+        Some(Some(b)) => Ok(Some(b)),
+        Some(None) => Err(format!("{what} is on or off here")),
+        None => Ok(None),
+    }
+}
+/// A destination's fit, from `fit` and its coordinates.
+fn fit_arg(fit: Option<&Value>, left: Option<&Value>, top: Option<&Value>, zoom: Option<&Value>) -> Result<CatalogFit, String> {
+    let num = |v: Option<&Value>| v.and_then(Value::as_f64);
+    let name = fit.and_then(Value::as_str).unwrap_or("fit").to_ascii_lowercase();
+    let (left, top, zoom) = (num(left), num(top), num(zoom));
+    if zoom.is_some_and(|z| z <= 0.0) {
+        return Err("zoom is above 0 (1 is 100%)".into());
+    }
+    Ok(match name.as_str() {
+        "xyz" => CatalogFit::Xyz { left, top, zoom },
+        "fit" => CatalogFit::Fit,
+        "fith" => CatalogFit::FitH { top },
+        "fitv" => CatalogFit::FitV { left },
+        "fitb" => CatalogFit::FitB,
+        other => return Err(format!("fit is xyz, fit, fith, fitv or fitb, not {other}")),
+    })
+}
 pub fn parse_pages(spec: &str, n: usize) -> Result<Vec<usize>, String> {
     if spec.trim().eq_ignore_ascii_case("all") {
         return Ok((0..n).collect());

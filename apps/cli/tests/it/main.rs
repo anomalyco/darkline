@@ -3,6 +3,7 @@
 
 mod common;
 mod author_content;
+mod author_document;
 mod author_forms;
 mod author_links_annots;
 mod cli;

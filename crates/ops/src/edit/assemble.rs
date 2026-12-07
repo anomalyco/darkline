@@ -248,6 +248,8 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     let pages_root = c.add(Obj::Null);
     let mut kids = Vec::new();
     let mut first_page_of: HashMap<usize, Ref> = HashMap::new();
+    // Source page -> the output page showing it first (destinations and the open action).
+    let mut out_of: HashMap<Ref, Ref> = HashMap::new();
     let mut emitted: HashSet<Ref> = HashSet::new();
     let mut dup_widgets = false;
     let mut heads: HashMap<Ref, Ref> = HashMap::new();
@@ -283,6 +285,10 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             pd.set("Rotate", Obj::Int(rot.rem_euclid(360) as i64));
         }
         let me = if first { src_page } else { c.add(Obj::Null) };
+        out_of.entry(orig).or_insert(me);
+        if first {
+            out_of.insert(src_page, me);
+        }
         let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
         let mut list = Vec::new();
         for a in annots {
@@ -446,8 +452,10 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         }
     }
 
-    // Layers.
-    let (mut ocgs, mut off, mut order) = (Vec::new(), Vec::new(), Vec::new());
+    // Layers, with the default configuration that hides what /OFF names (a renderer reads no
+    // visibility without it). Each group keeps its own /Usage.
+    let (mut ocgs, mut on, mut off, mut locked, mut order) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut base_state: Option<Vec<u8>> = None;
     for cat in &cats {
         let Some(Obj::Dict(ocp)) = d.dget(cat, b"OCProperties") else { continue };
         if let Some(Obj::Array(g)) = d.dget(&ocp, b"OCGs") {
@@ -458,17 +466,38 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             }
         }
         if let Some(Obj::Dict(dd)) = d.dget(&ocp, b"D") {
-            if let Some(Obj::Array(a)) = d.dget(&dd, b"OFF") {
-                off.extend(a);
+            if let Some(n) = dd.name(b"BaseState") {
+                base_state.get_or_insert_with(|| n.to_vec());
             }
-            if let Some(Obj::Array(a)) = d.dget(&dd, b"Order") {
-                order.extend(a);
+            for (key, to) in [(b"ON".as_slice(), &mut on), (b"OFF", &mut off), (b"Locked", &mut locked), (b"Order", &mut order)] {
+                if let Some(Obj::Array(a)) = d.dget(&dd, key) {
+                    to.extend(a);
+                }
             }
         }
     }
     if !ocgs.is_empty() {
+        let unique = |v: &mut Vec<Obj>| {
+            let mut seen = Vec::new();
+            v.retain(|o| {
+                if seen.contains(o) {
+                    false
+                } else {
+                    seen.push(o.clone());
+                    true
+                }
+            });
+        };
+        for v in [&mut on, &mut off, &mut locked, &mut order] {
+            unique(v);
+        }
         let mut dd = Dict::new();
+        dd.set("BaseState", Obj::Name(base_state.unwrap_or_else(|| b"ON".to_vec())));
+        dd.set("ON", Obj::Array(on));
         dd.set("OFF", Obj::Array(off));
+        if !locked.is_empty() {
+            dd.set("Locked", Obj::Array(locked));
+        }
         if !order.is_empty() {
             dd.set("Order", Obj::Array(order));
         }
@@ -479,8 +508,8 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     }
 
     // Attachments.
+    let mut embedded: Vec<(Vec<u8>, Obj)> = Vec::new();
     if o.attachments {
-        let mut entries: Vec<(Vec<u8>, Obj)> = Vec::new();
         for cat in &cats {
             let Some(Obj::Dict(n)) = d.dget(cat, b"Names") else { continue };
             let Some(tree) = n.get(b"EmbeddedFiles") else { continue };
@@ -489,26 +518,85 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             for (k, val) in v {
                 let mut key = k.clone();
                 let mut i = 2;
-                while entries.iter().any(|(e, _)| *e == key) {
+                while embedded.iter().any(|(e, _)| *e == key) {
                     key = [k.as_slice(), format!(" ({i})").as_bytes()].concat();
                     i += 1;
                 }
-                entries.push((key, val));
+                embedded.push((key, val));
             }
-        }
-        if !entries.is_empty() {
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            let arr: Vec<Obj> = entries.into_iter().flat_map(|(k, v)| [Obj::Str(k), v]).collect();
-            let mut tree = Dict::new();
-            tree.set("Names", Obj::Array(arr));
-            let mut names = Dict::new();
-            names.set("EmbeddedFiles", Obj::Dict(tree));
-            catalog.set("Names", Obj::Dict(names));
         }
     }
 
-    // Metadata and viewer settings from one source.
     let m = o.metadata_from.min(d.sources.len() - 1);
+
+    // Page labels: each kept page's own label, the runs of pages kept together kept so.
+    let per_source: Vec<Vec<LabelRange>> = cats.iter().map(|cat| label_ranges(d, cat)).collect();
+    let mut label_entries: Vec<(i64, Obj)> = Vec::new();
+    let mut current: Option<LabelGroup> = None;
+    for (i, p) in picks.iter().enumerate() {
+        let label = per_source.get(p.source).and_then(|r| label_at(r, p.page));
+        match (label, &mut current) {
+            (Some((style, prefix, num)), Some(cur)) if cur.1 == style && cur.2 == prefix && cur.4 == num => cur.4 += 1,
+            (Some((style, prefix, num)), _) => {
+                flush_label(&mut label_entries, &mut current);
+                current = Some((i, style, prefix, num, num + 1));
+            }
+            (None, _) => flush_label(&mut label_entries, &mut current),
+        }
+    }
+    flush_label(&mut label_entries, &mut current);
+    if let Some((first, _)) = label_entries.first()
+        && *first > 0
+    {
+        // ISO 32000-1 12.4.2: the tree must start at page 0.
+        let mut sd = Dict::new();
+        sd.set("S", Obj::name(b"D"));
+        label_entries.insert(0, (0, Obj::Dict(sd)));
+    }
+    if !label_entries.is_empty() {
+        let root = crate::pdf::trees::build_number_tree(label_entries, &mut |o| c.add(o));
+        catalog.set("PageLabels", root);
+    }
+
+    // The open action, its page remapped (or dropped when that page isn't kept).
+    if let Some(action) = cats[m].get(b"OpenAction").and_then(|o| remap_open_action(&mut c, m, o, &out_of)) {
+        catalog.set("OpenAction", action);
+    }
+
+    // Named destinations, their pages remapped, kept beside the embedded files.
+    let mut dest_entries: Vec<(Vec<u8>, Obj)> = Vec::new();
+    for s in 0..d.sources.len() {
+        let mut raw: Vec<(Vec<u8>, Obj)> = Vec::new();
+        if let Some(names) = d.dget(&cats[s], b"Names").and_then(|o| o.as_dict().cloned())
+            && let Some(tree) = names.get(b"Dests")
+        {
+            raw.extend(crate::pdf::trees::read_name_tree_obj(d, tree));
+        }
+        if let Some(legacy) = d.dget(&cats[s], b"Dests").and_then(|o| o.as_dict().cloned()) {
+            raw.extend(legacy.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        for (key, value) in raw {
+            if dest_entries.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let Some(mapped) = remap_dest(&mut c, s, &value, &out_of) else { continue };
+            dest_entries.push((key, Obj::Array(mapped)));
+        }
+    }
+
+    if !embedded.is_empty() || !dest_entries.is_empty() {
+        let mut names = Dict::new();
+        if !embedded.is_empty() {
+            let root = crate::pdf::trees::build_name_tree(embedded, &mut |o| c.add(o));
+            names.set("EmbeddedFiles", root);
+        }
+        if !dest_entries.is_empty() {
+            let root = crate::pdf::trees::build_name_tree(dest_entries, &mut |o| c.add(o));
+            names.set("Dests", root);
+        }
+        catalog.set("Names", Obj::Dict(names));
+    }
+    // Metadata and viewer settings from one source.
     if cats.iter().any(|c| c.has(b"StructTreeRoot")) {
         warnings.push("the structure tree (tags for accessibility) is not carried over".into());
     }
@@ -525,4 +613,87 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     let info = if m == 0 { d.info_ref() } else { d.sources[m].trailer.info };
     let root = c.add(Obj::Dict(catalog));
     Ok(Plan { objs: c.objs, drop, root, info, warnings })
+}
+
+/// A run of output pages with one label: where it starts, its style and prefix, its first
+/// number, and the number the next page of the run takes.
+type LabelGroup = (usize, Option<Vec<u8>>, Vec<u8>, i64, i64);
+
+/// A page label range as read from a source's number tree.
+struct LabelRange {
+    start: i64,
+    style: Option<Vec<u8>>,
+    prefix: Vec<u8>,
+    start_num: i64,
+}
+
+fn label_ranges(d: &EditDoc, cat: &Dict) -> Vec<LabelRange> {
+    let Some(tree) = cat.get(b"PageLabels") else { return Vec::new() };
+    let entries = crate::pdf::trees::read_number_tree_obj(d, tree);
+    let mut map = std::collections::BTreeMap::new();
+    for (start, value) in entries {
+        let Some(v) = d.resolve(&value).as_dict().cloned() else { continue };
+        let style = v.name(b"S").map(|n| n.to_vec());
+        let prefix = match v.get(b"P") {
+            Some(Obj::Str(p)) => p.clone(),
+            _ => Vec::new(),
+        };
+        let start_num = v.get(b"St").and_then(|o| d.resolve(o).as_f64()).map(|n| n.max(1.0) as i64).unwrap_or(1);
+        map.insert(start, LabelRange { start, style, prefix, start_num });
+    }
+    map.into_values().collect()
+}
+
+/// The label of a source page: its style, prefix and number, or `None` before the first range.
+fn label_at(ranges: &[LabelRange], page: usize) -> Option<(Option<Vec<u8>>, Vec<u8>, i64)> {
+    let r = ranges.iter().rev().find(|r| r.start <= page as i64)?;
+    Some((r.style.clone(), r.prefix.clone(), r.start_num + (page as i64 - r.start)))
+}
+
+fn flush_label(entries: &mut Vec<(i64, Obj)>, cur: &mut Option<LabelGroup>) {
+    let Some((start, style, prefix, num, _)) = cur.take() else { return };
+    let mut sd = Dict::new();
+    if let Some(s) = style {
+        sd.set("S", Obj::name(&s));
+    }
+    if !prefix.is_empty() {
+        sd.set("P", Obj::Str(prefix));
+    }
+    if num != 1 {
+        sd.set("St", Obj::Int(num));
+    }
+    entries.push((start as i64, Obj::Dict(sd)));
+}
+
+/// A destination array with its page replaced by the output page showing that source page.
+fn remap_dest(c: &mut Ctx, s: usize, dest: &Obj, out_of: &HashMap<Ref, Ref>) -> Option<Vec<Obj>> {
+    let mut e = c.explicit(s, dest, 0)?;
+    let page = match e.first()? {
+        Obj::Ref(r) => *r,
+        Obj::Int(i) if *i >= 0 => *c.d.source_pages(s).get(*i as usize)?,
+        _ => return None,
+    };
+    let to = *out_of.get(&page)?;
+    e[0] = Obj::Ref(to);
+    Some(e)
+}
+
+/// The open action with its page remapped; `None` drops it (its page isn't kept).
+fn remap_open_action(c: &mut Ctx, s: usize, o: &Obj, out_of: &HashMap<Ref, Ref>) -> Option<Obj> {
+    match c.d.resolve(o) {
+        Obj::Dict(a) => {
+            if a.name(b"S") == Some(b"GoTo") {
+                let target = a.get(b"D")?;
+                let e = remap_dest(c, s, target, out_of)?;
+                let mut na = a.clone();
+                na.set("D", Obj::Array(e));
+                Some(Obj::Dict(na))
+            } else {
+                Some(Obj::Dict(a))
+            }
+        }
+        Obj::Array(a) => remap_dest(c, s, &Obj::Array(a), out_of).map(Obj::Array),
+        Obj::Str(_) | Obj::Name(_) => remap_dest(c, s, o, out_of).map(Obj::Array),
+        other => Some(other),
+    }
 }

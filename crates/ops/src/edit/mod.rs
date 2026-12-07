@@ -2,7 +2,8 @@
 //!
 //! - Page operations ([`Op::SetPages`]) pick, reorder, duplicate and combine pages of one or more
 //!   documents; saving writes only the objects the kept pages reach and carries the outline,
-//!   links, form fields, layers and attachments across.
+//!   links, form fields, layers, attachments, named destinations, page labels and the open
+//!   action across.
 //! - Object operations (rotate, crop, metadata, stamp, redact, replace images) change a few
 //!   objects; an incremental save appends just those.
 //! - Authoring ([`Op::InsertBlank`], [`Op::Draw`], [`Op::AddText`], [`Op::AddImage`]): blank
@@ -17,7 +18,9 @@
 
 pub mod annots;
 pub mod assemble;
+pub mod attachments;
 pub mod blank;
+pub mod catalog;
 pub mod compress;
 pub mod content;
 pub mod crop;
@@ -28,6 +31,7 @@ pub mod form_author;
 pub mod forms;
 pub(crate) mod images;
 pub mod journal;
+pub mod layers;
 pub mod links;
 pub mod ops;
 pub mod outline;
@@ -60,7 +64,7 @@ pub use redact::{RedactImage, RedactReport};
 pub use scan::{LayerWord, ScanColour, ScanEncoding, ScanPage, scans_to_pdf};
 pub use stamp::{Anchor, Numbering, StampFont, StampSpec, number_labels, stamp_labels};
 
-use crate::pdf::{Obj, Ref};
+use crate::pdf::{Dict, Obj, Ref};
 use crate::util::Bytes;
 use kurbo::Affine;
 use reader_core::Result;
@@ -153,6 +157,54 @@ pub(crate) fn rect_of(doc: &EditDoc, o: &Obj) -> Option<[f64; 4]> {
 pub(crate) fn real(v: f64) -> Obj {
     let r = (v * 1000.0).round() / 1000.0;
     Obj::from(r)
+}
+
+/// A catalog and the object it lives in, to change.
+pub(crate) fn catalog_of(d: &EditDoc) -> Result<(Ref, Dict)> {
+    let root = d.root().ok_or_else(|| crate::util::invalid("the document has no catalog"))?;
+    Ok((root, d.get_dict(root).unwrap_or_default()))
+}
+
+/// A dictionary entry of `parent`, for changing: the object it lives in when it is an indirect
+/// object (the writer keeps one entry for a dictionary pages share), else `None` and the value.
+pub(crate) fn sub_dict(d: &EditDoc, parent: &Dict, key: &[u8]) -> (Option<Ref>, Dict) {
+    match parent.get(key) {
+        Some(Obj::Ref(r)) => (Some(*r), d.get_dict(*r).unwrap_or_default()),
+        Some(Obj::Dict(x)) => (None, x.clone()),
+        _ => (None, Dict::new()),
+    }
+}
+
+/// Put a dictionary back where `sub_dict` read it.
+pub(crate) fn put_sub(d: &mut EditDoc, parent: &mut Dict, key: &[u8], reference: Option<Ref>, dict: Dict) {
+    match reference {
+        Some(r) => d.set(r, Obj::Dict(dict)),
+        None => parent.set(key, Obj::Dict(dict)),
+    }
+}
+/// A child tree of `/Catalog /Names` (`Dests`, `EmbeddedFiles`...), as its entries.
+pub(crate) fn names_child(d: &EditDoc, cat: &Dict, key: &[u8]) -> Vec<(Vec<u8>, Obj)> {
+    let Some(names) = d.dget(cat, b"Names").and_then(|o| o.as_dict().cloned()) else { return Vec::new() };
+    match names.get(key) {
+        Some(o) => crate::pdf::trees::read_name_tree_obj(d, o),
+        None => Vec::new(),
+    }
+}
+
+/// Put a child tree of `/Catalog /Names` back, leaving its other children (and entries) alone.
+pub(crate) fn put_names_child(d: &mut EditDoc, cat: &mut Dict, key: &[u8], entries: Vec<(Vec<u8>, Obj)>) {
+    let (names_ref, mut names) = sub_dict(d, cat, b"Names");
+    if entries.is_empty() {
+        names.remove(key);
+    } else {
+        let root = crate::pdf::trees::write_name_tree(d, entries);
+        names.set(key, Obj::Ref(root));
+    }
+    if names.0.is_empty() {
+        cat.remove(b"Names");
+    } else {
+        put_sub(d, cat, b"Names", names_ref, names);
+    }
 }
 
 pub(crate) fn rect_obj(r: [f64; 4]) -> Obj {

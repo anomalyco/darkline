@@ -50,6 +50,9 @@ pub struct Layer {
     pub intent: Vec<String>,
     /// 1-based pages that draw content in it.
     pub pages: Vec<usize>,
+    /// Position in the default configuration's /Order, from 0 (absent when it isn't listed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<usize>,
     /// Print and export overrides from `/Usage`, when present: `print` and `export` as `ON`/`OFF`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub usage: BTreeMap<String, String>,
@@ -234,6 +237,7 @@ impl Inspector {
                 locked: locked.contains(&id),
                 intent,
                 pages: vec![],
+                order: None,
                 usage,
             });
         }
@@ -266,7 +270,30 @@ impl Inspector {
                 }
             }
         }
+        if let Some(arr) = config.as_ref().and_then(|c| c.get::<Array<'_>>(b"Order")) {
+            let mut ids = Vec::new();
+            order_ids(&arr, &mut ids, 0);
+            for (pos, id) in ids.iter().enumerate() {
+                if let Some(&i) = index.get(id) {
+                    layers[i].order = Some(pos);
+                }
+            }
+        }
         layers
+    }
+}
+
+/// The groups an /Order array names, in order; it may nest arrays into groups.
+fn order_ids(arr: &Array<'_>, out: &mut Vec<ObjectIdentifier>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    for m in arr.raw_iter() {
+        match m {
+            MaybeRef::Ref(r) => out.push(ObjectIdentifier::from(r)),
+            MaybeRef::NotRef(Object::Array(a)) => order_ids(&a, out, depth + 1),
+            _ => {}
+        }
     }
 }
 

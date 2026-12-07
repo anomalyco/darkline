@@ -37,6 +37,8 @@ pub const META: &[CmdMeta] = &[
     m("blocks", "inspect", false, false, &["blocks"]),
     m("images", "inspect", true, false, &["images"]),
     m("layers", "inspect", false, false, &["layers"]),
+    m("destinations", "inspect", false, false, &["destinations"]),
+    m("labels", "inspect", false, false, &["labels"]),
     m("text", "text", false, true, &["text"]),
     m("words", "text", false, true, &["words"]),
     m("export", "text", true, false, &["export"]),
@@ -60,6 +62,11 @@ pub const META: &[CmdMeta] = &[
     m("repair", "transform", true, false, &["repair"]),
     m("encrypt", "transform", true, false, &["write"]),
     m("metadata", "transform", true, false, &["metadata", "write"]),
+    m("layer", "transform", true, false, &["write"]),
+    m("attach", "transform", true, false, &["write"]),
+    m("dest", "transform", true, false, &["write"]),
+    m("page-labels", "transform", true, false, &["write"]),
+    m("viewer", "transform", true, false, &["write"]),
     m("stamp", "transform", true, false, &["write"]),
     m("number", "transform", true, false, &["write"]),
     m("link", "transform", true, false, &["write"]),
@@ -109,6 +116,8 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "runs" => schema_for!(cmd::inspect::RunsDoc),
         "blocks" => schema_for!(cmd::inspect::BlocksDoc),
         "layers" => schema_for!(cmd::inspect::LayersDoc),
+        "destinations" => schema_for!(cmd::inspect::DestinationsDoc),
+        "labels" => schema_for!(cmd::inspect::LabelsDoc),
         "images" => schema_for!(cmd::images::ImagesDoc),
         "text" => schema_for!(cmd::text::PageText),
         "words" => schema_for!(cmd::text::PageWords),
@@ -145,7 +154,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "outline", "links", "annotations", "forms", "attachments", "fonts", "runs", "blocks", "layers", "images", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
+    "info", "outline", "links", "annotations", "forms", "attachments", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
     "textdiff", "write", "repair", "metadata", "bookmarks", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
 ];
 

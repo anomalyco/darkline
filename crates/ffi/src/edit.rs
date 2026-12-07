@@ -450,7 +450,12 @@ impl Session {
             // and hidden text are looked for on every page.
             Op::Redact { areas, images, terms, remove_hidden, .. } if images.is_empty() && terms.is_empty() && !remove_hidden => pages(areas.iter().map(|(p, _)| *p).collect()),
             Op::Redact { .. } | Op::SetPages { .. } | Op::InsertImages { .. } | Op::InsertScans { .. } | Op::ReplaceImages(_) => every(),
-            Op::SetMetadata { .. } | Op::SetOutline { .. } => Vec::new(),
+            // A layer's visibility changes every page that draws it, and an attachment's removal
+            // whichever page held its icon.
+            Op::AddLayer { .. } | Op::EditLayer { .. } | Op::DeleteLayer { .. } | Op::SetLayerOrder { .. } | Op::RemoveAttachment { .. } => every(),
+            Op::AssignContentLayer { page, .. } => vec![whole(*page)],
+            Op::AddAttachment { spec } => spec.page.map(whole).into_iter().collect(),
+            Op::SetMetadata { .. } | Op::SetOutline { .. } | Op::SetDests { .. } | Op::DeleteDests { .. } | Op::SetPageLabels { .. } | Op::SetOpenAction { .. } | Op::SetViewerSettings { .. } => Vec::new(),
         }
     }
 

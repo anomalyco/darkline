@@ -70,8 +70,12 @@ pub enum Command {
     Blocks(cmd::inspect::BlocksArgs),
     /// Images with placement boxes and effective DPI; --extract DIR saves them (original encoding or PNG).
     Images(cmd::images::ImagesArgs),
-    /// Optional content groups (layers): name, default visibility, pages.
+    /// Optional content groups (layers): name, default visibility, lock, print and export state, order, pages.
     Layers(cmd::inspect::LayersArgs),
+    /// Named destinations: name, target page, fit and top.
+    Destinations(cmd::inspect::DestinationsArgs),
+    /// Page labels: the ranges, and every page's rendered label.
+    Labels(cmd::inspect::LabelsArgs),
     // Text
     /// Text per page: plain, Markdown, JSON (lines and words with boxes) or hOCR; --layout keeps the page's columns.
     Text(cmd::text::TextArgs),
@@ -123,6 +127,16 @@ pub enum Command {
     Encrypt(cmd::edit::EncryptArgs),
     /// Read or change document metadata (title, author, dates...).
     Metadata(cmd::edit::MetadataArgs),
+    /// Layers (optional content groups): add, change, remove, or put a page's content in one.
+    Layer(cmd::document::LayerArgs),
+    /// Embedded files: embed one in the document or as a page's paperclip, or remove one.
+    Attach(cmd::document::AttachArgs),
+    /// Named destinations: add one, or remove them.
+    Dest(cmd::document::DestArgs),
+    /// Page labels: number pages with a style, a prefix and a starting number.
+    PageLabels(cmd::document::PageLabelsArgs),
+    /// The opening view: open action, page mode and layout, and viewer preferences.
+    Viewer(cmd::document::ViewerArgs),
     /// Stamp text on pages (watermark, header, footer) with position, size, colour, opacity, rotation.
     #[command(visible_alias = "watermark")]
     Stamp(cmd::stamp::StampArgs),
@@ -176,6 +190,8 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Blocks(a) => cmd::inspect::blocks(a, g),
         Command::Images(a) => cmd::images::run(a, g),
         Command::Layers(a) => cmd::inspect::layers(a, g),
+        Command::Destinations(a) => cmd::inspect::destinations(a, g),
+        Command::Labels(a) => cmd::inspect::labels(a, g),
         Command::Text(a) => cmd::text::run(a, g),
         Command::Words(a) => cmd::text::words(a, g),
         Command::Export(a) => cmd::export::run(a, g),
@@ -200,6 +216,11 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Repair(a) => cmd::repair::run(a, g),
         Command::Encrypt(a) => cmd::edit::encrypt(a, g),
         Command::Metadata(a) => cmd::edit::metadata(a, g),
+        Command::Layer(a) => cmd::document::layer(a, g),
+        Command::Attach(a) => cmd::document::attach(a, g),
+        Command::Dest(a) => cmd::document::dest(a, g),
+        Command::PageLabels(a) => cmd::document::page_labels(a, g),
+        Command::Viewer(a) => cmd::document::viewer(a, g),
         Command::Stamp(a) => cmd::stamp::stamp(a, g),
         Command::Number(a) => cmd::stamp::number(a, g),
         Command::Link(a) => cmd::annotate::link(a, g),

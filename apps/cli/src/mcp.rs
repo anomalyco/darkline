@@ -46,8 +46,9 @@ const AS_DOCUMENT_TOOLS: &[&str] = &[
     "pages", "rotate", "crop", "resize", "metadata", "stamp", "number", "edit-image", "redact", "export", "form", "link", "annotate",
     // content's draw, add_text and add_image.
     "draw", "add-text", "add-image",
-    // content's text_runs, edit_text and images; document's info, outline, attachments and ocr.
-    "runs", "edit-text", "images", "info", "outline", "attachments", "ocr",
+    // content's text_runs, edit_text and images; document's info, outline, attachments, ocr,
+    // layers, destinations, page labels and viewer settings.
+    "runs", "edit-text", "images", "info", "outline", "attachments", "ocr", "layer", "attach", "dest", "page-labels", "viewer",
 ];
 /// Standard input is the protocol here: a password comes from a file (`password_file`).
 /// Worker threads are the server's to set (`mcp --threads`), not each call's.

@@ -1,0 +1,305 @@
+//! The structure commands end to end: layers, attachments, named destinations, page labels, the
+//! opening view, what page assembly keeps of them, and the same over MCP.
+
+use crate::common::*;
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+/// Non-white pixels of a rendered page.
+fn ink(path: &Path) -> usize {
+    let file = std::fs::File::open(path).unwrap();
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("a frame buffer")];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let bpp = match info.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Indexed => return 1,
+    };
+    (0..(info.width as usize * info.height as usize)).filter(|i| buf[i * bpp] < 200).count()
+}
+
+fn layers(file: &str) -> Vec<Value> {
+    json(&["layers", file])["layers"].as_array().cloned().unwrap_or_default()
+}
+
+fn layer<'a>(list: &'a [Value], name: &str) -> &'a Value {
+    list.iter().find(|l| l["name"] == name).unwrap_or_else(|| panic!("no layer {name}: {list:?}"))
+}
+
+/// A layer hides what a page draws in it, and showing it brings the content back.
+#[test]
+fn a_hidden_layer_hides_a_pages_content() {
+    let d = tmp("author-layer");
+    let f = fixture(&d);
+    let (l1, l2, l3, l4) = (d.join("l1.pdf"), d.join("l2.pdf"), d.join("l3.pdf"), d.join("l4.pdf"));
+    ok(&["layer", "add", s(&f), "--name", "Shown", "-o", s(&l1)]);
+    let r = json(&["layer", "add", s(&l1), "--name", "Hidden", "--hidden", "--locked", "--print", "off", "-o", s(&l2)]);
+    assert_eq!(r["details"]["visible"], false, "{r}");
+    let list = layers(s(&l2));
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(layer(&list, "Shown")["visible"], true);
+    let hidden = layer(&list, "Hidden");
+    assert_eq!(hidden["visible"], false);
+    assert_eq!(hidden["locked"], true);
+    assert_eq!(hidden["usage"]["print"], "OFF");
+    // Everything page 1 draws goes in the hidden layer: nothing of it is rendered.
+    ok(&["layer", "assign", s(&l2), "-p", "1", "--layer", "Hidden", "-o", s(&l3)]);
+    let hidden_png = d.join("hidden.png");
+    let visible_png = d.join("visible.png");
+    ok(&["render", s(&l3), "-p", "1", "--scale", "1", "-o", s(&hidden_png)]);
+    assert_eq!(ink(&hidden_png), 0, "the hidden layer's content is drawn");
+    ok(&["layer", "edit", s(&l3), "--layer", "Hidden", "--visible", "true", "-o", s(&l4)]);
+    ok(&["render", s(&l4), "-p", "1", "--scale", "1", "-o", s(&visible_png)]);
+    assert!(ink(&visible_png) > 0, "showing the layer drew nothing");
+    // Removing it leaves the document without layers, its content shown.
+    let gone = d.join("l5.pdf");
+    ok(&["layer", "delete", s(&l4), "--layer", "Hidden", "-o", s(&gone)]);
+    assert_eq!(layers(s(&gone)).len(), 1);
+}
+
+/// An embedded file is listed and extracts byte for byte; a page's paperclip too; removing one
+/// takes it (and its icon) away.
+#[test]
+fn attachments_extract_byte_for_byte_and_remove() {
+    let d = tmp("author-attach");
+    let f = fixture(&d);
+    let payload: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+    let file = d.join("data.bin");
+    std::fs::write(&file, &payload).unwrap();
+    let (a1, a2) = (d.join("a1.pdf"), d.join("a2.pdf"));
+    ok(&["attach", "add", s(&f), "--file", s(&file), "--name", "data.bin", "--mime", "application/octet-stream", "--desc", "the data", "--relationship", "Data", "-o", s(&a1)]);
+    ok(&["attach", "add", s(&a1), "--file", s(&file), "--name", "icon.bin", "-p", "1", "--box", "20,20,18,18", "-o", s(&a2)]);
+    let list = json(&["attachments", s(&a2)]);
+    assert_eq!(list["count"], 3, "{list}");
+    let names: Vec<&str> = list["attachments"].as_array().unwrap().iter().map(|a| a["filename"].as_str().unwrap()).collect();
+    assert_eq!(names, ["data.bin", "hello.txt", "icon.bin"], "{list}");
+    assert_eq!(list["attachments"][0]["relationship"], "Data");
+    assert_eq!(list["attachments"][2]["page"], 1);
+    let out = d.join("out");
+    let r = json(&["attachments", s(&a2), "--extract", s(&out)]);
+    assert_eq!(r["extracted"].as_array().unwrap().len(), 3, "{r}");
+    let extracted: Vec<Vec<u8>> = r["extracted"].as_array().unwrap().iter().map(|e| std::fs::read(e["path"].as_str().unwrap()).unwrap()).collect();
+    assert_eq!(extracted, [payload.clone(), b"hi\n".to_vec(), payload.clone()]);
+    let (r1, r2) = (d.join("r1.pdf"), d.join("r2.pdf"));
+    ok(&["attach", "remove", s(&a2), "--name", "data.bin", "-o", s(&r1)]);
+    let left = json(&["attachments", s(&r1)]);
+    assert_eq!(left["count"], 2, "{left}");
+    let names: Vec<&str> = left["attachments"].as_array().unwrap().iter().map(|a| a["filename"].as_str().unwrap()).collect();
+    assert_eq!(names, ["hello.txt", "icon.bin"], "{left}");
+    ok(&["attach", "remove", s(&r1), "--name", "icon.bin", "-o", s(&r2)]);
+    let rest = json(&["attachments", s(&r2)]);
+    assert_eq!(rest["count"], 1, "{rest}");
+    assert_eq!(rest["attachments"][0]["filename"], "hello.txt");
+}
+
+/// Destinations are written sorted by name however they were given, read back, and deleted.
+#[test]
+fn destinations_sort_read_and_delete() {
+    let d = tmp("author-dest");
+    let f = fixture(&d);
+    let (d1, d2) = (d.join("d1.pdf"), d.join("d2.pdf"));
+    ok(&["dest", "add", s(&f), "--name", "Zulu", "-p", "3", "--fit", "fit", "-o", s(&d1)]);
+    ok(&["dest", "add", s(&d1), "--name", "Alpha", "-p", "1", "--fit", "fith", "--top", "100", "-o", s(&d2)]);
+    let r = json(&["destinations", s(&d2)]);
+    let names: Vec<&str> = r["destinations"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Alpha", "Zulu"], "not sorted: {r}");
+    assert_eq!(r["destinations"][0]["page"], 1);
+    assert_eq!(r["destinations"][0]["fit"], "FitH");
+    assert_eq!(r["destinations"][0]["top"], 100.0);
+    assert_eq!(r["destinations"][1]["page"], 3);
+    let gone = d.join("d3.pdf");
+    ok(&["dest", "delete", s(&d2), "--name", "Alpha", "-o", s(&gone)]);
+    let left = json(&["destinations", s(&gone)]);
+    assert_eq!(left["destinations"].as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(left["destinations"][0]["name"], "Zulu");
+}
+
+/// Page labels: a roman range then a decimal one with a prefix, read back page by page; clear
+/// removes them.
+#[test]
+fn page_labels_render_and_clear() {
+    let d = tmp("author-labels");
+    let f = fixture(&d);
+    let (l1, l2) = (d.join("l1.pdf"), d.join("l2.pdf"));
+    ok(&["page-labels", "set", s(&f), "--range", "1:r::1", "--range", "3:D:Ch-:1", "-o", s(&l1)]);
+    let r = json(&["labels", s(&l1)]);
+    let labels: Vec<&str> = r["pages"].as_array().unwrap().iter().map(|p| p["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["i", "ii", "Ch-1"], "{r}");
+    assert_eq!(r["ranges"].as_array().unwrap().len(), 2, "{r}");
+    ok(&["page-labels", "clear", s(&l1), "-o", s(&l2)]);
+    let cleared = json(&["labels", s(&l2)]);
+    assert_eq!(cleared["ranges"].as_array().unwrap().len(), 0, "{cleared}");
+    assert_eq!(cleared["pages"].as_array().unwrap().len(), 0, "{cleared}");
+}
+
+/// The open action and the viewer settings are read back by `info`.
+#[test]
+fn viewer_settings_read_back() {
+    let d = tmp("author-viewer");
+    let f = fixture(&d);
+    let out = d.join("v.pdf");
+    let r = json(&[
+        "viewer", "set", s(&f), "--page-mode", "UseOutlines", "--page-layout", "TwoColumnLeft", "--direction", "r2l", "--open-page", "2", "--open-fit", "fith", "--open-top", "100", "--display-doc-title", "true",
+        "-o", s(&out),
+    ]);
+    assert_eq!(r["details"]["open_action"], true, "{r}");
+    let info = json(&["info", s(&out)]);
+    let st = &info["structure"];
+    assert_eq!(st["page_mode"], "UseOutlines", "{st}");
+    assert_eq!(st["page_layout"], "TwoColumnLeft", "{st}");
+    assert_eq!(st["direction"], "R2L", "{st}");
+    let action = &st["open_action"];
+    assert_eq!(action["kind"], "goto", "{action}");
+    assert_eq!(action["dest"]["page"], 2, "{action}");
+    assert_eq!(action["dest"]["fit"], "FitH", "{action}");
+    assert_eq!(action["dest"]["y"], 100.0, "{action}");
+}
+
+/// Page assembly keeps the catalog's structure, with the pages it names remapped.
+#[test]
+fn page_assembly_keeps_layers_destinations_labels_and_open_action() {
+    let d = tmp("author-assemble");
+    let f = fixture(&d);
+    let file = d.join("note.txt");
+    std::fs::write(&file, b"kept").unwrap();
+    let mut cur = f.clone();
+    for (i, args) in [
+        vec!["layer", "add"],
+        vec!["attach", "add"],
+        vec!["dest", "add"],
+        vec!["page-labels", "set"],
+        vec!["viewer", "set"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = d.join(format!("s{i}.pdf"));
+        let mut a = vec![args[0], args[1], s(&cur)];
+        a.extend_from_slice(&args[2..]);
+        let tail: Vec<String> = match args[0] {
+            "layer" => vec!["--name".into(), "Hidden".into(), "--hidden".into(), "--locked".into(), "--print".into(), "off".into()],
+            "attach" => vec!["--file".into(), file.display().to_string()],
+            "dest" => vec!["--name".into(), "Zulu".into(), "-p".into(), "2".into(), "--fit".into(), "fit".into()],
+            "page-labels" => vec!["--range".into(), "1:r::1".into()],
+            _ => vec!["--page-mode".into(), "UseThumbs".into(), "--open-page".into(), "2".into()],
+        };
+        let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
+        a.extend(tail);
+        a.extend(["-o", s(&out)]);
+        ok(&a);
+        cur = out;
+    }
+    let out = d.join("asm.pdf");
+    ok(&["pages", s(&cur), "--reverse", "-o", s(&out)]);
+    let list = layers(s(&out));
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(layer(&list, "Hidden")["visible"], false, "the layer's visibility went");
+    assert_eq!(layer(&list, "Hidden")["locked"], true, "the layer's lock went");
+    assert_eq!(layer(&list, "Hidden")["usage"]["print"], "OFF", "the layer's print state went");
+    let dests = json(&["destinations", s(&out)]);
+    assert_eq!(dests["destinations"][0]["name"], "Zulu", "{dests}");
+    assert_eq!(dests["destinations"][0]["page"], 2, "the destination's page wasn't remapped: {dests}");
+    let labels = json(&["labels", s(&out)]);
+    let pages: Vec<&str> = labels["pages"].as_array().unwrap().iter().map(|p| p["label"].as_str().unwrap()).collect();
+    assert_eq!(pages, ["iii", "ii", "i"], "labels weren't remapped: {labels}");
+    let atts = json(&["attachments", s(&out)]);
+    assert_eq!(atts["count"], 2, "the attachment went: {atts}");
+    let info = json(&["info", s(&out)]);
+    let action = &info["structure"]["open_action"];
+    assert_eq!(action["dest"]["page"], 2, "the open action's page wasn't remapped: {action}");
+}
+
+/// Every structure command keeps an encrypted input encrypted, with its password.
+#[test]
+fn structure_edits_keep_encryption() {
+    let d = tmp("author-doc-encrypted");
+    let f = fixture(&d);
+    let pw = password_file(&d, "pw");
+    let enc = d.join("enc.pdf");
+    ok(&["encrypt", s(&f), "--user-password-file", &pw, "--owner-password-file", &pw, "-o", s(&enc)]);
+    let file = d.join("note.txt");
+    std::fs::write(&file, b"secret").unwrap();
+    let note = file.display().to_string();
+    let commands: [&[&str]; 5] = [
+        &["layer", "add", "--name", "L"],
+        &["attach", "add", "--file", &note],
+        &["dest", "add", "--name", "D", "-p", "1"],
+        &["page-labels", "set", "--range", "1:D::1"],
+        &["viewer", "set", "--page-mode", "UseNone"],
+    ];
+    for (i, args) in commands.iter().enumerate() {
+        let out = d.join(format!("e{i}.pdf"));
+        let out_s = out.display().to_string();
+        let mut a: Vec<&str> = vec![];
+        a.extend(*args);
+        a.extend([s(&enc), "--password-file", &pw, "-o", &out_s]);
+        ok(&a);
+        assert_eq!(run(&["info", s(&out)]).status.code(), Some(5), "{args:?}: the copy opens without the password");
+        let info = json(&["info", s(&out), "--password-file", &pw]);
+        assert_eq!(info["page_count"], 3, "{args:?}");
+        assert_eq!(info["structure"]["security"]["method"], "AES-256", "{args:?}");
+    }
+}
+
+/// The MCP document tool changes and reads the same structure back.
+#[test]
+fn mcp_document_structure_round_trip() {
+    let d = tmp("author-doc-mcp");
+    let f = fixture(&d);
+    let note = d.join("note.txt");
+    std::fs::write(&note, b"mcp attachment").unwrap();
+    let file = s(&f);
+    let calls = [
+        json!({"file": file, "op": "add_layer", "name": "L", "hidden": true, "in_place": true}),
+        json!({"file": file, "op": "layers"}),
+        json!({"file": file, "op": "add_attachment", "path": s(&note), "in_place": true}),
+        json!({"file": file, "op": "add_attachment", "path": s(&note), "name": "icon.txt", "page": 1, "rect": [20, 20, 38, 38], "in_place": true}),
+        json!({"file": file, "op": "remove_attachment", "name": "note.txt", "in_place": true}),
+        json!({"file": file, "op": "set_destinations", "dests": [{"name": "Zulu", "page": 3, "fit": "fit"}, {"name": "Alpha", "page": 1, "fit": "fith", "top": 90}], "in_place": true}),
+        json!({"file": file, "op": "destinations"}),
+        json!({"file": file, "op": "set_page_labels", "labels": [{"page": 1, "style": "r", "first": 1}], "in_place": true}),
+        json!({"file": file, "op": "page_labels"}),
+        json!({"file": file, "op": "set_viewer", "page_mode": "UseThumbs", "open_page": 2, "open_fit": "fit", "in_place": true}),
+    ];
+    let done: Vec<Value> = calls.iter().map(|arguments| mcp(&d, arguments.clone())).collect();
+    assert_eq!(done[0]["visible"], false, "{}", done[0]);
+    assert_eq!(done[1]["layers"][0]["name"], "L", "{}", done[1]);
+    assert_eq!(done[2]["name"], "note.txt", "{}", done[2]);
+    assert_eq!(done[3]["page"], 1, "{}", done[3]);
+    assert_eq!(done[4]["removed"][0], "note.txt", "{}", done[4]);
+    assert_eq!(done[5]["destinations"], 2, "{}", done[5]);
+    assert_eq!(done[6]["destinations"][0]["name"], "Alpha", "{}", done[6]);
+    assert_eq!(done[7]["ranges"], 1, "{}", done[7]);
+    assert_eq!(done[8]["pages"][0]["label"], "i", "{}", done[8]);
+    assert_eq!(done[9]["viewer"], true, "{}", done[9]);
+    let info = json(&["info", file]);
+    assert_eq!(info["structure"]["page_mode"], "UseThumbs", "{}", info["structure"]);
+    assert_eq!(info["structure"]["open_action"]["dest"]["page"], 2, "{}", info["structure"]);
+    let atts = json(&["attachments", file]);
+    let names: Vec<&str> = atts["attachments"].as_array().unwrap().iter().map(|a| a["filename"].as_str().unwrap()).collect();
+    assert_eq!(names, ["hello.txt", "icon.txt"], "{atts}");
+}
+
+/// One MCP document call, in its own server (a batch's calls may run in any order), answered.
+fn mcp(dir: &Path, arguments: Value) -> Value {
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "document", "arguments": arguments}}).to_string() + "\n";
+    let out = run_stdin(&["mcp", "--root", s(dir)], line.as_bytes());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reply: Value = out
+        .stdout
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).unwrap_or_else(|e| panic!("not JSON ({e}): {}", String::from_utf8_lossy(l))))
+        .find(|v: &Value| v["id"] == 1)
+        .unwrap_or_else(|| panic!("no reply: {}", String::from_utf8_lossy(&out.stdout)));
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    reply["result"]["structuredContent"].clone()
+}
