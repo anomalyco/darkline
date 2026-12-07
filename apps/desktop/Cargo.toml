@@ -60,7 +60,7 @@ reader-i18n = { path = "../../crates/i18n" }
 tracing = "0.1.44"
 reader-render-gpu = { path = "../../crates/render-gpu", optional = true }
 kurbo = "0.13"
-rune = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "hunspell", "metal-backend", "svg", "tooling", "wayland-csd-title"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "tooling", "wayland-csd-title"] }
 # The shell components (src/chrome.rs); no syntax highlighting or Markdown.
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false }
 # The tokens and icons OpenCode (Rune) and Deadbolt use; not its fonts.
@@ -84,6 +84,13 @@ blake3 = { version = "1", default-features = false, features = ["std", "pure"], 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Off in the browser, where app_bg.wasm's size is the download: Hunspell spellchecking (rune-spell's
+# web checker fetches dictionaries the page doesn't ship, so it never marked a word: 180 KiB), and
+# SVG images through resvg (731 KiB; the app's icons, About's wordmark among them, are one colour
+# and draw from Rune's glyph atlas without it).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false, features = ["hunspell", "svg"] }
 
 # The browser: the File and FileSystemFileHandle reads and writes Rune's file handles make are
 # asynchronous, run on the page's microtask queue (src/files/memory.rs). The page's service worker

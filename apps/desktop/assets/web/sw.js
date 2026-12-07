@@ -33,10 +33,16 @@ async function fetched(url, file) {
   for (const cache of ["no-cache", "reload"]) {
     const response = await fetch(url, { cache, credentials: "same-origin" });
     if (!response.ok) throw new Error(`${file.path}: ${response.status} ${response.statusText}`);
+    const kept = response.clone();
     const bytes = await response.arrayBuffer();
-    // A response of its own: not a redirect's (the host sends index.html's address to the
-    // folder's), and the type the build gives it, so app_bg.wasm still streams into the compiler.
     if (hex(await crypto.subtle.digest("SHA-256", bytes)) === file.sha256) {
+      // The network's own response where it is what the build says, so Chromium keeps the code
+      // it compiles from app_bg.wasm beside it in the cache (a response made here has nowhere to:
+      // warm starts 117–135 ms with it, 167–205 ms without, measured in headless Chromium).
+      // Otherwise one of its own: not a redirect's (the host sends index.html's address to the
+      // folder's), and the type the build gives it, so app_bg.wasm still streams into the compiler.
+      const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+      if (!response.redirected && type === file.type.split(";")[0]) return kept;
       return new Response(bytes, { headers: { "content-type": file.type } });
     }
   }

@@ -19,6 +19,10 @@
 <!-- What app_bg.wasm weighs in this build, stamped by scripts/web.sh: the real length of the
      download, which a compressed response's Content-Length (the compressed size) can't give. -->
 <meta name="wasm-bytes" content="%WASM_BYTES%">
+<!-- app.js and every module it imports, stamped by scripts/web.sh: fetched while the page is read
+     rather than one after another once boot.js asks for app.js, so the app's code is in when the
+     download starts arriving (on a 10 Mbit/s line the compile waited 451 ms for them). -->
+%MODULES%
 <style>
 :root { color-scheme: light dark; --bg: #fbfbfa; --ink: #18181b; --dim: #52525b; --accent: #0a7659; --track: rgba(0, 0, 0, .11) }
 @media (prefers-color-scheme: dark) {

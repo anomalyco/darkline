@@ -65,6 +65,7 @@ function pageFor(boot: string): string {
     .replace("%NAME%", name)
     .replace("%ICON%", "data:image/png;base64," + icon)
     .replace("%WASM_BYTES%", String(WASM.length))
+    .replace("%MODULES%", '<link rel="modulepreload" href="./app.js">')
     .replace("%VERSION%", "0.0.0+tear")
     .replace('"./boot.js"', JSON.stringify(boot));
   const left = /%[A-Z_]+%/.exec(page);
@@ -186,7 +187,7 @@ const page = browser<void, never, Snap>({
 });
 
 /** One thing the stand-in service does with the download the page asked it for, or a wait. */
-type Act = { cdn: { call: string; part: "head" | "chunk" | "end" | "cut" | "missing" } } | { env: { kind: "advance"; ms: number } };
+type Act = { cdn: { call: string; part: "head" | "typed" | "chunk" | "end" | "cut" | "missing" } } | { env: { kind: "advance"; ms: number } };
 
 interface State {
   /** The chunks sent so far, and whether the response has started, ended or broken. */
@@ -212,9 +213,10 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
     const out: Choice<Act>[] = [];
     for (const call of w.calls) {
       if (call.service !== "cdn") continue;
-      const cdn = (part: "head" | "chunk" | "end" | "cut" | "missing") => ({ cdn: { call: call.id, part } });
+      const cdn = (part: "head" | "typed" | "chunk" | "end" | "cut" | "missing") => ({ cdn: { call: call.id, part } });
       if (!w.state.started) {
-        out.push(choice(cdn("head"), 8));
+        out.push(choice(cdn("head"), 4));
+        out.push(choice(cdn("typed"), 4));
         out.push(choice(cdn("missing"), 1));
       } else if (w.state.sent < CHUNKS) {
         out.push(choice(cdn("chunk"), 8));
@@ -242,13 +244,15 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
     const { call, part } = action.cdn;
     switch (part) {
       case "head":
+      case "typed":
         w.state.started = true;
-        // Chunked, and deliberately not called application/wasm: the page makes its own Response
-        // of the bytes it counts, so what the download is called on the way doesn't decide
-        // whether it streams into the compiler.
+        // Chunked, and called application/wasm as a build's host calls it (the page hands that
+        // Response on as it came, counting its clone), or not (the page makes a Response of that
+        // type, so what the download is called on the way doesn't decide whether it streams into
+        // the compiler).
         w.services.cdn.reply(call, {
           kind: "send",
-          text: "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+          text: `HTTP/1.1 200 OK\r\ncontent-type: ${part === "typed" ? "application/wasm" : "application/octet-stream"}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n`,
         });
         return;
       case "chunk":

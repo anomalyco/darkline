@@ -3,8 +3,9 @@
 // puts its first frame on screen. Rune's own page is a bare "Loading…", so scripts/web.sh builds
 // with web-build.sh --no-html and writes these two files instead.
 //
-// The download is read as it arrives and handed to wasm-bindgen as a Response of its own, so the
-// browser still compiles the module while it streams and the bytes are counted on the way past.
+// The download is handed to wasm-bindgen as the network's own Response, so the browser compiles
+// the module while it streams and keeps what it compiled for the next start; a copy of it is
+// counted as it arrives.
 
 // DESIGN.md: keep the current view up to 150 ms while the next gets ready; only then show
 // progress, never a flash of placeholders. A warm cache gets further than this before it shows.
@@ -116,28 +117,34 @@ const slowly = setTimeout(() => {
 }, SLOW_START_MS);
 addEventListener("runepresent", present, { once: true });
 
-/** The download, counted on the way past and still a Response, so the browser streams it into
- *  WebAssembly.instantiateStreaming instead of waiting for the whole module. */
+/** The download, still the network's Response, so the browser streams it into
+ *  WebAssembly.instantiateStreaming instead of waiting for the whole module, and keeps the code it
+ *  compiled: Chromium files it under the Response's URL, which a Response made of a stream of
+ *  ours hasn't got, and a start without it compiled the module afresh (warm starts 253 ms rather
+ *  than 150 ms, measured in headless Chromium on Linux). Its clone is what's counted. */
 function counted(response) {
-  if (!response.body || typeof TransformStream !== "function") {
+  if (!response.body) {
     return response.arrayBuffer().then((bytes) => {
       got = bytes.byteLength;
       starting();
       return bytes;
     });
   }
-  const body = response.body.pipeThrough(
-    new TransformStream({
-      transform(chunk, out) {
-        got += chunk.byteLength;
-        soon();
-        out.enqueue(chunk);
-      },
-      flush: starting,
-    }),
-  );
-  // The type the streaming compiler wants, whatever the server called it.
-  return new Response(body, { headers: { "content-type": "application/wasm" } });
+  const reader = response.clone().body.getReader();
+  (async () => {
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      got += part.value.byteLength;
+      soon();
+    }
+    starting();
+  })().catch(() => {
+    // A download cut short: the compile fails too, and says so below.
+  });
+  // The streaming compiler takes only application/wasm. A host that calls it something else
+  // still gets it streamed, as a Response with that type, but not kept.
+  const type = response.headers.get("content-type") ?? "";
+  if (type.split(";")[0].trim().toLowerCase() === "application/wasm") return response;
+  return new Response(response.body, { headers: { "content-type": "application/wasm" } });
 }
 
 // app.js is fetched beside the wasm, not after it. It is awaited below, once the download is in

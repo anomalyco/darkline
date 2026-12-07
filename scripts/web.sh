@@ -66,6 +66,8 @@ page = (web / "index.html").read_text(encoding="utf-8")
 page = page.replace("%NAME%", html.escape(name))
 page = page.replace("%ICON%", "data:image/png;base64," + base64.b64encode(pathlib.Path(icon).read_bytes()).decode())
 page = page.replace("%WASM_BYTES%", str(len(wasm)))
+modules = ["app.js"] + sorted(p.relative_to(out).as_posix() for p in (out / "snippets").rglob("*.js"))
+page = page.replace("%MODULES%", "\n".join(f'<link rel="modulepreload" href="./{html.escape(m)}">' for m in modules))
 manifest = (web / "manifest.webmanifest").read_text(encoding="utf-8").replace("%NAME%", json.dumps(name)[1:-1])
 (out / "manifest.webmanifest").write_text(manifest, encoding="utf-8")
 # The service worker's list (sw.js): every file the page can ask for, as site/build.sh deploys
