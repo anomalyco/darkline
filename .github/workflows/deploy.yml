@@ -87,7 +87,9 @@ jobs:
           key: wasm-bindgen-${{ runner.os }}-${{ steps.bindgen.outputs.version }}
       - name: Build the wasm-bindgen CLI
         if: steps.bindgen-cache.outputs.cache-hit != 'true'
-        run: cargo install wasm-bindgen-cli --version "${{ steps.bindgen.outputs.version }}" --locked
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
       - name: Cache the pinned binaryen
         uses: *cache
         with:
