@@ -620,7 +620,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     body = body.child(tools);
     if let Some(e) = &c.error {
-        body = body.child(text(e.clone()).font(k.ty.small).color(k.c.text_base).wrap().w_full().key("sign-error"));
+        body = body.child(crate::chrome::inline_error("sign-error", e.clone(), k).w_full());
     }
     let foot = row()
         .w_full()

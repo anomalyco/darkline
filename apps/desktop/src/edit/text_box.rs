@@ -4,7 +4,10 @@
 //! as typed the way the saved file will draw it (`annots::text_box_preview`: Helvetica, its
 //! size and colour, at the zoom), over the page drawn without it where it was; a text field
 //! under it, its own text unseen, takes the keys and is what screen readers read. Esc or a click
-//! elsewhere keeps it as one edit, the box picked; a box left empty goes.
+//! elsewhere keeps it as one edit, the box picked; a box left empty goes. Text with a character
+//! no font has can't be kept: the box stays open with what was typed, outlined in the danger
+//! colour with the error under it, checked as it's typed, until it's fixed or Esc closes it as
+//! it was (DESIGN.md: errors).
 
 use crate::app::App;
 use reader_i18n::t;
@@ -52,6 +55,9 @@ pub struct State {
     linger: Option<Linger>,
     /// The page under where a box was drawn, without it (none: it couldn't be drawn).
     under: RefCell<Option<(UnderKey, Option<Rc<Under>>)>>,
+    /// Text that couldn't be set, and the characters no font has (worked out again only when
+    /// the text changes).
+    unset: RefCell<Option<(String, Vec<char>)>>,
 }
 
 /// What the page under a box is drawn for: the shown document, the page, the box's place in its
@@ -95,7 +101,8 @@ struct Linger {
 }
 
 /// `text` set in a box at `rect`, `size` points, in `color`, drawn for zoom `z`; one that can't
-/// be set (a character no font has) keeps the last that could.
+/// be set (a character no font has) keeps the last that could, and notes what it lacks
+/// (`unset`).
 pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, color: [f64; 3], z: f32) -> Option<Rc<Shown>> {
     let ds = s.scale;
     let px = z * ds;
@@ -107,7 +114,13 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, color: [f64; 3], z:
         return Some(d.clone());
     }
     let t0 = rune::time::now();
-    let Ok(p) = annots::text_box_preview(text, rect, size) else { return cache.as_ref().map(|c| c.1.clone()) };
+    let Ok(p) = annots::text_box_preview(text, rect, size) else {
+        let mut unset = s.edit.tb.unset.borrow_mut();
+        if unset.as_ref().is_none_or(|u| u.0 != text) {
+            *unset = Some((text.to_string(), annots::text_box_unset(text)));
+        }
+        return cache.as_ref().map(|c| c.1.clone());
+    };
     // The box the text takes, a little over for glyphs that reach past their advance.
     let snap = |v: f32| (v * ds).floor() / ds;
     let (right, bottom) = ((rect[0] + p.width.max(rect[2] - rect[0])) as f32, (rect[1] + p.height) as f32);
@@ -202,9 +215,11 @@ fn byte_of(text: &str, ci: usize) -> usize {
 // ---- Acting ----
 
 /// A new box on `page`: with the caret at page point `at`, growing with its text, or (`width`)
-/// wrapping at the width dragged from `at`'s x to that one.
+/// wrapping at the width dragged from `at`'s x to that one. Not while the open one can't be kept.
 pub fn place(s: &mut App, page: usize, at: [f64; 2], width: Option<f64>) {
-    commit(s);
+    if !commit(s) {
+        return;
+    }
     let Some(tab) = s.tab() else { return };
     let tab_id = tab.id;
     let (size, color) = (s.edit.mk.size, super::markup::text_box_color(s));
@@ -220,9 +235,12 @@ pub fn place(s: &mut App, page: usize, at: [f64; 2], width: Option<f64>) {
 }
 
 /// Type in picked text box `annot` of `page` again, the caret at page point `at` (none: at its
-/// end). False when it isn't one this app can type in.
+/// end). False when it isn't one this app can type in; true, doing nothing, while the open one
+/// can't be kept.
 pub fn edit(s: &mut App, page: usize, annot: Ref, at: Option<[f64; 2]>) -> bool {
-    commit(s);
+    if !commit(s) {
+        return true;
+    }
     let Some(tab_id) = s.tab().map(|t| t.id) else { return false };
     let Some(ed) = super::editor(s) else { return false };
     let Some(m) = annots::list(&ed.doc, page).ok().and_then(|l| l.into_iter().find(|a| a.annot == annot)).and_then(|a| a.markup) else { return false };
@@ -252,14 +270,18 @@ fn open(s: &mut App, o: Open, text: String, caret: usize) {
 }
 
 /// Keep what was typed: the new box made, the box changed, or (left empty) taken away; one edit.
-/// The box stays picked.
-pub fn commit(s: &mut App) {
-    let Some(o) = s.edit.tb.open.take() else { return };
+/// The box stays picked. False when it can't be kept (a character no font has): it stays open
+/// with what was typed, saying why.
+pub fn commit(s: &mut App) -> bool {
+    let Some(o) = s.edit.tb.open.take() else { return true };
     if s.tab().is_none_or(|t| t.id != o.tab) {
-        return;
+        return true;
     }
     let text = s.edit.tb.text.text.trim_end().to_string();
-    let Ok(p) = annots::text_box_preview(&text, layout_rect(s, &o), o.size) else { return };
+    let Ok(p) = annots::text_box_preview(&text, layout_rect(s, &o), o.size) else {
+        s.edit.tb.open = Some(o);
+        return false;
+    };
     let rect = fitted(&o, &p);
     let empty = text.trim().is_empty();
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
@@ -267,7 +289,7 @@ pub fn commit(s: &mut App) {
     let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, o.page, r, w.1, z));
     let date = annots::stamp().1;
     let kept = match o.annot {
-        None if empty => return,
+        None if empty => return true,
         None => {
             let (id, date) = annots::stamp();
             let m = Markup { shape: Shape::FreeText { rect, size: o.size }, color: o.color, opacity: 1.0, width: 1.0, contents: Some(text) };
@@ -279,24 +301,40 @@ pub fn commit(s: &mut App) {
         Some(r) if empty => {
             super::apply(s, Op::DeleteAnnots { items: vec![(o.page, r)] });
             s.edit.mk.picked = None;
-            return;
+            return true;
         }
         Some(r) if o.was.as_ref().is_some_and(|w| (&w.0, w.1, w.2, w.3) == (&text, rect, o.size, o.color)) => {
             s.edit.mk.picked = Some((o.page, r));
-            return;
+            return true;
         }
         Some(r) => {
             let was = s.tab().and_then(|t| t.edit.editor.as_ref()).and_then(|ed| annots::list(&ed.doc, o.page).ok()).and_then(|l| l.into_iter().find(|a| a.annot == r)).and_then(|a| a.markup);
-            let Some(m) = was else { return };
+            let Some(m) = was else { return true };
             let m = Markup { shape: Shape::FreeText { rect, size: o.size }, color: o.color, contents: Some(text), ..m };
             super::apply(s, Op::EditMarkup { page: o.page, annot: r, markup: m, date }).map(|_| r)
         }
     };
-    let Some(r) = kept else { return };
+    let Some(r) = kept else { return true };
     s.edit.mk.picked = Some((o.page, r));
     // The page's old pixels stay up until its new ones land: the box as typed stays over them.
     let doc = s.tab().and_then(|t| t.doc.as_ref()).map(|d| d.id());
     s.edit.tb.linger = shown.zip(doc).map(|(shown, doc)| Linger { tab: o.tab, page: o.page, doc, shown, under, z });
+    true
+}
+
+/// Close the box being typed in as it was (Esc on text that can't be kept): a new one isn't
+/// made, one there stays as it was, picked.
+pub fn close(s: &mut App) {
+    let Some(o) = s.edit.tb.open.take() else { return };
+    s.edit.tb.text = TextEdit::default();
+    s.edit.mk.picked = o.annot.map(|r| (o.page, r));
+}
+
+/// Why the box being typed in can't be kept, as it's typed: the characters no font has.
+fn error(s: &App, text: &str) -> Option<String> {
+    let unset = s.edit.tb.unset.borrow();
+    let chars = unset.as_ref().filter(|u| u.0 == text && !u.1.is_empty())?.1.iter().map(|c| format!("“{c}”")).collect::<Vec<_>>().join(" ");
+    Some(t::text_box_cant_set(chars))
 }
 
 /// Apply `op`, which moves picked text box `a` of `page` or makes it wider, to `to`: drawn
@@ -342,6 +380,10 @@ pub fn restyle(s: &mut App, size: Option<f64>, color: Option<[f64; 3]>) -> bool 
 
 /// A press or drag on the box being typed in: the caret, or a selection, where the glyphs are.
 fn drag(s: &mut App, d: &Drag, origin: [f32; 2], z: f32) {
+    // Left open by a click elsewhere (its text can't be kept): a press on it takes the keys again.
+    if d.phase == Phase::Down && !s.edit.tb.text.focused {
+        s.edit.tb.focus = true;
+    }
     let Some(sh) = s.edit.tb.shown.borrow().as_ref().map(|c| c.1.clone()) else { return };
     let pt = [((origin[0] + d.x) / z) as f64, ((origin[1] + d.y) / z) as f64];
     let t = &mut s.edit.tb.text;
@@ -381,6 +423,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
     // What the field shows: the text, with an input method's composition at the caret.
     let (text, pre) = t.display();
     let Some(d) = shown(s, &text, layout_rect(s, o), o.size, o.color, z) else { return e };
+    let err = error(s, &text);
     let p = &d.preview;
     let frame = fitted(o, p);
     let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, i, r, w.1, z));
@@ -467,6 +510,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
             }
         });
     e = e.child(input);
+    // Text that can't be kept: the error under the box, until it's fixed or the box closes.
+    let note = err.map(|words| super::text_edit::bar(k, super::text_edit::Tone::Error).key("text-box-note").absolute(origin[0], origin[1] + h + 6.0).child(crate::chrome::inline_error("text-box-error", words, k)));
     // Over the field, so a press lands where the glyphs are drawn rather than where the field
     // would have put them; the field keeps the keys.
     e.child(
@@ -474,7 +519,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
             .absolute(origin[0], origin[1])
             .size(w, h)
             .radius(2.0)
-            .border(1.5, k.c.border_focus)
+            .border(1.5, if note.is_some() { k.c.danger.border } else { k.c.border_focus })
             .cursor(Cursor::Text)
             .child(canvas(shape).absolute(0.0, 0.0).size(w, h))
             .preserve_focus_on_press(true)
@@ -482,6 +527,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
             // Its colour and size, in its menu (no strip over it).
             .on_secondary_press(|s: &mut App, p: rune::PointerPress, _tx: &mut Tx| super::markup::typing_menu(s, crate::own_menu::At::from(p))),
     )
+    .children(note)
 }
 
 /// Up and Down in the box: the caret to the line above or below, nearest where it is across, by

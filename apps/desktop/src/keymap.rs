@@ -289,10 +289,13 @@ impl Layer {
             Find => commands::close_search(s),
             GoTo => s.goto_open = false,
             OutlineFilter => crate::outline::filter_close(s, tx),
-            // A text box keeps what was typed (and stays picked: Esc again lets go of it); a line
-            // of the page's goes back to what it was.
+            // A text box keeps what was typed (and stays picked: Esc again lets go of it), or closes
+            // as it was when what was typed can't be kept; a line of the page's goes back to what
+            // it was.
             TextEdit if crate::edit::text_box::typing(s) => {
-                crate::edit::text_box::commit(s);
+                if !crate::edit::text_box::commit(s) {
+                    crate::edit::text_box::close(s);
+                }
                 tx.blur();
             }
             TextEdit => {

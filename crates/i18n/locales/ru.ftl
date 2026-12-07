@@ -42,10 +42,9 @@ replace-match = Заменить
 replace-all = Заменить все
 replace-done = Заменено: { $count }
 replace-refused = Не заменено: { $count }
+replace-failed = Не удалось заменить
 replace-toggle = Заменить
 replace-menu = Заменить…
-replace-show-details = Показать подробности
-replace-hide-details = Скрыть подробности
 replace-skipped-layout = Не заменить, не изменив вёрстку строки: { $count }
 replace-skipped-lines = Переходят на следующую строку: { $count }
 replace-skipped-styles = Смешивают стили текста: { $count }
@@ -581,6 +580,7 @@ redact-left = { $count ->
    *[other] Не применено: не удалось удалить { $count } символа под метками («{ $sample }»). Возможно, текст нарисован так, что средство скрытия пока не может его перезаписать.
 }
 text-cant-set = { $chars }: нельзя набрать — нет ни в { $font }, ни в стандартных шрифтах
+text-box-cant-set = { $chars }: нельзя набрать — нет ни в одном шрифте на этом компьютере
 text-substituted = { $chars } нет во встроенном шрифте { $font }: вместо него используется { $other }
 text-embedded = { $font } (встроенный)
 text-not-embedded = { $font } (не встроен: программы просмотра рисуют его сами)
@@ -655,6 +655,7 @@ print-unavailable = Печать в этой системе пока недос�
 print-no-dialog = В этой среде нет диалога печати: сохраните как PDF и напечатайте его
 print-no-portal = Нет диалога печати (портал рабочего стола)
 print-failed = Ошибка печати
+print-failed-about = Проверьте принтер и попробуйте ещё раз или сохраните как PDF
 cant-print = Не удалось напечатать «{ $name }»
 print-document = Документ
 print-save-title = Сохранить как PDF

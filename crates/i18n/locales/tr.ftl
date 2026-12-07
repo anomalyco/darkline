@@ -42,10 +42,9 @@ replace-match = Değiştir
 replace-all = Tümünü değiştir
 replace-done = Değiştirilen: { $count }
 replace-refused = Değiştirilemeyen: { $count }
+replace-failed = Değiştirilemedi
 replace-toggle = Değiştir
 replace-menu = Değiştir…
-replace-show-details = Ayrıntıları göster
-replace-hide-details = Ayrıntıları gizle
 replace-skipped-layout = Satır düzeni değişmeden değiştirilemeyen: { $count }
 replace-skipped-lines = İki satıra yayılan: { $count }
 replace-skipped-styles = Metin stilleri karışık olan: { $count }
@@ -544,6 +543,7 @@ redact-left = { $count ->
    *[other] Uygulanmadı: işaretlerin altındaki { $count } karakter kaldırılamadı (“{ $sample }”). Metin, karartma aracının henüz yeniden yazamadığı bir biçimde çizilmiş olabilir.
 }
 text-cant-set = { $chars } dizilemiyor: ne { $font } ne de standart yazı tipleri bunu içeriyor
+text-box-cant-set = { $chars } dizilemiyor: bu bilgisayardaki hiçbir yazı tipi bunu içermiyor
 text-substituted = { $chars } gömülü { $font } yazı tipinde yok: yerine { $other } ile dizildi
 text-embedded = { $font } (gömülü)
 text-not-embedded = { $font } (gömülü değil: okuyucular kendi yazı tiplerini kullanır)
@@ -614,6 +614,7 @@ print-unavailable = Bu sistemde henüz yazdırma kullanılamıyor; PDF olarak ka
 print-no-dialog = Bu masaüstünde yazdırma iletişim kutusu yok: PDF olarak kaydedip onu yazdırın
 print-no-portal = Yazdırma iletişim kutusu yok (masaüstü portalı)
 print-failed = Yazdırma başarısız oldu
+print-failed-about = Yazıcıyı denetleyip yeniden deneyin ya da PDF olarak kaydedin
 cant-print = { $name } yazdırılamıyor
 print-document = Belge
 print-save-title = PDF olarak kaydet

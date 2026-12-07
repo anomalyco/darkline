@@ -89,40 +89,38 @@ replace-all = Replace all
 replace-done = Replaced { $count }
 # The find bar after a replace, after "Replaced 3 ·": how many matches couldn't be replaced; each reason follows on its own line.
 replace-refused = { $count } not replaced
+# The find bar's error pill: a replace couldn't run; why follows under it.
+replace-failed = Couldn’t replace
 # The find bar's chevron at the start of the find field: shows or hides the replace field (its tooltip and label).
 replace-toggle = Replace
 # Edit menu item and its shortcut: opens the find bar with its replace field.
 replace-menu = Replace…
-# The replace toast's button: lists why matches weren't replaced, by reason, with their pages.
-replace-show-details = Show details
-# The replace toast's button once the reasons show: hides them.
-replace-hide-details = Hide details
-# The replace toast's details, a reason: replacing these matches would have moved the rest of their line.
+# The replace error pill, a reason under its title: replacing these matches would have moved the rest of their line.
 replace-skipped-layout = { $count ->
     [one] { $count } match couldn’t be replaced without changing its line’s layout
    *[other] { $count } matches couldn’t be replaced without changing their lines’ layout
 }
-# The replace toast's details, a reason: these matches start on one line and end on the next.
+# The replace error pill, a reason under its title: these matches start on one line and end on the next.
 replace-skipped-lines = { $count ->
     [one] { $count } match runs across two lines
    *[other] { $count } matches run across two lines
 }
-# The replace toast's details, a reason: these matches are partly in one text style, partly in another (bold and regular, two fonts).
+# The replace error pill, a reason under its title: these matches are partly in one text style, partly in another (bold and regular, two fonts).
 replace-skipped-styles = { $count ->
     [one] { $count } match mixes text styles
    *[other] { $count } matches mix text styles
 }
-# The replace toast's details, a reason: these matches are in text the editor can't change yet (turned, right-to-left, an unusual font).
+# The replace error pill, a reason under its title: these matches are in text the editor can't change yet (turned, right-to-left, an unusual font).
 replace-skipped-text = { $count ->
     [one] { $count } match is in text that can’t be edited yet
    *[other] { $count } matches are in text that can’t be edited yet
 }
-# The replace toast's details, a reason: these matches couldn't be replaced for another reason.
+# The replace error pill, a reason under its title: these matches couldn't be replaced for another reason.
 replace-skipped-other = { $count ->
     [one] { $count } match couldn’t be replaced cleanly
    *[other] { $count } matches couldn’t be replaced cleanly
 }
-# The replace toast's details, after a reason and " · ": the pages those matches are on ("pages 4, 5").
+# The replace error pill, after a reason and " · ": the pages those matches are on ("pages 4, 5").
 replace-pages = { $count ->
     [one] page { $pages }
    *[other] pages { $pages }
@@ -164,6 +162,7 @@ open-damaged = The file is damaged and can’t be repaired.
 # A PDF cut short before any of its pages (only the start of a download, say).
 open-truncated = The file is cut short: none of its pages are in the part that’s there.
 open-unreadable = The file couldn’t be read.
+# Under what failed (a document that can’t open, an error pill): shows the engine’s words.
 open-details = Details
 open-hide-details = Hide details
 ## Split view: two panes in the window, each showing a document, with a divider between them.
@@ -958,6 +957,8 @@ redact-left = { $count ->
 }
 # Edit Text's note under the line; $chars are quoted characters, $font and $other font names.
 text-cant-set = { $chars } can’t be set: neither { $font } nor the standard fonts have it
+# Under a text box being typed in, in the danger colour: $chars are quoted characters no font on the computer has, so the text can't be kept.
+text-box-cant-set = { $chars } can’t be set: no font on this computer has it
 text-substituted = { $chars } isn’t in the embedded { $font }: set in { $other } instead
 text-embedded = { $font } (embedded)
 text-not-embedded = { $font } (not embedded: readers draw their own)
@@ -1135,8 +1136,10 @@ print-unavailable = Printing isn’t available on this system yet; use Save as P
 print-no-dialog = No print dialog on this desktop: save as PDF and print that
 # Linux: the desktop portal that shows the print dialog is missing.
 print-no-portal = No print dialog (desktop portal)
-print-failed = Printing failed
-cant-print = Can’t print { $name }
+print-failed = Couldn’t print
+# Under "Couldn't print …" in its error pill, beside a Save as PDF… button: what to do.
+print-failed-about = Check the printer and try again, or save it as a PDF
+cant-print = Couldn’t print { $name }
 # The name of a document that has no file name.
 print-document = Document
 # The save dialog's title for Save as PDF.
@@ -1144,7 +1147,7 @@ print-save-title = Save as PDF
 # The print-ready copy's suggested name; $name is the document's name.
 print-file-name = { $name } (print).pdf
 print-same-file = Choose another name: that’s the document itself
-print-cant-save = Can’t save { $name } as PDF
+print-cant-save = Couldn’t save { $name } as PDF
 # macOS print dialog: the app's own options (check boxes), and their state in the dialog's summary.
 print-markups = Comments and markups
 print-as-image = Print as image

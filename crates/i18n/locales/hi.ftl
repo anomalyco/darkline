@@ -42,10 +42,9 @@ replace-match = बदलें
 replace-all = सभी बदलें
 replace-done = बदले गए: { $count }
 replace-refused = नहीं बदले गए: { $count }
+replace-failed = बदला नहीं जा सका
 replace-toggle = बदलें
 replace-menu = बदलें…
-replace-show-details = विवरण दिखाएँ
-replace-hide-details = विवरण छिपाएँ
 replace-skipped-layout = पंक्ति का लेआउट बदले बिना नहीं बदले जा सके: { $count }
 replace-skipped-lines = दो पंक्तियों में फैले हैं: { $count }
 replace-skipped-styles = कई टेक्स्ट शैलियाँ मिली हैं: { $count }
@@ -541,6 +540,7 @@ redact-left = { $count ->
    *[other] लागू नहीं किया गया: चिह्नों के नीचे { $count } वर्ण हटाए नहीं जा सके (“{ $sample }”)। टेक्स्ट शायद ऐसे बनाया गया है जिसे रिडैक्टर अभी फिर से नहीं लिख सकता।
 }
 text-cant-set = { $chars } सेट नहीं किया जा सकता: यह न { $font } में है, न मानक फ़ॉन्ट में
+text-box-cant-set = { $chars } सेट नहीं किया जा सकता: यह इस कंप्यूटर के किसी भी फ़ॉन्ट में नहीं है
 text-substituted = { $chars } एम्बेड किए गए { $font } में नहीं है: इसके बजाय { $other } में सेट किया गया
 text-embedded = { $font } (एम्बेड किया गया)
 text-not-embedded = { $font } (एम्बेड नहीं है: रीडर अपने फ़ॉन्ट से दिखाते हैं)
@@ -611,6 +611,7 @@ print-unavailable = इस सिस्टम पर अभी प्रिं�
 print-no-dialog = इस डेस्कटॉप पर कोई प्रिंट डायलॉग नहीं है: PDF के रूप में सहेजें और उसे प्रिंट करें।
 print-no-portal = कोई प्रिंट डायलॉग नहीं (डेस्कटॉप पोर्टल)
 print-failed = प्रिंटिंग विफल रही।
+print-failed-about = प्रिंटर जाँचें और फिर से कोशिश करें, या इसे PDF के रूप में सहेजें
 cant-print = { $name } को प्रिंट नहीं किया जा सकता।
 print-document = दस्तावेज़
 print-save-title = PDF के रूप में सहेजें

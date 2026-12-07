@@ -898,7 +898,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let label = TextInput::new(&s.edit.sp.label).label(t::stamps_name()).placeholder(if c.mode == 0 && !first.is_empty() { first } else { t::stamps_name().to_string() }).width(None).on_edit(|s: &mut App| &mut s.edit.sp.label).on_submit(|s: &mut App, _tx: &mut Tx| save(s));
     body = body.child(labelled(k, t::stamps_name(), label.build(k).key("stamps-label")));
     if let Some(e) = &c.error {
-        body = body.child(text(e.clone()).font(k.ty.small).color(k.c.text_base).wrap().w_full().key("stamps-error"));
+        body = body.child(crate::chrome::inline_error("stamps-error", e.clone(), k).w_full());
     }
     let foot = row()
         .w_full()

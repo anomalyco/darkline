@@ -42,10 +42,9 @@ replace-match = Reemplazar
 replace-all = Reemplazar todo
 replace-done = Reemplazadas: { $count }
 replace-refused = Sin reemplazar: { $count }
+replace-failed = No se pudo reemplazar
 replace-toggle = Reemplazar
 replace-menu = Reemplazar…
-replace-show-details = Mostrar detalles
-replace-hide-details = Ocultar detalles
 replace-skipped-layout = { $count ->
     [one] { $count } coincidencia no se pudo reemplazar sin cambiar el diseño de su línea
    *[other] { $count } coincidencias no se pudieron reemplazar sin cambiar el diseño de sus líneas
@@ -579,6 +578,7 @@ redact-left = { $count ->
    *[other] No se aplicó: no se pudieron eliminar { $count } caracteres bajo las marcas (“{ $sample }”). Puede que el texto esté dibujado de una forma que la herramienta de redacción aún no puede reescribir.
 }
 text-cant-set = No se puede componer { $chars } ni con { $font } ni con las fuentes estándar
+text-box-cant-set = No se puede componer { $chars }: ninguna fuente de este ordenador lo tiene
 text-substituted = La fuente incrustada { $font } no tiene { $chars }: se usa { $other } en su lugar
 text-embedded = { $font } (incrustada)
 text-not-embedded = { $font } (no incrustada: los lectores usan su propia fuente)
@@ -651,6 +651,7 @@ print-unavailable = La impresión aún no está disponible en este sistema; usa 
 print-no-dialog = No hay ningún cuadro de diálogo de impresión en este escritorio: guarda como PDF e imprime ese archivo
 print-no-portal = No hay cuadro de diálogo de impresión (portal del escritorio)
 print-failed = No se pudo imprimir
+print-failed-about = Comprueba la impresora y vuelve a intentarlo, o guárdalo como PDF
 cant-print = No se puede imprimir { $name }
 print-document = Documento
 print-save-title = Guardar como PDF

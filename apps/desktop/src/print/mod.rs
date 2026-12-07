@@ -8,8 +8,8 @@
 //! previews pages made on demand and, on Print, hands the spooler the original (an APFS clone)
 //! when it prints right as it is, else our writer's pages; Linux writes the job the dialog asked
 //! for into a pipe the portal reads. Everything slow runs on a worker; the UI thread only shows
-//! the dialog. Failures show in a pill for a few seconds, their time draining along its foot, and go
-//! to the log.
+//! the dialog. Failures show in an error pill that stays until it's closed or Save as PDF… is
+//! picked (DESIGN.md: errors), the engine's words under Details, and go to the log.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -24,7 +24,6 @@ use reader_i18n::t;
 use crate::app::App;
 use reader_ops::edit::EditDoc;
 use reader_ops::print::{PrintOptions, PrintPermission};
-use crate::chrome::Countdown;
 use rune::{El, FileDialogOptions, Tx};
 use rune_kit::Kit;
 use std::cell::RefCell;
@@ -32,9 +31,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use rune::time::Instant;
 use std::time::Duration;
-
-/// How long a print error stays in the pill.
-const ERROR_FOR: Duration = Duration::from_secs(6);
 
 /// A job on its way to the system: the tab's document as shown (edits included).
 pub struct Job {
@@ -153,19 +149,28 @@ pub enum Event {
 /// path (never its contents).
 pub struct Failure {
     pub shown: String,
-    /// The error and its causes, on one line (`reader_log::chain`).
+    /// The error and its causes, on one line (`reader_log::chain`): under the pill's Details.
     pub cause: String,
     pub path: PathBuf,
+    /// What to do, when Save as PDF… isn't it (`about`).
+    about: Option<String>,
+    /// Save as PDF… would fail the same way (a document that doesn't allow printing).
+    no_fix: bool,
 }
 
 impl Failure {
     pub fn new(shown: impl Into<String>, cause: impl Into<String>, path: &Path) -> Failure {
-        Failure { shown: shown.into(), cause: cause.into(), path: path.to_path_buf() }
+        Failure { shown: shown.into(), cause: cause.into(), path: path.to_path_buf(), about: None, no_fix: false }
     }
 
-    /// What the pill says.
-    fn pill(&self) -> String {
-        if self.cause.is_empty() { self.shown.clone() } else { format!("{}: {}", self.shown, self.cause) }
+    fn about(self, about: impl Into<String>) -> Failure {
+        Failure { about: Some(about.into()), ..self }
+    }
+
+    /// What the pill shows.
+    fn error(self) -> Error {
+        let about = self.about.or_else(|| (!self.no_fix).then(|| t::print_failed_about().to_string()));
+        Error { title: self.shown, about, details: (!self.cause.is_empty()).then_some(self.cause), shown: false, fix: !self.no_fix }
     }
 
     /// Cold path: the failure in the log, at error level.
@@ -248,7 +253,20 @@ pub struct Printing {
     pub busy: bool,
     /// Shown since.
     pub preparing: Option<Instant>,
-    pub error: Option<(String, Countdown)>,
+    pub error: Option<Error>,
+}
+
+/// A print that failed, in its error pill until it's closed or Save as PDF… is picked.
+pub struct Error {
+    /// "Couldn't print …".
+    title: String,
+    /// What to do.
+    about: Option<String>,
+    /// The engine's words, under Details.
+    details: Option<String>,
+    shown: bool,
+    /// Save as PDF… is the fix.
+    fix: bool,
 }
 
 impl Default for Printing {
@@ -264,36 +282,31 @@ pub fn pill(s: &App) -> Option<String> {
     s.print.preparing.filter(|t| t.elapsed() > Duration::from_millis(250)).map(|_| t::print_preparing().to_string())
 }
 
-/// A print failure said, in its pill for `ERROR_FOR`.
-fn fail(s: &mut App, words: String, tx: &mut Tx) {
-    s.print.error = Some((words, Countdown::new(ERROR_FOR, Instant::now())));
-    tx.wake_after(ERROR_FOR);
+/// A print failure said, in its error pill.
+fn fail(s: &mut App, f: Failure) {
+    s.print.error = Some(f.error());
 }
 
-/// The failure, in a status pill of its own that leaves on its own: its time draining along its
-/// foot, held while the pointer is on it (DESIGN.md).
+/// The failure, in an error pill that stays (DESIGN.md: errors): "Couldn't print …", what to do,
+/// Save as PDF… as its fix, the engine's words under Details, and Close.
 pub fn notice(s: &App, k: &Kit) -> Option<El> {
-    let (words, time) = s.print.error.as_ref()?;
-    // The note's 10 pt either side of its words, its corners 12.
-    let w = rune::text::measure(words, &[], k.ty.small_medium, None).0.ceil() + 20.0;
-    let pill = crate::chrome::note("print-error".into(), words, k).child(time.line("print-error-time", w, 12.0, k)).on_hover_change(|s: &mut App, over: bool, tx: &mut Tx| {
-        if let Some((_, time)) = &mut s.print.error {
-            time.hover(over, tx);
-        }
+    let e = s.print.error.as_ref()?;
+    let fix = e.fix.then(|| {
+        crate::chrome::fix("print-error-fix", t::save_as_pdf(), |s: &mut App, tx: &mut Tx| {
+            s.print.error = None;
+            save_as_pdf(s, tx);
+        }, k)
     });
-    Some(crate::chrome::lifted(pill, k))
-}
-
-/// The failure's time: gone once it's up, else a wake when it's due.
-pub fn tick(s: &mut App, tx: &mut Tx) -> bool {
-    let Some(until) = s.print.error.as_ref().and_then(|(_, t)| t.until) else { return false };
-    let now = Instant::now();
-    if now >= until {
-        s.print.error = None;
-        return true;
-    }
-    tx.wake_after(until - now);
-    false
+    let details = e.details.clone().map(|why| crate::chrome::Details {
+        why,
+        shown: e.shown,
+        toggle: |s: &mut App| {
+            if let Some(e) = &mut s.print.error {
+                e.shown = !e.shown;
+            }
+        },
+    });
+    Some(crate::chrome::error_pill(crate::chrome::Failed { key: "print-error", title: e.title.clone(), about: e.about.clone(), fix, details, close: |s: &mut App| s.print.error = None }, k))
 }
 
 fn events(s: &App) -> Events {
@@ -326,12 +339,13 @@ fn open_doc(doc: Option<EditDoc>, path: &Path) -> Result<EditDoc, String> {
     }
 }
 
-fn refused() -> String {
-    t::print_refused().into()
+/// A document that doesn't allow printing, named `title`: Save as PDF… is refused too.
+fn refused(title: &str, path: &Path) -> Failure {
+    Failure { no_fix: true, ..Failure::new(t::cant_print(title), "", path).about(t::print_refused()) }
 }
 
 /// File ▸ Print… (⌘P).
-pub fn open(s: &mut App, tx: &mut Tx) {
+pub fn open(s: &mut App, _tx: &mut Tx) {
     if s.print.busy {
         return;
     }
@@ -340,11 +354,11 @@ pub fn open(s: &mut App, tx: &mut Tx) {
     // A headless run says why first, on every system (one without a print path yet too).
     if let Some(why) = headless_refusal(rune::is_headless()) {
         trace(&format!("print skipped: {why}"));
-        fail(s, why.into(), tx);
+        fail(s, Failure::new(t::cant_print(&title), "", &path).about(why));
         return;
     }
     if system().is_none() {
-        fail(s, t::print_unavailable().into(), tx);
+        fail(s, Failure::new(t::cant_print(&title), "", &path).about(t::print_unavailable()));
         return;
     }
     s.print.busy = true;
@@ -364,7 +378,7 @@ pub fn open(s: &mut App, tx: &mut Tx) {
         };
         let permission = reader_ops::print::permission(&doc);
         if permission == PrintPermission::Denied {
-            return ev.send(Event::Failed(Failure::new(refused(), "", &path)));
+            return ev.send(Event::Failed(refused(&title, &path)));
         }
         trace(&format!("print document open in {:.1} ms (snapshot: {})", t0.elapsed().as_secs_f64() * 1000.0, snapshot.is_some()));
         let check = doc.clone();
@@ -448,7 +462,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 f.log();
                 s.print.busy = false;
                 s.print.preparing = None;
-                fail(s, f.pill(), tx);
+                fail(s, f);
             }
             Event::Done => {
                 #[cfg(target_os = "macos")]
@@ -460,7 +474,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 s.print.busy = false;
                 s.print.preparing = None;
                 f.log();
-                fail(s, t::print_no_dialog().into(), tx);
+                fail(s, f.about(t::print_no_dialog()));
                 save_as_pdf(s, tx);
             }
         }
@@ -479,18 +493,18 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t::print_document().into());
     let options = FileDialogOptions { title: t::print_save_title().into(), file_name: Some(t::print_file_name(stem)), directory: path.parent().map(Path::to_path_buf), ..Default::default() }.filter("PDF", &["pdf"]);
     let ev = events(s);
-    tx.save_file(options, move |s: &mut App, result, tx| {
+    tx.save_file(options, move |s: &mut App, result, _tx| {
         let Ok(Some(out)) = result else { return };
         if same_file(&out, &path) {
-            fail(s, t::print_same_file().into(), tx);
+            fail(s, Failure::new(t::print_cant_save(&title), "", &path).about(t::print_same_file()));
             return;
         }
         let ev = ev.clone();
         let _ = std::thread::Builder::new().name("print-save".into()).spawn(move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Edit);
-            let r = open_doc(doc, &path).and_then(|d| {
+            let r = open_doc(doc, &path).map_err(|e| Failure::new(t::print_cant_save(&title), e, &path)).and_then(|d| {
                 if reader_ops::print::permission(&d) == PrintPermission::Denied {
-                    return Err(refused());
+                    return Err(Failure { no_fix: true, ..Failure::new(t::print_cant_save(&title), "", &path).about(t::print_refused()) });
                 }
                 let o = PrintOptions::all(d.page_count());
                 let tmp = out.with_extension("pdf.tmp");
@@ -498,10 +512,10 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
                 if r.is_err() {
                     let _ = std::fs::remove_file(&tmp);
                 }
-                r
+                r.map_err(|e| Failure::new(t::print_cant_save(&title), e, &path))
             });
-            if let Err(e) = r {
-                ev.send(Event::Failed(Failure::new(t::print_cant_save(&title), e, &path)));
+            if let Err(f) = r {
+                ev.send(Event::Failed(f));
             }
         });
     });

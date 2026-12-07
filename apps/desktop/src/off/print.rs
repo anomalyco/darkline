@@ -19,6 +19,3 @@ pub fn pill(_s: &App) -> Option<String> {
 pub fn notice(_s: &App, _k: &rune_kit::Kit) -> Option<rune::El> {
     None
 }
-pub fn tick(_s: &mut App, _tx: &mut Tx) -> bool {
-    false
-}

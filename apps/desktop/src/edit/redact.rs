@@ -182,7 +182,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         );
     }
     if let Some(e) = &s.edit.error {
-        d = d.child(text(e.clone()).font(k.ty.ui).color(k.c.text_base).wrap().w_full().px(16.0).key("redact-error"));
+        d = d.child(rune::row().w_full().px(16.0).child(crate::chrome::inline_error("redact-error", e.clone(), k).grow(1.0)));
     }
     d.child(actions).build(k, layer);
 }

@@ -1,5 +1,5 @@
 //! Replace without the `agents` feature (the browser build, which hasn't the shared document
-//! tools it runs on): no chevron, no replace row, no toast. The real module is src/edit/replace.rs.
+//! tools it runs on): no chevron, no replace row, no toast or error pill. The real module is src/edit/replace.rs.
 
 use crate::app::App;
 use rune::{El, Tx};
@@ -27,4 +27,12 @@ pub fn rows(_: &App, _: &Kit, _: bool) -> Vec<El> {
 
 pub fn toast(_: &App, _: &Kit) -> Option<El> {
     None
+}
+
+pub fn error_pill(_: &App, _: &Kit) -> Option<El> {
+    None
+}
+
+pub fn row_open(_: &App) -> bool {
+    false
 }

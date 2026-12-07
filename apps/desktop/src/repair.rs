@@ -1,6 +1,6 @@
-//! A damaged file, read repaired: a quiet notice under the
-//! pages with Save Repaired Copy…, the same as File ▸ Save Repaired Copy…. The document isn't
-//! dirty for it (closing never asks), and any save of it is a full rewrite.
+//! A damaged file, read repaired: a quiet notice under the top bar, as the phones' banner, with
+//! Save Repaired Copy…, the same as File ▸ Save Repaired Copy…. The document isn't dirty for it
+//! (closing never asks), and any save of it is a full rewrite.
 
 use crate::app::App;
 use rune::{El, Tx, row, text};
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub struct Damaged {
     /// The notice was closed (the menu item stays).
     pub dismissed: bool,
-    /// Why the last Save Repaired Copy failed, shown in the notice.
+    /// Why the last Save Repaired Copy failed, in an error pill until it's closed or a copy saves.
     pub error: Option<String>,
 }
 
@@ -33,11 +33,12 @@ pub fn is_repaired(s: &App) -> bool {
     s.tab().is_some_and(|t| t.doc.is_some() && t.damaged.is_some())
 }
 
-/// The notice, as a status pill that takes input: the words, Save Repaired Copy… and close.
+/// The notice, neutral (it isn't an error) under the top bar: the words, Save Repaired Copy… and
+/// close.
 pub fn notice(s: &App, k: &Kit) -> Option<El> {
-    let d = s.tab()?.damaged.as_ref().filter(|d| !d.dismissed)?;
+    s.tab()?.damaged.as_ref().filter(|d| !d.dismissed)?;
     let c = &k.c;
-    let words = d.error.clone().unwrap_or_else(|| t::repaired_notice(crate::brand::NAME));
+    let words = t::repaired_notice(crate::brand::NAME);
     // The words wrap and the pill shrinks to the window (a long language in a narrow one ran off
     // both sides, its close button with it); its buttons keep their size.
     let p = row()
@@ -66,7 +67,19 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
                 .build(k)
                 .key("repair-close"),
         );
-    Some(row().w_full().px(12.0).justify_center().child(k.elevate(p, &k.elevation.floating)))
+    Some(crate::chrome::top_notice(s, p, k))
+}
+
+/// A Save Repaired Copy that failed: an error pill with Save repaired copy… to try again.
+pub fn error_pill(s: &App, k: &Kit) -> Option<El> {
+    let e = s.tab()?.damaged.as_ref()?.error.clone()?;
+    let fix = crate::chrome::fix("repair-error-fix", t::save_repaired_copy(), save_copy_dialog, k);
+    let close = |s: &mut App| {
+        if let Some(d) = s.tab_mut().and_then(|t| t.damaged.as_mut()) {
+            d.error = None;
+        }
+    };
+    Some(crate::chrome::error_pill(crate::chrome::Failed { key: "repair-error", title: e, about: None, fix: Some(fix), details: None, close }, k))
 }
 
 /// File ▸ Save Repaired Copy…: where to, then `save_copy`.
@@ -108,7 +121,7 @@ pub fn save_copy(s: &mut App, i: usize, path: PathBuf) -> bool {
         Err(e) => {
             reader_log::error!("can't save a repaired copy to {}: {e}", path.display());
             if let Some(d) = s.tabs[i].damaged.as_mut() {
-                (d.dismissed, d.error) = (false, Some(e));
+                d.error = Some(e);
             }
             false
         }

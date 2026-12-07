@@ -42,10 +42,9 @@ replace-match = استبدال
 replace-all = استبدال الكل
 replace-done = تم الاستبدال: { $count }
 replace-refused = لم يُستبدل: { $count }
+replace-failed = تعذر الاستبدال
 replace-toggle = استبدال
 replace-menu = استبدال…
-replace-show-details = عرض التفاصيل
-replace-hide-details = إخفاء التفاصيل
 replace-skipped-layout = تعذّر الاستبدال دون تغيير تخطيط السطر: { $count }
 replace-skipped-lines = تمتد على سطرين: { $count }
 replace-skipped-styles = تمزج أنماط نص مختلفة: { $count }
@@ -624,6 +623,7 @@ redact-left = { $count ->
    *[other] لم يُطبَّق: تعذرت إزالة { $count } حرف تحت العلامات («{ $sample }»). قد يكون النص مرسومًا بطريقة لا تستطيع أداة الحجب إعادة كتابتها بعد.
 }
 text-cant-set = تعذرت كتابة { $chars }: غير متوفرة في { $font } ولا في الخطوط القياسية
+text-box-cant-set = تعذرت كتابة { $chars }: غير متوفرة في أي خط على هذا الكمبيوتر
 text-substituted = لا يتوفر { $chars } في { $font } المضمَّن: تم استخدام { $other } بدلًا منه
 text-embedded = { $font } (مضمَّن)
 text-not-embedded = { $font } (غير مضمَّن: يرسم القارئ خطه الخاص)
@@ -702,6 +702,7 @@ print-unavailable = الطباعة غير متاحة على هذا النظام 
 print-no-dialog = لا يوجد مربع حوار طباعة على سطح المكتب هذا: احفظ بصيغة PDF ثم اطبع الملف
 print-no-portal = لا يوجد مربع حوار طباعة (بوابة سطح المكتب)
 print-failed = فشلت الطباعة
+print-failed-about = تحقق من الطابعة وحاول مرة أخرى، أو احفظه بصيغة PDF
 cant-print = لا يمكن طباعة { $name }
 print-document = مستند
 print-save-title = حفظ بصيغة PDF

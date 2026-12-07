@@ -363,9 +363,12 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // An agent's pill is the lowest, an overlay of its own (it leaves fading: `agents::view::pill`).
     let agent = crate::agents::view::pill(app, k, foot);
     let foot = if agent.is_some() { foot + crate::agents::view::H + 6.0 } else { foot };
-    // A print failure over them, in a pill of its own (its time drains, held under the pointer).
-    let below = crate::repair::notice(app, k).or_else(|| crate::scan::notice(app, k));
-    over.extend(crate::chrome::pills(&notes, crate::print::notice(app, k).into_iter().chain(below).collect(), foot, k));
+    // Under them, actions that failed, each in an error pill that stays until it's closed
+    // (DESIGN.md: errors), then a scan's notice.
+    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::scan::notice(app, k)].into_iter().flatten().collect();
+    over.extend(crate::chrome::pills(&notes, below, foot, k));
+    // A notice about the document (repaired) under the top bar, as the phones' banner.
+    over.extend(crate::repair::notice(app, k));
     over.extend(agent);
     if side.is_none() {
         over.extend(crate::split::drop_tint(app, k));

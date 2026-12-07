@@ -922,7 +922,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
         }
     }).child(actions);
     if let Some(e) = &s.edit.error {
-        d = d.child(rune::text(e.clone()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full().px(16.0));
+        d = d.child(rune::row().w_full().px(16.0).child(crate::chrome::inline_error("closing-error", e.clone(), k).grow(1.0)));
     }
     d.build(k, layer);
 }

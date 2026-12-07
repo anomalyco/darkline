@@ -42,10 +42,9 @@ replace-match = Remplacer
 replace-all = Tout remplacer
 replace-done = Remplacées : { $count }
 replace-refused = Non remplacées : { $count }
+replace-failed = Remplacement impossible
 replace-toggle = Remplacer
 replace-menu = Remplacer…
-replace-show-details = Afficher les détails
-replace-hide-details = Masquer les détails
 replace-skipped-layout = { $count ->
     [one] { $count } occurrence n’a pas pu être remplacée sans modifier la mise en page de sa ligne
    *[other] { $count } occurrences n’ont pas pu être remplacées sans modifier la mise en page de leurs lignes
@@ -579,6 +578,7 @@ redact-left = { $count ->
    *[other] Non appliqué : { $count } caractères sous les marques n’ont pas pu être supprimés (« { $sample } »). Le texte est peut-être dessiné d’une manière que l’outil de masquage ne peut pas encore réécrire.
 }
 text-cant-set = Impossible de composer { $chars } : ni { $font } ni les polices standard ne le permettent
+text-box-cant-set = Impossible de composer { $chars } : aucune police de cet ordinateur ne le contient
 text-substituted = La police { $font } intégrée ne contient pas { $chars } : { $other } est utilisée à la place
 text-embedded = { $font } (intégrée)
 text-not-embedded = { $font } (non intégrée : les lecteurs utilisent la leur)
@@ -651,6 +651,7 @@ print-unavailable = L’impression n’est pas encore disponible sur ce système
 print-no-dialog = Aucune boîte de dialogue d’impression sur ce bureau : enregistrez au format PDF, puis imprimez ce fichier
 print-no-portal = Aucune boîte de dialogue d’impression (portail du bureau)
 print-failed = L’impression a échoué
+print-failed-about = Vérifiez l’imprimante et réessayez, ou enregistrez au format PDF
 cant-print = Impossible d’imprimer { $name }
 print-document = Document
 print-save-title = Enregistrer au format PDF

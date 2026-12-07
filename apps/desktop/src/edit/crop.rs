@@ -269,11 +269,19 @@ fn scope_picker(s: &App, k: &Kit, key: &'static str) -> El {
     r
 }
 
-/// What Crop does, or what went wrong, in a pill at the foot of the pages while the crop row is
-/// up (it had squeezed into two small lines at the end of the row).
+/// What Crop does, in a pill at the foot of the pages while the crop row is up (it had squeezed
+/// into two small lines at the end of the row).
 pub fn pill(s: &App) -> Option<String> {
     let cr = &s.edit.cr;
-    (cr.on && !s.tabs.is_empty()).then(|| cr.error.clone().unwrap_or_else(|| t::crop_note().into()))
+    (cr.on && cr.error.is_none() && !s.tabs.is_empty()).then(|| t::crop_note().into())
+}
+
+/// A crop that couldn't be made, in that pill's place: an error pill until it's closed or the
+/// next try works (DESIGN.md: errors).
+pub fn error_pill(s: &App, k: &Kit) -> Option<El> {
+    let cr = &s.edit.cr;
+    let e = cr.error.clone().filter(|_| cr.on && !s.tabs.is_empty())?;
+    Some(crate::chrome::error_pill(crate::chrome::Failed { key: "crop-error", title: e, about: None, fix: None, details: None, close: |s: &mut App| s.edit.cr.error = None }, k))
 }
 
 /// The mode's row under the toolbar.
@@ -565,17 +573,18 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .build(k),
     );
     body = body.child(Field::new().label(t::pages_field()).control(scope_picker(s, k, "size-scope")).build(k));
+    // An error said under what failed, until it's fixed (DESIGN.md: errors).
     let note = match (&cr.error, pages(s)) {
-        (Some(e), _) => e.clone(),
-        (None, Err(e)) => e,
-        (None, Ok(p)) => t::page_size_note(p.len() as u64),
+        (Some(e), _) => crate::chrome::inline_error("size-note", e.clone(), k),
+        (None, Err(e)) => text(e).font(k.ty.small).color(k.c.text_muted).wrap().key("size-note"),
+        (None, Ok(p)) => text(t::page_size_note(p.len() as u64)).font(k.ty.small).color(k.c.text_muted).wrap().key("size-note"),
     };
     let foot = row()
         .w_full()
         .padding(16.0)
         .gap(8.0)
         .center_y()
-        .child(text(note).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0).key("size-note"))
+        .child(note.grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.cr.size_open = false).build(k).key("size-cancel"))
         .child(Button::new(t::page_size_change()).on_press(resize).build(k).key("size-ok"));
     Dialog::new("page-size", t::page_size_title()).close_button(false)

@@ -708,7 +708,13 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .children(chevron)
         .child(icon(&ic::MAGNIFYING_GLASS, 14.0).color(c.icon_muted))
         .child(input)
-        .child(row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate()))
+        // A pattern that can't be searched for is said in the danger colour after its sign, in
+        // the field, until it's fixed (DESIGN.md: errors).
+        .child(if found.error.is_some() {
+            row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).gap(4.0).center_y().justify_end().role("alert").child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg)).child(text(count).font(k.ty.small).color(c.danger.fg).truncate())
+        } else {
+            row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate())
+        })
         // Shown once there's a hit to step to (DESIGN.md: no greyed-out buttons).
         .children(hits.then(|| step(&CHEVRON_UP, t::previous_match(), crate::keymap::label("find-previous"), false).key("find-prev").preserve_focus_on_press(true)))
         .children(hits.then(|| step(&ic::CHEVRON_DOWN, t::next_match(), crate::keymap::label("find-next"), true).key("find-next").preserve_focus_on_press(true)))
@@ -747,7 +753,7 @@ fn count_room(tab: &Tab, k: &Kit) -> f32 {
 
 /// Quiet notes over the bottom of the pages, stacked: the first lowest, each later one above it
 /// (none overlaps another), `foot` points off the bottom. They take no input and don't animate;
-/// `below`, notices that do (repair.rs, a scan's), go under them all.
+/// `below`, pills that do (actions that failed, `error_pill`; a scan's notice), go under them all.
 pub fn pills(notes: &[String], below: Vec<El>, foot: f32, k: &Kit) -> Option<El> {
     if notes.is_empty() && below.is_empty() {
         return None;
@@ -762,6 +768,119 @@ pub fn note(key: String, words: &str, k: &Kit) -> El {
     row().key(key).h(24.0).px(10.0).radius(12.0).center().fill(c.bg_base).child(text(words.to_string()).font(k.ty.small_medium).color(c.text_muted))
 }
 
+/// An error about a field or an object, under it (DESIGN.md: errors): the warning circle and the
+/// words in the danger colour. It stays until it's fixed or what it's about closes.
+pub fn inline_error(key: &str, words: String, k: &Kit) -> El {
+    let c = &k.c;
+    row()
+        .key(key.to_string())
+        .role("alert")
+        .gap(6.0)
+        .items_start()
+        .child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg).mt(1.0))
+        .child(text(words).font(k.ty.small).color(c.danger.fg).wrap().shrink().min_w(0.0))
+}
+
+/// The last edit that failed atop a sidebar panel (Pages, Outline): the error's words and sign
+/// and Close; it stays until the next edit works or it's closed.
+pub fn panel_error(s: &App, k: &Kit) -> Option<El> {
+    let e = s.edit.error.clone()?;
+    Some(
+        row()
+            .key("edit-error")
+            .w_full()
+            .pl(12.0)
+            .pr(4.0)
+            .py(4.0)
+            .gap(4.0)
+            .items_start()
+            .child(inline_error("edit-error-words", e, k).grow(1.0).py(2.0))
+            .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).help(t::close()).on_press(|s: &mut App| s.edit.error = None).build(k).key("edit-error-close")),
+    )
+}
+
+/// An action that failed (save, print, export, replace, a page operation), for `error_pill`.
+pub struct Failed {
+    pub key: &'static str,
+    /// What couldn't be done ("Couldn't print …").
+    pub title: String,
+    /// What to do, when the fix's button doesn't say it.
+    pub about: Option<String>,
+    /// The fix, as its button (`fix`).
+    pub fix: Option<El>,
+    /// A code or the engine's error, under Details.
+    pub details: Option<Details>,
+    pub close: fn(&mut App),
+}
+
+/// An error pill's Details: the words, whether they show, and what its button does.
+pub struct Details {
+    pub why: String,
+    pub shown: bool,
+    pub toggle: fn(&mut App),
+}
+
+/// An action that failed (DESIGN.md: errors): a pill in the status pills' place, 16 from the
+/// sides, on the base surface (never filled red), the warning circle in the danger colour, what
+/// happened and what to do, the fix as its button, and Close. It stays until it's closed, its fix
+/// works or what it's about goes, so it has no countdown line.
+pub fn error_pill(f: Failed, k: &Kit) -> El {
+    let c = &k.c;
+    let mut words = col().shrink().min_w(0.0).py(5.0).gap(2.0).child(text(f.title).font(k.ty.small_medium).color(c.text_base).wrap());
+    if let Some(about) = f.about {
+        words = words.child(text(about).font(k.ty.small).color(c.text_muted).wrap());
+    }
+    let mut details = None;
+    if let Some(Details { why, shown, toggle }) = f.details {
+        if shown {
+            words = words.child(text(why).font(k.ty.small).color(c.text_faint).wrap_anywhere().key(format!("{}-why", f.key)));
+        }
+        details = Some(
+            Button::new(if shown { t::open_hide_details() } else { t::open_details() })
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .expanded(shown)
+                .on_press(toggle)
+                .build(k)
+                .key(format!("{}-details", f.key)),
+        );
+    }
+    let p = row()
+        .key(f.key)
+        .role("alert")
+        .min_h(28.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(6.0)
+        .radius(14.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.bg_base)
+        .child(icon(&ic::CIRCLE_EXCLAMATION, 16.0).color(c.danger.fg))
+        .child(words)
+        .children(f.fix)
+        .children(details)
+        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f.close).build(k).key(format!("{}-close", f.key)));
+    row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating))
+}
+
+/// An error pill's fix: its button.
+pub fn fix(key: &str, label: &str, then: fn(&mut App, &mut Tx), k: &Kit) -> El {
+    Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press_tx(then).build(k).key(key.to_string())
+}
+
+/// Under the find bar, 8 below it: its 32 pt row, and the replace row's when that's open.
+pub fn below_find(s: &App) -> f32 {
+    INSET + if crate::edit::replace::row_open(s) { 64.0 } else { 32.0 } + 8.0
+}
+
+/// A notice about the document, not an error (repaired): under the top bar, over the pages'
+/// top, centred and 16 from the sides, below the find bar while that's open; neutral.
+pub fn top_notice(s: &App, p: El, k: &Kit) -> El {
+    let top = if s.search_open { below_find(s) } else { INSET };
+    row().key("top-notice").pin(Some(0.0), Some(top), Some(0.0), None).px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating))
+}
 /// A pill centred in the stack and lifted, as every note.
 pub fn lifted(pill: El, k: &Kit) -> El {
     row().justify_center().child(k.elevate(pill, &k.elevation.floating))
@@ -769,8 +888,8 @@ pub fn lifted(pill: El, k: &Kit) -> El {
 
 /// The time of a pill or toast that leaves on its own (DESIGN.md: its time left as a thin line along
 /// its foot, draining linearly; hover pauses it): running until `until`, or held while the pointer is
-/// on it, the line draining with it. (Replace's toast and printing's pill: neither in the browser.)
-#[cfg_attr(not(any(feature = "agents", feature = "printing")), allow(dead_code))]
+/// on it, the line draining with it. (Replace's toast: not in the browser.)
+#[cfg_attr(not(feature = "agents"), allow(dead_code))]
 pub struct Countdown {
     pub until: Option<Instant>,
     life: Duration,
@@ -778,7 +897,7 @@ pub struct Countdown {
     line: Tween<[f32; 2]>,
 }
 
-#[cfg_attr(not(any(feature = "agents", feature = "printing")), allow(dead_code))]
+#[cfg_attr(not(feature = "agents"), allow(dead_code))]
 impl Countdown {
     pub fn new(life: Duration, now: Instant) -> Self {
         Self::run(life, life, now)
@@ -997,10 +1116,9 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             list = list.header(note(t::outline_empty(crate::keymap::label("bookmark"))).key("outline-empty"));
         }
     }
-    let mut panel = col().key("outline").w_full().grow(1.0).min_h(0.0);
-    if let Some(e) = &s.edit.error {
-        panel = panel.child(note(e.clone()).px(12.0).py(6.0).key("edit-error"));
-    }
+    // The last edit that failed (an outline that can't be made), atop the panel until the next
+    // works or it's closed (DESIGN.md: errors).
+    let panel = col().key("outline").w_full().grow(1.0).min_h(0.0).children(panel_error(s, k));
     Some(crate::edit::sidebar(s, k, dark, Some(panel.child(list.build(k)))))
 }
 

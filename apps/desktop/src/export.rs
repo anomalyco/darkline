@@ -285,7 +285,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         body = body.child(text(t::export_working()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().key("export-working"));
     }
     if let Some(e) = &st.error {
-        body = body.child(text(e.clone()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().key("export-error"));
+        body = body.child(crate::chrome::inline_error("export-error", e.clone(), k).w_full());
     }
     let actions = row()
         .w_full()

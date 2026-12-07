@@ -42,10 +42,9 @@ replace-match = Ersetzen
 replace-all = Alle ersetzen
 replace-done = Ersetzt: { $count }
 replace-refused = Nicht ersetzt: { $count }
+replace-failed = Ersetzen fehlgeschlagen
 replace-toggle = Ersetzen
 replace-menu = Ersetzen …
-replace-show-details = Details zeigen
-replace-hide-details = Details ausblenden
 replace-skipped-layout = { $count ->
     [one] { $count } Treffer ließ sich nicht ersetzen, ohne das Layout seiner Zeile zu ändern
    *[other] { $count } Treffer ließen sich nicht ersetzen, ohne das Layout ihrer Zeilen zu ändern
@@ -559,6 +558,7 @@ redact-left = { $count ->
    *[other] Nicht angewendet: { $count } Zeichen unter den Markierungen konnten nicht entfernt werden („{ $sample }“). Der Text ist möglicherweise so gezeichnet, dass die Schwärzungsfunktion ihn noch nicht neu schreiben kann.
 }
 text-cant-set = Nicht setzbar: { $chars } – weder in { $font } noch in den Standardschriften enthalten
+text-box-cant-set = Nicht setzbar: { $chars } – in keiner Schrift auf diesem Computer enthalten
 text-substituted = Nicht in der eingebetteten Schrift { $font } enthalten: { $chars }; stattdessen in { $other } gesetzt
 text-embedded = Schrift { $font } (eingebettet)
 text-not-embedded = Schrift { $font } (nicht eingebettet: Leseprogramme zeichnen sie selbst)
@@ -629,6 +629,7 @@ print-unavailable = Drucken ist auf diesem System noch nicht verfügbar; stattde
 print-no-dialog = Kein Druckdialog auf diesem Desktop: als PDF sichern und die Datei drucken
 print-no-portal = Kein Druckdialog (Desktop-Portal)
 print-failed = Drucken fehlgeschlagen
+print-failed-about = Drucker prüfen und erneut versuchen oder als PDF sichern
 cant-print = { $name } kann nicht gedruckt werden
 print-document = Dokument
 print-save-title = Als PDF sichern

@@ -42,10 +42,9 @@ replace-match = Substituir
 replace-all = Substituir tudo
 replace-done = Substituídas: { $count }
 replace-refused = Não substituídas: { $count }
+replace-failed = Não foi possível substituir
 replace-toggle = Substituir
 replace-menu = Substituir…
-replace-show-details = Mostrar detalhes
-replace-hide-details = Ocultar detalhes
 replace-skipped-layout = { $count ->
     [one] { $count } ocorrência não pôde ser substituída sem mudar o layout da linha
    *[other] { $count } ocorrências não puderam ser substituídas sem mudar o layout das linhas
@@ -579,6 +578,7 @@ redact-left = { $count ->
    *[other] Não aplicado: não foi possível remover { $count } caracteres sob as marcas (“{ $sample }”). O texto pode ter sido desenhado de um modo que o tarjamento ainda não consegue reescrever.
 }
 text-cant-set = Não é possível compor o texto: nem { $font } nem as fontes padrão têm { $chars }
+text-box-cant-set = Não é possível compor o texto: nenhuma fonte deste computador tem { $chars }
 text-substituted = Não há { $chars } na fonte { $font } incorporada; em vez disso, o texto foi composto em { $other }.
 text-embedded = Fonte { $font } (incorporada)
 text-not-embedded = Fonte { $font } (não incorporada: os leitores desenham as próprias fontes)
@@ -651,6 +651,7 @@ print-unavailable = A impressão ainda não está disponível neste sistema; use
 print-no-dialog = Não há caixa de diálogo de impressão nesta área de trabalho: salve como PDF e imprima esse arquivo
 print-no-portal = Sem caixa de diálogo de impressão (portal da área de trabalho)
 print-failed = Falha na impressão
+print-failed-about = Verifique a impressora e tente de novo, ou salve como PDF
 cant-print = Não é possível imprimir { $name }
 print-document = Documento
 print-save-title = Salvar como PDF

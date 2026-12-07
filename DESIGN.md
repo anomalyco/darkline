@@ -50,8 +50,17 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 - Sentence case on buttons, menus and titles, starting with a verb; "Cancel", "Done" and "Close" are the exceptions. *(owner; abattoir UI)*
 - Real punctuation: "…" only when input follows, curly quotes, "–" in ranges, "×" in sizes. *(abattoir UI)*
 - A confirmation asks the real question with the thing's name; its button repeats the verb and the thing; no × beside Cancel. *(abattoir UI)*
-- An error says what happened and what to do, beside what failed, until it's fixed; a toast is never the only place it shows. *(abattoir UI)*
 - An empty view says what goes there and offers the one action that fills it. *(abattoir UI)*
+
+### Errors
+
+- Where an error shows follows what it's about; it says what happened and what to do, in sentence case ("Couldn't <verb> <noun>"), never "Error" or a code (codes go under Details). *(owner; abattoir UI; opencode-ios)*
+- A field or an object (a password, a name, words in a text box or a paragraph, a stamp's words): inline under it, its outline and the words in the danger colour after the warning circle; the editor stays open with what was typed, checked as it's typed, until it's fixed or closed. *(owner)*
+- A document that can't be shown: in its place, what happened, what to do and one button. *(owner)*
+- An action that failed (save, print, export, share, replace, a page operation): an error pill where the status pills sit (above the dock on the phones), 16 from the sides, on the base surface, never filled red: the warning circle in the danger colour, the words, the fix as its button, and Close, with no countdown line. It goes only when it's closed, the fix works or what it's about goes. *(owner)*
+- A choice only the person can make (unsaved changes that couldn't be saved on leaving): a dialog, the question as its title, verbs on its buttons. *(owner)*
+- A notice about the document that isn't an error (repaired, recovered) is neutral, under the top bar on all three apps. *(owner)*
+- A confirmation is a neutral hint pill that leaves with its countdown line; an error never shows only in a timed toast or hint, or only in the log. *(owner; abattoir UI)*
 
 ## Desktop
 

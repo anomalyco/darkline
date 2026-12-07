@@ -379,7 +379,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         .child(Field::new().label(t::password()).control(secure(&st.pw, "doc-pw", t::password(), |s| &mut s.edit.dc.pw, k)).build(k))
         .child(Field::new().label(t::password_verify()).control(secure(&st.pw2, "doc-pw2", t::password_verify(), |s| &mut s.edit.dc.pw2, k)).build(k));
     if let Some(e) = &st.error {
-        body = body.child(text(e.clone()).font(k.ty.small).color(k.c.text_base).wrap().w_full().key("doc-error"));
+        body = body.child(crate::chrome::inline_error("doc-error", e.clone(), k).w_full());
     }
     let mut actions = actions(k);
     // An encrypted file's dialog is Password: a new one, or none.

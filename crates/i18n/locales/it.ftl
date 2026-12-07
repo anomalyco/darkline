@@ -42,10 +42,9 @@ replace-match = Sostituisci
 replace-all = Sostituisci tutto
 replace-done = Sostituite: { $count }
 replace-refused = Non sostituite: { $count }
+replace-failed = Impossibile sostituire
 replace-toggle = Sostituisci
 replace-menu = Sostituisci…
-replace-show-details = Mostra dettagli
-replace-hide-details = Nascondi dettagli
 replace-skipped-layout = { $count ->
     [one] { $count } occorrenza non si è potuta sostituire senza cambiare l’impaginazione della sua riga
    *[other] { $count } occorrenze non si sono potute sostituire senza cambiare l’impaginazione delle loro righe
@@ -579,6 +578,7 @@ redact-left = { $count ->
    *[other] Non applicato: { $count } caratteri sotto i contrassegni non sono stati rimossi (“{ $sample }”). Il testo potrebbe essere disegnato in un modo che l'oscuramento non è ancora in grado di riscrivere.
 }
 text-cant-set = Impossibile comporre { $chars }: non è presente né in { $font } né nei font standard
+text-box-cant-set = Impossibile comporre { $chars }: nessun font su questo computer lo contiene
 text-substituted = Il font { $font } incorporato non contiene { $chars }: si usa invece { $other }
 text-embedded = { $font } (incorporato)
 text-not-embedded = { $font } (non incorporato: i lettori usano i propri font)
@@ -651,6 +651,7 @@ print-unavailable = La stampa non è ancora disponibile su questo sistema; usa S
 print-no-dialog = Nessuna finestra di stampa su questo desktop: salva come PDF e stampa quel file
 print-no-portal = Nessuna finestra di stampa (portale desktop)
 print-failed = Stampa non riuscita
+print-failed-about = Controlla la stampante e riprova, oppure salva come PDF
 cant-print = Impossibile stampare { $name }
 print-document = Documento
 print-save-title = Salva come PDF

@@ -478,11 +478,10 @@ pub fn panel(s: &App, k: &Kit, dark: bool) -> El {
         .on_drop_hover(move |s: &mut App, over: bool, _tx: &mut Tx| hover(s, usize::MAX, over.then_some(n)))
         .accepts_files(takes)
         .child(rows);
-    let mut panel = col().key("pages").w_full().grow(1.0).min_h(0.0);
-    if let Some(e) = &s.edit.error {
-        panel = panel.child(text(e.clone()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(12.0).py(6.0).key("edit-error"));
-    }
-    panel.child(list)
+    let panel = col().key("pages").w_full().grow(1.0).min_h(0.0);
+    // The last edit that failed (a picture that can't be added), atop the panel until the next
+    // works or it's closed (DESIGN.md: errors).
+    panel.children(crate::chrome::panel_error(s, k)).child(list)
 }
 
 fn thumb(s: &App, i: usize, dark: bool) -> El {

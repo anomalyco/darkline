@@ -234,6 +234,19 @@ pub fn text_box_preview(text: &str, rect: [f64; 4], size: f64) -> Result<TextBox
     Ok(p)
 }
 
+/// The characters of `text` no font on this system has for a text box, each once, in the order
+/// they first come: what `text_box_preview` and saving refuse.
+pub fn text_box_unset(text: &str) -> Vec<char> {
+    let mut set = Setter::new(text, &helvetica, &helvetica_width, None);
+    let mut out = Vec::new();
+    for c in text.chars().filter(|&c| c != '\n') {
+        if !out.contains(&c) && !set.can(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Helvetica as a text box's appearance names it (WinAnsi-encoded, not embedded), as the renderer
 /// draws it: its glyphs' outlines for the preview.
 fn helvetica_font<'a>(cache: &hayro_font::FontCache<'a>) -> Option<hayro_font::Font<'a>> {

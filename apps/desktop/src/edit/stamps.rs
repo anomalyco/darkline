@@ -485,13 +485,14 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let mut foot = row().w_full().padding(16.0).gap(8.0).center_y();
     // What's missing reads in full ink once OK was pressed without it.
     let pressed = why.is_some() && s.edit.st.pressed;
+    // An error said under what failed, until it's fixed (DESIGN.md: errors).
     let note = match (&s.edit.st.error, why) {
-        (Some(e), _) => e.clone(),
-        (None, Some(w)) => w.to_string(),
-        (None, None) => t::stamp_on_pages(n as u64),
+        (Some(e), _) => crate::chrome::inline_error("stamp-note", e.clone(), k),
+        (None, Some(w)) => text(w.to_string()).font(k.ty.small).color(if pressed { k.c.text_base } else { k.c.text_muted }).wrap().key("stamp-note"),
+        (None, None) => text(t::stamp_on_pages(n as u64)).font(k.ty.small).color(k.c.text_muted).wrap().key("stamp-note"),
     };
     foot = foot
-        .child(text(note).font(k.ty.small).color(if pressed { k.c.text_base } else { k.c.text_muted }).wrap().grow(1.0).min_w(0.0).key("stamp-note"))
+        .child(note.grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("stamp-cancel"))
         .child(Button::new(ok).on_press(apply).build(k).key("stamp-ok"));
     let body = row().w_full().px(16.0).gap(20.0).items_start().child(controls(s, k, layer)).child(preview(s, k));

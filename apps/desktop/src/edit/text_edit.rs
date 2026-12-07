@@ -760,7 +760,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         && open.is_none()
     {
         let b = Button::new(t::text_close_up()).variant(ButtonVariant::Outline).control_size(ControlSize::Small).on_press(close_up).build(k).key("text-close-up");
-        e = e.child(bar(k, false).key("text-edit-offer").absolute(o.at[0] as f32 * z - 3.0, o.at[1] as f32 * z + 6.0).child(b));
+        e = e.child(bar(k, Tone::Quiet).key("text-edit-offer").absolute(o.at[0] as f32 * z - 3.0, o.at[1] as f32 * z + 6.0).child(b));
     }
     let Some(o) = open else { return e };
     let paper = crate::chrome::kit(false);
@@ -805,8 +805,10 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         shape = shape.line([x, top], [x, foot], 1.0, rune::LineCap::Butt, paper.c.text_base);
     }
     let origin = [bx0, by0];
-    // (Too long for the room below it: what runs over is framed in red.)
-    let frame = if p.overflow { k.c.danger.border } else { k.c.border_focus };
+    // What can't be kept as it is (too long for the room below it, a character no font has) is
+    // outlined in the danger colour, the error said under it (DESIGN.md: errors).
+    let (msg, tone) = note(s, o, p);
+    let frame = if tone == Tone::Error { k.c.danger.border } else { k.c.border_focus };
     e = e.child(
         el().key("text-edit-line")
             .absolute(bx0, by0)
@@ -850,11 +852,14 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     e = e.child(input);
     // Under it: what its font can do with what's typed, or what to do with a paragraph that
     // doesn't fit, and splitting and joining blocks told wrong.
-    let (msg, warn) = note(s, o, p);
-    let mut chip = bar(k, warn).key("text-edit-note").absolute(bx0, by0 + bh + 6.0);
+    let mut chip = bar(k, tone).key("text-edit-note").absolute(bx0, by0 + bh + 6.0);
     let said = !msg.is_empty();
     if said {
-        chip = chip.child(text(msg).font(k.ty.small).color(if warn { k.c.warning.fg } else { k.c.text_muted }));
+        chip = chip.child(match tone {
+            Tone::Error => crate::chrome::inline_error("text-edit-error", msg, k),
+            Tone::Warn => text(msg).font(k.ty.small).color(k.c.warning.fg),
+            Tone::Quiet => text(msg).font(k.ty.small).color(k.c.text_muted),
+        });
     }
     let mut offers = false;
     let small = |label: String, key: &'static str, f: fn(&mut App)| Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(f).build(k).key(key).preserve_focus_on_press(true);
@@ -914,29 +919,44 @@ fn geometry(p: &Preview, text: &str, size: f64, z: f32, origin: [f32; 2]) -> Vec
     out
 }
 
-/// The bar under what's open: a warning's colours, or quiet ones.
-fn bar(k: &Kit, warn: bool) -> El {
-    let st = &k.c.warning;
-    row().px(8.0).py(4.0).gap(6.0).center_y().radius(k.radius.md).fill(if warn { st.bg } else { k.c.surface_raised }).border(1.0, if warn { st.border } else { k.c.border_base })
+/// How the bar under what's open says what it says.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tone {
+    Quiet,
+    /// Typed text set in another font: a warning's colours.
+    Warn,
+    /// What's typed can't be kept as it is (DESIGN.md: errors): the outline and the words in the
+    /// danger colour after the warning circle, on the base surface.
+    Error,
 }
 
-/// What the bar under what's open says (`p`: it as typed), and whether it warns.
-fn note(s: &App, o: &Open, p: &Preview) -> (String, bool) {
+/// The bar under what's open, in its tone's colours.
+pub fn bar(k: &Kit, tone: Tone) -> El {
+    let (fill, border) = match tone {
+        Tone::Quiet => (k.c.surface_raised, k.c.border_base),
+        Tone::Warn => (k.c.warning.bg, k.c.warning.border),
+        Tone::Error => (k.c.bg_base, k.c.danger.border),
+    };
+    row().px(8.0).py(4.0).gap(6.0).center_y().radius(k.radius.md).fill(fill).border(1.0, border)
+}
+
+/// What the bar under what's open says (`p`: it as typed), and its tone.
+fn note(s: &App, o: &Open, p: &Preview) -> (String, Tone) {
     if let Some(e) = &s.edit.error {
-        return (e.clone(), true);
+        return (e.clone(), Tone::Error);
     }
     let quote = |cs: &[char]| cs.iter().map(|c| format!("“{c}”")).collect::<Vec<_>>().join(" ");
     match &o.what {
         What::Para(_) => {
             if let Some(fits) = &s.edit.te.ask {
-                return (if fits.is_some() { t::text_wont_fit().into() } else { format!("{} {}", t::text_wont_fit(), t::text_fit_none()) }, true);
+                return (if fits.is_some() { t::text_wont_fit().into() } else { format!("{} {}", t::text_wont_fit(), t::text_fit_none()) }, Tone::Error);
             }
             if p.overflow {
-                return (t::text_wont_fit().into(), true);
+                return (t::text_wont_fit().into(), Tone::Error);
             }
             match p.setting.fallbacks.first() {
-                Some(f) => (t::text_substituted(quote(&f.chars), &f.font, &f.font), true),
-                None => (String::new(), false),
+                Some(f) => (t::text_substituted(quote(&f.chars), &f.font, &f.font), Tone::Warn),
+                None => (String::new(), Tone::Quiet),
             }
         }
         What::Line { run, cov, why } => {
@@ -944,14 +964,14 @@ fn note(s: &App, o: &Open, p: &Preview) -> (String, bool) {
             let (sub, font, none) = lacking(o, run, cov, doc, &s.edit.te.text.text);
             let past = past_edge(&runs(s, o.page), run, p);
             let said = match (none.is_empty(), sub.is_empty()) {
-                (false, _) => (t::text_cant_set(quote(&none), &cov.font), true),
-                (true, _) if past => (t::text_past_edge().to_string(), true),
-                (true, false) => (t::text_substituted(quote(&sub), &cov.font, font.as_deref().unwrap_or_default()), true),
-                (true, true) if cov.embedded => (t::text_embedded(&cov.font), false),
-                (true, true) => (t::text_not_embedded(&cov.font), false),
+                (false, _) => (t::text_cant_set(quote(&none), &cov.font), Tone::Error),
+                (true, _) if past => (t::text_past_edge().to_string(), Tone::Error),
+                (true, false) => (t::text_substituted(quote(&sub), &cov.font, font.as_deref().unwrap_or_default()), Tone::Warn),
+                (true, true) if cov.embedded => (t::text_embedded(&cov.font), Tone::Quiet),
+                (true, true) => (t::text_not_embedded(&cov.font), Tone::Quiet),
             };
             match why {
-                Some(w) if !said.1 => (format!("{} · {}", t::text_line_only(w), said.0), false),
+                Some(w) if said.1 == Tone::Quiet => (format!("{} · {}", t::text_line_only(w), said.0), Tone::Quiet),
                 _ => said,
             }
         }
