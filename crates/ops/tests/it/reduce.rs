@@ -6,7 +6,8 @@
 //! (its text, links, form values, annotations, outline, attachments, metadata and tags, and where
 //! searches find their words), scales down only the images drawn finer than its resolution, draws
 //! every page as it was but for JPEG's loss, is no larger than the level before, and keeps an
-//! encrypted document's password and permissions. The corpus's real files, when they're there.
+//! encrypted document's password and permissions, and counts a signature its copy no longer
+//! holds. The corpus's real files, when they're there.
 
 use crate::common::Tmp;
 use reader_core::{CancelToken, Document, RenderRequest};
@@ -523,3 +524,32 @@ fn metadata_left_readable_on_an_encrypted_save_isnt_compressed() {
     assert!(has(&out, b"object-xmp-filler"), "the XMP meant to stay readable was compressed");
 }
 
+/// A document with a signature: a field with a value, as a signed file has.
+fn signed() -> Vec<u8> {
+    pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 12 Tf 72 240 Td (Signed on the dotted line.) Tj ET\n"),
+        b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig) /Rect [72 100 272 140] /P 3 0 R /V << /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /Contents <00> /ByteRange [0 1 2 3] >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ])
+}
+
+/// A copy is written whole, so a signed document's signatures no longer hold over it — and the
+/// copy still carries the signature field with its value, so `signatures` counts it as before.
+/// Nothing in the file says the signature went stale, which is why the CLI, the desktop and MCP
+/// say it (compress's warning, `reduce-signed`, the `warnings` of an MCP compress).
+#[test]
+fn a_signed_documents_copy_still_counts_the_signature_it_no_longer_holds() {
+    let tmp = Tmp::new("reduce-signed");
+    let doc = open(signed(), None);
+    assert_eq!(doc.signatures(), 1, "the fixture isn't signed");
+    for level in Level::ALL {
+        let to = tmp.path(&format!("{}.pdf", level.name()));
+        compress::reduce(&doc, level, &to, &go()).unwrap();
+        let copy = open(std::fs::read(&to).unwrap(), None);
+        assert_eq!(copy.signatures(), 1, "{level:?}: the copy no longer counts the signature");
+        assert_eq!(Document::open_with_password(&to, None).unwrap().page_count(), 1, "{level:?}");
+    }
+}
