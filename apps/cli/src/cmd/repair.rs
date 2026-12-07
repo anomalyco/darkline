@@ -73,8 +73,9 @@ pub fn run(a: &RepairArgs, g: &Global) -> Result<(), Fail> {
         // replaces anything (`repair::write`); stdout gets it through a temporary file.
         let dest = if out == "-" { reader_core::private::create_in(&std::env::temp_dir(), "reader-repair-", ".pdf").map_err(Fail::write)?.0 } else { std::path::PathBuf::from(&out) };
         let rep = repair::write(&doc, &dest, a.in_place).map_err(|e| Fail::from(e).file(&a.file))?;
-        let again = Input::open_unconfined(&dest.to_string_lossy(), None)?;
-        let again = super::edit::open(&again, None)?;
+        // An encrypted input's copy is encrypted as it is: it opens with the same password.
+        let again = Input::open_unconfined(&dest.to_string_lossy(), a.password.get()?)?;
+        let again = super::edit::open(&again, a.password.get()?)?;
         let left = repair::check(&again);
         if left.damaged {
             return Err(Fail::new("write_failed", 6, format!("the repaired file still needs repairing: {}", left.repairs.iter().map(|f| f.description.as_str()).collect::<Vec<_>>().join("; "))).hint("this is a bug; please report it with the input file"));

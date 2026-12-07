@@ -86,12 +86,14 @@ pub fn check(doc: &EditDoc) -> Damage {
 
 /// Write the repaired copy of `doc` to `path` (`in_place`: `path` is its own file): a full
 /// rewrite to a file beside `path`, checked to hold what the repaired reading shows (`verify`)
-/// before it replaces anything, so a copy short of a page is refused, never handed back.
+/// before it replaces anything, so a copy short of a page is refused, never handed back. An
+/// encrypted document's copy stays encrypted, with its password and permissions (`crypt::kept`).
 pub fn write(doc: &EditDoc, path: &std::path::Path, in_place: bool) -> reader_core::Result<crate::pdf::SaveReport> {
     use reader_core::{Error, ErrorKind};
     let tmp = crate::pdf::durable::temp_beside(path, "repair");
     let res = (|| {
-        let o = crate::pdf::SaveOptions { mode: crate::pdf::SaveMode::Rewrite, new_file: !in_place, ..Default::default() };
+        let encrypt = crate::pdf::crypt::kept(doc.source(0))?;
+        let o = crate::pdf::SaveOptions { mode: crate::pdf::SaveMode::Rewrite, new_file: !in_place, encrypt, ..Default::default() };
         // The save's own read-back refusing the copy (a page dropped) is said as a repair's limit.
         let report = doc.save(&tmp, false, &o).map_err(|e| {
             let lead = format!("{}: not saved: the written file ", tmp.display());
@@ -100,7 +102,8 @@ pub fn write(doc: &EditDoc, path: &std::path::Path, in_place: bool) -> reader_co
                 None => e,
             }
         })?;
-        let copy = super::open(std::sync::Arc::new(crate::util::Bytes::open(&tmp)?), None, Some(&tmp))?;
+        let password = o.encrypt.as_ref().map(|e| e.user_password.as_str());
+        let copy = super::open(std::sync::Arc::new(crate::util::Bytes::open(&tmp)?), password, Some(&tmp))?;
         verify(doc, &copy).map_err(|why| Error::new(ErrorKind::Unsupported, format!("not repaired: the copy {why}")))?;
         drop(copy);
         crate::pdf::durable::replace(&tmp, path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;

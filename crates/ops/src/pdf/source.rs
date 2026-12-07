@@ -165,6 +165,15 @@ impl Source {
         }
         // The engine knows even when the trailer above couldn't be read (a file read repaired).
         t.encrypted |= self.pdf.is_encrypted();
+        // Then the permissions come from the encryption dictionary the file names, as `info` finds
+        // it: without them a copy kept encrypted (`crypt::kept`) allowed everything.
+        if t.encrypted
+            && t.permissions.is_none()
+            && let Some(id) = crate::inspect::find_encrypt_ref(b)
+            && let Ok(gn) = u16::try_from(id.gen_number)
+        {
+            t.permissions = self.get_key(id.obj_number, gn, b"P").and_then(|p| p.as_f64()).map(|p| p as i64);
+        }
         t
     }
 

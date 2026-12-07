@@ -709,7 +709,10 @@ fn finish(s: &mut Session, sink: &mut dyn FnMut(ScanEvent) -> Result<(), Fail>) 
         text_layer(s, &mut doc, at, n, sink)?;
     }
     let w = crate::write::WriteOpts::default();
-    let written = crate::cmd::edit::save_doc(&doc, &out, in_place, &w, SaveOptions { object_streams: Some(true), ..Default::default() }, total)?;
+    // Scanned into a file encrypted only to restrict it (one that needs a password doesn't open
+    // here): it keeps its restrictions.
+    let encrypt = if in_place { reader_ops::pdf::crypt::kept(doc.source(0)).map_err(Fail::from)? } else { None };
+    let written = crate::cmd::edit::save_doc(&doc, &out, in_place, &w, SaveOptions { object_streams: Some(true), encrypt, ..Default::default() }, total)?;
     let short = s.expect.filter(|&e| s.sheets < e);
     if let Some(e) = short {
         let mut w = ScanEvent::new("warning", &s.id);

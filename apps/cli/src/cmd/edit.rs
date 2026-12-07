@@ -2,7 +2,8 @@
 //! metadata, images-to-pdf. They parse flags into operations on an [`EditDoc`] and save
 //! it: an incremental update in place, a streaming rewrite otherwise (`SaveMode::Auto`'s
 //! policy, in reader-ops). Never over an input without --in-place, always atomic, --dry-run writes
-//! nothing.
+//! nothing. An encrypted input stays encrypted, with its password and permissions (`crypt::kept`,
+//! as the apps' saves keep it): only `decrypt` takes it off, and `encrypt` sets another.
 
 use crate::Global;
 use crate::input::{Input, expand, parse_pages};
@@ -10,6 +11,7 @@ use crate::out::{Fail, line, par_map, print_json, schema};
 use crate::write::{WriteOpts, WriteReport, Written, check_not_input, report};
 use clap::{Args, ValueEnum};
 use reader_ops::edit::{self, AssembleOptions, EditDoc, Op, OutlineMode, Pick, SaveMode, SaveOptions, SaveReport};
+use reader_ops::pdf::crypt;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -128,10 +130,9 @@ pub fn edit_each(
         let r = (|| -> Result<(), Fail> {
             let input = Input::open(name, e.password.get()?)?;
             let mut doc = open(&input, e.password.get()?)?;
-            let was_encrypted = doc.source(0).trailer.encrypted;
-            let (o, details, mut warnings) = f(&input, &mut doc)?;
-            if was_encrypted && command != "decrypt" && o.encrypt.is_none() {
-                warnings.push("the input was encrypted; the output is not (use `encrypt` to protect it again)".into());
+            let (mut o, details, mut warnings) = f(&input, &mut doc)?;
+            if command != "decrypt" && o.encrypt.is_none() {
+                o.encrypt = crypt::kept(doc.source(0)).map_err(Fail::from)?;
             }
             let (out, in_place) = target(&e.write, name, &files, many)?;
             let (written, saved) = save_doc_report(&doc, &out, in_place, &e.write, o, doc.page_count())?;
@@ -240,6 +241,7 @@ pub fn split(a: &SplitArgs, g: &Global) -> Result<(), Fail> {
         check_not_input(o, std::slice::from_ref(&a.file))?;
     }
     let w = WriteOpts { dry_run: a.dry_run, ..Default::default() };
+    let save = SaveOptions { encrypt: crypt::kept(&src).map_err(Fail::from)?, ..Default::default() };
     let jobs: Vec<usize> = (0..parts.len()).collect();
     // Parts are written in parallel, at most 8 at once (each streams its share of the file).
     let workers = if g.threads > 0 { g.threads } else { 8 };
@@ -247,7 +249,7 @@ pub fn split(a: &SplitArgs, g: &Global) -> Result<(), Fail> {
         let mut doc = EditDoc::open(src.clone());
         let picks: Vec<Pick> = parts[i].iter().map(|&page| Pick { source: 0, page, rotate: 0 }).collect();
         doc.apply(Op::SetPages { picks, options: options.clone() }).map_err(Fail::from)?;
-        let mut wr = save_doc(&doc, &outs[i], false, &w, SaveOptions::default(), parts[i].len())?;
+        let mut wr = save_doc(&doc, &outs[i], false, &w, save.clone(), parts[i].len())?;
         wr.source_pages = Some(parts[i].iter().map(|p| p + 1).collect());
         Ok(wr)
     });
@@ -355,10 +357,59 @@ pub fn merge(a: &MergeArgs, g: &Global) -> Result<(), Fail> {
     let n = picks.len();
     doc.apply(Op::SetPages { picks, options }).map_err(Fail::from)?;
     let w = WriteOpts { dry_run: a.dry_run, ..Default::default() };
-    let written = save_doc(&doc, &a.output, false, &w, SaveOptions::default(), n)?;
+    let (encrypt, unlike) = kept(&doc)?;
+    let written = save_doc(&doc, &a.output, false, &w, SaveOptions { encrypt, ..Default::default() }, n)?;
     let mut rep = WriteReport::new("merge", names, a.dry_run);
     rep.outputs.push(written);
+    if unlike {
+        rep.warnings.push("the inputs weren't all encrypted alike; the merged file is encrypted as the strictest of them: their password, and only what every encrypted input allows".into());
+    }
     report(rep, g.json)
+}
+
+/// The encryption a document of several files keeps (merge's inputs, a document tool's inserted
+/// files), and whether they weren't all encrypted alike. None when no file is encrypted; else
+/// AES-256 at least as strict as each encrypted file, so no page comes out less protected than it
+/// went in (dropping it, or keeping only the first file's, would hand an encrypted file's pages to
+/// anyone, or to whoever may open another): the password if any file needs one (the CLI opens them
+/// all with the one it's given), only what every encrypted file allows, and the owner password
+/// only when every encrypted file was opened with it. One file: `crypt::kept`'s, as it is.
+pub(crate) fn kept(doc: &EditDoc) -> Result<(Option<edit::EncryptOptions>, bool), Fail> {
+    let mut keep: Option<edit::EncryptOptions> = None;
+    let mut first = None;
+    let mut unlike = false;
+    for i in 0..doc.source_count() {
+        let src = doc.source(i);
+        let k = crypt::kept(src).map_err(Fail::from)?;
+        // How it's protected, to compare: whether it needs a password, and what it allows.
+        let how = k.as_ref().map(|k| (k.user_password.is_empty(), [k.print, k.print_high_quality, k.modify, k.copy, k.annotate, k.fill_forms, k.accessibility, k.assemble]));
+        unlike |= *first.get_or_insert(how) != how;
+        let Some(mut k) = k else { continue };
+        let Some(m) = keep.as_mut() else {
+            keep = Some(k);
+            continue;
+        };
+        if m.user_password.is_empty() {
+            m.user_password = std::mem::take(&mut k.user_password);
+        } else if !k.user_password.is_empty() && k.user_password != m.user_password {
+            // Files opened with passwords of their own (a document tool's inserted file): the
+            // first one's opens the others' pages too.
+            unlike = true;
+        }
+        // `kept`'s own rule: the given password is the owner's only when it opened the file as that.
+        if !(src.password().is_some_and(|p| !p.is_empty()) && src.opened_with_owner_password()) {
+            m.owner_password = std::mem::take(&mut k.owner_password);
+        }
+        m.print &= k.print;
+        m.print_high_quality &= k.print_high_quality;
+        m.modify &= k.modify;
+        m.copy &= k.copy;
+        m.annotate &= k.annotate;
+        m.fill_forms &= k.fill_forms;
+        m.accessibility &= k.accessibility;
+        m.assemble &= k.assemble;
+    }
+    Ok((keep, unlike))
 }
 
 // ---- pages ----
@@ -414,7 +465,8 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
     let (out, in_place) = (a.write.target(&a.file, std::slice::from_ref(&a.file))?, a.write.in_place);
     let options = AssembleOptions { outline: outline_mode(a.outline, vec![]), ..Default::default() };
     doc.apply(Op::SetPages { picks, options }).map_err(Fail::from)?;
-    let mut w = save_doc(&doc, &out, in_place, &a.write, SaveOptions::default(), sel.len())?;
+    let o = SaveOptions { encrypt: crypt::kept(doc.source(0)).map_err(Fail::from)?, ..Default::default() };
+    let mut w = save_doc(&doc, &out, in_place, &a.write, o, sel.len())?;
     w.source_pages = Some(sel.iter().map(|p| p + 1).collect());
     let mut rep = WriteReport::new("pages", vec![a.file.clone()], a.write.dry_run);
     rep.outputs.push(w);

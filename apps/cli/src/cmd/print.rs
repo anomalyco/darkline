@@ -146,6 +146,11 @@ pub fn run(a: &PrintArgs, g: &Global) -> Result<(), Fail> {
         signatures: None,
     });
     w.warnings = r.warnings.clone();
+    // A job is for the print system, which can't take a password: unlike the writing commands'
+    // copies it isn't encrypted (only one the document allows printing is made), and says so.
+    if doc.source(0).trailer.encrypted {
+        w.warnings.push("the input is encrypted and the print job isn't: a print system can't open a password-protected file".into());
+    }
     w.details = serde_json::to_value(&r).unwrap_or_default();
     report(w, g.json)
 }

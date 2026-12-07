@@ -324,7 +324,10 @@ fn document_tool(name: &str, a: &Map<String, Value>) -> Result<Value, Fail> {
             return Err(Fail::new("exists", 2, format!("{out} is there already")).hint("pick a new name for output, or pass in_place to change the file itself"));
         }
         crate::confine::write(&out)?;
-        let written = crate::cmd::edit::save_doc(&doc, &out, in_place, &w, Default::default(), doc.page_count())?;
+        // An encrypted file stays encrypted, as the commands keep it (and the strictest of them
+        // when encrypted files' pages were inserted).
+        let encrypt = crate::cmd::edit::kept(&doc)?.0;
+        let written = crate::cmd::edit::save_doc(&doc, &out, in_place, &w, reader_ops::edit::SaveOptions { encrypt, ..Default::default() }, doc.page_count())?;
         v["written"] = json!(written);
         v["dry_run"] = json!(w.dry_run);
     }

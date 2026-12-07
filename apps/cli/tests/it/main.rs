@@ -4,6 +4,7 @@
 mod common;
 mod cli;
 mod compress;
+mod encrypted;
 mod flow;
 mod policy;
 mod scan;
