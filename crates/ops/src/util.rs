@@ -211,9 +211,24 @@ pub(crate) fn bad_pdf(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidPdf, m)
 }
 
+/// How many workers to use when the caller doesn't say: the CLI's `--threads`, set once at
+/// startup, so work that passes no count of its own (Reduce File Size's image step) follows it
+/// too. 0: one per core.
+static DEFAULT_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_default_threads(n: usize) {
+    DEFAULT_THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The worker count for `threads`: its own, else the process's default, else one per core.
+pub fn threads_or_default(threads: usize) -> usize {
+    let n = if threads == 0 { DEFAULT_THREADS.load(std::sync::atomic::Ordering::Relaxed) } else { threads };
+    if n == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { n }
+}
+
 /// Run `f` over `items` on `threads` workers, results in input order.
 pub fn par_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let n = if threads == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
+    let n = threads_or_default(threads);
     let n = n.min(items.len()).max(1);
     if n == 1 {
         return items.iter().map(&f).collect();

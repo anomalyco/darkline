@@ -24,4 +24,4 @@ pub mod print;
 mod util;
 
 pub use reader_core::{Error, ErrorKind, Result};
-pub use util::{Bytes, par_map};
+pub use util::{Bytes, par_map, set_default_threads};

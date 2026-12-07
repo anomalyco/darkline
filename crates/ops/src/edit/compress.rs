@@ -271,7 +271,7 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     let mut placed: Vec<(Ref, u32, u32, bool, u64, usize, i64)> = Vec::new();
     let mut off = 0u64;
     // Decoded pixels are big (a 300 dpi page is ~25 MB): at most 8 pages are decoded at once.
-    let batch = if threads > 0 { threads.min(8) } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8) };
+    let batch = crate::util::threads_or_default(threads).min(8);
     for chunk in pages.chunks(batch) {
         stop()?;
         let decoded: Vec<(String, PixelData)> = par_map(chunk, batch, |&p| insp.page_images(p, Some(ExtractMode::Decoded), &skip).map(|r| r.pixels)).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();

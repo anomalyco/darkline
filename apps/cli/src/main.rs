@@ -211,6 +211,7 @@ pub fn run_captured(argv: &[String], defaults: &Global) -> (u8, out::Captured) {
                 if g.threads == 0 {
                     g.threads = defaults.threads;
                 }
+                reader_ops::set_default_threads(g.threads);
                 g.json |= defaults.json;
                 out::set_quiet(g.quiet);
                 if matches!(cli.command, Command::Batch(_) | Command::Mcp(_)) {
@@ -253,6 +254,8 @@ fn main() -> ExitCode {
     });
     let cli = Cli::parse();
     out::set_quiet(cli.global.quiet);
+    // --threads for work that takes no count of its own (Reduce File Size's image step).
+    reader_ops::set_default_threads(cli.global.threads);
     // Commands that may scan run with the main thread's run loop going, which ImageCaptureCore
     // answers on (macOS); the rest don't start the thread it costs.
     let result = if matches!(cli.command, Command::Scan(_) | Command::Batch(_) | Command::Mcp(_)) {

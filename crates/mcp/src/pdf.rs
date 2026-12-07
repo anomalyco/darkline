@@ -1268,8 +1268,14 @@ impl Run<'_> {
                 let to = self.new_file(op)?;
                 let name = self.str("level").unwrap_or("lossless");
                 let level = edit::compress::Level::from_name(name).ok_or_else(|| format!("no level {name}: lossless, balanced or smallest"))?;
+                // A copy is a rewrite: a signed document's signatures don't survive it.
+                let signed = self.d.signatures() > 0;
                 let r = edit::compress::reduce(self.d, level, &to, &reader_core::CancelToken::new()).map_err(|e| e.to_string())?;
-                Ok(json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images}))
+                let mut out = json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images});
+                if signed {
+                    out["warnings"] = json!(["the document is digitally signed; this copy is a rewrite, so it has no signatures"]);
+                }
+                Ok(out)
             }
             "encrypt" | "decrypt" => {
                 let to = self.new_file(op)?;

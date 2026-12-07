@@ -37,3 +37,52 @@ fn an_encrypted_file_stays_encrypted() {
     assert_eq!(info["page_count"], 3);
 }
 
+/// A one-page PDF with nothing to compress, written as small as it can be: any rewrite is larger.
+fn tiny(d: &Path) -> std::path::PathBuf {
+    let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(b"xref\n0 4\n0000000000 65535 f\r\n");
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n").as_bytes());
+    let p = d.join("tiny.pdf");
+    std::fs::write(&p, out).unwrap();
+    p
+}
+
+/// A file compress can't make smaller is reported so and left as it was: written unchanged at
+/// every level, and in place not replaced (it was, by the larger rewrite, while the report said
+/// it was unchanged). --force writes the rewrite, in place too.
+#[test]
+fn a_file_that_cant_shrink_is_written_unchanged() {
+    let d = tmp("compress-not-smaller");
+    let f = tiny(&d);
+    let read = |p: &Path| std::fs::read(p).unwrap();
+    let was = read(&f);
+    let unchanged = |r: &Value, what: &str| {
+        assert!(r["warnings"].to_string().contains("wasn't smaller"), "{what}: {r}");
+        assert_eq!(r["details"]["saved_bytes"], 0, "{what}: {r}");
+    };
+    for (level, flags) in LEVELS {
+        let out = d.join(format!("{level}.pdf"));
+        unchanged(&compress(&f, &out, flags), level);
+        assert!(read(&out) == was, "{level}: not smaller, but not written unchanged");
+    }
+    unchanged(&json(&["compress", s(&f), "--in-place"]), "in place");
+    assert!(read(&f) == was, "in place: not smaller, but replaced");
+    let forced = d.join("forced.pdf");
+    assert!(compress(&f, &forced, &["--force"])["details"]["saved_bytes"].as_i64().unwrap() < 0);
+    ok(&["compress", s(&f), "--in-place", "--force"]);
+    for p in [&forced, &f] {
+        assert!(read(p) != was, "{}: --force didn't write the rewrite", s(p));
+        assert_eq!(json(&["info", s(p)])["page_count"], 1);
+    }
+}
+

@@ -648,56 +648,99 @@ pub struct CompressReport {
     /// Negative when the result is larger (then the input is written unchanged unless --force).
     pub saved_bytes: i64,
     pub saved_percent: f64,
-    pub duplicates_removed: usize,
-    pub streams_recompressed: usize,
+    /// Whether the copy is smaller than the input (reader-ops' `Reduced::smaller`): the app's own
+    /// rule, so the CLI and the apps agree on what's worth keeping.
+    pub smaller: bool,
     pub images_recompressed: usize,
-    /// Bytes saved on images alone.
-    pub image_bytes_saved: i64,
 }
 
+/// Why a reduced copy couldn't be made, as the CLI says it.
+fn reduced(f: edit::compress::Failed) -> Fail {
+    use edit::compress::Failed;
+    match f {
+        Failed::Write(e) => Fail::from(e),
+        Failed::Cancelled => Fail::from(reader_core::Error::new(reader_core::ErrorKind::Cancelled, "cancelled")),
+        f => Fail::new("write_failed", 6, f.to_string()).hint("this is a bug; please report it with the input file"),
+    }
+}
+
+/// `compress` and `optimize`: the app's Reduce File Size (reader-ops' `compress::reduce`), at the
+/// lossless level or with `--images`' own resolution and quality. The copy is written whole,
+/// checked to open with every page and kept encrypted as the input is; one that isn't smaller is
+/// thrown away and the input written unchanged, unless --force.
 fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u8)>, force: bool) -> Result<(), Fail> {
     let files = expand(&e.files)?;
     let many = files.len() > 1;
     let mut fails = crate::out::Failures::default();
+    if e.write.incremental {
+        return Err(Fail::usage("compress writes the whole file: --incremental doesn't apply"));
+    }
+    let level = match images {
+        None => edit::compress::Level::Lossless,
+        Some((max_dpi, quality)) => edit::compress::Level::Custom { max_dpi, quality },
+    };
     for name in &files {
         let r = (|| -> Result<(), Fail> {
             let input = Input::open(name, e.password.get()?)?;
-            let mut doc = open(&input, e.password.get()?)?;
+            let doc = open(&input, e.password.get()?)?;
             let in_bytes = input.bytes.as_ref().as_ref().len() as u64;
             let mut rep = CompressReport::default();
-            // The spill file must outlive the save.
-            let mut _keep = None;
-            if let Some((dpi, q)) = images {
-                let (n, s) = edit::compress::recompress_images(input.inspector()?, &input.bytes, &mut doc, dpi, q, g.threads, &reader_core::CancelToken::new())?;
-                rep.images_recompressed = n;
-                rep.image_bytes_saved = s;
-                _keep = Some(());
-            }
             let (out, in_place) = target(&e.write, name, &files, many)?;
-            let mut o = edit::compress::options();
-            // An encrypted input stays encrypted, with its password and permissions.
-            o.encrypt = reader_ops::pdf::crypt::kept(doc.source(0)).map_err(Fail::from)?;
-            let (mut written, srep) = save_doc_report(&doc, &out, in_place, &e.write, o, doc.page_count())?;
-            rep.duplicates_removed = srep.duplicates_merged.unwrap_or(0);
-            rep.streams_recompressed = srep.streams_recompressed.unwrap_or(0);
+            let pages = doc.page_count();
+            let cancel = reader_core::CancelToken::new();
             let mut warnings = Vec::new();
-            if written.bytes >= in_bytes && !force && !e.write.dry_run && out != "-" {
-                warnings.push("the rewritten file wasn't smaller; the input is written unchanged (--force keeps the rewrite)".into());
-                if !in_place {
-                    let tmp = format!("{out}.copy-tmp");
-                    std::fs::copy(name, &tmp).and_then(|_| std::fs::rename(&tmp, &out)).map_err(|e| Fail::io(format!("{out}: {e}")))?;
-                }
-                written.bytes = in_bytes;
+            // A copy is a rewrite, so a signed input's signatures don't survive it (the apps say
+            // so before they make one).
+            if doc.signatures() > 0 {
+                warnings.push("the input is digitally signed; a compressed copy is a rewrite, so it has no signatures".into());
             }
+            // Written whole, so nothing of the input is left in it; the bytes first, where they
+            // aren't kept (a dry run, or stdout).
+            let (made, bytes) = if e.write.dry_run || out == "-" {
+                let (bytes, made) = edit::compress::reduce_to_bytes(&doc, level, &cancel).map_err(reduced)?;
+                (made, Some(bytes))
+            } else {
+                // Beside the target under a random name (the put renames over it): nothing can be
+                // planted there ahead, and a copy that isn't kept never reaches the target.
+                let tmp = reader_ops::pdf::durable::temp_beside(Path::new(&out), "compress");
+                let made = edit::compress::reduce(&doc, level, &tmp, &cancel).map_err(|err| {
+                    let _ = std::fs::remove_file(&tmp);
+                    reduced(err)
+                })?;
+                if made.smaller() || force {
+                    reader_ops::pdf::durable::replace(&tmp, Path::new(&out)).map_err(|err| Fail::io(format!("{out}: {err}")))?;
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                    warnings.push("the rewritten file wasn't smaller; the input is written unchanged (--force keeps the rewrite)".into());
+                    // In place: the input is already there, untouched. Elsewhere: its bytes
+                    // written whole, through a temporary name of its own (never a fixed one
+                    // beside the target, where a symlink could be planted).
+                    if !in_place {
+                        reader_ops::pdf::durable::write(Path::new(&out), input.bytes.as_ref().as_ref()).map_err(|err| Fail::io(format!("{out}: {err}")))?;
+                    }
+                }
+                (made, None)
+            };
+            if let Some(bytes) = bytes
+                && out == "-"
+                && (made.smaller() || force)
+            {
+                crate::out::emit(&bytes)?;
+            }
+            let kept = made.smaller() || force || e.write.dry_run || out == "-";
+            rep.images_recompressed = made.images;
+            rep.smaller = made.smaller();
             rep.input_bytes = in_bytes;
-            rep.output_bytes = written.bytes;
-            rep.saved_bytes = in_bytes as i64 - written.bytes as i64;
+            rep.output_bytes = if kept { made.after } else { in_bytes };
+            rep.saved_bytes = in_bytes as i64 - rep.output_bytes as i64;
             rep.saved_percent = if in_bytes > 0 { ((rep.saved_bytes as f64 / in_bytes as f64) * 1000.0).round() / 10.0 } else { 0.0 };
+            let written = Written { path: out.clone(), bytes: rep.output_bytes, pages, source_pages: None, mode: Some("rewrite".into()), reason: None, signatures: None };
             let mut wr = WriteReport::new(command, vec![name.clone()], e.write.dry_run);
             wr.outputs.push(written);
             wr.details = serde_json::to_value(&rep).unwrap_or_default();
             wr.warnings = warnings;
-            if !g.json {
+            // Not when the PDF itself goes to stdout: a summary there would be part of the file.
+            if !g.json && out != "-" {
                 line(format!("{name}: {} -> {} bytes ({}% smaller)", rep.input_bytes, rep.output_bytes, rep.saved_percent))?;
             }
             report(wr, g.json)
