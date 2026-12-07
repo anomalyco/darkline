@@ -2,6 +2,7 @@
 //! Each file here was its own test binary, linked on its own; one binary links once.
 
 mod common;
+mod author_forms;
 mod cli;
 mod compress;
 mod encrypted;

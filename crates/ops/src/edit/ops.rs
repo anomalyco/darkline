@@ -100,6 +100,14 @@ pub enum Op {
     CloseUp { page: usize, lines: Vec<[f64; 4]>, by: f64, leading: f64 },
     /// Fill form fields (see [`super::forms`]).
     SetFields { values: Vec<(Ref, super::forms::Value)> },
+    /// Add form fields (see [`super::form_author`]).
+    AddFields { specs: Vec<super::form_author::FieldSpec> },
+    /// Change a form field's name, label, box, flags, choices or look.
+    EditField { name: String, patch: super::form_author::FieldPatch },
+    /// Remove form fields and their widgets.
+    DeleteFields { names: Vec<String> },
+    /// Bake form widgets into the pages' content (all pages when `pages` is None).
+    FlattenForm { pages: Option<Vec<usize>> },
     /// Replace the outline (bookmarks) with this tree (see [`super::outline`]).
     SetOutline { items: Vec<super::outline::Entry> },
 }
@@ -116,6 +124,10 @@ pub enum OpResult {
     Annot(Ref),
     /// How edited text was set.
     Text(super::text::Setting),
+    /// The objects added (form fields).
+    Refs(Vec<Ref>),
+    /// How many items an operation changed (fields removed, widgets flattened).
+    Count(usize),
 }
 
 impl Op {
@@ -127,6 +139,8 @@ impl Op {
             Op::SetMetadata { changes, clear, strip_xmp } if *clear || *strip_xmp || changes.iter().any(|(_, v)| v.is_none()) => Some("removing metadata"),
             Op::SetPages { .. } => Some("removing pages"),
             Op::DeleteAnnots { .. } => Some("removing annotations"),
+            Op::DeleteFields { .. } => Some("removing form fields"),
+            Op::FlattenForm { .. } => Some("flattening form fields"),
             _ => None,
         }
     }
@@ -174,6 +188,10 @@ impl Op {
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
             Op::DeleteAnnots { items } => super::annots::delete(d, items).map(|_| OpResult::None),
             Op::SetFields { values } => super::forms::set(d, values).map(|_| OpResult::None),
+            Op::AddFields { specs } => super::form_author::add_fields(d, specs).map(OpResult::Refs),
+            Op::EditField { name, patch } => super::form_author::edit_field(d, name, patch).map(|_| OpResult::None),
+            Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
+            Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::SetOutline { items } => super::outline::set(d, items).map(|_| OpResult::None),
             Op::AddImage { page, rect, image, id } => super::picture::add(d, *page, *rect, image, id).map(|_| OpResult::None),
             Op::MoveImage { page, id, rect } => super::picture::set_rect(d, *page, id, *rect).map(|_| OpResult::None),

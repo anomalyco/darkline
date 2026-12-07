@@ -46,6 +46,18 @@ pub struct Field {
     pub multiline: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub password: bool,
+    /// A text field set one character per cell (`/Ff` bit 25, with `/MaxLen`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub comb: bool,
+    /// `/Q`: 0 left, 1 centre, 2 right.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<i32>,
+    /// A list box's `/TI`: the first option shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_index: Option<i32>,
+    /// Combo and list boxes: each option's export value and the text shown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_len: Option<i32>,
     /// Signature fields: signed (has a value).
@@ -53,6 +65,13 @@ pub struct Field {
     pub signed: Option<bool>,
     /// Where it appears; a field can have several widgets (radio groups, repeated fields).
     pub widgets: Vec<Widget>,
+}
+
+/// A choice's export value and its displayed text.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+pub struct Choice {
+    pub export: String,
+    pub display: String,
 }
 
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
@@ -214,14 +233,23 @@ impl Inspector {
             n.keys().map(|k| String::from_utf8_lossy(&k).into_owned()).find(|k| k != "Off")
         };
         let mut options: Vec<String> = Vec::new();
+        let mut choices: Vec<Choice> = Vec::new();
         if kind == "combo" || kind == "list" {
             if let Some(opt) = d.get::<Array<'_>>(b"Opt") {
                 for o in opt.iter::<Object<'_>>() {
                     match o {
-                        Object::String(s) => options.push(decode_text(&s)),
+                        Object::String(s) => {
+                            let t = decode_text(&s);
+                            options.push(t.clone());
+                            choices.push(Choice { export: t.clone(), display: t });
+                        }
                         Object::Array(pair) => {
-                            if let Some(Object::String(s)) = pair.iter::<Object<'_>>().nth(1) {
-                                options.push(decode_text(&s));
+                            let mut it = pair.iter::<Object<'_>>();
+                            let export = it.next().and_then(|x| match x { Object::String(s) => Some(decode_text(&s)), _ => None });
+                            let display = it.next().and_then(|x| match x { Object::String(s) => Some(decode_text(&s)), _ => None });
+                            if let Some(display) = display.clone().or_else(|| export.clone()) {
+                                options.push(display.clone());
+                                choices.push(Choice { export: export.unwrap_or_else(|| display.clone()), display });
                             }
                         }
                         _ => {}
@@ -249,6 +277,10 @@ impl Inspector {
             required: ff & 2 != 0,
             multiline: kind == "text" && ff & (1 << 12) != 0,
             password: kind == "text" && ff & (1 << 13) != 0,
+            comb: kind == "text" && ff & (1 << 24) != 0,
+            align: lookup(b"Q").and_then(|v| v.as_f64()).map(|v| v as i32),
+            top_index: (kind == "list").then(|| lookup(b"TI").and_then(|v| v.as_f64()).map(|v| v as i32)).flatten(),
+            choices,
             max_len: d.get::<i32>(b"MaxLen"),
             signed: (kind == "signature").then(|| d.contains_key(b"V")),
             widgets: widgets

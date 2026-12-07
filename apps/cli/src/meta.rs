@@ -30,6 +30,7 @@ pub const META: &[CmdMeta] = &[
     m("links", "inspect", false, false, &["links"]),
     m("annotations", "inspect", false, false, &["annotations"]),
     m("forms", "inspect", false, false, &["forms"]),
+    m("form", "transform", true, false, &["write"]),
     m("attachments", "inspect", true, false, &["attachments"]),
     m("fonts", "inspect", false, false, &["fonts"]),
     m("runs", "inspect", false, false, &["runs"]),

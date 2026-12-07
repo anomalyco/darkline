@@ -65,7 +65,7 @@ struct Inherit {
     ff: i64,
 }
 
-fn text_of(d: &EditDoc, o: &Obj) -> Option<String> {
+pub(crate) fn text_of(d: &EditDoc, o: &Obj) -> Option<String> {
     match d.resolve(o) {
         Obj::Str(s) => Some(decode_text(&s)),
         Obj::Name(n) => Some(String::from_utf8_lossy(&n).into_owned()),
@@ -75,7 +75,7 @@ fn text_of(d: &EditDoc, o: &Obj) -> Option<String> {
 }
 
 /// An inheritable entry: the dictionary's own, else its parents'.
-fn inherited(d: &EditDoc, r: Ref, key: &[u8]) -> Option<Obj> {
+pub(crate) fn inherited(d: &EditDoc, r: Ref, key: &[u8]) -> Option<Obj> {
     let mut cur = Some(r);
     for _ in 0..32 {
         let dict = d.get_dict(cur?)?;
@@ -216,13 +216,13 @@ pub fn tab_order(fields: &[FormField]) -> Vec<(usize, usize)> {
 // ---- Appearances ----
 
 /// A field's default appearance: its font resource name, size (0: fit) and colour operators.
-struct Da {
+pub(crate) struct Da {
     font: Vec<u8>,
     size: f64,
     color: String,
 }
 
-fn parse_da(s: &str) -> Da {
+pub(crate) fn parse_da(s: &str) -> Da {
     let mut da = Da { font: b"Helv".to_vec(), size: 0.0, color: "0 g".into() };
     let mut stack: Vec<&str> = Vec::new();
     let mut color = Vec::new();
@@ -246,9 +246,48 @@ fn parse_da(s: &str) -> Da {
     da
 }
 
+/// How a widget is drawn: `/MK`'s background and border colours, `/BS`'s border width, the `/DA`'s
+/// text colour and size, `/Q`'s alignment, and `/MK /R`'s turn. What an editable form and a
+/// freshly authored one share, so a field looks the same whichever made it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    pub bg: Option<[f64; 3]>,
+    pub bc: Option<[f64; 3]>,
+    pub bw: f64,
+    pub color: [f64; 3],
+    pub align: i64,
+    pub rotate: i64,
+}
+
+/// A widget's look, from its own dictionary and the field's (and the form's `/DA` and `/Q`).
+pub(crate) fn look_of(d: &EditDoc, af: &Dict, field: Ref, wd: &Dict) -> Look {
+    let mk = |key: &[u8]| -> Option<Obj> {
+        let in_dict = |dict: &Dict| d.dget(dict, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, key)));
+        in_dict(wd).or_else(|| d.get_dict(field).and_then(|fd| in_dict(&fd)))
+    };
+    let bg = mk(b"BG").and_then(|o| color_arr(d, &o));
+    let bc = mk(b"BC").and_then(|o| color_arr(d, &o));
+    let bs_w = |dict: &Dict| d.dget(dict, b"BS").and_then(|b| b.as_dict().and_then(|bd| d.dget(bd, b"W"))).and_then(|w| w.as_f64());
+    let bw = bs_w(wd).or_else(|| d.get_dict(field).and_then(|fd| bs_w(&fd))).unwrap_or(1.0).clamp(0.0, 24.0);
+    let da = parse_da(&inherited(d, field, b"DA").or_else(|| d.dget(wd, b"DA")).or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
+    let align = inherited(d, field, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
+    let rotate = mk(b"R").and_then(|r| r.as_f64()).unwrap_or(0.0) as i64;
+    Look { bg, bc, bw, color: rgb(&da.color), align: align.clamp(0, 2), rotate: rotate.rem_euclid(360) / 90 * 90 }
+}
+
+/// `/MK /BG` or `/BC`: grey, RGB (CMYK converted), 0..1.
+fn color_arr(d: &EditDoc, o: &Obj) -> Option<[f64; 3]> {
+    let v: Vec<f64> = d.resolve(o).as_array()?.iter().filter_map(|x| d.resolve(x).as_f64()).map(|v| v.clamp(0.0, 1.0)).collect();
+    match v.as_slice() {
+        [g] => Some([*g; 3]),
+        [r, g, b, ..] => Some([*r, *g, *b]),
+        _ => None,
+    }
+}
+
 /// The font a field's appearance uses, and its widths (1/1000 em) by WinAnsi code; `simple`
 /// unless it's a Type0 font (which WinAnsi codes don't address).
-struct Font {
+pub(crate) struct Font {
     name: Vec<u8>,
     obj: Obj,
     widths: Vec<f64>,
@@ -301,8 +340,6 @@ fn wrap(f: &Font, set: &mut Setter, text: &str, size: f64, max: f64) -> Vec<Stri
     let mut lines = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
-        // The line's width (thousandths of an em), summed code by code where the field's font
-        // sets it (as it was, so Latin lines break where they did).
         let mut lw = 0.0;
         for word in para.split(' ') {
             let mut cw = if line.is_empty() { 0.0 } else { lw + f.widths[b' ' as usize] };
@@ -322,7 +359,11 @@ fn wrap(f: &Font, set: &mut Setter, text: &str, size: f64, max: f64) -> Vec<Stri
             } else {
                 lines.push(std::mem::take(&mut line));
                 line = word.to_string();
-                lw = if word.chars().all(|c| code(f, c).is_some()) { word.chars().map(|c| f.widths[code(f, c).unwrap_or(b'?') as usize]).sum() } else { set.measure(word).unwrap_or(0.0) };
+                lw = if word.chars().all(|c| code(f, c).is_some()) {
+                    word.chars().map(|c| f.widths[code(f, c).unwrap_or(b'?') as usize]).sum()
+                } else {
+                    set.measure(word).unwrap_or(0.0)
+                };
             }
         }
         lines.push(line);
@@ -335,29 +376,162 @@ fn line(set: &mut Setter, text: &str) -> Line {
     set.line(text).unwrap_or_else(|_| unreachable!("a missing character is drawn as ?"))
 }
 
-const PAD: f64 = 2.0;
-
-/// The start of a field's appearance: marked content, clipped to inside the border.
-fn clip(w: f64, h: f64) -> String {
-    format!("/Tx BMC q {:.2} {:.2} {:.2} {:.2} re W n\n", 1.0, 1.0, (w - 2.0).max(0.0), (h - 2.0).max(0.0))
+/// Points kept inside the border before text starts.
+fn pad(look: &Look) -> f64 {
+    2.0f64.max(look.bw + 1.0)
 }
 
-/// A list box's normal appearance: its options from the top, the chosen ones marked.
-fn list_content(f: &Font, set: &mut Setter, da: &Da, opts: &[(String, String)], chosen: &[String], w: f64, h: f64) -> String {
-    let mut s = clip(w, h);
+/// The start of a text field's appearance: marked content, clipped to inside the border.
+fn clip(w: f64, h: f64, look: &Look) -> String {
+    let p = pad(look);
+    format!("/Tx BMC q {p:.2} {p:.2} {:.2} {:.2} re W n\n", (w - 2.0 * p).max(0.0), (h - 2.0 * p).max(0.0))
+}
+
+/// `/MK /BG` and `/MK /BC` (at `/BS /W`) inside the appearance, so every viewer shows the field
+/// on a blank page, not only the one that generated it.
+fn frame(w: f64, h: f64, look: &Look) -> String {
+    let mut s = String::new();
+    if let Some(bg) = look.bg {
+        let _ = writeln!(s, "{:.3} {:.3} {:.3} rg 0 0 {w:.2} {h:.2} re f", bg[0], bg[1], bg[2]);
+    }
+    if look.bw > 0.0
+        && let Some(bc) = look.bc
+    {
+        let b = look.bw;
+        let _ = writeln!(s, "{:.3} {:.3} {:.3} RG {b:.2} w {:.2} {:.2} {:.2} {:.2} re S", bc[0], bc[1], bc[2], b / 2.0, b / 2.0, (w - b).max(0.0), (h - b).max(0.0));
+    }
+    s
+}
+
+/// A circle's path (`m` and four `c` segments), for radio buttons and round marks.
+fn circle_path(cx: f64, cy: f64, r: f64) -> String {
+    let k = r * 0.5523;
+    let pts = [
+        (cx + r, cy),
+        (cx + r, cy + k),
+        (cx + k, cy + r),
+        (cx, cy + r),
+        (cx - k, cy + r),
+        (cx - r, cy + k),
+        (cx - r, cy),
+        (cx - r, cy - k),
+        (cx - k, cy - r),
+        (cx, cy - r),
+        (cx + k, cy - r),
+        (cx + r, cy - k),
+        (cx + r, cy),
+    ];
+    let mut s = format!("{:.3} {:.3} m", pts[0].0, pts[0].1);
+    for c in pts[1..].chunks(3) {
+        let _ = write!(s, " {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c", c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1);
+    }
+    s
+}
+
+/// A radio button's round background and border.
+fn circle_frame(w: f64, h: f64, look: &Look) -> String {
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let r = (w.min(h) / 2.0 - look.bw / 2.0).max(0.5);
+    let mut s = String::new();
+    if let Some(bg) = look.bg {
+        let _ = writeln!(s, "{:.3} {:.3} {:.3} rg {} f", bg[0], bg[1], bg[2], circle_path(cx, cy, r));
+    }
+    if look.bw > 0.0
+        && let Some(bc) = look.bc
+    {
+        let _ = writeln!(s, "{:.3} {:.3} {:.3} RG {:.2} w {} S", bc[0], bc[1], bc[2], look.bw, circle_path(cx, cy, r));
+    }
+    s
+}
+
+/// The mark inside a checked box or a selected radio button: vector paths, so no font has to match
+/// (a check set in a symbol font showed as the wrong glyph in viewers without it).
+fn mark_content(style: super::form_author::CheckStyle, radio: bool, look: &Look, w: f64, h: f64) -> String {
+    use super::form_author::CheckStyle;
+    let s = w.min(h);
+    let c = look.color;
+    let lw = (s * 0.11).max(0.8);
+    if radio {
+        let r = s * 0.24;
+        return format!("{:.3} {:.3} {:.3} rg {} f\n", c[0], c[1], c[2], circle_path(w / 2.0, h / 2.0, r));
+    }
+    let mut out = format!("{:.3} {:.3} {:.3} rg {:.3} {:.3} {:.3} RG {lw:.2} w 1 J 1 j\n", c[0], c[1], c[2], c[0], c[1], c[2]);
+    match style {
+        CheckStyle::Check => {
+            let _ = writeln!(out, "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S", w * 0.2, h * 0.5, w * 0.42, h * 0.25, w * 0.8, h * 0.78);
+        }
+        CheckStyle::Cross => {
+            let _ = writeln!(out, "{:.2} {:.2} m {:.2} {:.2} l S", w * 0.22, h * 0.22, w * 0.78, h * 0.78);
+            let _ = writeln!(out, "{:.2} {:.2} m {:.2} {:.2} l S", w * 0.78, h * 0.22, w * 0.22, h * 0.78);
+        }
+        CheckStyle::Circle => {
+            let _ = writeln!(out, "{} f", circle_path(w / 2.0, h / 2.0, s * 0.22));
+        }
+        CheckStyle::Square => {
+            let _ = writeln!(out, "{:.2} {:.2} {:.2} {:.2} re f", w * 0.28, h * 0.28, w * 0.44, h * 0.44);
+        }
+        CheckStyle::Diamond => {
+            let _ = writeln!(out, "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h f", w * 0.5, h * 0.22, w * 0.78, h * 0.5, w * 0.5, h * 0.78, w * 0.22, h * 0.5);
+        }
+        CheckStyle::Star => {
+            let (cx, cy, ro, ri) = (w / 2.0, h / 2.0, s * 0.3, s * 0.13);
+            out.push_str(&format!("{cx:.2} {:.2} m", cy + ro));
+            for i in 1..10 {
+                let r = if i % 2 == 0 { ro } else { ri };
+                let a = std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+                let _ = write!(out, " {:.2} {:.2} l", cx + r * a.cos(), cy + r * a.sin());
+            }
+            out.push_str(" h f\n");
+        }
+    }
+    out
+}
+
+/// The style a check box was authored with (`/CStyle`; a check when absent, as other tools draw).
+pub(crate) fn style_of(d: &EditDoc, field: Ref, wd: &Dict) -> super::form_author::CheckStyle {
+    use super::form_author::CheckStyle;
+    let n = d.dget(wd, b"CStyle").or_else(|| d.get_dict(field).and_then(|fd| d.dget(&fd, b"CStyle"))).and_then(|o| o.as_name().map(|n| n.to_vec()));
+    match n.as_deref() {
+        Some(b"Cross") => CheckStyle::Cross,
+        Some(b"Circle") => CheckStyle::Circle,
+        Some(b"Square") => CheckStyle::Square,
+        Some(b"Diamond") => CheckStyle::Diamond,
+        Some(b"Star") => CheckStyle::Star,
+        _ => CheckStyle::Check,
+    }
+}
+
+/// What a list box shows: its options, the chosen ones and the first one shown.
+struct ListView<'a> {
+    opts: &'a [(String, String)],
+    chosen: &'a [String],
+    top: usize,
+}
+
+/// A list box's normal appearance: its options from the top index, the chosen ones marked.
+fn list_content(f: &Font, set: &mut Setter, da: &Da, view: ListView<'_>, look: &Look, (w, h): (f64, f64)) -> String {
+    let ListView { opts, chosen, top } = view;
+    let mut s = frame(w, h, look);
+    s.push_str(&clip(w, h, look));
+    let p = pad(look);
     let fname = String::from_utf8_lossy(&f.name).into_owned();
-    let size = if da.size > 0.0 { da.size } else { 12f64.min((h - 2.0 * PAD).max(4.0)) };
-    let lead = size * 1.15;
-    let mut y = h - PAD;
-    for (export, label) in opts {
+    let size = if da.size > 0.0 { da.size } else { 12f64.min((h - 2.0 * p).max(4.0)) };
+    let lead = size * 1.25;
+    let mut y = h - p;
+    for (export, label) in opts.iter().skip(top.min(opts.len())) {
         if y - lead < 0.0 {
             break;
         }
         if chosen.contains(export) {
-            let _ = writeln!(s, "0.6 0.75 0.95 rg {:.2} {:.2} {:.2} {:.2} re f", 1.0, y - lead, w - 2.0, lead);
+            let _ = writeln!(s, "0.72 0.82 0.95 rg {p:.2} {:.2} {:.2} {:.2} re f", y - lead, (w - 2.0 * p).max(0.0), lead);
         }
         let l = line(set, label);
-        let _ = writeln!(s, "BT /{fname} {size:.2} Tf {} {:.2} {:.2} Td {} ET", da.color, PAD, y - size * 0.95, set.show(&l, &fname, size));
+        let x = match look.align {
+            1 => (w - width(&l, size)) / 2.0,
+            2 => w - p - width(&l, size),
+            _ => p,
+        };
+        let _ = writeln!(s, "BT /{fname} {size:.2} Tf {:.3} {:.3} {:.3} rg {x:.2} {:.2} Td {} ET", look.color[0], look.color[1], look.color[2], y - size * 0.95, set.show(&l, &fname, size));
         y -= lead;
     }
     s.push_str("Q EMC\n");
@@ -367,51 +541,59 @@ fn list_content(f: &Font, set: &mut Setter, da: &Da, opts: &[(String, String)], 
 /// The size a text field's `text` is set at in a `w` x `h` box: the `/DA` size, else fitted (several
 /// lines: the largest up to 12 pt whose wrapped lines fit the height; one line: 85% of the box
 /// inside, 4 to 12 pt, smaller to fit the width but for a comb's cells).
-fn fit(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, text: &str, (w, h): (f64, f64)) -> f64 {
+fn fit(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, text: &str, (w, h): (f64, f64), look: &Look) -> f64 {
     if da.size > 0.0 {
         return da.size;
     }
-    let avail = (w - 2.0 * PAD).max(1.0);
+    let p = pad(look);
+    let avail = (w - 2.0 * p).max(1.0);
     let (multiline, comb) = match kind {
         Kind::Text { multiline, comb, .. } => (*multiline, *comb),
         _ => (false, false),
     };
     if multiline {
         let mut size = 12.0;
-        while size > 4.0 && wrap(f, set, text, size, avail).len() as f64 * size * 1.15 > h - 2.0 * PAD {
+        while size > 4.0 && wrap(f, set, text, size, avail).len() as f64 * size * 1.15 > h - 2.0 * p {
             size -= 0.5;
         }
         return size;
     }
-    let size = ((h - 2.0 * PAD) * 0.85).clamp(4.0, 12.0);
+    let size = ((h - 2.0 * p) * 0.85).clamp(4.0, 12.0);
     let tw = width(&line(set, text), size);
     if !comb && tw > avail { (size * avail / tw).max(4.0) } else { size }
 }
 
 /// The normal appearance of a text field or combo box showing `shown`, in a `w` x `h` box.
-fn text_content(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, q: i64, shown: &str, (w, h): (f64, f64)) -> String {
-    let mut s = clip(w, h);
+fn text_content(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, shown: &str, (w, h): (f64, f64), look: &Look) -> String {
+    let mut s = frame(w, h, look);
+    s.push_str(&clip(w, h, look));
+    let p = pad(look);
     let fname = String::from_utf8_lossy(&f.name).into_owned();
     let (multiline, comb, max_len, password) = match kind {
         Kind::Text { multiline, comb, max_len, password } => (*multiline, *comb, *max_len, *password),
         _ => (false, false, None, false),
     };
-    let text: String = if password { "*".repeat(shown.chars().count()) } else { shown.to_string() };
-    let avail = (w - 2.0 * PAD).max(1.0);
+    let text: String = if password {
+        let mask = if set.can('\u{2022}') { '\u{2022}' } else { '*' };
+        std::iter::repeat_n(mask, shown.chars().count()).collect()
+    } else {
+        shown.to_string()
+    };
+    let color = format!("{:.3} {:.3} {:.3} rg", look.color[0], look.color[1], look.color[2]);
+    let avail = (w - 2.0 * p).max(1.0);
     if multiline {
-        let size = fit(f, set, da, kind, &text, (w, h));
+        let size = fit(f, set, da, kind, &text, (w, h), look);
         let lines = wrap(f, set, &text, size, avail);
-        let _ = writeln!(s, "BT /{fname} {size:.2} Tf {}", da.color);
-        // Each Td moves from the previous line's start: across to this line's x, down a line.
+        let _ = writeln!(s, "BT /{fname} {size:.2} Tf {color}");
         let (mut lx, mut ly) = (0.0, 0.0);
         for (i, text) in lines.iter().enumerate() {
             let l = line(set, text);
-            let x = match q {
+            let x = match look.align {
                 1 => (w - width(&l, size)) / 2.0,
-                2 => w - PAD - width(&l, size),
-                _ => PAD,
+                2 => w - p - width(&l, size),
+                _ => p,
             };
-            let y = if i == 0 { h - PAD - size * 0.95 } else { ly - size * 1.15 };
+            let y = if i == 0 { h - p - size * 0.95 } else { ly - size * 1.15 };
             let _ = writeln!(s, "{:.2} {:.2} Td {}", x - lx, y - ly, set.show(&l, &fname, size));
             (lx, ly) = (x, y);
         }
@@ -419,13 +601,22 @@ fn text_content(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, q: i64, shown:
         return s;
     }
     let b = line(set, &text);
-    let size = fit(f, set, da, kind, &text, (w, h));
+    let size = fit(f, set, da, kind, &text, (w, h), look);
     let y = (h - size * 0.7) / 2.0;
     match (comb, max_len) {
         (true, Some(n)) if n > 0 => {
-            // One character per cell, centred.
+            // One character per cell, centred, with the cells' rules.
             let cell = w / n as f64;
-            let _ = writeln!(s, "BT /{fname} {size:.2} Tf {}", da.color);
+            let widest = text.chars().map(|c| f.widths[code(f, c).unwrap_or(b'0') as usize]).fold(1.0, f64::max);
+            let size = size.min((cell * 0.78) / (widest / 1000.0).max(0.01)).max(2.0);
+            if let Some(line_color) = look.bc {
+                let _ = writeln!(s, "{:.3} {:.3} {:.3} RG 0.5 w", line_color[0], line_color[1], line_color[2]);
+                for i in 1..n {
+                    let x = cell * i as f64;
+                    let _ = writeln!(s, "{x:.2} {:.2} m {x:.2} {:.2} l S", p, h - p);
+                }
+            }
+            let _ = writeln!(s, "BT /{fname} {size:.2} Tf {color}");
             let mut last = 0.0;
             for (i, c) in text.chars().take(n).enumerate() {
                 let c = line(set, &c.to_string());
@@ -437,18 +628,57 @@ fn text_content(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, q: i64, shown:
         }
         _ => {
             let tw = width(&b, size);
-            let x = match q {
+            let x = match look.align {
                 1 => (w - tw) / 2.0,
-                2 => w - PAD - tw,
-                _ => PAD,
+                2 => w - p - tw,
+                _ => p,
             };
-            let _ = writeln!(s, "BT /{fname} {size:.2} Tf {} {x:.2} {y:.2} Td {} ET Q EMC", da.color, set.show(&b, &fname, size));
+            let _ = writeln!(s, "BT /{fname} {size:.2} Tf {color} {x:.2} {y:.2} Td {} ET Q EMC", set.show(&b, &fname, size));
         }
     }
     s
 }
 
-fn form_xobject(w: f64, h: f64, content: String, font: Option<&Font>, fallbacks: &[(Vec<u8>, Ref)]) -> Obj {
+/// A push button's appearance: its frame and its `/MK /CA` caption, centred and wrapped.
+fn push_content(f: &Font, set: &mut Setter, da: &Da, caption: &str, (w, h): (f64, f64), look: &Look) -> String {
+    let mut s = frame(w, h, look);
+    if caption.is_empty() {
+        return s;
+    }
+    let p = pad(look);
+    let fname = String::from_utf8_lossy(&f.name).into_owned();
+    let size = if da.size > 0.0 { da.size } else { ((h - 2.0 * p) * 0.5).clamp(4.0, 12.0) };
+    let lines = wrap(f, set, caption, size, (w - 2.0 * p).max(1.0));
+    let lead = size * 1.2;
+    let top = h / 2.0 + (lines.len() as f64 - 1.0) * lead / 2.0 - size * 0.7;
+    let _ = writeln!(s, "/Tx BMC q {p:.2} {p:.2} {:.2} {:.2} re W n BT /{fname} {size:.2} Tf {:.3} {:.3} {:.3} rg", (w - 2.0 * p).max(0.0), (h - 2.0 * p).max(0.0), look.color[0], look.color[1], look.color[2]);
+    // Each Td moves from the previous line's start, not from the text origin.
+    let (mut lx, mut ly) = (0.0, 0.0);
+    for (i, text) in lines.iter().enumerate() {
+        let l = line(set, text);
+        let x = (w - width(&l, size)) / 2.0;
+        let y = top - i as f64 * lead;
+        let _ = writeln!(s, "{:.2} {:.2} Td {}", x - lx, y - ly, set.show(&l, &fname, size));
+        (lx, ly) = (x, y);
+    }
+    s.push_str("ET Q EMC\n");
+    s
+}
+
+/// A signature field's appearance: its frame and a faint line to sign on.
+fn sig_content(f: &Font, set: &mut Setter, da: &Da, (w, h): (f64, f64), look: &Look) -> String {
+    let mut s = frame(w, h, look);
+    let p = pad(look);
+    let fname = String::from_utf8_lossy(&f.name).into_owned();
+    let size = if da.size > 0.0 { da.size } else { (h * 0.2).clamp(5.0, 9.0) };
+    let color = "0.55 0.55 0.55";
+    let _ = writeln!(s, "{color} RG 0.7 w {p:.2} {:.2} m {:.2} {:.2} l S", (h * 0.3).max(p), (w - p).max(p), (h * 0.3).max(p));
+    let label = line(set, "Signature");
+    let _ = writeln!(s, "BT /{fname} {size:.2} Tf {color} rg {p:.2} {:.2} Td {} ET", h - p - size, set.show(&label, &fname, size));
+    s
+}
+
+pub(crate) fn form_xobject(w: f64, h: f64, content: String, font: Option<&Font>, fallbacks: &[(Vec<u8>, Ref)]) -> Obj {
     let mut f = Dict::new();
     f.set("Type", Obj::name(b"XObject"));
     f.set("Subtype", Obj::name(b"Form"));
@@ -466,20 +696,18 @@ fn form_xobject(w: f64, h: f64, content: String, font: Option<&Font>, fallbacks:
     Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(content.into_bytes()) }))
 }
 
-/// A check box or radio button's appearances: a check (or a dot) when on, nothing when off.
-fn check_states(d: &mut EditDoc, on: &str, radio: bool, w: f64, h: f64) -> Obj {
-    let s = w.min(h);
-    let mark = if radio {
-        // A filled circle: four Bézier quarters.
-        let (cx, cy, r) = (w / 2.0, h / 2.0, s * 0.25);
-        let k = r * 0.5523;
-        format!("0 g {:.2} {cy:.2} m {:.2} {:.2} {:.2} {:.2} {cx:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {cy:.2} c {:.2} {:.2} {:.2} {:.2} {cx:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {cy:.2} c f\n",
-            cx + r, cx + r, cy + k, cx + k, cy + r, cy + r, cx - k, cy + r, cx - r, cy + k, cx - r, cx - r, cy - k, cx - k, cy - r, cy - r, cx + k, cy - r, cx + r, cy - k, cx + r)
-    } else {
-        format!("0 g {:.2} w 1 J 1 j {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S\n", (s * 0.12).max(0.8), w * 0.2, h * 0.5, w * 0.42, h * 0.25, w * 0.8, h * 0.78)
-    };
-    let on_ref = d.add(form_xobject(w, h, mark, None, &[]));
-    let off_ref = d.add(form_xobject(w, h, String::new(), None, &[]));
+/// A check box or radio button's appearances: both states, each with the box (or circle) and its
+/// background, and the mark in the on state. Viewers that ignore `/NeedAppearances` still show an
+/// unchecked box, and no symbol font is needed for the mark.
+pub(crate) fn check_states(d: &mut EditDoc, on: &str, radio: bool, style: super::form_author::CheckStyle, look: &Look, w: f64, h: f64) -> Obj {
+    let mut base = *look;
+    if base.bg.is_none() && base.bc.is_none() {
+        base.bg = Some([1.0; 3]);
+        base.bc = Some([0.4; 3]);
+    }
+    let boxed = if radio { circle_frame(w, h, &base) } else { frame(w, h, &base) };
+    let on_ref = d.add(form_xobject(w, h, format!("{boxed}{}", mark_content(style, radio, &base, w, h)), None, &[]));
+    let off_ref = d.add(form_xobject(w, h, boxed, None, &[]));
     let mut n = Dict::new();
     n.set(on.as_bytes(), on_ref);
     n.set("Off", off_ref);
@@ -488,10 +716,6 @@ fn check_states(d: &mut EditDoc, on: &str, radio: bool, w: f64, h: f64) -> Obj {
     Obj::Dict(ap)
 }
 
-/// The document's certification (/Perms /DocMDP): its permission level, 1 (no changes), 2 (filling
-/// forms and signing) or 3 (also annotating); none when it isn't certified. Filling a certified
-/// document's form invalidates its certification at level 1, and at any level when the save
-/// rewrites the file.
 pub fn certification(d: &EditDoc) -> Option<u8> {
     let perms = d.catalog()?.get(b"Perms").map(|p| d.resolve(p))?.as_dict().cloned()?;
     let sig = d.resolve(perms.get(b"DocMDP")?).as_dict().cloned()?;
@@ -582,7 +806,7 @@ fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
     }
     d.set(f.field, Obj::Dict(field));
     for w in &f.widgets {
-        appear(d, af, f, w, v)?;
+        appear(d, af, f, w, v, true)?;
     }
     Ok(())
 }
@@ -619,9 +843,10 @@ pub fn text_size(d: &EditDoc, f: &FormField, w: &Widget, text: &str) -> f64 {
         return da.size;
     }
     // The appearance's box, as `appear` takes it: the widget's, turned with it (/MK /R).
-    let wd = d.get_dict(w.annot);
-    let user = wd.as_ref().and_then(|wd| wd.get(b"Rect")).and_then(|r| rect_of(d, r)).unwrap_or(w.rect);
-    let turn = wd.as_ref().and_then(|wd| d.dget(wd, b"MK")).and_then(|mk| mk.as_dict().and_then(|m| d.dget(m, b"R")).and_then(|r| r.as_f64())).unwrap_or(0.0) as i64;
+    let wd = d.get_dict(w.annot).unwrap_or_default();
+    let look = look_of(d, &af, f.field, &wd);
+    let user = wd.get(b"Rect").and_then(|r| rect_of(d, r)).unwrap_or(w.rect);
+    let turn = look.rotate;
     let (mut bw, mut bh) = (user[2] - user[0], user[3] - user[1]);
     if turn.rem_euclid(180) == 90 {
         std::mem::swap(&mut bw, &mut bh);
@@ -630,11 +855,11 @@ pub fn text_size(d: &EditDoc, f: &FormField, w: &Widget, text: &str) -> f64 {
     let shown = if matches!(f.kind, Kind::Text { password: true, .. }) { "*".repeat(text.chars().count()) } else { text.to_string() };
     let (encode, widths) = (|c: char| code(&font, c), |c: u8| font.widths[c as usize]);
     let mut set = Setter::new(&shown, &encode, &widths, Some(b'?'));
-    fit(&font, &mut set, &da, &f.kind, &shown, (bw, bh))
+    fit(&font, &mut set, &da, &f.kind, &shown, (bw, bh), &look)
 }
 
 /// A `/DA` colour's operators (`g`, `rg` or `k`) as RGB, 0..1; black when unreadable.
-fn rgb(ops: &str) -> [f64; 3] {
+pub(crate) fn rgb(ops: &str) -> [f64; 3] {
     let n: Vec<f64> = ops.split_whitespace().filter_map(|t| t.parse().ok()).map(|v: f64| v.clamp(0.0, 1.0)).collect();
     match (ops.split_whitespace().last(), n.as_slice()) {
         (Some("g"), [g]) => [*g; 3],
@@ -644,29 +869,30 @@ fn rgb(ops: &str) -> [f64; 3] {
     }
 }
 
-/// Give widget `w` of field `f` the appearance of value `v`.
-fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value) -> Result<()> {
+/// Give widget `w` of field `f` the appearance of value `v`. `force` writes it even when the
+/// widget already has one for its state (authoring and edits do; filling only when needed).
+fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, force: bool) -> Result<()> {
     let mut wd = d.get_dict(w.annot).ok_or_else(|| invalid("widget object missing"))?;
     let user = wd.get(b"Rect").and_then(|r| rect_of(d, r)).unwrap_or([0.0; 4]);
+    let look = look_of(d, af, f.field, &wd);
     // The appearance's box: the widget's, turned with it (/MK /R).
-    let turn = d.dget(&wd, b"MK").and_then(|mk| mk.as_dict().and_then(|m| d.dget(m, b"R")).and_then(|r| r.as_f64())).unwrap_or(0.0) as i64;
     let (mut bw, mut bh) = (user[2] - user[0], user[3] - user[1]);
-    if turn.rem_euclid(180) == 90 {
+    if look.rotate.rem_euclid(180) == 90 {
         std::mem::swap(&mut bw, &mut bh);
     }
     match (&f.kind, v) {
         (Kind::Check | Kind::Radio, Value::On(on)) => {
             let mine = w.on.clone().unwrap_or_else(|| "Yes".into());
             let has = d.dget(&wd, b"AP").and_then(|ap| ap.as_dict().and_then(|a| d.dget(a, b"N"))).and_then(|n| n.as_dict().map(|n| n.has(mine.as_bytes()))).unwrap_or(false);
-            if !has {
-                let ap = check_states(d, &mine, f.kind == Kind::Radio, bw, bh);
+            if force || !has {
+                let style = style_of(d, f.field, &wd);
+                let ap = check_states(d, &mine, f.kind == Kind::Radio, style, &look, bw, bh);
                 wd.set("AP", ap);
             }
             wd.set("AS", Obj::name(if on.as_deref() == Some(mine.as_str()) { mine.as_bytes() } else { b"Off" }));
         }
-        _ => {
-            let da = parse_da(&inherited(d, f.field, b"DA").or_else(|| inherited(d, w.annot, b"DA")).or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
-            let q = inherited(d, f.field, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
+        (Kind::Text { .. } | Kind::Combo { .. } | Kind::List { .. }, _) => {
+            let da = parse_da(&inherited(d, f.field, b"DA").or_else(|| d.dget(&wd, b"DA")).or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
             let font = font_for(d, af, f.field, &da);
             let shown = match v {
                 Value::Text(t) => t.clone(),
@@ -678,16 +904,18 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value) -> R
             let (encode, widths) = (|c: char| code(&font, c), |c: u8| font.widths[c as usize]);
             let mut set = Setter::new(&shown, &encode, &widths, Some(b'?'));
             let content = match v {
-                Value::Choice(c) if matches!(f.kind, Kind::List { .. }) => list_content(&font, &mut set, &da, &f.options, c, bw, bh),
-                Value::Text(_) | Value::Choice(_) => text_content(&font, &mut set, &da, &f.kind, q, &shown, (bw, bh)),
-                Value::On(_) => String::new(),
+                Value::Choice(c) if matches!(f.kind, Kind::List { .. }) => {
+                    let top = inherited(d, f.field, b"TI").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0) as usize;
+                    list_content(&font, &mut set, &da, ListView { opts: &f.options, chosen: c, top }, &look, (bw, bh))
+                }
+                _ => text_content(&font, &mut set, &da, &f.kind, &shown, (bw, bh), &look),
             };
             let fallbacks = set.fonts(d);
             let mut xo = form_xobject(bw, bh, content, Some(&font), &fallbacks);
-            if turn != 0
+            if look.rotate != 0
                 && let Obj::Stream(s) = &mut xo
             {
-                let m = match turn.rem_euclid(360) {
+                let m = match look.rotate.rem_euclid(360) {
                     90 => [0.0, 1.0, -1.0, 0.0, bh, 0.0],
                     180 => [-1.0, 0.0, 0.0, -1.0, bw, bh],
                     _ => [0.0, -1.0, 1.0, 0.0, 0.0, bw],
@@ -699,6 +927,33 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value) -> R
             ap.set("N", r);
             wd.set("AP", Obj::Dict(ap));
         }
+        (Kind::Other, _) => {
+            // Push buttons draw their caption; signature fields a faint line to sign on.
+            let da = parse_da(&inherited(d, f.field, b"DA").or_else(|| d.dget(&wd, b"DA")).or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
+            let font = font_for(d, af, f.field, &da);
+            let caption = d.dget(&wd, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, b"CA"))).and_then(|c| text_of(d, &c)).unwrap_or_default();
+            let (encode, widths) = (|c: char| code(&font, c), |c: u8| font.widths[c as usize]);
+            let mut set = Setter::new(&caption, &encode, &widths, Some(b'?'));
+            let sig = inherited(d, f.field, b"FT").and_then(|o| o.as_name().map(|n| n.to_vec())) == Some(b"Sig".to_vec());
+            let content = if sig { sig_content(&font, &mut set, &da, (bw, bh), &look) } else { push_content(&font, &mut set, &da, &caption, (bw, bh), &look) };
+            let fallbacks = set.fonts(d);
+            let mut xo = form_xobject(bw, bh, content, Some(&font), &fallbacks);
+            if look.rotate != 0
+                && let Obj::Stream(s) = &mut xo
+            {
+                let m = match look.rotate.rem_euclid(360) {
+                    90 => [0.0, 1.0, -1.0, 0.0, bh, 0.0],
+                    180 => [-1.0, 0.0, 0.0, -1.0, bw, bh],
+                    _ => [0.0, -1.0, 1.0, 0.0, 0.0, bw],
+                };
+                s.dict.set("Matrix", Obj::Array(m.iter().map(|x| real(*x)).collect()));
+            }
+            let r = d.add(xo);
+            let mut ap = Dict::new();
+            ap.set("N", r);
+            wd.set("AP", Obj::Dict(ap));
+        }
+        _ => {}
     }
     d.set(w.annot, Obj::Dict(wd));
     Ok(())
@@ -726,10 +981,48 @@ pub fn ensure_appearances(d: &mut EditDoc) -> Result<usize> {
                 _ => stale,
             };
             if missing {
-                appear(d, &af, &f, w, &f.value)?;
+                appear(d, &af, &f, w, &f.value, false)?;
                 n += 1;
             }
         }
     }
     Ok(n)
+}
+
+/// Redraw the appearances of the named fields (all when `only` is None) from their values and
+/// look, as authoring and edits do: both states of a check box, the caption of a push button, the
+/// frame of a signature field. Returns how many widgets were drawn.
+pub(crate) fn redraw(d: &mut EditDoc, only: Option<&[String]>) -> Result<usize> {
+    let Some(af) = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()) else { return Ok(0) };
+    let mut n = 0;
+    for f in fields(d) {
+        if only.is_some_and(|names| !names.contains(&f.name)) {
+            continue;
+        }
+        for w in &f.widgets {
+            appear(d, &af, &f, w, &f.value, true)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Remove `/NeedAppearances`: every appearance this document needs was just written, so viewers
+/// show ours rather than regenerating them from `/DA` (which needs a font they may not have).
+pub(crate) fn clear_need_appearances(d: &mut EditDoc) -> Result<()> {
+    let Some(cat_ref) = d.root() else { return Ok(()) };
+    let mut cat = d.get_dict(cat_ref).ok_or_else(|| invalid("no catalog"))?;
+    let Some(af_obj) = cat.get(b"AcroForm").cloned() else { return Ok(()) };
+    let mut af = d.resolve(&af_obj).as_dict().cloned().unwrap_or_default();
+    if af.remove(b"NeedAppearances").is_none() {
+        return Ok(());
+    }
+    match af_obj {
+        Obj::Ref(ar) => d.set(ar, Obj::Dict(af)),
+        _ => {
+            cat.set("AcroForm", Obj::Dict(af));
+            d.set(cat_ref, Obj::Dict(cat));
+        }
+    }
+    Ok(())
 }

@@ -408,6 +408,24 @@ impl Session {
                 let all = self.fields();
                 values.iter().filter_map(|(f, _)| all.iter().find(|x| x.field == *f)).flat_map(|f| f.widgets.iter().filter_map(|w| w.page.map(|p| dirty(p, w.rect)))).collect()
             }
+            // Authored fields: their boxes (a radio group's on its buttons' pages).
+            Op::AddFields { specs } => specs
+                .iter()
+                .flat_map(|s| match &s.kind {
+                    reader_ops::edit::form_author::FieldKindSpec::Radio { options, .. } => options.iter().map(|o| dirty(o.page, o.rect)).collect::<Vec<_>>(),
+                    _ => vec![dirty(s.page, s.rect)],
+                })
+                .collect(),
+            Op::EditField { name, .. } => {
+                let all = self.fields();
+                all.iter().filter(|f| &f.name == name).flat_map(|f| f.widgets.iter().filter_map(|w| w.page.map(|p| dirty(p, w.rect)))).collect()
+            }
+            Op::DeleteFields { names } => {
+                let all = self.fields();
+                all.iter().filter(|f| names.contains(&f.name)).flat_map(|f| f.widgets.iter().filter_map(|w| w.page.map(|p| dirty(p, w.rect)))).collect()
+            }
+            // Flattening writes the pages' content and takes their widgets away.
+            Op::FlattenForm { pages: p } => p.clone().map_or_else(every, pages),
             Op::AddImage { page, rect, .. } => vec![dirty(*page, *rect)],
             // A stamp's opacity is redrawn where it is; placed or turned, its page (turning moves its bounds).
             Op::StampOpacity { page, annot, .. } => old(*page, *annot).map_or_else(|| vec![whole(*page)], |d| vec![d]),

@@ -43,7 +43,7 @@ const SKIP: &[&str] = &["batch", "mcp", "help", "optimize"];
 /// Commands the document tools (`reader_mcp::pdf`) do as operations, with the app's: served
 /// as those tools here, not as commands of their own (one name for each, in the tools the app has).
 const AS_DOCUMENT_TOOLS: &[&str] = &[
-    "pages", "rotate", "crop", "resize", "metadata", "stamp", "number", "edit-image", "redact", "export",
+    "pages", "rotate", "crop", "resize", "metadata", "stamp", "number", "edit-image", "redact", "export", "form",
     // content's text_runs, edit_text and images; document's info, outline, attachments and ocr.
     "runs", "edit-text", "images", "info", "outline", "attachments", "ocr",
 ];

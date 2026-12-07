@@ -58,6 +58,8 @@ pub enum Command {
     Annotations(cmd::inspect::AnnotationsArgs),
     /// Form fields: name, type, value, options, flags, and where each widget sits.
     Forms(cmd::inspect::FormsArgs),
+    /// Author, fill, edit, delete and flatten form fields.
+    Form(cmd::form::FormArgs),
     /// Embedded files: list them, or extract them with --extract DIR.
     Attachments(cmd::inspect::AttachmentsArgs),
     /// Fonts: name, type, embedding, encoding, ToUnicode, and the pages using each.
@@ -155,6 +157,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Links(a) => cmd::inspect::links(a, g),
         Command::Annotations(a) => cmd::inspect::annotations(a, g),
         Command::Forms(a) => cmd::inspect::forms(a, g),
+        Command::Form(a) => cmd::form::form(a, g),
         Command::Attachments(a) => cmd::inspect::attachments(a, g),
         Command::Fonts(a) => cmd::inspect::fonts(a, g),
         Command::Runs(a) => cmd::inspect::runs(a, g),

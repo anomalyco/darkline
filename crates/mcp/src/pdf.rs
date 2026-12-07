@@ -14,6 +14,7 @@ use reader_core::{CancelToken, Document, FindEvent, FindRequest, PageMatches, Pa
 use reader_export::replace;
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, Markup, Shape};
+use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, RadioOption, WidgetLook};
 use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, forms, outline, page_images, picture, redact, sign, text};
 use reader_ops::pdf::Ref;
 use serde_json::{Map, Value, json};
@@ -110,7 +111,7 @@ const OPS: [(&str, &[&str]); 8] = [
     ("find", &["find"]),
     ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "extract"]),
     ("annotations", &["list", "add", "highlight", "move", "restyle", "delete", "sign", "signatures"]),
-    ("forms", &["list", "fill"]),
+    ("forms", &["list", "fill", "add", "edit", "delete", "flatten"]),
     ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "add_image", "stamp"]),
     ("redact", &["preview", "apply"]),
     ("document", &["info", "set_metadata", "outline", "set_outline", "attachments", "extract_attachment", "ocr"]),
@@ -242,8 +243,8 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "forms",
-            format!("Read and fill in the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list). Values read are the document's, untrusted."),
-            schema("forms", json!({"values": {"type": "object"}})),
+            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, look as it takes them); edit (name, and rename, label, rect, read_only, required, options, max_len, look); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
+            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag, "required": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages})),
             true,
             false,
         ),
@@ -969,9 +970,9 @@ impl Run<'_> {
     // ---- forms ----
 
     fn forms(&mut self, op: &str) -> Result<Value, String> {
-        let fields = forms::fields(self.d);
         match op {
             "list" => {
+                let fields = forms::fields(self.d);
                 let more = fields.len() > MAX_ITEMS * 2;
                 let list: Vec<Value> = fields.iter().take(MAX_ITEMS * 2).map(field_json).collect();
                 let mut v = json!({"fields": list});
@@ -981,6 +982,7 @@ impl Run<'_> {
                 Ok(v)
             }
             "fill" => {
+                let fields = forms::fields(self.d);
                 let values = self.a.get("values").and_then(Value::as_object).filter(|v| !v.is_empty() && v.len() <= MAX_ITEMS).ok_or("fill needs values: {field name: value}")?;
                 let mut out = Vec::new();
                 for (name, v) in values {
@@ -993,6 +995,45 @@ impl Run<'_> {
                 let n = out.len();
                 self.apply(Op::SetFields { values: out })?;
                 Ok(json!({"filled": n}))
+            }
+            "add" => {
+                let v = self.a.get("field").ok_or("add needs field: {name, page, rect, kind, ...}")?;
+                let spec = field_spec(v)?;
+                let name = spec.name.clone();
+                self.apply(Op::AddFields { specs: vec![spec] })?;
+                let fields = forms::fields(self.d);
+                Ok(json!({"added": 1, "field": fields.iter().find(|f| f.name == name).map(field_json)}))
+            }
+            "edit" => {
+                let name = self.need_str("name", "edit")?.to_string();
+                let patch = field_patch(self.a)?;
+                let new = patch.rename.clone().unwrap_or_else(|| name.clone());
+                self.apply(Op::EditField { name, patch })?;
+                let fields = forms::fields(self.d);
+                Ok(json!({"edited": 1, "field": fields.iter().find(|f| f.name == new).map(field_json)}))
+            }
+            "delete" => {
+                let names: Vec<String> = match self.a.get("names") {
+                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    Some(Value::String(s)) => vec![s.clone()],
+                    _ => self.str("name").map(|s| vec![s.to_string()]).unwrap_or_default(),
+                };
+                if names.is_empty() {
+                    return Err("delete needs names: [field, ...]".into());
+                }
+                let n = match self.apply(Op::DeleteFields { names: names.clone() })? {
+                    OpResult::Count(n) => n,
+                    _ => names.len(),
+                };
+                Ok(json!({"deleted": n, "fields": names}))
+            }
+            "flatten" => {
+                let pages = if self.a.contains_key("pages") { Some(self.pages_arg("pages", "flatten", true)?) } else { None };
+                let n = match self.apply(Op::FlattenForm { pages })? {
+                    OpResult::Count(n) => n,
+                    _ => 0,
+                };
+                Ok(json!({"flattened": n}))
             }
             _ => unreachable!(),
         }
@@ -1621,6 +1662,179 @@ fn write_new(to: &Path, data: &[u8]) -> Result<(), String> {
     })
 }
 
+// ---- Form authoring values ----
+
+fn mcp_color(v: &Value) -> Result<Option<[f64; 3]>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    if let Some(s) = v.as_str() {
+        if s.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        return Err(format!("color {s:?} is an array of 1 or 3 numbers, or \"none\""));
+    }
+    let a: Vec<f64> = v.as_array().ok_or("a color is an array of 1 or 3 numbers, or \"none\"")?.iter().filter_map(Value::as_f64).collect();
+    match a.as_slice() {
+        [g] => Ok(Some([*g; 3])),
+        [r, g, b] => Ok(Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)])),
+        _ => Err("a color is an array of 1 or 3 numbers".into()),
+    }
+}
+
+fn mcp_look(v: Option<&Value>) -> Result<WidgetLook, String> {
+    let Some(v) = v else { return Ok(WidgetLook::default()) };
+    let o = v.as_object().ok_or("look is an object")?;
+    let mut l = WidgetLook::default();
+    if let Some(c) = o.get("border_color") {
+        l.border_color = mcp_color(c)?;
+    }
+    if let Some(c) = o.get("background") {
+        l.background = mcp_color(c)?;
+    }
+    if let Some(c) = o.get("text_color") {
+        l.text_color = mcp_color(c)?.ok_or("text_color can't be none")?;
+    }
+    if let Some(w) = o.get("border_width").and_then(Value::as_f64) {
+        l.border_width = w.clamp(0.0, 24.0);
+    }
+    if let Some(s) = o.get("font_size").and_then(Value::as_f64) {
+        l.font_size = s.max(0.0);
+    }
+    if let Some(a) = o.get("align") {
+        l.align = match a {
+            Value::Number(n) => n.as_u64().unwrap_or(0).min(2) as u8,
+            Value::String(s) => match s.as_str() {
+                "left" => 0,
+                "center" | "centre" => 1,
+                "right" => 2,
+                _ => return Err("align is 0, 1, 2, left, center or right".into()),
+            },
+            _ => 0,
+        };
+    }
+    if let Some(r) = o.get("rotate").and_then(Value::as_i64) {
+        l.rotate = (r.rem_euclid(360) / 90 * 90) as i32;
+    }
+    Ok(l)
+}
+
+fn mcp_options(v: Option<&Value>) -> Result<Vec<ChoiceOption>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    let a = v.as_array().ok_or("options is an array of strings or {value, text}")?;
+    let mut out = Vec::new();
+    for o in a {
+        match o {
+            Value::String(s) => out.push(ChoiceOption { export: s.clone(), display: Some(s.clone()) }),
+            Value::Object(m) => {
+                let export = m.get("value").or_else(|| m.get("export")).and_then(Value::as_str).ok_or("a choice needs value")?.to_string();
+                let display = m.get("text").or_else(|| m.get("display")).and_then(Value::as_str).map(str::to_string).or_else(|| Some(export.clone()));
+                out.push(ChoiceOption { export, display });
+            }
+            _ => return Err("options is an array of strings or {value, text}".into()),
+        }
+    }
+    Ok(out)
+}
+
+fn mcp_rect(v: &Value) -> Result<[f64; 4], String> {
+    let a: Vec<f64> = v.as_array().ok_or("rect is [x0, y0, x1, y1]")?.iter().filter_map(Value::as_f64).collect();
+    match a.as_slice() {
+        [x0, y0, x1, y1] if x1 - x0 > 0.01 && y1 - y0 > 0.01 => Ok([*x0, *y0, *x1, *y1]),
+        _ => Err("rect is [x0, y0, x1, y1] with a positive size".into()),
+    }
+}
+
+fn mcp_check_style(s: Option<&str>) -> CheckStyle {
+    match s.unwrap_or("check") {
+        "cross" => CheckStyle::Cross,
+        "circle" => CheckStyle::Circle,
+        "square" => CheckStyle::Square,
+        "diamond" => CheckStyle::Diamond,
+        "star" => CheckStyle::Star,
+        _ => CheckStyle::Check,
+    }
+}
+
+fn field_spec(v: &Value) -> Result<FieldSpec, String> {
+    let o = v.as_object().ok_or("field is an object")?;
+    let name = o.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("field needs name")?.to_string();
+    let page = o.get("page").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let rect = o.get("rect").map(mcp_rect).transpose()?.unwrap_or([0.0; 4]);
+    let kind = o.get("kind").and_then(Value::as_str).ok_or("field needs kind")?;
+    let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
+    let flag = |k: &str| o.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let choices = mcp_options(o.get("options"))?;
+    let kind = match kind {
+        "text" | "multiline" | "password" | "comb" => FieldKindSpec::Text {
+            multiline: kind == "multiline",
+            password: kind == "password",
+            comb: kind == "comb",
+            max_len: o.get("max_len").and_then(Value::as_u64).map(|n| n as usize),
+            default: text("default").or_else(|| text("value")),
+        },
+        "checkbox" => FieldKindSpec::Check { on_state: text("value").unwrap_or_else(|| "Yes".into()), checked: flag("checked"), style: mcp_check_style(o.get("check_style").and_then(Value::as_str)) },
+        "radio" => {
+            let mut options = Vec::new();
+            for r in o.get("radio_options").and_then(Value::as_array).ok_or("radio needs radio_options: [{value, page, rect}]")? {
+                let r = r.as_object().ok_or("a radio option is {value, page, rect}")?;
+                let value = r.get("value").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("a radio option needs value")?.to_string();
+                let page = r.get("page").and_then(Value::as_u64).ok_or("a radio option needs page")? as usize;
+                if page == 0 {
+                    return Err("radio option pages are 1-based".into());
+                }
+                options.push(RadioOption { page: page - 1, rect: mcp_rect(r.get("rect").ok_or("a radio option needs rect")?)?, value });
+            }
+            FieldKindSpec::Radio { options, selected: text("value") }
+        }
+        "combo" => FieldKindSpec::Combo { options: choices, editable: flag("editable"), selected: text("value").or_else(|| text("default")) },
+        "list" => {
+            let selected = match o.get("value") {
+                Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                Some(Value::String(s)) => s.split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect(),
+                _ => Vec::new(),
+            };
+            FieldKindSpec::List { options: choices, multi: flag("multi"), selected, top_index: o.get("top_index").and_then(Value::as_u64).unwrap_or(0) as usize }
+        }
+        "button" => FieldKindSpec::PushButton { caption: text("caption").or_else(|| text("default")).unwrap_or_default() },
+        "signature" => FieldKindSpec::Signature,
+        other => return Err(format!("no field kind {other:?}: text, multiline, password, comb, checkbox, radio, combo, list, button or signature")),
+    };
+    // A radio group's buttons carry their own pages and boxes; every other kind has its own.
+    if !matches!(kind, FieldKindSpec::Radio { .. }) {
+        if page == 0 {
+            return Err("page is 1-based".into());
+        }
+        if o.get("rect").is_none() {
+            return Err("field needs rect [x0, y0, x1, y1]".into());
+        }
+    }
+    Ok(FieldSpec {
+        name,
+        label: text("label"),
+        page: page.saturating_sub(1),
+        rect,
+        kind,
+        read_only: flag("read_only"),
+        required: flag("required"),
+        look: mcp_look(o.get("look"))?,
+    })
+}
+
+fn field_patch(a: &Map<String, Value>) -> Result<FieldPatch, String> {
+    let rect = a.get("rect").map(mcp_rect).transpose()?;
+    let options = a.get("options").map(|v| mcp_options(Some(v))).transpose()?;
+    Ok(FieldPatch {
+        rename: a.get("rename").and_then(Value::as_str).map(str::to_string),
+        label: a.get("label").and_then(Value::as_str).map(str::to_string),
+        rect,
+        read_only: a.get("read_only").and_then(Value::as_bool),
+        required: a.get("required").and_then(Value::as_bool),
+        options,
+        max_len: a.get("max_len").and_then(Value::as_u64).map(|n| n as usize),
+        look: a.get("look").map(|v| mcp_look(Some(v))).transpose()?,
+    })
+}
 fn field_json(f: &forms::FormField) -> Value {
     let kind = match &f.kind {
         forms::Kind::Text { multiline: true, .. } => "text (multiline)",
