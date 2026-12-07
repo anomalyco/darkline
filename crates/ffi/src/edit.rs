@@ -176,6 +176,23 @@ pub struct ReaderReduceReport {
     pub images: u32,
 }
 
+/// A copy reduced to fit a size (reader_edit_reduce_to_target): the sizes and `smaller`/`images`
+/// as ReaderReduceReport's; `target_bytes` the size asked for; `met` 1 when the copy is no larger
+/// (0: it's the smallest readable copy, still too large); the resolution and JPEG quality images
+/// were saved at, 0 and 0 when the copy is the lossless rewrite.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReaderReduceTargetReport {
+    pub before: u64,
+    pub after: u64,
+    pub target_bytes: u64,
+    pub smaller: u32,
+    pub images: u32,
+    pub met: u32,
+    pub dpi: f32,
+    pub quality: u32,
+}
+
 /// Where the session's document lives, to read it again after a save.
 enum Home {
     Path(PathBuf),
@@ -1256,6 +1273,46 @@ pub unsafe extern "C" fn reader_edit_reduce(edit: *const ReaderEdit, level: u32,
         };
         if let Some(o) = report.as_mut() {
             *o = ReaderReduceReport { before: r.before, after: r.after, smaller: r.smaller() as u32, images: r.images as u32 };
+        }
+        Ok(())
+    })
+}
+
+/// Reduce File Size to fit a size: the finest copy of the document as edited no larger than
+/// `max_bytes` (an upload limit; aimed 1% under it): the lossless rewrite when it fits, else
+/// images scaled down and saved as JPEG as little as fits, but never coarser than 72 dpi at quality
+/// 60, the smallest still readable; that one, `met` 0, when nothing fits. Written and checked as
+/// reader_edit_reduce's copy, to `path` or `fd` likewise, with `cancel` likewise (and between the
+/// copies it tries, at most six, each beside `path`: nothing at or beside `path` when it stops or
+/// fails). `max_bytes` 0 is READER_STATUS_INVALID_ARGUMENT. The sizes, whether it fits and the
+/// resolution and quality chosen in `report` (may be null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_reduce_to_target(edit: *const ReaderEdit, max_bytes: u64, path: *const c_char, fd: c_int, cancel: *const ReaderCancel, report: *mut ReaderReduceTargetReport) -> ReaderStatus {
+    use reader_ops::edit::compress::{self, Failed};
+    call(|| unsafe {
+        if max_bytes == 0 {
+            return Err(bad("no size to fit: max_bytes is 0"));
+        }
+        let path = text_arg(path, "the path")?.map(PathBuf::from);
+        let cancel = crate::token(cancel);
+        let doc = session(edit, std::ptr::null_mut(), |s| Ok(s.doc.clone()))?;
+        let failed = |f: Failed| match f {
+            Failed::Write(e) => Fail::from(e),
+            Failed::Cancelled => Fail(ReaderStatus::Cancelled, f.to_string()),
+            f => Fail(ReaderStatus::InvalidPdf, f.to_string()),
+        };
+        let t = match path {
+            Some(p) => compress::reduce_to_target(&doc, max_bytes, &p, &cancel).map_err(failed)?,
+            None => {
+                let (bytes, t) = compress::reduce_to_target_bytes(&doc, max_bytes, &cancel).map_err(failed)?;
+                crate::scan::write_fd(fd, &bytes)?;
+                t
+            }
+        };
+        if let Some(o) = report.as_mut() {
+            let (dpi, quality) = t.rung.map_or((0.0, 0), |(d, q)| (d, q as u32));
+            let r = t.reduced;
+            *o = ReaderReduceTargetReport { before: r.before, after: r.after, target_bytes: t.target_bytes, smaller: r.smaller() as u32, images: r.images as u32, met: t.met as u32, dpi, quality };
         }
         Ok(())
     })

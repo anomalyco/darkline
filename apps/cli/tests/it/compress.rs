@@ -132,3 +132,68 @@ fn a_signed_input_is_told_it_loses_its_signatures() {
     let plainer = compress(&fixture(&d), &d.join("unsigned.pdf"), &[]);
     assert!(!said(&plainer), "an unsigned file was called signed: {plainer}");
 }
+
+/// One page drawing a 240 px RGB image with grain, unfiltered, 50 pt wide (346 dpi): every size
+/// --target steps through makes a different copy of it.
+fn grainy(d: &Path) -> std::path::PathBuf {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let mut seed = 0x2545_f491u32;
+    let px: Vec<u8> = (0..240 * 240)
+        .flat_map(|i: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = seed >> 24 & 31;
+            [(i % 240 * 200 / 240 + n) as u8, (i / 240 * 200 / 240 + n) as u8, (120 + n) as u8]
+        })
+        .collect();
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let image = doc.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 240, "Height" => 240, "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8 }, px));
+    let contents = doc.add_object(Stream::new(dictionary! {}, b"q 50 0 0 50 50 50 cm /Im1 Do Q".to_vec()));
+    let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()], "Contents" => contents, "Resources" => dictionary! { "XObject" => dictionary! { "Im1" => image } } });
+    doc.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] }));
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let p = d.join("grainy.pdf");
+    doc.save(&p).unwrap();
+    p
+}
+
+/// --target: the copy fits the size when it can, and says so (target_met, target_bytes); when even
+/// the smallest readable copy is larger, that copy is written and a warning says it, in the report
+/// and, with the PDF on stdout, on stderr only. An encrypted input stays encrypted; a size that
+/// isn't one, or one given with --images, is a usage error. The MCP server's compress takes it too.
+#[test]
+fn a_target_size_is_met_or_said_not_to_be() {
+    let d = tmp("compress-target");
+    let f = grainy(&d);
+    let warned = |r: &Value| r["warnings"].to_string().contains("smallest readable copy");
+    let met = compress(&f, &d.join("met.pdf"), &["--target", "10M"]);
+    assert_eq!((met["details"]["target_met"].as_bool(), met["details"]["target_bytes"].as_u64()), (Some(true), Some(10 << 20)), "{met}");
+    assert!(!warned(&met), "{met}");
+    let tight = compress(&f, &d.join("tight.pdf"), &["--target", "1K"]);
+    assert_eq!((tight["details"]["target_met"].as_bool(), tight["details"]["target_bytes"].as_u64()), (Some(false), Some(1024)), "{tight}");
+    assert!(warned(&tight) && tight["details"]["dpi"] == 72.0 && tight["details"]["quality"] == 60, "{tight}");
+    assert_eq!(std::fs::metadata(d.join("tight.pdf")).unwrap().len(), tight["details"]["output_bytes"].as_u64().unwrap());
+    assert_eq!(json(&["info", s(&d.join("tight.pdf"))])["page_count"], 1);
+    // The PDF alone on stdout; what didn't fit said on stderr.
+    let o = run(&["compress", s(&f), "--target", "1K", "-o", "-"]);
+    assert!(o.status.success() && o.stdout.starts_with(b"%PDF-") && o.stdout.trim_ascii_end().ends_with(b"%%EOF"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("smallest readable copy"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Encrypted in, encrypted out.
+    let (enc, out) = (d.join("enc.pdf"), d.join("enc-out.pdf"));
+    let pw = password_file(&d, "pw");
+    ok(&["encrypt", s(&f), "--user-password-file", &pw, "--owner-password-file", &pw, "-o", s(&enc)]);
+    let r = compress(&enc, &out, &["--target", "1K", "--password-file", &pw]);
+    assert_eq!(r["details"]["target_met"], false, "{r}");
+    assert_eq!(run(&["info", s(&out)]).status.code(), Some(5), "the copy opens without the password");
+    assert_eq!(json(&["info", s(&out), "--password-file", &pw])["page_count"], 1);
+    for bad in [&["--target", "lots"][..], &["--target", "0"], &["--target", "2M", "--images"], &["--target", "2M", "--quality", "50"]] {
+        let o = run(&[&["compress", s(&f), "-o", s(&d.join("bad.pdf"))], bad].concat());
+        assert_eq!(o.status.code(), Some(2), "{bad:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "compress", "arguments": {"file": s(&f), "target": "1K", "output": s(&d.join("mcp.pdf"))}}});
+    let o = run_stdin(&["mcp", "--root", s(&d)], format!("{call}\n").as_bytes());
+    let reply: Value = serde_json::from_slice(o.stdout.split(|&b| b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert_eq!(reply["result"]["structuredContent"]["details"]["target_met"], false, "{reply}");
+}

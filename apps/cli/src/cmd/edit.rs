@@ -687,6 +687,9 @@ pub struct CompressArgs {
     /// With --images: JPEG quality, 1-100.
     #[arg(long, default_value_t = 75)]
     pub quality: u8,
+    /// The finest copy no larger than SIZE, an upload limit such as 2M, 500K or 1.5MB in binary units (1M is 1,048,576 bytes). Lossless when it fits, else images scaled down and re-encoded as little as fits, never below 72 dpi at quality 60; when even that is larger, it's written and a warning says so.
+    #[arg(long, value_name = "SIZE", conflicts_with_all = ["images", "max_dpi", "quality"])]
+    pub target: Option<String>,
     /// Write the result even when it is larger than the input.
     #[arg(long)]
     pub force: bool,
@@ -704,6 +707,27 @@ pub struct CompressReport {
     /// rule, so the CLI and the apps agree on what's worth keeping.
     pub smaller: bool,
     pub images_recompressed: usize,
+    /// With --target: the size asked for, in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_bytes: Option<u64>,
+    /// With --target: whether what was written is no larger than `target_bytes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_met: Option<bool>,
+    /// With --target, when images were re-encoded: the resolution and JPEG quality chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dpi: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
+}
+
+/// A size as people read it: bytes, or KiB, MiB or GiB to two places.
+fn human_size(b: u64) -> String {
+    match b {
+        0..1024 => format!("{b} B"),
+        1024..0x10_0000 => format!("{:.2} KiB", b as f64 / 1024.0),
+        0x10_0000..0x4000_0000 => format!("{:.2} MiB", b as f64 / 1048576.0),
+        _ => format!("{:.2} GiB", b as f64 / 1073741824.0),
+    }
 }
 
 /// Why a reduced copy couldn't be made, as the CLI says it.
@@ -719,8 +743,9 @@ fn reduced(f: edit::compress::Failed) -> Fail {
 /// `compress` and `optimize`: the app's Reduce File Size (reader-ops' `compress::reduce`), at the
 /// lossless level or with `--images`' own resolution and quality. The copy is written whole,
 /// checked to open with every page and kept encrypted as the input is; one that isn't smaller is
-/// thrown away and the input written unchanged, unless --force.
-fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u8)>, force: bool) -> Result<(), Fail> {
+/// thrown away and the input written unchanged, unless --force. With `fit` (bytes), the finest
+/// copy that fits it (`compress::reduce_to_target`), by the same rule.
+fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u8)>, fit: Option<u64>, force: bool) -> Result<(), Fail> {
     let files = expand(&e.files)?;
     let many = files.len() > 1;
     let mut fails = crate::out::Failures::default();
@@ -749,14 +774,29 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
             }
             // Written whole, so nothing of the input is left in it; the bytes first, where they
             // aren't kept (a dry run, or stdout).
+            let mut targeted = None;
             let (made, bytes) = if e.write.dry_run || out == "-" {
-                let (bytes, made) = edit::compress::reduce_to_bytes(&doc, level, &cancel).map_err(reduced)?;
+                let (bytes, made) = match fit {
+                    Some(max) => {
+                        let (bytes, t) = edit::compress::reduce_to_target_bytes(&doc, max, &cancel).map_err(reduced)?;
+                        targeted = Some(t);
+                        (bytes, t.reduced)
+                    }
+                    None => edit::compress::reduce_to_bytes(&doc, level, &cancel).map_err(reduced)?,
+                };
                 (made, Some(bytes))
             } else {
                 // Beside the target under a random name (the put renames over it): nothing can be
                 // planted there ahead, and a copy that isn't kept never reaches the target.
                 let tmp = reader_ops::pdf::durable::temp_beside(Path::new(&out), "compress");
-                let made = edit::compress::reduce(&doc, level, &tmp, &cancel).map_err(|err| {
+                let made = match fit {
+                    Some(max) => edit::compress::reduce_to_target(&doc, max, &tmp, &cancel).map(|t| {
+                        targeted = Some(t);
+                        t.reduced
+                    }),
+                    None => edit::compress::reduce(&doc, level, &tmp, &cancel),
+                }
+                .map_err(|err| {
                     let _ = std::fs::remove_file(&tmp);
                     reduced(err)
                 })?;
@@ -794,6 +834,18 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
             rep.output_bytes = if kept { made.after } else { in_bytes };
             rep.saved_bytes = in_bytes as i64 - rep.output_bytes as i64;
             rep.saved_percent = if in_bytes > 0 { ((rep.saved_bytes as f64 / in_bytes as f64) * 1000.0).round() / 10.0 } else { 0.0 };
+            // Against what was written: the input itself when the copy wasn't kept.
+            if let Some(t) = targeted {
+                let met = rep.output_bytes <= t.target_bytes;
+                rep.target_bytes = Some(t.target_bytes);
+                rep.target_met = Some(met);
+                if let Some((dpi, quality)) = t.rung.filter(|_| kept) {
+                    (rep.dpi, rep.quality) = (Some(dpi), Some(quality));
+                }
+                if !met {
+                    warnings.push(format!("target {} not met: smallest readable copy is {}", human_size(t.target_bytes), human_size(rep.output_bytes)));
+                }
+            }
             let written = Written { path: out.clone(), bytes: rep.output_bytes, pages, source_pages: None, mode: Some("rewrite".into()), reason: None, signatures: None };
             let mut wr = WriteReport::new(command, vec![name.clone()], e.write.dry_run);
             wr.outputs.push(written);
@@ -801,7 +853,14 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
             wr.warnings = warnings;
             // Not when the PDF itself goes to stdout: a summary there would be part of the file.
             if !g.json && out != "-" {
-                line(format!("{name}: {} -> {} bytes ({}% smaller)", rep.input_bytes, rep.output_bytes, rep.saved_percent))?;
+                match (rep.target_bytes, rep.target_met) {
+                    (Some(t), Some(met)) => {
+                        let change = if rep.saved_bytes == 0 { "unchanged".to_string() } else { format!("{}% smaller", rep.saved_percent) };
+                        let fit = if met { format!("under the target of {}", human_size(t)) } else { format!("over the target of {}, the smallest readable copy", human_size(t)) };
+                        line(format!("{name}: {} -> {} ({change}); {fit}", human_size(rep.input_bytes), human_size(rep.output_bytes)))?;
+                    }
+                    _ => line(format!("{name}: {} -> {} bytes ({}% smaller)", rep.input_bytes, rep.output_bytes, rep.saved_percent))?,
+                }
             }
             report(wr, g.json)
         })();
@@ -816,7 +875,8 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
 }
 
 pub fn compress(a: &CompressArgs, g: &Global) -> Result<(), Fail> {
-    compress_run("compress", &a.files, g, a.images.then_some((a.max_dpi, a.quality)), a.force)
+    let target = a.target.as_deref().map(|t| edit::compress::parse_target_size(t).map_err(|e| Fail::usage(format!("--target: {e}")))).transpose()?;
+    compress_run("compress", &a.files, g, a.images.then_some((a.max_dpi, a.quality)), target, a.force)
 }
 
 #[derive(Args, Debug)]
@@ -826,7 +886,7 @@ pub struct OptimizeArgs {
 }
 
 pub fn optimize(a: &OptimizeArgs, g: &Global) -> Result<(), Fail> {
-    compress_run("optimize", &a.files, g, None, false)
+    compress_run("optimize", &a.files, g, None, None, false)
 }
 
 // ---- decrypt / encrypt ----

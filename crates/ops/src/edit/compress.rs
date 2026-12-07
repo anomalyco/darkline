@@ -1,7 +1,8 @@
 //! Compression beyond the lossless rewrite (`options`): images drawn above a resolution, stored
 //! without lossy compression, or saved as JPEG at a much finer quality, re-encoded as JPEG.
 //! Shared by the CLI's `compress --images` and the app.
-//! Reduce File Size (the desktop, the phones, the agent tools) is `reduce`: a level, a checked copy.
+//! Reduce File Size (the desktop, the phones, the agent tools) is `reduce`: a level, a checked copy;
+//! `reduce_to_target`, the finest copy that fits a size.
 
 use super::{EditDoc, Op, ReplaceImage};
 use crate::inspect::{ExtractMode, Inspector, PixelData};
@@ -171,6 +172,146 @@ fn before(doc: &EditDoc) -> u64 {
     doc.source(0).data().len() as u64
 }
 
+/// A copy reduced to fit a size (`reduce_to_target`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Targeted {
+    pub reduced: Reduced,
+    /// The size asked for, in bytes.
+    pub target_bytes: u64,
+    /// Whether the copy is no larger than `target_bytes`. When it isn't, the copy is the smallest
+    /// readable one: `LADDER`'s last rung, or Lossless when that rung was no smaller.
+    pub met: bool,
+    /// The `(max_dpi, quality)` rung that produced this copy, or `None` for Lossless.
+    pub rung: Option<(f32, u8)>,
+}
+
+/// `doc` reduced as finely as fits in `max_bytes`, written whole to `to` as `reduce` writes it
+/// (kept encrypted, opened again and checked): Lossless when it fits, else the finest rung of
+/// `LADDER` that does, else the smallest readable copy, with `met` false. Never below `LADDER`'s
+/// last rung, whose fine print is still legible. Each copy tried is a `reduce` beside `to`, at
+/// most two on disk at once; the one kept is renamed to `to`, the others removed.
+///
+/// `cancel` as `reduce`'s, and between copies: `Failed::Cancelled`, nothing left at `to` or beside it.
+pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &CancelToken) -> std::result::Result<Targeted, Failed> {
+    let (kept, t) = search(max_bytes, cancel, |level| {
+        let trial = Trial(Some(crate::pdf::durable::temp_beside(to, "target")));
+        let r = reduce(doc, level, trial.path(), cancel)?;
+        Ok((trial, r))
+    })?;
+    cancelled(cancel)?;
+    kept.persist(to)?;
+    Ok(t)
+}
+
+/// `reduce_to_target` into memory, for a build with no files (the browser's); `cancel` as there.
+pub fn reduce_to_target_bytes(doc: &EditDoc, max_bytes: u64, cancel: &CancelToken) -> std::result::Result<(Vec<u8>, Targeted), Failed> {
+    search(max_bytes, cancel, |level| reduce_to_bytes(doc, level, cancel))
+}
+
+/// The search behind `reduce_to_target`: `make` makes a copy at a level, and a copy that loses is
+/// dropped as soon as it does (a file removed, memory freed), so at most two are held.
+///
+/// It aims 1% under `max_bytes`, so that a copy made to fit a 2 MiB upload limit isn't a few bytes
+/// off it however the limit is counted (2 MiB aims at 2,076,181 bytes), and `met` is against
+/// `max_bytes` itself. Lossless first: kept when it fits, a single copy. Then the last rung: when
+/// it's no smaller than Lossless (no image it would change, a page of text), Lossless is kept;
+/// when it doesn't fit even `max_bytes`, it's the answer. Otherwise the finest rung that fits, by
+/// halving `LADDER` (sizes fall down it): four copies more at most, not nine. When only
+/// `max_bytes` fits, not the aim, the finest rung under `max_bytes`, Lossless too.
+fn search<T>(max_bytes: u64, cancel: &CancelToken, mut make: impl FnMut(Level) -> std::result::Result<(T, Reduced), Failed>) -> std::result::Result<(T, Targeted), Failed> {
+    let aim = max_bytes - max_bytes / 100;
+    let mut run = |rung: Option<(f32, u8)>| {
+        cancelled(cancel)?;
+        make(rung.map_or(Level::Lossless, |(max_dpi, quality)| Level::Custom { max_dpi, quality }))
+    };
+    let done = |(copy, reduced): (T, Reduced), rung| Ok((copy, Targeted { reduced, target_bytes: max_bytes, met: reduced.after <= max_bytes, rung }));
+    let lossless = run(None)?;
+    if lossless.1.after <= aim {
+        return done(lossless, None);
+    }
+    let last = LADDER.len() - 1;
+    let smallest = run(Some(LADDER[last]))?;
+    if smallest.1.after >= lossless.1.after {
+        return done(lossless, None);
+    }
+    let goal = if smallest.1.after <= aim { aim } else { max_bytes };
+    if lossless.1.after <= goal {
+        return done(lossless, None);
+    }
+    if smallest.1.after > goal {
+        return done(smallest, Some(LADDER[last]));
+    }
+    drop(lossless);
+    // `at`: the finest rung known to fit; every rung above `lo` is known not to.
+    let (mut best, mut at, mut lo) = (smallest, last, 0);
+    while lo < at {
+        let mid = (lo + at) / 2;
+        let trial = run(Some(LADDER[mid]))?;
+        if trial.1.after <= goal {
+            (best, at) = (trial, mid);
+        } else {
+            lo = mid + 1;
+        }
+    }
+    done(best, Some(LADDER[at]))
+}
+
+/// A copy `reduce_to_target` is trying, beside where it goes: removed when dropped, unless put
+/// in place.
+struct Trial(Option<std::path::PathBuf>);
+
+impl Trial {
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("a trial not yet put in place")
+    }
+
+    fn persist(mut self, to: &Path) -> std::result::Result<(), Failed> {
+        let from = self.0.take().expect("a trial put in place once");
+        crate::pdf::durable::replace(&from, to).map_err(|e| {
+            let _ = std::fs::remove_file(&from);
+            Failed::Write(Error::new(ErrorKind::Io, format!("{}: {e}", to.display())))
+        })
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// A size as people write an upload limit, in bytes: a number, whole or not, and a unit, in
+/// binary multiples as file managers count them (`2M`, `2 MB` and `2MiB` are 2,097,152 bytes):
+/// B (or none), K, M or G, with or without B or iB after, in any case. Not zero, and at least a byte.
+pub fn parse_target_size(s: &str) -> std::result::Result<u64, String> {
+    let bad = |why: &str| format!("`{s}` isn't a size{why}: a number and a unit, B, K, M or G (2M, 500K, 1.5MB)");
+    let t = s.trim();
+    let (num, unit) = t.split_at(t.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(t.len()));
+    let k: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
+        _ => return Err(bad("")),
+    };
+    let bytes = if num.contains('.') {
+        let n: f64 = num.parse().map_err(|_| bad(""))?;
+        let b = (n * k as f64).round();
+        // 2^64: the first whole number of bytes a u64 doesn't hold.
+        if b >= 18_446_744_073_709_551_616.0 {
+            return Err(bad(" (too big)"));
+        }
+        b as u64
+    } else {
+        num.parse::<u64>().map_err(|e| if *e.kind() == std::num::IntErrorKind::PosOverflow { bad(" (too big)") } else { bad("") })?.checked_mul(k).ok_or_else(|| bad(" (too big)"))?
+    };
+    if bytes == 0 {
+        return Err(bad(" (it's nothing)"));
+    }
+    Ok(bytes)
+}
 /// A copy of `doc` with its images recompressed for `level`, how many were, and how to save it.
 fn prepare(doc: &EditDoc, level: Level, cancel: &CancelToken) -> std::result::Result<(EditDoc, usize, SaveOptions), Failed> {
     let mut copy = doc.clone();

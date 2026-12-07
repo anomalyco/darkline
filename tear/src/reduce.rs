@@ -10,8 +10,13 @@
 //! A copy can also be asked to stop (reader_edit_reduce's cancel flag), from a call beside it in
 //! the same step: it is cancelled only when its flag was pulled, and then it leaves nothing behind
 //! and the file keeps what it had.
+//!
+//! A copy can be asked to fit a size instead of a level (reader_edit_reduce_to_target): one with
+//! room for the lossless rewrite, ones a rung fits (the file encrypted or not, with notes added),
+//! and one nothing fits. It must say truly whether it fits, name a rung of the shared ladder (or
+//! none: the lossless rewrite, no image replaced), and leave nothing of the copies it tried.
 
-use reader::{READER_MARKUP_NOTE, ReaderCancel, ReaderDocument, ReaderEdit, ReaderMarkupStyle, ReaderPageAnnot, ReaderReduceReport, ReaderSaveReport, ReaderStatus};
+use reader::{READER_MARKUP_NOTE, ReaderCancel, ReaderDocument, ReaderEdit, ReaderMarkupStyle, ReaderPageAnnot, ReaderReduceReport, ReaderReduceTargetReport, ReaderSaveReport, ReaderStatus};
 use reader_ops::Bytes;
 use reader_ops::edit::{self, EncryptOptions, SaveMode, SaveOptions};
 use serde::{Deserialize, Serialize};
@@ -36,6 +41,17 @@ const PRINT_ONLY: i64 = -3900;
 /// Cancel flags a step shares, so a call can stop a copy another call of the step is making.
 const TOKENS: usize = 2;
 const STYLE: ReaderMarkupStyle = ReaderMarkupStyle { color: [0.9, 0.1, 0.1], opacity: 1.0, width: 2.0 };
+/// Sizes a copy is asked to fit, in bytes. The fixture's lossless rewrite is about 136 KB, its
+/// rungs 1.2-1.9 KB (0.6 KB more encrypted): room for Lossless; for the finest rung; for a middle
+/// one, or only the last encrypted, or only 1% short of the aim; for nothing.
+const TARGETS: [u64; 4] = [100_000_000, 4_000, 1_700, 500];
+
+/// How a copy is asked for: at a level (READER_REDUCE_*), or to fit a size in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum How {
+    Level(u32),
+    Target(u64),
+}
 
 /// What happens to a copy once it's made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +70,7 @@ pub enum Action {
     Delete { page: usize },
     Save,
     /// `token`: the cancel flag it runs under, or none (never cancelled).
-    Reduce { level: u32, then: Then, token: Option<usize> },
+    Reduce { how: How, then: Then, token: Option<usize> },
     /// Pull a cancel flag, stopping a copy made under it.
     Cancel { token: usize },
 }
@@ -62,13 +78,24 @@ pub enum Action {
 /// Notes on each page.
 type Pages = Vec<usize>;
 
-/// reader_edit_reduce's report.
+/// reader_edit_reduce's report, or reader_edit_reduce_to_target's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub before: u64,
     pub after: u64,
     pub smaller: bool,
     pub images: u32,
+    pub target: Option<Fit>,
+}
+
+/// What reader_edit_reduce_to_target says besides: the size asked for, whether the copy fits it,
+/// the resolution and quality chosen (0 and 0: the lossless rewrite).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fit {
+    pub target_bytes: u64,
+    pub met: bool,
+    pub dpi: f32,
+    pub quality: u32,
 }
 
 /// A copy as a reader gets it: its size, its pages' notes (read with the file's password),
@@ -225,26 +252,38 @@ impl Phone {
         token.map_or(ptr::null(), |i| self.tokens.lock().unwrap()[i % TOKENS])
     }
 
-    /// reader_edit_reduce from `edit` to `to`; `None` when its flag stopped it.
-    fn reduce(&self, edit: *const ReaderEdit, level: u32, to: &Path, cancel: *const ReaderCancel) -> Result<Option<Report>, String> {
+    /// reader_edit_reduce (or reader_edit_reduce_to_target) from `edit` to `to`; `None` when its
+    /// flag stopped it.
+    fn reduce(&self, edit: *const ReaderEdit, how: How, to: &Path, cancel: *const ReaderCancel) -> Result<Option<Report>, String> {
         let c = cstr(&to.display().to_string()).map_err(|f| f.message)?;
-        let mut r = ReaderReduceReport::default();
-        let s = unsafe { reader::reader_edit_reduce(edit, level, c.as_ptr(), -1, cancel, &mut r) };
+        let (s, report) = match how {
+            How::Level(level) => {
+                let mut r = ReaderReduceReport::default();
+                let s = unsafe { reader::reader_edit_reduce(edit, level, c.as_ptr(), -1, cancel, &mut r) };
+                (s, Report { before: r.before, after: r.after, smaller: r.smaller == 1, images: r.images, target: None })
+            }
+            How::Target(max) => {
+                let mut r = ReaderReduceTargetReport::default();
+                let s = unsafe { reader::reader_edit_reduce_to_target(edit, max, c.as_ptr(), -1, cancel, &mut r) };
+                let fit = Fit { target_bytes: r.target_bytes, met: r.met == 1, dpi: r.dpi, quality: r.quality };
+                (s, Report { before: r.before, after: r.after, smaller: r.smaller == 1, images: r.images, target: Some(fit) })
+            }
+        };
         if s == ReaderStatus::Cancelled {
             return Ok(None);
         }
         status("reduce", s).map_err(|f| f.message)?;
-        Ok(Some(Report { before: r.before, after: r.after, smaller: r.smaller == 1, images: r.images }))
+        Ok(Some(report))
     }
 
     /// A copy of what's open; with the planted bug, of the file as saved.
-    fn reduce_open(&self, edit: *const ReaderEdit, level: u32, to: &Path, cancel: *const ReaderCancel) -> Result<Option<Report>, String> {
+    fn reduce_open(&self, edit: *const ReaderEdit, how: How, to: &Path, cancel: *const ReaderCancel) -> Result<Option<Report>, String> {
         if !self.bug {
-            return self.reduce(edit, level, to, cancel);
+            return self.reduce(edit, how, to, cancel);
         }
         let d = open_path(&self.home, self.pw()).map_err(|f| f.message)?;
         let e = begin(d, self.pw()).map_err(|f| f.message)?;
-        let r = self.reduce(e, level, to, cancel);
+        let r = self.reduce(e, how, to, cancel);
         unsafe {
             reader::reader_edit_end(e);
             reader::reader_close(d);
@@ -271,8 +310,8 @@ impl Phone {
 
     fn act(&self, action: Action) -> Result<Reply, Failure> {
         let k = self.calls.fetch_add(1, Ordering::Relaxed);
-        if let Action::Reduce { level, then: Then::Replace, token } = action {
-            return self.replace(level, k, self.flag(token));
+        if let Action::Reduce { how, then: Then::Replace, token } = action {
+            return self.replace(how, k, self.flag(token));
         }
         let h = self.h.read().unwrap();
         let e = h.edit;
@@ -302,9 +341,9 @@ impl Phone {
                 // SAFETY: a flag from reader_cancel_new, this step's, not yet freed.
                 unsafe { reader::reader_cancel_cancel(c) };
             }
-            Action::Reduce { level, then, token } => {
+            Action::Reduce { how, then, token } => {
                 let to = self.dir.join(if then == Then::Copy { format!("copy-{k}.pdf") } else { format!(".reduce-{k}.tmp") });
-                let report = match self.reduce_open(e, level, &to, self.flag(token)) {
+                let report = match self.reduce_open(e, how, &to, self.flag(token)) {
                     Ok(Some(r)) => r,
                     Ok(None) => return Ok(Self::cancelled(&to)),
                     Err(m) => return Ok(Reply::Failed(m)),
@@ -321,10 +360,10 @@ impl Phone {
 
     /// The copy written beside the file and, when smaller, renamed over it; the session ended
     /// and begun again from the file, as the apps reopen a document replaced.
-    fn replace(&self, level: u32, k: usize, cancel: *const ReaderCancel) -> Result<Reply, Failure> {
+    fn replace(&self, how: How, k: usize, cancel: *const ReaderCancel) -> Result<Reply, Failure> {
         let mut h = self.h.write().unwrap();
         let temp = self.dir.join(format!(".reduce-{k}.tmp"));
-        let report = match self.reduce_open(h.edit, level, &temp, cancel) {
+        let report = match self.reduce_open(h.edit, how, &temp, cancel) {
             Ok(Some(r)) => r,
             Ok(None) => return Ok(Self::cancelled(&temp)),
             Err(m) => return Ok(Reply::Failed(m)),
@@ -425,10 +464,24 @@ pub struct State {
 
 pub struct ReduceTest;
 
-fn judge_report(report: &Report, level: u32) -> Result<(), Failure> {
+fn judge_report(report: &Report, how: How) -> Result<(), Failure> {
     expect_eq!("smaller-says-so", report.smaller, report.after < report.before);
-    if level == reader::READER_REDUCE_LOSSLESS {
-        expect_eq!("lossless-keeps-images", report.images, 0);
+    match how {
+        How::Level(level) => {
+            if level == reader::READER_REDUCE_LOSSLESS {
+                expect_eq!("lossless-keeps-images", report.images, 0);
+            }
+        }
+        How::Target(max) => {
+            let fit = report.target.ok_or_else(|| Failure::assert("target-reported", "no fit in a target's report"))?;
+            expect_eq!("target-reported", fit.target_bytes, max);
+            expect_eq!("target-met-when-said", fit.met, report.after <= max);
+            if fit.dpi == 0.0 {
+                expect_eq!("lossless-keeps-images", (report.images, fit.quality), (0, 0));
+            } else if !reader_ops::edit::compress::LADDER.iter().any(|&(d, q)| d == fit.dpi && q as u32 == fit.quality) {
+                return Err(Failure::assert("rung-on-the-ladder", format!("{} dpi at quality {} isn't a rung", fit.dpi, fit.quality)));
+            }
+        }
     }
     Ok(())
 }
@@ -462,20 +515,20 @@ fn in_order(mut pages: Pages, mut saved: Pages, pending: &[Pending], order: &[us
                     return Err(Failure::assert("cancelled-only-when-asked", format!("a copy under flag {token:?} was cancelled, with no cancel for it")));
                 }
             }
-            (Action::Reduce { level, then: Then::Copy, .. }, Reply::Copied { report, made }) => {
+            (Action::Reduce { how, then: Then::Copy, .. }, Reply::Copied { report, made }) => {
                 let got = made.pages.clone().map_err(|e| Failure::assert("copy-opens", e))?;
                 expect_eq!("copy-is-the-document-as-edited", &got, &pages);
                 expect_eq!("copy-size-reported", made.size, report.after);
-                judge_report(report, *level)?;
+                judge_report(report, *how)?;
                 expect_eq!("copy-needs-the-password", made.opens_without_password, !encrypted);
                 expect_eq!("copy-keeps-permissions", made.permissions, encrypted.then_some(PRINT_ONLY));
             }
-            (Action::Reduce { level, then: Then::Drop, .. }, Reply::Dropped { report, left }) => {
-                judge_report(report, *level)?;
+            (Action::Reduce { how, then: Then::Drop, .. }, Reply::Dropped { report, left }) => {
+                judge_report(report, *how)?;
                 expect_eq!("dropped-copy-removed", *left, false);
             }
-            (Action::Reduce { level, then: Then::Replace, .. }, Reply::Replaced { report, replaced }) => {
-                judge_report(report, *level)?;
+            (Action::Reduce { how, then: Then::Replace, .. }, Reply::Replaced { report, replaced }) => {
+                judge_report(report, *how)?;
                 expect_eq!("replaced-only-when-smaller", *replaced, report.smaller);
                 if *replaced {
                     saved = pages.clone();
@@ -516,7 +569,7 @@ impl Test for ReduceTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "reduce".into(),
-            description: Some("Reduce File Size on the phones' session: copies made while notes, page removals and saves go on, saved, replacing the file or dropped, encrypted files too".into()),
+            description: Some("Reduce File Size on the phones' session: copies at a level or to fit a size, made while notes, page removals and saves go on, saved, replacing the file or dropped, encrypted files too".into()),
             max_steps: Some(12),
             bug: Some(BUG.into()),
             concurrency: Some(3),
@@ -543,12 +596,13 @@ impl Test for ReduceTest {
             }
         }
         c.push(Choice::exact(Action::Save).weight(2));
-        for level in [reader::READER_REDUCE_LOSSLESS, reader::READER_REDUCE_BALANCED, reader::READER_REDUCE_SMALLEST] {
+        let levels = [reader::READER_REDUCE_LOSSLESS, reader::READER_REDUCE_BALANCED, reader::READER_REDUCE_SMALLEST].map(How::Level);
+        for how in levels.into_iter().chain(TARGETS.map(How::Target)) {
             for (then, weight) in [(Then::Copy, 3), (Then::Replace, 2), (Then::Drop, 2)] {
-                c.push(Choice::exact(Action::Reduce { level, then, token: None }).weight(weight));
+                c.push(Choice::exact(Action::Reduce { how, then, token: None }).weight(weight));
                 // Under a flag a call beside it may pull.
                 for token in 0..TOKENS {
-                    c.push(Choice::exact(Action::Reduce { level, then, token: Some(token) }));
+                    c.push(Choice::exact(Action::Reduce { how, then, token: Some(token) }));
                 }
             }
         }

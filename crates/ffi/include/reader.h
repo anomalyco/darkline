@@ -33,7 +33,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 36
+#define READER_ABI_VERSION 37
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -863,6 +863,23 @@ typedef struct ReaderReduceReport {
   uint32_t smaller;
   uint32_t images;
 } ReaderReduceReport;
+
+/**
+ * A copy reduced to fit a size (reader_edit_reduce_to_target): the sizes and `smaller`/`images`
+ * as ReaderReduceReport's; `target_bytes` the size asked for; `met` 1 when the copy is no larger
+ * (0: it's the smallest readable copy, still too large); the resolution and JPEG quality images
+ * were saved at, 0 and 0 when the copy is the lossless rewrite.
+ */
+typedef struct ReaderReduceTargetReport {
+  uint64_t before;
+  uint64_t after;
+  uint64_t target_bytes;
+  uint32_t smaller;
+  uint32_t images;
+  uint32_t met;
+  float dpi;
+  uint32_t quality;
+} ReaderReduceTargetReport;
 
 /**
  * A run of a page's text: one text showing operator.
@@ -2016,6 +2033,23 @@ enum ReaderStatus reader_edit_reduce(const struct ReaderEdit *edit,
                                      int fd,
                                      const struct ReaderCancel *cancel,
                                      struct ReaderReduceReport *report);
+
+/**
+ * Reduce File Size to fit a size: the finest copy of the document as edited no larger than
+ * `max_bytes` (an upload limit; aimed 1% under it): the lossless rewrite when it fits, else
+ * images scaled down and saved as JPEG as little as fits, but never coarser than 72 dpi at quality
+ * 60, the smallest still readable; that one, `met` 0, when nothing fits. Written and checked as
+ * reader_edit_reduce's copy, to `path` or `fd` likewise, with `cancel` likewise (and between the
+ * copies it tries, at most six, each beside `path`: nothing at or beside `path` when it stops or
+ * fails). `max_bytes` 0 is READER_STATUS_INVALID_ARGUMENT. The sizes, whether it fits and the
+ * resolution and quality chosen in `report` (may be null).
+ */
+enum ReaderStatus reader_edit_reduce_to_target(const struct ReaderEdit *edit,
+                                               uint64_t max_bytes,
+                                               const char *path,
+                                               int fd,
+                                               const struct ReaderCancel *cancel,
+                                               struct ReaderReduceTargetReport *report);
 
 /**
  * Save the document as edited to a new file: `path` (UTF-8), or with `path` null `fd` (a

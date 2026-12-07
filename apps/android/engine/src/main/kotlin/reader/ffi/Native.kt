@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 36
+    const val ABI = 37
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -222,6 +222,8 @@ object Native {
     external fun editSaveAs(edit: Long, path: String?, fd: Int, key: String?, report: LongArray?): Int
     /** Reduce file size at a level (0 lossless, 1 balanced, 2 smallest) to path, or fd with path null; cancel 0 or from cancelNew. report: [before, after, smaller (0/1), images]. */
     external fun editReduce(edit: Long, level: Int, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
+    /** Reduce file size to fit maxBytes (> 0), to path or fd as [editReduce]. report: [before, after, target_bytes, smaller (0/1), images, met (0/1), dpi (0: lossless), quality (0: lossless)]. */
+    external fun editReduceToTarget(edit: Long, maxBytes: Long, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
     /** How many digital signatures the document has (0: not signed); a reduced copy has none. */
     external fun editSignatures(edit: Long): Int
 

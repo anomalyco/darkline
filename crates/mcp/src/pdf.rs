@@ -275,9 +275,9 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
             format!(
                 "Convert {of} to Word, Excel, Markdown, text or JSON{}: a new file.\n{rules}\nop: convert (format, pages, {copy}: markdown (default), text, docx (Word), xlsx (Excel: the tables found, numbers as numbers) or json (the reading flow: blocks in reading order with their page and rects; pages a run, \"5-9\"); scanned pages need document's ocr first){}. convert's options: tables (auto, lattice, stream or none), keep_furniture (running heads and page numbers); for markdown images (figures saved beside it, or in images_dir), page_markers, front_matter; for text text_mode (paragraphs, lines or layout), page_breaks; for xlsx sheets (table, page or document).",
                 if live { ", or make a smaller (compressed), encrypted, decrypted, repaired or print-ready copy" } else { "" },
-                if live { format!("; compress (level: lossless, balanced or smallest, {copy}); encrypt (password, {copy}); decrypt ({copy}); repair ({copy}); print_pdf (pages, markups: false leaves comments out, {copy})") } else { String::new() }
+                if live { format!("; compress (level: lossless, balanced or smallest; or instead target_bytes, or target as \"2M\" or \"500K\" (binary units): the finest copy no larger, saying target_met, and when even the smallest readable copy is larger, that one with a warning; {copy}); encrypt (password, {copy}); decrypt ({copy}); repair ({copy}); print_pdf (pages, markups: false leaves comments out, {copy})") } else { String::new() }
             ),
-            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json"]}, "pages": pages, "to": text, "level": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text})),
+            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json"]}, "pages": pages, "to": text, "level": text, "target_bytes": {"type": "integer"}, "target": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text})),
             true,
             false,
         ),
@@ -1265,15 +1265,46 @@ impl Run<'_> {
     fn export(&mut self, op: &str) -> Result<Value, String> {
         match op {
             "compress" => {
-                let to = self.new_file(op)?;
+                // A size to fit (target_bytes, or target as people write one: "2M"), or a level.
+                let target = match (self.a.get("target_bytes"), self.str("target")) {
+                    (Some(_), Some(_)) => return Err("compress takes target_bytes or target, not both".into()),
+                    (Some(n), None) => Some(n.as_u64().filter(|&n| n > 0).ok_or("target_bytes is a whole number of bytes, above 0")?),
+                    (None, Some(s)) => Some(edit::compress::parse_target_size(s)?),
+                    (None, None) => None,
+                };
+                if target.is_some() && self.a.contains_key("level") {
+                    return Err("compress takes a level or a target, not both".into());
+                }
                 let name = self.str("level").unwrap_or("lossless");
                 let level = edit::compress::Level::from_name(name).ok_or_else(|| format!("no level {name}: lossless, balanced or smallest"))?;
+                let to = self.new_file(op)?;
                 // A copy is a rewrite: a signed document's signatures don't survive it.
                 let signed = self.d.signatures() > 0;
-                let r = edit::compress::reduce(self.d, level, &to, &reader_core::CancelToken::new()).map_err(|e| e.to_string())?;
+                let cancel = reader_core::CancelToken::new();
+                let (r, targeted) = match target {
+                    Some(max) => {
+                        let t = edit::compress::reduce_to_target(self.d, max, &to, &cancel).map_err(|e| e.to_string())?;
+                        (t.reduced, Some(t))
+                    }
+                    None => (edit::compress::reduce(self.d, level, &to, &cancel).map_err(|e| e.to_string())?, None),
+                };
                 let mut out = json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images});
+                let mut warnings = Vec::new();
                 if signed {
-                    out["warnings"] = json!(["the document is digitally signed; this copy is a rewrite, so it has no signatures"]);
+                    warnings.push("the document is digitally signed; this copy is a rewrite, so it has no signatures".to_string());
+                }
+                if let Some(t) = targeted {
+                    out["target_bytes"] = json!(t.target_bytes);
+                    out["target_met"] = json!(t.met);
+                    if let Some((dpi, quality)) = t.rung {
+                        (out["dpi"], out["quality"]) = (json!(dpi), json!(quality));
+                    }
+                    if !t.met {
+                        warnings.push(format!("target of {} bytes not met: this is the smallest readable copy, {} bytes", t.target_bytes, r.after));
+                    }
+                }
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
                 }
                 Ok(out)
             }

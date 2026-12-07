@@ -541,6 +541,101 @@ fn a_cancelled_reduce_leaves_nothing() {
     }
 }
 
+/// One page drawing a `side` x `side` grainy RGB image (`grain`), unfiltered, 50 pt wide: at
+/// 240 px, 346 dpi, so every rung of `LADDER` scales it down, each to a different size.
+fn grainy(side: u32) -> Vec<u8> {
+    pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
+        stream("", b"q 50 0 0 50 50 50 cm /Im1 Do Q"),
+        image(side, "DeviceRGB", "", &grain(side)),
+    ])
+}
+
+/// Reduce to a size (an upload limit) picks the finest copy that fits it, 1% under it: Lossless
+/// when that fits, a rung of `LADDER` finer than the last when one does, and when nothing does,
+/// the last rung, saying the size isn't met. Written to a file as in memory, nothing else left in
+/// the folder; an encrypted document's copy keeps its password and permissions; a cancelled one
+/// leaves nothing. And the sizes the CLI and the agent tools take.
+#[test]
+fn target_size_picks_highest_quality_rung_and_reports_unmet_honestly() {
+    let tmp = Tmp::new("reduce-target");
+    let doc = open(grainy(240), None);
+    let size = |level| compress::reduce_to_bytes(&doc, level, &go()).unwrap().1.after;
+    let last = compress::LADDER.len() - 1;
+    let rung = |i: usize| Level::Custom { max_dpi: compress::LADDER[i].0, quality: compress::LADDER[i].1 };
+    let (lossless, mid, smallest) = (size(Level::Lossless), size(rung(4)), size(rung(last)));
+    assert!(smallest < mid && mid < lossless, "{smallest} {mid} {lossless}");
+    let to_target = |max: u64| {
+        let to = tmp.path(&format!("{max}.pdf"));
+        let t = compress::reduce_to_target(&doc, max, &to, &go()).unwrap();
+        assert_eq!(t.reduced.after, std::fs::metadata(&to).unwrap().len(), "{max}: {t:?}");
+        assert_eq!(Document::open_with_password(&to, None).unwrap().page_count(), 1);
+        assert_eq!(t.met, t.reduced.after <= max, "{max}: {t:?}");
+        assert_eq!(t.target_bytes, max);
+        t
+    };
+    // (a) Room for Lossless.
+    let t = to_target(lossless * 2);
+    assert_eq!((t.rung, t.met, t.reduced.after, t.reduced.images), (None, true, lossless, 0), "{t:?}");
+    // (b) Room for the middle rung, 1% spare: it or a finer one, not the last.
+    let t = to_target(mid * 100 / 99 + 1);
+    let at = compress::LADDER.iter().position(|r| Some(*r) == t.rung).unwrap_or_else(|| panic!("{t:?}"));
+    assert!(t.met && at <= 4 && t.reduced.after < lossless && t.reduced.images == 1, "{t:?}");
+    let (bytes, m) = compress::reduce_to_target_bytes(&doc, t.target_bytes, &go()).unwrap();
+    assert_eq!((m.reduced.after, m.rung, m.met), (bytes.len() as u64, t.rung, t.met), "in memory");
+    // (c) Room for nothing: the smallest readable copy, said not to fit.
+    let t = to_target(1000);
+    assert_eq!((t.rung, t.met, t.reduced.after), (Some(compress::LADDER[last]), false, smallest), "{t:?}");
+    // (d) Lossless fits exactly, but not 1% under: a lossy rung that is.
+    let t = to_target(lossless);
+    assert!(t.rung.is_some() && t.met && t.reduced.after <= lossless - lossless / 100, "{t:?}");
+    // Only the copies kept: nothing tried left beside them.
+    let mut left: Vec<String> = std::fs::read_dir(tmp.path("")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    let mut want: Vec<String> = [lossless * 2, mid * 100 / 99 + 1, 1000, lossless].iter().map(|m| format!("{m}.pdf")).collect();
+    want.sort();
+    assert_eq!(left, want);
+
+    // (e) Encrypted: the password and permissions kept, whichever rung.
+    let e = EncryptOptions {
+        user_password: "pw".into(),
+        owner_password: "own".into(),
+        print: true,
+        print_high_quality: false,
+        modify: false,
+        copy: false,
+        annotate: true,
+        fill_forms: true,
+        accessibility: false,
+        assemble: false,
+        encrypt_metadata: true,
+    };
+    let locked = open(grainy(100), None).to_bytes(&SaveOptions { mode: SaveMode::Rewrite, encrypt: Some(e), ..Default::default() }).unwrap();
+    let to = tmp.path("locked.pdf");
+    let t = compress::reduce_to_target(&open(locked.clone(), Some("pw")), 1000, &to, &go()).unwrap();
+    assert!(t.rung.is_some() && !t.met, "{t:?}");
+    assert!(Document::open_with_password(&to, None).is_err(), "the copy opens without the password");
+    let security = |b: Vec<u8>| serde_json::to_value(Inspector::open(Arc::new(Bytes::Owned(b)), Some("pw")).unwrap().security().unwrap().permissions).unwrap();
+    assert_eq!(security(std::fs::read(&to).unwrap()), security(locked));
+
+    // (f) Cancelled: nothing at or beside where it was going.
+    let gone = Tmp::new("reduce-target-cancelled");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    assert!(matches!(compress::reduce_to_target(&doc, 1000, &gone.path("copy.pdf"), &cancel), Err(compress::Failed::Cancelled)));
+    assert!(matches!(compress::reduce_to_target_bytes(&doc, 1000, &cancel), Err(compress::Failed::Cancelled)));
+    assert_eq!(std::fs::read_dir(gone.path("")).unwrap().count(), 0, "a cancelled copy left a file");
+
+    // Sizes in binary units, as file managers count them.
+    for (s, want) in [("2M", 2 << 20), ("2 MB", 2 << 20), ("2mib", 2 << 20), ("500K", 500 << 10), ("1.5MB", 3 << 19), ("0.5g", 1 << 29), ("1024", 1024), ("7b", 7), (" 3 KiB ", 3 << 10)] {
+        assert_eq!(compress::parse_target_size(s), Ok(want), "{s}");
+    }
+    for s in ["", "0", "0M", "-1M", "M", "1.2.3M", "2X", "1e6", "inf", "NaN", "0.0001", "99999999999G", "18446744073709551616"] {
+        assert!(compress::parse_target_size(s).is_err(), "{s:?} taken as a size");
+    }
+}
 /// Bytes that appear only if a stream was written as it is, not compressed.
 fn has(bytes: &[u8], needle: &[u8]) -> bool {
     bytes.windows(needle.len()).any(|w| w == needle)
