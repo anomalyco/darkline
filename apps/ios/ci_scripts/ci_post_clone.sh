@@ -27,17 +27,20 @@ if ! command -v rustup >/dev/null 2>&1; then
       exit 1
       ;;
   esac
-  tmp_rustup="$(mktemp)"
-  curl -fsSL "https://static.rust-lang.org/rustup/archive/$RUSTUP_VER/$RUSTUP_ARCH/rustup-init" -o "$tmp_rustup"
-  actual_sha="$(shasum -a 256 "$tmp_rustup" | awk '{print $1}')"
-  if [ "$actual_sha" != "$RUSTUP_SHA" ]; then
-    echo "rustup-init SHA-256 mismatch: expected $RUSTUP_SHA, got $actual_sha" >&2
-    rm -f "$tmp_rustup"
-    exit 1
-  fi
-  chmod +x "$tmp_rustup"
-  "$tmp_rustup" -y --no-modify-path --default-toolchain none
-  rm -f "$tmp_rustup"
+  # rustup-init inspects argv[0] and refuses to run as a random mktemp name ("unknown proxy name").
+  (
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' EXIT
+    tmp_rustup="$tmp_dir/rustup-init"
+    curl -fsSL "https://static.rust-lang.org/rustup/archive/$RUSTUP_VER/$RUSTUP_ARCH/rustup-init" -o "$tmp_rustup"
+    actual_sha="$(shasum -a 256 "$tmp_rustup" | awk '{print $1}')"
+    if [ "$actual_sha" != "$RUSTUP_SHA" ]; then
+      echo "rustup-init SHA-256 mismatch: expected $RUSTUP_SHA, got $actual_sha" >&2
+      exit 1
+    fi
+    chmod +x "$tmp_rustup"
+    "$tmp_rustup" -y --no-modify-path --default-toolchain none
+  )
 fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
