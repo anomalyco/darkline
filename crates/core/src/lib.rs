@@ -30,6 +30,7 @@ pub mod search;
 #[cfg(feature = "store")]
 pub mod store;
 pub mod selection;
+pub mod sound;
 pub mod text;
 pub mod text_index;
 pub mod tiles;
