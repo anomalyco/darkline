@@ -90,7 +90,7 @@ fn session(path: &Path, other: &Path) -> EditDoc {
     let b = d.add_source(Arc::new(blank));
     d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
     let (id, date) = annots::stamp();
-    d.apply(Op::AddMarkup { page: 1, markup: Markup { shape: Shape::Ink(vec![vec![[10.0, 10.0], [50.0, 60.0]]]), color: [0.0, 0.0, 1.0], opacity: 1.0, width: 2.0, contents: Some("ünïcode note".into()) }, id, date }).unwrap();
+    d.apply(Op::AddMarkup { page: 1, markup: Markup { shape: Shape::Ink(vec![vec![[10.0, 10.0], [50.0, 60.0]]]), color: [0.0, 0.0, 1.0], opacity: 1.0, width: 2.0, contents: Some("ünïcode note".into()), ..Markup::default() }, id, date }).unwrap();
     d.apply(Op::Stamp { items: vec![(0, "Draft".into())], spec: spec() }).unwrap();
     d.apply(Op::SetMetadata { changes: vec![("title".into(), Some("Journaled".into()))], clear: false, strip_xmp: false }).unwrap();
     let mut picks = d.picks();
@@ -154,7 +154,7 @@ fn each_copy_keeps_its_own_markups() {
     picks.push(picks[1]);
     d.apply(Op::SetPages { picks, options: Default::default() }).unwrap();
     for page in [0, 1] {
-        let markup = Markup { shape: Shape::Highlight(vec![[20.0, 20.0, 120.0, 40.0]]), color: [1.0, 0.9, 0.2], opacity: 0.4, width: 1.0, contents: None };
+        let markup = Markup { shape: Shape::Highlight(vec![[20.0, 20.0, 120.0, 40.0]]), color: [1.0, 0.9, 0.2], opacity: 0.4, width: 1.0, contents: None, ..Markup::default() };
         d.apply(Op::AddMarkup { page, markup, id: format!("m{page}"), date: "D:20261204000000Z".into() }).unwrap();
     }
     let marks = |d: &EditDoc| (0..d.page_count()).map(|p| annots::list(d, p).unwrap().len()).collect::<Vec<_>>();

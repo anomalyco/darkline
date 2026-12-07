@@ -62,6 +62,8 @@ pub const META: &[CmdMeta] = &[
     m("metadata", "transform", true, false, &["metadata", "write"]),
     m("stamp", "transform", true, false, &["write"]),
     m("number", "transform", true, false, &["write"]),
+    m("link", "transform", true, false, &["write"]),
+    m("annotate", "transform", true, false, &["write"]),
     m("images-to-pdf", "transform", true, false, &["write"]),
     m("create", "transform", true, false, &["write"]),
     m("draw", "transform", true, false, &["write"]),

@@ -60,6 +60,12 @@ pub enum Op {
     EditMarkup { page: usize, annot: Ref, markup: super::annots::Markup, date: String },
     /// Remove annotations from pages.
     DeleteAnnots { items: Vec<(usize, Ref)> },
+    /// Add a link annotation to a page (see [`super::links`]).
+    AddLink { page: usize, spec: super::links::LinkSpec },
+    /// Change a link's area and what it does.
+    EditLink { page: usize, annot: Ref, spec: super::links::LinkSpec },
+    /// Remove links from their pages.
+    DeleteLinks { items: Vec<(usize, Ref)> },
     /// Put a signature on a page (see [`super::sign`]): `rect` in page space.
     AddSignature { page: usize, rect: [f64; 4], sig: super::sign::Signature, id: String, date: String },
     /// Put a stamp on a page (see [`super::stamps`]): centred on `center` (page space), `width`
@@ -153,7 +159,7 @@ impl Op {
             Op::Redact { .. } => Some("redaction"),
             Op::SetMetadata { changes, clear, strip_xmp } if *clear || *strip_xmp || changes.iter().any(|(_, v)| v.is_none()) => Some("removing metadata"),
             Op::SetPages { .. } => Some("removing pages"),
-            Op::DeleteAnnots { .. } => Some("removing annotations"),
+            Op::DeleteAnnots { .. } | Op::DeleteLinks { .. } => Some("removing annotations"),
             Op::DeleteFields { .. } => Some("removing form fields"),
             Op::FlattenForm { .. } => Some("flattening form fields"),
             _ => None,
@@ -205,6 +211,9 @@ impl Op {
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
             Op::DeleteAnnots { items } => super::annots::delete(d, items).map(|_| OpResult::None),
+            Op::AddLink { page, spec } => super::links::add(d, *page, spec).map(OpResult::Annot),
+            Op::EditLink { page, annot, spec } => super::links::edit(d, *page, *annot, spec).map(|_| OpResult::None),
+            Op::DeleteLinks { items } => super::links::delete(d, items).map(|_| OpResult::None),
             Op::SetFields { values } => super::forms::set(d, values).map(|_| OpResult::None),
             Op::AddFields { specs } => super::form_author::add_fields(d, specs).map(OpResult::Refs),
             Op::EditField { name, patch } => super::form_author::edit_field(d, name, patch).map(|_| OpResult::None),

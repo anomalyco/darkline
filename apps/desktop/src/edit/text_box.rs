@@ -244,7 +244,7 @@ pub fn edit(s: &mut App, page: usize, annot: Ref, at: Option<[f64; 2]>) -> bool 
     let Some(tab_id) = s.tab().map(|t| t.id) else { return false };
     let Some(ed) = super::editor(s) else { return false };
     let Some(m) = annots::list(&ed.doc, page).ok().and_then(|l| l.into_iter().find(|a| a.annot == annot)).and_then(|a| a.markup) else { return false };
-    let Shape::FreeText { rect, size } = m.shape else { return false };
+    let Shape::FreeText { rect, size, .. } = m.shape else { return false };
     let text = m.contents.unwrap_or_default();
     let p = annots::text_box_preview(&text, rect, size).ok();
     // A box its text doesn't wrap in (placed with a click, or never made narrower) goes on growing.
@@ -292,7 +292,7 @@ pub fn commit(s: &mut App) -> bool {
         None if empty => return true,
         None => {
             let (id, date) = annots::stamp();
-            let m = Markup { shape: Shape::FreeText { rect, size: o.size }, color: o.color, opacity: 1.0, width: 1.0, contents: Some(text) };
+            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align: None, border_color: None, fill_color: None }, color: o.color, opacity: 1.0, width: 1.0, contents: Some(text), ..Markup::default() };
             match super::apply(s, Op::AddMarkup { page: o.page, markup: m, id, date }) {
                 Some(reader_ops::edit::OpResult::Annot(r)) => Some(r),
                 _ => None,
@@ -310,7 +310,11 @@ pub fn commit(s: &mut App) -> bool {
         Some(r) => {
             let was = s.tab().and_then(|t| t.edit.editor.as_ref()).and_then(|ed| annots::list(&ed.doc, o.page).ok()).and_then(|l| l.into_iter().find(|a| a.annot == r)).and_then(|a| a.markup);
             let Some(m) = was else { return true };
-            let m = Markup { shape: Shape::FreeText { rect, size: o.size }, color: o.color, contents: Some(text), ..m };
+            let (align, border_color, fill_color) = match m.shape {
+                Shape::FreeText { align, border_color, fill_color, .. } => (align, border_color, fill_color),
+                _ => (None, None, None),
+            };
+            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align, border_color, fill_color }, color: o.color, contents: Some(text), ..m };
             super::apply(s, Op::EditMarkup { page: o.page, annot: r, markup: m, date }).map(|_| r)
         }
     };
@@ -343,7 +347,7 @@ fn error(s: &App, text: &str) -> Option<String> {
 pub fn apply_moved(s: &mut App, page: usize, a: &annots::PageAnnot, to: &Markup, op: Op) {
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
     let drawn = match (&a.markup, &to.shape) {
-        (Some(Markup { shape: Shape::FreeText { rect: from, .. }, .. }), Shape::FreeText { rect, size }) => shown(s, to.contents.as_deref().unwrap_or(""), *rect, *size, to.color, z).map(|d| (d, under(s, page, a.annot, *from, z))),
+        (Some(Markup { shape: Shape::FreeText { rect: from, .. }, .. }), Shape::FreeText { rect, size, .. }) => shown(s, to.contents.as_deref().unwrap_or(""), *rect, *size, to.color, z).map(|d| (d, under(s, page, a.annot, *from, z))),
         _ => None,
     };
     super::apply(s, op);

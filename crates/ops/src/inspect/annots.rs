@@ -46,10 +46,20 @@ pub struct Action {
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 pub struct Link {
     pub page: usize,
+    /// The object id (`"12 0"`), as annotations report theirs: what `link edit` and
+    /// `link delete` take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The clickable area, `[x0, y0, x1, y1]` in page space.
     pub rect: [f32; 4],
     #[serde(flatten)]
     pub action: Action,
+    /// How a press shows: `none`, `invert`, `outline` or `push` (`/H`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    /// The border's width in points (`/BS /W`, else `/Border`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_width: Option<f32>,
     /// The text under the link area, when the caller fills it in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -63,6 +73,12 @@ pub struct Annotation {
     /// Object id (`"12 0"`), when the annotation is an indirect object.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// `/NM`: its unique name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nm: Option<String>,
+    /// `/CA`: how opaque it is drawn, 0..1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
     pub subtype: String,
     pub rect: [f32; 4],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,6 +90,12 @@ pub struct Annotation {
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified: Option<String>,
+    /// `/CreationDate`, as written (a PDF date string).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    /// `/IRT`: the annotation this one replies to, by its id (`"12 0"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
     /// Flag names: `invisible`, `hidden`, `print`, `no_zoom`, `no_rotate`, `no_view`, `read_only`, `locked`, `toggle_no_view`, `locked_contents`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
@@ -291,11 +313,18 @@ impl Inspector {
                 page: page + 1,
                 index,
                 id: id.map(id_str),
+                nm: text(&d, b"NM"),
+                opacity: d.get::<f64>(b"CA").map(r2),
                 rect: rect_of(&d, b"Rect").map(|r| rect4(user_rect(t, r))).unwrap_or_default(),
                 contents: text(&d, b"Contents"),
                 author: text(&d, b"T").filter(|_| subtype != "Widget"),
                 subject: text(&d, b"Subj"),
                 modified: date(&d, b"M"),
+                created: date(&d, b"CreationDate"),
+                in_reply_to: match d.get_raw::<Object<'_>>(b"IRT") {
+                    Some(MaybeRef::Ref(r)) => Some(id_str(ObjectIdentifier::from(r))),
+                    _ => None,
+                },
                 flags: FLAGS.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0).map(|(_, n)| n.to_string()).collect(),
                 color,
                 quads: quads_of(t, &d).iter().map(|q| q.points.map(|p| [r2(p.x as f64), r2(p.y as f64)])).collect(),
@@ -310,18 +339,32 @@ impl Inspector {
         Ok(out)
     }
 
-    /// The page's link annotations with what they do.
+    /// The page's link annotations with what they do, and the id `link edit` and `link delete`
+    /// take.
     pub fn links(&self, page: usize) -> reader_core::Result<Vec<Link>> {
         let p = self.page(page)?;
         let t = page_transform(p);
         let mut out = Vec::new();
         let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Ok(out) };
-        for d in annots.iter::<Dict<'_>>() {
+        for m in annots.raw_iter() {
+            let id = m.as_obj_ref().map(ObjectIdentifier::from);
+            let Some(Object::Dict(d)) = self.get(m) else { continue };
             if name(&d, b"Subtype").as_deref() != Some("Link") {
                 continue;
             }
             let action = self.action_of(&d).unwrap_or(Action { kind: "none".into(), ..Default::default() });
-            out.push(Link { page: page + 1, rect: rect_of(&d, b"Rect").map(|r| rect4(user_rect(t, r))).unwrap_or_default(), action, text: None });
+            let highlight = name(&d, b"H").map(|h| match h.as_str() {
+                "I" => "invert",
+                "O" => "outline",
+                "P" => "push",
+                _ => "none",
+            }.to_string());
+            let border_width = d
+                .get::<Dict<'_>>(b"BS")
+                .and_then(|bs| bs.get::<f64>(b"W"))
+                .or_else(|| d.get::<Array<'_>>(b"Border").and_then(|b| b.iter::<f64>().nth(2)))
+                .map(r2);
+            out.push(Link { page: page + 1, id: id.map(id_str), rect: rect_of(&d, b"Rect").map(|r| rect4(user_rect(t, r))).unwrap_or_default(), action, highlight, border_width, text: None });
         }
         Ok(out)
     }

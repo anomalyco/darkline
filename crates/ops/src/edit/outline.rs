@@ -38,6 +38,8 @@ pub enum Target {
     /// a factor; `None` leaves the viewer's.
     Page(View),
     Uri(String),
+    /// A named destination (`/Dest (name)`).
+    Named(String),
     /// The destination or action the file had (`/Dest` or `/A`, as stored: a named
     /// destination, another file, a named action), and the page it goes to, when one.
     Kept { key: Vec<u8>, value: Obj, page: Option<usize>, top: Option<f64> },
@@ -149,6 +151,15 @@ impl Reader<'_> {
             && let Some(Obj::Str(u)) = d.dget(&a, b"URI")
         {
             return Target::Uri(String::from_utf8_lossy(&u).into_owned());
+        }
+        // A name or string is a named destination, written back as it was (an explicit array is
+        // read below, and an action kept whole).
+        if let Some(v) = item.get(b"Dest") {
+            match d.resolve(v) {
+                Obj::Str(s) => return Target::Named(decode_text(&s)),
+                Obj::Name(n) => return Target::Named(String::from_utf8_lossy(&n).into_owned()),
+                _ => {}
+            }
         }
         let Some((key, value)) = [b"Dest".as_slice(), b"A"].iter().find_map(|k| item.get(k).map(|v| (k.to_vec(), v.clone()))) else { return Target::None };
         let (page, top) = match self.c.target(0, item) {
@@ -438,6 +449,7 @@ impl Writer<'_> {
                     a.set("URI", Obj::Str(u.as_bytes().to_vec()));
                     o.set("A", Obj::Dict(a));
                 }
+                Target::Named(name) => o.set("Dest", Obj::Str(encode_text(name))),
                 Target::Kept { key, value, .. } => o.set(key, value.clone()),
             }
             if !e.children.is_empty() {

@@ -126,6 +126,10 @@ pub enum Command {
     /// Stamp text on pages (watermark, header, footer) with position, size, colour, opacity, rotation.
     #[command(visible_alias = "watermark")]
     Stamp(cmd::stamp::StampArgs),
+    /// Add, edit and delete links: a URI, a page here, a named destination, another file, or a named action.
+    Link(cmd::annotate::LinkArgs),
+    /// Add, edit and delete annotation marks: highlight, underline, strike, squiggly, note, ink, shapes, lines, polygons, carets and text boxes.
+    Annotate(cmd::annotate::AnnotateArgs),
     /// Number pages: page numbers or Bates numbers, with prefix, start and position.
     Number(cmd::stamp::NumberArgs),
     /// Make a PDF from images (JPEG embedded as is, PNG lossless), one per page.
@@ -198,6 +202,8 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Metadata(a) => cmd::edit::metadata(a, g),
         Command::Stamp(a) => cmd::stamp::stamp(a, g),
         Command::Number(a) => cmd::stamp::number(a, g),
+        Command::Link(a) => cmd::annotate::link(a, g),
+        Command::Annotate(a) => cmd::annotate::annotate(a, g),
         Command::ImagesToPdf(a) => cmd::edit::images_to_pdf(a, g),
         Command::Create(a) => cmd::create::create(a, g),
         Command::Draw(a) => cmd::draw::draw(a, g),

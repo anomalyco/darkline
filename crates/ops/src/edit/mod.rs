@@ -28,6 +28,7 @@ pub mod form_author;
 pub mod forms;
 pub(crate) mod images;
 pub mod journal;
+pub mod links;
 pub mod ops;
 pub mod outline;
 mod pages;

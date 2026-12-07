@@ -1,3 +1,4 @@
+pub mod annotate;
 pub mod create;
 pub mod diff;
 pub mod draw;

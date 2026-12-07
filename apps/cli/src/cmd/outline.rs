@@ -91,6 +91,9 @@ pub struct Bookmark {
     pub zoom: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    /// A named destination (`/Dest (name)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest: Option<String>,
     /// What it does when it isn't a page or a link (`Named`, `Launch`, `GoToR`...), kept from the
     /// entry `id` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,6 +129,7 @@ fn bookmark(e: &Entry) -> Bookmark {
             (b.page, b.top, b.left, b.zoom) = (Some(v.page + 1), v.top, v.left, v.zoom);
         }
         Target::Uri(u) => b.uri = Some(u.clone()),
+        Target::Named(n) => b.dest = Some(n.clone()),
         Target::Kept { key, value, page, top } => {
             (b.page, b.top) = (page.map(|p| p + 1), *top);
             if page.is_none() {
@@ -162,6 +166,8 @@ fn entry(b: &Bookmark, orig: &HashMap<u32, &Entry>, pages: usize) -> Result<Entr
         }
     } else if let Some(u) = &b.uri {
         Target::Uri(u.clone())
+    } else if let Some(n) = &b.dest {
+        Target::Named(n.clone())
     } else {
         match was.map(|w| &w.target) {
             Some(t @ Target::Kept { page: None, .. }) => t.clone(),

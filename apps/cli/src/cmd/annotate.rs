@@ -1,0 +1,675 @@
+//! `link` (add, edit and delete links: a URI, a page here, a named destination, another file, a
+//! named action) and `annotate` (add, edit and delete markup annotations: text marks, notes, ink,
+//! shapes, lines, polygons, carets and text boxes). Both write through `edit_each`: an
+//! incremental update in place, atomically, encrypted as the input is.
+
+use crate::Global;
+use crate::cmd::edit::{EditFiles, edit_each};
+use crate::out::Fail;
+use clap::{Args, Subcommand, ValueEnum};
+use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
+use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget};
+use reader_ops::edit::{EditDoc, Op, OpResult, SaveOptions};
+use reader_ops::pdf::Ref;
+
+fn nums(s: &str, what: &str) -> Result<Vec<f64>, Fail> {
+    s.split(',').map(|p| p.trim().parse::<f64>().map_err(|_| ()).and_then(|v| if v.is_finite() { Ok(v) } else { Err(()) })).collect::<Result<_, _>>().map_err(|_| Fail::usage(format!("{what} `{s}` is not a list of numbers")))
+}
+
+/// `x,y,w,h` as a page-space rectangle.
+fn box_of(s: &str, what: &str) -> Result<[f64; 4], Fail> {
+    match nums(s, what)?[..] {
+        [x, y, w, h] if w > 0.0 && h > 0.0 => Ok([x, y, x + w, y + h]),
+        _ => Err(Fail::usage(format!("{what} `{s}` needs x,y,w,h with a positive size"))),
+    }
+}
+
+/// A colour as RGB 0..1; `none` gives None.
+fn rgb(s: &str) -> Result<Option<[f64; 3]>, Fail> {
+    if s.eq_ignore_ascii_case("none") || s.eq_ignore_ascii_case("transparent") {
+        return Ok(None);
+    }
+    // The annotation colours by name (the agent tools' too), then the renderer's own names.
+    let named = match s.to_ascii_lowercase().as_str() {
+        "yellow" => Some([1.0, 0.85, 0.2]),
+        "green" => Some([0.2, 0.65, 0.3]),
+        "blue" => Some([0.15, 0.4, 0.9]),
+        "purple" => Some([0.55, 0.3, 0.8]),
+        "red" => Some([0.85, 0.15, 0.1]),
+        "black" => Some([0.0, 0.0, 0.0]),
+        "white" => Some([1.0, 1.0, 1.0]),
+        "gray" | "grey" => Some([0.5, 0.5, 0.5]),
+        _ => None,
+    };
+    if let Some(c) = named {
+        return Ok(Some(c));
+    }
+    let c = crate::cmd::render::parse_color(s)?;
+    Ok(Some([c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0]))
+}
+
+/// An annotation's object id (`"12 0"`, as `links` and `annotations` report it).
+fn obj_id(s: &str) -> Result<Ref, Fail> {
+    let mut it = s.split_whitespace();
+    let num = it.next().and_then(|n| n.parse::<u32>().ok()).ok_or_else(|| Fail::usage(format!("`{s}` isn't an annotation id; take it from links or annotations")))?;
+    let gn = it.next().and_then(|n| n.parse::<u16>().ok()).unwrap_or(0);
+    Ok(Ref { src: 0, num, gn })
+}
+
+fn id_of(r: Ref) -> String {
+    format!("{} {}", r.num, r.gn)
+}
+
+fn page_of(n: usize, page: usize) -> Result<usize, Fail> {
+    page.checked_sub(1).filter(|p| *p < n).ok_or_else(|| Fail::usage(format!("page {page} is not in the document ({n} pages)")))
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
+pub enum FitArg {
+    /// At left, top and zoom.
+    Xyz,
+    /// The whole page.
+    Fit,
+    /// The width, at top.
+    Fith,
+    /// The height, at left.
+    Fitv,
+    /// A rectangle.
+    Fitr,
+    /// The content's bounds.
+    Fitb,
+}
+
+impl FitArg {
+    fn fit(self, left: Option<f64>, top: Option<f64>, zoom: Option<f64>, rect: Option<[f64; 4]>) -> DestFit {
+        match self {
+            FitArg::Xyz => DestFit::XYZ { left, top, zoom },
+            FitArg::Fit => DestFit::Fit,
+            FitArg::Fith => DestFit::FitH { top },
+            FitArg::Fitv => DestFit::FitV { left },
+            FitArg::Fitr => DestFit::FitR { rect: rect.unwrap_or([0.0, 0.0, 612.0, 792.0]) },
+            FitArg::Fitb => DestFit::FitB,
+        }
+    }
+}
+
+/// What a link does, as its flags say (shared by add and edit).
+#[derive(Args, Debug, Default)]
+pub struct TargetArgs {
+    /// Open a URI.
+    #[arg(long)]
+    pub uri: Option<String>,
+    /// Go to a page of this document (1-based).
+    #[arg(long, value_name = "P")]
+    pub goto_page: Option<usize>,
+    /// With --goto-page: where on the target page (page points from its top-left).
+    #[arg(long)]
+    pub left: Option<f64>,
+    #[arg(long)]
+    pub top: Option<f64>,
+    /// With --goto-page: the zoom, 1 is 100%.
+    #[arg(long)]
+    pub zoom: Option<f64>,
+    /// How the viewer fits the target page.
+    #[arg(long, value_enum)]
+    pub fit: Option<FitArg>,
+    /// Go to a named destination.
+    #[arg(long, value_name = "NAME")]
+    pub dest: Option<String>,
+    /// Go to a page or a named destination in another file.
+    #[arg(long, value_name = "FILE")]
+    pub gotor: Option<String>,
+    /// Open another file.
+    #[arg(long, value_name = "FILE")]
+    pub launch: Option<String>,
+    /// Run a named action: NextPage, PrevPage, FirstPage, LastPage, Print...
+    #[arg(long, value_name = "ACTION")]
+    pub named: Option<String>,
+    /// With --gotor: open the other file in a new window.
+    #[arg(long)]
+    pub new_window: bool,
+}
+
+impl TargetArgs {
+    /// The target these flags name, when they name one (none: leave an edited link's as it is).
+    fn target(&self, rect: Option<[f64; 4]>) -> Result<Option<LinkTarget>, Fail> {
+        Ok(if let Some(u) = &self.uri {
+            Some(LinkTarget::Uri(u.clone()))
+        } else if let Some(file) = &self.gotor {
+            // Remote destinations number pages from 0 (ISO 32000-1 12.3.2.2); the flag is 1-based.
+            let page = match self.goto_page {
+                Some(0) => return Err(Fail::usage("--goto-page takes a page, 1-based")),
+                Some(p) => Some(p - 1),
+                None => None,
+            };
+            Some(LinkTarget::GoToR { file: file.clone(), page, dest: self.dest.clone(), new_window: self.new_window.then_some(true) })
+        } else if let Some(file) = &self.launch {
+            Some(LinkTarget::Launch { file: file.clone() })
+        } else if let Some(n) = &self.named {
+            Some(LinkTarget::Named(n.clone()))
+        } else if let Some(d) = &self.dest {
+            Some(LinkTarget::GoToNamed(d.clone()))
+        } else if let Some(p) = self.goto_page {
+            if p == 0 {
+                return Err(Fail::usage("--goto-page takes a page, 1-based"));
+            }
+            Some(LinkTarget::GoTo { page: p - 1, fit: self.fit.unwrap_or(FitArg::Xyz).fit(self.left, self.top, self.zoom, rect) })
+        } else {
+            None
+        })
+    }
+}
+
+fn highlight_of(s: &Option<String>) -> Result<Option<String>, Fail> {
+    let Some(h) = s else { return Ok(None) };
+    let h = h.to_ascii_lowercase();
+    if !matches!(h.as_str(), "none" | "invert" | "outline" | "push") {
+        return Err(Fail::usage(format!("--highlight `{h}` is not one of none, invert, outline, push")));
+    }
+    Ok(Some(h))
+}
+
+// ---- link ----
+
+#[derive(Subcommand, Debug)]
+pub enum LinkAction {
+    /// Add a link: --uri URL, --goto-page P (with --fit, --left, --top, --zoom), --dest NAME,
+    /// --gotor FILE (with its own --goto-page or --dest), --launch FILE, or --named ACTION.
+    Add(LinkAddArgs),
+    /// Change a link's area and what it does (its name and flags stay).
+    Edit(LinkEditArgs),
+    /// Remove links.
+    Delete(LinkDeleteArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct LinkArgs {
+    #[command(subcommand)]
+    pub action: LinkAction,
+}
+
+#[derive(Args, Debug)]
+pub struct LinkAddArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The clickable area, page points from the displayed top-left: x,y,w,h.
+    #[arg(long = "box", value_name = "X,Y,W,H", required = true)]
+    pub rect: String,
+    #[command(flatten)]
+    pub target: TargetArgs,
+    /// The border's width in points (0 draws none).
+    #[arg(long, default_value_t = 0.0)]
+    pub border_width: f64,
+    /// The border's colour: a name or #rrggbb.
+    #[arg(long)]
+    pub border_color: Option<String>,
+    /// How a press shows: none, invert, outline or push.
+    #[arg(long)]
+    pub highlight: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct LinkEditArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The link's id (`"12 0"`, from `links --json`).
+    #[arg(long = "id")]
+    pub id: String,
+    /// Its new area, page points from the displayed top-left: x,y,w,h.
+    #[arg(long = "box", value_name = "X,Y,W,H")]
+    pub rect: Option<String>,
+    /// What it does from now on (left out: unchanged).
+    #[command(flatten)]
+    pub target: TargetArgs,
+    #[arg(long)]
+    pub border_width: Option<f64>,
+    #[arg(long)]
+    pub border_color: Option<String>,
+    #[arg(long)]
+    pub highlight: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct LinkDeleteArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The link's id (`"12 0"`); repeat for several.
+    #[arg(long = "id", required = true, num_args = 1..)]
+    pub ids: Vec<String>,
+}
+
+pub fn link(a: &LinkArgs, g: &Global) -> Result<(), Fail> {
+    match &a.action {
+        LinkAction::Add(a) => link_add(a, g),
+        LinkAction::Edit(a) => link_edit(a, g),
+        LinkAction::Delete(a) => link_delete(a, g),
+    }
+}
+
+fn link_add(a: &LinkAddArgs, g: &Global) -> Result<(), Fail> {
+    let rect = box_of(&a.rect, "--box")?;
+    let target = a.target.target(Some(rect))?
+        .ok_or_else(|| Fail::usage("say what the link does: --uri URL, --goto-page P, --dest NAME, --gotor FILE, --launch FILE or --named ACTION"))?;
+    let mut spec = LinkSpec::new(rect, target);
+    spec.border_width = a.border_width;
+    spec.border_color = a.border_color.as_deref().map(rgb).transpose()?.flatten();
+    spec.highlight = highlight_of(&a.highlight)?;
+    edit_each("link add", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let OpResult::Annot(r) = doc.apply(Op::AddLink { page, spec: spec.clone() }).map_err(Fail::from)? else {
+            return Err(Fail::usage("not a link"));
+        };
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": id_of(r), "rect": rect}), vec![]))
+    })
+}
+
+fn link_edit(a: &LinkEditArgs, g: &Global) -> Result<(), Fail> {
+    let annot = obj_id(&a.id)?;
+    let target = a.target.target(a.rect.as_deref().map(|r| box_of(r, "--box")).transpose()?)?;
+    edit_each("link edit", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let mut spec = links::spec_of(doc, page, annot).map_err(Fail::from)?;
+        if let Some(r) = &a.rect {
+            spec.rect = box_of(r, "--box")?;
+        }
+        if let Some(t) = &target {
+            spec.target = t.clone();
+        }
+        if let Some(w) = a.border_width {
+            spec.border_width = w;
+        }
+        if let Some(c) = &a.border_color {
+            spec.border_color = rgb(c)?;
+        }
+        if let Some(h) = &a.highlight {
+            spec.highlight = highlight_of(&Some(h.clone()))?;
+        }
+        doc.apply(Op::EditLink { page, annot, spec: spec.clone() }).map_err(Fail::from)?;
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": a.id, "rect": spec.rect}), vec![]))
+    })
+}
+
+fn link_delete(a: &LinkDeleteArgs, g: &Global) -> Result<(), Fail> {
+    let mut refs = Vec::new();
+    for id in &a.ids {
+        refs.push(obj_id(id)?);
+    }
+    edit_each("link delete", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let items: Vec<(usize, Ref)> = refs.iter().map(|r| (page, *r)).collect();
+        let n = links::delete(doc, &items).map_err(Fail::from)?;
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "deleted": n}), vec![]))
+    })
+}
+
+// ---- annotate ----
+
+#[derive(Subcommand, Debug)]
+#[allow(clippy::large_enum_variant)] // Argument records, parsed once: boxing them buys nothing.
+pub enum AnnotateAction {
+    /// Add an annotation: a text mark (--box or --quads), a note (--at), ink (--points), a
+    /// shape (--box), a line or arrow (--from and --to), a polygon (--points), a caret (--box or
+    /// --at) or a text box (--box, --text, --size).
+    Add(AnnotateAddArgs),
+    /// Change an annotation's text, colour, fill, opacity, width, author or area.
+    Edit(AnnotateEditArgs),
+    /// Remove annotations, with their replies.
+    Delete(AnnotateDeleteArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct AnnotateArgs {
+    #[command(subcommand)]
+    pub action: AnnotateAction,
+}
+
+#[derive(Args, Debug)]
+pub struct AnnotateAddArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// What to add: highlight, underline, strike, squiggly, note, ink, square, circle, line,
+    /// arrow, polygon, polyline, caret or freetext.
+    #[arg(long = "type", value_name = "TYPE")]
+    pub kind: String,
+    /// Its area, page points from the displayed top-left: x,y,w,h.
+    #[arg(long = "box", value_name = "X,Y,W,H")]
+    pub rect: Option<String>,
+    /// One box a line of marked text: `x,y,w,h;x,y,w,h`.
+    #[arg(long, value_delimiter = ';', value_name = "X,Y,W,H")]
+    pub quads: Vec<String>,
+    /// Points: `x,y;x,y`.
+    #[arg(long, value_delimiter = ';', value_name = "X,Y")]
+    pub points: Vec<String>,
+    /// A line's or arrow's start.
+    #[arg(long, value_name = "X,Y")]
+    pub from: Option<String>,
+    /// A line's or arrow's end.
+    #[arg(long, value_name = "X,Y")]
+    pub to: Option<String>,
+    /// A note's or caret's corner.
+    #[arg(long, value_name = "X,Y")]
+    pub at: Option<String>,
+    /// Its text (a note's, a text box's, a mark's comment).
+    #[arg(long)]
+    pub text: Option<String>,
+    /// Its colour: a name or #rrggbb.
+    #[arg(long)]
+    pub color: Option<String>,
+    /// The interior of a square, circle, polygon or line: a name or #rrggbb.
+    #[arg(long)]
+    pub fill: Option<String>,
+    /// 0 (invisible) to 1 (opaque).
+    #[arg(long)]
+    pub opacity: Option<f64>,
+    /// Line width in points.
+    #[arg(long)]
+    pub width: Option<f64>,
+    /// A dash pattern in points: `2,2`.
+    #[arg(long)]
+    pub dash: Option<String>,
+    /// A text box's type size in points.
+    #[arg(long)]
+    pub size: Option<f64>,
+    /// A text box's alignment: left, center or right.
+    #[arg(long)]
+    pub align: Option<String>,
+    /// A line's ending: none, open_arrow, closed_arrow, square, circle, diamond, butt, slash.
+    #[arg(long)]
+    pub start_end: Option<String>,
+    /// A line's other ending.
+    #[arg(long)]
+    pub end_end: Option<String>,
+    /// The author (`/T`).
+    #[arg(long)]
+    pub author: Option<String>,
+    /// The subject (`/Subj`).
+    #[arg(long)]
+    pub subject: Option<String>,
+    /// The annotation this replies to, by its id.
+    #[arg(long, value_name = "ID")]
+    pub reply_to: Option<String>,
+    /// A text box's frame colour.
+    #[arg(long)]
+    pub border_color: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct AnnotateEditArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The annotation's id (`"12 0"`, from `annotations --json`).
+    #[arg(long = "id")]
+    pub id: String,
+    #[arg(long)]
+    pub text: Option<String>,
+    #[arg(long)]
+    pub color: Option<String>,
+    #[arg(long)]
+    pub fill: Option<String>,
+    #[arg(long)]
+    pub opacity: Option<f64>,
+    #[arg(long)]
+    pub width: Option<f64>,
+    /// Its new area, page points from the displayed top-left: x,y,w,h.
+    #[arg(long = "box", value_name = "X,Y,W,H")]
+    pub rect: Option<String>,
+    #[arg(long)]
+    pub author: Option<String>,
+    #[arg(long)]
+    pub subject: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct AnnotateDeleteArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The annotation's id; repeat for several.
+    #[arg(long = "id", required = true, num_args = 1..)]
+    pub ids: Vec<String>,
+}
+
+pub fn annotate(a: &AnnotateArgs, g: &Global) -> Result<(), Fail> {
+    match &a.action {
+        AnnotateAction::Add(a) => annotate_add(a, g),
+        AnnotateAction::Edit(a) => annotate_edit(a, g),
+        AnnotateAction::Delete(a) => annotate_delete(a, g),
+    }
+}
+
+fn parse_xy(s: &str, what: &str) -> Result<[f64; 2], Fail> {
+    match nums(s, what)?[..] {
+        [x, y] => Ok([x, y]),
+        _ => Err(Fail::usage(format!("{what} `{s}` takes x,y"))),
+    }
+}
+
+fn shape_of(a: &AnnotateAddArgs) -> Result<Shape, Fail> {
+    let kind = a.kind.to_ascii_lowercase();
+    let rects = || -> Result<Vec<[f64; 4]>, Fail> {
+        let mut v = Vec::new();
+        for q in &a.quads {
+            v.push(box_of(q, "--quads")?);
+        }
+        if v.is_empty() && let Some(b) = &a.rect {
+            v.push(box_of(b, "--box")?);
+        }
+        Ok(v)
+    };
+    let pts = || -> Result<Vec<[f64; 2]>, Fail> {
+        let mut v = Vec::new();
+        for p in &a.points {
+            v.push(parse_xy(p, "--points")?);
+        }
+        Ok(v)
+    };
+    let from = || a.from.as_deref().map(|s| parse_xy(s, "--from")).transpose()?.ok_or_else(|| Fail::usage("a line or arrow needs --from x,y"));
+    let to = || a.to.as_deref().map(|s| parse_xy(s, "--to")).transpose()?.ok_or_else(|| Fail::usage("a line or arrow needs --to x,y"));
+    let boxed = || a.rect.as_deref().map(|s| box_of(s, "--box")).transpose()?.ok_or_else(|| Fail::usage(format!("a {kind} needs --box x,y,w,h")));
+    let ending = |s: &Option<String>, what: &str| -> Result<LineEnding, Fail> {
+        match s {
+            None => Ok(LineEnding::None),
+            Some(v) => LineEnding::parse(v).ok_or_else(|| Fail::usage(format!("{what} `{v}` is not one of none, open_arrow, closed_arrow, square, circle, diamond, butt, slash"))),
+        }
+    };
+    Ok(match kind.as_str() {
+        "highlight" | "underline" | "strike" | "strikeout" | "squiggly" => {
+            let rs = rects()?;
+            if rs.is_empty() {
+                return Err(Fail::usage(format!("a {kind} needs --box or --quads")));
+            }
+            match kind.as_str() {
+                "highlight" => Shape::Highlight(rs),
+                "underline" => Shape::Underline(rs),
+                "squiggly" => Shape::Squiggly(rs),
+                _ => Shape::StrikeOut(rs),
+            }
+        }
+        "note" => Shape::Note(match (&a.at, &a.rect) {
+            (Some(at), _) => parse_xy(at, "--at")?,
+            (None, Some(b)) => {
+                let r = box_of(b, "--box")?;
+                [r[0], r[1]]
+            }
+            _ => return Err(Fail::usage("a note needs --at x,y")),
+        }),
+        "ink" => {
+            let p = pts()?;
+            if p.is_empty() {
+                return Err(Fail::usage("ink needs --points x,y;x,y"));
+            }
+            Shape::Ink(vec![p])
+        }
+        "square" | "rect" | "rectangle" => Shape::Square(boxed()?),
+        "circle" | "ellipse" => Shape::Circle(boxed()?),
+        "caret" => Shape::Caret(match (&a.rect, &a.at) {
+            (Some(b), _) => box_of(b, "--box")?,
+            (None, Some(at)) => {
+                let [x, y] = parse_xy(at, "--at")?;
+                [x, y, x + 10.0, y + 10.0]
+            }
+            _ => return Err(Fail::usage("a caret needs --box or --at")),
+        }),
+        "line" => Shape::Line { from: from()?, to: to()?, start_end: ending(&a.start_end, "--start-end")?, end_end: ending(&a.end_end, "--end-end")? },
+        "arrow" => Shape::Arrow(from()?, to()?),
+        "polygon" | "polyline" => {
+            let p = pts()?;
+            if p.len() < 3 {
+                return Err(Fail::usage(format!("a {kind} needs --points x,y;x,y;x,y (three or more)")));
+            }
+            if kind == "polygon" { Shape::Polygon(p) } else { Shape::PolyLine(p) }
+        }
+        "freetext" | "text" | "textbox" => {
+            if a.text.as_deref().is_none_or(str::is_empty) {
+                return Err(Fail::usage("a text box needs --text"));
+            }
+            let align = match a.align.as_deref() {
+                None => None,
+                Some("left") => Some(0),
+                Some("center" | "centre" | "middle") => Some(1),
+                Some("right") => Some(2),
+                Some(other) => return Err(Fail::usage(format!("--align `{other}` is not left, center or right"))),
+            };
+            Shape::FreeText {
+                rect: boxed()?,
+                size: a.size.unwrap_or(12.0).clamp(4.0, 144.0),
+                align,
+                border_color: a.border_color.as_deref().map(rgb).transpose()?.flatten(),
+                fill_color: a.fill.as_deref().map(rgb).transpose()?.flatten(),
+            }
+        }
+        other => return Err(Fail::usage(format!("--type `{other}` is not highlight, underline, strike, squiggly, note, ink, square, circle, line, arrow, polygon, polyline, caret or freetext"))),
+    })
+}
+
+fn markup_of(doc: &EditDoc, page: usize, a: &AnnotateAddArgs) -> Result<Markup, Fail> {
+    let shape = shape_of(a)?;
+    // Text marks are translucent (highlights most of all); a note's icon is opaque.
+    let light = matches!(shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_));
+    let color = match a.color.as_deref().map(rgb).transpose()? {
+        Some(Some(c)) => c,
+        _ if light || matches!(shape, Shape::Note(_)) => [1.0, 0.85, 0.2],
+        _ if matches!(shape, Shape::FreeText { .. }) => [0.0, 0.0, 0.0],
+        _ => [0.85, 0.15, 0.1],
+    };
+    let fill_color = match &shape {
+        Shape::FreeText { fill_color, .. } => *fill_color,
+        _ => a.fill.as_deref().map(rgb).transpose()?.flatten(),
+    };
+    let mut m = Markup {
+        shape,
+        color,
+        opacity: a.opacity.unwrap_or(if light { 0.4 } else { 1.0 }).clamp(0.0, 1.0),
+        width: a.width.unwrap_or(2.0).clamp(0.25, 48.0),
+        contents: a.text.clone(),
+        fill_color,
+        dash: match &a.dash {
+            None => Vec::new(),
+            Some(s) => nums(s, "--dash")?.into_iter().filter(|d| *d > 0.0).map(|d| d.min(240.0)).collect(),
+        },
+        author: a.author.clone(),
+        subject: a.subject.clone(),
+        in_reply_to: None,
+        flags: None,
+        ocg: None,
+        insert_at: None,
+    };
+    if let Some(id) = &a.reply_to {
+        let r = obj_id(id)?;
+        if annots::place(doc, page, r).is_none() {
+            return Err(Fail::usage(format!("no annotation {id} on page {}", page + 1)));
+        }
+        m.in_reply_to = Some(r);
+    }
+    Ok(m)
+}
+
+
+fn annotate_add(a: &AnnotateAddArgs, g: &Global) -> Result<(), Fail> {
+    edit_each("annotate add", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let m = markup_of(doc, page, a)?;
+        let (id, date) = annots::stamp();
+        let OpResult::Annot(r) = doc.apply(Op::AddMarkup { page, markup: m.clone(), id, date }).map_err(Fail::from)? else {
+            return Err(Fail::usage("not an annotation"));
+        };
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": id_of(r), "type": a.kind, "rect": annots::bounds(&m).map(|v| (v * 100.0).round() / 100.0)}), vec![]))
+    })
+}
+
+fn find_annot(doc: &EditDoc, page: usize, annot: Ref) -> Result<annots::PageAnnot, Fail> {
+    annots::list(doc, page).map_err(Fail::from)?.into_iter().find(|a| a.annot == annot).ok_or_else(|| Fail::usage(format!("no annotation {} on page {}", id_of(annot), page + 1)))
+}
+
+fn annotate_edit(a: &AnnotateEditArgs, g: &Global) -> Result<(), Fail> {
+    let annot = obj_id(&a.id)?;
+    edit_each("annotate edit", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let found = find_annot(doc, page, annot)?;
+        let mut m = found.markup.ok_or_else(|| Fail::usage(format!("annotation {} is a kind this editor doesn't change; it can be deleted", a.id)))?;
+        if let Some(t) = &a.text {
+            m.contents = Some(t.clone());
+        }
+        if let Some(c) = &a.color {
+            m.color = rgb(c)?.unwrap_or(m.color);
+        }
+        if let Some(f) = &a.fill {
+            m.fill_color = rgb(f)?;
+            // A text box keeps its background in its shape (it is drawn behind its words).
+            if let Shape::FreeText { fill_color, .. } = &mut m.shape {
+                *fill_color = m.fill_color;
+            }
+        }
+        if let Some(o) = a.opacity {
+            m.opacity = o.clamp(0.0, 1.0);
+        }
+        if let Some(w) = a.width {
+            m.width = w.clamp(0.25, 48.0);
+        }
+        if let Some(b) = &a.rect {
+            let to = box_of(b, "--box")?;
+            let d = [to[0] - found.rect[0], to[1] - found.rect[1]];
+            let same = (to[2] - to[0] - (found.rect[2] - found.rect[0])).abs() < 0.01 && (to[3] - to[1] - (found.rect[3] - found.rect[1])).abs() < 0.01;
+            m.shape = if same { m.shape.shifted(d) } else { m.shape.fitted(found.rect, to).or_else(|| m.shape.shifted(d)) }.ok_or_else(|| Fail::usage("a text mark belongs to its text: delete it and mark the text where you want it"))?;
+        }
+        if let Some(x) = &a.author {
+            m.author = Some(x.clone());
+        }
+        if let Some(x) = &a.subject {
+            m.subject = Some(x.clone());
+        }
+        let date = annots::stamp().1;
+        doc.apply(Op::EditMarkup { page, annot, markup: m, date }).map_err(Fail::from)?;
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": a.id}), vec![]))
+    })
+}
+
+fn annotate_delete(a: &AnnotateDeleteArgs, g: &Global) -> Result<(), Fail> {
+    let mut refs = Vec::new();
+    for id in &a.ids {
+        refs.push(obj_id(id)?);
+    }
+    edit_each("annotate delete", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let items: Vec<(usize, Ref)> = refs.iter().map(|r| (page, *r)).collect();
+        doc.apply(Op::DeleteAnnots { items }).map_err(Fail::from)?;
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "deleted": refs.len()}), vec![]))
+    })
+}

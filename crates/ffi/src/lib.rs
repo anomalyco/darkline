@@ -1120,10 +1120,11 @@ fn page_annot(a: &reader_core::outline::PageAnnot) -> ReaderPageAnnot {
     let kind = match a.subtype.as_str() {
         "Highlight" => READER_MARKUP_HIGHLIGHT,
         "Underline" => READER_MARKUP_UNDERLINE,
-        "StrikeOut" => READER_MARKUP_STRIKE,
+        "StrikeOut" | "Squiggly" => READER_MARKUP_STRIKE,
         "Text" => READER_MARKUP_NOTE,
         "Ink" => READER_MARKUP_INK,
-        "Square" => READER_MARKUP_SQUARE,
+        "Square" | "Circle" | "Polygon" | "PolyLine" | "Caret" => READER_MARKUP_SQUARE,
+        "Line" => READER_MARKUP_ARROW,
         "FreeText" => READER_MARKUP_TEXT_BOX,
         _ => READER_MARKUP_OTHER,
     };

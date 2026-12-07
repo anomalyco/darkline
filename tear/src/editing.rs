@@ -92,7 +92,7 @@ fn written(doc: &EditDoc) -> Result<Vec<PageM>, Failure> {
 }
 
 fn highlight() -> Markup {
-    Markup { shape: Shape::Highlight(vec![[40.0, 40.0, 140.0, 60.0]]), color: [1.0, 0.9, 0.2], opacity: 0.4, width: 1.0, contents: None }
+    Markup { shape: Shape::Highlight(vec![[40.0, 40.0, 140.0, 60.0]]), color: [1.0, 0.9, 0.2], opacity: 0.4, width: 1.0, contents: None, ..Markup::default() }
 }
 
 fn set_pages(doc: &mut EditDoc, picks: Vec<Pick>) -> Result<(), Failure> {

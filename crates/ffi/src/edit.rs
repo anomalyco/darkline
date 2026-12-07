@@ -270,11 +270,11 @@ fn kind_of(m: &Option<Markup>) -> (u32, u32) {
     match m.as_ref().map(|m| &m.shape) {
         Some(Shape::Highlight(_)) => (READER_MARKUP_HIGHLIGHT, READER_ANNOT_RESTYLABLE),
         Some(Shape::Underline(_)) => (READER_MARKUP_UNDERLINE, READER_ANNOT_RESTYLABLE),
-        Some(Shape::StrikeOut(_)) => (READER_MARKUP_STRIKE, READER_ANNOT_RESTYLABLE),
+        Some(Shape::StrikeOut(_) | Shape::Squiggly(_)) => (READER_MARKUP_STRIKE, READER_ANNOT_RESTYLABLE),
         Some(Shape::Note(_)) => (READER_MARKUP_NOTE, READER_ANNOT_MOVABLE | READER_ANNOT_RESTYLABLE),
         Some(Shape::Ink(_) | Shape::PressureInk(_)) => (READER_MARKUP_INK, ALL),
-        Some(Shape::Square(_)) => (READER_MARKUP_SQUARE, ALL),
-        Some(Shape::Arrow(..)) => (READER_MARKUP_ARROW, ALL),
+        Some(Shape::Square(_) | Shape::Circle(_) | Shape::Polygon(_) | Shape::PolyLine(_) | Shape::Caret(_)) => (READER_MARKUP_SQUARE, ALL),
+        Some(Shape::Arrow(..) | Shape::Line { .. }) => (READER_MARKUP_ARROW, ALL),
         Some(Shape::FreeText { .. }) => (READER_MARKUP_TEXT_BOX, ALL),
         None => (READER_MARKUP_OTHER, 0),
     }
@@ -292,7 +292,7 @@ fn styled(style: *const ReaderMarkupStyle) -> Result<ReaderMarkupStyle, Fail> {
 }
 
 fn markup(shape: Shape, s: &ReaderMarkupStyle, contents: Option<String>) -> Markup {
-    Markup { shape, color: s.color.map(f64::from), opacity: s.opacity as f64, width: s.width as f64, contents }
+    Markup { shape, color: s.color.map(f64::from), opacity: s.opacity as f64, width: s.width as f64, contents, ..Markup::default() }
 }
 
 fn finite(v: &[f32]) -> Result<(), Fail> {
@@ -399,7 +399,9 @@ impl Session {
         match op {
             Op::AddMarkup { page, markup, .. } => vec![dirty(*page, annots::bounds(markup))],
             Op::EditMarkup { page, annot, markup, .. } => old(*page, *annot).into_iter().chain([dirty(*page, annots::bounds(markup))]).collect(),
-            Op::DeleteAnnots { items } => items.iter().filter_map(|&(p, a)| old(p, a)).collect(),
+            Op::DeleteAnnots { items } | Op::DeleteLinks { items } => items.iter().filter_map(|&(p, a)| old(p, a)).collect(),
+            Op::AddLink { page, spec } => vec![dirty(*page, spec.rect)],
+            Op::EditLink { page, annot, spec } => old(*page, *annot).into_iter().chain([dirty(*page, spec.rect)]).collect(),
             Op::AddSignature { page, rect, .. } => vec![dirty(*page, *rect)],
             Op::SetAnnotRect { page, annot, rect, .. } => old(*page, *annot).into_iter().chain([dirty(*page, *rect)]).collect(),
             Op::Stamp { items, .. } => pages(items.iter().map(|(p, _)| *p).collect()),
@@ -1010,7 +1012,7 @@ pub unsafe extern "C" fn reader_edit_add_text_box(edit: *mut ReaderEdit, page: u
         session(edit, state, |s| {
             let page = s.page(page)?;
             let (id, date) = annots::stamp();
-            s.apply(vec![Op::AddMarkup { page, markup: markup(Shape::FreeText { rect: r, size: st.width as f64 }, &st, Some(t)), id, date }])
+            s.apply(vec![Op::AddMarkup { page, markup: markup(Shape::FreeText { rect: r, size: st.width as f64, align: None, border_color: None, fill_color: None }, &st, Some(t)), id, date }])
         })
     })
 }
@@ -1179,10 +1181,10 @@ pub unsafe extern "C" fn reader_edit_restyle_annot(edit: *mut ReaderEdit, page: 
             let a = s.annot(page, id)?;
             let m = a.markup.clone().ok_or_else(|| Fail(ReaderStatus::Unsupported, "this annotation can't be restyled here".into()))?;
             // A note's or a text box's words, a text mark's comment.
-            let texty = matches!(m.shape, Shape::Note(_) | Shape::FreeText { .. } | Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_));
-            let keeps_width = matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::FreeText { .. });
+            let texty = matches!(m.shape, Shape::Note(_) | Shape::FreeText { .. } | Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_));
+            let keeps_width = matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_) | Shape::FreeText { .. });
             let shape = match m.shape {
-                Shape::FreeText { rect, .. } => Shape::FreeText { rect, size: st.width as f64 },
+                Shape::FreeText { rect, align, border_color, fill_color, .. } => Shape::FreeText { rect, size: st.width as f64, align, border_color, fill_color },
                 other => other,
             };
             let contents = if texty { t.or(m.contents) } else { m.contents };

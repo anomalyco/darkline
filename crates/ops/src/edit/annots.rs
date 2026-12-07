@@ -31,7 +31,74 @@ pub enum Shape {
     PressureInk(Vec<Vec<[f64; 3]>>),
     /// A text box: the markup's `contents` set in `rect`, wrapped at its width, `size` points
     /// high, in the markup's colour (Helvetica; letters it lacks in a font of the system's).
-    FreeText { rect: [f64; 4], size: f64 },
+    /// `align`: 0 left, 1 centre, 2 right (`/Q`); `border_color` and `fill_color` draw its frame
+    /// and its background.
+    FreeText {
+        rect: [f64; 4],
+        size: f64,
+        #[serde(default)]
+        align: Option<u8>,
+        #[serde(default)]
+        border_color: Option<[f64; 3]>,
+        #[serde(default)]
+        fill_color: Option<[f64; 3]>,
+    },
+    /// A squiggly underline over each line of marked text.
+    Squiggly(Vec<[f64; 4]>),
+    /// An ellipse inscribed in the rectangle.
+    Circle([f64; 4]),
+    /// A line from `from` to `to`, with an ending at either end.
+    Line { from: [f64; 2], to: [f64; 2], start_end: LineEnding, end_end: LineEnding },
+    /// A closed polygon.
+    Polygon(Vec<[f64; 2]>),
+    /// An open polyline.
+    PolyLine(Vec<[f64; 2]>),
+    /// An insertion caret (`/Caret`), an inverted V at its rectangle's top.
+    Caret([f64; 4]),
+}
+
+/// What a line's end draws (`/LE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LineEnding {
+    #[default]
+    None,
+    OpenArrow,
+    ClosedArrow,
+    Square,
+    Circle,
+    Diamond,
+    Butt,
+    Slash,
+}
+
+impl LineEnding {
+    /// One of the names the PDF spec gives, or `none`.
+    pub fn parse(s: &str) -> Option<LineEnding> {
+        Some(match s.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "none" => LineEnding::None,
+            "openarrow" => LineEnding::OpenArrow,
+            "closedarrow" | "arrow" => LineEnding::ClosedArrow,
+            "square" => LineEnding::Square,
+            "circle" => LineEnding::Circle,
+            "diamond" => LineEnding::Diamond,
+            "butt" => LineEnding::Butt,
+            "slash" => LineEnding::Slash,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static [u8] {
+        match self {
+            LineEnding::None => b"None",
+            LineEnding::OpenArrow => b"OpenArrow",
+            LineEnding::ClosedArrow => b"ClosedArrow",
+            LineEnding::Square => b"Square",
+            LineEnding::Circle => b"Circle",
+            LineEnding::Diamond => b"Diamond",
+            LineEnding::Butt => b"Butt",
+            LineEnding::Slash => b"Slash",
+        }
+    }
 }
 
 impl Shape {
@@ -40,13 +107,20 @@ impl Shape {
         let p = |q: &[f64; 2]| [q[0] + d[0], q[1] + d[1]];
         let r = |q: &[f64; 4]| [q[0] + d[0], q[1] + d[1], q[2] + d[0], q[3] + d[1]];
         Some(match self {
-            Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) => return None,
+            Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_) => return None,
             Shape::Note(at) => Shape::Note(p(at)),
             Shape::Ink(st) => Shape::Ink(st.iter().map(|s| s.iter().map(p).collect()).collect()),
             Shape::Square(q) => Shape::Square(r(q)),
+            Shape::Circle(q) => Shape::Circle(r(q)),
+            Shape::Caret(q) => Shape::Caret(r(q)),
             Shape::Arrow(a, b) => Shape::Arrow(p(a), p(b)),
+            Shape::Line { from, to, start_end, end_end } => Shape::Line { from: p(from), to: p(to), start_end: *start_end, end_end: *end_end },
+            Shape::Polygon(pts) => Shape::Polygon(pts.iter().map(p).collect()),
+            Shape::PolyLine(pts) => Shape::PolyLine(pts.iter().map(p).collect()),
             Shape::PressureInk(st) => Shape::PressureInk(st.iter().map(|s| s.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2]]).collect()).collect()),
-            Shape::FreeText { rect, size } => Shape::FreeText { rect: r(rect), size: *size },
+            Shape::FreeText { rect, size, align, border_color, fill_color } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color }
+            }
         })
     }
 
@@ -61,15 +135,22 @@ impl Shape {
             [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
         };
         Some(match self {
-            Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Note(_) => return None,
+            Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_) | Shape::Note(_) => return None,
             Shape::Ink(st) => Shape::Ink(st.iter().map(|s| s.iter().map(m).collect()).collect()),
             Shape::Square(q) => Shape::Square(r(q)),
+            Shape::Circle(q) => Shape::Circle(r(q)),
+            Shape::Caret(q) => Shape::Caret(r(q)),
             Shape::Arrow(a, b) => Shape::Arrow(m(a), m(b)),
+            Shape::Line { from, to, start_end, end_end } => Shape::Line { from: m(from), to: m(to), start_end: *start_end, end_end: *end_end },
+            Shape::Polygon(pts) => Shape::Polygon(pts.iter().map(m).collect()),
+            Shape::PolyLine(pts) => Shape::PolyLine(pts.iter().map(m).collect()),
             Shape::PressureInk(st) => Shape::PressureInk(st.iter().map(|s| s.iter().map(|q| {
                 let p = m(&[q[0], q[1]]);
                 [p[0], p[1], q[2]]
             }).collect()).collect()),
-            Shape::FreeText { rect, size } => Shape::FreeText { rect: r(rect), size: *size },
+            Shape::FreeText { rect, size, align, border_color, fill_color } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color }
+            }
         })
     }
 }
@@ -85,6 +166,50 @@ pub struct Markup {
     /// text's height).
     pub width: f64,
     pub contents: Option<String>,
+    /// The interior colour of squares, circles, polygons and lines (`/IC`), RGB 0..1.
+    #[serde(default)]
+    pub fill_color: Option<[f64; 3]>,
+    /// A dash pattern in points (`/BS /D`), empty for a solid line.
+    #[serde(default)]
+    pub dash: Vec<f64>,
+    /// `/T`: who made it.
+    #[serde(default)]
+    pub author: Option<String>,
+    /// `/Subj`: its subject.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// `/IRT`: the annotation this one replies to, with `/RT /R`.
+    #[serde(default)]
+    pub in_reply_to: Option<Ref>,
+    /// `/F`'s flags; left out, an edit keeps the flags the annotation has (4: print).
+    #[serde(default)]
+    pub flags: Option<u32>,
+    /// `/OC`: the layer it belongs to.
+    #[serde(default)]
+    pub ocg: Option<Ref>,
+    /// Where it goes in the page's annotation list, when adding it.
+    #[serde(default)]
+    pub insert_at: Option<usize>,
+}
+
+impl Default for Markup {
+    fn default() -> Self {
+        Self {
+            shape: Shape::Note([0.0, 0.0]),
+            color: [0.0; 3],
+            opacity: 1.0,
+            width: 1.0,
+            contents: None,
+            fill_color: None,
+            dash: Vec::new(),
+            author: None,
+            subject: None,
+            in_reply_to: None,
+            flags: None,
+            ocg: None,
+            insert_at: None,
+        }
+    }
 }
 
 /// An annotation on a page, as the editor sees it.
@@ -114,10 +239,16 @@ fn subtype(s: &Shape) -> &'static [u8] {
         Shape::Highlight(_) => b"Highlight",
         Shape::Underline(_) => b"Underline",
         Shape::StrikeOut(_) => b"StrikeOut",
+        Shape::Squiggly(_) => b"Squiggly",
         Shape::Note(_) => b"Text",
         Shape::Ink(_) => b"Ink",
         Shape::Square(_) => b"Square",
+        Shape::Circle(_) => b"Circle",
         Shape::Arrow(..) => b"Line",
+        Shape::Line { .. } => b"Line",
+        Shape::Polygon(_) => b"Polygon",
+        Shape::PolyLine(_) => b"PolyLine",
+        Shape::Caret(_) => b"Caret",
         Shape::PressureInk(_) => b"Ink",
         Shape::FreeText { .. } => b"FreeText",
     }
@@ -287,7 +418,7 @@ pub fn bounds(m: &Markup) -> [f64; 4] {
         b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
     };
     let pad = match &m.shape {
-        Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) => {
+        Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) | Shape::Squiggly(rs) => {
             rs.iter().for_each(|r| {
                 add([r[0], r[1]]);
                 add([r[2], r[3]]);
@@ -304,7 +435,7 @@ pub fn bounds(m: &Markup) -> [f64; 4] {
             m.width / 2.0 + 1.0
         }
         // Exactly half the line: the outline's middle is the shape (read back that way).
-        Shape::Square(r) => {
+        Shape::Square(r) | Shape::Circle(r) | Shape::Caret(r) => {
             add([r[0], r[1]]);
             add([r[2], r[3]]);
             m.width / 2.0
@@ -313,6 +444,15 @@ pub fn bounds(m: &Markup) -> [f64; 4] {
             add(*a);
             add(*h);
             head_len(m.width) + m.width
+        }
+        Shape::Line { from, to, .. } => {
+            add(*from);
+            add(*to);
+            head_len(m.width) + m.width
+        }
+        Shape::Polygon(pts) | Shape::PolyLine(pts) => {
+            pts.iter().for_each(|p| add(*p));
+            m.width / 2.0 + 1.0
         }
         Shape::PressureInk(strokes) => {
             strokes.iter().flatten().for_each(|p| add([p[0], p[1]]));
@@ -329,10 +469,14 @@ pub fn bounds(m: &Markup) -> [f64; 4] {
 
 fn empty(s: &Shape) -> bool {
     match s {
-        Shape::Highlight(r) | Shape::Underline(r) | Shape::StrikeOut(r) => r.is_empty(),
+        Shape::Highlight(r) | Shape::Underline(r) | Shape::StrikeOut(r) | Shape::Squiggly(r) => r.is_empty(),
         Shape::Ink(s) => s.iter().all(|s| s.is_empty()),
         Shape::PressureInk(s) => s.iter().all(|s| s.is_empty()),
-        Shape::FreeText { rect, size } => !(rect[2] > rect[0] && rect[3] > rect[1] && *size > 0.0),
+        Shape::FreeText { rect, size, .. } => !(rect[2] > rect[0] && rect[3] > rect[1] && *size > 0.0),
+        Shape::Circle(r) | Shape::Caret(r) => !(r[2] > r[0] && r[3] > r[1]),
+        Shape::Line { from, to, .. } => from[0] == to[0] && from[1] == to[1],
+        Shape::Polygon(pts) => pts.len() < 3,
+        Shape::PolyLine(pts) => pts.len() < 2,
         _ => false,
     }
 }
@@ -379,6 +523,26 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
                 s.push_str("S\n");
             }
         }
+        Shape::Squiggly(rs) => {
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG");
+            for rect in rs {
+                let h = rect[3] - rect[1];
+                let _ = writeln!(s, "{:.2} w", (h / 14.0).max(0.75));
+                let amp = (h * 0.08).clamp(0.6, 1.5);
+                let y = rect[3] - h * 0.12;
+                let mut pts = Vec::new();
+                let mut x = rect[0];
+                let mut up = true;
+                while x < rect[2] {
+                    pts.push([x, y + if up { amp } else { -amp }]);
+                    x += 2.0;
+                    up = !up;
+                }
+                pts.push([rect[2], y]);
+                path(&mut s, &pts, false);
+                s.push_str("S\n");
+            }
+        }
         Shape::Note(at) => {
             // A page with a folded corner and three lines of text.
             let [x, y] = *at;
@@ -402,13 +566,44 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
             s.push_str("S\n");
         }
         Shape::Square(rect) => {
-            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 0 j", m.width);
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 0 j{}", m.width, dash(m));
+            if let Some([fr, fg, fb]) = m.fill_color {
+                let _ = writeln!(s, "{fr:.3} {fg:.3} {fb:.3} rg");
+            }
             let [tl, tr, bl, br] = corners(rect);
             path(&mut s, &[tl, tr, br, bl], true);
+            s.push_str(if m.fill_color.is_some() { "B\n" } else { "S\n" });
+        }
+        Shape::Circle(rect) => {
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 0 j{}", m.width, dash(m));
+            if let Some([fr, fg, fb]) = m.fill_color {
+                let _ = writeln!(s, "{fr:.3} {fg:.3} {fb:.3} rg");
+            }
+            ellipse(&mut s, u, rect);
+            s.push_str(if m.fill_color.is_some() { "B\n" } else { "S\n" });
+        }
+        Shape::Polygon(pts) => {
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 0 j{}", m.width, dash(m));
+            if let Some([fr, fg, fb]) = m.fill_color {
+                let _ = writeln!(s, "{fr:.3} {fg:.3} {fb:.3} rg");
+            }
+            path(&mut s, pts, true);
+            s.push_str(if m.fill_color.is_some() { "B\n" } else { "S\n" });
+        }
+        Shape::PolyLine(pts) => {
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 0 j{}", m.width, dash(m));
+            path(&mut s, pts, false);
+            s.push_str("S\n");
+        }
+        Shape::Caret(rect) => {
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 1 J", m.width);
+            let (x0, y0, x1, y1) = (rect[0], rect[1], rect[2], rect[3]);
+            let mid = (x0 + x1) / 2.0;
+            path(&mut s, &[[x0, y1], [mid, y0], [x1, y1]], false);
             s.push_str("S\n");
         }
         Shape::Arrow(a, h) => {
-            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 1 J 1 j", m.width);
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 1 J 1 j{}", m.width, dash(m));
             path(&mut s, &[*a, *h], false);
             let (dx, dy) = (a[0] - h[0], a[1] - h[1]);
             let len = (dx * dx + dy * dy).sqrt().max(1e-6);
@@ -419,6 +614,23 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
             let w2 = [h[0] + l * (ux * c + uy * sn), h[1] + l * (-ux * sn + uy * c)];
             path(&mut s, &[w1, *h, w2], false);
             s.push_str("S\n");
+        }
+        Shape::Line { from, to, start_end, end_end } => {
+            let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 1 J 1 j{}", m.width, dash(m));
+            path(&mut s, &[*from, *to], false);
+            s.push_str("S\n");
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let len = (dx * dx + dy * dy).sqrt();
+            if len > 1e-6 {
+                let dir = [dx / len, dy / len];
+                let l = head_len(m.width);
+                // Solid endings paint with the line's interior colour when it has one (/IC),
+                // else with its line colour (ISO 32000-1 12.5.6.7).
+                let [er, eg, eb] = m.fill_color.unwrap_or(m.color);
+                let _ = writeln!(s, "{er:.3} {eg:.3} {eb:.3} rg");
+                ending(&mut s, u, *from, [-dir[0], -dir[1]], *start_end, l);
+                ending(&mut s, u, *to, dir, *end_end, l);
+            }
         }
         Shape::PressureInk(strokes) => {
             // Each segment its own width, round-capped so they join smoothly.
@@ -438,20 +650,42 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
                 }
             }
         }
-        Shape::FreeText { rect, size } => {
-            let lines = wrap(set, m.contents.as_deref().unwrap_or(""), *size, rect[2] - rect[0] - 2.0 * TEXT_PAD)?;
-            // The text's origin and directions in user space, from the page-space top-left.
-            let o = u([rect[0] + TEXT_PAD, rect[1] + TEXT_PAD + size * 0.8]);
-            let x1 = u([rect[0] + TEXT_PAD + 1.0, rect[1] + TEXT_PAD + size * 0.8]);
-            let y1 = u([rect[0] + TEXT_PAD, rect[1] + TEXT_PAD + size * 0.8 - 1.0]);
+        Shape::FreeText { rect, size, align, border_color, fill_color } => {
+            // Its background and frame first, then the words over them.
+            if let Some([fr, fg, fb]) = fill_color {
+                let _ = writeln!(s, "{fr:.3} {fg:.3} {fb:.3} rg");
+                let [tl, tr, bl, br] = corners(rect);
+                path(&mut s, &[tl, tr, br, bl], true);
+                s.push_str("f\n");
+            }
+            if let Some([er, eg, eb]) = border_color {
+                let _ = writeln!(s, "{er:.3} {eg:.3} {eb:.3} RG 1 w");
+                let [tl, tr, bl, br] = corners(rect);
+                path(&mut s, &[tl, tr, br, bl], true);
+                s.push_str("S\n");
+            }
+            let avail = rect[2] - rect[0] - 2.0 * TEXT_PAD;
+            let lines = wrap(set, m.contents.as_deref().unwrap_or(""), *size, avail)?;
+            // The text's directions in user space, from the page-space top-left.
+            let base = [rect[0] + TEXT_PAD, rect[1] + TEXT_PAD + size * 0.8];
+            let o = u(base);
+            let x1 = u([base[0] + 1.0, base[1]]);
+            let y1 = u([base[0], base[1] - 1.0]);
             let (a, bb) = (x1[0] - o[0], x1[1] - o[1]);
             let (c, d) = (y1[0] - o[0], y1[1] - o[1]);
-            let _ = writeln!(s, "BT {r:.3} {g:.3} {b:.3} rg /Helv {size:.2} Tf {:.2} TL {a:.4} {bb:.4} {c:.4} {d:.4} {:.2} {:.2} Tm", size * 1.2, o[0], o[1]);
+            let _ = writeln!(s, "BT {r:.3} {g:.3} {b:.3} rg /Helv {size:.2} Tf {a:.4} {bb:.4} {c:.4} {d:.4} {:.2} {:.2} Tm", o[0], o[1]);
             for (i, l) in lines.iter().enumerate() {
-                if i > 0 {
-                    s.push_str("T* ");
-                }
                 let l = set.line(l).map_err(no_font)?;
+                // Aligned within the box's width: left, centred or right (/Q 0, 1, 2).
+                let w = l.width * size / 1000.0;
+                let dx = match align.unwrap_or(0) {
+                    1 => ((avail - w) / 2.0).max(0.0),
+                    2 => (avail - w).max(0.0),
+                    _ => 0.0,
+                };
+                let y = base[1] + i as f64 * size * 1.2;
+                let o = u([base[0] + dx, y]);
+                let _ = writeln!(s, "{a:.4} {bb:.4} {c:.4} {d:.4} {:.2} {:.2} Tm", o[0], o[1]);
                 let _ = writeln!(s, "{}", set.show(&l, "Helv", *size));
             }
             s.push_str("ET\n");
@@ -460,8 +694,73 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
     Ok(s)
 }
 
-fn color_of(d: &EditDoc, a: &Dict) -> Option<[f64; 3]> {
-    let v: Vec<f64> = d.dget(a, b"C")?.as_array()?.iter().filter_map(|x| d.resolve(x).as_f64()).collect();
+/// A dash pattern for a stroke's width line (`/BS /D`'s numbers), empty when solid.
+fn dash(m: &Markup) -> String {
+    // A dash array's numbers are positive: `[0 0] 0 d` is invalid.
+    let d: Vec<String> = m.dash.iter().filter(|v| v.is_finite() && **v > 0.0).map(|v| format!("{:.2}", v.min(240.0))).collect();
+    if d.is_empty() { String::new() } else { format!(" [{}] 0 d", d.join(" ")) }
+}
+
+/// An ellipse inscribed in `r` (page space), in user space as `u` maps it.
+fn ellipse(s: &mut String, u: &dyn Fn([f64; 2]) -> [f64; 2], r: &[f64; 4]) {
+    let (cx, cy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let (rx, ry) = ((r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0);
+    let k = 0.552_284_75;
+    let p = |q: [f64; 2]| u(q);
+    let start = p([cx + rx, cy]);
+    let _ = writeln!(s, "{:.2} {:.2} m", start[0], start[1]);
+    let mut seg = |c1: [f64; 2], c2: [f64; 2], end: [f64; 2]| {
+        let (c1, c2, end) = (p(c1), p(c2), p(end));
+        let _ = writeln!(s, "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c", c1[0], c1[1], c2[0], c2[1], end[0], end[1]);
+    };
+    seg([cx + rx, cy + ry * k], [cx + rx * k, cy + ry], [cx, cy + ry]);
+    seg([cx - rx * k, cy + ry], [cx - rx, cy + ry * k], [cx - rx, cy]);
+    seg([cx - rx, cy - ry * k], [cx - rx * k, cy - ry], [cx, cy - ry]);
+    seg([cx + rx * k, cy - ry], [cx + rx, cy - ry * k], [cx + rx, cy]);
+    s.push_str("h\n");
+}
+
+/// A line's ending at `at`, pointing `dir` (a unit vector away from the line).
+fn ending(s: &mut String, u: &dyn Fn([f64; 2]) -> [f64; 2], at: [f64; 2], dir: [f64; 2], e: LineEnding, len: f64) {
+    if e == LineEnding::None {
+        return;
+    }
+    let (dx, dy) = (dir[0], dir[1]);
+    let (px, py) = (-dy, dx);
+    let at_ = |a: f64, p: f64| [at[0] + dx * a + px * p, at[1] + dy * a + py * p];
+    let mut line = |pts: &[[f64; 2]], close: bool, paint: &str| {
+        for (i, q) in pts.iter().enumerate() {
+            let q = u(*q);
+            let _ = writeln!(s, "{:.2} {:.2} {}", q[0], q[1], if i == 0 { "m" } else { "l" });
+        }
+        if close {
+            s.push_str("h\n");
+        }
+        s.push_str(paint);
+        s.push('\n');
+    };
+    match e {
+        LineEnding::OpenArrow => {
+            line(&[at, at_(-len, len * 0.45)], false, "S");
+            line(&[at, at_(-len, -len * 0.45)], false, "S");
+        }
+        LineEnding::ClosedArrow => line(&[at, at_(-len, len * 0.45), at_(-len, -len * 0.45)], true, "f"),
+        LineEnding::Square => line(&[at_(len * 0.35, len * 0.35), at_(len * 0.35, -len * 0.35), at_(-len * 0.35, -len * 0.35), at_(-len * 0.35, len * 0.35)], true, "f"),
+        LineEnding::Diamond => line(&[at_(len * 0.4, 0.0), at_(0.0, len * 0.4), at_(-len * 0.7, 0.0), at_(0.0, -len * 0.4)], true, "f"),
+        LineEnding::Circle => {
+            let r = len * 0.35;
+            let b = [at[0] - r, at[1] - r, at[0] + r, at[1] + r];
+            ellipse(s, u, &b);
+            s.push_str("f\n");
+        }
+        LineEnding::Butt => line(&[at_(0.0, len * 0.4), at_(0.0, -len * 0.4)], false, "S"),
+        LineEnding::Slash => line(&[at_(len * 0.3, len * 0.3), at_(-len * 0.3, -len * 0.3)], false, "S"),
+        LineEnding::None => {}
+    }
+}
+
+fn color_key(d: &EditDoc, a: &Dict, key: &[u8]) -> Option<[f64; 3]> {
+    let v: Vec<f64> = d.dget(a, key)?.as_array()?.iter().filter_map(|x| d.resolve(x).as_f64()).collect();
     match v.as_slice() {
         [g] => Some([*g; 3]),
         [r, g, b] => Some([*r, *g, *b]),
@@ -469,6 +768,14 @@ fn color_of(d: &EditDoc, a: &Dict) -> Option<[f64; 3]> {
         _ => None,
     }
 }
+
+fn color_of(d: &EditDoc, a: &Dict) -> Option<[f64; 3]> {
+    color_key(d, a, b"C")
+}
+
+/// A text box's frame colour: ours (the standard ones have no `/C` of their own for a frame,
+/// whose `/C` is the background).
+const BORDER_COLOR: &[u8] = b"ReaderBorderColor";
 
 fn numbers(d: &EditDoc, o: &Obj) -> Vec<f64> {
     d.resolve(o).as_array().map(|a| a.iter().filter_map(|x| d.resolve(x).as_f64()).collect()).unwrap_or_default()
@@ -500,6 +807,7 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
         b"Highlight" => Shape::Highlight(quads()),
         b"Underline" => Shape::Underline(quads()),
         b"StrikeOut" => Shape::StrikeOut(quads()),
+        b"Squiggly" => Shape::Squiggly(quads()),
         b"Text" => Shape::Note([rect[0], rect[1]]),
         b"Ink" => {
             let strokes: Vec<Vec<[f64; 2]>> = d.dget(a, b"InkList")?.as_array()?.iter().map(|st| numbers(d, st).as_chunks::<2>().0.iter().map(|c| pg(c[0], c[1])).collect()).collect();
@@ -523,26 +831,39 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
                 return None;
             }
             let size = da.split_whitespace().collect::<Vec<_>>().windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(12.0);
-            Shape::FreeText { rect, size }
+            let align = d.dget(a, b"Q").and_then(|q| q.as_f64()).map(|q| q.clamp(0.0, 2.0) as u8);
+            Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C") }
         }
         b"Square" => {
             let h = width / 2.0;
             Shape::Square([rect[0] + h, rect[1] + h, rect[2] - h, rect[3] - h])
         }
+        b"Circle" => {
+            let h = width / 2.0;
+            Shape::Circle([rect[0] + h, rect[1] + h, rect[2] - h, rect[3] - h])
+        }
+        b"Caret" => Shape::Caret(rect),
+        b"Polygon" | b"PolyLine" => {
+            let pts: Vec<[f64; 2]> = d.dget(a, b"Vertices")?.as_array()?.iter().map(|o| d.resolve(o)).collect::<Vec<Obj>>().as_chunks::<2>().0.iter().filter_map(|c| c[0].as_f64().zip(c[1].as_f64())).map(|(x, y)| pg(x, y)).collect();
+            if a.name(b"Subtype") == Some(b"Polygon") { Shape::Polygon(pts) } else { Shape::PolyLine(pts) }
+        }
         b"Line" => {
             let ends = d.dget(a, b"LE").and_then(|le| le.as_array().cloned()).unwrap_or_default();
-            if !ends.get(1).and_then(|e| d.resolve(e).as_name().map(|n| n.ends_with(b"Arrow"))).unwrap_or(false) {
-                return None;
-            }
+            let end = |i: usize| ends.get(i).and_then(|e| d.resolve(e).as_name().map(|n| String::from_utf8_lossy(n).into_owned())).as_deref().and_then(LineEnding::parse).unwrap_or(LineEnding::None);
+            let (s, e) = (end(0), end(1));
             let l = numbers(d, a.get(b"L")?);
             if l.len() < 4 {
                 return None;
             }
-            Shape::Arrow(pg(l[0], l[1]), pg(l[2], l[3]))
+            if s == LineEnding::None && e == LineEnding::OpenArrow {
+                Shape::Arrow(pg(l[0], l[1]), pg(l[2], l[3]))
+            } else {
+                Shape::Line { from: pg(l[0], l[1]), to: pg(l[2], l[3]), start_end: s, end_end: e }
+            }
         }
         _ => return None,
     };
-    let text_mark = matches!(shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_));
+    let text_mark = matches!(shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_));
     let opacity = d.dget(a, b"CA").and_then(|o| o.as_f64()).unwrap_or(1.0);
     let contents = match d.dget(a, b"Contents") {
         Some(Obj::Str(s)) => Some(decode_text(&s)).filter(|s| !s.is_empty()),
@@ -551,7 +872,30 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
     let default = if text_mark { [1.0, 0.85, 0.0] } else { [0.0; 3] };
     // A text box's colour is its text's (`/DA`'s `rg`); `/C` would be its background.
     let color = if matches!(shape, Shape::FreeText { .. }) { da_color(d, a) } else { color_of(d, a) };
-    Some(Markup { shape, color: color.unwrap_or(default), opacity, width, contents })
+    let fill_color = match &shape {
+        Shape::FreeText { fill_color, .. } => *fill_color,
+        _ => color_key(d, a, b"IC"),
+    };
+    let dash = d.dget(a, b"BS").and_then(|bs| bs.as_dict().and_then(|b| d.dget(b, b"D"))).map(|o| numbers(d, &o)).unwrap_or_default();
+    let string = |key: &[u8]| match d.dget(a, key) {
+        Some(Obj::Str(s)) => Some(decode_text(&s)).filter(|s| !s.is_empty()),
+        _ => None,
+    };
+    Some(Markup {
+        shape,
+        color: color.unwrap_or(default),
+        opacity,
+        width,
+        contents,
+        fill_color,
+        dash,
+        author: string(b"T"),
+        subject: string(b"Subj"),
+        in_reply_to: d.dget(a, b"IRT").and_then(|o| o.as_ref()),
+        flags: d.dget(a, b"F").and_then(|o| o.as_f64()).map(|f| f as u32),
+        ocg: d.dget(a, b"OC").and_then(|o| o.as_ref()),
+        insert_at: None,
+    })
 }
 
 /// The key ink's pressures are kept under, beside its `/InkList` (stroke by stroke, 0..1 a point).
@@ -664,7 +1008,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let rect = g.user_rect(bounds(m));
     // A note keeps the icon it was given (another app's Comment, Key, Help …).
     let icon = base.get(b"Name").cloned().filter(|_| matches!(m.shape, Shape::Note(_)));
-    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"AP", b"Name", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", PRESSURE] {
+    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE] {
         base.remove(k);
     }
     base.set("Type", Obj::name(b"Annot"));
@@ -672,7 +1016,12 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     base.set("Rect", rect_obj(rect));
     base.set("C", Obj::Array(m.color.iter().map(|c| real(c.clamp(0.0, 1.0))).collect()));
     base.set("CA", real(m.opacity.clamp(0.0, 1.0)));
-    base.set("F", Obj::Int(4));
+    // An edit keeps the flags the annotation has unless the markup names them: a locked or
+    // no-print annotation must not become printable because its colour changed, and one without
+    // an /F doesn't gain the print bit. New ones get it in `add`.
+    if let Some(f) = m.flags {
+        base.set("F", Obj::Int(i64::from(f)));
+    }
     base.set("P", page);
     base.set("M", Obj::Str(date.as_bytes().to_vec()));
     match &m.contents {
@@ -681,10 +1030,36 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.remove(b"Contents");
         }
     }
+    if let Some(t) = &m.author {
+        base.set("T", Obj::Str(encode_text(t)));
+    }
+    if let Some(s) = &m.subject {
+        base.set("Subj", Obj::Str(encode_text(s)));
+    }
+    if let Some(r) = m.in_reply_to {
+        base.set("IRT", Obj::Ref(r));
+        base.set("RT", Obj::name(b"R"));
+    }
+    if let Some(r) = m.ocg {
+        base.set("OC", Obj::Ref(r));
+    }
     let mut bs = Dict::new();
     bs.set("W", real(m.width));
+    let dashes: Vec<f64> = m.dash.iter().copied().filter(|d| d.is_finite() && *d > 0.0).map(|d| d.min(240.0)).collect();
+    if !dashes.is_empty() {
+        bs.set("S", Obj::name(b"D"));
+        bs.set("D", Obj::Array(dashes.iter().map(|d| real(*d)).collect()));
+    } else {
+        bs.set("S", Obj::name(b"S"));
+    }
+    let fill = |base: &mut Dict| match m.fill_color {
+        Some(c) => base.set("IC", Obj::Array(c.iter().map(|v| real(v.clamp(0.0, 1.0))).collect())),
+        None => {
+            base.remove(b"IC");
+        }
+    };
     match &m.shape {
-        Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) => {
+        Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) | Shape::Squiggly(rs) => {
             let q: Vec<Obj> = rs.iter().flat_map(|r| corners(r).into_iter().flat_map(&u).map(real).collect::<Vec<_>>()).collect();
             base.set("QuadPoints", Obj::Array(q));
         }
@@ -693,10 +1068,25 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.set("InkList", Obj::Array(strokes.iter().map(|st| Obj::Array(st.iter().flat_map(|p| u(*p)).map(real).collect())).collect()));
             base.set("BS", Obj::Dict(bs));
         }
-        Shape::Square(_) => base.set("BS", Obj::Dict(bs)),
+        Shape::Square(_) | Shape::Circle(_) | Shape::Caret(_) => {
+            fill(&mut base);
+            base.set("BS", Obj::Dict(bs));
+        }
         Shape::Arrow(a, h) => {
             base.set("L", Obj::Array(u(*a).into_iter().chain(u(*h)).map(real).collect()));
             base.set("LE", Obj::Array(vec![Obj::name(b"None"), Obj::name(b"OpenArrow")]));
+            fill(&mut base);
+            base.set("BS", Obj::Dict(bs));
+        }
+        Shape::Line { from, to, start_end, end_end } => {
+            base.set("L", Obj::Array(u(*from).into_iter().chain(u(*to)).map(real).collect()));
+            base.set("LE", Obj::Array(vec![Obj::name(start_end.name()), Obj::name(end_end.name())]));
+            fill(&mut base);
+            base.set("BS", Obj::Dict(bs));
+        }
+        Shape::Polygon(pts) | Shape::PolyLine(pts) => {
+            base.set("Vertices", Obj::Array(pts.iter().flat_map(|p| u(*p)).map(real).collect()));
+            fill(&mut base);
             base.set("BS", Obj::Dict(bs));
         }
         Shape::PressureInk(strokes) => {
@@ -704,10 +1094,26 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.set(PRESSURE, Obj::Array(strokes.iter().map(|st| Obj::Array(st.iter().map(|p| real(pressed(p[2]))).collect())).collect()));
             base.set("BS", Obj::Dict(bs));
         }
-        Shape::FreeText { size, .. } => {
+        Shape::FreeText { size, align, border_color, fill_color, .. } => {
             let [r, g, b] = m.color.map(|c| c.clamp(0.0, 1.0));
             base.set("DA", Obj::Str(format!("/Helv {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes()));
-            base.remove(b"C");
+            match fill_color {
+                Some(c) => base.set("C", Obj::Array(c.iter().map(|v| real(v.clamp(0.0, 1.0))).collect())),
+                None => {
+                    base.remove(b"C");
+                }
+            }
+            match border_color {
+                Some(c) => base.set(BORDER_COLOR, Obj::Array(c.iter().map(|v| real(v.clamp(0.0, 1.0))).collect())),
+                None => {
+                    base.remove(BORDER_COLOR);
+                }
+            }
+            if let Some(q) = align {
+                base.set("Q", Obj::Int((*q).min(2) as i64));
+            } else {
+                base.remove(b"Q");
+            }
             let mut bs = Dict::new();
             bs.set("W", Obj::Int(0));
             base.set("BS", Obj::Dict(bs));
@@ -774,13 +1180,25 @@ pub fn add(d: &mut EditDoc, page: usize, m: &Markup, id: &str, date: &str) -> Re
     let mut base = Dict::new();
     base.set("NM", Obj::Str(encode_text(id)));
     base.set("CreationDate", Obj::Str(date.as_bytes().to_vec()));
-    let (a, ap) = build(d, pr, m, base, date)?;
+    let (mut a, ap) = build(d, pr, m, base, date)?;
+    if m.flags.is_none() {
+        a.set("F", Obj::Int(4));
+    }
     let a = with_appearance(d, a, ap);
     let r = d.add(Obj::Dict(a));
     let (holder, mut list) = annots(d, pr);
-    list.push(Obj::Ref(r));
+    let at = m.insert_at.unwrap_or(list.len()).min(list.len());
+    list.insert(at, Obj::Ref(r));
     set_annots(d, pr, holder, list)?;
     Ok(r)
+}
+
+/// The page-space rectangles of a text mark (each line of marked text), when `s` is one.
+fn text_rects(s: &Shape) -> Option<&Vec<[f64; 4]>> {
+    match s {
+        Shape::Highlight(v) | Shape::Underline(v) | Shape::StrikeOut(v) | Shape::Squiggly(v) => Some(v),
+        _ => None,
+    }
 }
 
 /// Change annotation `annot` on page `page` to `m`.
@@ -790,12 +1208,22 @@ pub fn edit(d: &mut EditDoc, page: usize, annot: Ref, m: &Markup, date: &str) ->
         return Err(invalid(format!("that annotation isn't on page {}", page + 1)));
     }
     let old = d.get_dict(annot).ok_or_else(|| invalid("annotation object missing"))?;
+    // A text mark's quads keep their lines' directions (a rotated page's text runs across them):
+    // when the markup's lines are where they were, the file's own QuadPoints stay rather than
+    // the axis-aligned boxes the editor works in.
+    let g = PageGeom::of(d, pr);
+    let old_markup = markup_of(d, &g, &old);
+    let same_quads = match (text_rects(&m.shape), old_markup.as_ref().and_then(|o| text_rects(&o.shape))) {
+        (Some(a), Some(b)) if a.len() == b.len() => a.iter().zip(b).all(|(x, y)| (0..4).all(|i| (x[i] - y[i]).abs() < 0.5)),
+        _ => false,
+    };
+    let kept_quads = old.get(b"QuadPoints").cloned().filter(|_| same_quads);
     // Another app's note icon (not our Note) keeps its drawing while its colour does: its text
     // isn't drawn, and a move maps the drawing onto the new rectangle (ISO 32000-2 12.5.5).
     let foreign = matches!(m.shape, Shape::Note(_)) && old.name(b"Name").is_some_and(|n| n != b"Note") && color_of(d, &old).is_some_and(|c| (0..3).all(|i| (c[i] - m.color[i]).abs() < 0.002));
     let kept = old.get(b"AP").cloned().filter(|_| foreign);
     let (a, ap) = build(d, pr, m, old, date)?;
-    let a = match kept {
+    let mut a = match kept {
         Some(ap) => {
             let mut a = a;
             a.set("AP", ap);
@@ -803,8 +1231,22 @@ pub fn edit(d: &mut EditDoc, page: usize, annot: Ref, m: &Markup, date: &str) ->
         }
         None => with_appearance(d, a, ap),
     };
+    if let Some(q) = kept_quads {
+        a.set("QuadPoints", q);
+    }
     d.set(annot, Obj::Dict(a));
     Ok(())
+}
+
+/// The page's raw annotation list, for [links](super::links): the array object holding it when it
+/// is one, and its entries.
+pub(crate) fn annots_on(d: &EditDoc, page: Ref) -> (Option<Ref>, Vec<Obj>) {
+    annots(d, page)
+}
+
+/// Write a page's annotation list back (see [`annots_on`]).
+pub(crate) fn set_annots_on(d: &mut EditDoc, page: Ref, holder: Option<Ref>, list: Vec<Obj>) -> Result<()> {
+    set_annots(d, page, holder, list)
 }
 
 /// Remove annotations from their pages, each with its replies (`/IRT`, replies to those too,

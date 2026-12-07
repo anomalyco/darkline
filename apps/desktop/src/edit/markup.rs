@@ -236,7 +236,7 @@ pub(crate) fn mark(shape: Shape, i: usize) -> Markup {
     // A note is a filled icon: the lighter step, like a highlight but opaque.
     let c = rgb(color(i, highlight || matches!(shape, Shape::Note(_))));
     let opacity = if highlight { HIGHLIGHT_OPACITY } else { 1.0 };
-    Markup { shape, color: c, opacity, width: WIDTH, contents: None }
+    Markup { shape, color: c, opacity, width: WIDTH, contents: None, ..Markup::default() }
 }
 
 fn add(s: &mut App, page: usize, m: Markup) -> Option<Ref> {
@@ -616,11 +616,11 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
                 // The text wraps at the new width; the box is as tall as its lines then.
                 if let (Some((_, r)), Some((page, a))) = (s.edit.mk.sizing.take(), picked_annot(s))
                     && let Some(m) = a.markup.clone()
-                    && let Shape::FreeText { rect, size } = m.shape
+                    && let Shape::FreeText { rect, size, align, border_color, fill_color, .. } = m.shape
                     && r != rect
                     && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), r, size)
                 {
-                    let to = Markup { shape: Shape::FreeText { rect: [r[0], r[1], r[2], r[1] + p.height], size }, ..m };
+                    let to = Markup { shape: Shape::FreeText { rect: [r[0], r[1], r[2], r[1] + p.height], size, align, border_color, fill_color }, ..m };
                     super::text_box::apply_moved(s, page, &a, &to.clone(), Op::EditMarkup { page, annot: a.annot, markup: to, date: annots::stamp().1 });
                 }
                 true
@@ -948,11 +948,11 @@ fn pick_size(s: &mut App, v: f64) {
     }
     if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
-        && let Shape::FreeText { rect, size } = m.shape
+        && let Shape::FreeText { rect, size, align, border_color, fill_color, .. } = m.shape
         && size != v
         && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), rect, v)
     {
-        let shape = Shape::FreeText { rect: [rect[0], rect[1], rect[2], rect[1] + p.height], size: v };
+        let shape = Shape::FreeText { rect: [rect[0], rect[1], rect[2], rect[1] + p.height], size: v, align, border_color, fill_color };
         super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { shape, ..m }, date: annots::stamp().1 });
     }
 }
@@ -1245,7 +1245,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         let mut r = [a.rect[0] + off[0], a.rect[1] + off[1], a.rect[2] + off[0], a.rect[3] + off[1]];
         // A text box: its text goes with its frame as it's dragged or made wider, over the page
         // drawn without it where it was; and its width's handles, at its left and right.
-        let text_box = a.markup.as_ref().and_then(|m| if let Shape::FreeText { rect, size } = m.shape { Some((m, rect, size)) } else { None });
+        let text_box = a.markup.as_ref().and_then(|m| if let Shape::FreeText { rect, size, .. } = m.shape { Some((m, rect, size)) } else { None });
         if let Some((m, rect, size)) = text_box {
             r = mk.sizing.map_or([rect[0] + off[0], rect[1] + off[1], rect[2] + off[0], rect[3] + off[1]], |(_, r)| r);
             if r != rect
