@@ -1182,8 +1182,9 @@ fn metadata_must_stay_plain(doc: &EditDoc, o: &SaveOptions, doc_xmp: Option<Ref>
 /// Recompress a stream at `level` if that makes it smaller: Flate streams (predictor data
 /// stays as it is, so DecodeParms holds) and uncompressed ones. `metadata` allows an XMP stream
 /// to be one of them (`metadata_must_stay_plain` and the catalog's own say when it isn't). A
-/// bi-level image goes to JBIG2 or G4 instead (`super::bilevel`), an eight-bit one is repacked
-/// with a PNG predictor where that is smaller (`super::predict`), and `d` gets its filter.
+/// bi-level image goes to JBIG2 or G4 instead and a CCITT G4 one to JBIG2 (`super::bilevel`), an
+/// eight-bit one is repacked with a PNG predictor where that is smaller (`super::predict`), and `d`
+/// gets its filter.
 ///
 /// An already-Flate stream is inflated a chunk at a time straight into the encoder, so a worker
 /// holds the chunk and the packed result rather than the whole stream's samples. As many streams
@@ -1193,6 +1194,14 @@ fn metadata_must_stay_plain(doc: &EditDoc, o: &SaveOptions, doc_xmp: Option<Ref>
 fn recompress(d: &mut Dict, data: &[u8], level: u32, metadata: bool, fetch: &dyn Fn(Ref) -> Option<Obj>) -> Option<Vec<u8>> {
     if d.is_type(b"Metadata") && !metadata || d.is_type(b"XRef") || d.is_type(b"ObjStm") || data.len() < 64 {
         return None;
+    }
+    // A scan stored as G4 has its codec already, but JBIG2 packs the same pixels smaller again.
+    if let Some((w, h, black_is_1)) = super::bilevel::ccitt_size(d)
+        && let Some(re) = super::bilevel::ccitt_to_jbig2(data, w, h, black_is_1)
+    {
+        d.set("Filter", Obj::name(re.filter));
+        d.remove(b"DecodeParms");
+        return Some(re.data);
     }
     let flate = match d.get(b"Filter") {
         None => false,
