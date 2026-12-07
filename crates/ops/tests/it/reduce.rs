@@ -1,15 +1,29 @@
 //! Reduce File Size (`compress::reduce`), as the desktop and the phones call it: the copy has
 //! every page, Lossless draws every page exactly as before, an encrypted document's copy stays
 //! encrypted, a copy that isn't smaller says so, and a cancelled one leaves nothing.
+//!
+//! Then, on a tagged report built by hand (`report`): every level keeps what a reader sees of it
+//! (its text, links, form values, annotations, outline, attachments, metadata and tags, and where
+//! searches find their words), scales down only the images drawn finer than its resolution, draws
+//! every page as it was but for JPEG's loss, is no larger than the level before, and keeps an
+//! encrypted document's password and permissions. The corpus's real files, when they're there.
 
 use crate::common::Tmp;
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
 use reader_ops::edit::compress::{self, Level};
 use reader_ops::edit::{self, EditDoc, EncryptOptions, Op, SaveMode, SaveOptions};
-use std::sync::Arc;
+use reader_ops::inspect::Inspector;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
+    pdf_with(objs, "")
+}
+
+/// [`pdf`] with more trailer entries.
+fn pdf_with(objs: &[Vec<u8>], trailer: &str) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -23,7 +37,7 @@ fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     for o in offs {
         out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
     }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
 }
 
@@ -130,6 +144,282 @@ fn a_copy_that_isnt_smaller_says_so() {
     let again = compress::reduce(&open(std::fs::read(&first).unwrap(), None), Level::Smallest, &second, &go()).unwrap();
     assert_eq!(again.before, r.after);
     assert!(!again.smaller(), "{again:?}");
+}
+
+/// An image XObject: `side` x `side` pixels of `cs`, unfiltered unless `extra` names a filter.
+fn image(side: u32, cs: &str, extra: &str, px: &[u8]) -> Vec<u8> {
+    stream(&format!("/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /{cs} /BitsPerComponent 8 {extra}"), px)
+}
+
+/// A tagged four-page report, every stream unfiltered, with what a reduced copy must keep: text
+/// (a heading and a paragraph tagged), links (to a web page, to a page, to a named destination),
+/// a highlight and a note, a text field and a checkbox with values, an outline (one entry by name),
+/// an attachment, Info and XMP metadata, a turned page, and an OCR'd scan (invisible text over a
+/// page-sized image). Its images, as drawn: page 1 a 450 px RGB gradient at 324 dpi; page 2 a
+/// 140 px JPEG at 100.8 dpi; page 3, over a blue fill, a 300 px gray gradient with a round soft
+/// mask at 108 dpi (two channels decoded) and a 300 px RGB one sharing that mask at 270 dpi (four);
+/// page 4 the 600 px scan at 144 dpi.
+fn report() -> Vec<u8> {
+    let rgb = |side: u32, b: u8| -> Vec<u8> { (0..side * side).flat_map(|i| [(i % side * 255 / side) as u8, (i / side * 255 / side) as u8, b]).collect() };
+    let round = |side: i64, i: i64| (i % side - side / 2).pow(2) + (i / side - side / 2).pow(2) < (side / 2 - 4).pow(2);
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 90).encode(&rgb(140, 200), 140, 140, jpeg_encoder::ColorType::Rgb).unwrap();
+    let gray: Vec<u8> = (0..300 * 300).map(|i| ((i % 300 + i / 300) * 255 / 600) as u8).collect();
+    let mask: Vec<u8> = (0..300 * 300).map(|i| if round(300, i) { 255 } else { 0 }).collect();
+    // The scan: paper with a dark band where the words are.
+    let scan: Vec<u8> = (0..600 * 600).map(|i| if (280..330).contains(&(i / 600)) && (60..520).contains(&(i % 600)) { 40 } else { 235 }).collect();
+    let xmp = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Annual report</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="r"?>"#;
+    let objs: Vec<Vec<u8>> = vec![
+        // 1-6: catalog, pages.
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 20 0 R /AcroForm << /Fields [16 0 R 17 0 R] >> /Names << /Dests 23 0 R /EmbeddedFiles 24 0 R >> /Metadata 26 0 R /MarkInfo << /Marked true >> /StructTreeRoot 27 0 R /Lang (en) >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /Font << /F1 11 0 R >> /XObject << /Im1 12 0 R >> >> /Annots [14 0 R 15 0 R 18 0 R 19 0 R] /StructParents 0 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Font << /F1 11 0 R >> /XObject << /Im2 13 0 R >> >> /Annots [16 0 R 17 0 R 35 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 9 0 R /Rotate 90 /Resources << /Font << /F1 11 0 R >> /XObject << /Im3 30 0 R /Im4 31 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Resources << /Font << /F1 11 0 R >> /XObject << /Im5 32 0 R >> >> >>".to_vec(),
+        // 7-10: contents.
+        stream("", b"/H1 << /MCID 0 >> BDC BT /F1 18 Tf 20 260 Td (Annual report) Tj ET EMC\n/P << /MCID 1 >> BDC BT /F1 10 Tf 20 240 Td (Revenue grew this year.) Tj ET EMC\nBT /F1 10 Tf 20 220 Td (See chapter two.) Tj ET\nq 100 0 0 100 180 20 cm /Im1 Do Q"),
+        stream("", b"BT /F1 12 Tf 20 260 Td (Chapter two) Tj ET\nBT /F1 10 Tf 20 200 Td (Name:) Tj ET\nBT /F1 10 Tf 20 170 Td (Agree:) Tj ET\nq 100 0 0 100 180 20 cm /Im2 Do Q"),
+        stream("", b"0.2 0.4 0.8 rg 0 0 300 300 re f\nq 200 0 0 200 10 10 cm /Im3 Do Q\nq 80 0 0 80 215 150 cm /Im4 Do Q\nBT /F1 10 Tf 20 280 Td (Turned page) Tj ET"),
+        stream("", b"q 300 0 0 300 0 0 cm /Im5 Do Q\nBT 3 Tr /F1 14 Tf 30 140 Td (Invoice total 1234.56) Tj ET"),
+        // 11-19: font, images, annotations.
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        image(450, "DeviceRGB", "", &rgb(450, 160)),
+        image(140, "DeviceRGB", "/Filter /DCTDecode", &jpeg),
+        b"<< /Type /Annot /Subtype /Link /Rect [18 256 160 278] /Border [0 0 0] /A << /S /URI /URI (https://example.com/report) >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [18 236 140 252] /Border [0 0 0] /Dest [4 0 R /XYZ 0 300 0] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /Rect [60 195 170 212] /P 4 0 R /F 4 >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Yes /AS /Yes /Rect [60 165 75 180] /P 4 0 R /F 4 >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [18 216 120 232] /Border [0 0 0] /Dest (chapter2) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Highlight /Rect [18 236 140 252] /QuadPoints [20 250 130 250 20 238 130 238] /C [1 1 0] /Contents (check the figure) /T (Reviewer) >>".to_vec(),
+        // 20-29: outline, names, attachment, XMP, structure.
+        b"<< /Type /Outlines /First 21 0 R /Last 22 0 R /Count 2 >>".to_vec(),
+        b"<< /Title (Report) /Parent 20 0 R /Next 22 0 R /Dest [3 0 R /Fit] >>".to_vec(),
+        b"<< /Title (Chapter 2) /Parent 20 0 R /Prev 21 0 R /Dest (chapter2) >>".to_vec(),
+        b"<< /Names [(chapter2) [4 0 R /XYZ 0 300 0]] >>".to_vec(),
+        b"<< /Names [(notes.txt) 25 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (notes.txt) /UF (notes.txt) /EF << /F 33 0 R >> >>".to_vec(),
+        stream("/Type /Metadata /Subtype /XML", xmp),
+        b"<< /Type /StructTreeRoot /K [28 0 R 29 0 R] /ParentTree 34 0 R >>".to_vec(),
+        b"<< /Type /StructElem /S /H1 /P 27 0 R /Pg 3 0 R /K 0 >>".to_vec(),
+        b"<< /Type /StructElem /S /P /P 27 0 R /Pg 3 0 R /K 1 >>".to_vec(),
+        // 30-36: images, the attachment's bytes, the parent tree, a note, the Info dictionary.
+        image(300, "DeviceGray", "/SMask 36 0 R", &gray),
+        // Sharing the soft mask above: its alpha is dropped from the JPEG, kept by the /SMask.
+        image(300, "DeviceRGB", "/SMask 36 0 R", &rgb(300, 90)),
+        image(600, "DeviceGray", "", &scan),
+        stream("/Type /EmbeddedFile /Params << /Size 18 >>", b"remember the milk\n"),
+        b"<< /Nums [0 [28 0 R 29 0 R]] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [250 260 270 280] /Contents (Sign here) /T (Ada) >>".to_vec(),
+        image(300, "DeviceGray", "", &mask),
+        b"<< /Title (Annual report) /Author (Ada) /Subject (Reduce file size) >>".to_vec(),
+    ];
+    pdf_with(&objs, "/Info 37 0 R")
+}
+
+/// `v` without object ids ("12 0"), which a rewrite renumbers.
+fn without_ids(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, v| !v.as_str().is_some_and(|s| s.contains(' ') && s.split(' ').all(|n| n.parse::<u32>().is_ok())));
+            m.values_mut().for_each(without_ids);
+        }
+        Value::Array(a) => a.iter_mut().for_each(without_ids),
+        _ => {}
+    }
+}
+
+/// What a reader gets from a document, by name: the summary's counts (links, form fields,
+/// annotations by type, attachments, signatures, tags, XMP...), and the things themselves: each
+/// page's size, rotation and text, its links (named destinations resolved) and annotations, the
+/// form's fields and values, the outline, the attachments, the metadata (Info and XMP), the tagged
+/// headings, and where searches find their words. Object ids and the file's layout aside.
+fn parts(bytes: &[u8], password: Option<&str>) -> Vec<(String, Value)> {
+    let insp = Inspector::open(Arc::new(Bytes::Owned(bytes.to_vec())), password).unwrap();
+    let doc = Document::from_bytes(bytes.to_vec(), password).unwrap();
+    let json = |v: Value| {
+        let mut v = v;
+        without_ids(&mut v);
+        v
+    };
+    let mut summary = serde_json::to_value(insp.summary()).unwrap();
+    // How the file is laid out, not what it holds: a rewrite changes them.
+    for k in ["file_size", "objects", "incremental_updates", "linearized"] {
+        summary.as_object_mut().unwrap().remove(k);
+    }
+    let mut out = vec![("summary".to_string(), json(summary))];
+    for p in 0..doc.page_count() {
+        let text = doc.text_page(p).unwrap().text();
+        let page = serde_json::json!({ "facts": serde_json::to_value(insp.page_facts(p).unwrap()).unwrap(), "text": text, "links": insp.links(p).unwrap(), "annotations": insp.annotations(p).unwrap() });
+        out.push((format!("page {}", p + 1), json(page)));
+    }
+    out.push(("form".into(), json(serde_json::to_value(insp.form()).unwrap())));
+    out.push(("outline".into(), json(serde_json::to_value(insp.outline()).unwrap())));
+    out.push(("attachments".into(), json(serde_json::to_value(insp.attachments()).unwrap())));
+    out.push(("metadata".into(), serde_json::to_value(edit::get_metadata(&open(bytes.to_vec(), password), true)).unwrap()));
+    out.push(("headings".into(), Value::String(format!("{:?}", doc.structure_headings()))));
+    for q in ["Revenue grew", "Chapter two", "1234.56"] {
+        let hits: Vec<String> = (0..doc.page_count()).flat_map(|p| doc.text_page(p).unwrap().find(q, Default::default())).map(|h| format!("{} {:?}", h.page, h.rects)).collect();
+        out.push((format!("search {q:?}"), Value::from(hits)));
+    }
+    out
+}
+
+#[test]
+fn every_level_keeps_what_a_reader_sees() {
+    let original = report();
+    let before = parts(&original, None);
+    // Every part is there to keep (a fixture that lost one wouldn't test it).
+    let summary = &before[0].1;
+    assert_eq!((&summary["links"], &summary["form_fields"], &summary["attachments"], &summary["tagged"]), (&3.into(), &2.into(), &1.into(), &true.into()), "{summary}");
+    let doc = open(original, None);
+    for level in Level::ALL {
+        let (bytes, _) = compress::reduce_to_bytes(&doc, level, &go()).unwrap();
+        for ((what, a), (_, b)) in before.iter().zip(parts(&bytes, None)) {
+            assert_eq!(*a, b, "{level:?}: {what} changed");
+        }
+    }
+}
+
+
+/// An image as drawn: page, pixels wide and high, filters, dpi drawn, bytes stored.
+type Drawn = (usize, (u32, u32), Vec<String>, f32, usize);
+
+/// Each image as drawn, in page order.
+fn images(bytes: &[u8]) -> Vec<Drawn> {
+    let insp = Inspector::open(Arc::new(Bytes::Owned(bytes.to_vec())), None).unwrap();
+    (0..insp.page_count())
+        .flat_map(|p| {
+            let r = insp.page_images(p, None, &Mutex::new(HashSet::new())).unwrap();
+            r.placements.iter().map(|pl| {
+                let i = r.images.iter().find(|i| i.id == pl.image).unwrap();
+                (pl.page, (i.width, i.height), i.filters.clone(), pl.dpi[0].max(pl.dpi[1]), i.encoded_bytes)
+            }).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Per page, the pixels of `b` more than `by` off `a`'s in a channel.
+fn unlike(a: &[Vec<u8>], b: &[Vec<u8>], by: u8) -> Vec<usize> {
+    a.iter().zip(b).map(|(a, b)| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > by)).count()).collect()
+}
+
+/// Balanced and Smallest scale the images drawn finer than their resolution down to it, and no
+/// others: none is scaled up, and a JPEG already coarse enough is left as it was.
+#[test]
+fn lossy_levels_scale_down_only_images_finer_than_their_resolution() {
+    let original = report();
+    let before = images(&original);
+    let doc = open(original, None);
+    for level in [Level::Balanced, Level::Smallest] {
+        let dpi = level.images().unwrap().0;
+        let after = images(&compress::reduce_to_bytes(&doc, level, &go()).unwrap().0);
+        assert_eq!(after.len(), before.len(), "{level:?}: images drawn");
+        for (b, a) in before.iter().zip(&after) {
+            let page = b.0;
+            assert_eq!(a.0, page, "{level:?}: the pages drawing images");
+            if b.3 > dpi * 1.1 {
+                assert!(a.3 <= dpi * 1.02 && a.3 >= dpi * 0.9, "{level:?}: page {page}'s image, drawn at {} dpi, now {} dpi", b.3, a.3);
+            } else {
+                assert_eq!(a.1, b.1, "{level:?}: page {page}'s image, drawn at {} dpi, was scaled", b.3);
+            }
+            if b.3 <= dpi && b.2 == ["DCTDecode"] {
+                assert_eq!((&a.2, a.4), (&b.2, b.4), "{level:?}: page {page}'s JPEG, drawn at {} dpi, was encoded again", b.3);
+            }
+        }
+    }
+}
+
+/// Lossy, but every page still looks like the original (Lossless draws them exactly the same,
+/// above): no page blank, turned or swapped, nothing missing, and a soft-masked image still
+/// see-through. A pixel more than 48 off in a channel is a wrong colour or a lost mask, not
+/// JPEG's loss.
+#[test]
+fn every_page_still_looks_like_the_original() {
+    let original = report();
+    let a = pixels(&Document::from_bytes(original.clone(), None).unwrap());
+    let doc = open(original, None);
+    for level in [Level::Balanced, Level::Smallest] {
+        let b = pixels(&Document::from_bytes(compress::reduce_to_bytes(&doc, level, &go()).unwrap().0, None).unwrap());
+        for (p, n) in unlike(&a, &b, 48).into_iter().enumerate() {
+            assert!(n < 50, "{level:?}: page {} has {n} pixels unlike the original's", p + 1);
+        }
+    }
+}
+
+/// On a file built to shrink, every level is smaller than the file and no level larger than
+/// the one before it: Smallest <= Balanced <= Lossless.
+#[test]
+fn each_level_is_no_larger_than_the_one_before() {
+    let original = report();
+    let doc = open(original.clone(), None);
+    let mut last = original.len() as u64;
+    for level in Level::ALL {
+        let r = compress::reduce_to_bytes(&doc, level, &go()).unwrap().1;
+        assert!(r.smaller() && r.before == original.len() as u64, "{level:?}: {r:?}");
+        assert!(r.after <= last, "{level:?}: {} bytes, more than the level before's {last}", r.after);
+        last = r.after;
+    }
+}
+
+/// An encrypted document opened with its user password keeps that password and its permissions in
+/// the reduced copy.
+#[test]
+fn an_encrypted_documents_copy_keeps_its_password_and_permissions() {
+    let tmp = Tmp::new("reduce-permissions");
+    let e = EncryptOptions {
+        user_password: "pw".into(),
+        owner_password: "own".into(),
+        print: true,
+        print_high_quality: false,
+        modify: false,
+        copy: false,
+        annotate: true,
+        fill_forms: true,
+        accessibility: false,
+        assemble: false,
+        encrypt_metadata: true,
+    };
+    let locked = open(sample(100), None).to_bytes(&SaveOptions { mode: SaveMode::Rewrite, encrypt: Some(e), ..Default::default() }).unwrap();
+    let to = tmp.path("reduced.pdf");
+    compress::reduce(&open(locked.clone(), Some("pw")), Level::Smallest, &to, &go()).unwrap();
+    assert!(Document::open_with_password(&to, None).is_err(), "the copy opens without the password");
+    let security = |b: Vec<u8>| serde_json::to_value(Inspector::open(Arc::new(Bytes::Owned(b)), Some("pw")).unwrap().security().unwrap().permissions).unwrap();
+    assert_eq!(security(std::fs::read(&to).unwrap()), security(locked));
+}
+
+/// The corpus's form (fields with values, links, metadata) and scanned book (pages of JPEG 2000
+/// images under an OCR text layer), public domain both, when corpus/ is there
+/// (scripts/fetch-corpus.sh), in release builds: everything a reader sees kept at every level, the
+/// form drawn the same at Lossless, no level larger than the one before, and the book smaller at
+/// Smallest (its 500 dpi pages are already smaller than JPEGs at 150 dpi).
+#[test]
+fn real_files_keep_everything_at_every_level() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    if cfg!(debug_assertions) || !root.join("f1040.pdf").exists() {
+        eprintln!("reduce: corpus/ and a release build only");
+        return;
+    }
+    for name in ["f1040.pdf", "scan_harryallen.pdf"] {
+        let original = std::fs::read(root.join(name)).unwrap();
+        let before = parts(&original, None);
+        let doc = open(original.clone(), None);
+        let mut last = original.len() as u64;
+        for level in Level::ALL {
+            let (bytes, r) = compress::reduce_to_bytes(&doc, level, &go()).unwrap();
+            for ((what, a), (_, b)) in before.iter().zip(parts(&bytes, None)) {
+                assert_eq!(*a, b, "{name}, {level:?}: {what} changed");
+            }
+            if name == "f1040.pdf" && level == Level::Lossless {
+                assert!(pixels(&Document::from_bytes(original.clone(), None).unwrap()) == pixels(&Document::from_bytes(bytes.clone(), None).unwrap()), "{name}: Lossless drew a page differently");
+            }
+            assert!(r.after <= last, "{name}, {level:?}: {} bytes, more than {last}", r.after);
+            if name.starts_with("scan") && level == Level::Smallest {
+                assert!(r.after < r.before * 9 / 10, "{name}: {r:?}");
+            }
+            last = r.after;
+        }
+    }
 }
 
 /// An image made see-through by a colour key (`/Mask [0 0 0 0 0 0]`: its black isn't drawn)
