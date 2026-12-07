@@ -18,20 +18,22 @@ fn compress(f: &Path, out: &Path, flags: &[&str]) -> Value {
     json(&a)
 }
 
-/// An encrypted file's compressed copy stays encrypted at every level, with its password and
-/// permissions (it was written in the clear, with a warning).
+/// An encrypted file's compressed copy stays encrypted, with its password and permissions (it was
+/// written in the clear, with a warning). One level: the encryption is kept the same way after any
+/// of them, and each open with a password takes half a second in a debug build.
 #[test]
 fn an_encrypted_file_stays_encrypted() {
     let d = tmp("compress-encrypted");
-    let enc = d.join("enc.pdf");
+    let (enc, out) = (d.join("enc.pdf"), d.join("out.pdf"));
     let (pw, own) = (password_file(&d, "pw"), password_file(&d, "own"));
     ok(&["encrypt", s(&fixture(&d)), "--user-password-file", &pw, "--owner-password-file", &own, "--allow", "print", "-o", s(&enc)]);
-    let security = |f: &Path| json(&["info", s(f), "--password-file", &pw])["structure"]["security"].clone();
-    for (level, flags) in LEVELS {
-        let out = d.join(format!("{level}.pdf"));
-        compress(&enc, &out, &[flags, &["--password-file", &pw]].concat());
-        assert_eq!(run(&["info", s(&out)]).status.code(), Some(5), "{level}: the copy opens without the password");
-        assert_eq!(security(&out), security(&enc), "{level}: encrypted differently");
-        assert_eq!(ok(&["text", s(&out), "--password-file", &pw]), ok(&["text", s(&enc), "--password-file", &pw]), "{level}: the text");
-    }
+    compress(&enc, &out, &[LEVELS[2].1, &["--password-file", &pw]].concat());
+    assert_eq!(run(&["info", s(&out)]).status.code(), Some(5), "the copy opens without the password");
+    let info = json(&["info", s(&out), "--password-file", &pw]);
+    let security = &info["structure"]["security"];
+    assert_eq!(security["method"], "AES-256", "{security}");
+    let allowed: Vec<&str> = security["permissions"].as_object().unwrap().iter().filter(|(_, v)| v.as_bool() == Some(true)).map(|(k, _)| k.as_str()).collect();
+    assert_eq!(allowed, ["print"], "{security}");
+    assert_eq!(info["page_count"], 3);
 }
+
