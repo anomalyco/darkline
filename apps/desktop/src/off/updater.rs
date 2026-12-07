@@ -1,5 +1,5 @@
-//! Updates without the `updates` feature (the browser build: the page is the app, and the site
-//! serves the newest): never checked. The real module is src/updater.
+//! Updates without the `updates` feature outside a browser (a build made only to check it): never
+//! checked. The real module is src/updater; the browser build's is src/updater/web.rs.
 
 pub const BUILT: bool = false;
 

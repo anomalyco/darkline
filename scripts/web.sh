@@ -48,22 +48,52 @@ if $opt; then
   mv "$out/app_bg.wasm.opt" "$out/app_bg.wasm"
 fi
 # The app's name and icon on the tab and the home screen, and the loading screen's own icon inline
-# so it is there on the first frame (apps/desktop/assets/icon).
+# so it is there on the first frame (apps/desktop/assets/icon); what installs it (the manifest, its
+# icons, the service worker and pwa.js beside it).
 ROOT=$PWD
 . scripts/brand.sh
 icons=apps/desktop/assets/icon/png
-cp "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" "$out/"
-cp apps/desktop/assets/web/boot.js "$out/"
-dev=$dev python3 - "$out" apps/desktop/assets/web/index.html "$icons/icon-128.png" "$NAME" <<'PY'
-import base64, gzip, html, os, pathlib, sys
-out, template, icon, name = sys.argv[1:]
-out = pathlib.Path(out)
+web=apps/desktop/assets/web
+cp "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" "$icons/icon-192.png" "$icons/icon-512.png" \
+  "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
+cp "$web/boot.js" "$web/pwa.js" "$out/"
+dev=$dev python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
+import base64, gzip, hashlib, html, json, os, pathlib, sys
+out, web, icon, name, version = sys.argv[1:]
+out, web = pathlib.Path(out), pathlib.Path(web)
 wasm = (out / "app_bg.wasm").read_bytes()
-page = pathlib.Path(template).read_text(encoding="utf-8")
+page = (web / "index.html").read_text(encoding="utf-8")
 page = page.replace("%NAME%", html.escape(name))
 page = page.replace("%ICON%", "data:image/png;base64," + base64.b64encode(pathlib.Path(icon).read_bytes()).decode())
 page = page.replace("%WASM_BYTES%", str(len(wasm)))
+manifest = (web / "manifest.webmanifest").read_text(encoding="utf-8").replace("%NAME%", json.dumps(name)[1:-1])
+(out / "manifest.webmanifest").write_text(manifest, encoding="utf-8")
+# The service worker's list (sw.js): every file the page can ask for, as site/build.sh deploys
+# them (not wasm-bindgen's declarations, --watch's files or anything hidden), each with its
+# SHA-256, which the worker checks before it keeps a build. The build's version is the app's and
+# a digest of all of it, the worker's own code and the page included, so any change to a file is
+# a new worker for the browser to find, and the page names the build it belongs to.
+sha = lambda b: hashlib.sha256(b).hexdigest()
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".wasm": "application/wasm",
+         ".png": "image/png", ".webmanifest": "application/manifest+json", ".ttf": "font/ttf", ".woff2": "font/woff2",
+         ".json": "application/json", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
+def served(p):
+    rel = p.relative_to(out)
+    return p.is_file() and not any(part.startswith(".") for part in rel.parts) and str(rel) not in ("index.html", "sw.js", "reload.js") \
+        and not p.name.endswith(".d.ts")
+files = sorted((str(p.relative_to(out).as_posix()), sha(p.read_bytes())) for p in out.rglob("*") if served(p))
+worker = (web / "sw.js").read_text(encoding="utf-8")
+whole = hashlib.sha256(worker.encode() + b"\0" + page.encode())
+for path, digest in files:
+    whole.update(f"\0{path}\0{digest}".encode())
+build = f"{version}+{whole.hexdigest()[:12]}"
+page = page.replace("%VERSION%", html.escape(build))
 (out / "index.html").write_text(page, encoding="utf-8")
+entries = [{"path": "./", "sha256": sha(page.encode()), "type": TYPES[".html"]}]
+entries += [{"path": path, "sha256": digest, "type": TYPES.get(pathlib.PurePosixPath(path).suffix, "application/octet-stream")} for path, digest in files]
+worker = worker.replace("%VERSION%", build).replace("%PRECACHE%", json.dumps(entries, indent=2))
+(out / "sw.js").write_text(worker, encoding="utf-8")
+print(f"{out}: build {build}, {len(entries)} files for offline use")
 if os.environ["dev"] == "true":
     sys.exit()
 # Cloudflare Workers Assets, which serves the site, refuses a file over 25 MiB.

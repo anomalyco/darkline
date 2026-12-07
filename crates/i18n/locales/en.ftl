@@ -1351,6 +1351,8 @@ updates = Updates
 updates-app-version = { $app } { $version }
 # Settings row, before any check this launch.
 updates-about = New versions download in the background and install when you restart.
+# Settings ▸ Updates in the browser build before any check: a new version of the page downloads by itself, and Update now reloads into it.
+updates-web-about = New versions download in the background; Update now reloads the page into the new one, and asks about unsaved changes first.
 updates-checking = Checking for updates…
 updates-current = { $app } is up to date.
 updates-downloading = Downloading version { $version }…
@@ -1382,6 +1384,8 @@ updates-switch-to = Switch to { $channel } { $version }
 # Toast title, and the Settings row before why; $error is what went wrong, in English.
 updates-failed-title = Couldn’t check for updates
 updates-failed = Couldn’t check for updates: { $error }
+# The browser build, after updates-failed: a new version of the page was found, and its download failed or wasn't the version's files.
+updates-web-incomplete = the new version didn’t download completely
 updates-try-again = Try again
 # Settings row of a copy built from its source code.
 updates-source = This copy was built from source, so it doesn’t check for updates.

@@ -1027,6 +1027,9 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
                 s.activate(next);
                 s.edit.closing = Some(Closing::Quit);
             }
+            // In the browser, Update now's reload is the quit (updater/web.rs).
+            #[cfg(target_arch = "wasm32")]
+            None if s.updates.restarting => crate::updater::view::reload(s),
             // Quitting now doesn't ask again.
             None => tx.quit(),
         },

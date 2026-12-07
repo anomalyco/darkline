@@ -55,7 +55,7 @@ function framed(n: number): number[] {
 
 /**
  * The page as scripts/web.sh writes it: the template, the app's name from where it is spelled,
- * the icon inline, and what the wasm beside it weighs.
+ * the icon inline, what the wasm beside it weighs, and a build's version.
  */
 function pageFor(boot: string): string {
   const name = /^pub const NAME: &str = "(.*)";/m.exec(read("apps/desktop/src/brand.rs"))?.[1];
@@ -65,6 +65,7 @@ function pageFor(boot: string): string {
     .replace("%NAME%", name)
     .replace("%ICON%", "data:image/png;base64," + icon)
     .replace("%WASM_BYTES%", String(WASM.length))
+    .replace("%VERSION%", "0.0.0+tear")
     .replace('"./boot.js"', JSON.stringify(boot));
   const left = /%[A-Z_]+%/.exec(page);
   if (left !== null) throw new Error(left[0] + " is in the page and this test doesn't fill it in, as scripts/web.sh does");
@@ -113,6 +114,9 @@ function bootFor(bug: string | null): string {
 const files: Record<string, string | Uint8Array> = {
   "index.html": pageFor("./boot.js"),
   "boot.js": bootFor(null),
+  // The installed app's side of the page: nothing of it runs until the app starts it, and the
+  // stand-in never does (sw.system.ts covers its worker).
+  "pwa.js": read("apps/desktop/assets/web/pwa.js"),
   // The module a build writes beside the wasm; here, the little of it the screen uses.
   "app.js": readFileSync(new URL("stand-in/app.js", import.meta.url), "utf8"),
   "icon-16.png": new Uint8Array(readFileSync(repo("apps/desktop/assets/icon/png/icon-16.png"))),

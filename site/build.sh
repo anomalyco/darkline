@@ -50,6 +50,16 @@ if [ -n "$APP" ]; then
   # Cloudflare Workers Assets, which serves the site, refuses a file over 25 MiB.
   big=$(find "$OUT/app" -type f -size +26214400c)
   [ -z "$big" ] || { echo "over the 25 MiB a file may have: $big" >&2; exit 1; }
+  # The page and its service worker are asked of the server each time (deploy.yml puts this file
+  # at the root of what's served): a worker the browser kept for hours would bring each new build
+  # that much later. The rest of the build's files carry their SHA-256 in the worker, which checks
+  # what it fetches.
+  app_path="/${OUT#dist/}/app"
+  {
+    for path in / /index.html /sw.js; do
+      printf '%s%s\n  Cache-Control: no-cache\n' "$app_path" "$path"
+    done
+  } > "$OUT/_headers"
 fi
 
 {

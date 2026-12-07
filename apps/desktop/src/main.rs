@@ -61,6 +61,9 @@ mod ocr_models;
 mod outline;
 mod own_menu;
 mod palette;
+// The browser build's page: its service worker and launch queue (assets/web/pwa.js).
+#[cfg(target_arch = "wasm32")]
+mod pwa;
 #[cfg(windows)]
 mod portable;
 #[cfg(feature = "printing")]
@@ -80,7 +83,11 @@ mod sounds;
 mod split;
 #[cfg(feature = "updates")]
 mod updater;
-#[cfg(not(feature = "updates"))]
+// The browser's: a new build of the page, through its service worker.
+#[cfg(all(not(feature = "updates"), target_arch = "wasm32"))]
+#[path = "updater/web.rs"]
+mod updater;
+#[cfg(all(not(feature = "updates"), not(target_arch = "wasm32")))]
 #[path = "off/updater.rs"]
 mod updater;
 mod tab;

@@ -86,9 +86,12 @@ blake3 = { version = "1", default-features = false, features = ["std", "pure"], 
 libc = "0.2"
 
 # The browser: the File and FileSystemFileHandle reads and writes Rune's file handles make are
-# asynchronous, run on the page's microtask queue (src/files/memory.rs).
+# asynchronous, run on the page's microtask queue (src/files/memory.rs). The page's service worker
+# and launch queue, through pwa.js (src/pwa.rs): the versions Rune uses.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
+wasm-bindgen = "0.2"
+js-sys = "0.3"
 
 # Windows system calls, the version Rune uses: local time for the "Saved 14:32" receipt
 # (src/recovery.rs), whether a process runs (src/print), and agents' same-user checks and pipe

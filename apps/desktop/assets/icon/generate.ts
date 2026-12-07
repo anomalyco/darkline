@@ -1,7 +1,8 @@
 // Regenerates the app icon's files from the SVGs beside this script: png/icon-<N>.png (Linux's
 // hicolor icons and window icon, About, the browser build's favicon), icon.icns (with macOS's
 // iconutil), icon.ico (Windows: the executable and the installer), png/apple-touch-icon.png and
-// iOS's app icon in its three appearances. The stroke on mint: icon.svg, one ink stroke moulded on
+// png/icon-maskable-<N>.png (the browser build's home-screen icons) and iOS's app icon in its three
+// appearances. The stroke on mint: icon.svg, one ink stroke moulded on
 // the tile, is drawn at 64 px and up; icon-small.svg, the stroke flat and thickened on the same tile,
 // below that; icon-bleed.svg is it edge to edge (iOS masks the square itself), icon-dark-bleed.svg
 // that at night (the stroke in mint on a dark tile) and icon-mono.svg the stroke alone (iOS's
@@ -16,7 +17,7 @@ import { join } from "node:path"
 import { deflateSync } from "node:zlib"
 
 const dir = import.meta.dirname
-const SIZES = [16, 20, 24, 32, 36, 48, 64, 128, 256, 512, 1024]
+const SIZES = [16, 20, 24, 32, 36, 48, 64, 128, 192, 256, 512, 1024]
 
 /** The SVG drawn for size px: the moulded drawing's side face, highlight and shadow blur below 64 px. */
 const source = (size: number) => (size < 64 ? "icon-small.svg" : "icon.svg")
@@ -59,10 +60,11 @@ sizes.forEach((size, i) => {
   offset += bytes.length
 })
 await Bun.write(join(dir, "icon.ico"), new Blob([header.buffer, ...sizes.map(size => png.get(size)!)]))
-/** `file` at `size` px on `background`, as a PNG with no alpha channel (App Store Connect turns
- * down an app icon that has one, opaque or not). */
-const opaque = async (file: string, size: number, background: string) => {
-  const image = new Resvg(await Bun.file(join(dir, file)).text(), { fitTo: { mode: "width", value: size }, background }).render()
+const svg = (file: string) => Bun.file(join(dir, file)).text()
+/** The SVG `drawing` at `size` px on `background`, as a PNG with no alpha channel (App Store
+ * Connect turns down an app icon that has one, opaque or not). */
+const opaque = async (drawing: string, size: number, background: string) => {
+  const image = new Resvg(drawing, { fitTo: { mode: "width", value: size }, background }).render()
   const { width, height, pixels } = image
   const rows = new Uint8Array(height * (1 + width * 3))
   for (let y = 0; y < height; y++)
@@ -87,9 +89,16 @@ const opaque = async (file: string, size: number, background: string) => {
 // Dark is the stroke in mint on the night tile; tinted is the one-colour drawing on black, which
 // iOS reads as grey levels to tint.
 const ios = join(dir, "../../../ios/Sources/Assets.xcassets/AppIcon.appiconset")
-await Bun.write(join(ios, "icon-1024.png"), await opaque("icon-bleed.svg", 1024, "#92d4c1"))
-await Bun.write(join(ios, "icon-1024-dark.png"), await opaque("icon-dark-bleed.svg", 1024, "#17151d"))
-await Bun.write(join(ios, "icon-1024-tinted.png"), await opaque("icon-mono.svg", 1024, "#000000"))
+await Bun.write(join(ios, "icon-1024.png"), await opaque(await svg("icon-bleed.svg"), 1024, "#92d4c1"))
+await Bun.write(join(ios, "icon-1024-dark.png"), await opaque(await svg("icon-dark-bleed.svg"), 1024, "#17151d"))
+await Bun.write(join(ios, "icon-1024-tinted.png"), await opaque(await svg("icon-mono.svg"), 1024, "#000000"))
 // The browser build's home-screen icon (scripts/web.sh): iOS rounds the square itself.
-await Bun.write(join(dir, "png", "apple-touch-icon.png"), await opaque("icon-bleed.svg", 180, "#92d4c1"))
+await Bun.write(join(dir, "png", "apple-touch-icon.png"), await opaque(await svg("icon-bleed.svg"), 180, "#92d4c1"))
+// And Android's, from the installed web app's manifest: the launcher cuts the square to its own
+// shape, keeping at least the circle 80% of its side across. The stroke, 82% wide edge to edge in
+// icon-bleed.svg, is drawn at 0.8 of that about the middle, so its ends sit inside the circle
+// (about 71% of its radius from the middle) with the tile's own shadow around them.
+const maskable = (await svg("icon-bleed.svg")).replace("translate(61.44 184.32) scale(3.1744)", "translate(151.552 249.856) scale(2.53952)")
+if (!maskable.includes("scale(2.53952)")) throw new Error("icon-bleed.svg's stroke moved: work out the maskable icon's transform again")
+for (const size of [192, 512]) await Bun.write(join(dir, "png", `icon-maskable-${size}.png`), await opaque(maskable, size, "#92d4c1"))
 console.log("Regenerated png/, icon.icns, icon.ico and iOS's app icon.")

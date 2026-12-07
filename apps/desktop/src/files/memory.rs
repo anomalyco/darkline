@@ -12,6 +12,8 @@ use rune::{El, FileDialogOptions, FileHandle, Tx};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(target_arch = "wasm32")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Where a save goes: a handle from the browser's save picker.
@@ -167,16 +169,31 @@ pub fn write(target: &Target, bytes: &[u8]) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Writes the browser hasn't finished (`write_async`).
+#[cfg(target_arch = "wasm32")]
+static WRITING: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a save is still being written: reloading the page now would lose it.
+#[cfg(target_arch = "wasm32")]
+pub fn writing() -> bool {
+    WRITING.load(Ordering::Acquire) > 0
+}
+
 /// The browser's writes are asynchronous: this one finishes on the page's microtask queue (a
 /// download, where the browser has no save picker). Natively, where a build without `fs` is
 /// only made to check it, at once.
 fn write_async(target: FileHandle, bytes: Vec<u8>) {
     #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_futures::spawn_local(async move {
-        if let Err(e) = target.write(&bytes).await {
-            tracing::warn!("can't write {}: {e}", target.name());
-        }
-    });
+    {
+        WRITING.fetch_add(1, Ordering::AcqRel);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = target.write(&bytes).await {
+                tracing::warn!("can't write {}: {e}", target.name());
+            }
+            WRITING.fetch_sub(1, Ordering::AcqRel);
+            crate::ocr::wake();
+        });
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Err(e) = target.write_bytes(&bytes) {
         tracing::warn!("can't write {}: {e}", target.name());
@@ -250,13 +267,27 @@ fn read_all(handles: Vec<FileHandle>, then: Then) {
     arrived(handles.iter().filter_map(|h| h.read_bytes().ok().map(|b| (h.name().to_string(), b))).collect());
 }
 
-/// Files read since the last frame, kept and handed to whoever asked. True when any came.
+/// Files read since the last frame, kept and handed to whoever asked, and the PDFs an installed
+/// copy was opened with (the browser's launch queue, `crate::pwa`), opened as dropped ones are.
+/// True when any came.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let arrived = ARRIVED.with(|a| std::mem::take(&mut *a.borrow_mut()));
     let any = !arrived.is_empty();
     for (files, then) in arrived {
         let paths = files.into_iter().map(|(name, b)| hold(&name, b)).collect();
         then(s, paths, tx);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let any = open_launched(s) || any;
+    any
+}
+
+#[cfg(target_arch = "wasm32")]
+fn open_launched(s: &mut App) -> bool {
+    let pdfs: Vec<_> = crate::pwa::launched().into_iter().filter(|(name, _)| Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))).collect();
+    let any = !pdfs.is_empty();
+    for (name, bytes) in pdfs {
+        s.open_path(hold(&name, bytes));
     }
     any
 }
