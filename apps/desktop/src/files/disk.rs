@@ -34,8 +34,8 @@ pub fn save_doc(doc: &EditDoc, path: &Path, in_place: bool, o: &SaveOptions) -> 
 }
 
 /// `compress::reduce`: `doc` reduced at `level`, written to `to` and checked.
-pub fn reduce(doc: &EditDoc, level: Level, to: &Path) -> std::result::Result<Reduced, Failed> {
-    reader_ops::edit::compress::reduce(doc, level, to)
+pub fn reduce(doc: &EditDoc, level: Level, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Reduced, Failed> {
+    reader_ops::edit::compress::reduce(doc, level, to, cancel)
 }
 
 pub fn temp_beside(path: &Path, tag: &str) -> PathBuf {

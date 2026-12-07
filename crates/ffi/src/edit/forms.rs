@@ -216,6 +216,21 @@ pub unsafe extern "C" fn reader_edit_is_certified(edit: *const ReaderEdit) -> u3
     level
 }
 
+/// How many digital signatures the document has (`EditDoc::signatures`, as the save policy counts
+/// them): 0 when it isn't signed. A save appends an update to keep them, so a rewrite (Reduce file
+/// size) removes them: the apps say so before it, as the desktop does.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_signatures(edit: *const ReaderEdit) -> u32 {
+    let mut n = 0;
+    let _ = call(|| unsafe {
+        session(edit, std::ptr::null_mut(), |s| {
+            n = s.doc.signatures() as u32;
+            Ok(())
+        })
+    });
+    n
+}
+
 /// The size in points text widget `widget` shows `text` (UTF-8) at, as its appearance sets it: its
 /// field's /DA size, else fitted to the box (the core's `forms::text_size`). What to type over the
 /// field at, so the text keeps its size as it's committed; 0 when there's no such text widget.

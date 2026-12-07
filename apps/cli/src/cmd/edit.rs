@@ -668,7 +668,7 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
             // The spill file must outlive the save.
             let mut _keep = None;
             if let Some((dpi, q)) = images {
-                let (n, s) = edit::compress::recompress_images(input.inspector()?, &input.bytes, &mut doc, dpi, q, g.threads)?;
+                let (n, s) = edit::compress::recompress_images(input.inspector()?, &input.bytes, &mut doc, dpi, q, g.threads, &reader_core::CancelToken::new())?;
                 rep.images_recompressed = n;
                 rep.image_bytes_saved = s;
                 _keep = Some(());

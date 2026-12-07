@@ -6,7 +6,7 @@ use super::{EditDoc, Op, ReplaceImage};
 use crate::inspect::{ExtractMode, Inspector, PixelData};
 use crate::pdf::{CompressOptions, Data, Obj, Ref, SaveMode, SaveOptions};
 use crate::util::{Bytes, par_map};
-use reader_core::{Document, Error, ErrorKind, Result};
+use reader_core::{CancelToken, Document, Error, ErrorKind, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -17,8 +17,8 @@ pub fn options() -> SaveOptions {
     SaveOptions { mode: SaveMode::Rewrite, object_streams: Some(true), compress: Some(CompressOptions { dedupe: true, recompress: true, level: 9 }), ..Default::default() }
 }
 
-/// Reduce File Size's levels, in the order the apps offer them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Reduce File Size's levels: the three the apps offer (`ALL`, in their order), and the CLI's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Level {
     /// The lossless rewrite (`options`): every page looks exactly the same.
     #[default]
@@ -27,6 +27,9 @@ pub enum Level {
     Balanced,
     /// Also images finer than 72 dpi scaled down, and saved as JPEG at quality 60.
     Smallest,
+    /// Also images finer than `max_dpi` scaled down, and saved as JPEG at `quality` (1-100): the
+    /// CLI's `compress --images --max-dpi --quality`. Not offered in the apps.
+    Custom { max_dpi: f32, quality: u8 },
 }
 
 impl Level {
@@ -39,6 +42,7 @@ impl Level {
             Level::Lossless => None,
             Level::Balanced => Some((150.0, 75)),
             Level::Smallest => Some((72.0, 60)),
+            Level::Custom { max_dpi, quality } => Some((max_dpi, quality)),
         }
     }
 
@@ -48,9 +52,11 @@ impl Level {
             Level::Lossless => "lossless",
             Level::Balanced => "balanced",
             Level::Smallest => "smallest",
+            Level::Custom { .. } => "custom",
         }
     }
 
+    /// One of `ALL` by its name (not Custom).
     pub fn from_name(name: &str) -> Option<Level> {
         Level::ALL.into_iter().find(|l| l.name() == name)
     }
@@ -91,6 +97,8 @@ pub enum Failed {
     DoesntOpen(Error),
     /// The copy opens with `got` pages, not the document's `want`.
     PageCount { got: usize, want: usize },
+    /// Cancelled (`reduce`'s `cancel`): nothing was left at `to`.
+    Cancelled,
 }
 
 impl std::fmt::Display for Failed {
@@ -99,6 +107,7 @@ impl std::fmt::Display for Failed {
             Failed::Write(e) => write!(f, "{e}"),
             Failed::DoesntOpen(e) => write!(f, "the result doesn't open ({e})"),
             Failed::PageCount { got, want } => write!(f, "the result has {got} pages, not {want}"),
+            Failed::Cancelled => write!(f, "cancelled"),
         }
     }
 }
@@ -107,6 +116,7 @@ impl From<Failed> for Error {
     fn from(f: Failed) -> Error {
         match f {
             Failed::Write(e) => e,
+            Failed::Cancelled => Error::new(ErrorKind::Cancelled, "cancelled"),
             f => Error::new(ErrorKind::InvalidPdf, f.to_string()),
         }
     }
@@ -115,21 +125,27 @@ impl From<Failed> for Error {
 /// `doc` (its unsaved edits with it; `doc` itself doesn't change) reduced at `level` and written
 /// whole to `to`, kept encrypted as it is, then opened again and checked: every page there, and
 /// still encrypted when it was. Images are read with the password `doc` was opened with.
-pub fn reduce(doc: &EditDoc, level: Level, to: &Path) -> std::result::Result<Reduced, Failed> {
-    let (copy, images, o) = prepare(doc, level)?;
+///
+/// `cancel` is checked before each batch of pages the image step reads (at most 256 pages for
+/// where images are drawn, then at most 8 decoded at a time), before the write, and before the
+/// check: `Failed::Cancelled`, nothing left at `to`. The write itself can't be interrupted
+/// (`EditDoc::save` has no cancel; mostly I/O, seconds at most for a big file).
+pub fn reduce(doc: &EditDoc, level: Level, to: &Path, cancel: &CancelToken) -> std::result::Result<Reduced, Failed> {
+    let (copy, images, o) = prepare(doc, level, cancel)?;
     let r = copy.save(to, false, &o).map_err(Failed::Write)?;
-    let checked = check(doc, Document::open_with_password(to, doc.source(0).password()));
+    let checked = cancelled(cancel).and_then(|_| check(doc, Document::open_with_password(to, doc.source(0).password())));
     if checked.is_err() {
         let _ = std::fs::remove_file(to);
     }
     checked.map(|_| Reduced { before: before(doc), after: r.bytes, images })
 }
 
-/// `reduce` into memory, for a build with no files (the browser's).
-pub fn reduce_to_bytes(doc: &EditDoc, level: Level) -> std::result::Result<(Vec<u8>, Reduced), Failed> {
-    let (copy, images, o) = prepare(doc, level)?;
+/// `reduce` into memory, for a build with no files (the browser's); `cancel` as there.
+pub fn reduce_to_bytes(doc: &EditDoc, level: Level, cancel: &CancelToken) -> std::result::Result<(Vec<u8>, Reduced), Failed> {
+    let (copy, images, o) = prepare(doc, level, cancel)?;
     let mut out = Vec::new();
     copy.save_to(&mut out, &o).map_err(Failed::Write)?;
+    cancelled(cancel)?;
     check(doc, Document::from_bytes(out.clone(), doc.source(0).password()))?;
     let after = out.len() as u64;
     Ok((out, Reduced { before: before(doc), after, images }))
@@ -140,17 +156,22 @@ fn before(doc: &EditDoc) -> u64 {
 }
 
 /// A copy of `doc` with its images recompressed for `level`, how many were, and how to save it.
-fn prepare(doc: &EditDoc, level: Level) -> std::result::Result<(EditDoc, usize, SaveOptions), Failed> {
+fn prepare(doc: &EditDoc, level: Level, cancel: &CancelToken) -> std::result::Result<(EditDoc, usize, SaveOptions), Failed> {
     let mut copy = doc.clone();
     let mut images = 0;
     if let Some((dpi, quality)) = level.images() {
         let bytes = copy.source(0).bytes.clone();
         let insp = Inspector::open(bytes.clone(), doc.source(0).password()).map_err(Failed::Write)?;
-        images = recompress_images(&insp, &bytes, &mut copy, dpi, quality, 0).map_err(Failed::Write)?.0;
+        images = recompress_images(&insp, &bytes, &mut copy, dpi, quality, 0, cancel).map_err(|e| if e.kind == ErrorKind::Cancelled { Failed::Cancelled } else { Failed::Write(e) })?.0;
     }
+    cancelled(cancel)?;
     let mut o = options();
     o.encrypt = crate::pdf::crypt::kept(copy.source(0)).map_err(Failed::Write)?;
     Ok((copy, images, o))
+}
+
+fn cancelled(cancel: &CancelToken) -> std::result::Result<(), Failed> {
+    if cancel.is_cancelled() { Err(Failed::Cancelled) } else { Ok(()) }
 }
 
 fn check(doc: &EditDoc, written: Result<Document>) -> std::result::Result<(), Failed> {
@@ -198,13 +219,16 @@ fn downsample(data: &[u8], w: u32, h: u32, ch: usize, nw: u32, nh: u32) -> Vec<u
 /// Re-encode images drawn above `max_dpi` or stored without lossy compression, as an operation.
 /// Pixels are decoded one batch of pages at a time and the JPEGs go to a spill file, so memory
 /// stays bounded however many images the document has. Returns (images replaced, bytes saved).
-pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max_dpi: f32, quality: u8, threads: usize) -> Result<(usize, i64)> {
+/// `cancel` is checked before each batch of pages: an `ErrorKind::Cancelled` error, `doc` unchanged.
+pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max_dpi: f32, quality: u8, threads: usize, cancel: &CancelToken) -> Result<(usize, i64)> {
+    let stop = || if cancel.is_cancelled() { Err(Error::new(ErrorKind::Cancelled, "cancelled")) } else { Ok(()) };
     let pages: Vec<usize> = (0..insp.page_count()).collect();
     // Pass 1: placements, for the resolution each image is drawn at.
     let none = Mutex::new(HashSet::new());
     let mut dpi: HashMap<String, f32> = HashMap::new();
     let mut infos = HashMap::new();
     for chunk in pages.chunks(256) {
+        stop()?;
         for r in par_map(chunk, threads, |&p| insp.page_images(p, None, &none)) {
             let r = r?;
             for pl in r.placements {
@@ -249,6 +273,7 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     // Decoded pixels are big (a 300 dpi page is ~25 MB): at most 8 pages are decoded at once.
     let batch = if threads > 0 { threads.min(8) } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8) };
     for chunk in pages.chunks(batch) {
+        stop()?;
         let decoded: Vec<(String, PixelData)> = par_map(chunk, batch, |&p| insp.page_images(p, Some(ExtractMode::Decoded), &skip).map(|r| r.pixels)).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
         // (image, width, height, gray, JPEG bytes)
         type Jpeg = (Ref, u32, u32, bool, Vec<u8>);
@@ -369,7 +394,7 @@ mod tests {
         let insp = Inspector::open(bytes.clone(), None).unwrap();
         let mut doc = crate::edit::open(bytes.clone(), None, None).unwrap();
         SPILLED.with(|s| s.borrow_mut().clear());
-        let (n, _) = recompress_images(&insp, &bytes, &mut doc, 72.0, 70, 1).unwrap();
+        let (n, _) = recompress_images(&insp, &bytes, &mut doc, 72.0, 70, 1, &reader_core::CancelToken::new()).unwrap();
         assert_eq!(n, 1, "the image was recompressed");
         let modes = SPILLED.with(|s| s.borrow().clone());
         assert_eq!(modes.len(), 1, "one spill file");

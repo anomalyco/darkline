@@ -1,6 +1,6 @@
 //! Reduce File Size (`compress::reduce`), as the desktop and the phones call it: the copy has
 //! every page, Lossless draws every page exactly as before, an encrypted document's copy stays
-//! encrypted, and a copy that isn't smaller says so.
+//! encrypted, a copy that isn't smaller says so, and a cancelled one leaves nothing.
 
 use crate::common::Tmp;
 use reader_core::{CancelToken, Document, RenderRequest};
@@ -53,6 +53,11 @@ fn open(bytes: Vec<u8>, password: Option<&str>) -> EditDoc {
     edit::open(Arc::new(Bytes::Owned(bytes)), password, None).unwrap()
 }
 
+/// A cancel never pulled.
+fn go() -> CancelToken {
+    CancelToken::new()
+}
+
 fn pixels(d: &Document) -> Vec<Vec<u8>> {
     (0..d.page_count()).map(|p| d.render(&RenderRequest::page(p, 1.0), &CancelToken::new()).unwrap().data).collect()
 }
@@ -62,7 +67,7 @@ fn lossless_keeps_every_page_drawn_exactly_as_before() {
     let tmp = Tmp::new("reduce-lossless");
     let to = tmp.path("reduced.pdf");
     let doc = open(sample(400), None);
-    let r = compress::reduce(&doc, Level::Lossless, &to).unwrap();
+    let r = compress::reduce(&doc, Level::Lossless, &to, &go()).unwrap();
     assert_eq!(r.images, 0, "Lossless replaced images");
     assert_eq!(r.after, std::fs::metadata(&to).unwrap().len());
     assert!(r.smaller(), "{r:?}");
@@ -79,10 +84,10 @@ fn every_level_keeps_every_page_and_the_unsaved_edits() {
     doc.apply(Op::SetPages { picks: doc.picks()[..2].to_vec(), options: Default::default() }).unwrap();
     for level in Level::ALL {
         let to = tmp.path(&format!("{}.pdf", level.name()));
-        let r = compress::reduce(&doc, level, &to).unwrap();
+        let r = compress::reduce(&doc, level, &to, &go()).unwrap();
         assert_eq!(Document::open_with_password(&to, None).unwrap().page_count(), 2, "{level:?}");
         assert_eq!(r.images, if level == Level::Lossless { 0 } else { 1 }, "{level:?}");
-        let (bytes, m) = compress::reduce_to_bytes(&doc, level).unwrap();
+        let (bytes, m) = compress::reduce_to_bytes(&doc, level, &go()).unwrap();
         assert_eq!((m.after, Document::from_bytes(bytes, None).unwrap().page_count()), (r.after, 2), "{level:?} in memory");
     }
 }
@@ -107,7 +112,7 @@ fn an_encrypted_documents_copy_stays_encrypted() {
     let locked = open(sample(100), None).to_bytes(&SaveOptions { mode: SaveMode::Rewrite, encrypt: Some(e), ..Default::default() }).unwrap();
     let doc = open(locked, Some("pw"));
     let to = tmp.path("reduced.pdf");
-    let r = compress::reduce(&doc, Level::Balanced, &to).unwrap();
+    let r = compress::reduce(&doc, Level::Balanced, &to, &go()).unwrap();
     assert_eq!(r.images, 1, "the image wasn't read with the password");
     assert!(Document::open_with_password(&to, None).is_err(), "the copy opens without the password");
     let d = Document::open_with_password(&to, Some("pw")).unwrap();
@@ -119,10 +124,10 @@ fn an_encrypted_documents_copy_stays_encrypted() {
 fn a_copy_that_isnt_smaller_says_so() {
     let tmp = Tmp::new("reduce-not-smaller");
     let (first, second) = (tmp.path("first.pdf"), tmp.path("second.pdf"));
-    let r = compress::reduce(&open(sample(400), None), Level::Smallest, &first).unwrap();
+    let r = compress::reduce(&open(sample(400), None), Level::Smallest, &first, &go()).unwrap();
     assert!(r.smaller() && r.percent_smaller() > 0.0, "{r:?}");
     // Reduced already: nothing more to take out.
-    let again = compress::reduce(&open(std::fs::read(&first).unwrap(), None), Level::Smallest, &second).unwrap();
+    let again = compress::reduce(&open(std::fs::read(&first).unwrap(), None), Level::Smallest, &second, &go()).unwrap();
     assert_eq!(again.before, r.after);
     assert!(!again.smaller(), "{again:?}");
 }
@@ -144,9 +149,22 @@ fn a_colour_keyed_image_stays_see_through() {
     let a = pixels(&Document::from_bytes(original.clone(), None).unwrap());
     let doc = open(original, None);
     for level in [Level::Balanced, Level::Smallest] {
-        let b = pixels(&Document::from_bytes(compress::reduce_to_bytes(&doc, level).unwrap().0, None).unwrap());
+        let b = pixels(&Document::from_bytes(compress::reduce_to_bytes(&doc, level, &go()).unwrap().0, None).unwrap());
         let black = a[0].chunks(4).zip(b[0].chunks(4)).filter(|(p, q)| p[2] > 150 && q[..3].iter().all(|&c| c < 60)).count();
         assert_eq!(black, 0, "{level:?}: {black} pixels of the page drawn black");
     }
 }
 
+#[test]
+fn a_cancelled_reduce_leaves_nothing() {
+    let tmp = Tmp::new("reduce-cancelled");
+    let to = tmp.path("reduced.pdf");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let doc = open(sample(400), None);
+    for level in Level::ALL {
+        assert!(matches!(compress::reduce(&doc, level, &to, &cancel), Err(compress::Failed::Cancelled)), "{level:?}");
+        assert!(!to.exists(), "{level:?} left a copy");
+        assert!(matches!(compress::reduce_to_bytes(&doc, level, &cancel), Err(compress::Failed::Cancelled)), "{level:?} in memory");
+    }
+}

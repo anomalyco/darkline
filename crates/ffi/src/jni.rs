@@ -131,6 +131,8 @@
 //!     // report: [incremental, bytes]
 //!     external fun editSave(edit: Long, fd: Int, report: LongArray?): Int
 //!     external fun editSaveAs(edit: Long, path: String?, fd: Int, key: String?, report: LongArray?): Int
+//!     external fun editReduce(edit: Long, level: Int, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
+//!     external fun editSignatures(edit: Long): Int
 //!     // Forms and signatures (edit/forms.rs)
 //!     external fun editFormFields(edit: Long, page: Int): Long   // fieldsItems, fieldsOptions, fieldsStrings, fieldsFree
 //!     external fun fieldsItems(fields: Long): ByteBuffer     // ReaderField records
@@ -1147,11 +1149,15 @@ extern "system" fn edit_save_as(env: *mut JNIEnv, _: jclass, e: jlong, path: jst
     })
 }
 
-extern "system" fn edit_reduce(env: *mut JNIEnv, _: jclass, e: jlong, level: jint, path: jstring, fd: jint, report: jlongArray) -> jint {
+extern "system" fn edit_signatures(_: *mut JNIEnv, _: jclass, e: jlong) -> jint {
+    guard(0, || unsafe { reader_edit_signatures(ed(e)) as jint })
+}
+
+extern "system" fn edit_reduce(env: *mut JNIEnv, _: jclass, e: jlong, level: jint, path: jstring, fd: jint, cancel: jlong, report: jlongArray) -> jint {
     guard(ReaderStatus::Internal as jint, || unsafe {
         let p = opt_c(env, path);
         let mut r = ReaderReduceReport::default();
-        let st = reader_edit_reduce(ed(e), level as u32, opt_ptr(&p), fd, &mut r);
+        let st = reader_edit_reduce(ed(e), level as u32, opt_ptr(&p), fd, cancel as *const ReaderCancel, &mut r);
         set_longs(env, report, &[r.before as jlong, r.after as jlong, r.smaller as jlong, r.images as jlong]);
         status(st)
     })
@@ -2176,7 +2182,8 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"editDeleteAnnots", c"(JI[J)I", edit_delete_annots as *mut c_void),
             method(c"editSave", c"(JI[J)I", edit_save as *mut c_void),
             method(c"editSaveAs", c"(JLjava/lang/String;ILjava/lang/String;[J)I", edit_save_as as *mut c_void),
-            method(c"editReduce", c"(JILjava/lang/String;I[J)I", edit_reduce as *mut c_void),
+            method(c"editReduce", c"(JILjava/lang/String;IJ[J)I", edit_reduce as *mut c_void),
+            method(c"editSignatures", c"(J)I", edit_signatures as *mut c_void),
             method(c"editFormFields", c"(JI)J", edit_form_fields as *mut c_void),
             method(c"fieldsItems", c"(J)Ljava/nio/ByteBuffer;", fields_items as *mut c_void),
             method(c"fieldsOptions", c"(J)Ljava/nio/ByteBuffer;", fields_options as *mut c_void),

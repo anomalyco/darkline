@@ -1229,22 +1229,27 @@ pub unsafe extern "C" fn reader_edit_moved(edit: *mut ReaderEdit, path: *const c
 /// to have every page (READER_STATUS_INVALID_PDF, nothing at `path`, when it doesn't). The sizes
 /// in `report` (may be null), and whether it's smaller: when not, offer no save. The session's
 /// document doesn't change, and the session isn't held while it works (seconds for a big book of
-/// scans): run it off the main thread, edits and saves go on meanwhile.
+/// scans): run it off the main thread, edits and saves go on meanwhile. `cancel` (may be null)
+/// stops it between batches of pages and before the write (READER_STATUS_CANCELLED, nothing at
+/// `path`): when another level is picked, or the sheet closes. The write itself runs to its end.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn reader_edit_reduce(edit: *const ReaderEdit, level: u32, path: *const c_char, fd: c_int, report: *mut ReaderReduceReport) -> ReaderStatus {
+pub unsafe extern "C" fn reader_edit_reduce(edit: *const ReaderEdit, level: u32, path: *const c_char, fd: c_int, cancel: *const ReaderCancel, report: *mut ReaderReduceReport) -> ReaderStatus {
     use reader_ops::edit::compress::{self, Failed, Level};
     call(|| unsafe {
+        // The apps' three levels; the CLI's own isn't theirs.
         let level = *Level::ALL.get(level as usize).ok_or_else(|| bad("no such level"))?;
         let path = text_arg(path, "the path")?.map(PathBuf::from);
+        let cancel = crate::token(cancel);
         let doc = session(edit, std::ptr::null_mut(), |s| Ok(s.doc.clone()))?;
         let failed = |f: Failed| match f {
             Failed::Write(e) => Fail::from(e),
+            Failed::Cancelled => Fail(ReaderStatus::Cancelled, f.to_string()),
             f => Fail(ReaderStatus::InvalidPdf, f.to_string()),
         };
         let r = match path {
-            Some(p) => compress::reduce(&doc, level, &p).map_err(failed)?,
+            Some(p) => compress::reduce(&doc, level, &p, &cancel).map_err(failed)?,
             None => {
-                let (bytes, r) = compress::reduce_to_bytes(&doc, level).map_err(failed)?;
+                let (bytes, r) = compress::reduce_to_bytes(&doc, level, &cancel).map_err(failed)?;
                 crate::scan::write_fd(fd, &bytes)?;
                 r
             }

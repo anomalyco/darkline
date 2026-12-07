@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 35
+    const val ABI = 36
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -220,6 +220,10 @@ object Native {
     /** fd -1: the path it was opened from; else a descriptor open read-write on the same file. report: [incremental, bytes, kept_text]. */
     external fun editSave(edit: Long, fd: Int, report: LongArray?): Int
     external fun editSaveAs(edit: Long, path: String?, fd: Int, key: String?, report: LongArray?): Int
+    /** Reduce file size at a level (0 lossless, 1 balanced, 2 smallest) to path, or fd with path null; cancel 0 or from cancelNew. report: [before, after, smaller (0/1), images]. */
+    external fun editReduce(edit: Long, level: Int, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
+    /** How many digital signatures the document has (0: not signed); a reduced copy has none. */
+    external fun editSignatures(edit: Long): Int
 
     // Forms and signatures (crates/ffi/src/edit/forms.rs), through the edit session.
     /** A page's form fields, a record per widget: fieldsItems, fieldsOptions, fieldsStrings, fieldsFree. */

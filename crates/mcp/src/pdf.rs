@@ -1268,7 +1268,7 @@ impl Run<'_> {
                 let to = self.new_file(op)?;
                 let name = self.str("level").unwrap_or("lossless");
                 let level = edit::compress::Level::from_name(name).ok_or_else(|| format!("no level {name}: lossless, balanced or smallest"))?;
-                let r = edit::compress::reduce(self.d, level, &to).map_err(|e| e.to_string())?;
+                let r = edit::compress::reduce(self.d, level, &to, &reader_core::CancelToken::new()).map_err(|e| e.to_string())?;
                 Ok(json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images}))
             }
             "encrypt" | "decrypt" => {

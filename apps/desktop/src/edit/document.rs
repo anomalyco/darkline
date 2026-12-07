@@ -43,6 +43,8 @@ pub struct State {
     /// Reduce File Size: 0 lossless, 1 images to 150 dpi, 2 images to 72 dpi.
     pub level: usize,
     job: u64,
+    /// Stops the copy under way: another level picked, or the dialog closed.
+    cancel: Option<reader_core::CancelToken>,
     rx: Option<Receiver<(u64, Result<Compressed, String>)>>,
     pub result: Option<Result<Compressed, String>>,
     pub pw: TextEdit,
@@ -173,6 +175,9 @@ fn close(s: &mut App) {
     let st = &mut s.edit.dc;
     st.open = None;
     st.job += 1;
+    if let Some(c) = st.cancel.take() {
+        c.cancel();
+    }
     st.result = None;
     st.pw = TextEdit::new("");
     st.pw2 = TextEdit::new("");
@@ -194,11 +199,15 @@ fn start_compress(s: &mut App) {
     st.job += 1;
     st.result = None;
     let job = st.job;
+    let cancel = reader_core::CancelToken::new();
+    if let Some(old) = st.cancel.replace(cancel.clone()) {
+        old.cancel();
+    }
     let (tx, rx) = channel();
     st.rx = Some(rx);
     crate::background::spawn("compress", move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Edit);
-            let r = compress(doc, &path, level, job);
+            let r = compress(doc, &path, level, job, &cancel);
             let _ = tx.send((job, r));
             crate::boot::wake();
         })
@@ -206,12 +215,14 @@ fn start_compress(s: &mut App) {
 }
 
 /// Write `doc` reduced to a file beside `path`, checked to open with every page.
-fn compress(doc: EditDoc, path: &Path, level: usize, job: u64) -> Result<Compressed, String> {
+fn compress(doc: EditDoc, path: &Path, level: usize, job: u64, cancel: &reader_core::CancelToken) -> Result<Compressed, String> {
     use edit::compress::Failed;
     // A random name beside the file (the save renames over it): nothing can be planted there ahead.
     let temp = crate::files::temp_beside(path, &format!("compress{job}"));
-    match crate::files::reduce(&doc, edit::compress::Level::ALL[level], &temp) {
+    match crate::files::reduce(&doc, edit::compress::Level::ALL[level], &temp, cancel) {
         Ok(reduced) => Ok(Compressed { temp, reduced }),
+        // Only for a job no longer wanted: poll drops its result.
+        Err(Failed::Cancelled) => Err(String::new()),
         Err(Failed::Write(e)) => Err(e.to_string()),
         Err(Failed::DoesntOpen(e)) => Err(t::result_doesnt_open(e)),
         Err(Failed::PageCount { got, want }) => Err(t::result_page_count(got as u64, want)),

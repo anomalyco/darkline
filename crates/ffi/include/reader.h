@@ -33,7 +33,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 35
+#define READER_ABI_VERSION 36
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -2006,12 +2006,15 @@ enum ReaderStatus reader_edit_moved(struct ReaderEdit *edit, const char *path);
  * to have every page (READER_STATUS_INVALID_PDF, nothing at `path`, when it doesn't). The sizes
  * in `report` (may be null), and whether it's smaller: when not, offer no save. The session's
  * document doesn't change, and the session isn't held while it works (seconds for a big book of
- * scans): run it off the main thread, edits and saves go on meanwhile.
+ * scans): run it off the main thread, edits and saves go on meanwhile. `cancel` (may be null)
+ * stops it between batches of pages and before the write (READER_STATUS_CANCELLED, nothing at
+ * `path`): when another level is picked, or the sheet closes. The write itself runs to its end.
  */
 enum ReaderStatus reader_edit_reduce(const struct ReaderEdit *edit,
                                      uint32_t level,
                                      const char *path,
                                      int fd,
+                                     const struct ReaderCancel *cancel,
                                      struct ReaderReduceReport *report);
 
 /**
@@ -2236,6 +2239,13 @@ void reader_fields_free(struct ReaderFields *fields);
  * keeps the certification in the file (an incremental save, appended after it).
  */
 uint32_t reader_edit_is_certified(const struct ReaderEdit *edit);
+
+/**
+ * How many digital signatures the document has (`EditDoc::signatures`, as the save policy counts
+ * them): 0 when it isn't signed. A save appends an update to keep them, so a rewrite (Reduce file
+ * size) removes them: the apps say so before it, as the desktop does.
+ */
+uint32_t reader_edit_signatures(const struct ReaderEdit *edit);
 
 /**
  * The size in points text widget `widget` shows `text` (UTF-8) at, as its appearance sets it: its

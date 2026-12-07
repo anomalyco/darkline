@@ -92,8 +92,8 @@ pub fn save_doc(doc: &EditDoc, path: &Path, _in_place: bool, o: &SaveOptions) ->
 }
 
 /// `compress::reduce` in memory: the copy reduced, checked, and kept under `to`.
-pub fn reduce(doc: &EditDoc, level: Level, to: &Path) -> std::result::Result<Reduced, Failed> {
-    let (out, r) = reader_ops::edit::compress::reduce_to_bytes(doc, level)?;
+pub fn reduce(doc: &EditDoc, level: Level, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Reduced, Failed> {
+    let (out, r) = reader_ops::edit::compress::reduce_to_bytes(doc, level, cancel)?;
     with(|h| h.files.insert(to.to_path_buf(), Arc::new(out)));
     Ok(r)
 }
