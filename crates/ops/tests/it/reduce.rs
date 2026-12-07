@@ -126,3 +126,27 @@ fn a_copy_that_isnt_smaller_says_so() {
     assert_eq!(again.before, r.after);
     assert!(!again.smaller(), "{again:?}");
 }
+
+/// An image made see-through by a colour key (`/Mask [0 0 0 0 0 0]`: its black isn't drawn)
+/// stays see-through at the lossy levels. Encoded as JPEG it lost its key, and its black corners
+/// covered the page.
+#[test]
+fn a_colour_keyed_image_stays_see_through() {
+    let round = |i: u32| (i % 200).abs_diff(100).pow(2) + (i / 200).abs_diff(100).pow(2) < 90 * 90;
+    let px: Vec<u8> = (0..200 * 200).flat_map(|i| if round(i) { [230, 140, 40] } else { [0, 0, 0] }).collect();
+    let original = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
+        stream("", b"0.2 0.4 0.8 rg 0 0 300 300 re f q 100 0 0 100 100 100 cm /Im1 Do Q"),
+        stream("/Type /XObject /Subtype /Image /Width 200 /Height 200 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [0 0 0 0 0 0]", &px),
+    ]);
+    let a = pixels(&Document::from_bytes(original.clone(), None).unwrap());
+    let doc = open(original, None);
+    for level in [Level::Balanced, Level::Smallest] {
+        let b = pixels(&Document::from_bytes(compress::reduce_to_bytes(&doc, level).unwrap().0, None).unwrap());
+        let black = a[0].chunks(4).zip(b[0].chunks(4)).filter(|(p, q)| p[2] > 150 && q[..3].iter().all(|&c| c < 60)).count();
+        assert_eq!(black, 0, "{level:?}: {black} pixels of the page drawn black");
+    }
+}
+

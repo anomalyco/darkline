@@ -226,7 +226,13 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
         let lossy = i.filters.iter().any(|f| f == "DCTDecode" || f == "JPXDecode");
         if d > max_dpi * 1.1 || !lossy { Some(d) } else { None }
     };
-    let wanted: HashSet<String> = infos.keys().filter(|id| target(id).is_some()).cloned().collect();
+    // A colour key (/Mask as an array: pixels of those colours aren't drawn) doesn't survive JPEG's
+    // loss, and dropped, what it hid is drawn: such an image stays as it is.
+    let keyed = |id: &str| {
+        let r = id.split_once(' ').and_then(|(n, g)| Some(Ref { src: 0, num: n.parse().ok()?, gn: g.parse().ok()? }));
+        r.and_then(|r| doc.get_dict(r)).and_then(|d| d.get(b"Mask").map(|m| doc.resolve(m).as_array().is_some())).unwrap_or(false)
+    };
+    let wanted: HashSet<String> = infos.keys().filter(|id| target(id).is_some() && !keyed(id)).cloned().collect();
     if wanted.is_empty() {
         return Ok((0, 0));
     }
