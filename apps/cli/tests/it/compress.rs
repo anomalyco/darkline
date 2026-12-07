@@ -86,3 +86,29 @@ fn a_file_that_cant_shrink_is_written_unchanged() {
     }
 }
 
+/// A signed input is said to be signed, at every level and in place: a copy is a rewrite, so the
+/// signatures it carries no longer hold. The copy still has the signature field with its value, so
+/// nothing in the file itself says the signature went stale — which is why the warning has to.
+#[test]
+fn a_signed_input_is_told_it_loses_its_signatures() {
+    let d = tmp("compress-signed");
+    let f = signed_fixture(&d);
+    assert!(json(&["forms", s(&f)])["signatures_exist"].as_bool().unwrap(), "the fixture isn't signed");
+    let said = |r: &Value| r["warnings"].to_string().contains("signed");
+    for (level, flags) in LEVELS {
+        let out = d.join(format!("{level}.pdf"));
+        let r = compress(&f, &out, flags);
+        assert!(said(&r), "{level}: nothing said about the signatures: {r}");
+        // Still looks signed, and the copy is a copy of the document: every page is there.
+        assert!(json(&["forms", s(&out)])["signatures_exist"].as_bool().unwrap(), "{level}: the copy lost the field");
+        assert_eq!(json(&["info", s(&out)])["page_count"], 3, "{level}");
+    }
+    assert!(said(&json(&["compress", s(&f), "--in-place"])), "in place: nothing said about the signatures");
+    // Without --json too, where a person reads it.
+    let plain = run(&["compress", s(&signed_fixture(&tmp("compress-signed-plain"))), "-o", s(&d.join("plain.pdf"))]);
+    let out = String::from_utf8_lossy(&plain.stdout).to_string() + &String::from_utf8_lossy(&plain.stderr);
+    assert!(out.contains("signed"), "nothing said about the signatures: {out}");
+    // An unsigned file is not told it's signed.
+    let plainer = compress(&fixture(&d), &d.join("unsigned.pdf"), &[]);
+    assert!(!said(&plainer), "an unsigned file was called signed: {plainer}");
+}
