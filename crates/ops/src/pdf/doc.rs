@@ -6,7 +6,7 @@
 use super::crypt::{EncryptOptions, Encryptor};
 use super::obj::{Data, Dict, Obj, Ref, RefMap, write_obj};
 use super::source::Source;
-use super::write::{PdfWriter, deflate, fixed, stream_dict_bytes};
+use super::write::{PdfWriter, fixed, stream_dict_bytes};
 use crate::edit::ops::Op;
 use reader_core::{Error, ErrorKind, Result};
 use rayon::prelude::*;
@@ -1180,17 +1180,30 @@ fn metadata_must_stay_plain(doc: &EditDoc, o: &SaveOptions, doc_xmp: Option<Ref>
 /// Recompress a stream at `level` if that makes it smaller: Flate streams (predictor data
 /// stays as it is, so DecodeParms holds) and uncompressed ones. `metadata` allows an XMP stream
 /// to be one of them (`metadata_must_stay_plain` and the catalog's own say when it isn't).
+///
+/// An already-Flate stream is inflated a chunk at a time straight into the encoder, so a worker
+/// holds the chunk and the packed result rather than the whole stream's samples. As many streams
+/// are recompressed at once as the machine has cores, and an image's samples are many times its
+/// stored bytes (a 500-page book's are 3.9 MB each, stored as 37 KB): holding them all took
+/// 397 MB of resident memory for an 18.8 MB file, where a plain rewrite of it takes 27 MB.
 fn recompress(d: &Dict, data: &[u8], level: u32, metadata: bool) -> Option<Vec<u8>> {
     if d.is_type(b"Metadata") && !metadata || d.is_type(b"XRef") || d.is_type(b"ObjStm") || data.len() < 64 {
         return None;
     }
-    let plain = match d.get(b"Filter") {
-        None => Cow::Borrowed(data),
-        Some(Obj::Name(n)) if n == b"FlateDecode" || n == b"Fl" => Cow::Owned(inflate(data)?),
-        Some(Obj::Array(a)) if a.len() == 1 && matches!(a[0].as_name(), Some(b"FlateDecode")) => Cow::Owned(inflate(data)?),
+    let flate = match d.get(b"Filter") {
+        None => false,
+        Some(Obj::Name(n)) if n == b"FlateDecode" || n == b"Fl" => true,
+        Some(Obj::Array(a)) if a.len() == 1 && matches!(a[0].as_name(), Some(b"FlateDecode")) => true,
         _ => return None,
     };
-    let packed = deflate(&plain, level);
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(data.len() / 3 + 64), flate2::Compression::new(level.clamp(1, 9)));
+    if flate {
+        // The same cap as reading the whole stream had, against one that inflates without end.
+        std::io::copy(&mut flate2::read::ZlibDecoder::new(data).take(1 << 31), &mut enc).ok()?;
+    } else {
+        enc.write_all(data).ok()?;
+    }
+    let packed = enc.finish().ok()?;
     (packed.len() + 16 < data.len()).then_some(packed)
 }
 

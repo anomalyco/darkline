@@ -227,13 +227,17 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     let none = Mutex::new(HashSet::new());
     let mut dpi: HashMap<String, f32> = HashMap::new();
     let mut infos = HashMap::new();
+    // The page each image is first drawn on: pass 2 decodes it there and skips it after, so that
+    // is the page whose batch has to make room for it.
+    let mut first: HashMap<String, usize> = HashMap::new();
     for chunk in pages.chunks(256) {
         stop()?;
-        for r in par_map(chunk, threads, |&p| insp.page_images(p, None, &none)) {
+        for (&page, r) in chunk.iter().zip(par_map(chunk, threads, |&p| insp.page_images(p, None, &none))) {
             let r = r?;
             for pl in r.placements {
                 let d = dpi.entry(pl.image.clone()).or_insert(0.0);
                 *d = d.max(pl.dpi[0].max(pl.dpi[1]));
+                first.entry(pl.image).or_insert(page);
             }
             for i in r.images {
                 infos.insert(i.id.clone(), i);
@@ -270,32 +274,44 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     let _cleanup = Cleanup(spill_path.clone());
     let mut placed: Vec<(Ref, u32, u32, bool, u64, usize, i64)> = Vec::new();
     let mut off = 0u64;
-    // Decoded pixels are big (a 300 dpi page is ~25 MB): at most 8 pages are decoded at once.
-    let batch = crate::util::threads_or_default(threads).min(8);
-    for chunk in pages.chunks(batch) {
+    // (image, width, height, gray, JPEG bytes)
+    type Jpeg = (Ref, u32, u32, bool, Vec<u8>);
+    // One page's images decoded, then re-encoded and dropped before the next page is read, so the
+    // peak holds only the pages in flight. The pixels an image costs while it is decoded are far
+    // more than it weighs stored: a JPEG 2000 image is wavelet coefficients at 32 bits a sample
+    // before it is pixels at 8 (an archive scan's 1823 x 2944 foreground, 17 KB stored, measured
+    // at ~125 MB a page), so what a batch may hold is counted in decoded bytes, not pages.
+    let one = |p: &usize| -> Result<Vec<Jpeg>> {
+        let p = *p;
+        let px = insp.page_images(p, Some(ExtractMode::Decoded), &skip)?.pixels;
+        Ok(px
+            .into_iter()
+            .filter_map(|(id, px)| {
+                let PixelData::Raw { width, height, channels, data } = px else { return None };
+                let d = target(&id)?;
+                let k = if d > max_dpi { max_dpi / d } else { 1.0 };
+                let (nw, nh) = (((width as f32 * k).round() as u32).max(1), ((height as f32 * k).round() as u32).max(1));
+                let ch = channels as usize;
+                let gray = ch <= 2;
+                // Three channels are already what the encoder takes: the pixels move, not a copy.
+                let color: Vec<u8> = match ch {
+                    2 => data.as_chunks::<2>().0.iter().map(|c| c[0]).collect(),
+                    4 => data.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect(),
+                    _ => data,
+                };
+                let cc = if gray { 1 } else { 3 };
+                let small = if (nw, nh) != (width, height) { downsample(&color, width, height, cc, nw, nh) } else { color };
+                let mut jpeg = Vec::new();
+                jpeg_encoder::Encoder::new(&mut jpeg, quality.clamp(1, 100)).encode(&small, nw.min(65535) as u16, nh.min(65535) as u16, if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb }).ok()?;
+                let (n, gn) = id.split_once(' ')?;
+                Some((Ref { src: 0, num: n.parse().ok()?, gn: gn.parse().ok()? }, nw, nh, gray, jpeg))
+            })
+            .collect())
+    };
+    let at_once = crate::util::threads_or_default(threads).min(8);
+    for chunk in decode_batches(&pages, &first, &wanted, &infos, at_once) {
         stop()?;
-        let decoded: Vec<(String, PixelData)> = par_map(chunk, batch, |&p| insp.page_images(p, Some(ExtractMode::Decoded), &skip).map(|r| r.pixels)).into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
-        // (image, width, height, gray, JPEG bytes)
-        type Jpeg = (Ref, u32, u32, bool, Vec<u8>);
-        let encoded: Vec<Option<Jpeg>> = par_map(&decoded, batch, |(id, px)| {
-            let PixelData::Raw { width, height, channels, data } = px else { return None };
-            let d = target(id)?;
-            let k = if d > max_dpi { max_dpi / d } else { 1.0 };
-            let (nw, nh) = (((*width as f32 * k).round() as u32).max(1), ((*height as f32 * k).round() as u32).max(1));
-            let ch = *channels as usize;
-            let gray = ch <= 2;
-            let color: Vec<u8> = match ch {
-                2 => data.as_chunks::<2>().0.iter().map(|c| c[0]).collect(),
-                4 => data.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect(),
-                _ => data.clone(),
-            };
-            let cc = if gray { 1 } else { 3 };
-            let small = if (nw, nh) != (*width, *height) { downsample(&color, *width, *height, cc, nw, nh) } else { color };
-            let mut jpeg = Vec::new();
-            jpeg_encoder::Encoder::new(&mut jpeg, quality.clamp(1, 100)).encode(&small, nw.min(65535) as u16, nh.min(65535) as u16, if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb }).ok()?;
-            let (n, gn) = id.split_once(' ')?;
-            Some((Ref { src: 0, num: n.parse().ok()?, gn: gn.parse().ok()? }, nw, nh, gray, jpeg))
-        });
+        let encoded: Vec<Vec<Jpeg>> = par_map(&chunk, at_once, |p| one(p)).into_iter().collect::<Result<Vec<_>>>()?;
         // The image data just decoded was read through the map: give those pages back.
         bytes.release_all();
         for (r, w, h, gray, jpeg) in encoded.into_iter().flatten() {
@@ -318,6 +334,48 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     let n = list.len();
     doc.apply(Op::ReplaceImages(list))?;
     Ok((n, saved))
+}
+
+/// What decoding an image is expected to cost in memory, in bytes: its pixels as the interpreter
+/// hands them over (at most four channels), and what the decoder holds while it works. JPEG 2000
+/// is the dear one, keeping a 32-bit coefficient per sample, so five times the pixels; the others
+/// hold about one copy besides the result.
+fn decode_cost(i: &crate::inspect::ImageInfo) -> u64 {
+    let px = i.width as u64 * i.height as u64 * 4;
+    px * if i.filters.iter().any(|f| f == "JPXDecode") { 5 } else { 2 }
+}
+
+/// How much a batch of pages may be expected to decode at once. 256 MB holds eight ordinary pages
+/// and two of an archive scan whose foreground is a 5.4-megapixel JPEG 2000 image a page; the old
+/// eight of those peaked at 1,018 MB of resident memory for a 2.1 MB file.
+const DECODE_BUDGET: u64 = 256 << 20;
+
+/// `pages` split into batches of at most `at_once`, each expected to decode at most
+/// `DECODE_BUDGET`: an image counts on the page it is first drawn on, since that is where it is
+/// decoded, and a page that costs more than the budget on its own is a batch by itself.
+fn decode_batches(pages: &[usize], first: &HashMap<String, usize>, wanted: &HashSet<String>, infos: &HashMap<String, crate::inspect::ImageInfo>, at_once: usize) -> Vec<Vec<usize>> {
+    let mut cost = HashMap::new();
+    for id in wanted {
+        if let (Some(&p), Some(i)) = (first.get(id), infos.get(id)) {
+            *cost.entry(p).or_insert(0u64) += decode_cost(i);
+        }
+    }
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut batch: Vec<usize> = Vec::new();
+    let mut held = 0u64;
+    for &p in pages {
+        let c = cost.get(&p).copied().unwrap_or(0);
+        if !batch.is_empty() && (batch.len() >= at_once || held + c > DECODE_BUDGET) {
+            out.push(std::mem::take(&mut batch));
+            held = 0;
+        }
+        batch.push(p);
+        held += c;
+    }
+    if !batch.is_empty() {
+        out.push(batch);
+    }
+    out
 }
 
 /// Removes a temporary file when dropped (the spill file is mapped, so it goes after saving).
