@@ -1,9 +1,11 @@
 // Regenerates the app icon's files from the SVGs beside this script: png/icon-<N>.png (Linux's
 // hicolor icons and window icon, About, the browser build's favicon), icon.icns (with macOS's
 // iconutil), icon.ico (Windows: the executable and the installer), png/apple-touch-icon.png and
-// iOS's app icon in its three appearances. The stroke on washi: icon.svg, one ink stroke on the tile,
-// is drawn at 64 px and up; icon-small.svg, the stroke thickened, below that; icon-bleed.svg is it
-// edge to edge (iOS masks the square itself) and icon-mono.svg the stroke alone (iOS's tinted icons).
+// iOS's app icon in its three appearances. The stroke on mint: icon.svg, one ink stroke moulded on
+// the tile, is drawn at 64 px and up; icon-small.svg, the stroke flat and thickened on the same tile,
+// below that; icon-bleed.svg is it edge to edge (iOS masks the square itself), icon-dark-bleed.svg
+// that at night (the stroke in mint on a dark tile) and icon-mono.svg the stroke alone (iOS's
+// tinted icons).
 // Android's adaptive icon is the same stroke as vectors (apps/android/.../ic_launcher_*.xml).
 // Every build takes its icon from these files. On a Mac: bun install && bun run generate.ts, then
 // commit what changed.
@@ -16,7 +18,7 @@ import { deflateSync } from "node:zlib"
 const dir = import.meta.dirname
 const SIZES = [16, 20, 24, 32, 36, 48, 64, 128, 256, 512, 1024]
 
-/** The SVG drawn for size px: the glossy drawing's highlights and glow blur below 64 px. */
+/** The SVG drawn for size px: the moulded drawing's side face, highlight and shadow blur below 64 px. */
 const source = (size: number) => (size < 64 ? "icon-small.svg" : "icon.svg")
 const render = async (file: string, size: number) => new Resvg(await Bun.file(join(dir, file)).text(), { fitTo: { mode: "width", value: size } }).render().asPng()
 const png = new Map<number, Uint8Array>()
@@ -82,12 +84,12 @@ const opaque = async (file: string, size: number, background: string) => {
 }
 
 // iOS (apps/ios/Sources/Assets.xcassets/AppIcon.appiconset): one 1024 px square per appearance.
-// Dark is the same glossy tile, already dark; tinted is the one-colour drawing on black, which
+// Dark is the stroke in mint on the night tile; tinted is the one-colour drawing on black, which
 // iOS reads as grey levels to tint.
 const ios = join(dir, "../../../ios/Sources/Assets.xcassets/AppIcon.appiconset")
-await Bun.write(join(ios, "icon-1024.png"), await opaque("icon-bleed.svg", 1024, "#080706"))
-await Bun.write(join(ios, "icon-1024-dark.png"), await opaque("icon-bleed.svg", 1024, "#080706"))
+await Bun.write(join(ios, "icon-1024.png"), await opaque("icon-bleed.svg", 1024, "#92d4c1"))
+await Bun.write(join(ios, "icon-1024-dark.png"), await opaque("icon-dark-bleed.svg", 1024, "#17151d"))
 await Bun.write(join(ios, "icon-1024-tinted.png"), await opaque("icon-mono.svg", 1024, "#000000"))
 // The browser build's home-screen icon (scripts/web.sh): iOS rounds the square itself.
-await Bun.write(join(dir, "png", "apple-touch-icon.png"), await opaque("icon-bleed.svg", 180, "#080706"))
+await Bun.write(join(dir, "png", "apple-touch-icon.png"), await opaque("icon-bleed.svg", 180, "#92d4c1"))
 console.log("Regenerated png/, icon.icns, icon.ico and iOS's app icon.")
