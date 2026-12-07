@@ -111,6 +111,53 @@ final class Editing: @unchecked Sendable {
         }
     }
 
+    /// Reduced copies are made one at a time, off the edits' queue: a big scan's take seconds and
+    /// memory, and edits go on meanwhile.
+    private static let reducing = DispatchQueue(label: "reduce", qos: .userInitiated)
+
+    /// The document as edited reduced at `level` into `url` (DocumentEdit.reduce), stoppable with
+    /// `cancel`; `done` on the main thread.
+    func reduce(level: UInt32, to url: URL, cancel: Cancel, done: @escaping @MainActor (Result<DocumentEdit.Reduced, Error>) -> Void) {
+        queue.async {
+            let begun = Result { try self.begin() }
+            Self.reducing.async {
+                let r = begun.flatMap { e in Result { try e.reduce(level: level, to: url, cancel: cancel) } }
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(r) } }
+            }
+        }
+    }
+
+    /// How many digital signatures the document has, once the session is open (0: none, or no
+    /// session yet); read on the edits' queue, `done` on the main thread.
+    func signatures(done: @escaping @MainActor (Int) -> Void) {
+        run({ $0.signatures }) { r in done((try? r.get()) ?? 0) }
+    }
+
+    /// The file where it is replaced by `copy` (a reduced copy, the edits in it), coordinated as a
+    /// save is: put beside it, then renamed over it, so a failure leaves it as it was. The session's
+    /// edits are dropped then (they're in the file), its journal too. `done` on the main thread,
+    /// with the failure if there was one.
+    func replace(with copy: URL, done: @escaping @MainActor (Error?) -> Void) {
+        queue.async {
+            var failure: Error?
+            var coordinated: NSError?
+            let url = self.url
+            NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinated) { target in
+                let beside = target.deletingLastPathComponent().appending(path: ".\(target.lastPathComponent).reduced-\(UUID().uuidString)")
+                do {
+                    try FileManager.default.copyItem(at: copy, to: beside)
+                    guard Darwin.rename(beside.path, target.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+                } catch {
+                    try? FileManager.default.removeItem(at: beside)
+                    failure = error
+                }
+            }
+            if failure == nil, let coordinated { failure = coordinated }
+            if failure == nil, let e = self.editor { _ = try? e.discard() }
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(failure) } }
+        }
+    }
+
     /// The file can't be written where it is (a read-only folder, another app's copy).
     var readOnly: Bool {
         !FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path) || !FileManager.default.isWritableFile(atPath: url.path)

@@ -671,6 +671,33 @@ final class DocumentEdit: @unchecked Sendable {
         guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
     }
 
+    /// A smaller copy (Reduce file size): the file's size now and the copy's, in bytes, whether
+    /// the copy is smaller (when it isn't there's nothing worth saving), how many images were replaced.
+    struct Reduced: Sendable {
+        let before: Int64
+        let after: Int64
+        let smaller: Bool
+        let images: Int
+
+        /// How much smaller, in percent of the file's size.
+        var percent: Double { 100 - Double(after) * 100 / Double(max(before, 1)) }
+    }
+
+    /// The document as edited reduced at `level` (READER_REDUCE_*) and written whole to `url`,
+    /// checked to open with every page. Seconds for a big scan: the core holds the session only to
+    /// copy it, so edits go on meanwhile. `cancel` stops it between batches of pages (the write
+    /// itself runs to its end), leaving nothing at `url`.
+    func reduce(level: UInt32, to url: URL, cancel: Cancel) throws -> Reduced {
+        var r = ReaderReduceReport()
+        let status = url.withUnsafeFileSystemRepresentation { reader_edit_reduce(handle, level, $0, -1, cancel.handle, &r) }
+        guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
+        return Reduced(before: Int64(r.before), after: Int64(r.after), smaller: r.smaller != 0, images: Int(r.images))
+    }
+
+    /// How many digital signatures the document has (0: not signed). A reduced copy is a rewrite,
+    /// so it has none: the Reduce file size sheet says so.
+    var signatures: Int { Int(reader_edit_signatures(handle)) }
+
     /// Saves the document as edited to a new file at `url`; the session goes on from it.
     func save(as url: URL) throws -> State {
         var report = ReaderSaveReport(), s = ReaderEditState()

@@ -113,6 +113,7 @@ extension ReaderSession {
         add("go-to-page", Strings.goToPage, "arrow.turn.down.right") { self.goToShown = true }
         add("copy-page-text", Strings.copyPageText, "doc.on.doc") { self.copyPageText() }
         add("print", Strings.printDialog, "printer") { self.print() }
+        if editing != nil { add("reduce", Strings.reduceFileSize, "arrow.down.right.and.arrow.up.left") { self.beginReducing() } }
         return all
     }
 

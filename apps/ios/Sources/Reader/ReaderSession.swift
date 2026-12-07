@@ -273,6 +273,8 @@ final class ReaderSession: Hashable, Identifiable {
     var saveFailure: SaveFailure?
     /// A copy written with the edits, for the reader to put somewhere.
     var copyToPlace: URL?
+    /// Reduce file size's sheet, while it's open.
+    var reducing: ReduceModel?
     /// Opens another file in this window (a copy just placed).
     @ObservationIgnored var onReopen: ((URL) -> Void)?
     /// Opens the camera scanner for pages after the one in view.

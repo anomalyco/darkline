@@ -237,6 +237,7 @@ struct ReaderScreen: View {
         // Share's export: its progress over the reader (the Export sheet's is in its button).
         .overlay { if let job = session.exporting, !job.toFiles { ExportProgress(job: job) { session.cancelExport() } } }
         .sheet(isPresented: $exportShown) { ExportSheet(session: session) }
+        .sheet(item: $session.reducing) { ReduceSheet(model: $0, folder: session.revealable ? session.url.deletingLastPathComponent() : nil) }
         // Share on the phone (the iPad's is a popover by its button).
         .sheet(isPresented: Binding(get: { !regular && session.shareShown }, set: { session.shareShown = $0 })) {
             ShareFile(url: session.url, activities: session.shareActivities) { session.shareShown = false }
@@ -341,6 +342,10 @@ struct ReaderScreen: View {
                     Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
                 }
                 Button(Strings.printDialog, systemImage: "printer") { session.print() }
+                if session.editing != nil {
+                    Button(Strings.reduceFileSize, systemImage: "arrow.down.right.and.arrow.up.left") { session.beginReducing() }
+                        .accessibilityIdentifier("reduce-open")
+                }
             }
             if let folder = session.folderName, session.revealable {
                 Section(Strings.inFolder(folder)) {
@@ -370,6 +375,7 @@ struct ReaderScreen: View {
         } label: {
             Label(Strings.more, systemImage: "ellipsis")
         }
+        .accessibilityIdentifier("more")
         .menuOrder(.fixed)
     }
 }
