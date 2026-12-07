@@ -905,10 +905,10 @@ mod tests {
         assert_eq!(built("rescan-pages"), cfg!(feature = "scanner"));
     }
 
-    /// Replace… is the find bar's own, in every build: it went from the browser's with the agents,
-    /// whose document tools it ran on, though nothing of it is theirs.
+    /// Replace… is the find bar's own and needs nothing a build may leave out: it went from the
+    /// browser's with the agents, whose document tools it ran on, though nothing of it is theirs.
     #[test]
     fn replace_is_in_a_build_without_agents() {
-        assert!(by_id("replace").is_some());
+        assert!(by_id("replace").is_some_and(|c| c.needs.is_none()));
     }
 }

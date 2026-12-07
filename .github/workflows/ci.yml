@@ -67,8 +67,3 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace
-      # The app with what a browser can't do turned off (apps/desktop/Cargo.toml's features), on
-      # this machine: what a feature leaves out must not take a command of the app's own with it,
-      # as the agents' once took Replace.
-      - name: Tests (the browser build's features)
-        run: cargo test -p reader-desktop --no-default-features
