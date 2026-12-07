@@ -3,6 +3,7 @@
 use crate::app::App;
 use reader_core::{Document, Result};
 use reader_ops::Bytes;
+use reader_ops::edit::compress::{Failed, Level, Reduced};
 use reader_ops::edit::{EditDoc, SaveOptions, SaveReport};
 use rune::{El, FileDialogOptions, Tx};
 use std::path::{Path, PathBuf};
@@ -19,11 +20,6 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
-/// The file's size, where it can be told.
-pub fn len(path: &Path) -> Option<u64> {
-    std::fs::metadata(path).ok().map(|m| m.len())
-}
-
 pub fn bytes(path: &Path) -> Result<Bytes> {
     Bytes::open(path)
 }
@@ -35,6 +31,11 @@ pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
 /// `EditDoc::save`: written beside `path`, read back, renamed over it.
 pub fn save_doc(doc: &EditDoc, path: &Path, in_place: bool, o: &SaveOptions) -> Result<SaveReport> {
     doc.save(path, in_place, o)
+}
+
+/// `compress::reduce`: `doc` reduced at `level`, written to `to` and checked.
+pub fn reduce(doc: &EditDoc, level: Level, to: &Path) -> std::result::Result<Reduced, Failed> {
+    reader_ops::edit::compress::reduce(doc, level, to)
 }
 
 pub fn temp_beside(path: &Path, tag: &str) -> PathBuf {

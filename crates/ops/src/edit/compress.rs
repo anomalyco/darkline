@@ -1,18 +1,167 @@
 //! Compression beyond the lossless rewrite (`options`): images drawn above a resolution, or stored
 //! without lossy compression, re-encoded as JPEG. Shared by the CLI's `compress --images` and the app.
+//! Reduce File Size (the desktop, the phones, the agent tools) is `reduce`: a level, a checked copy.
 
 use super::{EditDoc, Op, ReplaceImage};
 use crate::inspect::{ExtractMode, Inspector, PixelData};
 use crate::pdf::{CompressOptions, Data, Obj, Ref, SaveMode, SaveOptions};
 use crate::util::{Bytes, par_map};
-use reader_core::{Error, ErrorKind, Result};
+use reader_core::{Document, Error, ErrorKind, Result};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// How a compressed copy is written: a rewrite with object streams, identical streams merged
 /// and every Flate stream recompressed at level 9. Lossless.
 pub fn options() -> SaveOptions {
     SaveOptions { mode: SaveMode::Rewrite, object_streams: Some(true), compress: Some(CompressOptions { dedupe: true, recompress: true, level: 9 }), ..Default::default() }
+}
+
+/// Reduce File Size's levels, in the order the apps offer them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    /// The lossless rewrite (`options`): every page looks exactly the same.
+    #[default]
+    Lossless,
+    /// Also images finer than 150 dpi scaled down, and saved as JPEG at quality 75.
+    Balanced,
+    /// Also images finer than 72 dpi scaled down, and saved as JPEG at quality 60.
+    Smallest,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::Lossless, Level::Balanced, Level::Smallest];
+
+    /// The resolution images are scaled down to and the JPEG quality they're saved at; none when
+    /// images are left as they are.
+    pub fn images(self) -> Option<(f32, u8)> {
+        match self {
+            Level::Lossless => None,
+            Level::Balanced => Some((150.0, 75)),
+            Level::Smallest => Some((72.0, 60)),
+        }
+    }
+
+    /// Its name in the agent tools' arguments.
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Lossless => "lossless",
+            Level::Balanced => "balanced",
+            Level::Smallest => "smallest",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Level> {
+        Level::ALL.into_iter().find(|l| l.name() == name)
+    }
+}
+
+/// A reduced copy, written and checked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reduced {
+    /// The file's size now, in bytes: the file the document was read from (opened, or last
+    /// saved: a save starts the document again from the file), as Finder or Files shows it.
+    /// Unsaved edits aren't in it; they are in `after`.
+    pub before: u64,
+    /// The copy's size, in bytes.
+    pub after: u64,
+    /// How many images were replaced.
+    pub images: usize,
+}
+
+impl Reduced {
+    /// Whether the copy is smaller than the file: when it isn't, there's nothing worth saving.
+    pub fn smaller(&self) -> bool {
+        self.after < self.before
+    }
+
+    /// How much smaller, in percent of `before` (negative when larger).
+    pub fn percent_smaller(&self) -> f64 {
+        100.0 - self.after as f64 * 100.0 / self.before.max(1) as f64
+    }
+}
+
+/// Why there's no reduced copy.
+#[derive(Debug)]
+pub enum Failed {
+    /// Compressing or writing it failed (an encrypted document's copy that wouldn't be
+    /// encrypted is refused here).
+    Write(Error),
+    /// The copy was written but doesn't open.
+    DoesntOpen(Error),
+    /// The copy opens with `got` pages, not the document's `want`.
+    PageCount { got: usize, want: usize },
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Failed::Write(e) => write!(f, "{e}"),
+            Failed::DoesntOpen(e) => write!(f, "the result doesn't open ({e})"),
+            Failed::PageCount { got, want } => write!(f, "the result has {got} pages, not {want}"),
+        }
+    }
+}
+
+impl From<Failed> for Error {
+    fn from(f: Failed) -> Error {
+        match f {
+            Failed::Write(e) => e,
+            f => Error::new(ErrorKind::InvalidPdf, f.to_string()),
+        }
+    }
+}
+
+/// `doc` (its unsaved edits with it; `doc` itself doesn't change) reduced at `level` and written
+/// whole to `to`, kept encrypted as it is, then opened again and checked: every page there, and
+/// still encrypted when it was. Images are read with the password `doc` was opened with.
+pub fn reduce(doc: &EditDoc, level: Level, to: &Path) -> std::result::Result<Reduced, Failed> {
+    let (copy, images, o) = prepare(doc, level)?;
+    let r = copy.save(to, false, &o).map_err(Failed::Write)?;
+    let checked = check(doc, Document::open_with_password(to, doc.source(0).password()));
+    if checked.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    checked.map(|_| Reduced { before: before(doc), after: r.bytes, images })
+}
+
+/// `reduce` into memory, for a build with no files (the browser's).
+pub fn reduce_to_bytes(doc: &EditDoc, level: Level) -> std::result::Result<(Vec<u8>, Reduced), Failed> {
+    let (copy, images, o) = prepare(doc, level)?;
+    let mut out = Vec::new();
+    copy.save_to(&mut out, &o).map_err(Failed::Write)?;
+    check(doc, Document::from_bytes(out.clone(), doc.source(0).password()))?;
+    let after = out.len() as u64;
+    Ok((out, Reduced { before: before(doc), after, images }))
+}
+
+fn before(doc: &EditDoc) -> u64 {
+    doc.source(0).data().len() as u64
+}
+
+/// A copy of `doc` with its images recompressed for `level`, how many were, and how to save it.
+fn prepare(doc: &EditDoc, level: Level) -> std::result::Result<(EditDoc, usize, SaveOptions), Failed> {
+    let mut copy = doc.clone();
+    let mut images = 0;
+    if let Some((dpi, quality)) = level.images() {
+        let bytes = copy.source(0).bytes.clone();
+        let insp = Inspector::open(bytes.clone(), doc.source(0).password()).map_err(Failed::Write)?;
+        images = recompress_images(&insp, &bytes, &mut copy, dpi, quality, 0).map_err(Failed::Write)?.0;
+    }
+    let mut o = options();
+    o.encrypt = crate::pdf::crypt::kept(copy.source(0)).map_err(Failed::Write)?;
+    Ok((copy, images, o))
+}
+
+fn check(doc: &EditDoc, written: Result<Document>) -> std::result::Result<(), Failed> {
+    let d = written.map_err(Failed::DoesntOpen)?;
+    if d.page_count() != doc.page_count() {
+        return Err(Failed::PageCount { got: d.page_count(), want: doc.page_count() });
+    }
+    if doc.source(0).trailer.encrypted && !d.is_encrypted() {
+        return Err(Failed::Write(Error::new(ErrorKind::Unsupported, "the copy wouldn't be encrypted as the document is")));
+    }
+    Ok(())
 }
 
 fn io(e: std::io::Error) -> Error {

@@ -33,7 +33,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 34
+#define READER_ABI_VERSION 35
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -253,6 +253,17 @@
  * Turned to any angle about its centre (reader_edit_turn_stamp).
  */
 #define READER_ANNOT_TURNABLE 8
+
+/**
+ * Reduce File Size's levels (reader_edit_reduce): the lossless rewrite (every page looks the
+ * same); also images finer than 150 dpi scaled down and saved as JPEG at quality 75; finer than
+ * 72 dpi, at quality 60.
+ */
+#define READER_REDUCE_LOSSLESS 0
+
+#define READER_REDUCE_BALANCED 1
+
+#define READER_REDUCE_SMALLEST 2
 
 /**
  * Why a match wasn't replaced, in kind (ReaderRefusal::kind).
@@ -840,6 +851,18 @@ typedef struct ReaderSaveReport {
    */
   uint32_t kept_text;
 } ReaderSaveReport;
+
+/**
+ * A reduced copy (reader_edit_reduce): the file's size now (the file the session last read:
+ * opened or saved; unsaved edits aren't in it) and the copy's, in bytes; `smaller` 1 when the
+ * copy is smaller (0: nothing worth saving); how many images were replaced.
+ */
+typedef struct ReaderReduceReport {
+  uint64_t before;
+  uint64_t after;
+  uint32_t smaller;
+  uint32_t images;
+} ReaderReduceReport;
 
 /**
  * A run of a page's text: one text showing operator.
@@ -1975,6 +1998,21 @@ enum ReaderStatus reader_edit_save(struct ReaderEdit *edit,
  * a session on a document opened from a path: iOS renames a file in place, then says so here.
  */
 enum ReaderStatus reader_edit_moved(struct ReaderEdit *edit, const char *path);
+
+/**
+ * Reduce File Size: a smaller copy of the document as edited (its unsaved edits with it) at
+ * `level` (READER_REDUCE_*), written whole to `path` (UTF-8), or with `path` null to `fd` (open
+ * for writing, emptied first). Kept encrypted as the document is, then opened again and checked
+ * to have every page (READER_STATUS_INVALID_PDF, nothing at `path`, when it doesn't). The sizes
+ * in `report` (may be null), and whether it's smaller: when not, offer no save. The session's
+ * document doesn't change, and the session isn't held while it works (seconds for a big book of
+ * scans): run it off the main thread, edits and saves go on meanwhile.
+ */
+enum ReaderStatus reader_edit_reduce(const struct ReaderEdit *edit,
+                                     uint32_t level,
+                                     const char *path,
+                                     int fd,
+                                     struct ReaderReduceReport *report);
 
 /**
  * Save the document as edited to a new file: `path` (UTF-8), or with `path` null `fd` (a

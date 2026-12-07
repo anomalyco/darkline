@@ -974,7 +974,7 @@ pub(crate) fn write_fd(fd: i32, bytes: &[u8]) -> Result<(), Fail> {
 }
 
 #[cfg(not(unix))]
-fn write_fd(_: i32, _: &[u8]) -> Result<(), Fail> {
+pub(crate) fn write_fd(_: i32, _: &[u8]) -> Result<(), Fail> {
     Err(Fail(ReaderStatus::Unsupported, "no file descriptors here".into()))
 }
 

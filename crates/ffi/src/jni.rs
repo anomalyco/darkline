@@ -1147,6 +1147,16 @@ extern "system" fn edit_save_as(env: *mut JNIEnv, _: jclass, e: jlong, path: jst
     })
 }
 
+extern "system" fn edit_reduce(env: *mut JNIEnv, _: jclass, e: jlong, level: jint, path: jstring, fd: jint, report: jlongArray) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        let p = opt_c(env, path);
+        let mut r = ReaderReduceReport::default();
+        let st = reader_edit_reduce(ed(e), level as u32, opt_ptr(&p), fd, &mut r);
+        set_longs(env, report, &[r.before as jlong, r.after as jlong, r.smaller as jlong, r.images as jlong]);
+        status(st)
+    })
+}
+
 extern "system" fn edit_form_fields(_: *mut JNIEnv, _: jclass, e: jlong, page: jint) -> jlong {
     guard(0, || unsafe {
         let mut f = ptr::null_mut();
@@ -2166,6 +2176,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"editDeleteAnnots", c"(JI[J)I", edit_delete_annots as *mut c_void),
             method(c"editSave", c"(JI[J)I", edit_save as *mut c_void),
             method(c"editSaveAs", c"(JLjava/lang/String;ILjava/lang/String;[J)I", edit_save_as as *mut c_void),
+            method(c"editReduce", c"(JILjava/lang/String;I[J)I", edit_reduce as *mut c_void),
             method(c"editFormFields", c"(JI)J", edit_form_fields as *mut c_void),
             method(c"fieldsItems", c"(J)Ljava/nio/ByteBuffer;", fields_items as *mut c_void),
             method(c"fieldsOptions", c"(J)Ljava/nio/ByteBuffer;", fields_options as *mut c_void),

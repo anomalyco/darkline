@@ -6,6 +6,7 @@
 use crate::app::App;
 use reader_core::{Document, Error, ErrorKind, Result};
 use reader_ops::Bytes;
+use reader_ops::edit::compress::{Failed, Level, Reduced};
 use reader_ops::edit::{EditDoc, SaveOptions, SaveReport};
 use rune::{El, FileDialogOptions, FileHandle, Tx};
 use std::cell::RefCell;
@@ -58,10 +59,6 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
     String::from_utf8(read(path)?).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-pub fn len(path: &Path) -> Option<u64> {
-    with(|h| h.files.get(path).map(|b| b.len() as u64))
-}
-
 /// Keep `bytes` as a file named `name`; the path that stands for it. A name already held (another
 /// file of that name open) gets a folder of its own, `/2/NAME`, so neither replaces the other.
 pub fn hold(name: &str, bytes: Vec<u8>) -> PathBuf {
@@ -92,6 +89,13 @@ pub fn save_doc(doc: &EditDoc, path: &Path, _in_place: bool, o: &SaveOptions) ->
     let report = SaveReport { bytes: out.len() as u64, ..report };
     with(|h| h.files.insert(path.to_path_buf(), Arc::new(out)));
     Ok(report)
+}
+
+/// `compress::reduce` in memory: the copy reduced, checked, and kept under `to`.
+pub fn reduce(doc: &EditDoc, level: Level, to: &Path) -> std::result::Result<Reduced, Failed> {
+    let (out, r) = reader_ops::edit::compress::reduce_to_bytes(doc, level)?;
+    with(|h| h.files.insert(to.to_path_buf(), Arc::new(out)));
+    Ok(r)
 }
 
 /// A name beside `path` for a save that's checked before it replaces it.

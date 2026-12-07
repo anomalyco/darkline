@@ -1266,23 +1266,10 @@ impl Run<'_> {
         match op {
             "compress" => {
                 let to = self.new_file(op)?;
-                let mut copy = self.d.clone();
-                let (dpi, quality) = match self.str("level").unwrap_or("lossless") {
-                    "lossless" => (0.0, 0),
-                    "balanced" => (150.0, 75),
-                    "smallest" => (72.0, 60),
-                    l => return Err(format!("no level {l}: lossless, balanced or smallest")),
-                };
-                let mut images = 0;
-                if dpi > 0.0 {
-                    let bytes = copy.source(0).bytes.clone();
-                    let insp = reader_ops::inspect::Inspector::open(bytes.clone(), self.host.password().as_deref()).map_err(|e| e.to_string())?;
-                    images = edit::compress::recompress_images(&insp, &bytes, &mut copy, dpi, quality, 0).map_err(|e| e.to_string())?.0;
-                }
-                let mut o = edit::compress::options();
-                o.encrypt = reader_ops::pdf::crypt::kept(copy.source(0)).map_err(|e| e.to_string())?;
-                let r = copy.save(&to, false, &o).map_err(|e| e.to_string())?;
-                Ok(json!({"written": to.display().to_string(), "bytes": r.bytes, "images_recompressed": images}))
+                let name = self.str("level").unwrap_or("lossless");
+                let level = edit::compress::Level::from_name(name).ok_or_else(|| format!("no level {name}: lossless, balanced or smallest"))?;
+                let r = edit::compress::reduce(self.d, level, &to).map_err(|e| e.to_string())?;
+                Ok(json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images}))
             }
             "encrypt" | "decrypt" => {
                 let to = self.new_file(op)?;

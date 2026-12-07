@@ -27,8 +27,7 @@ pub enum Which {
 /// A reduced copy written beside the file, waiting for Save Copy.
 pub struct Compressed {
     temp: PathBuf,
-    pub size: u64,
-    pub images: usize,
+    pub reduced: edit::compress::Reduced,
 }
 
 /// Removed when dropped: cancelled, replaced, or the app quitting with the dialog open.
@@ -189,7 +188,6 @@ fn start_compress(s: &mut App) {
     let level = s.edit.dc.level;
     let Some(tab) = s.tab() else { return };
     let path = tab.path.clone();
-    let pw = password(&path);
     let Some(ed) = super::editor(s) else { return };
     let doc = ed.doc.clone();
     let st = &mut s.edit.dc;
@@ -200,36 +198,23 @@ fn start_compress(s: &mut App) {
     st.rx = Some(rx);
     crate::background::spawn("compress", move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Edit);
-            let r = compress(doc, &path, pw.as_deref(), level, job);
+            let r = compress(doc, &path, level, job);
             let _ = tx.send((job, r));
             crate::boot::wake();
         })
         .expect("spawn compress");
 }
 
-/// Write `doc` compressed to a file beside `path`, checked to open with every page.
-fn compress(mut doc: EditDoc, path: &Path, pw: Option<&str>, level: usize, job: u64) -> Result<Compressed, String> {
-    let mut images = 0;
-    if level > 0 {
-        let (dpi, quality) = if level == 1 { (150.0, 75) } else { (72.0, 60) };
-        let bytes = doc.source(0).bytes.clone();
-        let insp = reader_ops::inspect::Inspector::open(bytes.clone(), pw).map_err(|e| e.to_string())?;
-        images = edit::compress::recompress_images(&insp, &bytes, &mut doc, dpi, quality, 0).map_err(|e| e.to_string())?.0;
-    }
-    let mut o = edit::compress::options();
-    keep_encrypted(&doc, path, &mut o).map_err(|e| e.to_string())?;
+/// Write `doc` reduced to a file beside `path`, checked to open with every page.
+fn compress(doc: EditDoc, path: &Path, level: usize, job: u64) -> Result<Compressed, String> {
+    use edit::compress::Failed;
     // A random name beside the file (the save renames over it): nothing can be planted there ahead.
     let temp = crate::files::temp_beside(path, &format!("compress{job}"));
-    let report = crate::files::save_doc(&doc, &temp, false, &o).map_err(|e| e.to_string())?;
-    match crate::files::open_document(&temp, pw) {
-        Ok(d) if d.page_count() == doc.page_count() => Ok(Compressed { temp, size: report.bytes, images }),
-        r => {
-            crate::files::remove(&temp);
-            Err(match r {
-                Ok(d) => t::result_page_count(d.page_count() as u64, doc.page_count()),
-                Err(e) => t::result_doesnt_open(e),
-            })
-        }
+    match crate::files::reduce(&doc, edit::compress::Level::ALL[level], &temp) {
+        Ok(reduced) => Ok(Compressed { temp, reduced }),
+        Err(Failed::Write(e)) => Err(e.to_string()),
+        Err(Failed::DoesntOpen(e)) => Err(t::result_doesnt_open(e)),
+        Err(Failed::PageCount { got, want }) => Err(t::result_page_count(got as u64, want)),
     }
 }
 
@@ -255,7 +240,7 @@ fn finish_compress(s: &mut App, target: crate::files::Target) {
     let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
     let Some(Ok(c)) = s.edit.dc.result.take() else { return };
     let moved = crate::files::put(&c.temp, &target);
-    let (size, images) = (c.size, c.images);
+    let (size, images) = (c.reduced.after, c.reduced.images);
     drop(c);
     let dest = match moved {
         Ok(dest) => dest,
@@ -295,7 +280,6 @@ pub fn size_text(n: u64) -> String {
 
 fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let st = &s.edit.dc;
-    let before = s.tab().and_then(|t| crate::files::len(&t.path)).unwrap_or(0);
     let what = [t::reduce_lossless_about(), t::reduce_balanced_about(), t::reduce_smallest_about()][st.level];
     let pick = SegmentedControl::new(&levels(), Some(st.level)).width(Some(392.0)).label(t::reduce_compression()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
         if s.edit.dc.level != i {
@@ -306,10 +290,10 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let (outcome, ready) = match &st.result {
         None => (t::reduce_working().to_string(), false),
         Some(Err(e)) => (t::reduce_cant(e), false),
-        Some(Ok(c)) if c.size >= before => (t::reduce_no_smaller(size_text(before)), false),
+        Some(Ok(c)) if !c.reduced.smaller() => (t::reduce_no_smaller(size_text(c.reduced.before)), false),
         Some(Ok(c)) => {
-            let pct = 100.0 - c.size as f64 * 100.0 / before.max(1) as f64;
-            (t::reduce_smaller(size_text(before), size_text(c.size), format_args!("{pct:.0}")), true)
+            let r = c.reduced;
+            (t::reduce_smaller(size_text(r.before), size_text(r.after), format_args!("{:.0}", r.percent_smaller())), true)
         }
     };
     let mut body = col().w_full().px(16.0).gap(10.0).child(pick.build(k).key("compress-level")).child(text(what).font(k.ty.small).color(k.c.text_muted).wrap().w_full());

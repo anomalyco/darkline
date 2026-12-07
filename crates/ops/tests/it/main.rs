@@ -9,5 +9,6 @@ mod limits;
 mod print;
 mod redact;
 mod redact_leaks;
+mod reduce;
 mod repair;
 mod text;
