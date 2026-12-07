@@ -3,6 +3,7 @@
 
 mod common;
 mod cli;
+mod compress;
 mod flow;
 mod policy;
 mod scan;

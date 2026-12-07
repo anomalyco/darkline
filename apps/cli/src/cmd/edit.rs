@@ -674,15 +674,14 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
                 _keep = Some(());
             }
             let (out, in_place) = target(&e.write, name, &files, many)?;
-            let o = edit::compress::options();
+            let mut o = edit::compress::options();
+            // An encrypted input stays encrypted, with its password and permissions.
+            o.encrypt = reader_ops::pdf::crypt::kept(doc.source(0)).map_err(Fail::from)?;
             let (mut written, srep) = save_doc_report(&doc, &out, in_place, &e.write, o, doc.page_count())?;
             rep.duplicates_removed = srep.duplicates_merged.unwrap_or(0);
             rep.streams_recompressed = srep.streams_recompressed.unwrap_or(0);
             let mut warnings = Vec::new();
-            if doc.source(0).trailer.encrypted {
-                warnings.push("the input was encrypted; the output is not".into());
-            }
-            if written.bytes >= in_bytes && !force && !doc.source(0).trailer.encrypted && !e.write.dry_run && out != "-" {
+            if written.bytes >= in_bytes && !force && !e.write.dry_run && out != "-" {
                 warnings.push("the rewritten file wasn't smaller; the input is written unchanged (--force keeps the rewrite)".into());
                 if !in_place {
                     let tmp = format!("{out}.copy-tmp");
