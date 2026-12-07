@@ -48,13 +48,14 @@ import androidx.compose.ui.unit.sp
 import reader.app.ui.LocalTokens
 import reader.app.ui.rememberOpenSheet
 import reader.engine.Edit
+import kotlin.math.roundToInt
 
 // The Reduce file size sheet (More > Reduce file size…), the desktop's dialog: the three levels
 // with what each does, the copy for the one picked made in the background (the core's reduce:
 // checked to open with every page, encrypted as the file is, unsaved edits in it), and what it
 // comes to — "before → after, N% smaller", or that it wouldn't be smaller, when nothing is
 // offered to keep. Share and Save copy… at the foot, within thumb reach; Replace original… last,
-// after a divider, in the danger colour, asking first.
+// after a divider, in the danger colour, asking first, where the original can be written.
 
 /** The levels, each with what it does. */
 private val LEVELS = listOf(
@@ -115,7 +116,7 @@ internal fun ReduceSheet(
                         Text(stringResource(R.string.reduce_no_smaller, size(outcome.reduced.before)), style = MaterialTheme.typography.bodyLarge, color = t.text)
                     outcome is ReaderModel.Outcome.Made ->
                         Text(
-                            stringResource(R.string.reduce_smaller, size(outcome.reduced.before), size(outcome.reduced.after), outcome.reduced.percent.toInt().toString()),
+                            stringResource(R.string.reduce_smaller, size(outcome.reduced.before), size(outcome.reduced.after), outcome.reduced.percent.roundToInt().toString()),
                             style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = TABULAR),
                             fontWeight = FontWeight.Medium,
                             color = t.text,
@@ -132,7 +133,8 @@ internal fun ReduceSheet(
                     SheetAction(Modifier.weight(1f), main = false, text = stringResource(R.string.share), spinning = false, enabled = smaller, onClick = onShare)
                     SheetAction(Modifier.weight(1f), main = true, text = stringResource(R.string.reduce_save_copy), spinning = working, enabled = smaller, onClick = onSave)
                 }
-                if (smaller) {
+                // Only where the original can be written (not another app's file, shared for reading).
+                if (smaller && state.replaceable) {
                     Text(
                         stringResource(R.string.reduce_replace),
                         style = MaterialTheme.typography.bodyLarge,
