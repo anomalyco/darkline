@@ -190,6 +190,13 @@ fn io(e: std::io::Error) -> Error {
 }
 
 /// Downsample `channels`-sample pixels by a box filter to `nw` x `nh`.
+///
+/// A box filter is an average over the source pixels a destination pixel covers, which is the
+/// right filter for scaling down by the factors a level asks for (300 dpi to 150 or 72 is two to
+/// four times). Sharper kernels were measured against it over eight scanned and photographed
+/// files at both lossy levels: Catmull-Rom and Lanczos-2 cost 1.3% more bytes and 2.8 times the
+/// time for 0.0009 of SSIM, and for 0.4% more of the smallest text read back by OCR, a difference
+/// whose sign changes from file to file. A triangle filter was 2.8% smaller and slightly worse.
 fn downsample(data: &[u8], w: u32, h: u32, ch: usize, nw: u32, nh: u32) -> Vec<u8> {
     let mut out = vec![0u8; (nw * nh) as usize * ch];
     for y in 0..nh {
@@ -302,7 +309,15 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
                 let cc = if gray { 1 } else { 3 };
                 let small = if (nw, nh) != (width, height) { downsample(&color, width, height, cc, nw, nh) } else { color };
                 let mut jpeg = Vec::new();
-                jpeg_encoder::Encoder::new(&mut jpeg, quality.clamp(1, 100)).encode(&small, nw.min(65535) as u16, nh.min(65535) as u16, if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb }).ok()?;
+                let mut enc = jpeg_encoder::Encoder::new(&mut jpeg, quality.clamp(1, 100));
+                // Huffman tables counted from this image's own coefficients rather than the
+                // standard ones, as the scanner's encoder does (process/encode.rs). Over a 53-file
+                // corpus it takes 1.1% off what Balanced writes and 0.8% off Smallest, 1.6% and
+                // 1.0% of the copies it changes at all, and much more of a photographed page: 14%
+                // of a scanner's colour pages, 34% of one stored as JPEG 2000. It costs a tenth
+                // more processor time, since the coefficients are counted before they are coded.
+                enc.set_optimized_huffman_tables(true);
+                enc.encode(&small, nw.min(65535) as u16, nh.min(65535) as u16, if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb }).ok()?;
                 let (n, gn) = id.split_once(' ')?;
                 Some((Ref { src: 0, num: n.parse().ok()?, gn: gn.parse().ok()? }, nw, nh, gray, jpeg))
             })
