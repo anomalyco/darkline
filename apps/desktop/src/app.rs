@@ -1036,7 +1036,13 @@ impl App {
             folds: self.folds.clone(),
             reading: self.reading_docs.clone(),
             tabs: kept()
-                .map(|t| SavedTab { second: t.second.as_ref().map(|v| Box::new(camera(v, &t.path))), ..camera(&t.view, &t.path) })
+                .map(|t| {
+                    let mut saved = SavedTab { second: t.second.as_ref().map(|v| Box::new(camera(v, &t.path))), ..camera(&t.view, &t.path) };
+                    if let Some((page, offset)) = crate::reading::kept_place(t) {
+                        (saved.page, saved.page_offset) = (page, offset);
+                    }
+                    saved
+                })
                 .collect(),
             split: crate::split::saved(self, |id| kept().position(|t| t.id == id)),
             sync_two: self.sync_two,

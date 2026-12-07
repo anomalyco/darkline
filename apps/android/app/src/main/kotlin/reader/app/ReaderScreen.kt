@@ -396,7 +396,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     var searchPills by remember { mutableIntStateOf(0) }
     var contents by rememberSaveable { mutableStateOf(false) }
     // Reading mode (remembered per document), its Aa panel and its Contents.
-    val reading = remember(model.uri) { Reading(context, model.uri?.toString()) }
+    val reading = remember(model.uri) { Reading(context, model.uri?.toString(), model.startPage, model.offset) }
     var readingContents by remember { mutableStateOf(false) }
     // Back to the pages at the line the flow shows, its place marked: before a page tool too (as on
     // iOS and the desktop, it doesn't work out of sight).

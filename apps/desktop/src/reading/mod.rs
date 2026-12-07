@@ -268,12 +268,21 @@ pub fn toggle(s: &mut App) {
 
 /// Where the page view is: the line a tenth of the way down the view, what the eye is on.
 fn place(s: &App) -> Option<Spot> {
+    spot_at(s, s.viewport[1] * 0.1)
+}
+
+/// The spot at the very top of the page view, with no nudge down it.
+fn top_place(s: &App) -> Option<Spot> {
+    spot_at(s, 0.0)
+}
+
+fn spot_at(s: &App, down: f32) -> Option<Spot> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
     if l.len() == 0 {
         return None;
     }
-    let y = tab.view.scroll[1] + s.viewport[1] * 0.1;
+    let y = tab.view.scroll[1] + down;
     let page = l.page_at(y);
     Some(Spot { page, top: ((y - l.tops[page]) / l.zoom).max(0.0) })
 }
@@ -301,9 +310,21 @@ pub fn prefetch(s: &mut App) {
 
 /// Reading mode, at the paragraph at the top of the page view.
 pub fn to_text(s: &mut App) {
+    let Some(spot) = place(s) else { return };
+    at(s, spot);
+}
+
+/// Reading mode again on a document left in it, where reading stopped: the session put the page
+/// view at the flow's own place (`kept_place`), which a switch's nudge down the view would miss.
+pub fn resume_text(s: &mut App) {
+    let Some(spot) = top_place(s) else { return };
+    at(s, spot);
+}
+
+/// Reading mode at `spot`.
+fn at(s: &mut App, Spot { page, top }: Spot) {
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
-    let Some(Spot { page, top }) = place(s) else { return };
     if s.style.is_none() {
         s.style = Some(Style::load());
     }
@@ -358,6 +379,20 @@ pub fn leave(s: &mut App) {
     if active(s) {
         crate::nav::jump(s, to_page);
     }
+}
+
+/// Where the flow is, as the session keeps a place (`tab::Restore`: a page and the fraction
+/// down it the view's top sits at). The page view under the flow stays where the switch left it,
+/// so without this the session would bring a document left in reading mode back to the page it
+/// was switched on, not the one reading got to.
+pub fn kept_place(tab: &crate::tab::Tab) -> Option<(usize, f32)> {
+    if !tab.reading.on {
+        return None;
+    }
+    let (page, rect) = top(&tab.reading)?;
+    let l = &tab.view.layout;
+    let h = l.sizes.get(page)?.h * l.zoom + crate::layout::GAP;
+    Some((page, ((rect.y0 * l.zoom + crate::layout::GAP) / h).clamp(0.0, 1.0)))
 }
 
 /// Where the paragraph at the top of the column starts on the pages.
@@ -472,7 +507,7 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         if let Some(t) = s.tab_mut() {
             t.reading.resume = false;
         }
-        to_text(s);
+        resume_text(s);
         changed = true;
     }
     // The pointer stayed on Read: read ahead.

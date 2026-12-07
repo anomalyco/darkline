@@ -90,7 +90,7 @@ import reader.engine.flow
  * was left in), the reading style (the same for every document), the flow on screen, and where it
  * begins. As iOS's ReaderSession keeps it.
  */
-class Reading(private val context: Context, private val key: String?) {
+class Reading(private val context: Context, private val key: String?, page: Int = 0, y: Float = 0f) {
     var on by mutableStateOf(key != null && remembered(context).contains(key))
         private set
     var style by mutableStateOf(ReadingStyle.saved(context))
@@ -98,7 +98,10 @@ class Reading(private val context: Context, private val key: String?) {
     /** The flow, while it shows. */
     var flow: FlowView? = null
     /** Where the flow begins: the page and point (page points) the pages showed, and whether to mark it. */
-    var start: Triple<Int, Float, Boolean>? = null
+    // A document reopened in reading mode begins where reading stopped ([page], [y] from its
+    // recent), as iOS's ReaderSession does: with nothing here the flow opened at the document's
+    // top, however far down the reader had got.
+    var start: Triple<Int, Float, Boolean>? = if (on) Triple(page, y, false) else null
     private var switchedAt = 0L
 
     /** Into reading mode at the place the pages show ([page], [y] points down it), or out of it. */
