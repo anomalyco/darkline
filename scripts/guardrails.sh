@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cheap checks to run before pushing (a second or two; nothing is built): the core crates stay
 # UI-free, the product's name lives in brand.rs, every UI string goes through en.ftl and the
-# locales know only its messages and placeables, one Rune pin, no build output or benchmarks
+# locales know only its messages and placeables, one Rune pin and one Psychoscript pin, no build output or benchmarks
 # tracked, the former product name nowhere in the tree, the mobile apps' strings made from the locales, tear/'s engine patches the root's. Exits non-zero on any failure. Clippy, cargo test (which also checks the mobile apps'
 # C header against its Rust, crates/ffi/tests/it/header.rs) and the iOS/Android check run
 # separately.
@@ -15,8 +15,9 @@ fail() { printf 'FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed '
 
 # 1. Core stays UI-free: no Rune, winit or wgpu under the crates the apps build on. One cargo tree
 # prints a tree for each (blank-line separated); --no-dedupe, or a dependency an earlier tree
-# showed would hide what it pulls in from the later ones.
-ui=$(cargo tree -q --no-dedupe -p reader-core -p reader-ops -p reader-scan -p reader-ocr -p reader-3d -p "$FFI" -e normal,build --prefix none --target all 2>&1 |
+# showed would hide what it pulls in from the later ones. reader-js is in the list so the engine
+# can never pull Rune, winit or wgpu in behind the core.
+ui=$(cargo tree -q --no-dedupe -p reader-core -p reader-ops -p reader-js -p reader-scan -p reader-ocr -p reader-3d -p "$FFI" -e normal,build --prefix none --target all 2>&1 |
   awk 'BEGIN { RS = "" } { n = split($0, l, "\n"); root = l[1]; sub(/ .*/, "", root); s = ""
     for (i = 2; i <= n; i++) { split(l[i], w, " "); if (w[1] ~ /^(rune|rune-[a-z-]+|winit|wgpu|wgpu-[a-z-]+)$/ && !seen[root SUBSEP w[1]]++) s = s " " w[1] }
     if (s != "") print root ":" s }') || fail "cargo tree" "$ui"
@@ -128,5 +129,10 @@ for c in $(sed -n 's/^\([a-z0-9_-]*\) = { path = "vendor\/.*/\1/p' Cargo.toml); 
   grep -q "^name = \"$c\"$" tear/Cargo.lock || continue
   grep -q "^$c = { path = \"\.\./vendor/$c\" }" tear/Cargo.toml || fail "tear/Cargo.toml doesn't patch $c as the root does"
 done
+
+# 11. One Psychoscript: every anomalyco/psychoscript dependency names the same rev (reader-js's,
+# and a precompiled prelude's build must match it).
+ps=$(git grep -h -o -E 'anomalyco/psychoscript"?, rev = "[0-9a-f]+' -- '*Cargo.toml' | sed 's/.*rev = "//' | sort -u)
+[ "$(printf '%s\n' "$ps" | grep -c .)" -le 1 ] || fail "more than one Psychoscript rev" "$ps"
 
 [ "$fails" -eq 0 ] && echo "guardrails: ok" || { echo "guardrails: $fails failed"; exit 1; }

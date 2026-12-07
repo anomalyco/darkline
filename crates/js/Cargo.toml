@@ -1,0 +1,15 @@
+[package]
+name = "reader-js"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "PDF JavaScript: document scripts on a confined engine, behind a UI-free boundary."
+
+[dependencies]
+reader-core = { path = "../core" }
+reader-ops = { path = "../ops" }
+# The engine is linked here and nowhere else, so the core and ops crates (and the tools that only
+# read or edit PDFs) never carry a VM. default-features = false drops the ICU locale data and
+# serde_json/preserve_order (which would turn indexmap on in every crate of the workspace).
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "89d52cdab09778d2ebe0b30e9bd7a4711a9288d4", default-features = false }

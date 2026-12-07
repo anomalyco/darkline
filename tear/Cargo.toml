@@ -15,6 +15,7 @@ description = "tear tests of the shared core: sequences of real calls, checked s
 reader-core = { path = "../crates/core" }
 # The phones' C interface (its library is `reader`).
 reader-ffi = { path = "../crates/ffi" }
+reader-js = { path = "../crates/js" }
 reader-mcp = { path = "../crates/mcp" }
 reader-ops = { path = "../crates/ops" }
 reader-scan = { path = "../crates/scan" }
