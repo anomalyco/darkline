@@ -15,10 +15,6 @@ pub mod page_commands;
 pub mod pages;
 pub mod picture;
 pub mod redact;
-#[cfg(feature = "agents")]
-pub mod replace;
-#[cfg(not(feature = "agents"))]
-#[path = "../off/replace.rs"]
 pub mod replace;
 pub mod sign;
 pub mod stamping;
@@ -162,7 +158,6 @@ pub struct Edit {
     /// Crop mode and the Page Size dialog.
     pub cr: crop::State,
     /// The find bar's replace field, and what the last replace did.
-    #[cfg(feature = "agents")]
     pub rp: replace::State,
     /// The keyboard is on the page sidebar's thumbnails (Select All selects pages there).
     pub pages_focused: bool,
@@ -327,8 +322,7 @@ pub fn restore(s: &mut App, i: usize, doc: EditDoc, keys: Vec<u64>, ckeys: Vec<u
 
 impl Editor {
     /// Operations from history index `from` to now are one step for undo and redo (a scan run's
-    /// pages as they came); called again as the run grows.
-    #[cfg(feature = "scanner")]
+    /// pages as they came; a replace's edits); called again as the run grows.
     pub fn join(&mut self, from: usize) {
         let end = self.doc.history().len();
         self.groups.retain(|g| g.end <= from);
@@ -363,7 +357,6 @@ pub(crate) fn apply_to(s: &mut App, i: usize, op: Op) -> Result<reader_ops::edit
 /// Tab `i`'s edits replaced by `doc`: a copy of them with operations applied since (off the UI
 /// thread), left as applying those operations here (`apply_to`) would. The history's length
 /// before them.
-#[cfg(feature = "agents")]
 pub(crate) fn take_applied(s: &mut App, i: usize, doc: EditDoc) -> Option<usize> {
     let ed = s.tabs.get_mut(i)?.edit.editor.as_mut()?;
     let before = ed.doc.history().len();
@@ -373,6 +366,30 @@ pub(crate) fn take_applied(s: &mut App, i: usize, doc: EditDoc) -> Option<usize>
     ed.groups.retain(|g| g.end <= before);
     ed.doc = doc;
     Some(before)
+}
+
+/// A document tool's work (an agent's, or the find bar's replace) as one undo step: `after`, the
+/// copy of the document's edits it ran on (its operations, and the files it added as sources,
+/// applied off the UI thread), takes the document's place if the document is as it was read (its
+/// rev, and the files its pages come from). Replaying the operations here instead set each changed paragraph or run again on the UI
+/// thread: an agent's replace of 87 matches in attention.pdf (60 operations) held the window
+/// 840–880 ms; the swap takes under 0.1 ms. The step's start and end in the history.
+pub(crate) fn apply_ops(s: &mut App, i: usize, rev: u64, first_source: usize, after: EditDoc) -> Result<(usize, usize), String> {
+    let now = s.tabs[i].edit.rev();
+    let changed = || format!("the document changed since you read it (its rev is now {now}); look again");
+    if now != rev {
+        return Err(changed());
+    }
+    let Some(ed) = editor_at(s, i) else { return Err(s.edit.error.clone().unwrap_or_else(|| "it can't be edited".into())) };
+    if ed.doc.source_count() != first_source {
+        return Err(changed());
+    }
+    let before = take_applied(s, i, after).ok_or("no editor")?;
+    let ed = s.tabs[i].edit.editor.as_mut().ok_or("no editor")?;
+    ed.join(before);
+    let end = ed.doc.history().len();
+    show(s, i);
+    Ok((before, end))
 }
 
 /// Apply an operation to the active tab and show the result.

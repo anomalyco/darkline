@@ -884,8 +884,7 @@ pub fn lifted(pill: El, k: &Kit) -> El {
 
 /// The time of a pill or toast that leaves on its own (DESIGN.md: its time left as a thin line along
 /// its foot, draining linearly; hover pauses it): running until `until`, or held while the pointer is
-/// on it, the line draining with it. (Replace's toast: not in the browser.)
-#[cfg_attr(not(feature = "agents"), allow(dead_code))]
+/// on it, the line draining with it. (Replace's toast.)
 pub struct Countdown {
     pub until: Option<Instant>,
     life: Duration,
@@ -893,7 +892,6 @@ pub struct Countdown {
     line: Tween<[f32; 2]>,
 }
 
-#[cfg_attr(not(feature = "agents"), allow(dead_code))]
 impl Countdown {
     pub fn new(life: Duration, now: Instant) -> Self {
         Self::run(life, life, now)

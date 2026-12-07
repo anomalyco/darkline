@@ -1,6 +1,6 @@
 //! Replacing matches' text in place, as the person's own editing would: one definition for the
-//! agents' `content` replace` (reader-mcp), the desktop's find bar (through it) and the phones' find
-//! bars (the C interface's `reader_edit_replace`).
+//! agents' `content` replace` (reader-mcp), the desktop's and the browser's find bar and the phones'
+//! find bars (the C interface's `reader_edit_replace`).
 //!
 //! In a block edited as a paragraph, the paragraph is set anew with its matches replaced
 //! (`Op::EditBlock`, reflowed and checked as typing it is); elsewhere a match is replaced in its run

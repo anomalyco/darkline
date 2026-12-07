@@ -985,34 +985,10 @@ pub(crate) fn opened(s: &mut App) -> bool {
 /// An agent's document tool's work as one undo step (`apply_ops`), its own to undo.
 fn apply(s: &mut App, i: usize, rev: u64, label: &str, first_source: usize, after: EditDoc, session: &Session) -> Result<Value, String> {
     let doc = s.tabs[i].id;
-    let (before, end) = apply_ops(s, i, rev, first_source, after)?;
+    let (before, end) = crate::edit::apply_ops(s, i, rev, first_source, after)?;
     let rev = s.tabs[i].edit.rev();
     s.agents.steps.entry(doc).or_default().push(super::Step { start: before, end, label: label.to_string(), session: session.clone() });
     Ok(json!({"doc": doc, "rev": rev}))
-}
-
-/// A document tool's work as one undo step: `after`, the copy of the document's edits it ran on
-/// (its operations, and the files it added as sources, applied off the UI thread), takes the
-/// document's place if the document is as it was read (its rev, and the files its pages come
-/// from). Replaying the operations here instead set each changed paragraph or run again on the UI
-/// thread: an agent's replace of 87 matches in attention.pdf (60 operations) held the window
-/// 840–880 ms; the swap takes under 0.1 ms. The step's start and end in the history.
-pub(crate) fn apply_ops(s: &mut App, i: usize, rev: u64, first_source: usize, after: EditDoc) -> Result<(usize, usize), String> {
-    let now = s.tabs[i].edit.rev();
-    let changed = || format!("the document changed since you read it (its rev is now {now}); look again");
-    if now != rev {
-        return Err(changed());
-    }
-    let Some(ed) = crate::edit::editor_at(s, i) else { return Err(s.edit.error.clone().unwrap_or_else(|| "it can't be edited".into())) };
-    if ed.doc.source_count() != first_source {
-        return Err(changed());
-    }
-    let before = crate::edit::take_applied(s, i, after).ok_or("no editor")?;
-    let ed = s.tabs[i].edit.editor.as_mut().ok_or("no editor")?;
-    ed.join(before);
-    let end = ed.doc.history().len();
-    crate::edit::show(s, i);
-    Ok((before, end))
 }
 
 /// Undo `session`'s last edit in tab `doc`, when it's on top of the history.

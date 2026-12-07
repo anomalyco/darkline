@@ -621,7 +621,7 @@ fn table() -> Vec<Command> {
         separator("Edit").after_standard(),
         item("Edit", msg::FIND_MENU, same("mod+f"), open_search).after_standard().doc(),
         // Off macOS Ctrl+H is Reading mode's (below); Ctrl+Shift+F, free, instead.
-        item("Edit", msg::REPLACE_MENU, per("cmd+alt+f", "ctrl+shift+f", "ctrl+shift+f"), crate::edit::replace::toggle).after_standard().doc().needs(Needs::Agents),
+        item("Edit", msg::REPLACE_MENU, per("cmd+alt+f", "ctrl+shift+f", "ctrl+shift+f"), crate::edit::replace::toggle).after_standard().doc(),
         item("Edit", msg::FIND_NEXT, per("mod+g", "f3", "ctrl+g"), |s, _| s.next_hit(true)).after_standard().doc(),
         item("Edit", msg::FIND_PREVIOUS, per("mod+shift+g", "shift+f3", "ctrl+shift+g"), |s, _| s.next_hit(false)).after_standard().doc(),
         // Destructive items last, after a separator (DESIGN.md). ⌫ while pages are selected, in
@@ -903,5 +903,12 @@ mod tests {
         let kept: Vec<(&str, bool)> = tidy(list).iter().map(|c| (c.menu, c.action.is_some())).collect();
         assert_eq!(kept, [("File", true), ("File", false), ("", true), ("Edit", true), ("File", true)]);
         assert_eq!(built("rescan-pages"), cfg!(feature = "scanner"));
+    }
+
+    /// Replace… is the find bar's own, in every build: it went from the browser's with the agents,
+    /// whose document tools it ran on, though nothing of it is theirs.
+    #[test]
+    fn replace_is_in_a_build_without_agents() {
+        assert!(by_id("replace").is_some());
     }
 }
