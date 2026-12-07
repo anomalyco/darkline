@@ -131,7 +131,7 @@ final class ReduceModel: Identifiable {
 
     /// The original replaced by the copy, then opened again from it.
     func replace() {
-        guard let copy = smaller, let session, let editing = session.editing else { return }
+        guard replaceable, !replacing, let copy = smaller, let session, let editing = session.editing else { return }
         replacing = true
         editing.replace(with: copy) { [weak self, weak session] error in
             guard let self else { return }
@@ -302,6 +302,7 @@ struct ReduceSheet: View {
                 }
                 .buttonStyle(.glassProminent)
                 .primaryTint()
+                .disabled(working)
                 .accessibilityIdentifier("reduce-save")
             }
         }
