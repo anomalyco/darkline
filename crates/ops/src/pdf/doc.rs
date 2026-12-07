@@ -926,6 +926,11 @@ impl EditDoc {
             _ => HashMap::new(),
         };
         report.duplicates_merged = o.compress.as_ref().map(|_| dupes.len());
+        // The XMP of each object is Flate-compressed like any other stream; the catalog's stays as
+        // it is, so a tool that reads a file's metadata without parsing the PDF still finds it, and
+        // none is touched where a filter would break the file (metadata_must_stay_plain).
+        let doc_xmp = fetch(root).as_ref().and_then(|o| o.as_dict()).and_then(|d| d.get(b"Metadata")).and_then(|m| m.as_ref());
+        let compress_metadata = !metadata_must_stay_plain(self, o, doc_xmp, &fetch);
         let mut wr = PdfWriter::new(w, 0);
         wr.object_streams = packing;
         wr.level = o.compress.as_ref().map_or(6, |c| c.level.clamp(1, 9));
@@ -957,7 +962,7 @@ impl EditDoc {
                             }
                             if let Some(c) = &o.compress
                                 && c.recompress
-                                && let Some(packed) = recompress(&d, &data, c.level)
+                                && let Some(packed) = recompress(&d, &data, c.level, compress_metadata && Some(r) != doc_xmp)
                             {
                                 recompressed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 if !d.has(b"Filter") {
@@ -1149,10 +1154,34 @@ fn strip_crypt_filter(d: &mut Dict) {
     }
 }
 
+/// Whether no metadata stream may be compressed in this save, whatever it holds.
+///
+/// Two cases: an encrypted save that leaves the XMP readable (`EncryptMetadata false`) means a
+/// reader finds it without the password, which a filter would undo; and a document that says it is
+/// PDF/A, where ISO 19005-1 6.7.2 forbids a filter on a metadata stream (the prefix `pdfaid` is
+/// only a convention, so the namespace itself is what's looked for).
+fn metadata_must_stay_plain(doc: &EditDoc, o: &SaveOptions, doc_xmp: Option<Ref>, fetch: &dyn Fn(Ref) -> Option<Obj>) -> bool {
+    if o.encrypt.as_ref().is_some_and(|e| !e.encrypt_metadata) {
+        return true;
+    }
+    let Some(Obj::Stream(s)) = doc_xmp.and_then(fetch) else { return false };
+    let Some(raw) = doc.stream_raw(&s.data) else { return false };
+    let xmp = match s.dict.get(b"Filter") {
+        None => Cow::Borrowed(&raw[..]),
+        _ => match inflate(&raw) {
+            Some(v) => Cow::Owned(v),
+            // Metadata we can't read: leave it, and every other metadata stream, alone.
+            None => return true,
+        },
+    };
+    xmp.windows(10).any(|w| w == b"pdfa/ns/id") || xmp.windows(11).any(|w| w == b"pdfaid:part")
+}
+
 /// Recompress a stream at `level` if that makes it smaller: Flate streams (predictor data
-/// stays as it is, so DecodeParms holds) and uncompressed ones.
-fn recompress(d: &Dict, data: &[u8], level: u32) -> Option<Vec<u8>> {
-    if d.is_type(b"Metadata") || d.is_type(b"XRef") || d.is_type(b"ObjStm") || data.len() < 64 {
+/// stays as it is, so DecodeParms holds) and uncompressed ones. `metadata` allows an XMP stream
+/// to be one of them (`metadata_must_stay_plain` and the catalog's own say when it isn't).
+fn recompress(d: &Dict, data: &[u8], level: u32, metadata: bool) -> Option<Vec<u8>> {
+    if d.is_type(b"Metadata") && !metadata || d.is_type(b"XRef") || d.is_type(b"ObjStm") || data.len() < 64 {
         return None;
     }
     let plain = match d.get(b"Filter") {

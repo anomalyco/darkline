@@ -458,3 +458,68 @@ fn a_cancelled_reduce_leaves_nothing() {
         assert!(matches!(compress::reduce_to_bytes(&doc, level, &cancel), Err(compress::Failed::Cancelled)), "{level:?} in memory");
     }
 }
+
+/// Bytes that appear only if a stream was written as it is, not compressed.
+fn has(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+/// XMP holding `marker` repeated, so that finding the marker in a written file says the stream
+/// wasn't compressed, and `extra` before it (the PDF/A identification, where asked for).
+fn xmp(marker: &str, extra: &str) -> Vec<u8> {
+    let filler = format!("{marker} ").repeat(40);
+    format!("<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>{extra}<rdf:Description><dc:title>{filler}</dc:title></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end='w'?>").into_bytes()
+}
+
+/// One page of text with XMP on the catalog and XMP of its own on the page; the catalog's says
+/// the file is PDF/A when `pdfa`.
+fn with_metadata(pdfa: bool) -> Vec<u8> {
+    let id = if pdfa { "<rdf:Description xmlns:pdfaid='http://www.aiim.org/pdfa/ns/id/'><pdfaid:part>1</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance></rdf:Description>" } else { "" };
+    pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Metadata 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>".to_vec(),
+        stream("", "BT /F1 12 Tf 72 240 Td (A line of text on the page.) Tj ET\n".repeat(20).as_bytes()),
+        stream("/Type /Metadata /Subtype /XML", &xmp("catalog-xmp-filler", id)),
+        stream("/Type /Metadata /Subtype /XML", &xmp("object-xmp-filler", "")),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ])
+}
+
+/// An object's XMP is compressed like any other stream, which is most of what some documents
+/// weigh; the catalog's own stays as it is, so a tool that reads a file's metadata without
+/// parsing the PDF still finds it. In a file that says it is PDF/A, neither is touched: ISO
+/// 19005-1 6.7.2 forbids a filter on a metadata stream.
+#[test]
+fn object_metadata_is_compressed_but_not_the_catalogs_and_not_in_a_pdfa_file() {
+    let doc = open(with_metadata(false), None);
+    let out = compress::reduce_to_bytes(&doc, Level::Lossless, &go()).unwrap().0;
+    assert!(has(&out, b"catalog-xmp-filler"), "the catalog's XMP was compressed");
+    assert!(!has(&out, b"object-xmp-filler"), "an object's XMP wasn't compressed");
+    let pdfa = compress::reduce_to_bytes(&open(with_metadata(true), None), Level::Lossless, &go()).unwrap().0;
+    assert!(has(&pdfa, b"catalog-xmp-filler"), "the catalog's XMP was compressed in a PDF/A file");
+    assert!(has(&pdfa, b"object-xmp-filler"), "an object's XMP was compressed in a PDF/A file");
+}
+
+/// An encrypted save that leaves the XMP readable (`EncryptMetadata false`) doesn't compress it
+/// either: a reader without the password is meant to find it as it is.
+#[test]
+fn metadata_left_readable_on_an_encrypted_save_isnt_compressed() {
+    let mut o = compress::options();
+    o.encrypt = Some(EncryptOptions {
+        user_password: "pw".into(),
+        owner_password: "pw".into(),
+        print: true,
+        print_high_quality: true,
+        modify: true,
+        copy: true,
+        annotate: true,
+        fill_forms: true,
+        accessibility: true,
+        assemble: true,
+        encrypt_metadata: false,
+    });
+    let out = open(with_metadata(false), None).to_bytes(&o).unwrap();
+    assert!(has(&out, b"object-xmp-filler"), "the XMP meant to stay readable was compressed");
+}
+
