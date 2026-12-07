@@ -1233,6 +1233,28 @@ enum Strings {
     static func reduceSmaller(_ before: String, _ after: String, _ percent: String) -> String {
         String(format: NSLocalizedString("mobile-reduce-smaller", comment: ""), locale: locale, before, after, percent)
     }
+    /// Both apps, the Reduce file size sheet: the fourth choice beside the levels, a copy made to fit under a size (as the desktop's reduce-target).
+    static var reduceTarget: String { NSLocalizedString("mobile-reduce-target", comment: "") }
+    /// Both apps, the Reduce file size sheet: what Target size does.
+    static var reduceTargetAbout: String { NSLocalizedString("mobile-reduce-target-about", comment: "") }
+    /// Both apps, the Reduce file size sheet: the sizes to fit under and the field for another, as VoiceOver and TalkBack name them.
+    static var reduceTargetSizes: String { NSLocalizedString("mobile-reduce-target-sizes", comment: "") }
+    /// Both apps, the Reduce file size sheet: the field for another size to fit under; a number alone is in MB.
+    static var reduceTargetOther: String { NSLocalizedString("mobile-reduce-target-other", comment: "") }
+    /// Both apps, the Reduce file size sheet: under that field while what's typed isn't a size; the units as mobile-reduce-size-mb and -kb show them.
+    static var reduceTargetInvalid: String { NSLocalizedString("mobile-reduce-target-invalid", comment: "") }
+    /// Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number, $target the size picked: "12.5 MB → 1.9 MB, 85% smaller, under 2 MB".
+    static func reduceTargetMet(_ before: String, _ after: String, _ percent: String, _ target: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-target-met", comment: ""), locale: locale, before, after, percent, target)
+    }
+    /// Both apps, the Reduce file size sheet: the file already fits, so nothing is offered to save; $size is its size, $target the size picked.
+    static func reduceTargetAlready(_ size: String, _ target: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-target-already", comment: ""), locale: locale, size, target)
+    }
+    /// Both apps, the Reduce file size sheet: nothing readable fits; $after is the smallest readable copy's size, $target the size picked.
+    static func reduceTargetMissed(_ after: String, _ target: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-target-missed", comment: ""), locale: locale, after, target)
+    }
     /// Both apps, the Reduce file size sheet: said when the document is digitally signed.
     static var reduceSigned: String { NSLocalizedString("mobile-reduce-signed", comment: "") }
     /// Both apps, the Reduce file size sheet: said when the document has unsaved edits.
@@ -1252,5 +1274,13 @@ enum Strings {
     /// Both apps: the question's button that replaces the original; $name is the document's name.
     static func reduceReplaceButton(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-reduce-replace-button", comment: ""), locale: locale, name)
+    }
+    /// Both apps, the Reduce file size sheet: a size in binary megabytes (as the desktop's size-mb); $size is a number already formatted for the language.
+    static func reduceSizeMb(_ size: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-size-mb", comment: ""), locale: locale, size)
+    }
+    /// Both apps, the Reduce file size sheet: a size in binary kilobytes (as the desktop's size-kb).
+    static func reduceSizeKb(_ size: String) -> String {
+        String(format: NSLocalizedString("mobile-reduce-size-kb", comment: ""), locale: locale, size)
     }
 }

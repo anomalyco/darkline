@@ -17,8 +17,9 @@ final class SmokeTests: XCTestCase {
     }
 
     /// Reduce file size, end to end: ⋯ ▸ Reduce file size… works out a smaller copy, says what it
-    /// comes to, works out another level when one is picked, and offers it to share or save only
-    /// when it is smaller. READER_SHOTS=1 keeps a picture of each step for the review.
+    /// comes to, works out another level when one is picked, offers it to share or save only when it
+    /// is smaller, and works out Target size's copy for its preset. READER_SHOTS=1 keeps a picture
+    /// of each step for the review.
     @MainActor
     func testReduceFileSize() {
         let app = XCUIApplication()
@@ -30,11 +31,12 @@ final class SmokeTests: XCTestCase {
         let open = any["reduce-open"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 5), "Reduce file size… isn't in the menu")
         open.tap()
-        // The three levels, all of them reachable without scrolling (the segmented control).
+        // The three levels and Target size, all of them reachable without scrolling (the segmented
+        // control).
         let levels = app.segmentedControls["reduce-levels"].firstMatch
         XCTAssertTrue(levels.waitForExistence(timeout: 5), "no levels")
-        XCTAssertEqual(levels.buttons.count, 3)
-        for level in 0..<3 {
+        XCTAssertEqual(levels.buttons.count, 4)
+        for level in 0..<4 {
             XCTAssertTrue(levels.buttons.element(boundBy: level).isHittable, "level \(level) can't be tapped")
         }
         let outcome = any["reduce-size"].firstMatch
@@ -52,6 +54,12 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(save.exists, smaller, "Save copy… against “\(balanced)”")
         if smaller { XCTAssertTrue(any["reduce-share"].firstMatch.exists, "Share") }
         XCTAssertNotEqual(lossless, "", "no outcome for Lossless")
+        // Target size: its presets, 2 MB's copy made at once, and what it comes to against it.
+        levels.buttons.element(boundBy: 3).tap()
+        XCTAssertTrue(any["reduce-target-2"].firstMatch.waitForExistence(timeout: 5), "no Target size presets")
+        let fit = settled(outcome, from: balanced)
+        shot(app, "3-target")
+        XCTAssertFalse(fit.isEmpty, "no outcome for Target size")
     }
 
     /// The outcome once it stops saying it's working (the copy is made off the main thread);

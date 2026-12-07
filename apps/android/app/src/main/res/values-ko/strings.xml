@@ -508,6 +508,14 @@
     <string name="reduce_cant">압축할 수 없습니다: %1$s</string>
     <string name="reduce_no_smaller">현재 %1$s입니다. 압축해도 더 작아지지 않습니다.</string>
     <string name="reduce_smaller">%1$s → %2$s, %3$s%% 감소</string>
+    <string name="reduce_target">목표 크기</string>
+    <string name="reduce_target_about">고른 크기 안에 들어가는 가장 선명한 사본입니다. 이미지는 필요한 만큼만 축소해 JPEG로 저장하며, 72dpi 아래로는 내리지 않습니다.</string>
+    <string name="reduce_target_sizes">최대 크기</string>
+    <string name="reduce_target_other">다른 크기</string>
+    <string name="reduce_target_invalid">2MB 또는 500KB처럼 크기를 입력하세요</string>
+    <string name="reduce_target_met">%1$s → %2$s, %3$s%% 감소, %4$s 이하</string>
+    <string name="reduce_target_already">현재 %1$s입니다. 이미 %2$s 이하입니다.</string>
+    <string name="reduce_target_missed">읽을 수 있는 가장 작은 사본은 %1$s로, 여전히 %2$s보다 큽니다</string>
     <string name="reduce_signed">크기를 줄이면 전자 서명이 제거됩니다. “복사본 저장”은 서명된 파일을 그대로 둡니다.</string>
     <string name="reduce_unsaved_kept">저장하지 않은 변경 사항도 함께 저장됩니다.</string>
     <string name="reduce_save_copy">복사본 저장…</string>
@@ -515,4 +523,6 @@
     <string name="reduce_replace">원본 대체…</string>
     <string name="reduce_replace_question">“%1$s”을(를) 더 작은 복사본으로 대체하시겠습니까?</string>
     <string name="reduce_replace_button">“%1$s” 대체</string>
+    <string name="reduce_size_mb">%1$sMB</string>
+    <string name="reduce_size_kb">%1$sKB</string>
 </resources>

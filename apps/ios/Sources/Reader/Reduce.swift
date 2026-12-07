@@ -6,20 +6,37 @@ import UIKit
 /// the background (the core's, checked to open with every page, encrypted as the file is, unsaved
 /// edits in it), its size against the file's, then saved beside the original (Files' picker opens
 /// in its folder), shared, or put in the original's place. Each level's copy is kept while the
-/// sheet is open, so going back to one shows it at once; the copies go with the sheet.
+/// sheet is open, so going back to one shows it at once; the copies go with the sheet. Target size,
+/// after the levels, makes the finest copy under a size; each size's copy is kept as a level's is.
 @MainActor @Observable
 final class ReduceModel: Identifiable {
     enum Outcome {
-        case made(URL, DocumentEdit.Reduced)
+        /// The copy, and for Target size whether it fits under the size (when not, it's the
+        /// smallest readable copy).
+        case made(URL, DocumentEdit.Reduced, met: Bool = true)
         case failed(String)
     }
 
+    /// What a copy is made for: a level, or `target` and the size to fit under (0 for the levels).
+    struct Pick: Hashable {
+        let level: Int
+        let size: UInt64
+    }
+
+    /// The fourth choice after the levels: the finest copy under a size.
+    static let target = 3
+    /// Target size's presets, in binary megabytes as the core counts sizes (1 MB is 1,048,576
+    /// bytes); 2 MB to start with.
+    static let targets: [UInt64] = [1 << 20, 2 << 20, 5 << 20, 10 << 20]
+
     let id = UUID()
-    /// The level picked: 0 Lossless, 1 Balanced, 2 Smallest (READER_REDUCE_*).
+    /// The level picked: 0 Lossless, 1 Balanced, 2 Smallest (READER_REDUCE_*), 3 Target size.
     private(set) var level = 0
-    private(set) var outcomes: [Int: Outcome] = [:]
-    /// The level whose copy is being made (one at a time: a big scan's copy takes memory).
-    private(set) var running: Int?
+    /// Target size's size, in bytes.
+    private(set) var targetSize = targets[1]
+    private(set) var outcomes: [Pick: Outcome] = [:]
+    /// The pick whose copy is being made (one at a time: a big scan's copy takes memory).
+    private(set) var running: Pick?
     /// The document is digitally signed: the copy, a rewrite, has none.
     private(set) var signed = false
     /// The copy on its way to the share sheet, or to Files.
@@ -46,7 +63,8 @@ final class ReduceModel: Identifiable {
         start()
     }
 
-    var outcome: Outcome? { outcomes[level] }
+    var picked: Pick { Pick(level: level, size: level == Self.target ? targetSize : 0) }
+    var outcome: Outcome? { outcomes[picked] }
     var documentName: String { session?.name ?? "" }
     /// The original can be written where it is.
     var replaceable: Bool { session?.editing?.readOnly == false }
@@ -61,26 +79,35 @@ final class ReduceModel: Identifiable {
         start()
     }
 
+    /// Target size's size picked (a preset, or one typed and applied): its copy, as for a level.
+    func pick(size: UInt64) {
+        guard size > 0, !replacing, level != Self.target || size != targetSize else { return }
+        cancel?.cancel()
+        level = Self.target
+        targetSize = size
+        start()
+    }
+
     /// Makes the copy for the level picked, unless it's made or another is under way (that one's
     /// end starts it).
     private func start() {
-        guard !closed, running == nil, outcomes[level] == nil, let editing = session?.editing else {
+        guard !closed, running == nil, outcomes[picked] == nil, let editing = session?.editing else {
             if running == nil { endBackground() }
             return
         }
-        let l = level
-        running = l
+        let p = picked
+        running = p
         let token = Cancel()
         cancel = token
         if background == nil { background = BackgroundTask() }
-        let dir = folder.appending(path: "\(l)", directoryHint: .isDirectory)
+        let dir = folder.appending(path: "\(p.level)-\(p.size)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appending(path: fileName)
         let started = CACurrentMediaTime()
-        Perf.memory("reduce-start level=\(l)")
-        editing.reduce(level: UInt32(l), to: url, cancel: token) { [weak self] r in
-            Perf.report("reduce level=\(l) ms=\(String(format: "%.0f", (CACurrentMediaTime() - started) * 1000))" + ((try? r.get()).map { " before=\($0.before) after=\($0.after) images=\($0.images)" } ?? " failed"))
-            Perf.memory("reduce-end level=\(l)")
+        Perf.memory("reduce-start level=\(p.level) target=\(p.size)")
+        let made: @MainActor (Result<(DocumentEdit.Reduced, Bool), Error>) -> Void = { [weak self] r in
+            Perf.report("reduce level=\(p.level) target=\(p.size) ms=\(String(format: "%.0f", (CACurrentMediaTime() - started) * 1000))" + ((try? r.get()).map { " before=\($0.0.before) after=\($0.0.after) images=\($0.0.images) met=\($0.1)" } ?? " failed"))
+            Perf.memory("reduce-end level=\(p.level)")
             guard let self else {
                 try? FileManager.default.removeItem(at: dir)
                 return
@@ -94,11 +121,16 @@ final class ReduceModel: Identifiable {
                 return self.start()
             }
             switch r {
-            case let .success(made): self.outcomes[l] = .made(url, made)
-            case let .failure(e): self.outcomes[l] = .failed(Strings.reduceCant((e as? DocumentEdit.Failure)?.detail ?? e.localizedDescription))
+            case let .success((made, met)): self.outcomes[p] = .made(url, made, met: met)
+            case let .failure(e): self.outcomes[p] = .failed(Strings.reduceCant((e as? DocumentEdit.Failure)?.detail ?? e.localizedDescription))
             }
-            if l == self.level, let said = self.said { UIAccessibility.post(notification: .announcement, argument: said) }
+            if p == self.picked, let said = self.said { UIAccessibility.post(notification: .announcement, argument: said) }
             self.start()
+        }
+        if p.level == Self.target {
+            editing.reduce(maxBytes: p.size, to: url, cancel: token) { made($0.map { ($0.reduced, $0.met) }) }
+        } else {
+            editing.reduce(level: UInt32(p.level), to: url, cancel: token) { made($0.map { ($0, true) }) }
         }
     }
 
@@ -108,25 +140,69 @@ final class ReduceModel: Identifiable {
     }
 
     /// The copy made for the level picked, when it's smaller.
+    /// (For Target size, even when it's still over the size: it's the nearest there is.)
     var smaller: URL? {
-        if case let .made(url, r) = outcome, r.smaller { return url }
+        if case let .made(url, r, _) = outcome, r.smaller { return url }
         return nil
     }
 
-    /// What the sheet says of the level picked: its size against the file's, or why there's none.
+    /// What the sheet says of the level picked: its size against the file's (Target size's, whether
+    /// it fits, said as it is), or why there's none.
     var said: String? {
-        switch outcome {
+        let percent = { (r: DocumentEdit.Reduced) in NumberFormatter.localizedString(from: NSNumber(value: Int(r.percent.rounded())), number: .none) }
+        let target = Self.targetText(picked.size)
+        return switch outcome {
         case nil: nil
         case let .failed(why): why
-        case let .made(_, r) where !r.smaller: Strings.reduceNoSmaller(Self.size(r.before))
-        case let .made(_, r):
-            Strings.reduceSmaller(Self.size(r.before), Self.size(r.after), NumberFormatter.localizedString(from: NSNumber(value: Int(r.percent.rounded())), number: .none))
+        case let .made(_, r, met) where picked.level == Self.target:
+            if met && !r.smaller { Strings.reduceTargetAlready(Self.size(r.before), target) }
+            else if met { Strings.reduceTargetMet(Self.size(r.before), Self.size(r.after), percent(r), target) }
+            else { Strings.reduceTargetMissed(Self.size(r.after), target) }
+        case let .made(_, r, _) where !r.smaller: Strings.reduceNoSmaller(Self.size(r.before))
+        case let .made(_, r, _): Strings.reduceSmaller(Self.size(r.before), Self.size(r.after), percent(r))
         }
     }
 
-    /// Sizes as Files shows them.
+    /// Sizes in binary units, as the core counts Target size's (so a copy said to fit under 2 MB
+    /// never reads as more) and the desktop and Android show them.
     static func size(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let number = NumberFormatter()
+        number.minimumFractionDigits = 1
+        number.maximumFractionDigits = 1
+        let mb = Double(bytes) / Double(1 << 20)
+        return mb >= 1 ? Strings.reduceSizeMb(number.string(from: NSNumber(value: mb)) ?? "")
+            : Strings.reduceSizeKb(number.string(from: NSNumber(value: Double(bytes) / 1024)) ?? "")
+    }
+
+    /// A size Target size was given, whole megabytes or kilobytes as such ("2 MB").
+    static func targetText(_ bytes: UInt64) -> String {
+        if bytes >= 1 << 20, bytes % (1 << 20) == 0 { return Strings.reduceSizeMb("\(bytes >> 20)") }
+        if bytes >= 1 << 10, bytes < 1 << 20, bytes % (1 << 10) == 0 { return Strings.reduceSizeKb("\(bytes >> 10)") }
+        return size(Int64(clamping: bytes))
+    }
+
+    /// What's typed in Target size's field, in bytes, or nil when it isn't a size. A number alone is
+    /// in MB, as the presets are; a unit as the sheet shows sizes (Mo, МБ) counts as the core's
+    /// (500K, 1.5 MB, 2MiB) does.
+    static func typedSize(_ typed: String) -> UInt64? {
+        var v = typed.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".").lowercased()
+        for (shown, unit) in [(Strings.reduceSizeMb(""), "mb"), (Strings.reduceSizeKb(""), "kb")] {
+            let shown = shown.trimmingCharacters(in: .whitespaces).lowercased()
+            if !shown.isEmpty, v.hasSuffix(shown) { v = String(v.dropLast(shown.count)) + unit }
+        }
+        if let last = v.last, last.isASCII, last.isNumber || last == "." { v += "mb" }
+        let split = v.firstIndex { !($0.isASCII && $0.isNumber) && $0 != "." } ?? v.endIndex
+        let unit: Double
+        switch v[split...].trimmingCharacters(in: .whitespaces) {
+        case "", "b": unit = 1
+        case "k", "kb", "kib": unit = 1024
+        case "m", "mb", "mib": unit = 1_048_576
+        case "g", "gb", "gib": unit = 1_073_741_824
+        default: return nil
+        }
+        guard let n = Double(v[..<split]) else { return nil }
+        let bytes = (n * unit).rounded()
+        return bytes >= 1 && bytes < Double(UInt64.max) ? UInt64(bytes) : nil
     }
 
     /// The original replaced by the copy, then opened again from it.
@@ -137,7 +213,7 @@ final class ReduceModel: Identifiable {
             guard let self else { return }
             self.replacing = false
             if let error {
-                self.outcomes[self.level] = .failed(Strings.reduceCant((error as NSError).localizedDescription))
+                self.outcomes[self.picked] = .failed(Strings.reduceCant((error as NSError).localizedDescription))
                 return
             }
             guard let session else { return }
@@ -174,30 +250,47 @@ struct ReduceSheet: View {
     let folder: URL?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Target size's field: a size other than the presets, and whether what's typed isn't one.
+    @State private var other = ""
+    @State private var otherBad = false
 
-    /// Each level's name and what it does, in the order the desktop offers them.
+    /// Each level's name and what it does, in the order the desktop offers them, then Target size.
     private static let levels: [(String, String)] = [
         (Strings.reduceLossless, Strings.reduceLosslessAbout),
         (Strings.reduceBalanced, Strings.reduceBalancedAbout),
         (Strings.reduceSmallest, Strings.reduceSmallestAbout),
+        (Strings.reduceTarget, Strings.reduceTargetAbout),
     ]
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                // The three levels at once (the desktop's segmented control): never scrolled for,
+                // The four choices at once (the desktop's segmented control): never scrolled for,
                 // never under the actions.
                 Picker(Strings.reduceCompression, selection: Binding(get: { model.level }, set: { model.pick($0) })) {
-                    ForEach(0..<3, id: \.self) { Text(Self.levels[$0].0).tag($0) }
+                    ForEach(0..<Self.levels.count, id: \.self) { Text(Self.levels[$0].0).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("reduce-levels")
-                Text(Self.levels[model.level].1)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("reduce-about")
-                Spacer(minLength: 0)
+                // Target size's sizes, then what the choice does: scrolled when the sheet is too
+                // short for them (at its medium height, with the keyboard up), rather than pushing
+                // the choices under the title or the outcome off its lines; the sizes first, so
+                // they're in view at its medium height. Faded at the scroll edge, not cut.
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if model.level == ReduceModel.target { targetSizes }
+                        Text(Self.levels[model.level].1)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("reduce-about")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+                    .padding(.bottom, 8)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollEdgeEffectStyle(.soft, for: .vertical)
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
@@ -249,6 +342,75 @@ struct ReduceSheet: View {
         .onDisappear { model.close() }
     }
 
+    /// Target size's sizes: the presets, ringed in the accent when picked (a tap makes its copy at
+    /// once), then a field for another with Apply; what's typed is checked as it's typed and said
+    /// under the field until it's a size (each try is several copies, so never on a keystroke).
+    private var targetSizes: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(ReduceModel.targets, id: \.self) { size in
+                    let picked = model.targetSize == size
+                    Button {
+                        other = ""
+                        otherBad = false
+                        model.pick(size: size)
+                    } label: {
+                        Text(ReduceModel.targetText(size))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemGroupedBackground)))
+                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(picked ? Color(.accent) : Color(.separator), lineWidth: picked ? 2 : 1))
+                            .contentShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(picked ? .isSelected : [])
+                    .accessibilityIdentifier("reduce-target-\(size >> 20)")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Strings.reduceTargetSizes)
+            HStack(spacing: 8) {
+                TextField(Strings.reduceTargetOther, text: $other)
+                    .keyboardType(.numbersAndPunctuation)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .monospacedDigit()
+                    .onSubmit(applyOther)
+                    .onChange(of: other) {
+                        let typed = other.trimmingCharacters(in: .whitespaces)
+                        otherBad = !typed.isEmpty && ReduceModel.typedSize(typed) == nil
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemGroupedBackground)))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(otherBad ? Color(.danger) : Color(.separator), lineWidth: 1))
+                    .accessibilityIdentifier("reduce-other")
+                Button(action: applyOther) {
+                    Text(Strings.apply).frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("reduce-other-apply")
+            }
+            if otherBad {
+                InlineError(Strings.reduceTargetInvalid).accessibilityIdentifier("reduce-other-error")
+            }
+        }
+    }
+
+    /// Apply (or Done on the keyboard) in Target size's field: the copy for the size typed, or why
+    /// it isn't one.
+    private func applyOther() {
+        guard let size = ReduceModel.typedSize(other) else {
+            otherBad = true
+            return
+        }
+        otherBad = false
+        model.pick(size: size)
+    }
+
     /// The size, said in the sizes' figures (they change), or what's happening.
     @ViewBuilder private var outcome: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -276,6 +438,7 @@ struct ReduceSheet: View {
             }
             if model.unsaved { Text(Strings.reduceUnsavedKept).foregroundStyle(.secondary) }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .font(.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textCase(nil)

@@ -508,6 +508,14 @@
     <string name="reduce_cant">圧縮できません：%1$s</string>
     <string name="reduce_no_smaller">現在%1$sです。圧縮しても小さくなりません。</string>
     <string name="reduce_smaller">%1$s → %2$s、%3$s%%小さくなります</string>
+    <string name="reduce_target">目標サイズ</string>
+    <string name="reduce_target_about">選んだサイズに収まる最も高画質なコピー。画像は必要な分だけ縮小して JPEG で保存し、72 dpi 未満にはしません。</string>
+    <string name="reduce_target_sizes">上限サイズ</string>
+    <string name="reduce_target_other">その他のサイズ</string>
+    <string name="reduce_target_invalid">2 MB や 500 KB のようにサイズを入力してください</string>
+    <string name="reduce_target_met">%1$s → %2$s、%3$s%%小さくなり、%4$s以下です</string>
+    <string name="reduce_target_already">現在%1$sで、すでに%2$s以下です。</string>
+    <string name="reduce_target_missed">読める最小のコピーは%1$sで、まだ%2$sを超えています</string>
     <string name="reduce_signed">縮小すると電子署名は失われます。「コピーを保存」なら署名済みのファイルは残ります。</string>
     <string name="reduce_unsaved_kept">保存されていない変更も一緒に保存されます。</string>
     <string name="reduce_save_copy">コピーを保存…</string>
@@ -515,4 +523,6 @@
     <string name="reduce_replace">元のファイルを置き換える…</string>
     <string name="reduce_replace_question">「%1$s」を縮小コピーで置き換えますか？</string>
     <string name="reduce_replace_button">「%1$s」を置き換える</string>
+    <string name="reduce_size_mb">%1$s MB</string>
+    <string name="reduce_size_kb">%1$s KB</string>
 </resources>

@@ -508,6 +508,14 @@
     <string name="reduce_cant">Tidak dapat mengompresi: %1$s</string>
     <string name="reduce_no_smaller">Saat ini %1$s; kompresi tidak akan membuatnya lebih kecil.</string>
     <string name="reduce_smaller">%1$s → %2$s, %3$s%% lebih kecil</string>
+    <string name="reduce_target">Ukuran maks</string>
+    <string name="reduce_target_about">Salinan terbaik yang muat di bawah ukuran yang dipilih: gambar diperkecil dan disimpan sebagai JPEG seperlunya saja, tidak pernah di bawah 72 dpi.</string>
+    <string name="reduce_target_sizes">Ukuran maksimum</string>
+    <string name="reduce_target_other">Ukuran lain</string>
+    <string name="reduce_target_invalid">Masukkan ukuran seperti 2 MB atau 500 KB</string>
+    <string name="reduce_target_met">%1$s → %2$s, %3$s%% lebih kecil, di bawah %4$s</string>
+    <string name="reduce_target_already">Saat ini %1$s; sudah di bawah %2$s.</string>
+    <string name="reduce_target_missed">Salinan terkecil yang masih terbaca %1$s, masih di atas %2$s</string>
     <string name="reduce_signed">Memperkecil menghapus tanda tangan digital; “Simpan salinan” mempertahankan berkas bertanda tangan.</string>
     <string name="reduce_unsaved_kept">Perubahan yang belum disimpan akan disimpan bersamanya.</string>
     <string name="reduce_save_copy">Simpan salinan…</string>
@@ -515,4 +523,6 @@
     <string name="reduce_replace">Ganti file asli…</string>
     <string name="reduce_replace_question">Ganti “%1$s” dengan salinan yang lebih kecil?</string>
     <string name="reduce_replace_button">Ganti “%1$s”</string>
+    <string name="reduce_size_mb">%1$s MB</string>
+    <string name="reduce_size_kb">%1$s KB</string>
 </resources>

@@ -694,6 +694,29 @@ final class DocumentEdit: @unchecked Sendable {
         return Reduced(before: Int64(r.before), after: Int64(r.after), smaller: r.smaller != 0, images: Int(r.images))
     }
 
+    /// A copy reduced to fit a size: its sizes as `Reduced`'s, the size asked for, whether the copy
+    /// is no larger (when not, it's the smallest readable copy), and the resolution and JPEG quality
+    /// its images were saved at (0 and 0: the lossless rewrite).
+    struct Targeted: Sendable {
+        let reduced: Reduced
+        let targetBytes: UInt64
+        let met: Bool
+        let dpi: Float
+        let quality: Int
+    }
+
+    /// The document as edited reduced as finely as fits in `maxBytes` (> 0) and written whole to
+    /// `url`, as `reduce(level:)` writes it: Lossless when that fits, else images scaled down only as
+    /// far as it takes, never coarser than the smallest readable copy. Up to six copies, so seconds
+    /// more than a level's; `cancel` stops it between them too, leaving nothing at or beside `url`.
+    func reduce(maxBytes: UInt64, to url: URL, cancel: Cancel) throws -> Targeted {
+        var r = ReaderReduceTargetReport()
+        let status = url.withUnsafeFileSystemRepresentation { reader_edit_reduce_to_target(handle, maxBytes, $0, -1, cancel.handle, &r) }
+        guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
+        let reduced = Reduced(before: Int64(r.before), after: Int64(r.after), smaller: r.smaller != 0, images: Int(r.images))
+        return Targeted(reduced: reduced, targetBytes: r.target_bytes, met: r.met != 0, dpi: r.dpi, quality: Int(r.quality))
+    }
+
     /// How many digital signatures the document has (0: not signed). A reduced copy is a rewrite,
     /// so it has none: the Reduce file size sheet says so.
     var signatures: Int { Int(reader_edit_signatures(handle)) }

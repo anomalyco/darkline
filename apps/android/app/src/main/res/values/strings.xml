@@ -993,6 +993,22 @@
     <string name="reduce_no_smaller">%1$s now; compressing wouldn’t make it smaller.</string>
     <!-- Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number: "12.5 MB → 3.1 MB, 75% smaller". -->
     <string name="reduce_smaller">%1$s → %2$s, %3$s%% smaller</string>
+    <!-- Both apps, the Reduce file size sheet: the fourth choice beside the levels, a copy made to fit under a size (as the desktop's reduce-target). -->
+    <string name="reduce_target">Target size</string>
+    <!-- Both apps, the Reduce file size sheet: what Target size does. -->
+    <string name="reduce_target_about">The finest copy that fits under the size picked: images are scaled down and saved as JPEG only as far as it takes, never below 72 dpi.</string>
+    <!-- Both apps, the Reduce file size sheet: the sizes to fit under and the field for another, as VoiceOver and TalkBack name them. -->
+    <string name="reduce_target_sizes">Size to fit under</string>
+    <!-- Both apps, the Reduce file size sheet: the field for another size to fit under; a number alone is in MB. -->
+    <string name="reduce_target_other">Other size</string>
+    <!-- Both apps, the Reduce file size sheet: under that field while what's typed isn't a size; the units as mobile-reduce-size-mb and -kb show them. -->
+    <string name="reduce_target_invalid">Enter a size like 2 MB or 500 KB</string>
+    <!-- Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number, $target the size picked: "12.5 MB → 1.9 MB, 85% smaller, under 2 MB". -->
+    <string name="reduce_target_met">%1$s → %2$s, %3$s%% smaller, under %4$s</string>
+    <!-- Both apps, the Reduce file size sheet: the file already fits, so nothing is offered to save; $size is its size, $target the size picked. -->
+    <string name="reduce_target_already">%1$s now; already under %2$s.</string>
+    <!-- Both apps, the Reduce file size sheet: nothing readable fits; $after is the smallest readable copy's size, $target the size picked. -->
+    <string name="reduce_target_missed">Smallest readable copy is %1$s, still over %2$s</string>
     <!-- Both apps, the Reduce file size sheet: said when the document is digitally signed. -->
     <string name="reduce_signed">Reducing removes the digital signature; Save copy keeps the signed file.</string>
     <!-- Both apps, the Reduce file size sheet: said when the document has unsaved edits. -->
@@ -1007,4 +1023,8 @@
     <string name="reduce_replace_question">Replace “%1$s” with the smaller copy?</string>
     <!-- Both apps: the question's button that replaces the original; $name is the document's name. -->
     <string name="reduce_replace_button">Replace “%1$s”</string>
+    <!-- Both apps, the Reduce file size sheet: a size in binary megabytes (as the desktop's size-mb); $size is a number already formatted for the language. -->
+    <string name="reduce_size_mb">%1$s MB</string>
+    <!-- Both apps, the Reduce file size sheet: a size in binary kilobytes (as the desktop's size-kb). -->
+    <string name="reduce_size_kb">%1$s KB</string>
 </resources>

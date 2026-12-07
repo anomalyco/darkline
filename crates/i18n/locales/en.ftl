@@ -744,6 +744,23 @@ reduce-cant = Can’t compress: { $error }
 reduce-no-smaller = { $size } now; compressing wouldn’t make it smaller.
 # $before and $after are sizes, $percent a number: "12.5 MB → 3.1 MB, 75% smaller".
 reduce-smaller = { $before } → { $after }, { $percent }% smaller
+# The fourth choice beside the levels: a copy made to fit under a size, such as an upload limit
+# (one or two short words, as short as the levels' names).
+reduce-target = Target size
+# What it does.
+reduce-target-about = The finest copy that fits under the size picked: images are scaled down and saved as JPEG only as far as it takes, never below 72 dpi.
+# The sizes to fit under (1 MB, 2 MB, 5 MB, 10 MB) and the field for another, as the screen reader names them.
+reduce-target-sizes = Size to fit under
+# The field for another size to fit under; a number alone is in MB.
+reduce-target-other = Other size
+# Under that field while what's typed isn't a size; the units as size-mb and size-kb show them.
+reduce-target-invalid = Enter a size like 2 MB or 500 KB
+# $before and $after are sizes, $percent a number, $target the size picked: "12.5 MB → 1.9 MB, 85% smaller, under 2 MB".
+reduce-target-met = { $before } → { $after }, { $percent }% smaller, under { $target }
+# The file already fits, so nothing is offered to save; $size is its size, $target the size picked.
+reduce-target-already = { $size } now; already under { $target }.
+# Nothing readable fits: $after is the smallest readable copy's size, $target the size picked.
+reduce-target-missed = Smallest readable copy is { $after }, still over { $target }
 # Said in the Reduce File Size dialog when the document is digitally signed: the copy is a
 # rewrite, so it has no signature; the signed file itself is untouched.
 reduce-signed = Reducing removes the digital signature; Save copy keeps the signed file.
@@ -3103,6 +3120,22 @@ mobile-reduce-cant = Can’t compress: { $error }
 mobile-reduce-no-smaller = { $size } now; compressing wouldn’t make it smaller.
 # Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number: "12.5 MB → 3.1 MB, 75% smaller".
 mobile-reduce-smaller = { $before } → { $after }, { $percent }% smaller
+# Both apps, the Reduce file size sheet: the fourth choice beside the levels, a copy made to fit under a size (as the desktop's reduce-target).
+mobile-reduce-target = Target size
+# Both apps, the Reduce file size sheet: what Target size does.
+mobile-reduce-target-about = The finest copy that fits under the size picked: images are scaled down and saved as JPEG only as far as it takes, never below 72 dpi.
+# Both apps, the Reduce file size sheet: the sizes to fit under and the field for another, as VoiceOver and TalkBack name them.
+mobile-reduce-target-sizes = Size to fit under
+# Both apps, the Reduce file size sheet: the field for another size to fit under; a number alone is in MB.
+mobile-reduce-target-other = Other size
+# Both apps, the Reduce file size sheet: under that field while what's typed isn't a size; the units as mobile-reduce-size-mb and -kb show them.
+mobile-reduce-target-invalid = Enter a size like 2 MB or 500 KB
+# Both apps, the Reduce file size sheet: $before and $after are sizes, $percent a number, $target the size picked: "12.5 MB → 1.9 MB, 85% smaller, under 2 MB".
+mobile-reduce-target-met = { $before } → { $after }, { $percent }% smaller, under { $target }
+# Both apps, the Reduce file size sheet: the file already fits, so nothing is offered to save; $size is its size, $target the size picked.
+mobile-reduce-target-already = { $size } now; already under { $target }.
+# Both apps, the Reduce file size sheet: nothing readable fits; $after is the smallest readable copy's size, $target the size picked.
+mobile-reduce-target-missed = Smallest readable copy is { $after }, still over { $target }
 # Both apps, the Reduce file size sheet: said when the document is digitally signed.
 mobile-reduce-signed = Reducing removes the digital signature; Save copy keeps the signed file.
 # Both apps, the Reduce file size sheet: said when the document has unsaved edits.
@@ -3117,3 +3150,7 @@ mobile-reduce-replace = Replace original…
 mobile-reduce-replace-question = Replace “{ $name }” with the smaller copy?
 # Both apps: the question's button that replaces the original; $name is the document's name.
 mobile-reduce-replace-button = Replace “{ $name }”
+# Both apps, the Reduce file size sheet: a size in binary megabytes (as the desktop's size-mb); $size is a number already formatted for the language.
+mobile-reduce-size-mb = { $size } MB
+# Both apps, the Reduce file size sheet: a size in binary kilobytes (as the desktop's size-kb).
+mobile-reduce-size-kb = { $size } KB

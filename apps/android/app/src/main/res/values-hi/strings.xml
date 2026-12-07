@@ -530,6 +530,14 @@
     <string name="reduce_cant">संपीड़ित नहीं किया जा सकता: %1$s</string>
     <string name="reduce_no_smaller">अभी %1$s है; संपीड़ित करने पर यह और छोटा नहीं होगा।</string>
     <string name="reduce_smaller">%1$s → %2$s, %3$s%% छोटा</string>
+    <string name="reduce_target">लक्ष्य आकार</string>
+    <string name="reduce_target_about">चुने गए आकार से कम में आने वाली सबसे बारीक कॉपी: इमेज सिर्फ़ उतनी ही छोटी करके JPEG के रूप में सहेजी जाती हैं जितना ज़रूरी हो, कभी 72 dpi से कम नहीं।</string>
+    <string name="reduce_target_sizes">अधिकतम आकार</string>
+    <string name="reduce_target_other">दूसरा आकार</string>
+    <string name="reduce_target_invalid">2 MB या 500 KB जैसा आकार डालें</string>
+    <string name="reduce_target_met">%1$s → %2$s, %3$s%% छोटा, %4$s से कम</string>
+    <string name="reduce_target_already">अभी %1$s है; पहले से ही %2$s से कम।</string>
+    <string name="reduce_target_missed">सबसे छोटी पढ़ने लायक कॉपी %1$s की है, अब भी %2$s से ज़्यादा</string>
     <string name="reduce_signed">आकार घटाने से डिजिटल हस्ताक्षर हट जाता है; “प्रति सहेजें” से हस्ताक्षरित फ़ाइल बनी रहती है।</string>
     <string name="reduce_unsaved_kept">आपके बिना सहेजे गए बदलाव इसके साथ सहेजे जाते हैं।</string>
     <string name="reduce_save_copy">प्रति सहेजें…</string>
@@ -537,4 +545,6 @@
     <string name="reduce_replace">मूल फ़ाइल बदलें…</string>
     <string name="reduce_replace_question">“%1$s” को छोटी प्रति से बदलें?</string>
     <string name="reduce_replace_button">“%1$s” बदलें</string>
+    <string name="reduce_size_mb">%1$s MB</string>
+    <string name="reduce_size_kb">%1$s KB</string>
 </resources>

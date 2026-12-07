@@ -1567,22 +1567,28 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     // battery and memory). Each level's copy is kept while the sheet is open, so going back to one
     // shows it at once. A copy that's still being written when another level is picked, or the
     // sheet closes, can't be stopped mid-write (the core's save runs to its end): the next one
-    // waits for it, so there's never more than one in memory.
+    // waits for it, so there's never more than one in memory. Target size is a fourth choice, the
+    // finest copy under a size: each size's copy is kept as a level's is.
 
-    /** A level's copy, once it's made: its sizes, or why there's none. */
+    /** A level's copy, once it's made: its sizes (Target size's: the size it was made to fit under, and whether it does), or why there's none. */
     sealed interface Outcome {
-        data class Made(val file: File, val reduced: Edit.Reduced) : Outcome
+        data class Made(val file: File, val reduced: Edit.Reduced, val target: Long = 0, val met: Boolean = true) : Outcome
         data class Failed(val error: String) : Outcome
     }
 
+    /** What a copy is made for: a level, or [REDUCE_TARGET] and the size to fit under (0 for the levels). */
+    data class ReducePick(val level: Int, val target: Long)
+
     /**
-     * The Reduce file size sheet: the level picked (Edit.REDUCE_*), what each level came to, which is being made, whether the
-     * document is signed, and whether the original can be written where it is (Replace original… is offered only then).
+     * The Reduce file size sheet: the level picked (Edit.REDUCE_*, or [REDUCE_TARGET] and its [target] in bytes), what
+     * each came to, which is being made, whether the document is signed, and whether the original can be written where
+     * it is (Replace original… is offered only then).
      */
     @Immutable
-    data class Reduce(val level: Int = Edit.REDUCE_LOSSLESS, val outcomes: Map<Int, Outcome> = emptyMap(), val running: Int? = null, val signed: Boolean = false, val replaceable: Boolean = false) {
-        val outcome: Outcome? get() = outcomes[level]
-        /** The copy to keep: the level's, when it's smaller than the file. */
+    data class Reduce(val level: Int = Edit.REDUCE_LOSSLESS, val target: Long = REDUCE_TARGETS[1], val outcomes: Map<ReducePick, Outcome> = emptyMap(), val running: ReducePick? = null, val signed: Boolean = false, val replaceable: Boolean = false) {
+        val pick: ReducePick get() = ReducePick(level, if (level == REDUCE_TARGET) target else 0)
+        val outcome: Outcome? get() = outcomes[pick]
+        /** The copy to keep: the pick's, when it's smaller than the file (for Target size, even when it's still over). */
         val smaller: File? get() = (outcome as? Outcome.Made)?.takeIf { it.reduced.smaller }?.file
     }
 
@@ -1625,24 +1631,36 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         runReduce()
     }
 
+    /** Target size's size picked (a preset, or one typed and applied): its copy, as for a level picked. */
+    fun setReduceTarget(bytes: Long) {
+        val r = _reduce.value ?: return
+        if (bytes <= 0 || (r.level == REDUCE_TARGET && r.target == bytes)) return
+        reduceCancel?.cancel()
+        _reduce.value = r.copy(level = REDUCE_TARGET, target = bytes)
+        runReduce()
+    }
+
     /** The copy for the level picked, unless it's made or one is under way (its end starts the next). */
     private fun runReduce() {
         val r = _reduce.value ?: return
-        if (r.running != null || reduceCancel != null || r.outcomes.containsKey(r.level)) return
+        if (r.running != null || reduceCancel != null || r.outcomes.containsKey(r.pick)) return
         val e = edit ?: return
         val app = getApplication<Application>()
-        val level = r.level
+        val pick = r.pick
         val sheet = reduceSheet
-        _reduce.value = r.copy(running = level)
+        _reduce.value = r.copy(running = pick)
         val cancel = Cancel().also { reduceCancel = it }
         viewModelScope.launch(Dispatchers.IO) {
             // Each sheet's own folder: one opened again doesn't write where the last one's are
             // still being deleted.
             val dir = File(File(app.cacheDir, REDUCED), sheet.toString()).apply { mkdirs() }
-            val file = File(dir, level.toString() + "-" + reduceName())
+            val file = File(dir, "${pick.level}-${pick.target}-" + reduceName())
             // By path: the core writes the copy straight to the cache file, instead of holding the
             // whole PDF in memory on its way to a descriptor.
-            val made = runCatching { e.reduce(level, file.path, cancel) }.getOrNull()
+            val made = runCatching {
+                if (pick.level == REDUCE_TARGET) e.reduceToTarget(pick.target, file.path, cancel)?.let { Outcome.Made(file, it.reduced, it.targetBytes, it.met) }
+                else e.reduce(pick.level, file.path, cancel)?.let { Outcome.Made(file, it) }
+            }.getOrNull()
             val status = e.status
             val why = if (made != null) "" else Native.lastError()
             cancel.close()
@@ -1658,12 +1676,12 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 // Cancelled (another level picked): no outcome for it, so coming back to that
                 // level makes it again.
                 if (made == null && status == STATUS_CANCELLED) {
-                    if (now.running == level) _reduce.value = now.copy(running = null)
+                    if (now.running == pick) _reduce.value = now.copy(running = null)
                     runReduce()
                     return@withContext true
                 }
-                val outcome = if (made != null) Outcome.Made(file, made) else Outcome.Failed(app.getString(R.string.reduce_cant, why.ifEmpty { status.toString() }))
-                _reduce.value = now.copy(outcomes = now.outcomes + (level to outcome), running = if (now.running == level) null else now.running)
+                val outcome = made ?: Outcome.Failed(app.getString(R.string.reduce_cant, why.ifEmpty { status.toString() }))
+                _reduce.value = now.copy(outcomes = now.outcomes + (pick to outcome), running = if (now.running == pick) null else now.running)
                 runReduce()
                 true
             }

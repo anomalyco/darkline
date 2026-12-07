@@ -508,6 +508,14 @@
     <string name="reduce_cant">无法压缩：%1$s</string>
     <string name="reduce_no_smaller">当前为 %1$s；压缩后也不会更小。</string>
     <string name="reduce_smaller">%1$s → %2$s，缩小了 %3$s%%</string>
+    <string name="reduce_target">目标大小</string>
+    <string name="reduce_target_about">能放进所选大小的最清晰副本：图像只按需缩小并存为 JPEG，绝不低于 72 dpi。</string>
+    <string name="reduce_target_sizes">大小上限</string>
+    <string name="reduce_target_other">其他大小</string>
+    <string name="reduce_target_invalid">请输入大小，如 2 MB 或 500 KB</string>
+    <string name="reduce_target_met">%1$s → %2$s，缩小了 %3$s%%，不超过 %4$s</string>
+    <string name="reduce_target_already">当前为 %1$s，已不超过 %2$s。</string>
+    <string name="reduce_target_missed">可读的最小副本为 %1$s，仍超过 %2$s</string>
     <string name="reduce_signed">缩小会移除数字签名；“存储副本”会保留已签名的文件。</string>
     <string name="reduce_unsaved_kept">未存储的更改会一并存储。</string>
     <string name="reduce_save_copy">存储副本…</string>
@@ -515,4 +523,6 @@
     <string name="reduce_replace">替换原文件…</string>
     <string name="reduce_replace_question">要用缩小副本替换“%1$s”吗？</string>
     <string name="reduce_replace_button">替换“%1$s”</string>
+    <string name="reduce_size_mb">%1$s MB</string>
+    <string name="reduce_size_kb">%1$s KB</string>
 </resources>

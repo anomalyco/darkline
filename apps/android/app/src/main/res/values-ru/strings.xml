@@ -564,8 +564,8 @@
     <string name="reduce_file_size">Уменьшить размер файла…</string>
     <string name="reduce_title">Уменьшить размер файла</string>
     <string name="reduce_lossless">Без потерь</string>
-    <string name="reduce_balanced">Сбалансированное</string>
-    <string name="reduce_smallest">Максимальное</string>
+    <string name="reduce_balanced">Баланс</string>
+    <string name="reduce_smallest">Минимум</string>
     <string name="reduce_compression">Сжатие</string>
     <string name="reduce_lossless_about">Потоки упаковываются и сжимаются заново; страницы выглядят точно так же.</string>
     <string name="reduce_balanced_about">Кроме того: изображения с разрешением выше 150 dpi уменьшаются и сохраняются как JPEG — это удобно для чтения и печати.</string>
@@ -574,6 +574,14 @@
     <string name="reduce_cant">Не удаётся сжать: %1$s</string>
     <string name="reduce_no_smaller">Сейчас %1$s; при сжатии меньше не станет.</string>
     <string name="reduce_smaller">%1$s → %2$s, на %3$s%% меньше</string>
+    <string name="reduce_target">По размеру</string>
+    <string name="reduce_target_about">Самая качественная копия, которая укладывается в выбранный размер: изображения уменьшаются и сохраняются в JPEG лишь настолько, насколько нужно, но не ниже 72 dpi.</string>
+    <string name="reduce_target_sizes">Предельный размер</string>
+    <string name="reduce_target_other">Другой</string>
+    <string name="reduce_target_invalid">Введите размер, например 2 МБ или 500 КБ</string>
+    <string name="reduce_target_met">%1$s → %2$s, на %3$s%% меньше, не больше %4$s</string>
+    <string name="reduce_target_already">Сейчас %1$s; уже не больше %2$s.</string>
+    <string name="reduce_target_missed">Самая маленькая читаемая копия — %1$s, всё ещё больше %2$s</string>
     <string name="reduce_signed">При сжатии цифровая подпись удаляется; «Сохранить копию» оставляет подписанный файл.</string>
     <string name="reduce_unsaved_kept">Несохранённые изменения сохраняются вместе с копией.</string>
     <string name="reduce_save_copy">Сохранить копию…</string>
@@ -581,4 +589,6 @@
     <string name="reduce_replace">Заменить оригинал…</string>
     <string name="reduce_replace_question">Заменить «%1$s» уменьшенной копией?</string>
     <string name="reduce_replace_button">Заменить «%1$s»</string>
+    <string name="reduce_size_mb">%1$s МБ</string>
+    <string name="reduce_size_kb">%1$s КБ</string>
 </resources>

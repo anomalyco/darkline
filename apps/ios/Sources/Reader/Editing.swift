@@ -127,6 +127,18 @@ final class Editing: @unchecked Sendable {
         }
     }
 
+    /// The document as edited reduced to fit `maxBytes` into `url` (DocumentEdit.reduce(maxBytes:)),
+    /// stoppable with `cancel`; `done` on the main thread.
+    func reduce(maxBytes: UInt64, to url: URL, cancel: Cancel, done: @escaping @MainActor (Result<DocumentEdit.Targeted, Error>) -> Void) {
+        queue.async {
+            let begun = Result { try self.begin() }
+            Self.reducing.async {
+                let r = begun.flatMap { e in Result { try e.reduce(maxBytes: maxBytes, to: url, cancel: cancel) } }
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(r) } }
+            }
+        }
+    }
+
     /// How many digital signatures the document has, once the session is open (0: none, or no
     /// session yet); read on the edits' queue, `done` on the main thread.
     func signatures(done: @escaping @MainActor (Int) -> Void) {

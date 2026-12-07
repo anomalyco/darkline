@@ -6,7 +6,7 @@
 use crate::app::App;
 use reader_core::{Document, Error, ErrorKind, Result};
 use reader_ops::Bytes;
-use reader_ops::edit::compress::{Failed, Level, Reduced};
+use reader_ops::edit::compress::{Failed, Level, Reduced, Targeted};
 use reader_ops::edit::{EditDoc, SaveOptions, SaveReport};
 use rune::{El, FileDialogOptions, FileHandle, Tx};
 use std::cell::RefCell;
@@ -98,6 +98,13 @@ pub fn reduce(doc: &EditDoc, level: Level, to: &Path, cancel: &reader_core::Canc
     let (out, r) = reader_ops::edit::compress::reduce_to_bytes(doc, level, cancel)?;
     with(|h| h.files.insert(to.to_path_buf(), Arc::new(out)));
     Ok(r)
+}
+
+/// `compress::reduce_to_target` in memory: the copy that fits, checked, and kept under `to`.
+pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Targeted, Failed> {
+    let (out, t) = reader_ops::edit::compress::reduce_to_target_bytes(doc, max_bytes, cancel)?;
+    with(|h| h.files.insert(to.to_path_buf(), Arc::new(out)));
+    Ok(t)
 }
 
 /// A name beside `path` for a save that's checked before it replaces it.

@@ -530,6 +530,14 @@
     <string name="reduce_cant">Sıkıştırılamıyor: %1$s</string>
     <string name="reduce_no_smaller">Şu an %1$s; sıkıştırmak dosyayı daha küçük yapmaz.</string>
     <string name="reduce_smaller">%1$s → %2$s, %%%3$s daha küçük</string>
+    <string name="reduce_target">Hedef boyut</string>
+    <string name="reduce_target_about">Seçilen boyutun altına sığan en ince kopya: görüntüler yalnızca gerektiği kadar küçültülüp JPEG olarak kaydedilir, asla 72 dpi’nin altına inmez.</string>
+    <string name="reduce_target_sizes">En büyük boyut</string>
+    <string name="reduce_target_other">Başka boyut</string>
+    <string name="reduce_target_invalid">2 MB veya 500 KB gibi bir boyut girin</string>
+    <string name="reduce_target_met">%1$s → %2$s, %%%3$s daha küçük, %4$s altında</string>
+    <string name="reduce_target_already">Şu an %1$s; zaten %2$s altında.</string>
+    <string name="reduce_target_missed">Okunabilir en küçük kopya %1$s, hâlâ %2$s üstünde</string>
     <string name="reduce_signed">Küçültme dijital imzayı kaldırır; “Kopyayı Kaydet” imzalı dosyayı korur.</string>
     <string name="reduce_unsaved_kept">Kaydedilmemiş değişiklikleriniz onunla birlikte kaydedilir.</string>
     <string name="reduce_save_copy">Kopyayı Kaydet…</string>
@@ -537,4 +545,6 @@
     <string name="reduce_replace">Orijinali Değiştir…</string>
     <string name="reduce_replace_question">“%1$s” daha küçük kopyayla değiştirilsin mi?</string>
     <string name="reduce_replace_button">“%1$s” Belgesini Değiştir</string>
+    <string name="reduce_size_mb">%1$s MB</string>
+    <string name="reduce_size_kb">%1$s KB</string>
 </resources>

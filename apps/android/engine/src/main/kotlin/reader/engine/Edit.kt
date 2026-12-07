@@ -433,7 +433,27 @@ class Edit private constructor(private var handle: Long) : Closeable {
         return Reduced(report[0], report[1], report[2] != 0L, report[3].toInt())
     }
 
-    /** The status of the last [reduce]. */
+    /**
+     * A copy reduced to fit a size ([reduceToTarget]): its [reduced] sizes, the size asked for, whether the copy is no
+     * larger ([met]; when not, it's the smallest readable copy), and the resolution and JPEG quality its images were
+     * saved at (0 and 0: the lossless rewrite).
+     */
+    class Targeted(val reduced: Reduced, val targetBytes: Long, val met: Boolean, val dpi: Int, val quality: Int)
+
+    /**
+     * The document as edited reduced as finely as fits in [maxBytes] (> 0) and written whole to [path], as [reduce]
+     * writes it: Lossless when that fits, else images scaled down only as far as it takes, never coarser than the
+     * smallest readable copy. Null when it couldn't be made ([status] [STATUS_CANCELLED] when [cancel] stopped it);
+     * nothing is left at or beside [path] then. Up to six copies, so seconds more than one level's.
+     */
+    fun reduceToTarget(maxBytes: Long, path: String, cancel: Cancel): Targeted? {
+        val report = LongArray(8)
+        status = Native.editReduceToTarget(handle, maxBytes, path, -1, cancel.handle, report)
+        if (status != 0) return null
+        return Targeted(Reduced(report[0], report[1], report[3] != 0L, report[4].toInt()), report[2], report[5] != 0L, report[6].toInt(), report[7].toInt())
+    }
+
+    /** The status of the last [reduce] or [reduceToTarget]. */
     var status = 0
         private set
 

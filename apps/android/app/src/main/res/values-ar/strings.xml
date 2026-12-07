@@ -618,6 +618,14 @@
     <string name="reduce_cant">تعذّر الضغط: ⁨%1$s⁩</string>
     <string name="reduce_no_smaller">الحجم الآن ⁨%1$s⁩؛ الضغط لن يجعله أصغر.</string>
     <string name="reduce_smaller">من ⁨%1$s⁩ إلى ⁨%2$s⁩، أصغر بنسبة ⁨%3$s⁩%%</string>
+    <string name="reduce_target">حجم محدد</string>
+    <string name="reduce_target_about">أدق نسخة تتسع تحت الحجم المختار: تُصغَّر الصور وتُحفظ بتنسيق JPEG بالقدر اللازم فقط، ولا تقل أبدًا عن 72 نقطة لكل بوصة.</string>
+    <string name="reduce_target_sizes">الحجم الأقصى</string>
+    <string name="reduce_target_other">حجم آخر</string>
+    <string name="reduce_target_invalid">أدخل حجمًا مثل 2 MB أو 500 KB</string>
+    <string name="reduce_target_met">من ⁨%1$s⁩ إلى ⁨%2$s⁩، أصغر بنسبة ⁨%3$s⁩%%، دون ⁨%4$s⁩</string>
+    <string name="reduce_target_already">الحجم الآن ⁨%1$s⁩؛ إنه دون ⁨%2$s⁩ بالفعل.</string>
+    <string name="reduce_target_missed">أصغر نسخة مقروءة حجمها ⁨%1$s⁩، وما زالت فوق ⁨%2$s⁩</string>
     <string name="reduce_signed">يؤدي التقليل إلى إزالة التوقيع الرقمي؛ أما «حفظ نسخة» فيُبقي الملف الموقَّع كما هو.</string>
     <string name="reduce_unsaved_kept">تُحفظ تغييراتك غير المحفوظة معها.</string>
     <string name="reduce_save_copy">حفظ نسخة…</string>
@@ -625,4 +633,6 @@
     <string name="reduce_replace">استبدال الأصل…</string>
     <string name="reduce_replace_question">هل تريد استبدال «⁨%1$s⁩» بالنسخة الأصغر؟</string>
     <string name="reduce_replace_button">استبدال «⁨%1$s⁩»</string>
+    <string name="reduce_size_mb">⁨%1$s⁩ MB</string>
+    <string name="reduce_size_kb">⁨%1$s⁩ KB</string>
 </resources>

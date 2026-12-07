@@ -1468,6 +1468,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             r,
             unsaved = edits?.unsaved == true,
             onLevel = model::setReduceLevel,
+            onTarget = model::setReduceTarget,
             onShare = model::shareReduced,
             onSave = { saveReduced.launch(model.reduceName()) },
             onReplace = { replacingWithReduced = true },

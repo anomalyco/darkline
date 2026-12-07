@@ -28,6 +28,8 @@ pub enum Which {
 pub struct Compressed {
     temp: PathBuf,
     pub reduced: edit::compress::Reduced,
+    /// Target size's: the size it was made to fit under, and whether it does.
+    pub fit: Option<(u64, bool)>,
 }
 
 /// Removed when dropped: cancelled, replaced, or the app quitting with the dialog open.
@@ -40,8 +42,13 @@ impl Drop for Compressed {
 #[derive(Default)]
 pub struct State {
     pub open: Option<Which>,
-    /// Reduce File Size: 0 lossless, 1 images to 150 dpi, 2 images to 72 dpi.
+    /// Reduce File Size: 0 lossless, 1 images to 150 dpi, 2 images to 72 dpi, 3 (`TARGET`) the
+    /// finest copy under `target` bytes.
     pub level: usize,
+    pub target: u64,
+    /// Target size's field for a size other than the presets, and whether what's in it isn't one.
+    pub other: TextEdit,
+    other_bad: bool,
     /// Reduce File Size: the document is digitally signed, so the copy (a rewrite) has no
     /// signature. Counted once as the dialog opens: walking the form fields costs on a big form.
     signed: bool,
@@ -157,6 +164,10 @@ pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
     st.error = None;
     match which {
         Which::Reduce => {
+            if st.target == 0 {
+                st.target = PRESETS[1];
+            }
+            (st.other, st.other_bad) = (TextEdit::new(""), false);
             s.edit.dc.signed = s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|e| e.doc.signatures() > 0);
             start_compress(s);
         }
@@ -191,12 +202,67 @@ fn close(s: &mut App) {
 
 // ---- Reduce File Size ----
 
-fn levels() -> [&'static str; 3] {
-    [t::reduce_lossless(), t::reduce_balanced(), t::reduce_smallest()]
+fn levels() -> [&'static str; 4] {
+    [t::reduce_lossless(), t::reduce_balanced(), t::reduce_smallest(), t::reduce_target()]
+}
+
+/// The level that makes the finest copy under a size (Target size), after the three.
+const TARGET: usize = 3;
+
+/// Target size's presets, in binary megabytes as the core counts them (upload limits).
+const PRESETS: [u64; 4] = [1 << 20, 2 << 20, 5 << 20, 10 << 20];
+
+/// A size Target size was given, as it's shown: whole megabytes or kilobytes as such ("2 MB").
+fn target_text(n: u64) -> String {
+    match n {
+        n if n >= 1 << 20 && n % (1 << 20) == 0 => t::size_mb(n >> 20),
+        n if (1 << 10..1 << 20).contains(&n) && n % (1 << 10) == 0 => t::size_kb(n >> 10),
+        n => size_text(n),
+    }
+}
+
+/// What's typed in Target size's field, in bytes. A number alone is in MB, as the presets are,
+/// and a unit as the sizes show it (Mo, МБ) counts as the core's (500K, 1.5 MB, 2MiB) does.
+fn typed_size(typed: &str) -> Option<u64> {
+    let mut v = typed.trim().replace(',', ".").to_lowercase();
+    for (shown, unit) in [(t::size_mb(""), "mb"), (t::size_kb(""), "kb")] {
+        let shown = shown.trim().to_lowercase();
+        if !shown.is_empty() && v.ends_with(&shown) {
+            v = format!("{}{unit}", &v[..v.len() - shown.len()]);
+        }
+    }
+    if v.ends_with(|c: char| c.is_ascii_digit() || c == '.') {
+        v.push_str("mb");
+    }
+    edit::compress::parse_target_size(&v).ok()
+}
+
+/// A Target size preset picked: its copy, at once; the field's size goes.
+fn pick_target(s: &mut App, size: u64) {
+    let st = &mut s.edit.dc;
+    (st.other, st.other_bad) = (TextEdit::new(""), false);
+    if st.target != size || st.result.is_none() {
+        st.target = size;
+        start_compress(s);
+    }
+}
+
+/// Apply (or Return) in Target size's field: the copy for the size typed, or why it isn't one.
+fn apply_other(s: &mut App) {
+    let st = &mut s.edit.dc;
+    let Some(size) = typed_size(&st.other.text) else {
+        st.other_bad = true;
+        return;
+    };
+    st.other_bad = false;
+    if st.target != size || st.result.is_none() {
+        st.target = size;
+        start_compress(s);
+    }
 }
 
 fn start_compress(s: &mut App) {
-    let level = s.edit.dc.level;
+    let (level, target) = (s.edit.dc.level, s.edit.dc.target);
     let Some(tab) = s.tab() else { return };
     let path = tab.path.clone();
     let Some(ed) = super::editor(s) else { return };
@@ -213,20 +279,25 @@ fn start_compress(s: &mut App) {
     st.rx = Some(rx);
     crate::background::spawn("compress", move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Edit);
-            let r = compress(doc, &path, level, job, &cancel);
+            let r = compress(doc, &path, level, target, job, &cancel);
             let _ = tx.send((job, r));
             crate::boot::wake();
         })
         .expect("spawn compress");
 }
 
-/// Write `doc` reduced to a file beside `path`, checked to open with every page.
-fn compress(doc: EditDoc, path: &Path, level: usize, job: u64, cancel: &reader_core::CancelToken) -> Result<Compressed, String> {
+/// Write `doc` reduced to a file beside `path`, checked to open with every page: at `level`, or
+/// for `TARGET` the finest copy under `target` bytes.
+fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, job: u64, cancel: &reader_core::CancelToken) -> Result<Compressed, String> {
     use edit::compress::Failed;
     // A random name beside the file (the save renames over it): nothing can be planted there ahead.
     let temp = crate::files::temp_beside(path, &format!("compress{job}"));
-    match crate::files::reduce(&doc, edit::compress::Level::ALL[level], &temp, cancel) {
-        Ok(reduced) => Ok(Compressed { temp, reduced }),
+    let made = match level {
+        TARGET => crate::files::reduce_to_target(&doc, target, &temp, cancel).map(|t| (t.reduced, Some((t.target_bytes, t.met)))),
+        _ => crate::files::reduce(&doc, edit::compress::Level::ALL[level], &temp, cancel).map(|r| (r, None)),
+    };
+    match made {
+        Ok((reduced, fit)) => Ok(Compressed { temp, reduced, fit }),
         // Only for a job no longer wanted: poll drops its result.
         Err(Failed::Cancelled) => Err(String::new()),
         Err(Failed::Write(e)) => Err(e.to_string()),
@@ -297,8 +368,8 @@ pub fn size_text(n: u64) -> String {
 
 fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let st = &s.edit.dc;
-    let what = [t::reduce_lossless_about(), t::reduce_balanced_about(), t::reduce_smallest_about()][st.level];
-    let pick = SegmentedControl::new(&levels(), Some(st.level)).width(Some(392.0)).label(t::reduce_compression()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
+    let what = [t::reduce_lossless_about(), t::reduce_balanced_about(), t::reduce_smallest_about(), t::reduce_target_about()][st.level];
+    let pick = SegmentedControl::new(&levels(), Some(st.level)).width(Some(448.0)).label(t::reduce_compression()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
         if s.edit.dc.level != i {
             s.edit.dc.level = i;
             start_compress(s);
@@ -307,6 +378,13 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let (outcome, ready) = match &st.result {
         None => (t::reduce_working().to_string(), false),
         Some(Err(e)) => (t::reduce_cant(e), false),
+        // Target size: whether it fits, said as it is; the smallest readable copy still too
+        // large is offered when it's smaller, since it's the nearest there is.
+        Some(Ok(Compressed { reduced: r, fit: Some((target, met)), .. })) => match met {
+            true if !r.smaller() => (t::reduce_target_already(size_text(r.before), target_text(*target)), false),
+            true => (t::reduce_target_met(size_text(r.before), size_text(r.after), format_args!("{:.0}", r.percent_smaller()), target_text(*target)), true),
+            false => (t::reduce_target_missed(size_text(r.after), target_text(*target)), r.smaller()),
+        },
         Some(Ok(c)) if !c.reduced.smaller() => (t::reduce_no_smaller(size_text(c.reduced.before)), false),
         Some(Ok(c)) => {
             let r = c.reduced;
@@ -314,7 +392,13 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         }
     };
     let mut body = col().w_full().px(16.0).gap(10.0).child(pick.build(k).key("compress-level")).child(text(what).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
-    body = body.child(text(outcome).font(k.ty.ui_medium).color(if ready { k.c.text_base } else { k.c.text_muted }).wrap().w_full().key("compress-size"));
+    if st.level == TARGET {
+        body = body.child(target_row(st, k));
+        if st.other_bad {
+            body = body.child(crate::chrome::inline_error("reduce-other-error", t::reduce_target_invalid().into(), k).w_full());
+        }
+    }
+    body = body.child(text(outcome).font(k.ty.ui_medium.features(crate::chrome::TNUM)).color(if ready { k.c.text_base } else { k.c.text_muted }).wrap().w_full().key("compress-size"));
     // A signed file's copy keeps no signature (it's a rewrite): said where the outcome is, not as
     // another dialog, since Save copy leaves the signed file as it is.
     if st.signed {
@@ -329,6 +413,35 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
         .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, k).on_press_tx(save_copy).build(k).key("reduce-ok")));
     d.child(body).child(actions)
+}
+
+/// Target size's sizes: the presets, the one picked starting its copy at once, then a field for
+/// another, checked as it's typed and tried on Apply or Return (each try is several copies, so
+/// never on a keystroke).
+fn target_row(st: &State, k: &Kit) -> El {
+    let names = PRESETS.map(target_text);
+    let picked = PRESETS.iter().position(|&p| p == st.target);
+    let presets = SegmentedControl::new(&names, picked).fit().label(t::reduce_target_sizes()).on_pick(|s: &mut App, i, _tx: &mut Tx| pick_target(s, PRESETS[i]));
+    let other = TextInput::new(&st.other)
+        .placeholder(t::reduce_target_other())
+        .label(t::reduce_target_other())
+        .text_style(k.ty.ui.features(crate::chrome::TNUM))
+        .height(28.0)
+        .width(None)
+        .invalid(st.other_bad)
+        .on_edit(|s: &mut App| &mut s.edit.dc.other)
+        .on_change(|s: &mut App, _tx: &mut Tx| {
+            let typed = s.edit.dc.other.text.trim().to_string();
+            s.edit.dc.other_bad = !typed.is_empty() && typed_size(&typed).is_none();
+        })
+        .on_submit(|s: &mut App, _tx: &mut Tx| apply_other(s));
+    row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(presets.build(k).key("reduce-presets"))
+        .child(other.build(k).key("reduce-other").grow(1.0).min_w(0.0))
+        .child(Button::new(t::apply()).variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(apply_other).build(k).key("reduce-other-apply"))
 }
 
 // ---- Passwords: encrypt, change, remove ----
@@ -637,7 +750,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
     let d = |title: String, desc: &str| Dialog::new("document", title).close_button(false).description(desc.to_string()).width(440.0).fit().open(true).on_close(close);
     let d = match which {
-        Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name))),
+        // Wider for the four choices and Target size's sizes beside its field.
+        Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name)).width(480.0)),
         Which::Encrypt if encrypted(s) => encrypt_dialog(s, k, d(t::password().into(), &t::password_dialog_about(&name))),
         Which::Encrypt => encrypt_dialog(s, k, d(t::encrypt_title(&name), t::encrypt_about())),
         Which::Properties => properties_dialog(s, k, d(t::properties_title().into(), &name)),

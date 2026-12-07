@@ -530,6 +530,14 @@
     <string name="reduce_cant">Komprimierung nicht möglich: %1$s</string>
     <string name="reduce_no_smaller">Aktuell %1$s; Komprimieren würde es nicht kleiner machen.</string>
     <string name="reduce_smaller">Von %1$s auf %2$s, %3$s %% kleiner</string>
+    <string name="reduce_target">Zielgröße</string>
+    <string name="reduce_target_about">Die feinste Kopie, die unter die gewählte Größe passt: Bilder werden nur so weit wie nötig verkleinert und als JPEG gesichert, nie unter 72 dpi.</string>
+    <string name="reduce_target_sizes">Höchstgröße</string>
+    <string name="reduce_target_other">Andere</string>
+    <string name="reduce_target_invalid">Eine Größe wie 2 MB oder 500 KB eingeben</string>
+    <string name="reduce_target_met">Von %1$s auf %2$s, %3$s %% kleiner, unter %4$s</string>
+    <string name="reduce_target_already">Aktuell %1$s; schon unter %2$s.</string>
+    <string name="reduce_target_missed">Die kleinste lesbare Kopie hat %1$s, noch über %2$s</string>
     <string name="reduce_signed">Das Reduzieren entfernt die digitale Signatur; „Kopie sichern“ behält die signierte Datei.</string>
     <string name="reduce_unsaved_kept">Ungesicherte Änderungen werden mit der Kopie gesichert.</string>
     <string name="reduce_save_copy">Kopie sichern …</string>
@@ -537,4 +545,6 @@
     <string name="reduce_replace">Original ersetzen …</string>
     <string name="reduce_replace_question">„%1$s“ durch die kleinere Kopie ersetzen?</string>
     <string name="reduce_replace_button">„%1$s“ ersetzen</string>
+    <string name="reduce_size_mb">%1$s MB</string>
+    <string name="reduce_size_kb">%1$s KB</string>
 </resources>

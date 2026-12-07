@@ -3,7 +3,7 @@
 use crate::app::App;
 use reader_core::{Document, Result};
 use reader_ops::Bytes;
-use reader_ops::edit::compress::{Failed, Level, Reduced};
+use reader_ops::edit::compress::{Failed, Level, Reduced, Targeted};
 use reader_ops::edit::{EditDoc, SaveOptions, SaveReport};
 use rune::{El, FileDialogOptions, Tx};
 use std::path::{Path, PathBuf};
@@ -36,6 +36,11 @@ pub fn save_doc(doc: &EditDoc, path: &Path, in_place: bool, o: &SaveOptions) -> 
 /// `compress::reduce`: `doc` reduced at `level`, written to `to` and checked.
 pub fn reduce(doc: &EditDoc, level: Level, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Reduced, Failed> {
     reader_ops::edit::compress::reduce(doc, level, to, cancel)
+}
+
+/// `compress::reduce_to_target`: `doc` reduced as finely as fits in `max_bytes`, written to `to` and checked.
+pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Targeted, Failed> {
+    reader_ops::edit::compress::reduce_to_target(doc, max_bytes, to, cancel)
 }
 
 pub fn temp_beside(path: &Path, tag: &str) -> PathBuf {
