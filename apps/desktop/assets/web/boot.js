@@ -1,0 +1,166 @@
+// The browser build's loading screen (index.html beside this file): the app's icon at rest, a
+// progress line once the download is still going after 150 ms, and nothing left the moment Rune
+// puts its first frame on screen. Rune's own page is a bare "Loading…", so scripts/web.sh builds
+// with web-build.sh --no-html and writes these two files instead.
+//
+// The download is read as it arrives and handed to wasm-bindgen as a Response of its own, so the
+// browser still compiles the module while it streams and the bytes are counted on the way past.
+
+// DESIGN.md: keep the current view up to 150 ms while the next gets ready; only then show
+// progress, never a flash of placeholders. A warm cache gets further than this before it shows.
+const PROGRESS_AFTER_MS = 150;
+// DESIGN.md: leaving may fade, a dialog in about .15 s.
+const FADE_MS = 150;
+// Past this a start that is still going has gone wrong somewhere the page cannot see (no WebGL,
+// a device out of memory), so say what to do rather than leave a screen that looks stuck.
+const SLOW_START_MS = 20000;
+const MIB = 1024 * 1024;
+
+const screen = document.getElementById("boot");
+const bar = document.getElementById("bar");
+const fill = document.getElementById("fill");
+const note = document.getElementById("note");
+
+// Where app_bg.wasm comes from: beside this module in the build. tear's web test (tear/web) points
+// it at tear's switch instead, which then decides the download's chunks, so the states this screen
+// goes through are driven the way a slow network drives them.
+const wasmUrl = globalThis.__webAppWasmUrl ?? new URL("app_bg.wasm", import.meta.url).href;
+// What the build says app_bg.wasm weighs: the number of bytes the body yields, whether or not the
+// server compressed it on the way.
+const stamped = Number(document.querySelector('meta[name="wasm-bytes"]')?.content) || 0;
+
+let phase = "download";
+let got = 0;
+let total = 0;
+let slow = false;
+let frame = 0;
+
+/** The download's length in bytes, or 0 when nothing can measure it. */
+function lengthOf(response) {
+  if (stamped > 0) return stamped;
+  // A compressed response's Content-Length counts the compressed bytes while the body yields the
+  // decompressed ones, so it cannot measure this download.
+  if (response.headers.get("content-encoding")) return 0;
+  const said = Number(response.headers.get("content-length"));
+  return Number.isFinite(said) && said > 0 ? said : 0;
+}
+
+const mib = (bytes) => (bytes / MIB).toFixed(1);
+
+function draw() {
+  frame = 0;
+  if (phase === "download" && total > 0) {
+    const part = Math.min(1, got / total);
+    // The first real length arrives after the line has been sweeping: step to what has actually
+    // arrived in one frame, rather than let the transition slide the line backwards.
+    if (screen.classList.contains("sliding")) {
+      screen.classList.remove("sliding");
+      fill.style.transition = "none";
+      fill.style.width = "0";
+      void fill.offsetWidth;
+      fill.style.transition = "";
+    }
+    fill.style.width = `${(part * 100).toFixed(2)}%`;
+    bar.setAttribute("aria-valuenow", String(Math.round(part * 100)));
+    note.textContent = `Loading ${mib(got)} of ${mib(total)} MB`;
+  } else if (phase === "download") {
+    screen.classList.add("sliding");
+    bar.removeAttribute("aria-valuenow");
+    note.textContent = got > 0 ? `Loading ${mib(got)} MB` : "Loading";
+  } else if (phase === "start") {
+    screen.classList.add("sliding");
+    bar.removeAttribute("aria-valuenow");
+    note.textContent = slow ? "Starting — if nothing appears, reload the page" : "Starting";
+  }
+}
+
+/** Coalesces the chunks' progress into one write a frame. */
+function soon() {
+  if (frame === 0) frame = requestAnimationFrame(draw);
+}
+
+function starting() {
+  if (phase !== "download") return;
+  phase = "start";
+  soon();
+}
+
+function failed(what, todo, detail) {
+  phase = "failed";
+  document.getElementById("fail-what").textContent = what;
+  document.getElementById("fail-do").textContent = todo;
+  document.getElementById("fail-detail").textContent = detail;
+  screen.classList.remove("sliding");
+  screen.classList.add("failed", "working");
+  console.error(detail);
+}
+
+/** Rune's first frame is on screen: the screen fades out and goes, leaving the page to the app. */
+function present() {
+  if (phase === "done") return;
+  phase = "done";
+  clearTimeout(showing);
+  clearTimeout(slowly);
+  if (frame !== 0) cancelAnimationFrame(frame);
+  screen.classList.add("gone");
+  setTimeout(() => screen.remove(), FADE_MS + 50);
+}
+
+const showing = setTimeout(() => {
+  screen.classList.add("working");
+  draw();
+}, PROGRESS_AFTER_MS);
+const slowly = setTimeout(() => {
+  slow = true;
+  soon();
+}, SLOW_START_MS);
+addEventListener("runepresent", present, { once: true });
+
+/** The download, counted on the way past and still a Response, so the browser streams it into
+ *  WebAssembly.instantiateStreaming instead of waiting for the whole module. */
+function counted(response) {
+  if (!response.body || typeof TransformStream !== "function") {
+    return response.arrayBuffer().then((bytes) => {
+      got = bytes.byteLength;
+      starting();
+      return bytes;
+    });
+  }
+  const body = response.body.pipeThrough(
+    new TransformStream({
+      transform(chunk, out) {
+        got += chunk.byteLength;
+        soon();
+        out.enqueue(chunk);
+      },
+      flush: starting,
+    }),
+  );
+  // The type the streaming compiler wants, whatever the server called it.
+  return new Response(body, { headers: { "content-type": "application/wasm" } });
+}
+
+// app.js is fetched beside the wasm, not after it. It is awaited below, once the download is in
+// hand; the catch only says so now, so that a page whose files are all missing reports the
+// download rather than an unhandled rejection on the way.
+const app = import("./app.js");
+app.catch(() => {});
+try {
+  const response = await fetch(wasmUrl);
+  if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+  total = lengthOf(response);
+  soon();
+  const init = (await app).default;
+  await init({ module_or_path: counted(response) });
+} catch (error) {
+  const detail = String(error?.stack ?? error);
+  if (phase === "download") {
+    failed("The app could not be downloaded.", "Check your connection and reload the page.", detail);
+  } else {
+    failed(
+      "The app could not start.",
+      "Reload the page. It needs a browser with WebAssembly: Chrome, Edge, Firefox, or Safari 15 or newer.",
+      detail,
+    );
+  }
+}

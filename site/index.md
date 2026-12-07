@@ -11,5 +11,8 @@ A free, native PDF reader built in Rust on Rune by Anomaly.
 ## Links
 
 - Site: %SITE_URL%/
+<!--app-->
+- Web app: %SITE_URL%/app/
+<!--/app-->
 - Privacy: %SITE_URL%/privacy/
 - Anomaly: https://anoma.ly

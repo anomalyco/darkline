@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>%NAME%</title>
+<link rel="icon" type="image/png" sizes="16x16" href="./icon-16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="./icon-32.png">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<!-- What app_bg.wasm weighs in this build, stamped by scripts/web.sh: the real length of the
+     download, which a compressed response's Content-Length (the compressed size) can't give. -->
+<meta name="wasm-bytes" content="%WASM_BYTES%">
+<style>
+:root { color-scheme: light dark; --bg: #fbfbfa; --ink: #18181b; --dim: #52525b; --accent: #0a7659; --track: rgba(0, 0, 0, .11) }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0a0a0a; --ink: #f3f3f1; --dim: #a1a1aa; --accent: #3fcfa4; --track: rgba(255, 255, 255, .13) }
+}
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; background: var(--bg) }
+/* Over Rune's canvas and its accessibility layer (z-index 1) and under its menus, and never in
+   the way of a click: it is gone by the time there is anything to click. */
+#boot {
+  position: fixed; inset: 0; z-index: 3; pointer-events: none;
+  background: var(--bg); color: var(--ink);
+  font: 13px/18px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+/* The icon is held in the middle of the window on its own, and everything else hangs 28px under
+   it, so what the page has to say — a line, bytes, or why it couldn't start — never moves it
+   (DESIGN.md: nothing moves as it loads). */
+#boot img { position: absolute; left: 50%; top: 50%; margin: -32px 0 0 -32px; width: 64px; height: 64px }
+#under {
+  position: absolute; left: 50%; top: 50%; transform: translateX(-50%); margin-top: 60px;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+}
+/* Laid out from the first frame and only made visible once the download is still going after
+   150 ms, so nothing appears and disappears under the icon. */
+#work { visibility: hidden; display: flex; flex-direction: column; align-items: center; gap: 12px }
+#boot.working #work { visibility: visible }
+/* One capsule, its radius half its height. */
+#bar { width: 168px; height: 3px; border-radius: 1.5px; background: var(--track); overflow: hidden }
+#fill { width: 0; height: 100%; border-radius: 1.5px; background: var(--accent); transition: width .12s linear }
+/* No length to count against: the line sweeps, linearly, while the bytes in #note say what
+   actually arrived. */
+#boot.sliding #fill { width: 34%; transition: none; animation: sweep 1.15s linear infinite }
+@keyframes sweep { from { transform: translateX(-100%) } to { transform: translateX(294%) } }
+#note { min-height: 18px; color: var(--dim); font-variant-numeric: tabular-nums }
+/* Leaving may fade (DESIGN.md), and a fade is allowed under Reduce Motion too. */
+#boot.gone { opacity: 0; transition: opacity .15s linear }
+#fail { display: none; max-width: 40ch; padding: 0 24px; text-align: center }
+#boot.failed #work { display: none }
+#boot.failed #fail { display: block }
+#fail b { display: block; margin-bottom: 6px; font-weight: 600 }
+#fail p { margin: 0; color: var(--dim) }
+#fail code { display: block; margin-top: 12px; color: var(--dim); font: 11px/16px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere }
+@media (prefers-reduced-motion: reduce) {
+  /* Progress still counts up, in steps, with nothing travelling; a sweep is a loop, so it stops
+     and the bytes in #note carry the news on their own. */
+  #fill { transition: none }
+  #boot.sliding #bar { visibility: hidden }
+  #boot.sliding #fill { animation: none }
+}
+</style>
+<div id="boot">
+  <img src="%ICON%" width="64" height="64" alt="">
+  <div id="under">
+    <div id="work">
+      <div id="bar" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><div id="fill"></div></div>
+      <div id="note" aria-hidden="true">Loading</div>
+    </div>
+    <div id="fail" role="alert">
+      <b id="fail-what"></b>
+      <p id="fail-do"></p>
+      <code id="fail-detail"></code>
+    </div>
+  </div>
+</div>
+<script type="module">import "./boot.js";</script>
+</html>

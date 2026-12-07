@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
+# The site, into dist/darkline. The web app goes to dist/darkline/app/ when there is one to copy:
+#   WEB_APP_DIR=/tmp/web-app bash site/build.sh   # a folder scripts/web.sh already built
+#   bash site/build.sh --with-app                 # build it now (slow: the whole app, for wasm)
+# Without either, the pages are built on their own in a second or two and nothing links to /app/.
 set -euo pipefail
 cd "$(dirname "$0")"
 SITE_URL="${SITE_URL:-https://anoma.ly/darkline}"
 SITE_URL="${SITE_URL%/}"
 OUT="dist/darkline"
+APP="${WEB_APP_DIR:-}"
+for a in "$@"; do
+  if [ "$a" = --with-app ]; then
+    APP=../target/web
+    (cd .. && bash scripts/web.sh --opt --out target/web)
+  fi
+done
 rm -rf dist
 mkdir -p "$OUT/privacy"
 
@@ -14,8 +25,13 @@ cp ../apps/desktop/assets/icon/png/apple-touch-icon.png "$OUT/apple-touch-icon.p
 cp ../apps/desktop/assets/icon/png/icon-256.png "$OUT/icon-256.png"
 cp ../apps/desktop/assets/icon/png/icon-512.png "$OUT/icon-512.png"
 
+# What only the web app can answer goes between <!--app--> and <!--/app-->: with no app in this
+# build, the pages drop it rather than link to a page that isn't there. The two lines go either
+# way: in Markdown and llms.txt they would be text, not comments.
+app=(-e '/<!--app-->/d' -e '/<!--\/app-->/d')
+[ -n "$APP" ] || app=(-e '/<!--app-->/,/<!--\/app-->/d')
 render() {
-  sed "s|%SITE_URL%|$SITE_URL|g" "$1" > "$2"
+  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" "$1" > "$2"
 }
 
 render index.html "$OUT/index.html"
@@ -25,10 +41,22 @@ render index.md "$OUT/index.md"
 render llms.txt "$OUT/llms.txt"
 render site.webmanifest "$OUT/site.webmanifest"
 
-cat > "$OUT/sitemap.xml" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>$SITE_URL/</loc></url>
-  <url><loc>$SITE_URL/privacy/</loc></url>
-</urlset>
-EOF
+if [ -n "$APP" ]; then
+  [ -s "$APP/index.html" ] && [ -s "$APP/app_bg.wasm" ] || { echo "no web app build in $APP (run scripts/web.sh --opt --out $APP)" >&2; exit 1; }
+  mkdir -p "$OUT/app"
+  cp -R "$APP"/. "$OUT/app/"
+  # wasm-bindgen's declarations are for a bundler, and --watch's two files are for a local page.
+  rm -f "$OUT/app"/*.d.ts "$OUT/app/reload.js" "$OUT/app/.stamp"
+  # Cloudflare Workers Assets, which serves the site, refuses a file over 25 MiB.
+  big=$(find "$OUT/app" -type f -size +26214400c)
+  [ -z "$big" ] || { echo "over the 25 MiB a file may have: $big" >&2; exit 1; }
+fi
+
+{
+  echo '<?xml version="1.0" encoding="UTF-8"?>'
+  echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+  echo "  <url><loc>$SITE_URL/</loc></url>"
+  [ -z "$APP" ] || echo "  <url><loc>$SITE_URL/app/</loc></url>"
+  echo "  <url><loc>$SITE_URL/privacy/</loc></url>"
+  echo '</urlset>'
+} > "$OUT/sitemap.xml"

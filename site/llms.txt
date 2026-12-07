@@ -5,4 +5,7 @@
 ## Docs
 
 - [Homepage as Markdown](%SITE_URL%/index.md): overview of Darkline
+<!--app-->
+- [Web app](%SITE_URL%/app/): Darkline itself, running in the browser
+<!--/app-->
 - [Privacy policy](%SITE_URL%/privacy/): local-only document handling
