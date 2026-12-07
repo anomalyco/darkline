@@ -343,7 +343,8 @@ private fun Home() {
         val send = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(send, null))
     }
-    cantRename?.let { r -> CantRenameDialog(onCopy = shareable(r.uri)?.let { { copyTo.launch(r.name) } }) { cantRename = null } }
+    // Save a copy offered where the file can be read to copy; else nothing to choose: the error pill over the list says so.
+    cantRename?.let { r -> shareable(r.uri)?.let { CantRenameDialog(onCopy = { copyTo.launch(r.name) }) { cantRename = null } } }
 
     val s = shown
     val any = s != null && (s.recents.isNotEmpty() || s.drafts.isNotEmpty() || s.scans.isNotEmpty())
@@ -456,6 +457,12 @@ private fun Home() {
         deleted?.let { f ->
             val wait = remember(f) { context.getSystemService(AccessibilityManager::class.java)?.getRecommendedTimeoutMillis(PILL_MS, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS) ?: PILL_MS }
             key(f.uri) { RemovedPill(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = clear - 8.dp), stringResource(R.string.scan_deleted), wait, onUndo = { deleted = null }, onGone = commitDelete) }
+        }
+        cantRename?.takeIf { shareable(it.uri) == null }?.let {
+            ErrorPill(
+                stringResource(R.string.cant_rename), null, {}, onClose = { cantRename = null },
+                Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 16.dp, end = 16.dp, bottom = clear - 8.dp),
+            )
         }
         // Open and Scan within the thumb's reach, once there are documents (a phone).
         if (any && !wide) {

@@ -1414,6 +1414,11 @@ mobile-extracted = 「{ $name }」を保存しました
 mobile-keep-one-page = 書類には少なくとも1ページが必要です
 mobile-tool-options = { $name }のオプション
 mobile-restored-first = 前回の変更を復元しました。もう一度操作してください。
+mobile-restored-first-title = 前回の変更を残しますか？
+mobile-keep-changes = 変更を残す
+mobile-discard-changes = 変更を破棄
+mobile-insert-failed = 「{ $name }」からページを追加できませんでした
+mobile-details = 詳細
 
 reading-mode = リーディングモード
 reading-bigger = 文字を大きく

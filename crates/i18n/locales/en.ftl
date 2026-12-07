@@ -2595,6 +2595,16 @@ mobile-keep-one-page = A document keeps at least one page
 mobile-tool-options = { $name } options
 # Both apps, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
 mobile-restored-first = Changes from last time are back. Try that again.
+# Android, the title of the alert after an edit brought last time's unsaved changes back instead of being made (mobile-restored-first under it): asks whether to keep them.
+mobile-restored-first-title = Keep the changes from last time?
+# Android, that alert's button: keeps last time's changes, unsaved.
+mobile-keep-changes = Keep changes
+# Android, that alert's button: throws last time's changes away.
+mobile-discard-changes = Discard changes
+# Android, the error pill over the pages when pages from another PDF (Pages ▸ + ▸ From file…) couldn't be put in; $name is that file's name.
+mobile-insert-failed = Couldn’t add pages from “{ $name }”
+# Android, an error pill's button: shows what went wrong, in the engine's words.
+mobile-details = Details
 
 ## The Windows setup (apps/setup): one small window, one button that becomes its progress.
 

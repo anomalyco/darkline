@@ -1414,6 +1414,11 @@ mobile-extracted = 已儲存「{ $name }」
 mobile-keep-one-page = 文件至少要保留一頁
 mobile-tool-options = { $name }選項
 mobile-restored-first = 已復原上次的變更。請再試一次。
+mobile-restored-first-title = 要保留上次的變更嗎？
+mobile-keep-changes = 保留變更
+mobile-discard-changes = 捨棄變更
+mobile-insert-failed = 無法從「{ $name }」加入頁面
+mobile-details = 詳細資料
 
 reading-mode = 閱讀模式
 reading-bigger = 放大文字

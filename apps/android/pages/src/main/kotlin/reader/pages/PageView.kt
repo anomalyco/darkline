@@ -142,6 +142,11 @@ class PageView(context: Context) : View(context) {
         fun onTextBoxEmptied(page: Int, id: Long) {}
         /** A text box is typed in ([typing]) or not, and whether text in it is [selected] (its strip shows then). */
         fun onTextBoxState(typing: Boolean, selected: Boolean) {}
+        /**
+         * The text box typed in can't be set as typed ([refused]: a letter no font has), checked as it's typed: it isn't kept
+         * and stays open, as typed, until it's fixed or closed ([closeTextBox]); false again once it can be.
+         */
+        fun onTextBoxRefused(refused: Boolean) {}
     }
 
     var listener: Listener? = null
@@ -1964,6 +1969,9 @@ class PageView(context: Context) : View(context) {
             framePaint.color = v
         }
 
+    /** The danger colour: a text box's frame while its text can't be set. */
+    var dangerColor = Color.RED
+
     private fun annotGesture(e: MotionEvent): Boolean {
         val a = selectedAnnot ?: return false
         if (a.page !in sizes.indices) return false
@@ -2989,7 +2997,13 @@ class PageView(context: Context) : View(context) {
     var textBoxSize = 12f
 
     /** The box typed in: [id] 0 for a new one; [rect] its top-left and the width it wraps at. */
-    private class OpenBox(val page: Int, val id: Long, val rect: FloatArray, var size: Float, var color: Int, var grows: Boolean, val was: WasBox?, var at: FloatArray?)
+    private class OpenBox(val page: Int, val id: Long, val rect: FloatArray, var size: Float, var color: Int, var grows: Boolean, val was: WasBox?, var at: FloatArray?) {
+        /** Its text as typed can't be set (a letter no font has): not kept until it can be. */
+        var refused = false
+
+        /** Kept once its text as typed is set (asked to finish while that was on its way). */
+        var finishing = false
+    }
 
     /** A box as it was when it was opened (kept as it was, it's no edit), and its place in /Annots. */
     private class WasBox(val text: String, val rect: FloatArray, val size: Float, val color: Int, val index: Int)
@@ -3170,7 +3184,7 @@ class PageView(context: Context) : View(context) {
 
     /** A new box on [page]: the caret at page point [x], [y], growing with its text, or (with [toX]) wrapping at the width dragged to there. */
     fun startTextBox(page: Int, x: Float, y: Float, toX: Float?) {
-        finishTextBox()
+        if (!finishTextBox()) return
         if (page !in sizes.indices) return
         val size = textBoxSize
         // The caret's middle where the page was tapped.
@@ -3182,7 +3196,7 @@ class PageView(context: Context) : View(context) {
 
     /** Type in text box [a] again, [index] its place in /Annots (-1: unknown), the caret at page point [at] (null: its end). */
     fun editTextBox(a: Annot, index: Int, at: FloatArray?) {
-        finishTextBox()
+        if (!finishTextBox()) return
         if (a.page !in sizes.indices) return
         val color = Color.rgb((a.color[0] * 255).roundToInt(), (a.color[1] * 255).roundToInt(), (a.color[2] * 255).roundToInt())
         val text = a.text.orEmpty()
@@ -3248,8 +3262,20 @@ class PageView(context: Context) : View(context) {
         val b = box ?: return
         val p = pages ?: return
         val n = ++boxAsked
-        p.setTextBox(boxEditor.text?.toString().orEmpty(), layoutRect(b), b.size, b.color, scale) { s ->
-            if (n != boxAsked || box !== b || s == null) return@setTextBox
+        val text = boxEditor.text?.toString().orEmpty()
+        p.setTextBox(text, layoutRect(b), b.size, b.color, scale) { s ->
+            if (n != boxAsked || box !== b) return@setTextBox
+            // Checked as typed: text that can't be set isn't kept (the last that could stays drawn), said until it's fixed.
+            val refused = s == null && text.isNotBlank()
+            if (refused != b.refused) {
+                b.refused = refused
+                listener?.onTextBoxRefused(refused)
+                invalidate()
+            }
+            if (s == null) {
+                b.finishing = false
+                return@setTextBox
+            }
             // A box its text doesn't wrap in (placed with a tap, or never made narrower) goes on growing.
             if (b.was != null && boxSet == null && !b.grows && s.wrapsNowhere) {
                 b.grows = true
@@ -3264,6 +3290,7 @@ class PageView(context: Context) : View(context) {
                 b.at = null
                 boxEditor.setSelection(s.indexAt(at[0], at[1]))
             }
+            if (b.finishing && s.text == boxEditor.text?.toString()) finishTextBox()
             invalidate()
         }
         invalidate()
@@ -3302,12 +3329,19 @@ class PageView(context: Context) : View(context) {
     /**
      * Keeps what was typed: a new box made, the box changed, or (left empty) taken away; one edit,
      * the app's ([Listener.onTextBoxKept], [Listener.onTextBoxEmptied]). Drawn on until its tiles land.
+     * Text that can't be set isn't kept: the box stays open, as typed ([Listener.onTextBoxRefused]),
+     * and this says false; one whose check is still on its way is kept when it comes back, if it can be.
      */
-    fun finishTextBox() {
-        val b = box ?: return
+    fun finishTextBox(): Boolean {
+        val b = box ?: return true
         val e = boxEditor
         e.text?.let { BaseInputConnection.removeComposingSpans(it) }
-        val text = e.text?.toString().orEmpty().trimEnd()
+        val typed = e.text?.toString().orEmpty()
+        val text = typed.trimEnd()
+        if (text.isNotBlank() && (b.refused || boxSet?.text != typed)) {
+            b.finishing = !b.refused
+            return false
+        }
         val s = boxSet
         val under = boxUnder
         closeBox()
@@ -3322,6 +3356,12 @@ class PageView(context: Context) : View(context) {
             }
         }
         invalidate()
+        return true
+    }
+
+    /** Stops typing in the box, keeping nothing (its error's Close): a new one isn't made, one there stays as it was. */
+    fun closeTextBox() {
+        if (box != null) closeBox()
     }
 
     private fun closeBox() {
@@ -3403,7 +3443,10 @@ class PageView(context: Context) : View(context) {
         val f = boxFrame(b)
         rf.set(left + f[0] * scale - 2 * density, top + f[1] * scale - 2 * density, left + f[2] * scale + 2 * density, top + f[3] * scale + 2 * density)
         framePaint.strokeWidth = 1.5f * density
+        // Its text can't be set: outlined in the danger colour until it's fixed or closed.
+        if (b.refused) framePaint.color = dangerColor
         canvas.drawRoundRect(rf, 2 * density, 2 * density, framePaint)
+        framePaint.color = frameColor
         if (s == null || s.text != boxEditor.text?.toString()) return
         val e = boxEditor
         val a = min(e.selectionStart, e.selectionEnd).coerceAtLeast(0)
@@ -3456,8 +3499,8 @@ class PageView(context: Context) : View(context) {
                     invalidate()
                     return true
                 }
-                finishTextBox()
-                return false
+                // Not while its text can't be set: the press is its own, the box stays.
+                return !finishTextBox()
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!boxDrag) return false

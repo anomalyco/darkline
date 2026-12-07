@@ -162,10 +162,14 @@ private fun Viewer(doc: Document, shown: List<Figure>, start: Int, rtl: Boolean,
     var box by remember { mutableStateOf(IntSize.Zero) }
     var drop by remember { mutableFloatStateOf(0f) }
     var note by remember { mutableStateOf<String?>(null) }
+    // Copy or Save image that couldn't make the picture's file: the error pill, until it's closed, or the picture changes,
+    // and what Try again does (the same again).
+    var failedAgain by remember { mutableStateOf<(() -> Unit)?>(null) }
     LaunchedEffect(i) {
         zoom = 1f
         pan = Offset.Zero
         note = null
+        failedAgain = null
     }
     val fit = {
         zoom = 1f
@@ -262,43 +266,53 @@ private fun Viewer(doc: Document, shown: List<Figure>, start: Int, rtl: Boolean,
             }
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            note?.let { Text(it, color = if (it == failed) t.danger else t.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 4.dp)) }
+            failedAgain?.let { again ->
+                ErrorPill(failed, stringResource(R.string.try_again), onFix = {
+                    failedAgain = null
+                    again()
+                }, onClose = { failedAgain = null }, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+            note?.let { Text(it, color = t.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 4.dp)) }
+            fun copy() {
+                note = null
+                failedAgain = null
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) { shareable(context, doc, f, i + 1, name) }
+                    if (file == null) {
+                        failedAgain = ::copy
+                        return@launch
+                    }
+                    val clip = context.getSystemService(ClipboardManager::class.java)
+                    clip.setPrimaryClip(ClipData.newUri(context.contentResolver, file.first.name, uri(context, file.first)))
+                    // Android 13 and later say so themselves.
+                    if (Build.VERSION.SDK_INT < 33) {
+                        note = copied
+                        delay(2000)
+                        if (note == copied) note = null
+                    }
+                }
+            }
+            fun save() {
+                note = null
+                failedAgain = null
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) { shareable(context, doc, f, i + 1, name) }
+                    if (file == null) {
+                        failedAgain = ::save
+                        return@launch
+                    }
+                    val u = uri(context, file.first)
+                    val send = Intent(Intent.ACTION_SEND).setType(file.second).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    send.clipData = ClipData.newRawUri(file.first.name, u)
+                    runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { failedAgain = ::save }
+                }
+            }
             // A label never broken (German's "Bild sichern …" left its "…" alone on a line): a button that doesn't fit goes
             // whole to a second line.
             FlowRow(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.Center) {
                 TextButton(onClick = { onShowPage(f.page, f.y0) }) { Text(stringResource(R.string.show_on_page), color = t.text, maxLines = 1, softWrap = false) }
-                TextButton(onClick = {
-                    note = null
-                    scope.launch {
-                        val file = withContext(Dispatchers.IO) { shareable(context, doc, f, i + 1, name) }
-                        if (file == null) {
-                            note = failed
-                            return@launch
-                        }
-                        val clip = context.getSystemService(ClipboardManager::class.java)
-                        clip.setPrimaryClip(ClipData.newUri(context.contentResolver, file.first.name, uri(context, file.first)))
-                        // Android 13 and later say so themselves.
-                        if (Build.VERSION.SDK_INT < 33) {
-                            note = copied
-                            delay(2000)
-                            if (note == copied) note = null
-                        }
-                    }
-                }) { Text(stringResource(R.string.image_copy), color = t.text, maxLines = 1, softWrap = false) }
-                TextButton(onClick = {
-                    note = null
-                    scope.launch {
-                        val file = withContext(Dispatchers.IO) { shareable(context, doc, f, i + 1, name) }
-                        if (file == null) {
-                            note = failed
-                            return@launch
-                        }
-                        val u = uri(context, file.first)
-                        val send = Intent(Intent.ACTION_SEND).setType(file.second).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        send.clipData = ClipData.newRawUri(file.first.name, u)
-                        runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { note = failed }
-                    }
-                }) { Text(stringResource(R.string.image_save), color = t.text, maxLines = 1, softWrap = false) }
+                TextButton(onClick = ::copy) { Text(stringResource(R.string.image_copy), color = t.text, maxLines = 1, softWrap = false) }
+                TextButton(onClick = ::save) { Text(stringResource(R.string.image_save), color = t.text, maxLines = 1, softWrap = false) }
             }
         }
     }

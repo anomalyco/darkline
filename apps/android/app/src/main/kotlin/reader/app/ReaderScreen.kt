@@ -8,7 +8,6 @@ import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.Window
 import android.widget.FrameLayout
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -332,10 +331,14 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // strip shows then), a tick its strip reads to show a new size or colour, and a new box's size.
     var boxTyping by remember { mutableStateOf(false) }
     var boxSelected by remember { mutableStateOf(false) }
+    // Its text as typed can't be set (a letter no font has): said under it until it's fixed or closed.
+    var boxRefused by remember { mutableStateOf(false) }
     var boxTick by remember { mutableIntStateOf(0) }
     var boxSize by rememberSaveable { mutableFloatStateOf(TEXT_SIZE) }
-    // Edit text: the line being changed, or why the text there can't be ("": no text there).
-    var cantEdit by remember { mutableStateOf<String?>(null) }
+    // A failed action's pill above the dock (ErrorPill), until it's closed, its fix works or what it was about goes; its
+    // Details while they show.
+    var failure by remember { mutableStateOf<Failure?>(null) }
+    var failureDetails by remember { mutableStateOf<FailureDetails?>(null) }
     // Edit text: a paragraph (or a line) typed in place and its bar's height; each page's blocks
     // split and joined by hand (kind, x, y each); what the paragraph just set offers.
     var para by remember { mutableStateOf<ParaEntry?>(null) }
@@ -428,8 +431,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // its block can't be a paragraph's edit, the bar saying why).
     fun editTextAt(page: Int, x: Float, y: Float, oneLine: Boolean = false) {
         val v = view ?: return
-        // One thing typed in at a time: a text box typed in is kept first.
-        if (boxTyping) v.finishTextBox()
+        // One thing typed in at a time: a text box typed in is kept first (not one whose text can't be set: it stays).
+        if (boxTyping && !v.finishTextBox()) return
         model.textAt(page, x, y, manual[page], v.pixelScale(), oneLine) { r ->
             when (r) {
                 is ReaderModel.TextAt.Para -> {
@@ -443,7 +446,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 is ReaderModel.TextAt.Line -> {
                     val run = r.run
                     if (run == null || r.paragraph == null) {
-                        cantEdit = if (run == null) r.why.orEmpty() else r.cant
+                        // The engine's reason ("": no text there) under Details.
+                        val why = if (run == null) r.why.orEmpty() else r.cant
+                        val title = resources.getString(R.string.text_not_editable)
+                        failure = Failure(title, if (why.isEmpty()) null else resources.getString(R.string.details), onClose = { failure = null }) { failureDetails = FailureDetails(title, why, null) }
                         return@textAt
                     }
                     val e = ParaEntry(TextBlock(run.page, listOf(run.rect), run.rect, run.size, run.font, null), emptyList(), run, r.why)
@@ -558,7 +564,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
 
     // The Pages sheet's selection, while editing: each one step to undo, the reading kept on its
-    // page (page_map); Extract asks where the new file goes.
+    // page (page_map); Extract asks where the new file goes, says for a moment where it went, and
+    // when it couldn't be saved, the error pill says so until it's closed (Try again asks again).
     var pagesNote by remember { mutableStateOf<String?>(null) }
     var noted by remember { mutableIntStateOf(0) }
     val onPagesNote: (String) -> Unit = {
@@ -571,6 +578,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         pagesNote = null
     }
     var extracting by remember { mutableStateOf<Pair<List<Int>, String>?>(null) }
+    var extractFailed by remember { mutableStateOf<Pair<List<Int>, String>?>(null) }
     // The Stamp sheet while it shows (the pages picked, if any), and what it keeps between showings.
     var stampFor by remember { mutableStateOf<StampFor?>(null) }
     // Add ▸ Stamp's sheet (Stamping.kt), and what the picked stamp is now.
@@ -583,7 +591,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val extractTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { u ->
         val (list, file) = extracting ?: return@rememberLauncherForActivityResult
         extracting = null
-        if (u != null) model.extractPages(list, u) { ok -> onPagesNote(resources.getString(if (ok) R.string.extracted else R.string.save_failed, file)) }
+        if (u != null) model.extractPages(list, u) { ok ->
+            extractFailed = if (ok) null else list to file
+            if (ok) onPagesNote(resources.getString(R.string.extracted, file))
+        }
     }
     val reorder: (List<Int>) -> Unit = model::setPages
     // The Pages sheet's Select mode: kept here, as the sheet comes and goes (Add's Stamp offers the
@@ -604,10 +615,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         showNew = -1
     }
     // Insert ▸ From file…: a PDF picked, then an encrypted one's password; the gap's line drawn until its pages are
-    // in (shown then, as a blank page is), or it's let go. A failure says why until it's dismissed.
+    // in (shown then, as a blank page is), or it's let go. A failure's pill stays until it's closed; its Details say the
+    // engine's reason, and Try again picks a file again for the same gap.
     var fileAfter by rememberSaveable { mutableIntStateOf(-1) }
     var fileLocked by remember { mutableStateOf<LockedFile?>(null) }
-    var fileFailed by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var fileFailed by remember { mutableStateOf<FileFailed?>(null) }
     val insertFile: (Uri, Int, String?) -> Unit = { u, after, password ->
         picks.gap = after
         model.insertFile(u, after, password) { status, file, why ->
@@ -617,7 +629,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 status == 0 -> showNew = after + 1
                 status == Edit.PASSWORD_NEEDED || status == Edit.PASSWORD_WRONG ->
                     fileLocked = LockedFile(u, after, ReaderModel.State.Password(file, status == Edit.PASSWORD_WRONG, tries + 1))
-                why != null -> fileFailed = file to why
+                why != null -> fileFailed = FileFailed(file, why, after)
             }
             if (fileLocked == null) picks.gap = -1
         }
@@ -625,6 +637,26 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val chooseFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
         if (u == null) picks.gap = -1 else insertFile(u, fileAfter, null)
     }
+    // The one error pill: the latest failed action's, then Extract's copy that couldn't be saved (Try again asks where
+    // again), then pages a file couldn't give (Details: the engine's reason, and Try again, a file picked again for the
+    // same gap), then a save that failed (the file as it was, the changes kept).
+    val shownFailure = failure ?: extractFailed?.let { (list, file) ->
+        Failure(stringResource(R.string.save_failed, file), stringResource(R.string.try_again), onClose = { extractFailed = null }) {
+            extractFailed = null
+            extracting = list to file
+            extractTo.launch(file)
+        }
+    } ?: fileFailed?.let { ff ->
+        val title = stringResource(R.string.insert_failed, ff.file)
+        Failure(title, stringResource(R.string.details), onClose = { fileFailed = null }) {
+            failureDetails = FailureDetails(title, ff.why) {
+                fileFailed = null
+                fileAfter = ff.after
+                picks.gap = ff.after
+                chooseFile.launch(arrayOf("application/pdf"))
+            }
+        }
+    } ?: saveError?.let { Failure(stringResource(R.string.save_failed, name), stringResource(R.string.save_copy), onClose = model::dismissSaveError, onFix = model::askSaveCopy) }
     // Each one that changes pages goes back to them first (the pane shows beside the flow too).
     val pageActions = if (edits == null) null else PageActions(
         rotate = { list, turn ->
@@ -679,7 +711,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         model.closeSearch()
     }
     BackHandler(enabled = filling != null) { commitFilling(false) }
-    BackHandler(enabled = boxTyping) { view?.finishTextBox() }
+    // Back keeps the box; one whose text can't be set it closes, keeping nothing (as its error's Close).
+    BackHandler(enabled = boxTyping) { if (view?.finishTextBox() == false && boxRefused) view?.closeTextBox() }
     BackHandler(enabled = para != null) { closePara() }
     // The paragraph typed in stays above the keyboard and its bar; overlaps' marks go once saved.
     LaunchedEffect(para, ime, paraBar) { if (para != null) view?.revealParagraph(max(ime, bottom) + paraBar) }
@@ -717,12 +750,16 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 when (r) {
                     is Renamed.Done -> { renaming = false; renameError = null }
                     Renamed.Taken -> renameError = resources.getString(R.string.name_taken, FileNames.pdf(to))
-                    Renamed.Cant -> { renaming = false; cantRename = true }
+                    // Save a copy offered while editing; else nothing to choose: the error pill says so.
+                    Renamed.Cant -> {
+                        renaming = false
+                        if (edits != null) cantRename = true else failure = Failure(resources.getString(R.string.cant_rename), null, onClose = { failure = null }) {}
+                    }
                 }
             }
         }
     }
-    if (cantRename) CantRenameDialog(onCopy = if (edits != null) ({ cantRename = false; model.askSaveCopy() }) else null) { cantRename = false }
+    if (cantRename) CantRenameDialog(onCopy = { cantRename = false; model.askSaveCopy() }) { cantRename = false }
 
     // Saving where the file can't be written: the system asks where the copy goes.
     val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { u -> if (u != null) model.saveCopyTo(u) else model.dismissSaveCopy() }
@@ -828,7 +865,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 val p = LocalTokens.current
                 Column(Modifier.width(if (book) with(density) { hinge!!.bounds.left.toDp() } else PANE).fillMaxHeight().background(p.bgBase)) {
                     Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
-                    Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.weight(1f), onGo)
+                    Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.weight(1f), onGo = onGo)
                 }
                 VerticalDivider(color = p.border, thickness = 1.dp)
             }
@@ -909,10 +946,13 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     if (annot.kind == Edit.TEXT_BOX && annot.restylable) typeInBox(annot, floatArrayOf(x, y))
                                 }
 
+                                // Its text was checked as typed (onTextBoxRefused): only text that can be set gets here.
                                 override fun onTextBoxKept(page: Int, id: Long, rect: FloatArray, grows: Boolean, text: String, size: Float, color: Int) =
-                                    model.keepTextBox(page, id, rect, grows, text, style(Color(color), size)) { status ->
-                                        if (status == Edit.UNSUPPORTED) Toast.makeText(context, resources.getString(R.string.text_unsupported), Toast.LENGTH_LONG).show()
-                                    }
+                                    model.keepTextBox(page, id, rect, grows, text, style(Color(color), size))
+
+                                override fun onTextBoxRefused(refused: Boolean) {
+                                    boxRefused = refused
+                                }
 
                                 override fun onTextBoxEmptied(page: Int, id: Long) = model.deleteAnnot(page, id)
 
@@ -926,6 +966,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     }
                                     boxTyping = typing
                                     boxSelected = selected
+                                    if (!typing) boxRefused = false
                                 }
 
                                 // Highlights yellow, underlines and strikes red: the bar that comes up recolours it
@@ -1013,6 +1054,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.toolWidth = if (mode == ON_TEXT_BOX) 1f else LINE
                         v.textBoxSize = boxSize
                         v.frameColor = t.accent.toArgb()
+                        v.dangerColor = t.danger.toArgb()
                         v.selectedAnnot = annot
                         v.selectedStampName = annot?.takeIf { it.turnable }?.let { frame.context.getString(R.string.stamps_named, it.text.orEmpty().replace(" · ", ", ")) }
                         v.forms = edits != null
@@ -1200,10 +1242,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             modifier = Modifier.onSizeChanged { fieldBar = it.height },
                         )
                     }
-                    // A text box typed in with text selected: its colour, size and Delete, for the box, over the keyboard.
-                    boxTyping && boxSelected -> Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).padding(8.dp), contentAlignment = Alignment.BottomCenter) {
+                    // A text box typed in with text selected: its colour, size and Delete, for the box, over the keyboard; under
+                    // them, while its text can't be set, what's wrong (as the paragraph's bar says it), with Close.
+                    boxTyping && (boxSelected || boxRefused) -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
                         boxTick
-                        view?.textBoxStyle()?.let { (size, argb) ->
+                        if (boxSelected) view?.textBoxStyle()?.let { (size, argb) ->
                             val c = Color(argb)
                             val open = Annot(0, 0, Edit.TEXT_BOX, Edit.RESTYLABLE, FloatArray(4), floatArrayOf(c.red, c.green, c.blue), 1f, size, null)
                             AnnotBar(
@@ -1218,9 +1261,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     view?.restyleTextBox(s, null)
                                     boxTick++
                                 },
-                                onEditText = {}, onDelete = { view?.discardTextBox() }, onClose = { view?.finishTextBox() }, modifier = Modifier,
+                                onEditText = {}, onDelete = { view?.discardTextBox() }, onClose = { view?.finishTextBox() }, modifier = Modifier.padding(8.dp),
                             )
                         }
+                        if (boxRefused) TextBoxError(onClose = { view?.closeTextBox() })
                     }
                     pe != null -> Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)), contentAlignment = Alignment.BottomCenter) {
                         ParagraphBar(
@@ -1266,7 +1310,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             onEditText = { if (box) typeInBox(a, null) else wording = a },
                             onDelete = { model.deleteAnnot(a) }, onClose = model::deselect, modifier = Modifier,
                             stamp = stampInfo, onTurn = { model.turnStamp(a, 90f) }, onOpacity = { model.stampOpacity(a, it) },
-                            onKeep = { model.keepStamp(a) { ok -> if (ok) Toast.makeText(context, resources.getString(R.string.stamps_saved), Toast.LENGTH_SHORT).show() } },
+                            // Said in the hint pill under the top bar, its time draining (as on iOS), clear of this bar.
+                            onKeep = { model.keepStamp(a) { ok -> if (ok) showHint(R.string.stamps_saved) } },
                         )
                     }
                     mode == ON_DRAW && edits != null -> Box(Modifier.fillMaxSize().then(above).padding(horizontal = 8.dp), contentAlignment = Alignment.BottomCenter) {
@@ -1299,6 +1344,13 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 hint?.let { h -> Box(Modifier.fillMaxWidth().padding(top = with(density) { top.toDp() } + 12.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) { ToolHint(stringResource(h), Modifier, hintTime) } }
                 // After scanned pages were added: how many, and the way back (one step).
                 added?.let { a -> AddedPill(a.count, above.padding(bottom = 56.dp + dockGap), onUndo = model::undoScans) }
+                // A failed action, above the dock and the page pill, 16 in from the sides; not over a bar typed in or search's
+                // pills (it's back once they go). In the Pages sheet while that's open.
+                if (shownFailure != null && !(contents && !showPane) && f == null && pe == null && !boxTyping && !searching) {
+                    Box(Modifier.fillMaxSize().then(above).padding(bottom = 56.dp + dockGap, start = 16.dp, end = 16.dp), contentAlignment = Alignment.BottomCenter) {
+                        ErrorPill(shownFailure.text, shownFailure.fix, shownFailure.onFix, shownFailure.onClose)
+                    }
+                }
                 // Search's field, floating under the top bar as iOS's (the pages don't move).
                 if (searching) {
                     Box(Modifier.fillMaxWidth().padding(top = with(density) { top.toDp() } + 8.dp, start = 16.dp, end = 16.dp), contentAlignment = Alignment.TopCenter) {
@@ -1314,7 +1366,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             if (tabletop) {
                 Spacer(Modifier.height(with(density) { hinge!!.bounds.height.toDp() }))
                 Box(Modifier.fillMaxWidth().weight(1f).background(t.bgBase)) {
-                    Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.fillMaxSize(), onGo)
+                    Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.fillMaxSize(), onGo = onGo)
                 }
             }
         }
@@ -1345,7 +1397,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
     if (contents && !showPane) {
         ModalBottomSheet(onDismissRequest = { contents = false }, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-            Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.height(520.dp)) { p, y ->
+            Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.height(520.dp), shownFailure) { p, y ->
                 contents = false
                 view?.goTo(p, y)
             }
@@ -1373,9 +1425,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             model.restyleAnnot(a, style(Color(a.color[0], a.color[1], a.color[2]), a.width, a.opacity), text)
         }
     }
-    cantEdit?.let { why -> CantEditText(why) { cantEdit = null } }
     if (keptText) KeptTextNotice(onDismiss = model::dismissKeptText)
-    if (saveError != null) SaveFailed(name, onDismiss = model::dismissSaveError)
     leaveFailed?.let { readOnly ->
         LeaveFailed(name, readOnly, onSaveCopy = {
             model.dismissLeaveFailed()
@@ -1388,7 +1438,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             onBack()
         }, onStay = model::dismissLeaveFailed)
     }
-    if (restoredFirst) RestoredFirst(onDismiss = model::dismissRestoredFirst)
+    if (restoredFirst) RestoredFirst(onKeep = model::dismissRestoredFirst, onDiscard = {
+        model.dismissRestoredFirst()
+        model.discard()
+    })
+    failureDetails?.let { d -> FailureDetailsDialog(d) { failureDetails = null } }
     if (stampsOpen) StampsSheet(model, pageState.intValue, onDismiss = { stampsOpen = false })
     stampFor?.let { at ->
         StampSheet(stampChoice, at.picked, onStamp = { list, text, place, c, size, opacity, done ->
@@ -1440,8 +1494,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         if (a != null && a.kind == Edit.TEXT_BOX) model.annotPlace(a) { i -> if (annot === a) view?.selectedPlace = i ?: -1 } else view?.selectedPlace = -1
     }
     // A text box typed in: above the keyboard, and its strip while text in it is selected.
-    LaunchedEffect(boxTyping, boxSelected, ime) {
-        if (boxTyping) view?.revealTextBox(max(ime, bottom) + with(density) { (if (boxSelected) 72.dp else 8.dp).roundToPx() })
+    LaunchedEffect(boxTyping, boxSelected, boxRefused, ime) {
+        if (boxTyping) view?.revealTextBox(max(ime, bottom) + with(density) { ((if (boxSelected) 72.dp else 8.dp) + (if (boxRefused) 64.dp else 0.dp)).roundToPx() })
     }
     LaunchedEffect(filling, ime, fieldBar, pill) {
         val f = filling ?: return@LaunchedEffect
@@ -1472,16 +1526,6 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             fileLocked = null
             picks.gap = -1
         }) { p -> insertFile(l.uri, l.after, p) }
-    }
-    fileFailed?.let { (file, why) ->
-        AlertDialog(
-            onDismissRequest = { fileFailed = null },
-            containerColor = LocalTokens.current.bgBase,
-            shape = MaterialTheme.shapes.large,
-            title = { Text(file, style = MaterialTheme.typography.titleMedium) },
-            text = { Text(stringResource(R.string.error_other, why), style = MaterialTheme.typography.bodyMedium, color = LocalTokens.current.textMuted) },
-            confirmButton = { TextButton(onClick = { fileFailed = null }) { Text(stringResource(R.string.ok)) } },
-        )
     }
     if (goTo) {
         GoToPage(count, onDismiss = { goTo = false }) { p ->
@@ -1537,6 +1581,15 @@ private const val DIM_AMOUNT = 0.4f
 
 /** How long a tool's help shows as it comes on. */
 private const val HINT_MS = 2500L
+
+/** A failed action's error pill: what happened, the [fix] offered ([onFix]: what it does), and its Close. */
+internal class Failure(val text: String, val fix: String?, val onClose: () -> Unit, val onFix: () -> Unit)
+
+/** An error pill's Details: what failed ([title]), the engine's reason in its own words, and Try again when there's one. */
+internal class FailureDetails(val title: String, val why: String, val onTryAgain: (() -> Unit)?)
+
+/** Pages from [file] that couldn't be put in after page [after]: the engine's reason, [why]. */
+private class FileFailed(val file: String, val why: String, val after: Int)
 
 /** Word's and Excel's file types (Export's files). */
 private const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -1717,7 +1770,7 @@ private fun ReplacePill(text: TextFieldState, hits: Boolean, replacing: Boolean?
     }
 }
 @Composable
-private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntState, actions: PageActions?, picks: PagePicks, note: String?, modifier: Modifier, onGo: (Int, Float) -> Unit) {
+private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntState, actions: PageActions?, picks: PagePicks, note: String?, modifier: Modifier, failed: Failure? = null, onGo: (Int, Float) -> Unit) {
     val t = LocalTokens.current
     val outline by model.outline.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -1748,7 +1801,7 @@ private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntS
                 tab = 0
             })
         } else {
-            Thumbnails(pages, count, current, actions, picks, note) { onGo(it, 0f) }
+            Thumbnails(pages, count, current, actions, picks, note, failed) { onGo(it, 0f) }
         }
     }
 }
@@ -1763,7 +1816,7 @@ private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntS
  * happened (in the title's place, so nothing moves).
  */
 @Composable
-private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: PageActions?, picks: PagePicks, note: String?, onGo: (Int) -> Unit) {
+private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: PageActions?, picks: PagePicks, note: String?, failed: Failure?, onGo: (Int) -> Unit) {
     val t = LocalTokens.current
     // Pages picked as it shows (an outline section's): the first of them in view, not the page read.
     val startAt = remember { picks.list()?.first() }
@@ -1965,6 +2018,8 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
                 }
             }
         }
+        // A failed action (Extract's save), over the bar it came from, until it's closed or fixed.
+        failed?.let { ErrorPill(it.text, it.fix, it.onFix, it.onClose, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
         val a = actions
         if (a != null && picks.on && picks.picked.isNotEmpty()) {
             val list = picks.picked.sorted()
@@ -2134,7 +2189,12 @@ private fun PasswordPrompt(s: ReaderModel.State.Password, overPages: Boolean = f
                     label = { Text(stringResource(R.string.password)) },
                     // Its two lines kept while there's nothing to say (a phone wraps the wrong password's),
                     // so the dialog doesn't move when there is.
-                    supportingText = { Text(error ?: "", minLines = 2) },
+                    supportingText = {
+                        Row {
+                            if (error != null) Icon(painterResource(R.drawable.ic_r_error), null, Modifier.padding(top = 1.dp, end = 6.dp).size(14.dp), tint = LocalTokens.current.danger)
+                            Text(error ?: "", minLines = 2)
+                        }
+                    },
                     visualTransformation = PasswordVisualTransformation(),
                     shape = MaterialTheme.shapes.small,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go, autoCorrectEnabled = false),

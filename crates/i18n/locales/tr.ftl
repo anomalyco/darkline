@@ -1488,6 +1488,11 @@ mobile-extracted = “{ $name }” kaydedildi
 mobile-keep-one-page = Bir belgede en az bir sayfa kalır
 mobile-tool-options = { $name } seçenekleri
 mobile-restored-first = Geçen seferki değişiklikler geri yüklendi. Yeniden deneyin.
+mobile-restored-first-title = Geçen seferki değişiklikler korunsun mu?
+mobile-keep-changes = Değişiklikleri koru
+mobile-discard-changes = Değişiklikleri at
+mobile-insert-failed = “{ $name }” dosyasından sayfa eklenemedi
+mobile-details = Ayrıntılar
 
 reading-mode = Okuma Modu
 reading-bigger = Daha Büyük Metin

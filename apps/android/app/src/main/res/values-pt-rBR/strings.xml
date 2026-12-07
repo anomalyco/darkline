@@ -502,6 +502,11 @@
     <string name="keep_one_page">Um documento precisa ter pelo menos uma página</string>
     <string name="tool_options">Opções de %1$s</string>
     <string name="restored_first">As alterações da última vez foram restauradas. Tente de novo.</string>
+    <string name="restored_first_title">Manter as alterações da última vez?</string>
+    <string name="keep_changes">Manter alterações</string>
+    <string name="discard_changes">Descartar alterações</string>
+    <string name="insert_failed">Não foi possível adicionar páginas de “%1$s”</string>
+    <string name="details">Detalhes</string>
     <string name="export">Exportar</string>
     <string name="export_menu">Exportar…</string>
     <string name="export_word">Word</string>

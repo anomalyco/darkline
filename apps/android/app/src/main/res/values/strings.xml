@@ -898,6 +898,16 @@
     <string name="tool_options">%1$s options</string>
     <!-- Both apps, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now). -->
     <string name="restored_first">Changes from last time are back. Try that again.</string>
+    <!-- Android, the title of the alert after an edit brought last time's unsaved changes back instead of being made (mobile-restored-first under it): asks whether to keep them. -->
+    <string name="restored_first_title">Keep the changes from last time?</string>
+    <!-- Android, that alert's button: keeps last time's changes, unsaved. -->
+    <string name="keep_changes">Keep changes</string>
+    <!-- Android, that alert's button: throws last time's changes away. -->
+    <string name="discard_changes">Discard changes</string>
+    <!-- Android, the error pill over the pages when pages from another PDF (Pages ▸ + ▸ From file…) couldn't be put in; $name is that file's name. -->
+    <string name="insert_failed">Couldn’t add pages from “%1$s”</string>
+    <!-- Android, an error pill's button: shows what went wrong, in the engine's words. -->
+    <string name="details">Details</string>
     <!-- Both apps, the reader's More menu: opens the Export sheet, which writes the document as a Word or Excel file to share or save. -->
     <string name="export">Export</string>
     <!-- Both apps, the reader's More menu: opens the Export sheet (Word or Excel). -->

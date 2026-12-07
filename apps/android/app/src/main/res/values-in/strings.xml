@@ -460,6 +460,11 @@
     <string name="keep_one_page">Dokumen harus tetap memiliki setidaknya satu halaman</string>
     <string name="tool_options">Opsi %1$s</string>
     <string name="restored_first">Perubahan dari terakhir kali telah dipulihkan. Coba lagi.</string>
+    <string name="restored_first_title">Pertahankan perubahan dari terakhir kali?</string>
+    <string name="keep_changes">Pertahankan perubahan</string>
+    <string name="discard_changes">Buang perubahan</string>
+    <string name="insert_failed">Tidak dapat menambahkan halaman dari “%1$s”</string>
+    <string name="details">Detail</string>
     <string name="export">Ekspor</string>
     <string name="export_menu">Ekspor…</string>
     <string name="export_word">Word</string>

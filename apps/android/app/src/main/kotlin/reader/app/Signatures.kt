@@ -411,7 +411,7 @@ private fun NewSignature(onCancel: () -> Unit, onSave: (Signature) -> Unit) {
             }
         }
         // What Save signature says when there's nothing to save yet (it stays a button that answers).
-        error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = t.danger) }
+        error?.let { FieldError(it) }
         if (mode == Signature.IMAGE) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.image_note), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = t.textMuted)

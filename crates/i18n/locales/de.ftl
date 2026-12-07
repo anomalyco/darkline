@@ -1508,6 +1508,11 @@ mobile-extracted = „{ $name }“ gesichert
 mobile-keep-one-page = Ein Dokument behält mindestens eine Seite
 mobile-tool-options = Optionen für { $name }
 mobile-restored-first = Die Änderungen vom letzten Mal sind wieder da. Bitte erneut versuchen.
+mobile-restored-first-title = Änderungen vom letzten Mal behalten?
+mobile-keep-changes = Änderungen behalten
+mobile-discard-changes = Änderungen verwerfen
+mobile-insert-failed = Seiten aus „{ $name }“ konnten nicht hinzugefügt werden
+mobile-details = Details
 
 reading-mode = Lesemodus
 reading-bigger = Größerer Text

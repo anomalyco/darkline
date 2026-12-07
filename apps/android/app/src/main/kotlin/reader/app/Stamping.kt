@@ -261,7 +261,7 @@ private fun TextStampDialog(onDismiss: () -> Unit, onSave: (words: String, colou
         title = { Text(stringResource(R.string.stamps_new_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(words, { words = it; problem = null }, label = { Text(stringResource(R.string.stamps_words)) }, placeholder = { Text(stringResource(R.string.stamps_words_empty)) }, isError = problem != null, supportingText = problem?.let { { Text(it) } }, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(words, { words = it; problem = null }, label = { Text(stringResource(R.string.stamps_words)) }, placeholder = { Text(stringResource(R.string.stamps_words_empty)) }, isError = problem != null, supportingText = problem?.let { { FieldError(it) } }, maxLines = 4, modifier = Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(stringResource(R.string.stamps_add), color = t.textMuted)
                     for ((key, name) in listOf("date" to R.string.stamps_field_date, "name" to R.string.stamps_field_name, "page" to R.string.stamps_field_page)) {

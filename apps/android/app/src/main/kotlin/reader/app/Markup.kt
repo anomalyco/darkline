@@ -268,7 +268,7 @@ internal fun TextDialog(title: String, initial: String, error: String?, onDismis
                 )
                 shownError?.let {
                     Spacer(Modifier.height(8.dp))
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = t.danger)
+                    FieldError(it)
                 }
             }
         },
@@ -277,41 +277,41 @@ internal fun TextDialog(title: String, initial: String, error: String?, onDismis
     )
 }
 
-/** Edit text found nothing it can change there: [why] (the core's reason; empty: no text there). Until dismissed. */
+/**
+ * A change brought back last time's unsaved edits instead of being made (ReaderModel.change): the choice the banner asked,
+ * as a question, keep them (and do it again) or discard them, each its verb. Dismissed, they're kept, as they are now.
+ */
 @Composable
-internal fun CantEditText(why: String, onDismiss: () -> Unit) {
+internal fun RestoredFirst(onKeep: () -> Unit, onDiscard: () -> Unit) {
     val t = LocalTokens.current
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = onKeep,
         containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.text_not_editable), color = t.text) },
-        text = if (why.isEmpty()) null else ({ Text(why, color = t.textMuted) }),
-        confirmButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.ok)) } },
+        title = { Text(stringResource(R.string.restored_first_title), color = t.text) },
+        text = { Text(stringResource(R.string.restored_first), color = t.textMuted) },
+        confirmButton = { TextButton(onClick = onKeep, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.keep_changes)) } },
+        dismissButton = { TextButton(onClick = onDiscard, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard_changes), color = t.danger) } },
     )
 }
 
-/** A change brought back last time's unsaved edits instead of being made (ReaderModel.change): do it again. */
+/** An error pill's Details: what failed, the engine's reason in its words, and Try again when there's one. */
 @Composable
-internal fun RestoredFirst(onDismiss: () -> Unit) {
+internal fun FailureDetailsDialog(d: FailureDetails, onClose: () -> Unit) {
     val t = LocalTokens.current
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = onClose,
         containerColor = t.bgBase,
-        text = { Text(stringResource(R.string.restored_first), color = t.text) },
-        confirmButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.ok)) } },
-    )
-}
-
-/** Saving failed: the file is as it was, the changes kept (journaled). */
-@Composable
-internal fun SaveFailed(name: String, onDismiss: () -> Unit) {
-    val t = LocalTokens.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.save_failed, name), color = t.text) },
-        text = { Text(stringResource(R.string.save_failed_about), color = t.textMuted) },
-        confirmButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.ok)) } },
+        title = { Text(d.title, color = t.text) },
+        text = { Text(d.why, color = t.textMuted) },
+        confirmButton = {
+            d.onTryAgain?.let { again ->
+                TextButton(onClick = {
+                    onClose()
+                    again()
+                }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.try_again)) }
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.close)) } },
     )
 }
 

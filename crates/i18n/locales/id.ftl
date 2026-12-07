@@ -1414,6 +1414,11 @@ mobile-extracted = “{ $name }” disimpan
 mobile-keep-one-page = Dokumen harus tetap memiliki setidaknya satu halaman
 mobile-tool-options = Opsi { $name }
 mobile-restored-first = Perubahan dari terakhir kali telah dipulihkan. Coba lagi.
+mobile-restored-first-title = Pertahankan perubahan dari terakhir kali?
+mobile-keep-changes = Pertahankan perubahan
+mobile-discard-changes = Buang perubahan
+mobile-insert-failed = Tidak dapat menambahkan halaman dari “{ $name }”
+mobile-details = Detail
 
 reading-mode = Mode baca
 reading-bigger = Teks lebih besar

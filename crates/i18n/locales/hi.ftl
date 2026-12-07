@@ -1484,6 +1484,11 @@ mobile-extracted = “{ $name }” सहेजा गया
 mobile-keep-one-page = दस्तावेज़ में कम से कम एक पृष्ठ होना चाहिए
 mobile-tool-options = { $name } विकल्प
 mobile-restored-first = पिछली बार के बदलाव वापस आ गए हैं। फिर से कोशिश करें।
+mobile-restored-first-title = पिछली बार के बदलाव रखें?
+mobile-keep-changes = बदलाव रखें
+mobile-discard-changes = बदलाव खारिज करें
+mobile-insert-failed = “{ $name }” से पृष्ठ नहीं जोड़े जा सके
+mobile-details = विवरण
 
 reading-mode = पठन मोड
 reading-bigger = टेक्स्ट बड़ा करें

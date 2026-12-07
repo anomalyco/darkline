@@ -1414,6 +1414,11 @@ mobile-extracted = “{ $name }” 저장됨
 mobile-keep-one-page = 문서에는 페이지가 하나 이상 있어야 합니다
 mobile-tool-options = { $name } 옵션
 mobile-restored-first = 지난번 변경 사항을 복원했습니다. 다시 시도하세요.
+mobile-restored-first-title = 지난번 변경 사항을 유지하시겠습니까?
+mobile-keep-changes = 변경 사항 유지
+mobile-discard-changes = 변경 사항 버리기
+mobile-insert-failed = “{ $name }”에서 페이지를 추가할 수 없습니다
+mobile-details = 세부 정보
 
 reading-mode = 읽기 모드
 reading-bigger = 텍스트 크게

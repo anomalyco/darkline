@@ -1107,6 +1107,18 @@ enum Strings {
     }
     /// Both apps, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
     static var restoredFirst: String { NSLocalizedString("mobile-restored-first", comment: "") }
+    /// Android, the title of the alert after an edit brought last time's unsaved changes back instead of being made (mobile-restored-first under it): asks whether to keep them.
+    static var restoredFirstTitle: String { NSLocalizedString("mobile-restored-first-title", comment: "") }
+    /// Android, that alert's button: keeps last time's changes, unsaved.
+    static var keepChanges: String { NSLocalizedString("mobile-keep-changes", comment: "") }
+    /// Android, that alert's button: throws last time's changes away.
+    static var discardChanges: String { NSLocalizedString("mobile-discard-changes", comment: "") }
+    /// Android, the error pill over the pages when pages from another PDF (Pages ▸ + ▸ From file…) couldn't be put in; $name is that file's name.
+    static func insertFailed(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-insert-failed", comment: ""), locale: locale, name)
+    }
+    /// Android, an error pill's button: shows what went wrong, in the engine's words.
+    static var details: String { NSLocalizedString("mobile-details", comment: "") }
     /// Both apps, the reader's More menu: opens the Export sheet, which writes the document as a Word or Excel file to share or save.
     static var export: String { NSLocalizedString("mobile-export", comment: "") }
     /// Both apps, the reader's More menu: opens the Export sheet (Word or Excel).

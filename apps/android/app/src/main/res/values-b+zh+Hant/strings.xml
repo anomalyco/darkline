@@ -460,6 +460,11 @@
     <string name="keep_one_page">文件至少要保留一頁</string>
     <string name="tool_options">%1$s選項</string>
     <string name="restored_first">已復原上次的變更。請再試一次。</string>
+    <string name="restored_first_title">要保留上次的變更嗎？</string>
+    <string name="keep_changes">保留變更</string>
+    <string name="discard_changes">捨棄變更</string>
+    <string name="insert_failed">無法從「%1$s」加入頁面</string>
+    <string name="details">詳細資料</string>
     <string name="export">匯出</string>
     <string name="export_menu">匯出…</string>
     <string name="export_word">Word</string>

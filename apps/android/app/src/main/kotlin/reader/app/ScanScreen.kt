@@ -106,8 +106,11 @@ internal fun CameraDark(content: @Composable () -> Unit) {
 /** The camera's state for the screen: what can be done with it ([camera] null until it's allowed). */
 internal class CameraUi(val camera: ScanSource?, val allowed: Boolean, val failed: Boolean, val onSettings: () -> Unit)
 
-/** A line the pill says for a while instead of the guidance, with its [action] (Undo...); its [time] if it goes on its own. */
-internal class Notice(val text: String, val action: String?, val onAction: () -> Unit, val time: Countdown? = null)
+/**
+ * A line the pill says for a while instead of the guidance, with its [action] (Undo...); its [time] if it goes on its own.
+ * With [onClose], a failure (a page that couldn't be kept): the error pill, until it's closed or a page is kept.
+ */
+internal class Notice(val text: String, val action: String?, val onAction: () -> Unit, val time: Countdown? = null, val onClose: (() -> Unit)? = null)
 
 @Composable
 internal fun CameraScreen(model: ScanModel, ui: CameraUi, title: String, notice: Notice?, torch: Boolean, onTorch: (Boolean) -> Unit, onClose: () -> Unit, onTake: (auto: Boolean) -> Unit, onReview: () -> Unit) {
@@ -240,7 +243,12 @@ private fun Preview(ui: CameraUi, seen: Seen, guide: Notice?, aspect: Float, mod
             !ui.allowed -> Blocked(stringResource(R.string.camera_off), stringResource(R.string.open_settings), ui.onSettings)
             else -> Blocked(stringResource(R.string.camera_failed), null) {}
         }
-        if (guide != null) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp)) { Pill(guide, room) }
+        val close = guide?.onClose
+        if (guide != null && close != null) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 18.dp)) { ErrorPill(guide.text, guide.action, guide.onAction, close) }
+        } else if (guide != null) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp)) { Pill(guide, room) }
+        }
     }
 }
 

@@ -1667,6 +1667,11 @@ mobile-extracted = تم حفظ “{ $name }”
 mobile-keep-one-page = يجب أن يحتفظ المستند بصفحة واحدة على الأقل
 mobile-tool-options = خيارات { $name }
 mobile-restored-first = تمت استعادة تغييرات المرة الماضية. أعد المحاولة.
+mobile-restored-first-title = الاحتفاظ بتغييرات المرة الماضية؟
+mobile-keep-changes = الاحتفاظ بالتغييرات
+mobile-discard-changes = تجاهل التغييرات
+mobile-insert-failed = تعذرت إضافة صفحات من «{ $name }»
+mobile-details = التفاصيل
 
 reading-mode = وضع القراءة
 reading-bigger = تكبير النص

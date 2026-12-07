@@ -565,6 +565,11 @@
     <string name="keep_one_page">يجب أن يحتفظ المستند بصفحة واحدة على الأقل</string>
     <string name="tool_options">خيارات ⁨%1$s⁩</string>
     <string name="restored_first">تمت استعادة تغييرات المرة الماضية. أعد المحاولة.</string>
+    <string name="restored_first_title">الاحتفاظ بتغييرات المرة الماضية؟</string>
+    <string name="keep_changes">الاحتفاظ بالتغييرات</string>
+    <string name="discard_changes">تجاهل التغييرات</string>
+    <string name="insert_failed">تعذرت إضافة صفحات من «⁨%1$s⁩»</string>
+    <string name="details">التفاصيل</string>
     <string name="export">تصدير</string>
     <string name="export_menu">تصدير…</string>
     <string name="export_word">Word</string>

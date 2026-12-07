@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.media.ExifInterface
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -458,15 +459,19 @@ internal fun placeable(resolver: ContentResolver, uri: Uri): Triple<ByteArray, I
 private const val IMAGE_SIDE = 2400
 
 /**
- * A tool's one line of help near the top of the pages (Highlight's, a note's place), said once to a screen reader; its
- * [time] draining along its foot, held while it's touched.
+ * A line of help or a confirmation near the top of the pages (Highlight's, a note's place; Saved to your stamps), said once
+ * to a screen reader: neutral, on the base surface with its hairline as iOS's hint and every other pill (the theme colour is
+ * for meaning, not for a passing word); its [time] draining along its foot in the accent, held while it's touched.
  */
 @Composable
 internal fun ToolHint(text: String, modifier: Modifier, time: Countdown?) {
     val t = LocalTokens.current
     // The line under its words: in as far as they are, a third of that off its foot.
-    val drain = time?.let { Modifier.holding(it, keep = true).drain(it, t.onContrast, inset = 16.dp) } ?: Modifier
-    Box(modifier.clip(RoundedCornerShape(18.dp)).background(t.contrast).then(drain).semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 9.dp)) {
-        Text(text, color = t.onContrast, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    val drain = time?.let { Modifier.holding(it, keep = true).drain(it, t.accent, inset = 16.dp) } ?: Modifier
+    Box(
+        modifier.heightIn(min = 36.dp).clip(CAPSULE).background(t.bgBase).border(1.dp, t.border, CAPSULE).then(drain).semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }

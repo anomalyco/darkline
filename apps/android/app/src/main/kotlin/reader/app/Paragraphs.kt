@@ -78,7 +78,11 @@ internal fun ParagraphBar(
         Column {
             HorizontalDivider(color = t.border, thickness = 1.dp)
             Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(note?.first ?: "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = note?.second ?: t.textMuted, minLines = 2, maxLines = 2)
+                Row(Modifier.weight(1f)) {
+                    // What's wrong with it, with its warning circle (a field's error); a quiet note without.
+                    if (note?.second == t.danger) Icon(painterResource(R.drawable.ic_r_error), null, Modifier.padding(top = 2.dp, end = 6.dp).size(16.dp), tint = t.danger)
+                    Text(note?.first ?: "", style = MaterialTheme.typography.bodyMedium, color = note?.second ?: t.textMuted, minLines = 2, maxLines = 2)
+                }
                 if (!p.asked) {
                     TextButton(onClick = onDone, modifier = Modifier.heightIn(min = 48.dp).testTag("text-done"), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.done), color = t.text) }
                 }
@@ -94,6 +98,28 @@ internal fun ParagraphBar(
                     if ((s?.line ?: 0) > 0) Chip(stringResource(R.string.text_split), "text-split", onClick = onSplit)
                     if (p.next != null) Chip(stringResource(R.string.text_join), "text-join", onClick = onJoin)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Under the text box typed in while its text can't be set (a letter no font has, checked as it's typed, as a paragraph's
+ * is): what's wrong, beside its warning circle in the danger colour, the box outlined so, until it's fixed or closed
+ * (Close: nothing kept, the box as it was). The paragraph's bar's look; its two lines kept, so it doesn't move.
+ */
+@Composable
+internal fun TextBoxError(onClose: () -> Unit) {
+    val t = LocalTokens.current
+    Surface(Modifier.fillMaxWidth(), color = t.bgBase) {
+        Column {
+            HorizontalDivider(color = t.border, thickness = 1.dp)
+            Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f)) {
+                    Icon(painterResource(R.drawable.ic_r_error), null, Modifier.padding(top = 2.dp, end = 6.dp).size(16.dp), tint = t.danger)
+                    Text(stringResource(R.string.text_unsupported), style = MaterialTheme.typography.bodyMedium, color = t.danger, minLines = 2, maxLines = 2)
+                }
+                TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp).testTag("text-box-close"), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.close), color = t.text) }
             }
         }
     }

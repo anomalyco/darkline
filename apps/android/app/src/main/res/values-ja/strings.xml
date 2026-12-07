@@ -460,6 +460,11 @@
     <string name="keep_one_page">書類には少なくとも1ページが必要です</string>
     <string name="tool_options">%1$sのオプション</string>
     <string name="restored_first">前回の変更を復元しました。もう一度操作してください。</string>
+    <string name="restored_first_title">前回の変更を残しますか？</string>
+    <string name="keep_changes">変更を残す</string>
+    <string name="discard_changes">変更を破棄</string>
+    <string name="insert_failed">「%1$s」からページを追加できませんでした</string>
+    <string name="details">詳細</string>
     <string name="export">書き出す</string>
     <string name="export_menu">書き出す…</string>
     <string name="export_word">Word</string>

@@ -523,6 +523,11 @@
     <string name="keep_one_page">В документе должна остаться хотя бы одна страница</string>
     <string name="tool_options">Параметры: %1$s</string>
     <string name="restored_first">Изменения с прошлого раза восстановлены. Повторите действие.</string>
+    <string name="restored_first_title">Оставить изменения с прошлого раза?</string>
+    <string name="keep_changes">Оставить изменения</string>
+    <string name="discard_changes">Отменить изменения</string>
+    <string name="insert_failed">Не удалось добавить страницы из «%1$s»</string>
+    <string name="details">Подробности</string>
     <string name="export">Экспорт</string>
     <string name="export_menu">Экспортировать…</string>
     <string name="export_word">Word</string>

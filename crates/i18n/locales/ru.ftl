@@ -1576,6 +1576,11 @@ mobile-extracted = «{ $name }» сохранён
 mobile-keep-one-page = В документе должна остаться хотя бы одна страница
 mobile-tool-options = Параметры: { $name }
 mobile-restored-first = Изменения с прошлого раза восстановлены. Повторите действие.
+mobile-restored-first-title = Оставить изменения с прошлого раза?
+mobile-keep-changes = Оставить изменения
+mobile-discard-changes = Отменить изменения
+mobile-insert-failed = Не удалось добавить страницы из «{ $name }»
+mobile-details = Подробности
 
 reading-mode = Режим чтения
 reading-bigger = Крупнее

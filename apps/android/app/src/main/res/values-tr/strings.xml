@@ -481,6 +481,11 @@
     <string name="keep_one_page">Bir belgede en az bir sayfa kalır</string>
     <string name="tool_options">%1$s seçenekleri</string>
     <string name="restored_first">Geçen seferki değişiklikler geri yüklendi. Yeniden deneyin.</string>
+    <string name="restored_first_title">Geçen seferki değişiklikler korunsun mu?</string>
+    <string name="keep_changes">Değişiklikleri koru</string>
+    <string name="discard_changes">Değişiklikleri at</string>
+    <string name="insert_failed">“%1$s” dosyasından sayfa eklenemedi</string>
+    <string name="details">Ayrıntılar</string>
     <string name="export">Dışa aktar</string>
     <string name="export_menu">Dışa aktar…</string>
     <string name="export_word">Word</string>

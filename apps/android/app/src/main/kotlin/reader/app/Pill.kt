@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,9 +50,12 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -213,6 +219,36 @@ internal fun Modifier.drain(c: Countdown, color: Color, inset: Dp = 0.dp) = draw
         val h = 2.dp.toPx()
         val at = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - i - w else i, size.height - h - i / 3)
         if (i == 0f) drawRect(color, topLeft = at, size = Size(w, h)) else drawRoundRect(color, topLeft = at, size = Size(w, h), cornerRadius = CornerRadius(h / 2))
+    }
+}
+
+/**
+ * A failed action (Couldn't save “Report.pdf”): what happened, in the danger colour's warning circle on the base surface
+ * (never filled red), the [fix] that might help (Try again, Save a copy…, Details), and Close. It stays until it's closed,
+ * its fix works or what it was about goes (DESIGN.md: an error stays until it's fixed): no time line. Over the pages, above
+ * the dock, 16 in from the sides; its words take two lines before they're cut.
+ */
+@Composable
+internal fun ErrorPill(text: String, fix: String?, onFix: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val t = LocalTokens.current
+    Pill(modifier.widthIn(max = 640.dp).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive }) {
+        Icon(painterResource(R.drawable.ic_r_error), null, Modifier.padding(start = 10.dp).size(20.dp), tint = t.danger)
+        Text(text, Modifier.weight(1f).padding(horizontal = 10.dp), style = MaterialTheme.typography.bodyMedium, color = t.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (fix != null) PillButton(fix, onFix)
+        Box(Modifier.size(PILL_ITEM).clip(CAPSULE).clickable(role = Role.Button, onClick = onClose), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = t.icon)
+        }
+    }
+}
+
+/** What's wrong with a field or an object, under it until it's fixed: a warning circle and the words, in the danger colour. */
+@Composable
+internal fun FieldError(text: String, modifier: Modifier = Modifier) {
+    val t = LocalTokens.current
+    Row(modifier) {
+        // On the first line's middle.
+        Icon(painterResource(R.drawable.ic_r_error), null, Modifier.padding(top = 2.dp, end = 6.dp).size(16.dp), tint = t.danger)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = t.danger)
     }
 }
 

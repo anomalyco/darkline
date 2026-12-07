@@ -502,6 +502,11 @@
     <string name="keep_one_page">Un document garde au moins une page</string>
     <string name="tool_options">Options de %1$s</string>
     <string name="restored_first">Les modifications de la dernière fois sont de retour. Réessayez.</string>
+    <string name="restored_first_title">Conserver les modifications de la dernière fois ?</string>
+    <string name="keep_changes">Conserver les modifications</string>
+    <string name="discard_changes">Ignorer les modifications</string>
+    <string name="insert_failed">Impossible d’ajouter des pages depuis « %1$s »</string>
+    <string name="details">Détails</string>
     <string name="export">Exporter</string>
     <string name="export_menu">Exporter…</string>
     <string name="export_word">Word</string>

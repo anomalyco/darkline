@@ -1555,6 +1555,11 @@ mobile-extracted = “{ $name }” salvato
 mobile-keep-one-page = Un documento deve avere almeno una pagina
 mobile-tool-options = Opzioni di { $name }
 mobile-restored-first = Le modifiche dell’ultima volta sono state ripristinate. Riprova.
+mobile-restored-first-title = Mantenere le modifiche dell’ultima volta?
+mobile-keep-changes = Mantieni modifiche
+mobile-discard-changes = Ignora modifiche
+mobile-insert-failed = Impossibile aggiungere pagine da “{ $name }”
+mobile-details = Dettagli
 
 reading-mode = Modalità lettura
 reading-bigger = Testo più grande

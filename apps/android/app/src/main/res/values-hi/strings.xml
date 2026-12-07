@@ -481,6 +481,11 @@
     <string name="keep_one_page">दस्तावेज़ में कम से कम एक पृष्ठ होना चाहिए</string>
     <string name="tool_options">%1$s विकल्प</string>
     <string name="restored_first">पिछली बार के बदलाव वापस आ गए हैं। फिर से कोशिश करें।</string>
+    <string name="restored_first_title">पिछली बार के बदलाव रखें?</string>
+    <string name="keep_changes">बदलाव रखें</string>
+    <string name="discard_changes">बदलाव खारिज करें</string>
+    <string name="insert_failed">“%1$s” से पृष्ठ नहीं जोड़े जा सके</string>
+    <string name="details">विवरण</string>
     <string name="export">निर्यात करें</string>
     <string name="export_menu">निर्यात करें…</string>
     <string name="export_word">Word</string>

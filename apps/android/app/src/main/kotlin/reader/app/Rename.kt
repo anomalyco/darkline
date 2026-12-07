@@ -148,7 +148,7 @@ internal fun NameDialog(title: String, initial: String, confirm: String, error: 
                 )
                 shown?.let {
                     Spacer(Modifier.height(8.dp))
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = t.danger)
+                    FieldError(it)
                 }
             }
         },
@@ -157,22 +157,19 @@ internal fun NameDialog(title: String, initial: String, confirm: String, error: 
     )
 }
 
-/** A file that can't be renamed where it is: saying so, and Save a copy (a new name in the picker) when [onCopy] is given. */
+/**
+ * A file that can't be renamed where it is: saying so, and the choice, Save a copy (a new name in the picker) or Cancel.
+ * Where no copy can be made there's nothing to choose: the error pill says it instead.
+ */
 @Composable
-internal fun CantRenameDialog(onCopy: (() -> Unit)?, onDismiss: () -> Unit) {
+internal fun CantRenameDialog(onCopy: () -> Unit, onDismiss: () -> Unit) {
     val t = LocalTokens.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.cant_rename), color = t.text) },
         text = { Text(stringResource(R.string.cant_rename_about), color = t.textMuted) },
-        confirmButton = {
-            if (onCopy != null) {
-                TextButton(onClick = onCopy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) }
-            } else {
-                TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.ok)) }
-            }
-        },
-        dismissButton = if (onCopy != null) ({ TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } }) else null,
+        confirmButton = { TextButton(onClick = onCopy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) } },
+        dismissButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } },
     )
 }

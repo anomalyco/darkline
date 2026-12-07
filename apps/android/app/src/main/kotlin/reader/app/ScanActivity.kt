@@ -265,13 +265,13 @@ private fun Scan(model: ScanModel, camera: ScanSource, close: () -> Unit, added:
     val title = target?.let { stringResource(R.string.scan_after_page, it.after + 1, it.name) } ?: stringResource(R.string.scan_new_pdf)
 
     var torch by remember { mutableStateOf(false) }
-    // The pill's notices over the guidance: a page that couldn't be kept (until one is), else the
+    // The pill's notices over the guidance: a page that couldn't be kept (the error pill, until one is or it's closed), else the
     // page just taken with Undo, for 4 s, its time draining along the pill's foot.
     val justAdded by model.added.collectAsStateWithLifecycle()
     val addedTime = justAdded?.let { key(it) { rememberCountdown(ADDED_MS, model::dismissAdded) } }
     val addedAt = justAdded?.let { pages.indexOf(it) }?.takeIf { it >= 0 }
     val notice = when {
-        notKept -> Notice(stringResource(R.string.page_not_kept), null, {})
+        notKept -> Notice(stringResource(R.string.page_not_kept), null, {}, onClose = { notKept = false })
         addedAt != null -> Notice(stringResource(R.string.scan_page_added, addedAt + 1), stringResource(R.string.undo), model::undoAdded, addedTime)
         else -> null
     }

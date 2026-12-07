@@ -481,6 +481,11 @@
     <string name="keep_one_page">Ein Dokument behält mindestens eine Seite</string>
     <string name="tool_options">Optionen für %1$s</string>
     <string name="restored_first">Die Änderungen vom letzten Mal sind wieder da. Bitte erneut versuchen.</string>
+    <string name="restored_first_title">Änderungen vom letzten Mal behalten?</string>
+    <string name="keep_changes">Änderungen behalten</string>
+    <string name="discard_changes">Änderungen verwerfen</string>
+    <string name="insert_failed">Seiten aus „%1$s“ konnten nicht hinzugefügt werden</string>
+    <string name="details">Details</string>
     <string name="export">Exportieren</string>
     <string name="export_menu">Exportieren …</string>
     <string name="export_word">Word</string>
