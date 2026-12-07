@@ -607,3 +607,54 @@ fn a_bilevel_image_is_re_encoded_losslessly_whatever_its_decode_array_says() {
         assert_eq!(before, after, "{decode:?}: the page is drawn differently");
     }
 }
+
+/// A Flate image is packed again with a PNG predictor where that is smaller, and the page is drawn
+/// exactly as it was. Two fixtures: one stored without a predictor, and one already stored with
+/// one, which has to be undone before the rows can be filtered afresh.
+#[test]
+fn a_flate_image_is_repacked_with_a_predictor_and_drawn_exactly_as_before() {
+    let (w, h) = (300u32, 400u32);
+    // Rows that resemble the one above: a predictor earns its keep, Flate alone sees little.
+    let px: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let v = (x * 7 / 5 + y * 3 / 2) % 256;
+            [v as u8, (v * 2 % 256) as u8, ((x ^ y) % 256) as u8]
+        })
+        .collect();
+    let row = w as usize * 3;
+    let deflate = |data: &[u8]| {
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+        std::io::Write::write_all(&mut e, data).unwrap();
+        e.finish().unwrap()
+    };
+    // The same samples with a PNG Up filter on every row, as a writer that predicts would store.
+    let mut filtered = Vec::with_capacity(h as usize * (row + 1));
+    for y in 0..h as usize {
+        filtered.push(2u8);
+        for x in 0..row {
+            let up = if y > 0 { px[(y - 1) * row + x] } else { 0 };
+            filtered.push(px[y * row + x].wrapping_sub(up));
+        }
+    }
+    let plain = deflate(&px);
+    let predicted = deflate(&filtered);
+    for (what, extra, data) in [
+        ("no predictor", String::new(), &plain),
+        ("a predictor already", format!("/DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns {w} >>"), &predicted),
+    ] {
+        let original = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
+            stream("", b"q 300 0 0 400 0 0 cm /Im1 Do Q"),
+            stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode {extra}"), data),
+        ]);
+        let before = pixels(&Document::from_bytes(original.clone(), None).unwrap());
+        let out = compress::reduce_to_bytes(&open(original.clone(), None), Level::Lossless, &go()).unwrap().0;
+        assert!(out.len() < original.len(), "{what}: {} bytes from {}", out.len(), original.len());
+        assert!(has(&out, b"/Predictor"), "{what}: no predictor in the copy");
+        let after = pixels(&Document::from_bytes(out, None).unwrap());
+        assert_eq!(before, after, "{what}: the page is drawn differently");
+    }
+}

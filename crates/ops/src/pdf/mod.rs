@@ -8,6 +8,7 @@ pub mod durable;
 pub mod obj;
 mod overlay;
 pub mod parse;
+mod predict;
 pub mod source;
 pub mod write;
 
