@@ -1,26 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The adaptive icon's tile: mint, lit from the top left, as icon.svg's (apps/desktop/assets/icon). The gradients span the middle 72 dp, which is what the launcher shows. -->
+<!-- The adaptive icon's tile: warm paper (#f2ead9) with a soft light from the top, as icon.svg's (apps/desktop/assets/icon), without its grain (a vector can't draw noise). The light spans the top 45 % of the middle 72 dp, which is what the launcher shows. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:fillColor="#FFF2EAD9" android:pathData="M0,0h1024v1024h-1024z" />
     <path android:pathData="M0,0h1024v1024h-1024z">
         <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="512" android:startY="170.67" android:endX="512" android:endY="853.33" android:startColor="#FFA6DFCE" android:endColor="#FF7CC8B2" />
-        </aapt:attr>
-    </path>
-    <path android:pathData="M0,0h1024v1024h-1024z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="radial" android:centerX="375.47" android:centerY="320.85" android:gradientRadius="512">
-                <item android:offset="0" android:color="#4DFFFFFF" />
-                <item android:offset="0.6" android:color="#0FFFFFFF" />
-                <item android:offset="1" android:color="#00FFFFFF" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M0,0h1024v1024h-1024z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="radial" android:centerX="457.39" android:centerY="443.73" android:gradientRadius="546.13">
-                <item android:offset="0.55" android:color="#000B4A39" />
-                <item android:offset="1" android:color="#290B4A39" />
-            </gradient>
+            <gradient android:type="linear" android:startX="512" android:startY="170.67" android:endX="512" android:endY="477.87" android:startColor="#38FFFFFF" android:endColor="#00FFFFFF" android:tileMode="clamp" />
         </aapt:attr>
     </path>
 </vector>

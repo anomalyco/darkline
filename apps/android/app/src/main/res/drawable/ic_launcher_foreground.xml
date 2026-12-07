@@ -1,54 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The ink stroke of apps/desktop/assets/icon/icon.svg on the adaptive icon's 108 dp canvas, spanning about four fifths of the 72 dp the launcher shows: its shadow on the tile, its side face, the stroke and its highlight. A vector can't blur, so each shadow is the stroke in rings, the widest the faintest. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
+<!-- The ink stroke of apps/desktop/assets/icon/icon.svg on the adaptive icon's 108 dp canvas, spanning about four fifths of the 72 dp the launcher shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024">
     <group android:pivotX="512" android:pivotY="512" android:scaleX="0.63" android:scaleY="0.63">
         <group android:translateX="61.44" android:translateY="184.32" android:scaleX="3.1744" android:scaleY="3.1744">
-            <group android:translateX="6" android:translateY="16.8">
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.03" android:strokeColor="#FF0B4A39" android:strokeAlpha="0.03" android:strokeWidth="14" android:strokeLineJoin="round" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.03" android:strokeColor="#FF0B4A39" android:strokeAlpha="0.03" android:strokeWidth="10" android:strokeLineJoin="round" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.035" android:strokeColor="#FF0B4A39" android:strokeAlpha="0.035" android:strokeWidth="6" android:strokeLineJoin="round" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.035" android:strokeColor="#FF0B4A39" android:strokeAlpha="0.035" android:strokeWidth="3" android:strokeLineJoin="round" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.04" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <group android:translateX="1.4" android:translateY="6.8">
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.08" android:strokeColor="#FF0B4A39" android:strokeAlpha="0.08" android:strokeWidth="3" android:strokeLineJoin="round" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.1" android:strokeColor="#FF0B4A39" android:strokeAlpha="0.1" android:strokeWidth="1.5" android:strokeLineJoin="round" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-                <path android:fillColor="#FF0B4A39" android:fillAlpha="0.14" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <group android:translateX="0" android:translateY="0.6">
-                <path android:fillColor="#FF050407" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <group android:translateX="0" android:translateY="1.2">
-                <path android:fillColor="#FF050407" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <group android:translateX="0" android:translateY="1.8">
-                <path android:fillColor="#FF050407" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <group android:translateX="0" android:translateY="2.4">
-                <path android:fillColor="#FF050407" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <group android:translateX="0" android:translateY="3">
-                <path android:fillColor="#FF050407" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <group android:translateX="0" android:translateY="3.6">
-                <path android:fillColor="#FF050407" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-            </group>
-            <path android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z">
-                <aapt:attr name="android:fillColor">
-                    <gradient android:type="linear" android:startX="0" android:startY="82" android:endX="0" android:endY="121">
-                        <item android:offset="0" android:color="#FF22212B" />
-                        <item android:offset="0.4" android:color="#FF121118" />
-                        <item android:offset="1" android:color="#FF09080C" />
-                    </gradient>
-                </aapt:attr>
-            </path>
-            <group>
-                <clip-path android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
-                <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.62" android:pathData="M48 97.2 C84 89.6 146 88.6 200 91.6 C150 90.9 92 92.4 50 99.6 C47.6 100 46.6 97.8 48 97.2Z" />
-                <group android:pivotX="36.4" android:pivotY="103.4" android:rotation="-30">
-                    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.62" android:pathData="M33.1 103.4 A3.3 1.5 0 1 0 39.7 103.4 A3.3 1.5 0 1 0 33.1 103.4Z" />
-                </group>
-            </group>
+            <path android:fillColor="#FF15110E" android:pathData="M18 104 C60 84 140 82 214 88 C246 90 270 94 284 99 C262 101 236 101 210 103 C150 107 90 112 26 120 C16 121 12 110 18 104Z" />
         </group>
     </group>
 </vector>
