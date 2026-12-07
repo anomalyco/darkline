@@ -157,14 +157,14 @@ fn image(side: u32, cs: &str, extra: &str, px: &[u8]) -> Vec<u8> {
 /// a highlight and a note, a text field and a checkbox with values, an outline (one entry by name),
 /// an attachment, Info and XMP metadata, a turned page, and an OCR'd scan (invisible text over a
 /// page-sized image). Its images, as drawn: page 1 a 450 px RGB gradient at 324 dpi; page 2 a
-/// 140 px JPEG at 100.8 dpi; page 3, over a blue fill, a 300 px gray gradient with a round soft
+/// 140 px JPEG saved at quality 75 at 100.8 dpi; page 3, over a blue fill, a 300 px gray gradient with a round soft
 /// mask at 108 dpi (two channels decoded) and a 300 px RGB one sharing that mask at 270 dpi (four);
 /// page 4 the 600 px scan at 144 dpi.
 fn report() -> Vec<u8> {
     let rgb = |side: u32, b: u8| -> Vec<u8> { (0..side * side).flat_map(|i| [(i % side * 255 / side) as u8, (i / side * 255 / side) as u8, b]).collect() };
     let round = |side: i64, i: i64| (i % side - side / 2).pow(2) + (i / side - side / 2).pow(2) < (side / 2 - 4).pow(2);
     let mut jpeg = Vec::new();
-    jpeg_encoder::Encoder::new(&mut jpeg, 90).encode(&rgb(140, 200), 140, 140, jpeg_encoder::ColorType::Rgb).unwrap();
+    jpeg_encoder::Encoder::new(&mut jpeg, 75).encode(&rgb(140, 200), 140, 140, jpeg_encoder::ColorType::Rgb).unwrap();
     let gray: Vec<u8> = (0..300 * 300).map(|i| ((i % 300 + i / 300) * 255 / 600) as u8).collect();
     let mask: Vec<u8> = (0..300 * 300).map(|i| if round(300, i) { 255 } else { 0 }).collect();
     // The scan: paper with a dark band where the words are.
@@ -306,7 +306,8 @@ fn unlike(a: &[Vec<u8>], b: &[Vec<u8>], by: u8) -> Vec<usize> {
 }
 
 /// Balanced and Smallest scale the images drawn finer than their resolution down to it, and no
-/// others: none is scaled up, and a JPEG already coarse enough is left as it was.
+/// others: none is scaled up, and a JPEG already coarse enough, saved no finer than the level's
+/// quality, is left as it was.
 #[test]
 fn lossy_levels_scale_down_only_images_finer_than_their_resolution() {
     let original = report();
@@ -328,6 +329,86 @@ fn lossy_levels_scale_down_only_images_finer_than_their_resolution() {
                 assert_eq!((&a.2, a.4), (&b.2, b.4), "{level:?}: page {page}'s JPEG, drawn at {} dpi, was encoded again", b.3);
             }
         }
+    }
+}
+
+/// `side` x `side` RGB pixels with grain: gradients under a fixed pseudo-random noise, so how
+/// finely a JPEG of them was saved shows in its size.
+fn grain(side: u32) -> Vec<u8> {
+    let mut seed = 0x2545_f491u32;
+    (0..side * side)
+        .flat_map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = seed >> 24 & 31;
+            [(i % side * 200 / side + n) as u8, (i / side * 200 / side + n) as u8, (120 + n) as u8]
+        })
+        .collect()
+}
+
+fn jpeg(px: &[u8], side: u32, quality: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, quality).encode(px, side as u16, side as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+    out
+}
+
+/// One page drawing each of `jpegs` (240 px, DCTDecode) 144 pt wide: 120 dpi, under Balanced's 150.
+fn jpegs_at_120_dpi(jpegs: &[&[u8]]) -> Vec<u8> {
+    let names: String = (0..jpegs.len()).map(|i| format!("/Im{i} {} 0 R ", 5 + i)).collect();
+    let draw: String = (0..jpegs.len()).map(|i| format!("q 144 0 0 144 {} 20 cm /Im{i} Do Q\n", 20 + 160 * i)).collect();
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {} 200] >>", 40 + 160 * jpegs.len()).into_bytes(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << {names}>> >> >>").into_bytes(),
+        stream("", draw.as_bytes()),
+    ];
+    objs.extend(jpegs.iter().map(|j| image(240, "DeviceRGB", "/Filter /DCTDecode", j)));
+    pdf(&objs)
+}
+
+/// A JPEG drawn no finer than a level's resolution but saved far finer than the level's quality
+/// (98 at Balanced's 75) is saved again at the level's quality and at its size, a tenth or more
+/// smaller, and the page still looks the same; one saved coarser (50) is left byte for byte.
+#[test]
+fn a_jpeg_saved_finer_than_the_level_is_saved_again_at_its_size() {
+    let px = grain(240);
+    let (fine, coarse) = (jpeg(&px, 240, 98), jpeg(&px, 240, 50));
+    let original = jpegs_at_120_dpi(&[&fine, &coarse]);
+    let before = images(&original);
+    let out = compress::reduce_to_bytes(&open(original.clone(), None), Level::Balanced, &go()).unwrap().0;
+    let after = images(&out);
+    assert_eq!(after.len(), 2);
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!((a.1, &a.2), (b.1, &b.2), "an image was scaled or isn't a JPEG now");
+    }
+    assert!(after[0].4 * 10 <= before[0].4 * 9, "the quality 98 JPEG: {} bytes from {}", after[0].4, before[0].4);
+    assert!(has(&out, &coarse), "the quality 50 JPEG was saved again");
+    let (a, b) = (pixels(&Document::from_bytes(original, None).unwrap()), pixels(&Document::from_bytes(out, None).unwrap()));
+    let n = unlike(&a, &b, 48)[0];
+    assert!(n < 50, "{n} pixels unlike the original's");
+}
+
+/// A JPEG whose header is broken where its quantization tables are (a crafted file) is left as
+/// it is and the copy is made, with no read past the stream; one whose header reads but whose
+/// image data is cut short is decoded as far as it goes, and the copy is made.
+#[test]
+fn a_jpeg_with_a_broken_header_is_left_alone() {
+    let fine = jpeg(&grain(240), 240, 98);
+    let soi = |rest: &[u8]| [&[0xFF, 0xD8][..], rest].concat();
+    let table = [0x40u8; 64];
+    for (what, data, kept) in [
+        ("a table cut short", soi(&[&[0xFF, 0xDB, 0x00, 0x43, 0x00][..], &table[..10]].concat()), true),
+        ("a length past the end", soi(&[&[0xFF, 0xDB, 0xFF, 0xFF, 0x00][..], &table].concat()), true),
+        ("a length under two", soi(&[&[0xFF, 0xDB, 0x00, 0x01][..], &fine[2..]].concat()), true),
+        ("16-bit entries cut short", soi(&[&[0xFF, 0xDB, 0x00, 0x83, 0x10][..], &table, &[0xFF, 0xD9]].concat()), true),
+        ("a precision that isn't one", soi(&[&[0xFF, 0xDB, 0x00, 0x43, 0x70][..], &table, &fine[2..]].concat()), true),
+        ("no table", soi(&[0xFF, 0xD9]), true),
+        ("not a JPEG", b"not a JPEG at all".to_vec(), true),
+        ("the image data cut short", fine[..fine.len() / 2].to_vec(), false),
+    ] {
+        let original = jpegs_at_120_dpi(&[&data]);
+        let out = compress::reduce_to_bytes(&open(original, None), Level::Balanced, &go()).unwrap_or_else(|e| panic!("{what}: {e}")).0;
+        assert_eq!(Document::from_bytes(out.clone(), None).unwrap().page_count(), 1, "{what}");
+        assert!(!kept || has(&out, &data), "{what}: the JPEG was changed");
     }
 }
 

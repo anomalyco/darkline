@@ -1,5 +1,6 @@
-//! Compression beyond the lossless rewrite (`options`): images drawn above a resolution, or stored
-//! without lossy compression, re-encoded as JPEG. Shared by the CLI's `compress --images` and the app.
+//! Compression beyond the lossless rewrite (`options`): images drawn above a resolution, stored
+//! without lossy compression, or saved as JPEG at a much finer quality, re-encoded as JPEG.
+//! Shared by the CLI's `compress --images` and the app.
 //! Reduce File Size (the desktop, the phones, the agent tools) is `reduce`: a level, a checked copy.
 
 use super::{EditDoc, Op, ReplaceImage};
@@ -23,14 +24,29 @@ pub enum Level {
     /// The lossless rewrite (`options`): every page looks exactly the same.
     #[default]
     Lossless,
-    /// Also images finer than 150 dpi scaled down, and saved as JPEG at quality 75.
+    /// Also images finer than 150 dpi scaled down, and saved as JPEG at quality 75 (as are JPEGs
+    /// saved finer than quality 80).
     Balanced,
-    /// Also images finer than 72 dpi scaled down, and saved as JPEG at quality 60.
+    /// Also images finer than 72 dpi scaled down, and saved as JPEG at quality 60 (as are JPEGs
+    /// saved finer than quality 65).
     Smallest,
-    /// Also images finer than `max_dpi` scaled down, and saved as JPEG at `quality` (1-100): the
-    /// CLI's `compress --images --max-dpi --quality`. Not offered in the apps.
+    /// Also images finer than `max_dpi` scaled down, and saved as JPEG at `quality` (1-100), as
+    /// are JPEGs saved finer than `quality` + `JPEG_MARGIN`: the CLI's `compress --images
+    /// --max-dpi --quality`. Not offered in the apps.
     Custom { max_dpi: f32, quality: u8 },
 }
+
+/// The (resolution, JPEG quality) points a search for a target size steps down, finest first,
+/// from above Balanced (150 dpi, 75) to Smallest (72 dpi, 60). At each resolution the quality
+/// drops to 65 before the resolution does, because the fine print depends on the resolution and
+/// hardly on the quality: over the 25 of 53 corpus files the lossy levels change, the share of the
+/// smallest text's words OCR reads back at 200% zoom is 0.935 at 150 dpi q75, 0.932 at q65 (2.3%
+/// smaller, SSIM 0.9900 against 0.9910) and 0.934 at q60, but 0.92 at 120 dpi, 0.88 at 100 and
+/// 0.84-0.85 at 72 whatever the quality. Spending bytes on resolution rather than quality looks
+/// better too: 150 dpi at q60 is 0.632 of Lossless at SSIM 0.9896, 100 dpi at q95 0.659 at 0.9864.
+/// Mean sizes against Lossless, in order: 0.709, 0.694, 0.647, 0.632, 0.563, 0.549, 0.529, 0.463,
+/// 0.444, 0.437. Below 65 a step buys under 2% (0.8% at 150 dpi), so only the last one goes there.
+pub const LADDER: &[(f32, u8)] = &[(200.0, 75), (200.0, 65), (150.0, 75), (150.0, 65), (120.0, 75), (120.0, 65), (100.0, 65), (72.0, 75), (72.0, 65), (72.0, 60)];
 
 impl Level {
     pub const ALL: [Level; 3] = [Level::Lossless, Level::Balanced, Level::Smallest];
@@ -196,7 +212,10 @@ fn io(e: std::io::Error) -> Error {
 /// four times). Sharper kernels were measured against it over eight scanned and photographed
 /// files at both lossy levels: Catmull-Rom and Lanczos-2 cost 1.3% more bytes and 2.8 times the
 /// time for 0.0009 of SSIM, and for 0.4% more of the smallest text read back by OCR, a difference
-/// whose sign changes from file to file. A triangle filter was 2.8% smaller and slightly worse.
+/// whose sign changes from file to file. A triangle filter, done separably in integers, costs the
+/// same processor time and memory over the whole 53-file corpus, but takes only 0.7% off what
+/// Balanced writes and nothing off Smallest, for SSIM 0.0004 lower: blurring a little more is
+/// another point on the size-against-likeness curve the quality already sets, not a better one.
 fn downsample(data: &[u8], w: u32, h: u32, ch: usize, nw: u32, nh: u32) -> Vec<u8> {
     let mut out = vec![0u8; (nw * nh) as usize * ch];
     for y in 0..nh {
@@ -223,7 +242,8 @@ fn downsample(data: &[u8], w: u32, h: u32, ch: usize, nw: u32, nh: u32) -> Vec<u
     out
 }
 
-/// Re-encode images drawn above `max_dpi` or stored without lossy compression, as an operation.
+/// Re-encode images drawn above `max_dpi`, stored without lossy compression, or saved as JPEG
+/// finer than `quality` by more than `JPEG_MARGIN` (at their size), as an operation.
 /// Pixels are decoded one batch of pages at a time and the JPEGs go to a spill file, so memory
 /// stays bounded however many images the document has. Returns (images replaced, bytes saved).
 /// `cancel` is checked before each batch of pages: an `ErrorKind::Cancelled` error, `doc` unchanged.
@@ -252,6 +272,20 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
         }
         bytes.release_all();
     }
+    let as_ref = |id: &str| id.split_once(' ').and_then(|(n, g)| Some(Ref { src: 0, num: n.parse().ok()?, gn: g.parse().ok()? }));
+    // JPEGs coarse enough already but saved finer than `quality`: saved again at their size.
+    let finer: HashSet<&str> = infos
+        .iter()
+        .filter(|(id, i)| i.filters == ["DCTDecode"] && dpi.get(*id).is_some_and(|&d| d <= max_dpi * 1.1))
+        .filter(|(id, _)| {
+            let raw = as_ref(id).and_then(|r| match doc.get(r) {
+                Some(Obj::Stream(s)) => doc.stream_raw(&s.data).and_then(|d| jpeg_quality(&d)),
+                _ => None,
+            });
+            raw.is_some_and(|q| q as u32 > quality as u32 + JPEG_MARGIN)
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
     let target = |id: &str| -> Option<f32> {
         let i = infos.get(id)?;
         if i.inline || i.stencil || i.width.max(i.height) < 64 || i.bits_per_component.is_some_and(|b| b != 8) && !i.filters.iter().any(|f| f == "JPXDecode") {
@@ -259,13 +293,12 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
         }
         let d = *dpi.get(id)?;
         let lossy = i.filters.iter().any(|f| f == "DCTDecode" || f == "JPXDecode");
-        if d > max_dpi * 1.1 || !lossy { Some(d) } else { None }
+        if d > max_dpi * 1.1 || !lossy || finer.contains(id) { Some(d) } else { None }
     };
     // A colour key (/Mask as an array: pixels of those colours aren't drawn) doesn't survive JPEG's
     // loss, and dropped, what it hid is drawn: such an image stays as it is.
     let keyed = |id: &str| {
-        let r = id.split_once(' ').and_then(|(n, g)| Some(Ref { src: 0, num: n.parse().ok()?, gn: g.parse().ok()? }));
-        r.and_then(|r| doc.get_dict(r)).and_then(|d| d.get(b"Mask").map(|m| doc.resolve(m).as_array().is_some())).unwrap_or(false)
+        as_ref(id).and_then(|r| doc.get_dict(r)).and_then(|d| d.get(b"Mask").map(|m| doc.resolve(m).as_array().is_some())).unwrap_or(false)
     };
     let wanted: HashSet<String> = infos.keys().filter(|id| target(id).is_some() && !keyed(id)).cloned().collect();
     if wanted.is_empty() {
@@ -349,6 +382,73 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     let n = list.len();
     doc.apply(Op::ReplaceImages(list))?;
     Ok((n, saved))
+}
+
+/// How much finer than a level's quality a JPEG drawn at or under its resolution must have been
+/// saved for the level to save it again, at its size (still only kept when a tenth smaller). Over
+/// the 53-file corpus, any margin from 0 to 8 makes the same copies at both levels: at
+/// Balanced, a Wikipedia print's 93 photos at quality 87 (15% off the file, SSIM 0.9967 to 0.9914,
+/// the fine print OCR reads back unchanged) and a few at 84-95 in slides and magazines (1-3%); at
+/// Smallest, a magazine's quality 75 photos already under 72 dpi (2-5%). The one JPEG within 5 of
+/// a level's quality (80, under Balanced's 75) came out less than a tenth smaller and was kept,
+/// so a margin of 5 doesn't decode such JPEGs for nothing. The other 411 at or under Balanced's
+/// resolution, saved at quality 57-75 (an art book, a white paper, magazines), are left as they were.
+const JPEG_MARGIN: u32 = 5;
+
+/// IJG's luminance quantization table (ITU T.81 Annex K), which libjpeg and most writers scale by
+/// the quality asked for: its sum, since the estimate compares sums.
+const LUMA_SUM: u32 = 16 + 11 + 10 + 16 + 24 + 40 + 51 + 61 + 12 + 12 + 14 + 19 + 26 + 58 + 60 + 55 + 14 + 13 + 16 + 24 + 40 + 57 + 69 + 56 + 14 + 17 + 22 + 29 + 51 + 87 + 80 + 62 + 18 + 22 + 37 + 56 + 68 + 109 + 103 + 77 + 24 + 35 + 55 + 64 + 81 + 104 + 113 + 92 + 49 + 64 + 78 + 87 + 103 + 121 + 120 + 101 + 72 + 92 + 95 + 98 + 112 + 100 + 103 + 99;
+
+/// The quality (1-100, IJG's scale) a JPEG was saved at, from its luminance quantization table
+/// (table 0, or the first when there's none): IJG scales the standard table by 5000/q below
+/// quality 50 and by 200-2q above, so the table's sum against the standard's gives q back, and a
+/// writer with tables of its own gets the IJG quality its tables are as coarse as. Read from the
+/// header alone, up to the first scan and at most its first 1 MB (a header is ICC profiles and
+/// Exif at most): none when it isn't a JPEG, the header is cut short or malformed, or there's no
+/// table.
+fn jpeg_quality(data: &[u8]) -> Option<u8> {
+    let data = &data[..data.len().min(1 << 20)];
+    if data.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let (mut i, mut sum) = (2, None);
+    loop {
+        if *data.get(i)? != 0xFF {
+            return None;
+        }
+        match *data.get(i + 1)? {
+            // Fill bytes before a marker, and markers that stand alone.
+            0xFF => i += 1,
+            0x01 | 0xD0..=0xD8 => i += 2,
+            0xDA | 0xD9 => break,
+            m => {
+                let len = u16::from_be_bytes([*data.get(i + 2)?, *data.get(i + 3)?]) as usize;
+                if len < 2 {
+                    return None;
+                }
+                let mut seg = data.get(i + 4..i + 2 + len)?;
+                // DQT: tables, each a byte of precision (0: 8-bit entries, 1: 16-bit) and id,
+                // then 64 entries.
+                while m == 0xDB && !seg.is_empty() {
+                    let (wide, id) = (seg[0] >> 4, seg[0] & 15);
+                    let n = match wide {
+                        0 => 64,
+                        1 => 128,
+                        _ => return None,
+                    };
+                    let t = seg.get(1..1 + n)?;
+                    let s: u32 = if wide == 1 { t.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c) as u32).sum() } else { t.iter().map(|&v| v as u32).sum() };
+                    if id == 0 || sum.is_none() {
+                        sum = Some(s);
+                    }
+                    seg = &seg[1 + n..];
+                }
+                i += 2 + len;
+            }
+        }
+    }
+    let s = sum.filter(|&s| s > 0)? as f64 * 100.0 / LUMA_SUM as f64;
+    Some((if s <= 100.0 { (200.0 - s) / 2.0 } else { 5000.0 / s }).round().clamp(1.0, 100.0) as u8)
 }
 
 /// What decoding an image is expected to cost in memory, in bytes: its pixels as the interpreter
