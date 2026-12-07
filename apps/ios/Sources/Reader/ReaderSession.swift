@@ -351,10 +351,10 @@ final class ReaderSession: Hashable, Identifiable {
     @ObservationIgnored private var searchCancel: Cancel?
     /// Where the reader opened it: the page point under the top bar on the first page shown.
     let startOffset: Double?
-    @ObservationIgnored private let onPosition: (Int, Double?) -> Void
+    @ObservationIgnored private let onPosition: (Int, Double?, Int) -> Void
     @ObservationIgnored private let onClose: () -> Void
 
-    init(document: PdfDocument, password: [UInt8]? = nil, store: TileStore, entry: UUID, url: URL, name: String, page: Int, offset: Double? = nil, opened: ContinuousClock.Instant, onPosition: @escaping (Int, Double?) -> Void, onClose: @escaping () -> Void) {
+    init(document: PdfDocument, password: [UInt8]? = nil, store: TileStore, entry: UUID, url: URL, name: String, page: Int, offset: Double? = nil, opened: ContinuousClock.Instant, onPosition: @escaping (Int, Double?, Int) -> Void, onClose: @escaping () -> Void) {
         self.document = document
         pagesDocument = document
         editing = (document as? FfiDocument).map { Editing(document: $0, url: url, key: entry.uuidString, password: password) }
@@ -983,8 +983,10 @@ final class ReaderSession: Hashable, Identifiable {
     func pageSettled() { settle() }
 
     private func settle() {
-        if readingText, let p = flow?.pagePlace() { return onPosition(p.page, Double(p.point.y)) }
-        if let p = surface?.readingPosition { onPosition(p.page, p.offset) } else { onPosition(currentPage, nil) }
+        // Where it opens again (the line under the top bar), and the page the reader names: at a
+        // page's edge the first is still the page before, and Home says the second.
+        if readingText, let p = flow?.pagePlace() { return onPosition(p.page, Double(p.point.y), currentPage) }
+        if let p = surface?.readingPosition { onPosition(p.page, p.offset, currentPage) } else { onPosition(currentPage, nil, currentPage) }
     }
 
     func go(to d: Destination) {

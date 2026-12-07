@@ -652,6 +652,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     fun savePosition() {
         val u = uri ?: return
         val d = doc ?: return
+        // The page the view names (its onPage), before the place below replaces it: at a page's
+        // edge the top of the view is still on the page before, and Home says the named one.
+        val shown = page
         where?.invoke()?.let { (p, o) ->
             page = p
             offset = o
@@ -659,7 +662,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val p = page
         val o = offset
         viewModelScope.launch(Recents.IO) {
-            recents.find(u)?.let { recents.put(it.copy(page = p, offset = o, pages = d.pageCount, opened = System.currentTimeMillis())) }
+            recents.find(u)?.let { recents.put(it.copy(page = p, offset = o, shown = shown, pages = d.pageCount, opened = System.currentTimeMillis())) }
         }
     }
 

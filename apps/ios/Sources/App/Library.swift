@@ -13,10 +13,15 @@ final class Library {
         var id = UUID()
         var name: String
         var bookmark: Data
+        /// Where it opens again: the page the line under the top bar is on.
         var page: Int
         /// Where on `page` the reader was: the page point under the top bar (nil when it wasn't
         /// known: the page's top).
         var offset: Double?
+        /// The page the reader named while it was open, the one filling the view: at a page's
+        /// edge `page` is still the page before, so Home says this one and agrees with the
+        /// reader (nil in an entry written before it was kept: `page`).
+        var shown: Int?
         var pages: Int
         var opened: Date
         /// It asked for a password when it was last opened (Home shows a lock; no thumbnail is kept).
@@ -128,14 +133,15 @@ final class Library {
         }
     }
 
-    func positionRecorder(_ id: Entry.ID) -> (Int, Double?) -> Void {
-        { [weak self] p, y in self?.setPosition(id, p, y) }
+    func positionRecorder(_ id: Entry.ID) -> (Int, Double?, Int) -> Void {
+        { [weak self] p, y, shown in self?.setPosition(id, p, y, shown) }
     }
 
-    private func setPosition(_ id: Entry.ID, _ page: Int, _ offset: Double?) {
-        guard let i = entries.firstIndex(where: { $0.id == id }), entries[i].page != page || entries[i].offset != offset else { return }
+    private func setPosition(_ id: Entry.ID, _ page: Int, _ offset: Double?, _ shown: Int) {
+        guard let i = entries.firstIndex(where: { $0.id == id }), entries[i].page != page || entries[i].offset != offset || entries[i].shown != shown else { return }
         entries[i].page = page
         entries[i].offset = offset
+        entries[i].shown = shown
         save()
     }
 

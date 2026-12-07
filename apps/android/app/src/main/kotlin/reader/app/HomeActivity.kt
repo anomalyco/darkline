@@ -753,7 +753,7 @@ private fun Row(r: Recent, thumb: ImageBitmap?, swiped: Boolean, onSwiped: (Bool
                     val ago = if (now - r.opened < DateUtils.MINUTE_IN_MILLIS) stringResource(R.string.just_now) else DateUtils.getRelativeTimeSpanString(r.opened, now, DateUtils.MINUTE_IN_MILLIS)
                     // No page count yet (an encrypted file shared with others, not opened): when, alone.
                     // Two lines at most: the page and when, whole at the largest text in any language.
-                    Text(tabularDigits(if (r.pages > 0) stringResource(R.string.recent_meta, r.page + 1, r.pages) + " · " + ago else ago.toString()), style = MaterialTheme.typography.bodyMedium, color = t.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(tabularDigits(if (r.pages > 0) stringResource(R.string.recent_meta, r.shown + 1, r.pages) + " · " + ago else ago.toString()), style = MaterialTheme.typography.bodyMedium, color = t.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             // The menu's anchor: the point the finger pressed.

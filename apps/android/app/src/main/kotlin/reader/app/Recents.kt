@@ -14,14 +14,17 @@ import org.json.JSONObject
 
 /**
  * A document opened before: where it is, what it's called, and where reading stopped ([page],
- * [offset] points down it). [file] is the file's own address in the media store, when the provider
- * has one: the same file reached another way (the picker's Recent or Downloads, Files, a share)
- * has another URI but the same [file], and stays one recent. A provider with no such address (the
- * downloads list's own ids, another app's) is matched by [name] and [size] (bytes; -1 unknown).
+ * [offset] points down it: the line at the top of the view, which it opens at again). [shown] is
+ * the page the reader named while it was open, the one filling the view: at a page's edge the top
+ * of the view is still on the page before, so Home says this one and agrees with the reader.
+ * [file] is the file's own address in the media store, when the provider has one: the same file
+ * reached another way (the picker's Recent or Downloads, Files, a share) has another URI but the
+ * same [file], and stays one recent. A provider with no such address (the downloads list's own
+ * ids, another app's) is matched by [name] and [size] (bytes; -1 unknown).
  * [locked]: it took a password to open (Home shows a lock).
  */
 @Immutable
-data class Recent(val uri: Uri, val name: String, val page: Int, val pages: Int, val opened: Long, val offset: Float = 0f, val from: String? = null, val file: String? = null, val size: Long = -1, val locked: Boolean = false) {
+data class Recent(val uri: Uri, val name: String, val page: Int, val pages: Int, val opened: Long, val offset: Float = 0f, val from: String? = null, val file: String? = null, val size: Long = -1, val locked: Boolean = false, val shown: Int = page) {
     /** The same file as [o]: the same URI, the same media store file, or (one has none) the same name and size. */
     fun same(o: Recent) = uri == o.uri || if (file != null && o.file != null) file == o.file else size > 0 && size == o.size && name == o.name
 }
@@ -41,7 +44,7 @@ class Recents(private val context: Context) {
         val a = JSONArray(prefs.getString("list", "[]"))
         return List(a.length()) { i ->
             val o = a.getJSONObject(i)
-            Recent(Uri.parse(o.getString("uri")), o.getString("name"), o.optInt("page"), o.optInt("pages"), o.optLong("opened"), o.optDouble("offset", 0.0).toFloat(), o.optString("from").ifEmpty { null }, o.optString("file").ifEmpty { null }, o.optLong("size", -1), o.optBoolean("locked"))
+            Recent(Uri.parse(o.getString("uri")), o.getString("name"), o.optInt("page"), o.optInt("pages"), o.optLong("opened"), o.optDouble("offset", 0.0).toFloat(), o.optString("from").ifEmpty { null }, o.optString("file").ifEmpty { null }, o.optLong("size", -1), o.optBoolean("locked"), o.optInt("shown", o.optInt("page")))
         }
     }
 
@@ -149,7 +152,7 @@ class Recents(private val context: Context) {
 
     private fun save(list: List<Recent>) {
         val a = JSONArray()
-        for (r in list) a.put(JSONObject().put("uri", r.uri.toString()).put("name", r.name).put("page", r.page).put("pages", r.pages).put("opened", r.opened).put("offset", r.offset.toDouble()).put("from", r.from ?: "").put("file", r.file ?: "").put("size", r.size).put("locked", r.locked))
+        for (r in list) a.put(JSONObject().put("uri", r.uri.toString()).put("name", r.name).put("page", r.page).put("pages", r.pages).put("opened", r.opened).put("offset", r.offset.toDouble()).put("from", r.from ?: "").put("file", r.file ?: "").put("size", r.size).put("locked", r.locked).put("shown", r.shown))
         prefs.edit { putString("list", a.toString()) }
     }
 
