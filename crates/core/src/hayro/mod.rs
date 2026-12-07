@@ -3,10 +3,11 @@
 //! hayro because it's pure Rust (the core builds for iOS and Android as it is) and close to PDFium:
 //! SSIM 0.954-0.997 against PDFium at 2x on our corpus pages.
 
+pub(crate) mod media;
 mod outline;
 pub(crate) mod raster;
 pub(crate) mod render;
-mod strings;
+pub(crate) mod strings;
 mod structure;
 #[cfg(feature = "system-fonts")]
 pub(crate) mod system_fonts;
@@ -269,6 +270,29 @@ impl Backend for HayroBackend {
 
     fn form_fields(&self, page: usize) -> usize {
         outline::form_fields(&self.pdf, page)
+    }
+
+    fn media(&self, page: usize) -> Vec<crate::media::PageMedia> {
+        if self.check(page).is_err() {
+            return Vec::new();
+        }
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page's media", || Ok(media::read(&self.pdf, page))).unwrap_or_default()
+    }
+
+    fn permissions(&self) -> Option<u32> {
+        self.pdf.permissions()
+    }
+
+    fn is_owner_authenticated(&self) -> bool {
+        self.pdf.is_owner_authenticated()
+    }
+
+    fn open_media_stream(&self, source: &crate::media::MediaSource, rights: crate::media::DocRights, temp_file: crate::media::TempFile) -> Result<crate::media::MediaStream> {
+        crate::error::contained(ErrorKind::InvalidPdf, "opening the media stream", || media::open_stream(&self.pdf, source, rights, temp_file))
+    }
+
+    fn write_media(&self, source: &crate::media::MediaSource, w: &mut dyn std::io::Write, rights: crate::media::DocRights, temp_file: crate::media::TempFile) -> Result<u64> {
+        crate::error::contained(ErrorKind::InvalidPdf, "writing the media stream", || media::write(&self.pdf, source, w, rights, temp_file))
     }
 
     fn content(&self, page: usize) -> Result<PageContent> {

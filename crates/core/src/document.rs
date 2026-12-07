@@ -68,6 +68,13 @@ struct TextCache {
     tick: u64,
 }
 
+/// A page's media, read once. `None` is the negative cache: a page without media pays one
+/// annotation-list read and no allocation on every ask after it.
+enum MediaEntry {
+    None,
+    Some(Arc<[crate::media::PageMedia]>),
+}
+
 struct Inner {
     backend: Box<dyn Backend>,
     path: Option<PathBuf>,
@@ -80,6 +87,7 @@ struct Inner {
     /// Each page's annotations, as read once (`Document::annots`): a document never changes, and
     /// an edit shows a new one.
     annots: Mutex<HashMap<usize, Arc<[crate::outline::PageAnnot]>>>,
+    media: Mutex<HashMap<usize, MediaEntry>>,
     index: TextIndex,
     /// BLAKE3 of the file's bytes, for the OCR cache (worked out on first use, or in the
     /// background: `hash_file_in_background`).
@@ -220,6 +228,7 @@ impl Document {
                 regions: Mutex::new(HashMap::new()),
                 ocr: Mutex::new(HashMap::new()),
                 annots: Mutex::new(HashMap::new()),
+                media: Mutex::new(HashMap::new()),
                 index: TextIndex::new(pages),
                 #[cfg(feature = "ocr")]
                 file_hash: std::sync::OnceLock::new(),
@@ -352,6 +361,68 @@ impl Document {
     /// [`Document::has_markup`].
     pub fn form_fields(&self, page: usize) -> usize {
         self.inner.backend.form_fields(page)
+    }
+
+    /// The document's media on `page`, read once and kept (a page without media is remembered
+    /// as such, at no allocation). Dictionaries only: no clip is decoded.
+    pub fn media(&self, page: usize) -> Arc<[crate::media::PageMedia]> {
+        if let Some(entry) = self.inner.media.lock().unwrap().get(&page) {
+            return match entry {
+                MediaEntry::None => Arc::new([]),
+                MediaEntry::Some(list) => list.clone(),
+            };
+        }
+        let list: Arc<[crate::media::PageMedia]> = if page < self.page_count() { self.inner.backend.media(page).into() } else { Arc::new([]) };
+        let entry = if list.is_empty() { MediaEntry::None } else { MediaEntry::Some(list.clone()) };
+        self.inner.media.lock().unwrap().insert(page, entry);
+        list
+    }
+
+    /// Whether `page` has a media annotation. When its annotations were read already this is a
+    /// slice scan (no PDF reads); otherwise it reads the page's annotation list once, cached.
+    pub fn has_media_on_page(&self, page: usize) -> bool {
+        let cached = self.inner.annots.lock().unwrap().get(&page).cloned();
+        match cached {
+            Some(list) => list.iter().any(|a| a.is_media()),
+            None => !self.media(page).is_empty(),
+        }
+    }
+
+    /// The standard security handler's `/P` bits, `None` when the file isn't encrypted.
+    pub fn permissions(&self) -> Option<u32> {
+        self.inner.backend.permissions()
+    }
+
+    /// What the document's encryption allows (for `/P /TF` and copying clips out).
+    pub fn rights(&self) -> crate::media::DocRights {
+        crate::media::DocRights { encrypted: self.is_encrypted(), owner: self.inner.backend.is_owner_authenticated(), permissions: self.inner.backend.permissions() }
+    }
+
+    /// Open one media source as a random-access stream. A compressed or encrypted clip at most
+    /// the in-memory cap is decoded into RAM; a larger one goes to a private spill file only
+    /// when `temp_file` and `rights` permit, and fails with `Unsupported` when they don't.
+    pub fn open_media_stream(&self, source: &crate::media::MediaSource, rights: crate::media::DocRights, temp_file: crate::media::TempFile) -> Result<crate::media::MediaStream> {
+        self.inner.backend.open_media_stream(source, rights, temp_file)
+    }
+
+    /// Write one media source's bytes to `w` (filters applied, a legacy `/Sound` as a WAV).
+    pub fn write_media(&self, source: &crate::media::MediaSource, w: &mut dyn std::io::Write, rights: crate::media::DocRights, temp_file: crate::media::TempFile) -> Result<u64> {
+        self.inner.backend.write_media(source, w, rights, temp_file)
+    }
+
+    /// Open the media at `index` of `page` (its place in [`Document::media`]) with the document's
+    /// own rights and its declared `/P /TF`.
+    pub fn open_page_media(&self, page: usize, index: usize, rights: crate::media::DocRights) -> Result<crate::media::MediaStream> {
+        let media = self.media(page);
+        let entry = media.get(index).ok_or_else(|| Error::new(ErrorKind::InvalidArgument, format!("page {page} has no media at {index}")))?;
+        self.open_media_stream(&entry.source, rights, entry.temp_file)
+    }
+
+    /// Write the media at `index` of `page` to `w`.
+    pub fn write_page_media(&self, page: usize, index: usize, w: &mut dyn std::io::Write, rights: crate::media::DocRights) -> Result<u64> {
+        let media = self.media(page);
+        let entry = media.get(index).ok_or_else(|| Error::new(ErrorKind::InvalidArgument, format!("page {page} has no media at {index}")))?;
+        self.write_media(&entry.source, w, rights, entry.temp_file)
     }
 
     /// An outline made from the contents pages' links or the headings (see

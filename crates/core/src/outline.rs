@@ -65,6 +65,13 @@ impl PageAnnot {
         self.subtype == "Text"
     }
 
+    /// A media annotation (`/Screen`, `/RichMedia`, `/Movie`, `/Sound`, `/3D`): never a note,
+    /// never markup, never picked by the editor. Media has its own list
+    /// ([`crate::Document::media`]) so a poster's `/Contents` can't look like a comment.
+    pub fn is_media(&self) -> bool {
+        crate::media::is_media_subtype(&self.subtype)
+    }
+
     /// The topmost of `list` under page point `pt`: a text mark by its lines, anything else by
     /// its rectangle, with a little slack (the editor's pick, `reader_ops::edit::annots::pick`).
     /// Replies aren't on the page: they're read with what they reply to.

@@ -217,6 +217,29 @@ pub trait Backend: Send + Sync {
     fn form_fields(&self, _page: usize) -> usize {
         0
     }
+    /// Media targets on `page`: Screen, RichMedia, Movie and Sound annotations, with their
+    /// clip, play and window parameters. Dictionaries only; no stream is read or decoded.
+    fn media(&self, _page: usize) -> Vec<crate::media::PageMedia> {
+        Vec::new()
+    }
+    /// The standard security handler's permissions integer (`/P`), `None` when unencrypted.
+    fn permissions(&self) -> Option<u32> {
+        None
+    }
+    /// Whether the document was opened with its owner password (which lifts its restrictions).
+    fn is_owner_authenticated(&self) -> bool {
+        false
+    }
+    /// Open one embedded or legacy sound source as a random-access stream, without touching the
+    /// filesystem unless `temp_file` (and `rights`) allow a private spill file.
+    fn open_media_stream(&self, _source: &crate::media::MediaSource, _rights: crate::media::DocRights, _temp_file: crate::media::TempFile) -> Result<crate::media::MediaStream> {
+        Err(Error::new(ErrorKind::Unsupported, "the engine has no media"))
+    }
+    /// Write one source's bytes to `w` (filters applied, legacy sound as WAV), under the same
+    /// temporary-file policy as `open_media_stream`.
+    fn write_media(&self, _source: &crate::media::MediaSource, _w: &mut dyn std::io::Write, _rights: crate::media::DocRights, _temp_file: crate::media::TempFile) -> Result<u64> {
+        Err(Error::new(ErrorKind::Unsupported, "the engine has no media"))
+    }
     /// Interpret the page and collect its glyphs and images (no pixels).
     fn content(&self, page: usize) -> Result<PageContent>;
     /// [`Backend::content`] with each glyph's font, weight and ink (`RawGlyph::font`), for
