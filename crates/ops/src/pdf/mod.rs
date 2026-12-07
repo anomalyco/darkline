@@ -1,6 +1,7 @@
 //! The PDF engine for writing: lazy sources, an owned object model for what changes, an edit
 //! session (operations, undo, redo, overlay) and a streaming writer.
 
+mod bilevel;
 pub mod crypt;
 pub mod doc;
 pub mod durable;

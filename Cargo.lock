@@ -3721,11 +3721,13 @@ name = "reader-ops"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "fax 0.3.0",
  "flate2",
  "getrandom",
  "harfrust",
  "hayro-font",
  "hayro-interpret",
+ "jbig2enc-rust",
  "jpeg-encoder",
  "kurbo 0.13.1",
  "libc",

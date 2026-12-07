@@ -43,6 +43,11 @@ self_cell = "1"
 subsetter = { version = "0.2", default-features = false }
 flate2 = { version = "1", features = ["zlib-rs"] }
 jpeg-encoder = "0.6"
+# Bi-level images losslessly re-encoded on a compressing save (pdf/bilevel.rs): CCITT G4, and
+# JBIG2 as the crates.io release publishes it, without "symboldict" so the lossy symbol mode is
+# not compiled at all. Both are pure Rust (the versions reader-scan uses).
+fax = "0.3"
+jbig2enc-rust = { version = "=0.6.2", default-features = false, features = ["encode"] }
 aes = "0.9"
 sha2 = "0.11"
 rustc-hash = "2"

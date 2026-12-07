@@ -553,3 +553,57 @@ fn a_signed_documents_copy_still_counts_the_signature_it_no_longer_holds() {
         assert_eq!(Document::open_with_password(&to, None).unwrap().page_count(), 1, "{level:?}");
     }
 }
+
+/// A page of black and white: its image is re-encoded as JBIG2 or CCITT G4, which beat Flate by a
+/// lot on a scanned page, and the page draws exactly as it did. The samples are kept as they were,
+/// so a /Decode array that turns black and white around holds its meaning too.
+#[test]
+fn a_bilevel_image_is_re_encoded_losslessly_whatever_its_decode_array_says() {
+    // Words of glyph-like blocks, their lengths and shapes from a fixed sequence: long white runs
+    // for the codecs, and little for Flate to repeat. Regular stripes compress to nothing and
+    // neither codec is asked for.
+    let (w, h) = (1200u32, 1600u32);
+    let row = (w as usize).div_ceil(8);
+    let mut bits = vec![0xffu8; row * h as usize];
+    let mut seed = 0x2545_f491u32;
+    let mut next = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 8
+    };
+    for line in 0..38usize {
+        let top = 24 + line * 41;
+        let mut x = 40usize;
+        while x < w as usize - 60 {
+            for _ in 0..2 + next() as usize % 8 {
+                let shape = next();
+                for dy in 0..14usize {
+                    for dx in 0..9usize {
+                        if shape >> ((dy * 3 + dx) % 24) & 1 == 1 && x + dx < w as usize && top + dy < h as usize {
+                            bits[(top + dy) * row + (x + dx) / 8] &= !(0x80 >> ((x + dx) % 8));
+                        }
+                    }
+                }
+                x += 11;
+            }
+            x += 9;
+        }
+    }
+    let mut flate = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(9));
+    std::io::Write::write_all(&mut flate, &bits).unwrap();
+    let packed = flate.finish().unwrap();
+    for decode in ["", "/Decode [1 0]"] {
+        let original = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
+            stream("", b"q 300 0 0 400 0 0 cm /Im1 Do Q"),
+            stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode {decode}"), &packed),
+        ]);
+        let before = pixels(&Document::from_bytes(original.clone(), None).unwrap());
+        let out = compress::reduce_to_bytes(&open(original.clone(), None), Level::Lossless, &go()).unwrap().0;
+        assert!(has(&out, b"/JBIG2Decode") || has(&out, b"/CCITTFaxDecode"), "{decode:?}: neither codec was used ({} bytes from {})", out.len(), original.len());
+        assert!(out.len() < original.len(), "{decode:?}: {} bytes from {}", out.len(), original.len());
+        let after = pixels(&Document::from_bytes(out, None).unwrap());
+        assert_eq!(before, after, "{decode:?}: the page is drawn differently");
+    }
+}

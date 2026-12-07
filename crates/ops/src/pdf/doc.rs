@@ -962,7 +962,7 @@ impl EditDoc {
                             }
                             if let Some(c) = &o.compress
                                 && c.recompress
-                                && let Some(packed) = recompress(&d, &data, c.level, compress_metadata && Some(r) != doc_xmp)
+                                && let Some(packed) = recompress(&mut d, &data, c.level, compress_metadata && Some(r) != doc_xmp)
                             {
                                 recompressed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 if !d.has(b"Filter") {
@@ -1179,14 +1179,15 @@ fn metadata_must_stay_plain(doc: &EditDoc, o: &SaveOptions, doc_xmp: Option<Ref>
 
 /// Recompress a stream at `level` if that makes it smaller: Flate streams (predictor data
 /// stays as it is, so DecodeParms holds) and uncompressed ones. `metadata` allows an XMP stream
-/// to be one of them (`metadata_must_stay_plain` and the catalog's own say when it isn't).
+/// to be one of them (`metadata_must_stay_plain` and the catalog's own say when it isn't). A
+/// bi-level image goes to JBIG2 or G4 instead (`super::bilevel`), and `d` gets its filter.
 ///
 /// An already-Flate stream is inflated a chunk at a time straight into the encoder, so a worker
 /// holds the chunk and the packed result rather than the whole stream's samples. As many streams
 /// are recompressed at once as the machine has cores, and an image's samples are many times its
 /// stored bytes (a 500-page book's are 3.9 MB each, stored as 37 KB): holding them all took
 /// 397 MB of resident memory for an 18.8 MB file, where a plain rewrite of it takes 27 MB.
-fn recompress(d: &Dict, data: &[u8], level: u32, metadata: bool) -> Option<Vec<u8>> {
+fn recompress(d: &mut Dict, data: &[u8], level: u32, metadata: bool) -> Option<Vec<u8>> {
     if d.is_type(b"Metadata") && !metadata || d.is_type(b"XRef") || d.is_type(b"ObjStm") || data.len() < 64 {
         return None;
     }
@@ -1196,6 +1197,18 @@ fn recompress(d: &Dict, data: &[u8], level: u32, metadata: bool) -> Option<Vec<u
         Some(Obj::Array(a)) if a.len() == 1 && matches!(a[0].as_name(), Some(b"FlateDecode")) => true,
         _ => return None,
     };
+    if let Some((w, h)) = super::bilevel::size(d)
+        && let Some(re) = super::bilevel::reencode(data, flate, w, h)
+    {
+        d.set("Filter", Obj::name(re.filter));
+        match re.parms {
+            Some(p) => d.set("DecodeParms", Obj::Dict(p)),
+            None => {
+                d.remove(b"DecodeParms");
+            }
+        }
+        return Some(re.data);
+    }
     let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(data.len() / 3 + 64), flate2::Compression::new(level.clamp(1, 9)));
     if flate {
         // The same cap as reading the whole stream had, against one that inflates without end.
