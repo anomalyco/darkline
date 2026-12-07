@@ -86,6 +86,26 @@ fn a_file_that_cant_shrink_is_written_unchanged() {
     }
 }
 
+/// `-o -` writes the PDF to stdout by the same rule as a file: one compress can't make smaller
+/// goes out unchanged, never as nothing (it was 0 bytes, with a report saying the rewrite was
+/// kept), and --force writes the rewrite. A dry run writes no PDF there.
+#[test]
+fn a_file_that_cant_shrink_goes_to_stdout_unchanged() {
+    let d = tmp("compress-stdout");
+    let f = tiny(&d);
+    let was = std::fs::read(&f).unwrap();
+    let o = run(&["compress", s(&f), "-o", "-"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.stdout == was, "not smaller, but stdout wasn't the input: {} bytes from {}", o.stdout.len(), was.len());
+    let o = run(&["compress", s(&f), "-o", "-", "--force"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!o.stdout.is_empty() && o.stdout != was, "--force didn't write the rewrite: {} bytes", o.stdout.len());
+    let forced = d.join("forced.pdf");
+    std::fs::write(&forced, &o.stdout).unwrap();
+    assert_eq!(json(&["info", s(&forced)])["page_count"], 1);
+    let o = run(&["compress", s(&f), "-o", "-", "--dry-run"]);
+    assert!(o.status.success() && !o.stdout.starts_with(b"%PDF"), "a dry run wrote the PDF to stdout");
+}
 /// A signed input is said to be signed, at every level and in place: a copy is a rewrite, so the
 /// signatures it carries no longer hold. The copy still has the signature field with its value, so
 /// nothing in the file itself says the signature went stale — which is why the warning has to.

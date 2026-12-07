@@ -675,6 +675,7 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
     if e.write.incremental {
         return Err(Fail::usage("compress writes the whole file: --incremental doesn't apply"));
     }
+    const UNCHANGED: &str = "the rewritten file wasn't smaller; the input is written unchanged (--force keeps the rewrite)";
     let level = match images {
         None => edit::compress::Level::Lossless,
         Some((max_dpi, quality)) => edit::compress::Level::Custom { max_dpi, quality },
@@ -711,7 +712,7 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
                     reader_ops::pdf::durable::replace(&tmp, Path::new(&out)).map_err(|err| Fail::io(format!("{out}: {err}")))?;
                 } else {
                     let _ = std::fs::remove_file(&tmp);
-                    warnings.push("the rewritten file wasn't smaller; the input is written unchanged (--force keeps the rewrite)".into());
+                    warnings.push(UNCHANGED.into());
                     // In place: the input is already there, untouched. Elsewhere: its bytes
                     // written whole, through a temporary name of its own (never a fixed one
                     // beside the target, where a symlink could be planted).
@@ -721,13 +722,20 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
                 }
                 (made, None)
             };
+            // Stdout by the file's rule: the input unchanged when the copy isn't smaller. A dry run
+            // writes nothing there either.
             if let Some(bytes) = bytes
                 && out == "-"
-                && (made.smaller() || force)
+                && !e.write.dry_run
             {
-                crate::out::emit(&bytes)?;
+                if made.smaller() || force {
+                    crate::out::emit(&bytes)?;
+                } else {
+                    warnings.push(UNCHANGED.into());
+                    crate::out::emit(input.bytes.as_ref().as_ref())?;
+                }
             }
-            let kept = made.smaller() || force || e.write.dry_run || out == "-";
+            let kept = made.smaller() || force || e.write.dry_run;
             rep.images_recompressed = made.images;
             rep.smaller = made.smaller();
             rep.input_bytes = in_bytes;
