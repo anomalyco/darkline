@@ -2,6 +2,7 @@
 
 language-name = 日本語
 open = 開く…
+open-recent = 最近使った項目を開く
 close-tab = タブを閉じる
 cancel = キャンセル
 close = 閉じる
@@ -21,7 +22,7 @@ tab-failed = 開けませんでした
 tab-edited = 編集済み
 tab-attention = 確認が必要
 tabs = タブ
-menu = メニュー
+main-menu = メインメニュー
 close-other-tabs = ほかのタブを閉じる
 close-tabs-right = 右側のタブを閉じる
 sidebar = サイドバー

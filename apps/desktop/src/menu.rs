@@ -1,16 +1,23 @@
-//! The window's commands as menus: the native menu bar on macOS, and off macOS (where Rune has
-//! none) the pop-up behind the titlebar's menu button (`chrome::tab_bar`), as OpenCode does. Both
-//! are built from the commands' table (`commands::all`), those with a menu. Menu-bar items are
-//! `keys_first`, so the keymap (`keymap::dispatch`) hears their keys first and an item runs
-//! only when it's picked. On macOS Rune adds the standard Edit and Window items; the pop-up
+//! The window's commands as menus: the native menu bar on macOS, and on every OS the ≡ menu at
+//! the titlebar's start (`chrome::tab_bar`), as OpenCode does. Both are built from the commands'
+//! table (`commands::all`), those with a menu. ≡ is the app's: an update, opening files and the
+//! app-wide items (macOS's app menu), and off macOS, where Rune has no menu bar, File, Edit, View,
+//! Bookmarks and Window, and Quit; the toolbar's ⋯ is the document's (`tools::more`). Menu-bar
+//! items are `keys_first`, so the keymap (`keymap::dispatch`) hears their keys first and an item
+//! runs only when it's picked. On macOS Rune adds the standard Edit and Window items; the pop-up
 //! carries its own Edit basics and Quit.
 
 use crate::app::App;
 use crate::commands::{self, Command};
 use crate::keymap::Layer;
+use crate::own_menu::{Item, Row, Rows};
 use reader_i18n::{Msg, t};
 use rune::{MenuItem, Tx};
+use rune_theme_opencode::icons as ic;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// What a menu is called in the current language. The ids stay English: the macOS menu bar
 /// takes these names through Rune's labels (`Label::Menu`), the ≡ menu from here.
@@ -25,8 +32,21 @@ pub fn menu_name(id: &str) -> &'static str {
     }
 }
 
-/// The menus in the order the pop-up shows them.
+/// The menus in the order the pop-up shows them (off macOS).
 const MENUS: [&str; 5] = ["File", "Edit", "View", "Bookmarks", "Window"];
+
+/// The ≡ menu's own commands by id, group by group, with their icons: opening files above the
+/// menus, the app's own below them (macOS's app menu, and View ▸ All commands). The menus leave
+/// these out, and Quit (Exit on Windows) comes last, off macOS.
+const TOP: [&[(&str, Option<&rune::Icon>)]; 2] = [
+    &[("open", Some(&ic::FOLDER)), ("open-recent", Some(&ic::FILE_DOCUMENT)), ("new-from-scanner", None)],
+    &[("all-commands", Some(&ic::MAGNIFYING_GLASS_MENU)), ("settings", Some(&ic::SETTINGS_GEAR)), ("keyboard-shortcuts", Some(&ic::KEYBOARD)), ("check-for-updates", None), ("about", Some(&ic::INFO))],
+];
+const QUIT: [&str; 2] = ["quit", "exit"];
+
+fn on_top(id: &str) -> bool {
+    TOP.iter().any(|g| g.iter().any(|(t, _)| *t == id)) || QUIT.contains(&id)
+}
 
 /// The running app, to put changed shortcuts in its menu bar (`refresh`).
 static HANDLE: OnceLock<rune::AppHandle<App>> = OnceLock::new();
@@ -35,12 +55,45 @@ pub fn set_handle(h: rune::AppHandle<App>) {
     let _ = HANDLE.set(h);
 }
 
-/// macOS: the menu bar again, with the shortcuts as they are now. The ≡ menu reads them as it
-/// opens.
+/// The menu bar wants building again (`sync`): a shortcut, a language or an item's words changed.
+static STALE: AtomicBool = AtomicBool::new(false);
+/// What the menu bar was last built from (`shown`); 0 before it was.
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+
+/// macOS: the menu bar again, with the shortcuts and words as they are now, at the next poll
+/// (`sync`). The ≡ menu reads them as it opens.
 pub fn refresh() {
-    if cfg!(target_os = "macos")
-        && let Some(h) = HANDLE.get()
-        && let Err(e) = h.set_menu(items())
+    STALE.store(true, Ordering::Relaxed);
+    if let Some(h) = HANDLE.get() {
+        h.wake();
+    }
+}
+
+/// What the menu bar shows that changes with the window: which items can run now, and the
+/// recent files.
+fn shown(s: &App) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    for c in commands::all().iter().filter(|c| c.is_placed() && c.is_command()) {
+        c.is_enabled(s).hash(&mut h);
+    }
+    s.recent.hash(&mut h);
+    h.finish() | 1
+}
+
+/// macOS, after every turn (`app::poll`): the menu bar again when what it shows changed. Its items
+/// are enabled as the ≡ menu and the palette offer them (AppKit can't ask the app as a menu opens),
+/// so with no document File ▸ Save waits for one rather than doing nothing.
+pub fn sync(s: &App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let now = shown(s);
+    if SHOWN.swap(now, Ordering::Relaxed) == now && !STALE.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    STALE.store(false, Ordering::Relaxed);
+    if let Some(h) = HANDLE.get()
+        && let Err(e) = h.set_menu(items(Some(s)))
     {
         tracing::warn!("can't update the menu bar: {e}");
     }
@@ -59,30 +112,49 @@ fn equivalent(m: MenuItem<App>, c: &Command) -> MenuItem<App> {
     }
 }
 
-/// The macOS menu bar.
-pub fn items() -> Vec<MenuItem<App>> {
-    let one = |c: &Command| {
+/// A recent file's name, and the folder it's in.
+fn name_and_folder(path: &Path) -> (String, String) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = path.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    (name, dir)
+}
+
+/// The macOS menu bar, its items enabled as `s` has them (all of them before there's a state).
+pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
+    let on = |c: &Command| s.is_none_or(|s| c.is_enabled(s));
+    // Picked, it runs as from the palette (`Command::run`): only if it still can.
+    let run = |c: &'static Command| MenuItem::with_action(c.title(), move |s: &mut App, tx: &mut Tx| c.run(s, tx)).id(c.id()).keys_first();
+    let recent = |c: &'static Command| {
+        let files = s.map_or(&[][..], |s| s.recent.as_slice()).iter().enumerate().map(|(i, path)| {
+            let open = path.clone();
+            MenuItem::with_action(name_and_folder(path).0, move |s: &mut App, _: &mut Tx| s.open_path(open.clone())).id(format!("{}-{i}", c.id()))
+        });
+        MenuItem::submenu(c.title(), files.collect::<Vec<_>>()).id(c.id())
+    };
+    let one = |c: &'static Command| {
         let m = match (c.action(), c.is_app_menu()) {
             // Its id is the command's (`Command::id`), the same in every language, so scripts
             // and tools name it once (`{"menu": "compare-with"}`).
             (Some(action), true) if c.is_about() => MenuItem::about(c.title(), action).id(c.id()),
-            (Some(action), true) => MenuItem::new(c.title(), action).id(c.id()).keys_first(),
-            (Some(action), false) => MenuItem::new(c.title(), action).id(c.id()).menu(c.menu()).keys_first(),
+            (Some(_), true) => run(c),
+            (Some(_), false) if c.id() == "open-recent" => recent(c).menu(c.menu()),
+            (Some(_), false) => run(c).menu(c.menu()),
             (None, true) => MenuItem::separator(),
             (None, false) => MenuItem::separator().menu(c.menu()),
         };
-        let m = equivalent(m, c);
+        let m = equivalent(m, c).enabled(on(c));
         match c.after() {
             Some(a) => m.after(a),
             None => m,
         }
     };
     let mut out: Vec<MenuItem<App>> = Vec::new();
-    type Open = Option<(Msg, &'static str, Option<&'static str>, Vec<MenuItem<App>>)>;
+    // The submenu being filled: its title, menu, anchor, items, and whether any can run.
+    type Open = Option<(Msg, &'static str, Option<&'static str>, Vec<MenuItem<App>>, bool)>;
     let mut open: Open = None;
     let close = |open: &mut Open, out: &mut Vec<MenuItem<App>>| {
-        if let Some((sub, menu, after, items)) = open.take() {
-            let m = MenuItem::submenu(sub.text(), items).id(sub.english()).menu(menu);
+        if let Some((sub, menu, after, items, any)) = open.take() {
+            let m = MenuItem::submenu(sub.text(), items).id(sub.english()).menu(menu).enabled(any);
             out.push(match after {
                 Some(a) => m.after(a),
                 None => m,
@@ -94,12 +166,13 @@ pub fn items() -> Vec<MenuItem<App>> {
             Some(sub) => {
                 if open.as_ref().is_none_or(|(s, ..)| *s != sub) {
                     close(&mut open, &mut out);
-                    open = Some((sub, c.menu(), c.after(), Vec::new()));
+                    open = Some((sub, c.menu(), c.after(), Vec::new(), false));
                 }
                 // Inside a submenu an item has no menu of its own.
-                let m = equivalent(MenuItem::new(c.title(), c.action().unwrap_or(|_, _| {})).id(c.id()).keys_first(), c);
-                if let Some((.., items)) = open.as_mut() {
+                let m = equivalent(run(c), c).enabled(on(c));
+                if let Some((.., items, any)) = open.as_mut() {
                     items.push(m);
+                    *any |= on(c);
                 }
             }
             None => {
@@ -112,11 +185,10 @@ pub fn items() -> Vec<MenuItem<App>> {
     out
 }
 
-/// The titlebar button's pop-up off macOS: the same commands, one submenu per menu. An item's
-/// id is its place in `commands::all`, for `pick`; what can't run now is left out (a submenu
-/// with nothing in it too), not greyed.
-pub fn popup(s: &App) -> Vec<crate::own_menu::Row> {
-    use crate::own_menu::{Item, Rows};
+/// The ≡ menu: the update, opening files, off macOS the menus (one submenu each), the app's own
+/// items, then off macOS Quit. An item's id is its place in `commands::all`, for `pick`; what
+/// can't run now is left out (a submenu with nothing in it too), not greyed.
+pub fn popup(s: &App) -> Vec<Row> {
     let all = commands::all();
     let item_of = |i: usize, c: &Command| {
         // Undo names an agent's edit while one is next (agents.rs). macOS's Edit ▸ Undo is
@@ -128,13 +200,52 @@ pub fn popup(s: &App) -> Vec<crate::own_menu::Row> {
             None => item,
         }
     };
-    // An update first, with its action (updater/view.rs).
-    let rows = match crate::updater::view::popup_item() {
+    // An update first, with its action (updater/view.rs); Check for updates then stands down.
+    let update = crate::updater::view::popup_item();
+    let updating = update.is_some();
+    let mut rows = match update {
         Some(update) => Rows::new().item(update).group(),
         None => Rows::new(),
     };
+    for (n, group) in TOP.iter().enumerate() {
+        if n == 1 && !cfg!(target_os = "macos") {
+            rows = menus(s, rows, &item_of).group();
+        }
+        for (id, icon) in group.iter() {
+            let Some((i, c)) = all.iter().enumerate().find(|(_, c)| c.is_command() && c.id() == *id) else { continue };
+            if !c.is_enabled(s) || (updating && *id == "check-for-updates") {
+                continue;
+            }
+            let item = if *id == "open-recent" { recent(s, c) } else { item_of(i, c) };
+            rows = rows.item(match icon {
+                Some(icon) => item.icon(icon),
+                None => item,
+            });
+        }
+        rows = rows.group();
+    }
+    if !cfg!(target_os = "macos")
+        && let Some((i, c)) = all.iter().enumerate().find(|(_, c)| c.is_command() && QUIT.contains(&c.id()))
+    {
+        rows = rows.item(item_of(i, c));
+    }
+    rows.done()
+}
+
+/// Open recent ▸, the files closed last with their folders.
+fn recent(s: &App, c: &Command) -> Item {
+    let files = s.recent.iter().enumerate().fold(Rows::new(), |rows, (i, path)| {
+        let (name, dir) = name_and_folder(path);
+        rows.item(Item::new(format!("recent-{i}"), name).icon(&ic::FILE_DOCUMENT).description(dir))
+    });
+    Item::new(c.id(), c.title()).sub(files.done())
+}
+
+/// Off macOS, the menu bar's menus as submenus of `rows`, without what ≡ has on its own.
+fn menus(s: &App, rows: Rows, item_of: &dyn Fn(usize, &Command) -> Item) -> Rows {
+    let all = commands::all();
     MENUS.iter().fold(rows, |menu, name| {
-        let mine: Vec<(usize, &Command)> = all.iter().enumerate().filter(|(_, c)| c.menu() == *name && !(c.is_app_menu() && !c.is_command())).collect();
+        let mine: Vec<(usize, &Command)> = all.iter().enumerate().filter(|(_, c)| c.menu() == *name && !(c.is_app_menu() && !c.is_command()) && !on_top(c.id())).collect();
         let mut sub = Rows::new();
         let mut k = 0;
         while k < mine.len() {
@@ -159,13 +270,15 @@ pub fn popup(s: &App) -> Vec<crate::own_menu::Row> {
         let sub = sub.done();
         menu.item_if(!sub.is_empty(), Item::new(*name, menu_name(name)).sub(sub))
     })
-    .done()
 }
 
 /// An item picked from `popup`.
 pub fn pick(s: &mut App, id: &str, tx: &mut Tx) {
     if id == "update" {
         return crate::updater::view::update_now(s, tx);
+    }
+    if let Some(path) = id.strip_prefix("recent-").and_then(|i| i.parse::<usize>().ok()).and_then(|i| s.recent.get(i).cloned()) {
+        return s.open_path(path);
     }
     if let Some(c) = id.parse::<usize>().ok().and_then(|i| commands::all().get(i)) {
         c.run(s, tx);

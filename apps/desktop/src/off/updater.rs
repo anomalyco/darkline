@@ -29,9 +29,6 @@ pub mod view {
     pub fn badge(_: &App, _: &Kit, button: El) -> El {
         button
     }
-    pub fn menu_item(_: &App, _: &Kit) -> Option<rune_kit::MenuItem> {
-        None
-    }
     pub fn popup_item() -> Option<crate::own_menu::Item> {
         None
     }

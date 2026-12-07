@@ -2,6 +2,7 @@
 
 language-name = Bahasa Indonesia
 open = Buka…
+open-recent = Buka terbaru
 close-tab = Tutup tab
 cancel = Batal
 close = Tutup
@@ -21,7 +22,7 @@ tab-failed = Gagal dibuka
 tab-edited = Diedit
 tab-attention = Perlu perhatian
 tabs = Tab
-menu = Menu
+main-menu = Menu utama
 close-other-tabs = Tutup tab lainnya
 close-tabs-right = Tutup tab di kanan
 sidebar = Bilah samping

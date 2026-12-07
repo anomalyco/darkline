@@ -2,6 +2,7 @@
 
 language-name = हिन्दी
 open = खोलें…
+open-recent = हाल की फ़ाइल खोलें
 close-tab = टैब बंद करें
 cancel = रद्द करें
 close = बंद करें
@@ -21,7 +22,7 @@ tab-failed = खुल नहीं सका
 tab-edited = संपादित
 tab-attention = ध्यान आवश्यक
 tabs = टैब
-menu = मेन्यू
+main-menu = मुख्य मेन्यू
 close-other-tabs = अन्य टैब बंद करें
 close-tabs-right = दाईं ओर के टैब बंद करें
 sidebar = साइडबार

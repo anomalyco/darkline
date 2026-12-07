@@ -328,10 +328,10 @@ fn main() {
             frames::on_presented(p);
         });
     // The menu bar names the window's commands (`menu.rs`).
-    // Elsewhere Rune has no menu bar; the titlebar's menu button opens the same commands.
+    // Elsewhere Rune has no menu bar; the titlebar's ≡ opens the same commands.
     i18n::init();
     launch::mark("i18n.started");
-    let app = if cfg!(target_os = "macos") { menu::items().into_iter().fold(app, rune::App::menu_item) } else { app };
+    let app = if cfg!(target_os = "macos") { menu::items(None).into_iter().fold(app, rune::App::menu_item) } else { app };
     // Minimised, the working set goes back to Windows (rest.rs).
     #[cfg(windows)]
     let app = app.on_visibility(rest::on_visibility);

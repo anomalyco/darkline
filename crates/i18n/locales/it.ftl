@@ -2,6 +2,7 @@
 
 language-name = Italiano
 open = Apri…
+open-recent = Apri recenti
 close-tab = Chiudi scheda
 cancel = Annulla
 close = Chiudi
@@ -21,7 +22,7 @@ tab-failed = Impossibile aprire
 tab-edited = Modificato
 tab-attention = Richiede attenzione
 tabs = Schede
-menu = Menu
+main-menu = Menu principale
 close-other-tabs = Chiudi altre schede
 close-tabs-right = Chiudi schede a destra
 sidebar = Barra laterale

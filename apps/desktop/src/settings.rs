@@ -118,6 +118,18 @@ pub fn open(s: &mut App, tx: &mut Tx) {
     focus_page(s, tx);
 }
 
+/// Keyboard shortcuts (the ≡ menu, the app menu, Ctrl+?): Settings open on that page, the keyboard
+/// in its search.
+pub fn open_shortcuts(s: &mut App, tx: &mut Tx) {
+    if s.settings.open {
+        go(s, keys::PAGE.id, tx);
+        focus_page(s, tx);
+    } else {
+        s.settings.page = Some(keys::PAGE.id);
+        open(s, tx);
+    }
+}
+
 /// Where the keyboard goes as a page opens: Keyboard shortcuts' search (type to filter, ↓ into
 /// the list), else the page's rail item.
 fn focus_page(s: &App, tx: &mut Tx) {

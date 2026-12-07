@@ -56,7 +56,6 @@ impl Item {
         self.danger = true;
         self
     }
-    #[cfg_attr(not(feature = "updates"), allow(dead_code))]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
         self
@@ -143,6 +142,15 @@ pub fn open(s: &mut App, label: impl Into<String>, rows: Vec<Row>, at: impl Into
     }
     s.own_menu = Some(Open { label: label.into(), rows, at: at.into(), sub: Vec::new(), pick: Rc::new(pick) });
     s.mark_dirty();
+}
+
+/// The open menu with its submenu `id` shown (a row at its top level).
+pub fn show_sub(s: &mut App, id: &str) {
+    if let Some(o) = &mut s.own_menu
+        && let Some(i) = o.rows.iter().position(|r| matches!(r, Row::Item(it) if it.id == id && !it.sub.is_empty()))
+    {
+        o.sub = vec![i];
+    }
 }
 
 /// The open menu, over the window. `under`: the box an `At::Under` or `At::Selection` menu opens

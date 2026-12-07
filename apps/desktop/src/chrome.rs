@@ -269,21 +269,20 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         // Right to left the tabs run from the right; the room for the window's own controls stays on their side.
         .direction(crate::i18n::direction())
         .fill(c.bg_deep);
-    // Off macOS there's no menu bar: OpenCode's menu button at the row's start opens the same
-    // commands (`menu::popup`).
-    let bar = if cfg!(target_os = "macos") { bar } else { bar.leading(menu_button(s, k)) };
+    // The app's menu at the row's start on every OS, after the traffic lights on macOS (`menu::popup`).
+    let bar = bar.leading(menu_button(s, k));
     // A landmark, so F6 reaches it: the tab bar, the toolbar, the sidebar and the pages, top to
     // bottom as the window shows them (as a toolbar only Tab did).
     bar.tabs(strip).build(k).role("navigation").label(t::tabs())
 }
 
-/// The titlebar's menu button (Windows, Linux): the menu bar's File, Edit, View and Window as one
-/// pop-up.
+/// The titlebar's ≡, the main menu: the app's, with or without a document (the toolbar's ⋯ is the
+/// document's). It carries the update's one dot.
 fn menu_button(s: &App, k: &Kit) -> El {
     let button = IconButton::new(&ic::MENU)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
-        .help(t::menu())
+        .help(t::main_menu())
         .shortcut(crate::keymap::label("menu"))
         .on_press_tx(|s: &mut App, tx: &mut Tx| open_menu(s, tx, false))
         .build(k)
@@ -299,7 +298,13 @@ pub fn open_menu(s: &mut App, tx: &mut Tx, keys: bool) {
         tx.focus("app-menu", true);
     }
     let rows = crate::menu::popup(s);
-    crate::own_menu::open(s, t::menu(), rows, crate::own_menu::At::Under("app-menu".into()), crate::menu::pick);
+    crate::own_menu::open(s, t::main_menu(), rows, crate::own_menu::At::Under("app-menu".into()), crate::menu::pick);
+}
+
+/// Open recent from the palette or a key: the ≡ menu, on its Open recent.
+pub fn open_recent(s: &mut App, tx: &mut Tx) {
+    open_menu(s, tx, true);
+    crate::own_menu::show_sub(s, "open-recent");
 }
 
 fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {

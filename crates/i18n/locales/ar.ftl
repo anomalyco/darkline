@@ -2,6 +2,7 @@
 
 language-name = العربية
 open = فتح…
+open-recent = فتح ملف حديث
 close-tab = إغلاق علامة التبويب
 cancel = إلغاء
 close = إغلاق
@@ -21,7 +22,7 @@ tab-failed = تعذر الفتح
 tab-edited = معدّل
 tab-attention = يتطلب انتباهًا
 tabs = علامات التبويب
-menu = القائمة
+main-menu = القائمة الرئيسية
 close-other-tabs = إغلاق علامات التبويب الأخرى
 close-tabs-right = إغلاق علامات التبويب التالية
 sidebar = الشريط الجانبي

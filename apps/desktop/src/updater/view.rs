@@ -1,7 +1,8 @@
-//! The updater in the window. When an update is out, downloading or ready, the menu buttons (the
-//! toolbar's ⋯; off macOS also the titlebar's ≡) carry a dot in the theme colour's accent, and
-//! their menus open with the update and its action, Update now, which follows the stage: it
-//! downloads and installs, shows the download's progress, or restarts into the update. A toast
+//! The updater in the window. When an update is out, downloading or ready, the titlebar's ≡ (the
+//! app's menu, on every OS, with or without a document) carries a dot in the theme colour's
+//! accent, and its menu opens with the update and its action, Update now, which follows the stage:
+//! it downloads and installs, shows the download's progress, or restarts into the update. The
+//! toolbar's ⋯ is the document's, without it. A toast
 //! bottom right, as the offers' (`default_app.rs`), says so too (and, after Check for updates, how
 //! the check went); closing it dismisses that version, which clears the dot. Settings ▸ General's
 //! Updates section keeps the state and any error, Check for updates and Update now, and the
@@ -14,7 +15,7 @@ use crate::app::App;
 use crate::brand::NAME;
 use reader_i18n::t;
 use rune::{El, Transition, Tx, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, MenuItem, Switch, Toast};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch, Toast};
 use rune_theme_opencode::icons;
 
 /// The machine's state (`config::state`): the version whose toast was closed.
@@ -137,7 +138,7 @@ pub fn update_now(_: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Whether the menu buttons carry the dot: an update out, downloading or ready, not dismissed.
+/// Whether the ≡ carries the dot: an update out, downloading or ready, not dismissed.
 fn badged(s: &App) -> bool {
     let status = super::peek();
     let version = status.as_ref().and_then(offered);
@@ -154,33 +155,21 @@ pub fn badge(s: &App, k: &Kit, button: El) -> El {
     el().key("update-badged").child(button).child(dot)
 }
 
-/// What the update's row says at the top of a menu: its action and, under it, the stage.
-fn stage(status: &Status) -> Option<(String, String, bool)> {
+/// What the update's row says at the top of the ≡ menu: its action and, under it, the stage.
+fn stage(status: &Status) -> Option<(String, String)> {
     let app = |v: &str| t::updates_app_version(NAME, v);
     Some(match status {
-        Status::Available { version } => (t::update_now().into(), t::updates_available(version), false),
-        Status::Download { version, .. } => (t::download_update().into(), t::updates_available(version), false),
-        Status::Downloading { version, percent } => (percent.map_or_else(|| t::updates_downloading_short().into(), |p| t::updates_downloading_percent(u64::from(p))), app(version), true),
-        Status::Ready { version } => (t::restart_to_update().into(), app(version), false),
+        Status::Available { version } => (t::update_now().into(), t::updates_available(version)),
+        Status::Download { version, .. } => (t::download_update().into(), t::updates_available(version)),
+        Status::Downloading { version, percent } => (percent.map_or_else(|| t::updates_downloading_short().into(), |p| t::updates_downloading_percent(u64::from(p))), app(version)),
+        Status::Ready { version } => (t::restart_to_update().into(), app(version)),
         _ => return None,
     })
 }
 
-/// The update's row at the top of the toolbar's ⋯ menu: Update now at its stage, a spinner while
-/// it downloads (or restarts). None without an update.
-pub fn menu_item(s: &App, k: &Kit) -> Option<MenuItem> {
-    let status = super::peek()?;
-    let (label, about, busy) = stage(&status)?;
-    let lead = if busy || restarting(s) { spinner(k) } else { mark(k, &icons::DOWNLOAD) };
-    Some(MenuItem::new(label).key("more-update").lead(lead).description(about).on_select_tx(|s: &mut App, tx: &mut Tx| {
-        s.custom.menu = None;
-        update_now(s, tx);
-    }))
-}
-
-/// The same row in the ≡ menu (it's built as it opens).
+/// The update's row at the top of the ≡ menu (it's built as it opens).
 pub fn popup_item() -> Option<crate::own_menu::Item> {
-    let (label, about, _) = stage(&super::peek()?)?;
+    let (label, about) = stage(&super::peek()?)?;
     Some(crate::own_menu::Item::new("update", label).icon(&icons::DOWNLOAD).description(about))
 }
 

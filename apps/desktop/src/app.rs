@@ -602,6 +602,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         tx.set_title(title.clone());
         s.title = title;
     }
+    // macOS: the menu bar's items enabled as they can run now.
+    crate::menu::sync(s);
     // What holds memory, once a second (with READER_TRACE).
     if s.trace {
         static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);

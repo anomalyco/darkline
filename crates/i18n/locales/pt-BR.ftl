@@ -2,6 +2,7 @@
 
 language-name = Português (Brasil)
 open = Abrir…
+open-recent = Abrir recentes
 close-tab = Fechar aba
 cancel = Cancelar
 close = Fechar
@@ -21,7 +22,7 @@ tab-failed = Falha ao abrir
 tab-edited = Editado
 tab-attention = Requer atenção
 tabs = Abas
-menu = Menu
+main-menu = Menu principal
 close-other-tabs = Fechar outras abas
 close-tabs-right = Fechar abas à direita
 sidebar = Barra lateral

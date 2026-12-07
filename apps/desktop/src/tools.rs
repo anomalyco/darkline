@@ -247,9 +247,8 @@ pub fn group(s: &App, k: &Kit) -> (El, Vec<&'static Command>) {
     (g, tools[n..].to_vec())
 }
 
-/// ⋯ after Find: tools the toolbar had no room for, then Insert after page n, Pages, Add and
-/// Document, then Customize toolbar…, Settings… and All commands… (the way in to every command
-/// where there's no menu bar; on macOS Settings… is in the app menu too).
+/// ⋯ after Find, the document's menu: tools the toolbar had no room for, then Insert after page n,
+/// Pages, Add and Document, then Customize toolbar…. The app's items are the titlebar's ≡'s.
 pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     let open = s.custom.menu == Some("more");
     let trigger = IconButton::new(&ic::OUTLINE_DOTS)
@@ -261,7 +260,6 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         .build(k)
         .key("more")
         .preserve_focus_on_press(true);
-    let trigger = crate::updater::view::badge(s, k, trigger);
     let item = |e: &'static Command| {
         let mut i = MenuItem::new(e.title()).key(format!("more-{}", e.id())).on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.custom.menu = None;
@@ -274,10 +272,6 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         if keys.is_empty() { i } else { i.shortcut(keys) }
     };
     let mut m = Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| s.custom.menu = None);
-    // An update first, with its action (updater/view.rs).
-    if let Some(update) = crate::updater::view::menu_item(s, k) {
-        m = m.item(update).separator();
-    }
     // Reading mode, when a narrow toolbar has no room for its button.
     if crate::chrome::narrow_frame(s) {
         let keys = crate::keymap::label("reading-mode");
@@ -327,11 +321,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         }
         m = m.separator();
     }
-    // These have no tool icon: their own, so their words line up with the rows above.
-    for (id, glyph) in [("customize-toolbar", &ic::OUTLINE_SLIDERS), ("settings", &ic::SETTINGS_GEAR), ("all-commands", &ic::MAGNIFYING_GLASS_MENU)] {
-        if let Some(e) = crate::commands::by_id(id) {
-            m = m.item(item(e).icon(glyph));
-        }
+    // No tool icon: its own, so its words line up with the rows above. The app's items (Settings,
+    // All commands, the update) are the titlebar's ≡'s.
+    if let Some(e) = crate::commands::by_id("customize-toolbar") {
+        m = m.item(item(e).icon(&ic::OUTLINE_SLIDERS));
     }
     m
 }

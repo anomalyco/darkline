@@ -2,6 +2,7 @@
 
 language-name = Français
 open = Ouvrir…
+open-recent = Ouvrir un fichier récent
 close-tab = Fermer l’onglet
 cancel = Annuler
 close = Fermer
@@ -21,7 +22,7 @@ tab-failed = Ouverture impossible
 tab-edited = Modifié
 tab-attention = Attention requise
 tabs = Onglets
-menu = Menu
+main-menu = Menu principal
 close-other-tabs = Fermer les autres onglets
 close-tabs-right = Fermer les onglets à droite
 sidebar = Barre latérale

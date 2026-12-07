@@ -2,6 +2,7 @@
 
 language-name = 繁體中文
 open = 打開…
+open-recent = 打開最近使用
 close-tab = 關閉標籤頁
 cancel = 取消
 close = 關閉
@@ -21,7 +22,7 @@ tab-failed = 無法打開
 tab-edited = 已編輯
 tab-attention = 需要注意
 tabs = 標籤頁
-menu = 選單
+main-menu = 主選單
 close-other-tabs = 關閉其他標籤頁
 close-tabs-right = 關閉右側標籤頁
 sidebar = 側邊欄

@@ -2,6 +2,7 @@
 
 language-name = Español
 open = Abrir…
+open-recent = Abrir recientes
 close-tab = Cerrar pestaña
 cancel = Cancelar
 close = Cerrar
@@ -21,7 +22,7 @@ tab-failed = No se pudo abrir
 tab-edited = Editado
 tab-attention = Requiere atención
 tabs = Pestañas
-menu = Menú
+main-menu = Menú principal
 close-other-tabs = Cerrar otras pestañas
 close-tabs-right = Cerrar pestañas a la derecha
 sidebar = Barra lateral

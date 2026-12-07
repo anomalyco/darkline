@@ -2,6 +2,7 @@
 
 language-name = 简体中文
 open = 打开…
+open-recent = 打开最近使用
 close-tab = 关闭标签页
 cancel = 取消
 close = 关闭
@@ -21,7 +22,7 @@ tab-failed = 无法打开
 tab-edited = 已编辑
 tab-attention = 需要注意
 tabs = 标签页
-menu = 菜单
+main-menu = 主菜单
 close-other-tabs = 关闭其他标签页
 close-tabs-right = 关闭右侧标签页
 sidebar = 边栏

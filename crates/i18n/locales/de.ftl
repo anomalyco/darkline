@@ -2,6 +2,7 @@
 
 language-name = Deutsch
 open = Öffnen …
+open-recent = Zuletzt geöffnet
 close-tab = Tab schließen
 cancel = Abbrechen
 close = Schließen
@@ -21,7 +22,7 @@ tab-failed = Öffnen fehlgeschlagen
 tab-edited = Bearbeitet
 tab-attention = Aufmerksamkeit nötig
 tabs = Tabs
-menu = Menü
+main-menu = Hauptmenü
 close-other-tabs = Andere Tabs schließen
 close-tabs-right = Tabs rechts schließen
 sidebar = Seitenleiste

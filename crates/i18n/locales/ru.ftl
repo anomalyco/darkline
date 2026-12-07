@@ -2,6 +2,7 @@
 
 language-name = Русский
 open = Открыть…
+open-recent = Открыть недавние
 close-tab = Закрыть вкладку
 cancel = Отмена
 close = Закрыть
@@ -21,7 +22,7 @@ tab-failed = Не удалось открыть
 tab-edited = Изменён
 tab-attention = Требует внимания
 tabs = Вкладки
-menu = Меню
+main-menu = Главное меню
 close-other-tabs = Закрыть остальные вкладки
 close-tabs-right = Закрыть вкладки справа
 sidebar = Боковая панель

@@ -540,6 +540,9 @@ fn table() -> Vec<Command> {
     #[allow(unused_mut)]
     let mut list = vec![
         item("File", msg::OPEN, same("mod+o"), |_, tx| open_dialog(tx)),
+        // The files closed last, a submenu the menus fill (`menu.rs`); from the palette or a key,
+        // the ≡ menu opens on it.
+        plain("File", msg::OPEN_RECENT, crate::chrome::open_recent).when(|s| !s.recent.is_empty()),
         plain("File", msg::SCAN_NEW, crate::scan::new_document).needs(Needs::Scanner),
         item("File", msg::CLOSE_TAB, same("mod+w"), |s, _| {
             // Split: the focused pane (only its view, for one document split against itself).
@@ -572,6 +575,9 @@ fn table() -> Vec<Command> {
         plain("File", msg::ABOUT_BACK, crate::about::open).about_(),
         plain("File", msg::CHECK_FOR_UPDATES, crate::updater::view::menu_action).app_menu_().needs(Needs::Updates),
         item("File", msg::SETTINGS_MENU, same("mod+comma"), crate::settings::open).app_menu_().always_(),
+        // Settings ▸ Keyboard shortcuts. Off macOS Ctrl+?, as GNOME's apps; none on macOS, where ⇧⌘?
+        // is the system's.
+        item("File", msg::SHORTCUTS_TITLE, per("", "ctrl+shift+slash", "ctrl+shift+slash"), crate::settings::open_shortcuts).app_menu_().always_(),
         separator("File").app_menu_(),
         // macOS: the app menu's own ⌘Q; Windows: Alt+F4, the window's.
         item("File", if cfg!(target_os = "windows") { msg::EXIT } else { msg::QUIT }, per("", "", "ctrl+q"), |_, tx| tx.quit()).popup_only_().always_().system_(per("cmd+q", "alt+f4", "")),
@@ -712,7 +718,7 @@ fn table() -> Vec<Command> {
         key(Global, msg::SHOW_LAST_TAB, per("mod+9", "alt+9", "mod+9"), |s, _| show_tab(s, usize::MAX)),
         // The ≡ menu, as a menu bar's key opens it on Windows and Linux (a tap of Alt too:
         // keymap::alt_tap); macOS has the system's menu bar, which Ctrl+F2 reaches.
-        key(Global, msg::MENU, per("", "f10", "f10"), |s, tx| crate::chrome::open_menu(s, tx, true)).id_("menu").system_(per("ctrl+f2", "", "")),
+        key(Global, msg::MAIN_MENU, per("", "f10", "f10"), |s, tx| crate::chrome::open_menu(s, tx, true)).id_("menu").system_(per("ctrl+f2", "", "")),
         // The page view: arrows by a line, Page Up and Down and Space by a screen (Space pans
         // while held, so it pages when let go), Home and End to the ends; ⌘↑ and ⌘↓ on macOS
         // (Safari, Finder).

@@ -2,6 +2,7 @@
 
 language-name = Türkçe
 open = Aç…
+open-recent = Son kullanılanı aç
 close-tab = Sekmeyi Kapat
 cancel = Vazgeç
 close = Kapat
@@ -21,7 +22,7 @@ tab-failed = Açılamadı
 tab-edited = Düzenlendi
 tab-attention = Dikkat gerekiyor
 tabs = Sekmeler
-menu = Menü
+main-menu = Ana menü
 close-other-tabs = Diğer Sekmeleri Kapat
 close-tabs-right = Sağdaki Sekmeleri Kapat
 sidebar = Kenar Çubuğu

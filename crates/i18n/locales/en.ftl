@@ -7,6 +7,8 @@ language-name = English
 
 # File menu item and the empty window's button: opens a PDF.
 open = Open…
+# File menu and main menu item: a submenu of the files closed most recently.
+open-recent = Open recent
 # Tab context menu and File menu item.
 close-tab = Close tab
 # Button that closes a dialog without doing anything.
@@ -47,8 +49,8 @@ tab-edited = Edited
 tab-attention = Needs attention
 # The tab strip, as the screen reader names it.
 tabs = Tabs
-# Tooltip of the ≡ button (Windows, Linux) that opens the app's menus.
-menu = Menu
+# Tooltip of the ≡ button at the titlebar's start that opens the app's main menu (GNOME's "Main Menu"); also what the screen reader says.
+main-menu = Main menu
 # Tab context menu.
 close-other-tabs = Close other tabs
 # Tab context menu: closes the tabs after this one (to its right in left-to-right languages).
@@ -1225,7 +1227,7 @@ sounds-agent-about = Rising notes when an agent starts working in a window; fall
 
 ## Settings ▸ Keyboard Shortcuts, and the system's own shortcuts it won't take.
 
-# The section's heading.
+# Settings page title, and the main menu's item (macOS: the app menu's) that opens it.
 shortcuts-title = Keyboard shortcuts
 # The search field's placeholder and name.
 shortcuts-search = Search shortcuts

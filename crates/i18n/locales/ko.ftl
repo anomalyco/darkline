@@ -2,6 +2,7 @@
 
 language-name = 한국어
 open = 열기…
+open-recent = 최근 사용 열기
 close-tab = 탭 닫기
 cancel = 취소
 close = 닫기
@@ -21,7 +22,7 @@ tab-failed = 열 수 없음
 tab-edited = 편집됨
 tab-attention = 주의 필요
 tabs = 탭
-menu = 메뉴
+main-menu = 주 메뉴
 close-other-tabs = 다른 탭 닫기
 close-tabs-right = 오른쪽 탭 닫기
 sidebar = 사이드바
