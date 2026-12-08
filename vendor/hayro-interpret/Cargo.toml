@@ -34,6 +34,11 @@ default = [
 ]
 embed-cmaps = ["hayro-cmap/embed-cmaps"]
 embed-fonts = ["hayro-font/embed-fonts"]
+# Patched: the browser fetches the cmaps and the fourteen standard fonts beside app_bg.wasm and
+# installs them through hayro-cmap/hayro-font; the interpreter's defaults read them when they
+# arrive, and render without them (no panic) until then.
+external-cmaps = ["hayro-cmap/external-cmaps"]
+external-fonts = ["hayro-font/external-fonts"]
 
 [lib]
 name = "hayro_interpret"

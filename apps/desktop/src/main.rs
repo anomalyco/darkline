@@ -104,6 +104,10 @@ mod theme_color;
 mod tiles;
 mod tools;
 mod viewer;
+// The browser's files beside app_bg.wasm (i18n locales, standard fonts and cmaps): installed
+// before the first words are drawn.
+#[cfg(target_arch = "wasm32")]
+mod web_assets;
 
 use app::App;
 use rune::{AppSpec, Cx, El, PopupMenuRequest, Tx, col};
@@ -349,6 +353,8 @@ fn main() {
         });
     // The menu bar names the window's commands (`menu.rs`).
     // Elsewhere Rune has no menu bar; the titlebar's ≡ opens the same commands.
+    #[cfg(target_arch = "wasm32")]
+    web_assets::start();
     i18n::init();
     launch::mark("i18n.started");
     let app = if cfg!(target_os = "macos") { menu::items(None).into_iter().fold(app, rune::App::menu_item) } else { app };

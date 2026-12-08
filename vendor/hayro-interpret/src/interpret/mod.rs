@@ -112,16 +112,16 @@ pub struct InterpreterSettings {
 impl Default for InterpreterSettings {
     fn default() -> Self {
         Self {
-            #[cfg(not(feature = "embed-fonts"))]
+            #[cfg(not(any(feature = "embed-fonts", feature = "external-fonts")))]
             font_resolver: Arc::new(|_| None),
-            #[cfg(feature = "embed-fonts")]
+            #[cfg(any(feature = "embed-fonts", feature = "external-fonts"))]
             font_resolver: Arc::new(|query| match query {
-                crate::font::FontQuery::Standard(s) => Some(s.get_font_data()),
-                crate::font::FontQuery::Fallback(f) => Some(f.pick_standard_font().get_font_data()),
+                crate::font::FontQuery::Standard(s) => s.try_get_font_data(),
+                crate::font::FontQuery::Fallback(f) => f.pick_standard_font().try_get_font_data(),
             }),
-            #[cfg(feature = "embed-cmaps")]
+            #[cfg(any(feature = "embed-cmaps", feature = "external-cmaps"))]
             cmap_resolver: Arc::new(hayro_cmap::load_embedded),
-            #[cfg(not(feature = "embed-cmaps"))]
+            #[cfg(not(any(feature = "embed-cmaps", feature = "external-cmaps")))]
             cmap_resolver: Arc::new(|_| None),
             warning_sink: Arc::new(|_| {}),
             render_content: RenderContent::all(),

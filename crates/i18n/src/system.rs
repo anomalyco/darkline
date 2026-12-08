@@ -30,14 +30,35 @@ fn platform() -> Vec<String> {
     buffer.split(|&u| u == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
-#[cfg(not(any(target_vendor = "apple", windows)))]
+/// The browser: `navigator.languages`, most wanted first, or `navigator.language` when the
+/// browser has no list (`crates/i18n`, the page's `boot.js` picks too, for the download).
+#[cfg(target_arch = "wasm32")]
+fn platform() -> Vec<String> {
+    system_languages_js()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
+export function systemLanguages() {
+  const list = globalThis.navigator?.languages;
+  if (Array.isArray(list) && list.length > 0) return list.map(String);
+  const one = globalThis.navigator?.language;
+  return one ? [String(one)] : [];
+}
+")]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = systemLanguages)]
+    fn system_languages_js() -> Vec<String>;
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_vendor = "apple", windows))))]
 fn platform() -> Vec<String> {
     posix(|name| std::env::var(name).ok())
 }
 
 /// The POSIX locale variables' languages, read through `var`: `LANGUAGE`'s colon list (which
 /// gettext reads only when a locale is set), then `LC_ALL`, `LC_MESSAGES` and `LANG`.
-#[cfg_attr(any(target_vendor = "apple", windows), allow(dead_code))]
+#[cfg_attr(any(target_arch = "wasm32", target_vendor = "apple", windows), allow(dead_code))]
 pub(crate) fn posix(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let set = |name: &str| var(name).filter(|v| !v.is_empty());
     let locale = set("LC_ALL").or_else(|| set("LC_MESSAGES")).or_else(|| set("LANG"));

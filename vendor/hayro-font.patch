@@ -13,7 +13,17 @@ diff -ruN a/Cargo.lock b/Cargo.lock
 diff -ruN a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -40,6 +40,9 @@
+@@ -30,6 +30,9 @@
+ [features]
+ default = ["embed-fonts"]
+ embed-fonts = []
++# Patched: the browser build fetches the fourteen standard fonts beside the app instead
++# (install_standard_fonts), so app_bg.wasm doesn't carry their ~265 KB.
++external-fonts = []
+ 
+ [lib]
+ name = "hayro_font"
+@@ -40,6 +43,9 @@
  
  [dependencies.hayro-cmap]
  version = "0.1.1"
@@ -406,7 +416,16 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -849,3 +849,82 @@
+@@ -56,6 +56,8 @@
+ pub use kurbo;
+ pub use outline::OutlineFontData;
+ pub use standard_font::StandardFont;
++#[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
++pub use standard_font::install_standard_fonts;
+ pub use type3::{Type3Font, Type3Glyph};
+ 
+ /// A callback function for resolving font queries.
+@@ -849,3 +851,82 @@
          assert_eq!(map("u110000"), None);
      }
  }
@@ -451,8 +470,8 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +    fn resolvers() -> (FontResolverFn, CMapResolverFn) {
 +        // A substitute without CJK glyphs is enough for reading codes and their text.
 +        let fonts: FontResolverFn = Arc::new(|q| match q {
-+            FontQuery::Standard(s) => Some(s.get_font_data()),
-+            FontQuery::Fallback(_) => Some(StandardFont::Helvetica.get_font_data()),
++            FontQuery::Standard(s) => s.try_get_font_data(),
++            FontQuery::Fallback(_) => StandardFont::Helvetica.try_get_font_data(),
 +        });
 +        (fonts, Arc::new(|_| None))
 +    }
@@ -500,12 +519,106 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
  use crate::program::FontProgram;
  use crate::true_type::{Width, read_encoding, read_widths};
  use crate::{
-@@ -99,6 +99,17 @@
-         };
+@@ -46,7 +46,95 @@
+     Symbol,
+ }
  
-         (Arc::new(data), 0)
++/// The standard fonts' bytes, installed from the page's fetch (`external-fonts`), once, in
++/// [`StandardFont`]'s order.
++#[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
++static EXTERNAL: std::sync::OnceLock<[crate::FontData; 14]> = std::sync::OnceLock::new();
++
+ impl StandardFont {
++    /// Its place in `assets/`'s packed order (`install_standard_fonts`).
++    #[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
++    fn index(&self) -> usize {
++        match self {
++            Self::Helvetica => 0,
++            Self::HelveticaBold => 1,
++            Self::HelveticaOblique => 2,
++            Self::HelveticaBoldOblique => 3,
++            Self::Courier => 4,
++            Self::CourierBold => 5,
++            Self::CourierOblique => 6,
++            Self::CourierBoldOblique => 7,
++            Self::TimesRoman => 8,
++            Self::TimesBold => 9,
++            Self::TimesItalic => 10,
++            Self::TimesBoldItalic => 11,
++            Self::ZapfDingBats => 12,
++            Self::Symbol => 13,
++        }
 +    }
 +
++    /// Its bytes and TTC index, when the build has them: compiled in with `embed-fonts`, or
++    /// installed by [`install_standard_fonts`] with `external-fonts` once the page fetched them.
++    #[cfg(any(feature = "embed-fonts", feature = "external-fonts"))]
++    pub fn try_get_font_data(&self) -> Option<(crate::FontData, u32)> {
++        #[cfg(feature = "embed-fonts")]
++        {
++            Some(self.get_font_data())
++        }
++        #[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
++        {
++            Some((EXTERNAL.get()?.get(self.index())?.clone(), 0))
++        }
++    }
++
++    /// Install the standard fonts from their packed bytes (`assets/standard-fonts.bin`).
++    ///
++    /// The format is `b"DLF1"`, the fourteen lengths as little-endian `u32`, then the fourteen
++    /// font files in [`StandardFont`]'s order. Returns `false` for anything corrupt or empty, and
++    /// never panics; a second call keeps what is installed.
++    #[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
++    pub fn install_standard_fonts(packed: &[u8]) -> bool {
++        if EXTERNAL.get().is_some() {
++            return true;
++        }
++        const COUNT: usize = 14;
++        const HEADER: usize = 4 + 4 * COUNT;
++        if packed.get(..4) != Some(&b"DLF1"[..]) {
++            return false;
++        }
++        let mut lengths = [0usize; COUNT];
++        let mut total = HEADER;
++        for (i, length) in lengths.iter_mut().enumerate() {
++            let at = 4 + 4 * i;
++            let Some(word) = packed.get(at..at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()) else {
++                return false;
++            };
++            let n = u32::from_le_bytes(word) as usize;
++            if n == 0 {
++                return false;
++            }
++            *length = n;
++            let Some(sum) = total.checked_add(n) else {
++                return false;
++            };
++            total = sum;
++        }
++        if packed.len() != total {
++            return false;
++        }
++        let mut fonts = Vec::with_capacity(COUNT);
++        let mut offset = HEADER;
++        for &length in &lengths {
++            let data: crate::FontData = std::sync::Arc::new(packed[offset..offset + length].to_vec());
++            fonts.push(data);
++            offset += length;
++        }
++        let Ok(fonts) = <[crate::FontData; COUNT]>::try_from(fonts) else {
++            return false;
++        };
++        EXTERNAL.set(fonts).is_ok()
++    }
++
+     /// Return the postscrit name of the font.
+     pub fn postscript_name(&self) -> &'static str {
+         match self {
+@@ -101,6 +189,17 @@
+         (Arc::new(data), 0)
+     }
+ 
 +    /// Patched: the advance of a WinAnsi code from the font's metrics, Symbol's and ZapfDingbats'
 +    /// codes by their own encodings (as a non-embedded one is drawn), for a font dictionary that
 +    /// leaves its widths out.
@@ -515,9 +628,62 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
 +            _ => win_ansi::get(code),
 +        }?;
 +        self.get_width(name)
-     }
- 
++    }
++
      pub(crate) fn code_to_name(&self, code: u8) -> Option<&'static str> {
+         match self {
+             Self::Symbol => symbol::get(code),
+@@ -402,3 +501,50 @@
+     Courier,
+     Times,
+ }
++
++/// Install the standard fonts from their packed bytes (`assets/standard-fonts.bin`); see
++/// [`StandardFont::install_standard_fonts`].
++#[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
++pub fn install_standard_fonts(packed: &[u8]) -> bool {
++    StandardFont::install_standard_fonts(packed)
++}
++
++#[cfg(all(test, feature = "external-fonts", not(feature = "embed-fonts")))]
++mod external_tests {
++    use super::*;
++
++    /// The fourteen files, in `StandardFont`'s order.
++    const FONTS: [&[u8]; 14] = [
++        include_bytes!("../assets/FoxitSans.pfb"),
++        include_bytes!("../assets/FoxitSansBold.pfb"),
++        include_bytes!("../assets/FoxitSansItalic.pfb"),
++        include_bytes!("../assets/FoxitSansBoldItalic.pfb"),
++        include_bytes!("../assets/FoxitFixed.pfb"),
++        include_bytes!("../assets/FoxitFixedBold.pfb"),
++        include_bytes!("../assets/FoxitFixedItalic.pfb"),
++        include_bytes!("../assets/FoxitFixedBoldItalic.pfb"),
++        include_bytes!("../assets/FoxitSerif.pfb"),
++        include_bytes!("../assets/FoxitSerifBold.pfb"),
++        include_bytes!("../assets/FoxitSerifItalic.pfb"),
++        include_bytes!("../assets/FoxitSerifBoldItalic.pfb"),
++        include_bytes!("../assets/FoxitDingbats.pfb"),
++        include_bytes!("../assets/FoxitSymbol.pfb"),
++    ];
++
++    #[test]
++    fn the_fonts_install_from_their_packed_asset() {
++        assert!(!install_standard_fonts(b"DLF1"));
++        let mut packed = b"DLF1".to_vec();
++        for font in FONTS {
++            packed.extend_from_slice(&(font.len() as u32).to_le_bytes());
++        }
++        for font in FONTS {
++            packed.extend_from_slice(font);
++        }
++        assert!(install_standard_fonts(&packed));
++        let (data, index) = StandardFont::Helvetica.try_get_font_data().expect("Helvetica after install");
++        assert_eq!(index, 0);
++        assert_eq!(data.as_ref().as_ref(), FONTS[0]);
++        assert!(StandardFont::Symbol.try_get_font_data().is_some());
++    }
++}
 diff -ruN a/src/true_type.rs b/src/true_type.rs
 --- a/src/true_type.rs
 +++ b/src/true_type.rs

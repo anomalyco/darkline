@@ -33,6 +33,12 @@ embed-cmaps = [
     "std",
     "dep:brotli",
 ]
+# Patched: the browser build fetches the bundle beside the app instead (install_embedded_bundle),
+# so app_bg.wasm carries neither its 250 KB nor brotli's decoder. Native builds keep it embedded.
+external-cmaps = [
+    "std",
+    "dep:brotli",
+]
 std = []
 
 [lib]

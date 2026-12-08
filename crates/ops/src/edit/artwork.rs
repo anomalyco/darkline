@@ -39,9 +39,16 @@ pub fn kind(name: &str, bytes: &[u8]) -> Option<Artwork> {
 pub fn natural_size(name: &str, bytes: &[u8], src_page: usize) -> Result<Option<[f64; 2]>> {
     match kind(name, bytes) {
         Some(Artwork::Svg) => {
-            let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).map_err(|e| invalid(format!("{name}: the SVG can't be read ({e})")))?;
-            let s = tree.size();
-            Ok(Some([s.width() as f64, s.height() as f64]))
+            #[cfg(feature = "svg")]
+            {
+                let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).map_err(|e| invalid(format!("{name}: the SVG can't be read ({e})")))?;
+                let s = tree.size();
+                Ok(Some([s.width() as f64, s.height() as f64]))
+            }
+            #[cfg(not(feature = "svg"))]
+            {
+                Err(invalid(format!("{name}: SVG artwork is not enabled in this build")))
+            }
         }
         Some(Artwork::Pdf) => {
             let src = super::source(Arc::new(crate::util::Bytes::Owned(bytes.to_vec())), None, None, 0)?;
@@ -154,6 +161,7 @@ pub fn place_pdf_page(d: &mut EditDoc, page: usize, src_bytes: Arc<Vec<u8>>, src
 
 /// Place `svg_bytes` on page `page` (0-based), filling `rect` (page space), as PDF vectors and
 /// fills: no image is made.
+#[cfg(feature = "svg")]
 pub fn place_svg(d: &mut EditDoc, page: usize, svg_bytes: &[u8], rect: [f64; 4], opts: &PlaceOpts) -> Result<()> {
     let tree = usvg::Tree::from_data(svg_bytes, &usvg::Options::default()).map_err(|e| invalid(format!("the SVG can't be read ({e})")))?;
     let size = tree.size();
@@ -174,13 +182,21 @@ pub fn place_svg(d: &mut EditDoc, page: usize, svg_bytes: &[u8], rect: [f64; 4],
     draw_form(d, page, f, [0.0, 0.0, w, h], rect, opts)
 }
 
+/// The browser build has no SVG parser (`svg` off): placing one says so.
+#[cfg(not(feature = "svg"))]
+pub fn place_svg(_d: &mut EditDoc, _page: usize, _svg_bytes: &[u8], _rect: [f64; 4], _opts: &PlaceOpts) -> Result<()> {
+    Err(invalid("SVG artwork is not enabled in this build"))
+}
+
 /// Writing an SVG tree as operators, with a resource for each opacity below 1.
+#[cfg(feature = "svg")]
 struct Svg {
     ops: String,
     gs: Dict,
     n: usize,
 }
 
+#[cfg(feature = "svg")]
 impl Svg {
     fn alpha(&mut self, a: f64) -> Option<String> {
         if !a.is_finite() || a >= 0.999 {
@@ -347,6 +363,7 @@ impl Svg {
 
 /// A paint's colour (and its own opacity): a solid colour, or a gradient's first stop (a close
 /// approximation, kept rather than refused). A pattern has no constant colour and is skipped.
+#[cfg(feature = "svg")]
 fn paint(p: &usvg::Paint) -> Option<([f64; 3], f64)> {
     let (c, a) = match p {
         usvg::Paint::Color(c) => (*c, 1.0),

@@ -22,16 +22,30 @@ include!(concat!(env!("OUT_DIR"), "/strings.rs"));
 
 /// One language's table and formats (generated in `LANGS`; English first).
 struct Lang {
+    /// Its place in `LANGS`, which `LOADED` shares (the browser's non-English tables).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    index: usize,
     tag: &'static str,
+    /// Its name in itself, compiled in: a picker lists every language before a blob is fetched.
+    name: &'static str,
     rtl: bool,
+    /// The compiled text, and where each slot (a message, or a plural form) ends in it; a slot
+    /// starts where the previous one ends. English only in the browser (see `LOADED`).
+    #[cfg(not(target_arch = "wasm32"))]
     text: &'static str,
-    /// Where each slot (a message, or a plural form) ends in `text`; it starts where the
-    /// previous one ends.
+    #[cfg(not(target_arch = "wasm32"))]
     ends: &'static [u32; SLOTS],
     rule: plural::Rule,
     decimal: char,
     clock: Clock,
 }
+
+/// The browser's non-English tables, installed once each from a blob beside `app_bg.wasm`
+/// ([`install_locale`]): the text and its message ends. English's (index 0) is always compiled
+/// in, so a lookup never waits for a download and a failed fetch falls back to English.
+#[cfg(target_arch = "wasm32")]
+static LOADED: [std::sync::OnceLock<(&'static str, &'static [u32])>; LANGS_LEN] =
+    [const { std::sync::OnceLock::new() }; LANGS_LEN];
 
 /// How the time of day reads (CLDR's short time).
 enum Clock {
@@ -41,14 +55,41 @@ enum Clock {
     H12 { am: &'static str, pm: &'static str, before: bool, space: bool },
 }
 
+/// A slot of a compiled table: `i` starts where slot `i - 1` ended.
+#[inline]
+fn slice(text: &'static str, ends: &'static [u32], i: usize) -> &'static str {
+    let start = i.checked_sub(1).map_or(0, |j| ends[j] as usize);
+    &text[start..ends[i] as usize]
+}
+
 impl Lang {
     #[inline]
     fn slot(&self, i: usize) -> &'static str {
-        let start = i.checked_sub(1).map_or(0, |j| self.ends[j] as usize);
-        &self.text[start..self.ends[i] as usize]
+        // The browser: English's table is in the module; the others are installed when their
+        // blob arrives, and until then (or if it never does) English's words stand in.
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.index != 0
+                && let Some((text, ends)) = LOADED[self.index].get()
+            {
+                return slice(text, ends, i);
+            }
+            slice(TEXT_0, &ENDS_0, i)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            slice(self.text, self.ends, i)
+        }
     }
 
     fn plural(&self, base: usize, n: u64) -> &'static str {
+        // The browser, before this language's blob lands: English's "other" form. English's table
+        // has no slot for this language's categories (Arabic's zero, Russian's few), and an empty
+        // string would be worse than a plural that reads wrong for a moment.
+        #[cfg(target_arch = "wasm32")]
+        if self.index != 0 && LOADED[self.index].get().is_none() {
+            return slice(TEXT_0, &ENDS_0, base + 5);
+        }
         self.slot(base + self.rule.category(n))
     }
 }
@@ -115,6 +156,99 @@ impl Msg {
     }
 }
 
+/// A compiled table as the browser build fetches it, little-endian: the magic, `SLOTS`, the
+/// text's length, each slot's end, then the UTF-8 text. One file per non-English language.
+const LOCALE_MAGIC: &[u8; 4] = b"DLI1";
+
+/// A language's compiled table as the binary locale blob the browser build fetches
+/// (`locales/<tag>.bin`, written by `examples/web_locales.rs`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn encode_locale(lang: Language) -> Vec<u8> {
+    let l = &LANGS[lang.0 as usize];
+    let text = l.text.as_bytes();
+    let mut out = Vec::with_capacity(12 + 4 * SLOTS + text.len());
+    out.extend_from_slice(LOCALE_MAGIC);
+    out.extend_from_slice(&(SLOTS as u32).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    for end in l.ends {
+        out.extend_from_slice(&end.to_le_bytes());
+    }
+    out.extend_from_slice(text);
+    out
+}
+
+/// One little-endian `u32` at `at`, or an error when `bytes` is shorter.
+fn u32_at(bytes: &[u8], at: usize) -> Result<u32, &'static str> {
+    let end = at.checked_add(4).ok_or("the locale blob's header is invalid")?;
+    let word = bytes.get(at..end).and_then(|b| <[u8; 4]>::try_from(b).ok()).ok_or("the locale blob is truncated")?;
+    Ok(u32::from_le_bytes(word))
+}
+
+/// A locale blob's text and slot ends, strictly validated: the magic, exactly this build's
+/// `SLOTS`, exactly the length its header gives, UTF-8 text, ends that only go forward and that
+/// fall on character boundaries. Never panics, whatever the bytes.
+pub fn decode_locale(bytes: &[u8]) -> Result<(&str, Vec<u32>), &'static str> {
+    if bytes.get(..4) != Some(LOCALE_MAGIC) {
+        return Err("the locale blob's magic is not DLI1");
+    }
+    if u32_at(bytes, 4)? as usize != SLOTS {
+        return Err("the locale blob has the wrong number of slots");
+    }
+    let text_len = u32_at(bytes, 8)? as usize;
+    let header = 12usize.checked_add(4 * SLOTS).ok_or("the locale blob's header is invalid")?;
+    if bytes.len() != header.checked_add(text_len).ok_or("the locale blob's length is invalid")? {
+        return Err("the locale blob's length doesn't match its header");
+    }
+    let mut ends = Vec::with_capacity(SLOTS);
+    let mut last = 0u32;
+    for i in 0..SLOTS {
+        let end = u32_at(bytes, 12 + 4 * i)?;
+        if end < last {
+            return Err("the locale blob's message ends go backwards");
+        }
+        if end as usize > text_len {
+            return Err("a locale message end is past the text");
+        }
+        last = end;
+        ends.push(end);
+    }
+    let text = std::str::from_utf8(&bytes[header..]).map_err(|_| "the locale blob's text is not UTF-8")?;
+    for &end in &ends {
+        if !text.is_char_boundary(end as usize) {
+            return Err("a locale message end splits a character");
+        }
+    }
+    Ok((text, ends))
+}
+
+/// Installs a fetched locale blob for `tag` (English is compiled in). In the browser the table
+/// is leaked once per language and stored in `LOADED`; a second call for a loaded language only
+/// validates the tag. Native callers (tests) run the same validation and keep their compiled
+/// tables. Returns the language the blob is for.
+pub fn install_locale(tag: &str, bytes: &[u8]) -> Result<Language, &'static str> {
+    let lang = Language::from_tag(tag).ok_or("the locale blob's language is unknown")?;
+    if lang == Language::ENGLISH {
+        return Ok(Language::ENGLISH);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let index = lang.0 as usize;
+        if LOADED[index].get().is_some() {
+            return Ok(lang);
+        }
+        let (text, ends) = decode_locale(bytes)?;
+        let text: &'static str = Box::leak(text.to_owned().into_boxed_str());
+        let ends: &'static [u32] = Box::leak(ends.into_boxed_slice());
+        let _ = LOADED[index].set((text, ends));
+        Ok(lang)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        decode_locale(bytes)?;
+        Ok(lang)
+    }
+}
+
 /// One of the languages the app speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Language(u8);
@@ -143,9 +277,23 @@ impl Language {
         LANGS[self.0 as usize].tag
     }
 
-    /// Its name in itself (`Deutsch`, `日本語`), as a language picker lists it.
+    /// Its name in itself (`Deutsch`, `日本語`), as a language picker lists it: compiled in, so
+    /// every language is listed even before the browser has fetched its blob.
     pub fn name(self) -> &'static str {
-        LANGS[self.0 as usize].slot(NAME_SLOT)
+        LANGS[self.0 as usize].name
+    }
+
+    /// Whether its words are available now: always on a native build; in the browser, English,
+    /// or a language whose blob has been installed ([`install_locale`]).
+    pub fn is_loaded(self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self == Language::ENGLISH || LOADED[self.0 as usize].get().is_some()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            true
+        }
     }
 
     /// Whether it reads right to left.

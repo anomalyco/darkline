@@ -99,6 +99,9 @@ libc = "0.2"
 # SVG images through resvg (731 KiB; the app's icons, About's wordmark among them, are one colour
 # and draw from Rune's glyph atlas without it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# SVG artwork placed as PDF vectors (reader-ops): off in the browser, where usvg is ~400 KB of
+# app_bg.wasm. The base dependency above keeps every other feature as the wasm build has them.
+reader-ops = { path = "../../crates/ops", default-features = false, features = ["svg"] }
 # The desktop also decodes compressed audio in Rust: a clip a document carries plays from its
 # bytes through `AudioClipPlayer` on macOS, Windows and Linux (PulseAudio/PipeWire/ALSA) with no
 # temporary file, and a legacy `/Sound` arrives as WAV the core already laid out. symphonia and

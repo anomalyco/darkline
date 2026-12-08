@@ -52,6 +52,21 @@ pub use hayro::raster::{display_list_usage, fill_paths, fill_paths_each, set_dis
 pub use hayro::strings::{decode_js_bytes, decode_text_raw};
 pub use hayro::render::set_glyph_budget;
 
+/// The browser build: installs the standard fonts and cmaps the page fetched beside
+/// app_bg.wasm (`assets/standard-fonts.bin`, `assets/cmaps.brotli`), so a PDF without its own
+/// fonts or CJK cmap draws as it does natively. Returns whether what was given could be read;
+/// never panics, and a failed install leaves the engine without them (no text drawn, no crash).
+#[cfg(target_arch = "wasm32")]
+pub fn install_web_cmaps(bytes: &[u8]) -> bool {
+    hayro_interpret::hayro_cmap::install_embedded_bundle(bytes)
+}
+
+/// See [`install_web_cmaps`]: the fourteen standard fonts.
+#[cfg(target_arch = "wasm32")]
+pub fn install_web_standard_fonts(bytes: &[u8]) -> bool {
+    hayro_interpret::hayro_font::install_standard_fonts(bytes)
+}
+
 /// Documents open in this process (parsed and not yet dropped).
 pub fn live_documents() -> u64 {
     hayro::LIVE.load(std::sync::atomic::Ordering::Relaxed)

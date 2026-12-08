@@ -9,6 +9,7 @@ use crate::pdf::{Data, Dict, Obj, StreamObj};
 use crate::util::Bytes;
 use flate2::write::ZlibEncoder;
 use reader_core::{CancelToken, Document, Error, ErrorKind, PixelRect, RenderRequest, Result};
+#[cfg(feature = "threads")]
 use rayon::prelude::*;
 use std::io::Write;
 use std::path::Path;
@@ -38,11 +39,18 @@ pub(super) fn pages_as_images(vector: &Path, out: &Path, which: &[usize], dpi: f
     let mut placed = Vec::with_capacity(which.len());
     let mut off = 0usize;
     let mut truncated = 0;
-    // A few pages at a time: each holds its compressed image until it is spilled.
+    // A few pages at a time: each holds its compressed image until it is spilled. Without
+    // `threads` (the browser) each page renders in this thread, one at a time.
+    #[cfg(feature = "threads")]
     let batch = rayon::current_num_threads().clamp(1, 4);
+    #[cfg(not(feature = "threads"))]
+    let batch = 1;
     let r = (|| -> Result<()> {
         for chunk in which.chunks(batch) {
+            #[cfg(feature = "threads")]
             let images: Vec<Result<(Image, bool)>> = chunk.par_iter().map(|&p| render(&doc, p, dpi)).collect();
+            #[cfg(not(feature = "threads"))]
+            let images: Vec<Result<(Image, bool)>> = chunk.iter().map(|&p| render(&doc, p, dpi)).collect();
             for (&p, img) in chunk.iter().zip(images) {
                 let (img, cut) = img?;
                 truncated += cut as usize;

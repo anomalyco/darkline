@@ -32,7 +32,9 @@ system-fonts = ["dep:fontique"]
 [dependencies]
 # The PDF engine: hayro's interpreter, and its renderer vendored in src/hayro/render
 # (drawing through our own canvas, so a page is recorded once and replayed per tile). Same versions hayro 0.9.0 uses.
-hayro-interpret = "0.9"
+# The PDF engine. The browser fetches the cmaps and standard fonts beside app_bg.wasm instead of
+# carrying them (below); native builds embed them as before.
+hayro-interpret = { version = "0.9", default-features = false }
 vello_cpu = { version = "0.3", default-features = false, features = ["std", "png", "u8_pipeline"] }
 kurbo = "0.13"
 ab_glyph_rasterizer = { version = "0.1.10", default-features = false, features = ["std"] }
@@ -64,6 +66,10 @@ fontique = { version = "0.12", optional = true, default-features = false, featur
 # Background thread priority for the text index build.
 libc = "0.2"
 
+# Native: the interpreter's standard fonts and cmaps stay compiled in.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
+
 [dev-dependencies]
 # A JPEG with a scan per component, as the scanner's colour pages are (tests/it/jpeg.rs).
 jpeg-encoder = "0.6"
@@ -75,3 +81,6 @@ reader-ops = { path = "../ops" }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 web-time = "1"
+# The browser fetches the standard fonts and cmaps beside app_bg.wasm (src/lib.rs,
+# install_web_cmaps / install_web_standard_fonts).
+hayro-interpret = { version = "0.9", default-features = false, features = ["external-fonts", "external-cmaps"] }

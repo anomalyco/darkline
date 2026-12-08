@@ -68,6 +68,30 @@ cp "$web/boot.js" "$web/pwa.js" "$out/"
 # page rather than carry in app_bg.wasm (crates/ops/src/edit/chain.rs), with their licences.
 mkdir -p "$out/fonts"
 cp crates/ops/fonts/*.ttf.z crates/ops/fonts/LICENSE-*.txt "$out/fonts/"
+# The app's other files, fetched beside app_bg.wasm instead of carried in it (src/web_assets.rs
+# installs them): the interface's non-English words, which the page starts fetching first; the
+# fourteen standard fonts a PDF may rely on, packed in `StandardFont`'s order (vendor/hayro-font);
+# the cmaps of a CJK PDF without its own; and the script face typed signatures use.
+"$cargo" run --quiet -p reader-i18n --example web_locales -- "$out/locales"
+mkdir -p "$out/assets"
+cp vendor/hayro-cmap/assets/cmaps.brotli "$out/assets/cmaps.brotli"
+cp vendor/hayro-cmap/assets/LICENSE.txt "$out/assets/LICENSE-cmaps.txt"
+cp vendor/hayro-font/assets/LICENSE_FOXIT "$out/assets/LICENSE_FOXIT"
+cp apps/desktop/assets/DancingScript.ttf apps/desktop/assets/DancingScript-OFL.txt "$out/assets/"
+python3 - "$out" <<'PY'
+import pathlib, struct, sys
+out = pathlib.Path(sys.argv[1])
+# `StandardFont`'s order (vendor/hayro-font/src/standard_font.rs, `install_standard_fonts`).
+names = [
+    "FoxitSans.pfb", "FoxitSansBold.pfb", "FoxitSansItalic.pfb", "FoxitSansBoldItalic.pfb",
+    "FoxitFixed.pfb", "FoxitFixedBold.pfb", "FoxitFixedItalic.pfb", "FoxitFixedBoldItalic.pfb",
+    "FoxitSerif.pfb", "FoxitSerifBold.pfb", "FoxitSerifItalic.pfb", "FoxitSerifBoldItalic.pfb",
+    "FoxitDingbats.pfb", "FoxitSymbol.pfb",
+]
+fonts = [(pathlib.Path("vendor/hayro-font/assets") / name).read_bytes() for name in names]
+packed = b"DLF1" + b"".join(struct.pack("<I", len(font)) for font in fonts) + b"".join(fonts)
+(out / "assets" / "standard-fonts.bin").write_bytes(packed)
+PY
 dev=$dev python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
 import base64, gzip, hashlib, html, json, os, pathlib, sys
 out, web, icon, name, version = sys.argv[1:]

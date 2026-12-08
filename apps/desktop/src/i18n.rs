@@ -38,11 +38,64 @@ pub fn start() {
 /// Before anything shows words (the menu bar is the first): the language `start` worked out
 /// (on the spot if it didn't run), in use from here on.
 pub fn init() {
+    // The browser: a locale `boot.js` fetched beside app_bg.wasm is installed before the first
+    // words are drawn, so a German or Japanese start never flashes English.
+    #[cfg(target_arch = "wasm32")]
+    install_preloaded();
     let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
     let (chosen, language) = pending.and_then(|h| h.join().ok()).unwrap_or_else(pick_now);
     CHOSEN.store(chosen.map_or(0, place), Ordering::Relaxed);
     apply(language);
+    #[cfg(target_arch = "wasm32")]
+    fetch_locale(language);
     rune::set_labels(label);
+}
+
+/// The browser: `boot.js`'s locale blob, if it has arrived by now.
+#[cfg(target_arch = "wasm32")]
+fn install_preloaded() {
+    if let Some((tag, bytes)) = crate::web_assets::preloaded_locale()
+        && reader_i18n::install_locale(&tag, &bytes).is_err()
+    {
+        tracing::warn!("the preloaded {tag} locale could not be read; the interface stays English");
+    }
+}
+
+/// The browser: fetch `l`'s words (`locales/<tag>.bin`) beside the page and switch to them, if it
+/// is still the language Settings (or the system) asks for when they arrive. A failed or offline
+/// fetch leaves English in place, as a page without the file always showed.
+#[cfg(target_arch = "wasm32")]
+fn fetch_locale(l: Language) {
+    if l == Language::ENGLISH || l.is_loaded() {
+        return;
+    }
+    let tag = l.tag();
+    let url = format!("locales/{tag}.bin");
+    wasm_bindgen_futures::spawn_local(async move {
+        match crate::web_assets::fetch_bytes(&url).await {
+            Some(bytes) => match reader_i18n::install_locale(tag, &bytes) {
+                Ok(_) => {
+                    if resolve(chosen()) == l {
+                        apply(l);
+                        crate::menu::refresh();
+                    }
+                    crate::boot::wake();
+                }
+                Err(e) => tracing::warn!("the {tag} locale ({url}) could not be read: {e}"),
+            },
+            None => tracing::warn!("the {tag} locale ({url}) could not be fetched; the interface stays English"),
+        }
+    });
+}
+
+/// The browser: the interface's language's blob landed after the first frame (`web_assets`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn reapply_loaded() {
+    let l = Language::current();
+    if l != Language::ENGLISH && l.is_loaded() {
+        apply(l);
+        crate::menu::refresh();
+    }
 }
 
 fn place(l: Language) -> u8 {
@@ -89,6 +142,8 @@ pub fn use_chosen(chosen: Option<Language>) {
     let l = resolve(chosen);
     tracing::info!("interface language {}", l.tag());
     apply(l);
+    #[cfg(target_arch = "wasm32")]
+    fetch_locale(l);
     // macOS: the menu bar again, in the new language.
     crate::menu::refresh();
 }

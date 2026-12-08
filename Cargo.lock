@@ -4031,7 +4031,9 @@ name = "reader-i18n"
 version = "0.1.0"
 dependencies = [
  "fluent-syntax",
+ "js-sys",
  "objc2-foundation 0.3.2",
+ "wasm-bindgen",
  "windows-sys 0.61.2",
 ]
 

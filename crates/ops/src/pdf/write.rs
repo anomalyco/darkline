@@ -4,6 +4,7 @@
 
 use super::crypt::Encryptor;
 use super::obj::{Dict, Identity, Obj, Ref, write_dict};
+#[cfg(feature = "threads")]
 use rayon::prelude::*;
 use std::io::{self, Write};
 
@@ -91,8 +92,11 @@ impl<W: Write> PdfWriter<W> {
         let groups: Vec<&[(u32, Vec<u8>)]> = held.chunks(200).collect();
         let first = *next;
         *next += groups.len() as u32;
-        let built: Vec<(u32, Vec<u8>, Vec<u8>)> = groups
-            .par_iter()
+        #[cfg(feature = "threads")]
+        let items = groups.par_iter();
+        #[cfg(not(feature = "threads"))]
+        let items = groups.iter();
+        let built: Vec<(u32, Vec<u8>, Vec<u8>)> = items
             .enumerate()
             .map(|(gi, g)| {
                 let num = first + gi as u32;

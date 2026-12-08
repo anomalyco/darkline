@@ -1,10 +1,17 @@
 use std::ops::Range;
-use std::sync::LazyLock;
 
+#[cfg(feature = "embed-cmaps")]
+use std::sync::LazyLock;
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+use std::sync::OnceLock;
+
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+use super::BCMAP_FILE_HEADER_SIZE;
 use super::huffman::{self, HuffmanTable};
 use super::reader::Reader;
 use crate::CMapName;
 
+#[cfg(feature = "embed-cmaps")]
 pub(super) static BUNDLE: LazyLock<Bundle> = LazyLock::new(|| {
     // We already know the bundle is valid, so we can skip validation and just
     // unwrap everywhere.
@@ -43,11 +50,85 @@ pub(super) static BUNDLE: LazyLock<Bundle> = LazyLock::new(|| {
     }
 });
 
+/// The bundle installed from the page's fetch (`external-cmaps`), once.
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+static EXTERNAL: OnceLock<Bundle> = OnceLock::new();
+
 pub(super) struct Bundle {
     data: Vec<u8>,
     pub(super) delta_table: HuffmanTable,
     pub(super) count_table: HuffmanTable,
     entries: Vec<Range<usize>>,
+}
+
+/// The bundle to read: compiled in, or (in the browser) installed from its fetch. `None` until
+/// then, which every caller treats as "no embedded cmaps", never as a panic.
+pub(super) fn bundle() -> Option<&'static Bundle> {
+    #[cfg(feature = "embed-cmaps")]
+    {
+        Some(&BUNDLE)
+    }
+    #[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+    {
+        EXTERNAL.get()
+    }
+}
+
+/// Install the cmap bundle from its compressed bytes (`assets/cmaps.brotli`).
+///
+/// Returns `false` when the bytes are corrupt or too large, and never panics; a second call
+/// keeps the bundle already installed.
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+pub fn install_embedded_bundle(compressed: &[u8]) -> bool {
+    if EXTERNAL.get().is_some() {
+        return true;
+    }
+    let Some(bundle) = decompress(compressed).and_then(parse_bundle) else {
+        return false;
+    };
+    EXTERNAL.set(bundle).is_ok()
+}
+
+/// The decompressed bundle, at most 16 MiB: every cmap here together is under 4 MiB, and a
+/// corrupt length must not be able to ask for more than the page can spare.
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+fn decompress(compressed: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+
+    const MAX: u64 = 16 << 20;
+    let mut out = Vec::new();
+    brotli::Decompressor::new(compressed, 16 * 1024).take(MAX + 1).read_to_end(&mut out).ok()?;
+    if out.len() as u64 > MAX {
+        return None;
+    }
+    Some(out)
+}
+
+/// The bundle's tables and entries, validated: every read is fallible, so corrupt input is
+/// refused rather than trusted.
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+fn parse_bundle(decompressed: Vec<u8>) -> Option<Bundle> {
+    let mut reader = Reader::new(&decompressed);
+    let huff_size = reader.read_u32()? as usize;
+    let huff_data = reader.read_bytes(huff_size)?;
+    let (delta_table, count_table) = huffman::decode_tables(huff_data)?;
+
+    let mut entries = Vec::new();
+    while !reader.at_end() {
+        let start = reader.position();
+        // Skip file magic and version.
+        reader.read_bytes(6)?;
+        let file_len = reader.read_u32()? as usize;
+        reader.read_bytes(file_len.checked_sub(BCMAP_FILE_HEADER_SIZE)?)?;
+        entries.push(start..start.checked_add(file_len)?);
+    }
+
+    Some(Bundle {
+        data: decompressed,
+        delta_table,
+        count_table,
+        entries,
+    })
 }
 
 /// Load the data for a cmap file, by name.
@@ -123,7 +204,8 @@ pub fn load_embedded(name: CMapName<'_>) -> Option<&'static [u8]> {
         CMapName::Custom(_) => return None,
     };
 
-    let range = BUNDLE.entries.get(idx)?;
+    let bundle = bundle()?;
+    let range = bundle.entries.get(idx)?;
 
-    Some(&BUNDLE.data[range.clone()])
+    Some(&bundle.data[range.clone()])
 }

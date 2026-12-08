@@ -56,6 +56,8 @@ pub use hayro_syntax;
 pub use kurbo;
 pub use outline::OutlineFontData;
 pub use standard_font::StandardFont;
+#[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
+pub use standard_font::install_standard_fonts;
 pub use type3::{Type3Font, Type3Glyph};
 
 /// A callback function for resolving font queries.
@@ -890,8 +892,8 @@ mod cid_tests {
     fn resolvers() -> (FontResolverFn, CMapResolverFn) {
         // A substitute without CJK glyphs is enough for reading codes and their text.
         let fonts: FontResolverFn = Arc::new(|q| match q {
-            FontQuery::Standard(s) => Some(s.get_font_data()),
-            FontQuery::Fallback(_) => Some(StandardFont::Helvetica.get_font_data()),
+            FontQuery::Standard(s) => s.try_get_font_data(),
+            FontQuery::Fallback(_) => StandardFont::Helvetica.try_get_font_data(),
         });
         (fonts, Arc::new(|_| None))
     }

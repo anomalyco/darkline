@@ -15,17 +15,26 @@ This crate forbids unsafe code via a crate-level attribute.
 
 extern crate alloc;
 
-#[cfg(feature = "embed-cmaps")]
+#[cfg(any(feature = "embed-cmaps", feature = "external-cmaps"))]
 mod bcmap;
 mod parse;
 
-#[cfg(feature = "embed-cmaps")]
+#[cfg(any(feature = "embed-cmaps", feature = "external-cmaps"))]
 pub use bcmap::load_embedded;
+
+/// Install the bundle of binary cmaps from its compressed bytes (the `external-cmaps` feature).
+///
+/// The bytes are the same asset `embed-cmaps` compiles in (`assets/cmaps.brotli`); the browser
+/// fetches it beside app_bg.wasm and calls this once. Returns `false` for anything corrupt, and
+/// never panics. Calls after the first are a no-op on the installed bundle.
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+pub use bcmap::install_embedded_bundle;
 
 /// Look up an embedded binary cmap by name.
 ///
-/// Returns `None` when the `embed-cmaps` feature is not enabled.
-#[cfg(not(feature = "embed-cmaps"))]
+/// Returns `None` when neither the `embed-cmaps` nor the `external-cmaps` feature is enabled
+/// (or, with the latter, before [`install_embedded_bundle`] has been called).
+#[cfg(not(any(feature = "embed-cmaps", feature = "external-cmaps")))]
 pub fn load_embedded(_name: CMapName<'_>) -> Option<&'static [u8]> {
     None
 }

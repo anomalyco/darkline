@@ -30,6 +30,9 @@ resolver = "2"
 [features]
 default = ["embed-fonts"]
 embed-fonts = []
+# Patched: the browser build fetches the fourteen standard fonts beside the app instead
+# (install_standard_fonts), so app_bg.wasm doesn't carry their ~265 KB.
+external-fonts = []
 
 [lib]
 name = "hayro_font"

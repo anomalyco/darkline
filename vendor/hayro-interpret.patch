@@ -1,6 +1,21 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -34,6 +34,11 @@
+ ]
+ embed-cmaps = ["hayro-cmap/embed-cmaps"]
+ embed-fonts = ["hayro-font/embed-fonts"]
++# Patched: the browser fetches the cmaps and the fourteen standard fonts beside app_bg.wasm and
++# installs them through hayro-cmap/hayro-font; the interpreter's defaults read them when they
++# arrive, and render without them (no panic) until then.
++external-cmaps = ["hayro-cmap/external-cmaps"]
++external-fonts = ["hayro-font/external-fonts"]
+ 
+ [lib]
+ name = "hayro_interpret"
 diff -ruN a/src/context.rs b/src/context.rs
---- a/src/context.rs	2026-12-08 07:31:19
-+++ b/src/context.rs	2026-12-08 07:31:19
+--- a/src/context.rs
++++ b/src/context.rs
 @@ -91,7 +91,9 @@
          state: State<'a>,
          nesting_depth: u32,
@@ -13,8 +28,8 @@ diff -ruN a/src/context.rs b/src/context.rs
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
 diff -ruN a/src/font/mod.rs b/src/font/mod.rs
---- a/src/font/mod.rs	2026-12-08 07:31:19
-+++ b/src/font/mod.rs	2026-12-08 07:31:19
+--- a/src/font/mod.rs
++++ b/src/font/mod.rs
 @@ -95,6 +95,7 @@
  pub struct GlyphRun<'run, 'a> {
      pub(crate) glyphs: &'run [PositionedGlyph<'a>],
@@ -23,22 +38,22 @@ diff -ruN a/src/font/mod.rs b/src/font/mod.rs
  }
  
  impl<'run, 'a> GlyphRun<'run, 'a> {
-@@ -106,6 +107,12 @@
-     /// Return the writing mode of the font the run was shown with.
+@@ -107,6 +108,12 @@
      pub fn writing_mode(&self) -> WritingMode {
          self.writing_mode
-+    }
+     }
 +
 +    /// Return the font dictionary the run was shown with (`None` for the fallback font), for
 +    /// its `/BaseFont` and `/FontDescriptor`.
 +    pub fn font_dict(&self) -> Option<&'run hayro_syntax::object::Dict<'a>> {
 +        self.font_dict
-     }
++    }
  }
  
+ /// A type3 glyph.
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
---- a/src/interpret/appearance.rs	1970-01-01 01:00:00
-+++ b/src/interpret/appearance.rs	2026-12-08 07:31:19
+--- a/src/interpret/appearance.rs
++++ b/src/interpret/appearance.rs
 @@ -0,0 +1,650 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
@@ -691,8 +706,8 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +    }
 +}
 diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
---- a/src/interpret/mod.rs	2026-12-08 07:31:19
-+++ b/src/interpret/mod.rs	2026-12-08 07:31:19
+--- a/src/interpret/mod.rs
++++ b/src/interpret/mod.rs
 @@ -8,6 +8,7 @@
  };
  use crate::interpret::state::handle_gs;
@@ -719,7 +734,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  pub(crate) mod path;
  pub(crate) mod stack;
  pub(crate) mod state;
-@@ -94,6 +96,17 @@
+@@ -94,24 +96,37 @@
      pub warning_sink: WarningSinkFn,
      /// Which parts of a page should be rendered.
      pub render_content: RenderContent,
@@ -737,7 +752,24 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  }
  
  impl Default for InterpreterSettings {
-@@ -112,6 +125,8 @@
+     fn default() -> Self {
+         Self {
+-            #[cfg(not(feature = "embed-fonts"))]
++            #[cfg(not(any(feature = "embed-fonts", feature = "external-fonts")))]
+             font_resolver: Arc::new(|_| None),
+-            #[cfg(feature = "embed-fonts")]
++            #[cfg(any(feature = "embed-fonts", feature = "external-fonts"))]
+             font_resolver: Arc::new(|query| match query {
+-                crate::font::FontQuery::Standard(s) => Some(s.get_font_data()),
+-                crate::font::FontQuery::Fallback(f) => Some(f.pick_standard_font().get_font_data()),
++                crate::font::FontQuery::Standard(s) => s.try_get_font_data(),
++                crate::font::FontQuery::Fallback(f) => f.pick_standard_font().try_get_font_data(),
+             }),
+-            #[cfg(feature = "embed-cmaps")]
++            #[cfg(any(feature = "embed-cmaps", feature = "external-cmaps"))]
+             cmap_resolver: Arc::new(hayro_cmap::load_embedded),
+-            #[cfg(not(feature = "embed-cmaps"))]
++            #[cfg(not(any(feature = "embed-cmaps", feature = "external-cmaps")))]
              cmap_resolver: Arc::new(|_| None),
              warning_sink: Arc::new(|_| {}),
              render_content: RenderContent::all(),
@@ -791,21 +823,12 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 -        let Some(rect) = annot.get::<Rect>(RECT) else {
 -            return;
 -        };
-+    if !context.settings.render_content.contains(RenderContent::NO_ZOOM)
-+        && matches!(annot.get::<Name<'_>>(SUBTYPE).as_deref(), Some(b"Text" | b"Popup"))
-+    {
-+        return;
-+    }
- 
+-
 -        let annot_rect = rect.to_kurbo();
 -        // 12.5.5. Appearance streams
 -        // "The algorithm outlined in this subclause shall be used
 -        // to map from the coordinate system of the appearance XObject."
-+    // An annotation on an optional layer that's off isn't there to draw.
-+    if !annotation_visible(annot, context) {
-+        return;
-+    }
- 
+-
 -        // 1) The appearance’s bounding box (specified by its BBox entry)
 -        // shall be transformed, using Matrix, to produce a
 -        // quadrilateral with arbitrary orientation. The transformed
@@ -820,10 +843,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 -            )
 -            .to_path(0.1))
 -        .bounding_box();
-+    let Some(rect) = annot.get::<Rect>(RECT) else {
-+        return;
-+    };
- 
+-
 -        // 2) A matrix A shall be computed that scales and translates
 -        // the transformed appearance box to align with the edges
 -        // of the annotation’s rectangle (specified by the Rect entry).
@@ -849,10 +869,24 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 -        context.save_state();
 -        context.pre_concat_affine(affine);
 -        context.push_root_transform();
--
++    if !context.settings.render_content.contains(RenderContent::NO_ZOOM)
++        && matches!(annot.get::<Name<'_>>(SUBTYPE).as_deref(), Some(b"Text" | b"Popup"))
++    {
++        return;
++    }
+ 
 -        apx.draw(resources, context, device);
 -        context.pop_root_transform();
 -        context.restore_state(device);
++    // An annotation on an optional layer that's off isn't there to draw.
++    if !annotation_visible(annot, context) {
++        return;
++    }
++
++    let Some(rect) = annot.get::<Rect>(RECT) else {
++        return;
++    };
++
 +    if let Some(stream) = appearance_stream(annot) {
 +        if stream.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Image") {
 +            // Some writers attach the image itself to `/AP /N` instead of a form that draws it.
@@ -867,9 +901,9 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    } else {
 +        // No appearance at all: the kinds readers draw from their data get one.
 +        appearance::draw(annot, resources, context, device);
-     }
- }
- 
++    }
++}
++
 +/// Whether the annotation's optional content (its `/OC`, a group or a membership dictionary) is
 +/// on: an annotation on a layer that's off must not be drawn, as its content would not be.
 +fn annotation_visible(annot: &Dict<'_>, context: &Context<'_>) -> bool {
@@ -968,7 +1002,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    let (w, h) = (annot_rect.width(), annot_rect.height());
 +    if !(w.is_finite() && h.is_finite() && w > 1e-9 && h > 1e-9) {
 +        return;
-+    }
+     }
 +    let warning_sink = context.settings.warning_sink.clone();
 +    let transfer_function = context.compositing().transfer_function.clone();
 +    let cache = context.interpreter_cache.object_cache.clone();
@@ -989,8 +1023,8 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    image.draw(context, device);
 +    context.pop_root_transform();
 +    context.restore_state(device);
-+}
-+
+ }
+ 
 +/// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
 +/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
 +/// flattener picks in the same order, so a page prints as it is shown.
@@ -1150,8 +1184,8 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    context.ocg_state.pop_scope(ocg_scope);
  }
 diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
---- a/src/interpret/state.rs	2026-12-08 07:31:19
-+++ b/src/interpret/state.rs	2026-12-08 07:31:19
+--- a/src/interpret/state.rs
++++ b/src/interpret/state.rs
 @@ -127,6 +127,9 @@
      pub(crate) horizontal_scaling: f32,
      pub(crate) leading: f32,
@@ -1179,8 +1213,8 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          "D" => {
              let arr = dict.get::<Array<'_>>(key)?;
 diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
---- a/src/interpret/text.rs	2026-12-08 07:31:19
-+++ b/src/interpret/text.rs	2026-12-08 07:31:19
+--- a/src/interpret/text.rs
++++ b/src/interpret/text.rs
 @@ -91,6 +91,7 @@
          let run = GlyphRun {
              glyphs: &ctx.glyph_scratch,
@@ -1192,7 +1226,11 @@ diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -54,6 +54,7 @@
+@@ -51,9 +51,11 @@
+ pub use device::*;
+ pub use function::{Function, TransferFunction};
+ pub use hayro_cmap;
++pub use hayro_font;
  pub use hayro_syntax;
  pub use interpret::*;
  pub use kurbo;
@@ -1203,7 +1241,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 diff -ruN a/src/ocg.rs b/src/ocg.rs
 --- a/src/ocg.rs
 +++ b/src/ocg.rs
-@@ -1,30 +1,160 @@
+@@ -1,17 +1,139 @@
 -use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
 -use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
 -use std::collections::HashSet;
@@ -1213,7 +1251,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 +use rustc_hash::FxHashSet;
 +use std::sync::{Arc, OnceLock};
- 
++
 +/// The set of optional content groups that are switched off, as one resolved layer state.
 +///
 +/// A renderer that has already resolved the document's layers passes one of these in
@@ -1320,7 +1358,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    Shared(Arc<OcgVisibility>),
 +    Owned(FxHashSet<ObjectIdentifier>),
 +}
-+
+ 
  pub(crate) struct OcgState {
 -    inactive_ocgs: HashSet<ObjectIdentifier>,
 +    inactive: InactiveSet,
@@ -1334,22 +1372,21 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
          Self {
 -            inactive_ocgs: HashSet::default(),
 +            inactive: InactiveSet::Owned(FxHashSet::default()),
-             visibility_stack: vec![],
-+            base_depth: 0,
-         }
-     }
- 
-+    /// Use a visibility state that was resolved elsewhere: no catalog lookup and no set copy.
-+    pub(crate) fn from_visibility(visibility: Arc<OcgVisibility>) -> Self {
-+        Self {
-+            inactive: InactiveSet::Shared(visibility),
 +            visibility_stack: vec![],
 +            base_depth: 0,
 +        }
 +    }
 +
-     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
-         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
++    /// Use a visibility state that was resolved elsewhere: no catalog lookup and no set copy.
++    pub(crate) fn from_visibility(visibility: Arc<OcgVisibility>) -> Self {
++        Self {
++            inactive: InactiveSet::Shared(visibility),
+             visibility_stack: vec![],
++            base_depth: 0,
+         }
+     }
+ 
+@@ -20,11 +142,19 @@
              return Self::dummy();
          };
  
@@ -1401,30 +1438,30 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 -            }
 -        };
 +            };
- 
--        read_ocg_array(ON, true);
--        read_ocg_array(OFF, false);
++
 +            read_ocg_array(ON, true);
 +            read_ocg_array(OFF, false);
 +        }
  
+-        read_ocg_array(ON, true);
+-        read_ocg_array(OFF, false);
 +        apply_view_usage(&config, &mut inactive);
-+
+ 
          Self {
 -            inactive_ocgs: inactive,
 +            inactive: InactiveSet::Owned(inactive),
              visibility_stack: Vec::new(),
 +            base_depth: 0,
-         }
-     }
- 
++        }
++    }
++
 +    fn is_ocg_active(&self, id: ObjectIdentifier) -> bool {
 +        match &self.inactive {
 +            InactiveSet::Shared(visibility) => visibility.is_active(id),
 +            InactiveSet::Owned(inactive) => !inactive.contains(&id),
-+        }
-+    }
-+
+         }
+     }
+ 
      pub(crate) fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
 -        let is_active = !self.inactive_ocgs.contains(&ocg_id);
 +        let is_active = self.is_ocg_active(ocg_id);
@@ -1478,7 +1515,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
      }
  
      pub(crate) fn begin_marked_content(&mut self) {
-@@ -117,9 +230,28 @@
+@@ -117,7 +230,26 @@
      }
  
      pub(crate) fn end_marked_content(&mut self) {
@@ -1488,8 +1525,8 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +        if self.visibility_stack.len() > self.base_depth {
 +            self.visibility_stack.pop();
 +        }
-     }
- 
++    }
++
 +    /// Start a scope whose marked-content frames can't be popped from inside it.
 +    ///
 +    /// Returns the previous base depth, to be passed to [`Self::pop_scope`].
@@ -1503,18 +1540,13 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    pub(crate) fn pop_scope(&mut self, previous_base: usize) {
 +        self.visibility_stack.truncate(self.base_depth);
 +        self.base_depth = previous_base;
-+    }
-+
-     pub(crate) fn is_visible(&self) -> bool {
-         self.visibility_stack.last().copied().unwrap_or(true)
      }
-@@ -128,6 +260,229 @@
- impl Default for OcgState {
-     fn default() -> Self {
-         Self::dummy()
-+    }
-+}
-+
+ 
+     pub(crate) fn is_visible(&self) -> bool {
+@@ -131,6 +263,229 @@
+     }
+ }
+ 
 +/// The visibility test shared by [`OcgVisibility`] and [`OcgState`].
 +fn evaluate_oc_dict_with(
 +    is_ocg_active: &dyn Fn(ObjectIdentifier) -> bool,
@@ -1735,12 +1767,15 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +            _ => Some(is_ocg_active(ref_.into())),
 +        },
 +        _ => None,
-     }
- }
- 
++    }
++}
++
+ #[derive(Debug, PartialEq, Eq, Copy, Clone)]
+ enum BaseState {
+     On,
 diff -ruN a/src/pattern.rs b/src/pattern.rs
---- a/src/pattern.rs	2026-12-08 07:31:18
-+++ b/src/pattern.rs	2026-12-08 07:31:19
+--- a/src/pattern.rs
++++ b/src/pattern.rs
 @@ -272,10 +272,20 @@
              )
          });
@@ -1763,9 +1798,9 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
          ))
      }
 diff -ruN a/src/types.rs b/src/types.rs
---- a/src/types.rs	2026-12-08 07:31:18
-+++ b/src/types.rs	2026-12-08 07:31:19
-@@ -42,9 +42,25 @@
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -42,11 +42,27 @@
          func: impl FnOnce(LumaData, &Paint<'a>),
          target_dimension: Option<(u32, u32)>,
      ) {
@@ -1785,17 +1820,19 @@ diff -ruN a/src/types.rs b/src/types.rs
 +        if let Some(decoded) = self.image_xobject.decoded_mask(target_dimension, window) {
 +            func(decoded.luma, &self.paint, decoded.origin);
          }
-+    }
-+
+     }
+ 
 +    /// What the stencil paints with.
 +    pub fn paint(&self) -> &Paint<'a> {
 +        &self.paint
-     }
- 
++    }
++
      /// Return the underlying stream object.
+     ///
+     /// This allows you to get access to the raw encoded image data, without doing any decoding.
 diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
---- a/src/x_object/decode/image.rs	2026-12-08 07:31:18
-+++ b/src/x_object/decode/image.rs	2026-12-08 07:31:19
+--- a/src/x_object/decode/image.rs
++++ b/src/x_object/decode/image.rs
 @@ -221,7 +221,7 @@
          {
              let obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
@@ -1815,8 +1852,8 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
          Some((alpha, matte_rgb))
      }
 diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
---- a/src/x_object/decode/mask.rs	2026-12-08 07:31:18
-+++ b/src/x_object/decode/mask.rs	2026-12-08 07:31:19
+--- a/src/x_object/decode/mask.rs
++++ b/src/x_object/decode/mask.rs
 @@ -16,17 +16,43 @@
      lut
  });
@@ -1966,11 +2003,10 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
  fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>, u32)> {
      let default_decode = ctx
          .color_space
-@@ -144,4 +258,79 @@
-         }
+@@ -145,3 +259,78 @@
      }
      out
-+}
+ }
 +
 +/// A 1-bit mask too wide for `reduced_bilevel_mask`'s row buffers, reduced to (about) `target`
 +/// (2^16 columns without one): each output pixel the share of its source pixels that are set,
@@ -2045,10 +2081,10 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
 +        bit += take;
 +    }
 +    count
- }
++}
 diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
---- a/src/x_object/form.rs	2026-12-08 07:31:18
-+++ b/src/x_object/form.rs	2026-12-08 07:31:19
+--- a/src/x_object/form.rs
++++ b/src/x_object/form.rs
 @@ -57,11 +57,13 @@
              return;
          }
@@ -2080,8 +2116,8 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
      }
  }
 diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
---- a/src/x_object/image.rs	2026-12-08 07:31:18
-+++ b/src/x_object/image.rs	2026-12-08 07:31:19
+--- a/src/x_object/image.rs
++++ b/src/x_object/image.rs
 @@ -133,11 +133,13 @@
              return;
          }
@@ -2126,8 +2162,8 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
  
      pub(crate) fn decoded_image(
 diff -ruN a/src/x_object/mod.rs b/src/x_object/mod.rs
---- a/src/x_object/mod.rs	2026-12-08 07:31:18
-+++ b/src/x_object/mod.rs	2026-12-08 07:31:19
+--- a/src/x_object/mod.rs
++++ b/src/x_object/mod.rs
 @@ -12,6 +12,7 @@
  use crate::context::Context;
  use crate::device::Device;
@@ -2154,8 +2190,8 @@ diff -ruN a/src/x_object/mod.rs b/src/x_object/mod.rs
  
      true
 diff -ruN a/src/x_object/soft_mask.rs b/src/x_object/soft_mask.rs
---- a/src/x_object/soft_mask.rs	2026-12-08 07:31:18
-+++ b/src/x_object/soft_mask.rs	2026-12-08 07:31:19
+--- a/src/x_object/soft_mask.rs
++++ b/src/x_object/soft_mask.rs
 @@ -50,6 +50,13 @@
          self.parent_resources_key.hash(state);
          self.root_transform.cache_key().hash(state);

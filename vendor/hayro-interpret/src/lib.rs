@@ -51,6 +51,7 @@ pub use context::*;
 pub use device::*;
 pub use function::{Function, TransferFunction};
 pub use hayro_cmap;
+pub use hayro_font;
 pub use hayro_syntax;
 pub use interpret::*;
 pub use kurbo;

@@ -11,20 +11,25 @@ description = "PDF structure and editing: inspect fonts, images, annotations, fo
 doctest = false
 
 [features]
-default = ["threads", "system-fonts"]
+default = ["threads", "system-fonts", "svg"]
 # Saves, compression and inspection on all cores (reader-core's threads).
-threads = ["reader-core/threads"]
+threads = ["reader-core/threads", "dep:rayon"]
 # Text the standard fonts can't set, from the system's fonts (edit/scripts.rs; reader-core's).
 system-fonts = ["reader-core/system-fonts"]
+# SVG artwork placed as PDF vectors (edit/artwork.rs). Off in the browser, where its parser is
+# ~400 KB of app_bg.wasm: placing an SVG there says it isn't enabled rather than failing oddly.
+svg = ["dep:usvg"]
 
 [dependencies]
 # The system's fonts: text the standard fonts can't set (edit/scripts.rs).
 reader-core = { path = "../core", default-features = false, features = ["store", "serde"] }
 # Inspection reads through the same lazy parser and interpreter as reader-core (versions match
 # reader-core's; hayro-syntax is the patched copy in vendor/).
-hayro-interpret = "0.9"
+# The browser fetches the cmaps and standard fonts beside app_bg.wasm instead of carrying them
+# (the target sections below); native builds embed them as before.
+hayro-interpret = { version = "0.9", default-features = false }
 # Editing text: fonts read as the renderer reads them (the version hayro-interpret uses).
-hayro-font = "0.5"
+hayro-font = { version = "0.5", default-features = false }
 kurbo = "0.13"
 # Writing is our own streaming writer over hayro (lopdf held whole documents, ~30x the file); AES, SHA-2 and MD5 for encryption.
 memmap2 = "0.9"
@@ -41,7 +46,7 @@ unicode-linebreak = "0.1"
 # keystroke's preview (edit/text/editing.rs).
 self_cell = "1"
 # SVG artwork placed as PDF vectors (edit/artwork.rs), without its text engine (no fontdb).
-usvg = { version = "0.50", default-features = false }
+usvg = { version = "0.50", default-features = false, optional = true }
 subsetter = { version = "0.2", default-features = false }
 flate2 = { version = "1", features = ["zlib-rs"] }
 jpeg-encoder = "0.6"
@@ -59,11 +64,16 @@ zeroize = "1"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
-rayon = "1"
+rayon = { version = "1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # Extended attributes carried across a save (pdf/durable.rs).
 libc = "0.2"
+
+# Native: the interpreter's standard fonts and cmaps stay compiled in.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
+hayro-font = { version = "0.5", default-features = false, features = ["embed-fonts"] }
 
 [target.'cfg(windows)'.dependencies]
 # Saves replace files with ReplaceFileW and MoveFileExW (pdf/durable.rs); the version Rune uses.
@@ -72,3 +82,6 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 # The browser (wasm32-unknown-unknown): random bytes from crypto.getRandomValues.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
+# The browser fetches the standard fonts and cmaps beside app_bg.wasm.
+hayro-interpret = { version = "0.9", default-features = false, features = ["external-fonts", "external-cmaps"] }
+hayro-font = { version = "0.5", default-features = false, features = ["external-fonts"] }

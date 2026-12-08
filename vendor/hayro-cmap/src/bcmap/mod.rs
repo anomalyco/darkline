@@ -6,13 +6,17 @@
 pub(crate) mod embedded;
 pub(crate) mod huffman;
 pub(crate) mod reader;
+#[cfg(all(test, feature = "external-cmaps", not(feature = "embed-cmaps")))]
+mod tests;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 pub use embedded::load_embedded;
+#[cfg(all(feature = "external-cmaps", not(feature = "embed-cmaps")))]
+pub use embedded::install_embedded_bundle;
 
-use crate::bcmap::embedded::BUNDLE;
+use crate::bcmap::embedded::bundle;
 use crate::{
     BfRange, CMap, CMapName, CharacterCollection, CidFamily, CidRange, CodespaceRange, Metadata,
     PartitionedRanges, Range, WritingMode, parse,
@@ -66,8 +70,9 @@ pub(crate) fn parse<'a>(
 
     let file_len = reader.read_u32()? as usize;
 
-    let delta_table = &BUNDLE.delta_table;
-    let count_table = &BUNDLE.count_table;
+    let bundle = bundle()?;
+    let delta_table = &bundle.delta_table;
+    let count_table = &bundle.count_table;
 
     let mut cmap_name = None;
     let mut character_collection = None;

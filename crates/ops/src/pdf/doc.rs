@@ -9,6 +9,7 @@ use super::source::Source;
 use super::write::{PdfWriter, fixed, stream_dict_bytes};
 use crate::edit::ops::Op;
 use reader_core::{Error, ErrorKind, Result};
+#[cfg(feature = "threads")]
 use rayon::prelude::*;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -1054,9 +1055,12 @@ impl EditDoc {
         while !m.queue.is_empty() {
             let batch: Vec<Ref> = m.queue.drain(..m.queue.len().min(per)).collect();
             // Reading, (re)compressing and encrypting stream data run in parallel; numbering and
-            // writing stay in order.
-            let prepared: Vec<Prepared> = batch
-                .par_iter()
+            // writing stay in order. Without `threads` (the browser) the same runs in this thread.
+            #[cfg(feature = "threads")]
+            let items = batch.par_iter();
+            #[cfg(not(feature = "threads"))]
+            let items = batch.iter();
+            let prepared: Vec<Prepared> = items
                 .map(|&r| {
                     let Some(obj) = fetch(r) else { return Prepared::Missing };
                     match obj {
@@ -1166,7 +1170,10 @@ impl EditDoc {
         let keyed: Vec<(Ref, u64, u64, usize)> = streams
             .chunks(256)
             .flat_map(|chunk| {
+                #[cfg(feature = "threads")]
                 let v: Vec<_> = chunk.par_iter().filter_map(|&r| self.stream_key(r, fetch)).collect();
+                #[cfg(not(feature = "threads"))]
+                let v: Vec<_> = chunk.iter().filter_map(|&r| self.stream_key(r, fetch)).collect();
                 self.relax(127);
                 v
             })

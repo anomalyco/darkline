@@ -30,3 +30,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+
+# The browser: `navigator.languages` for `system_languages`, and the locale blobs beside
+# app_bg.wasm (src/lib.rs, `install_locale`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"

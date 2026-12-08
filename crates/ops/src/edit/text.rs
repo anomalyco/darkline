@@ -317,7 +317,7 @@ fn written(d: &EditDoc, dict: &Dict) -> Written {
 
 pub(crate) fn resolver() -> hayro_font::FontResolverFn {
     Arc::new(|q: &FontQuery| match q {
-        FontQuery::Standard(s) => Some(s.get_font_data()),
+        FontQuery::Standard(s) => s.try_get_font_data(),
         FontQuery::Fallback(_) => None,
     })
 }

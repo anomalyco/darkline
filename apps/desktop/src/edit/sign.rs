@@ -17,8 +17,65 @@ use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit
 use rune_theme_opencode::icons as ic;
 
 /// Dancing Script (SIL Open Font License 1.1, assets/DancingScript-OFL.txt): typed signatures'
-/// outlines. Only the outlines go into a document, never the font.
+/// outlines. Only the outlines go into a document, never the font. The browser fetches it beside
+/// the page (`load_font`) rather than carry 134 KB in app_bg.wasm.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) static FONT: &[u8] = include_bytes!("../../assets/DancingScript.ttf");
+
+/// The browser: the script face once its fetch lands; nothing until then, and until then a typed
+/// signature draws no preview rather than fail.
+#[cfg(target_arch = "wasm32")]
+static FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+#[cfg(target_arch = "wasm32")]
+static FONT_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The face's bytes when this build has them.
+#[cfg(not(target_arch = "wasm32"))]
+fn font() -> Option<&'static [u8]> {
+    Some(FONT)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn font() -> Option<&'static [u8]> {
+    FONT.get().map(Vec::as_slice)
+}
+
+/// The browser: fetch the script face once, the first time a signature dialog opens.
+#[cfg(target_arch = "wasm32")]
+fn load_font() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if FONT.get().is_some() || STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        if let Some(bytes) = crate::web_assets::fetch_bytes("assets/DancingScript.ttf").await {
+            if FONT.set(bytes).is_ok() {
+                FONT_READY.store(true, std::sync::atomic::Ordering::Release);
+            }
+            crate::boot::wake();
+        }
+    });
+}
+
+/// The browser: the face arrived after the dialog opened; draw the typed preview now.
+#[cfg(target_arch = "wasm32")]
+pub fn sync_font(s: &mut App) -> bool {
+    if !FONT_READY.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return false;
+    }
+    if s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 1 && c.preview.is_none())
+        && !s.edit.sg.text.text.trim().is_empty()
+    {
+        refresh(s);
+        return true;
+    }
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sync_font(_s: &mut App) -> bool {
+    false
+}
 pub static SIGN: Icon = Icon { name: "markup-sign", view: 16.0, body: r#"<path d="M2.5 10C3.5 6.5 5 4 6 5C7 6 4.8 10.5 6.2 10.5C7.5 10.5 8 7.5 9 8C10 8.5 9.6 10 10.6 10C11.5 10 12.3 8.8 13.5 8.8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 13H13.5" stroke="currentColor" stroke-linecap="round"/>"# };
 
 /// The inks: the theme's light scales (signatures sit on paper), step 12, the darkest, as a pen's.
@@ -200,7 +257,7 @@ fn current(c: &Create, typed: &TextEdit) -> Option<Signature> {
     let ink = rgb(ink_color(c.ink));
     match c.mode {
         0 => engine::drawn(&c.strokes, STROKE, ink).ok(),
-        1 => engine::typed(&typed.text, FONT, ink).ok(),
+        1 => engine::typed(&typed.text, font()?, ink).ok(),
         _ => c.image.clone(),
     }
 }
@@ -230,6 +287,8 @@ fn refresh(s: &mut App) {
 }
 
 fn open_create(s: &mut App) {
+    #[cfg(target_arch = "wasm32")]
+    load_font();
     s.edit.sg.menu_open = false;
     s.edit.sg.placing = None;
     s.edit.sg.create = Some(Create::default());

@@ -27,7 +27,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const WORDMARK: &str = include_str!("../assets/about/anomaly-wordmark.svg");
 /// build.rs: name, version and licence of every third-party crate in this build, a crate a line.
 const CRATES: &str = include_str!(concat!(env!("OUT_DIR"), "/acknowledgements.tsv"));
-/// The app icon at 512 px (`assets/icon`), glossy: sharp at 112 points on a 2× screen.
+/// The app icon at 512 px (`assets/icon`), glossy: sharp at 112 points on a 2× screen. The
+/// browser fetches it beside the page instead of carrying it in app_bg.wasm (`load_icon`).
+#[cfg(not(target_arch = "wasm32"))]
 const ICON_512: &[u8] = include_bytes!("../assets/icon/png/icon-512.png");
 const SIZE: (f32, f32) = (360.0, 480.0);
 /// Seconds "Copied" stays before the button says Copy version again.
@@ -35,6 +37,8 @@ const COPIED_FOR: f64 = 2.0;
 
 pub fn open(s: &mut App, tx: &mut Tx) {
     tx.animated();
+    #[cfg(target_arch = "wasm32")]
+    load_icon();
     let a = &mut s.about;
     a.open = true;
     a.credits = false;
@@ -71,26 +75,57 @@ fn others() -> usize {
     CRATES.lines().filter(|l| !family(l.split('\t').next().unwrap_or(""))).count()
 }
 
-/// The icon's pixels, decoded the first time About shows.
+/// A PNG as its RGBA pixels (nothing set when it doesn't decode).
+fn decode_icon(bytes: &[u8]) -> Pixels {
+    let px = Pixels::new();
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    if let Ok(mut r) = dec.read_info()
+        && let Some(size) = r.output_buffer_size()
+    {
+        let mut buf = vec![0; size];
+        if let Ok(info) = r.next_frame(&mut buf)
+            && info.color_type == png::ColorType::Rgba
+        {
+            buf.truncate(info.buffer_size());
+            px.set(info.width, info.height, buf);
+        }
+    }
+    px
+}
+
+/// Native: the icon's pixels, decoded the first time About shows.
+#[cfg(not(target_arch = "wasm32"))]
 fn icon_pixels() -> &'static Pixels {
     static PIXELS: OnceLock<Pixels> = OnceLock::new();
-    PIXELS.get_or_init(|| {
-        let px = Pixels::new();
-        let mut dec = png::Decoder::new(std::io::Cursor::new(ICON_512));
-        dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-        if let Ok(mut r) = dec.read_info()
-            && let Some(size) = r.output_buffer_size()
-        {
-            let mut buf = vec![0; size];
-            if let Ok(info) = r.next_frame(&mut buf)
-                && info.color_type == png::ColorType::Rgba
-            {
-                buf.truncate(info.buffer_size());
-                px.set(info.width, info.height, buf);
-            }
+    PIXELS.get_or_init(|| decode_icon(ICON_512))
+}
+
+/// The browser: the icon's pixels once its fetch lands; empty (nothing drawn) until then.
+#[cfg(target_arch = "wasm32")]
+static ICON_PIXELS: OnceLock<Pixels> = OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
+fn icon_pixels() -> &'static Pixels {
+    static EMPTY: OnceLock<Pixels> = OnceLock::new();
+    ICON_PIXELS.get().unwrap_or_else(|| EMPTY.get_or_init(Pixels::new))
+}
+
+/// The browser: `scripts/web.sh` puts `icon-512.png` beside the page (the service worker caches
+/// it), so About fetches it once, the first time it opens, rather than carry 151 KB in
+/// app_bg.wasm. A failed fetch leaves the tile empty, and nothing else changes.
+#[cfg(target_arch = "wasm32")]
+fn load_icon() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        if let Some(bytes) = crate::web_assets::fetch_bytes("icon-512.png").await {
+            let _ = ICON_PIXELS.set(decode_icon(&bytes));
+            crate::boot::wake();
         }
-        px
-    })
+    });
 }
 
 /// The app icon, its tile `size` points square.
