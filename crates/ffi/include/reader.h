@@ -23,6 +23,14 @@
    reader_media_write_fd. Free every list (reader_media_list_free) and stream
    (reader_media_stream_free).
 
+   Layers: reader_layers_open lists the optional content groups as the panel shows them
+   (ReaderLayerRow records depth first, and one string buffer of names) with the state they were
+   read with (ReaderLayerState: whether there is anything to show, whether it is the file's default
+   configuration, and the generation tiles carry). reader_layer_set_visible is the panel's toggle,
+   where a /Locked group does not move; reader_layers_apply_ocg_state runs a link's or a bookmark's
+   SetOCGState action, as JSON, which does (ISO 32000-2 12.6.4.13). Free the list
+   (reader_layers_free).
+
    Coordinates: page space is points (1/72 inch) from the displayed page's top-left, y down, the
    page's rotation applied. A render's pixels are page space times scale.
 
@@ -48,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 41
+#define READER_ABI_VERSION 42
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -159,13 +167,18 @@
  * What a link's target is (`ReaderLink.kind`).
  *
  * A page in this document: `page` 0-based and `top` (NaN when it names none). A URI: `page` -1
- * and `uri_len` > 0. A `GoTo3DView` action: a 3D annotation and the view it selects.
+ * and `uri_len` > 0. A `GoTo3DView` action: a 3D annotation and the view it selects. A
+ * `SetOCGState` action: the action as JSON (`uri_offset`/`uri_len`, as reader_layers_apply_ocg_state
+ * takes it), and, when the action chains to a page (`/Next` to a `GoTo`), that page in `page` and
+ * `top` too: a tap switches the layers and turns to the page.
  */
 #define READER_LINK_GOTO 0
 
 #define READER_LINK_URI 1
 
 #define READER_LINK_GOTO_3D 2
+
+#define READER_LINK_SET_OCG_STATE 3
 
 /**
  * The view a `GoTo3DView` link selects (`ReaderLink.view_kind`): the action's `/V`, as
@@ -529,6 +542,36 @@
  * ANDROID_BITMAP_FORMAT_RGBA_8888: `Bitmap.Config.ARGB_8888`, R, G, B, A in memory.
  */
 #define RGBA_8888 1
+
+/**
+ * The row is a heading from `/Order`, not a group: it has no id and no state.
+ */
+#define READER_LAYER_FLAG_LABEL 1
+
+/**
+ * The group is on in the state the document is in.
+ */
+#define READER_LAYER_FLAG_VISIBLE 2
+
+/**
+ * The group is on in the document's default configuration (`/OCProperties /D`).
+ */
+#define READER_LAYER_FLAG_DEFAULT_VISIBLE 4
+
+/**
+ * `/Locked`: the panel can't toggle it (an action still can).
+ */
+#define READER_LAYER_FLAG_LOCKED 8
+
+/**
+ * The row has rows under it (they follow it in the flattened list).
+ */
+#define READER_LAYER_FLAG_HAS_CHILDREN 16
+
+/**
+ * The group is in a radio-button group (`/RBGroups`): turning it on turns its siblings off.
+ */
+#define READER_LAYER_FLAG_RADIO_GROUP 32
 
 /**
  * The annotation the clip's bytes came from: `/Sound`.
@@ -943,6 +986,39 @@ typedef enum ReaderStatus {
 } ReaderStatus;
 
 /**
+ * What a panel toggle did (`reader_layer_set_visible`).
+ */
+enum ReaderLayerToggle
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * Nothing moved: already in the state asked for.
+   */
+  READER_LAYER_TOGGLE_UNCHANGED = 0,
+  /**
+   * It moved.
+   */
+  READER_LAYER_TOGGLE_CHANGED = 1,
+  /**
+   * `/Locked`: the panel can't toggle it (an action can).
+   */
+  READER_LAYER_TOGGLE_LOCKED = 2,
+  /**
+   * No group has that id.
+   */
+  READER_LAYER_TOGGLE_NOT_FOUND = 3,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum ReaderLayerToggle ReaderLayerToggle;
+#else
+typedef uint32_t ReaderLayerToggle;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * One decoded model. Opaque: every pointer a getter hands out stays valid until
  * `reader_3d_free`, and the scene outlives the `ReaderDocument` it was opened from.
  */
@@ -984,6 +1060,12 @@ typedef struct ReaderEdit ReaderEdit;
  * A page's form fields. Opaque.
  */
 typedef struct ReaderFields ReaderFields;
+
+/**
+ * A document's layers, as the panel lists them. Immutable once made; free it with
+ * `reader_layers_free`.
+ */
+typedef struct ReaderLayerList ReaderLayerList;
 
 /**
  * A page's links. Opaque.
@@ -1131,6 +1213,8 @@ typedef struct ReaderHit {
 /**
  * An outline entry, depth first: `depth` 0 at the top. `page` is 0-based, -1 when it goes
  * nowhere in the document; `top` is the destination's top in page space, NaN when it names none.
+ * An item whose own action is a `SetOCGState` carries the action as JSON into the items' strings
+ * (`action_len` 0: none): tapping it switches the document's layers.
  */
 typedef struct ReaderOutlineItem {
   uint32_t title_offset;
@@ -1142,6 +1226,11 @@ typedef struct ReaderOutlineItem {
    * 1 when the file shows it with its children open.
    */
   uint32_t open;
+  /**
+   * The item's `SetOCGState` action, UTF-8 into the items' strings.
+   */
+  uint32_t action_offset;
+  uint32_t action_len;
 } ReaderOutlineItem;
 
 /**
@@ -1186,7 +1275,7 @@ typedef struct ReaderLink {
   uint32_t uri_offset;
   uint32_t uri_len;
   /**
-   * READER_LINK_GOTO, _URI or _GOTO_3D.
+   * READER_LINK_GOTO, _URI, _GOTO_3D or _SET_OCG_STATE.
    */
   uint32_t kind;
   /**
@@ -1648,6 +1737,65 @@ typedef struct ReaderTextBoxLine {
   float bottom;
   uint32_t carets_offset;
 } ReaderTextBoxLine;
+
+/**
+ * What the panel knows before reading a row: whether the document has anything to show, whether
+ * its state is the default configuration, and the generation to compare tiles against.
+ */
+typedef struct ReaderLayerState {
+  /**
+   * Rows in the list.
+   */
+  uint32_t count;
+  /**
+   * 1 when the panel has a group to show, 0 when the document declares none (count is then 0).
+   */
+  uint8_t has_layers;
+  /**
+   * 1 when every group is as the default configuration has it.
+   */
+  uint8_t is_default;
+  /**
+   * 0.
+   */
+  uint8_t _pad[2];
+  /**
+   * Bumped on every change to the layer state.
+   */
+  uint64_t generation;
+} ReaderLayerState;
+
+/**
+ * One row of the layers panel, depth first with parents before their children. Fixed at 32 bytes;
+ * no pointers and no `bool`, so Kotlin reads it at fixed offsets.
+ */
+typedef struct ReaderLayerRow {
+  /**
+   * The group's id (`LayerId::to_u64`: object number and generation), 0 for a label row.
+   */
+  uint64_t id;
+  /**
+   * The row's parent in this list (an index), -1 at the top.
+   */
+  int32_t parent;
+  /**
+   * 0 at the top, one more for each row above it.
+   */
+  uint32_t depth;
+  /**
+   * READER_LAYER_FLAG_* bits.
+   */
+  uint32_t flags;
+  /**
+   * The first radio-button group the group belongs to, -1 for none.
+   */
+  int32_t radio_group;
+  /**
+   * The name (or a label's title): UTF-8 into the list's strings.
+   */
+  uint32_t name_offset;
+  uint32_t name_len;
+} ReaderLayerRow;
 
 /**
  * One media annotation on a page: its place, what it is, and where its words are in the list's
@@ -3655,6 +3803,71 @@ enum ReaderStatus reader_edit_set_text_box(struct ReaderEdit *edit,
                                            const char *text,
                                            const struct ReaderMarkupStyle *style,
                                            struct ReaderEditState *state);
+
+/**
+ * Whether the document declares layers the panel can show (0 for null): cheap, nothing built.
+ */
+bool reader_document_has_layers(const struct ReaderDocument *document);
+
+/**
+ * The layer state's generation (0 for null): tile keys carry it, so a change makes them stale.
+ */
+uint64_t reader_document_layer_generation(const struct ReaderDocument *document);
+
+/**
+ * The document's layers for the panel (free it with reader_layers_free), with the state in
+ * `out_state` (may be null). A document without layers gives an empty list, not null: rows are
+ * read with reader_layers_items and their names with reader_layers_strings.
+ */
+struct ReaderLayerList *reader_layers_open(const struct ReaderDocument *document,
+                                           struct ReaderLayerState *out_state);
+
+/**
+ * Copy up to `capacity` rows into `out`; the list's row count is returned, so a caller can ask
+ * again with room enough (a null `out` only counts).
+ */
+size_t reader_layers_items(const struct ReaderLayerList *list,
+                           struct ReaderLayerRow *out,
+                           size_t capacity);
+
+/**
+ * Copy up to `capacity` bytes of the names into `out`; the buffer's length in bytes is returned,
+ * so a caller can ask again with room enough (a null `out` only counts).
+ */
+size_t reader_layers_strings(const struct ReaderLayerList *list, uint8_t *out, size_t capacity);
+
+/**
+ * Free a list (null does nothing).
+ */
+void reader_layers_free(struct ReaderLayerList *list);
+
+/**
+ * Turn layer `layer_id` on or off from the panel: a READER_LAYER_TOGGLE value, and the new
+ * generation in `out_generation` (may be null). A `/Locked` group doesn't move (an action can
+ * still change it).
+ */
+uint32_t reader_layer_set_visible(const struct ReaderDocument *document,
+                                  uint64_t layer_id,
+                                  bool visible,
+                                  uint64_t *out_generation);
+
+/**
+ * Back to the document's default configuration: whether it moved, and the new generation in
+ * `out_generation` (may be null).
+ */
+bool reader_layers_reset(const struct ReaderDocument *document, uint64_t *out_generation);
+
+/**
+ * Run a `SetOCGState` action written as JSON: `{"ops":[{"op":"on"|"off"|"toggle","ids":[u64,…]}],
+ * "preserve_rb":true}`, or the script shape `{"changes":[{"on":["Layer A"]},…],"preserve_rb":true}`
+ * (names resolved by id, object number or exact name). The action is the document's own
+ * instruction, so a `/Locked` group moves (ISO 32000-2 12.6.4.13). Writes the new generation into
+ * `out_generation` (may be null) and returns whether a layer's visibility changed; malformed JSON
+ * changes nothing.
+ */
+bool reader_layers_apply_ocg_state(const struct ReaderDocument *document,
+                                   const char *json,
+                                   uint64_t *out_generation);
 
 /**
  * Whether `page` has media, as a bitmask (bit 1 `READER_MEDIA_SOUND`, ... bit 5 `_3D`; 0: none),

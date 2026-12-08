@@ -10,6 +10,7 @@
 mod edit;
 mod header;
 mod js;
+mod layers;
 mod media;
 mod model3d;
 mod stamps;

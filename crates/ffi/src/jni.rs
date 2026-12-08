@@ -64,6 +64,17 @@
 //!     external fun linksItems(links: Long): ByteBuffer        // ReaderLink
 //!     external fun linksStrings(links: Long): ByteBuffer
 //!     external fun linksFree(links: Long)
+//!     // Layers (src/layers.rs): layersOpen fills state with [count, hasLayers, isDefault, generation]
+//!     external fun documentHasLayers(doc: Long): Boolean
+//!     external fun documentLayerGeneration(doc: Long): Long
+//!     external fun layersOpen(doc: Long, state: LongArray): Long   // layersItems, layersStrings, layersFree
+//!     external fun layersItems(list: Long): ByteArray   // ReaderLayerRow records, 32 bytes each
+//!     external fun layersStrings(list: Long): ByteArray
+//!     external fun layersFree(list: Long)
+//!     // a READER_LAYER_TOGGLE (0 unchanged, 1 changed, 2 locked, 3 not found)
+//!     external fun layerSetVisible(doc: Long, id: Long, visible: Boolean): Int
+//!     external fun layersReset(doc: Long): Boolean
+//!     external fun layersApplyOcgState(doc: Long, actionJson: String): Boolean
 //!     // a page's media (crates/ffi/src/media.rs): flags is a bit per kind (1 << READER_MEDIA_*)
 //!     external fun pageMediaFlags(doc: Long, page: Int): Int
 //!     external fun pageMedia(doc: Long, page: Int): Long   // mediaItems, mediaStrings, mediaListFree
@@ -220,6 +231,7 @@
 
 use crate::*;
 
+mod layers;
 mod model3d;
 
 use jni_sys::{JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jbyteArray, jclass, jfloat, jfloatArray, jint, jintArray, jlong, jlongArray, jobject, jobjectArray, jstring};
@@ -2347,6 +2359,15 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"linksItems", c"(J)Ljava/nio/ByteBuffer;", links_items as *mut c_void),
             method(c"linksStrings", c"(J)Ljava/nio/ByteBuffer;", links_strings as *mut c_void),
             method(c"linksFree", c"(J)V", links_free as *mut c_void),
+            method(c"documentHasLayers", c"(J)Z", layers::document_has_layers as *mut c_void),
+            method(c"documentLayerGeneration", c"(J)J", layers::document_layer_generation as *mut c_void),
+            method(c"layersOpen", c"(J[J)J", layers::layers_open as *mut c_void),
+            method(c"layersItems", c"(J)[B", layers::layers_items as *mut c_void),
+            method(c"layersStrings", c"(J)[B", layers::layers_strings as *mut c_void),
+            method(c"layersFree", c"(J)V", layers::layers_free as *mut c_void),
+            method(c"layerSetVisible", c"(JJZ)I", layers::layer_set_visible as *mut c_void),
+            method(c"layersReset", c"(J)Z", layers::layers_reset as *mut c_void),
+            method(c"layersApplyOcgState", c"(JLjava/lang/String;)Z", layers::layers_apply_ocg_state as *mut c_void),
             method(c"setMemoryBudget", c"(J)V", set_memory_budget as *mut c_void),
             method(c"trim", c"(I)V", trim as *mut c_void),
             method(c"selectionNew", c"(J)J", selection_new as *mut c_void),

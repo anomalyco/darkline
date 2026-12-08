@@ -29,6 +29,14 @@ header = """
    reader_media_write_fd. Free every list (reader_media_list_free) and stream
    (reader_media_stream_free).
 
+   Layers: reader_layers_open lists the optional content groups as the panel shows them
+   (ReaderLayerRow records depth first, and one string buffer of names) with the state they were
+   read with (ReaderLayerState: whether there is anything to show, whether it is the file's default
+   configuration, and the generation tiles carry). reader_layer_set_visible is the panel's toggle,
+   where a /Locked group does not move; reader_layers_apply_ocg_state runs a link's or a bookmark's
+   SetOCGState action, as JSON, which does (ISO 32000-2 12.6.4.13). Free the list
+   (reader_layers_free).
+
    Coordinates: page space is points (1/72 inch) from the displayed page's top-left, y down, the
    page's rotation applied. A render's pixels are page space times scale.
 
@@ -44,6 +52,8 @@ header = """
 [export]
 # The JNI shim's own (src/jni.rs): Android's, not the C interface.
 exclude = ["JNI_OnLoad", "AndroidBitmap_getInfo", "AndroidBitmap_lockPixels", "AndroidBitmap_unlockPixels", "Info"]
+# `reader_layer_set_visible` returns it as a uint32_t; its values belong in the header too.
+include = ["ReaderLayerToggle"]
 
 [enum]
 prefix_with_name = true

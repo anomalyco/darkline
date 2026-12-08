@@ -150,13 +150,68 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
             closeTo(Int(it.depth))
             let title = Self.string(strings, Int(it.title_offset), Int(it.title_len))
             let dest: Destination? = it.page >= 0 ? .page(Int(it.page), it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top))) : nil
-            stack[stack.count - 1].append(OutlineItem(id: i, title: title, destination: dest, children: nil))
+            let action = it.action_len > 0 ? Self.string(strings, Int(it.action_offset), Int(it.action_len)) : nil
+            var item = OutlineItem(id: i, title: title, destination: dest, children: nil)
+            item.ocgAction = action
+            stack[stack.count - 1].append(item)
             stack.append([])
             depths.append(Int(it.depth))
         }
         closeTo(0)
         return stack[0]
     }
+
+    // MARK: Layers
+
+    /// Whether the document declares layers the panel can show.
+    var hasLayers: Bool { reader_document_has_layers(doc) }
+
+    /// Bumped on every change to the layer state: tiles of another generation are stale.
+    var layerGeneration: UInt64 { reader_document_layer_generation(doc) }
+
+    /// The panel's rows (depth first, parents before their children) and the state they were read
+    /// with; nil when the core can't read them.
+    func layers() -> LayerSnapshot? {
+        var state = ReaderLayerState()
+        guard let list = reader_layers_open(doc, &state) else { return nil }
+        defer { reader_layers_free(list) }
+        let count = reader_layers_items(list, nil, 0)
+        var raw = [ReaderLayerRow](repeating: ReaderLayerRow(), count: count)
+        let rowsRead = raw.withUnsafeMutableBufferPointer { reader_layers_items(list, $0.baseAddress, $0.count) }
+        guard rowsRead == count else { return nil }
+        let length = reader_layers_strings(list, nil, 0)
+        var bytes = [UInt8](repeating: 0, count: length)
+        let bytesRead = bytes.withUnsafeMutableBufferPointer { reader_layers_strings(list, $0.baseAddress, $0.count) }
+        guard bytesRead == length else { return nil }
+        let rows: [LayerRow] = bytes.withUnsafeBufferPointer { buffer in
+            raw.map { row in
+                let start = Int(row.name_offset)
+                let end = start + Int(row.name_len)
+                let name = end <= buffer.count ? String(decoding: buffer[start..<end], as: UTF8.self) : ""
+                return LayerRow(id: row.id, parent: Int(row.parent), depth: Int(row.depth), flags: row.flags, radioGroup: Int(row.radio_group), name: name)
+            }
+        }
+        return LayerSnapshot(rows: rows, isDefault: state.is_default != 0, generation: state.generation)
+    }
+
+    /// Turn a layer on or off from the panel: a `/Locked` group doesn't move.
+    func setLayerVisible(id: UInt64, visible: Bool) -> LayerToggleResult {
+        var generation: UInt64 = 0
+        let toggle = reader_layer_set_visible(doc, id, visible, &generation)
+        switch ReaderLayerToggle(rawValue: toggle) {
+        case READER_LAYER_TOGGLE_CHANGED: return .changed(generation: generation)
+        case READER_LAYER_TOGGLE_LOCKED: return .locked
+        case READER_LAYER_TOGGLE_NOT_FOUND: return .notFound
+        default: return .unchanged(generation: generation)
+        }
+    }
+
+    /// Back to the document's default layer configuration: whether it moved.
+    func resetLayers() -> Bool { reader_layers_reset(doc, nil) }
+
+    /// Run a `SetOCGState` action as JSON: whether any layer's visibility changed (a `/Locked`
+    /// group moves: the action is the document's own instruction).
+    func applySetOcgState(json: String) -> Bool { json.withCString { reader_layers_apply_ocg_state(doc, $0, nil) } }
 
     func links(page: Int) -> [PageLink] {
         var l: OpaquePointer?
@@ -168,6 +223,13 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         return (0..<n).compactMap { i in
             let it = items[i]
             let rect = Self.rect(it.rect)
+            if it.kind == UInt32(READER_LINK_SET_OCG_STATE) {
+                // The action as JSON, and whether it chains /Next to a GoTo page destination.
+                let json = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
+                let navigates = it.page >= 0
+                let target = navigates ? Int(it.page) : page
+                return PageLink(rect: rect, destination: .page(target, it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top))), ocgAction: json, ocgNavigates: navigates)
+            }
             if it.kind == UInt32(READER_LINK_GOTO_3D) {
                 guard it.page >= 0 else { return nil }
                 let name = it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : nil

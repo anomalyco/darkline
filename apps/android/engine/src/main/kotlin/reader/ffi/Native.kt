@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 41
+    const val ABI = 42
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -118,6 +118,46 @@ object Native {
     external fun linksItems(links: Long): ByteBuffer
     external fun linksStrings(links: Long): ByteBuffer
     external fun linksFree(links: Long)
+
+    // Layers (crates/ffi/src/layers.rs): the panel's rows and the state they were read with.
+    /** [layersItems]' flags (READER_LAYER_FLAG_*). */
+    const val LAYER_FLAG_LABEL = 1
+    const val LAYER_FLAG_VISIBLE = 2
+    const val LAYER_FLAG_DEFAULT_VISIBLE = 4
+    const val LAYER_FLAG_LOCKED = 8
+    const val LAYER_FLAG_HAS_CHILDREN = 16
+    const val LAYER_FLAG_RADIO_GROUP = 32
+    /** [layerSetVisible]'s results (READER_LAYER_TOGGLE_*). */
+    const val LAYER_TOGGLE_UNCHANGED = 0
+    const val LAYER_TOGGLE_CHANGED = 1
+    const val LAYER_TOGGLE_LOCKED = 2
+    const val LAYER_TOGGLE_NOT_FOUND = 3
+    /** sizeof(ReaderLayerRow): 32 bytes. */
+    const val LAYER_ROW = 32
+    /** Whether the document declares layers the panel can show. Cheap: nothing is built. */
+    external fun documentHasLayers(doc: Long): Boolean
+    /** Bumped on every change to the layer state: tiles of another generation are stale. */
+    external fun documentLayerGeneration(doc: Long): Long
+    /**
+     * A list for [layersItems], [layersStrings] and [layersFree] (0: [lastStatus]); [state] gets
+     * [row count, has layers, is default, generation].
+     */
+    external fun layersOpen(doc: Long, state: LongArray): Long
+    /** ReaderLayerRow records, LAYER_ROW bytes each: a copy the app owns; null on failure. */
+    external fun layersItems(list: Long): ByteArray?
+    /** The UTF-8 bytes the rows' name offsets are into: a copy the app owns. */
+    external fun layersStrings(list: Long): ByteArray?
+    external fun layersFree(list: Long)
+    /** LAYER_TOGGLE_*: a /Locked group doesn't move from the panel. */
+    external fun layerSetVisible(doc: Long, layerId: Long, visible: Boolean): Int
+    /** Back to the document's default configuration: whether it moved. */
+    external fun layersReset(doc: Long): Boolean
+    /**
+     * Run a SetOCGState action as JSON ({"ops":[{"op":"on","ids":[...]}]} or the script shape
+     * {"changes":[{"on":["Layer A"]}]}), both with preserve_rb: whether any layer's visibility
+     * changed. A /Locked group moves: the action is the document's own instruction.
+     */
+    external fun layersApplyOcgState(doc: Long, actionJson: String): Boolean
     external fun setMemoryBudget(bytes: Long)
     /** READER_TRIM_MODERATE 1, READER_TRIM_ALL 2. */
     external fun trim(level: Int)

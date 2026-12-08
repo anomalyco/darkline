@@ -42,6 +42,19 @@ protocol PdfDocument: AnyObject, Sendable {
     /// Decode the 3D model at place `annotIndex` of `page` into a scene. Off the main thread: a
     /// large model is tens of milliseconds.
     func openScene3D(page: Int, annotIndex: Int, cancel: Cancel) throws -> Scene3D
+    /// Whether the document declares layers the panel can show.
+    var hasLayers: Bool { get }
+    /// Bumped on every change to the layer state: tiles of another generation are stale.
+    var layerGeneration: UInt64 { get }
+    /// The layers panel's rows and state, when the document has any.
+    func layers() -> LayerSnapshot?
+    /// Turn a layer on or off from the panel: a `/Locked` group doesn't move.
+    func setLayerVisible(id: UInt64, visible: Bool) -> LayerToggleResult
+    /// Back to the document's default layer configuration.
+    func resetLayers() -> Bool
+    /// Run a `SetOCGState` action written as JSON, as a link or an outline item carries it: whether
+    /// any layer's visibility changed.
+    func applySetOcgState(json: String) -> Bool
 }
 
 /// How a file asks its spreads to be paired: two pages side by side, the first alone (a book's
@@ -82,6 +95,14 @@ extension PdfDocument {
     func openScene3D(page: Int, annotIndex: Int, cancel: Cancel) throws -> Scene3D {
         throw FfiError(READER_STATUS_UNSUPPORTED)
     }
+
+    /// A document without layers (every implementation but the core's).
+    var hasLayers: Bool { false }
+    var layerGeneration: UInt64 { 0 }
+    func layers() -> LayerSnapshot? { nil }
+    func setLayerVisible(id: UInt64, visible: Bool) -> LayerToggleResult { .notFound }
+    func resetLayers() -> Bool { false }
+    func applySetOcgState(json: String) -> Bool { false }
 
     func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel) -> RenderedImage? {
         render(page: page, scale: scale, rect: rect, cancel: cancel, annotations: true)
@@ -136,11 +157,18 @@ struct OutlineItem: Identifiable, Sendable {
     let title: String
     let destination: Destination?
     var children: [OutlineItem]?
+    /// The item's own `SetOCGState` action as JSON (nil: none): a bookmark that switches layers.
+    var ocgAction: String? = nil
 }
 
 struct PageLink: Sendable {
     let rect: CGRect
     let destination: Destination
+    /// The link's `SetOCGState` action as JSON (nil: not a layers link).
+    var ocgAction: String? = nil
+    /// True when a `SetOCGState` link also chains `/Next` to a `GoTo` page destination; false
+    /// toggles layers in place without scrolling.
+    var ocgNavigates: Bool = false
 }
 
 struct TextWord: Sendable {

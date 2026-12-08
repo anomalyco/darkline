@@ -9,9 +9,19 @@ import reader.ffi.Native
 @Immutable
 data class PageSize(val width: Float, val height: Float)
 
-/** An outline entry: where it goes (page -1: nowhere in the document; top in points, NaN: the page's top). */
+/**
+ * An outline entry: where it goes (page -1: nowhere in the document; top in points, NaN: the
+ * page's top), and the `SetOCGState` action its own /A carries ([ocgActionJson], null: none): a
+ * bookmark that switches the document's layers.
+ */
 @Immutable
-data class OutlineItem(val title: String, val page: Int, val top: Float, val children: List<OutlineItem>)
+data class OutlineItem(
+    val title: String,
+    val page: Int,
+    val top: Float,
+    val children: List<OutlineItem>,
+    val ocgActionJson: String? = null,
+)
 
 /**
  * A link's area on its page (points from the top-left), and what it targets: a page in the
@@ -32,6 +42,12 @@ data class Link(
     val viewKind: Int = 0,
     val viewIndex: Int = 0,
     val view: String? = null,
+    /**
+     * A SetOCGState action as JSON ([kind] [SET_OCG_STATE]), for
+     * [Document.applySetOcgState]; [page] is >= 0 when the action chains to a /Next GoTo, or -1
+     * when it switches layers in place without scrolling.
+     */
+    val ocgActionJson: String? = null,
 ) {
     companion object {
         /** READER_LINK_GOTO: a page. */
@@ -40,7 +56,56 @@ data class Link(
         const val URI = 1
         /** READER_LINK_GOTO_3D: a GoTo3DView action. */
         const val GOTO_3D = 2
+        /** READER_LINK_SET_OCG_STATE: a SetOCGState action, [ocgActionJson]. */
+        const val SET_OCG_STATE = 3
     }
+}
+
+/**
+ * One row of the layers panel: a group to switch, or a heading from the file's /Order that only
+ * groups what's under it (a label: no id, no state). [parent] is the row's parent index in the
+ * snapshot, -1 at the top; [radioGroup] is the first radio-button group it belongs to, -1 for
+ * none (turning it on turns its siblings off).
+ */
+@Immutable
+data class LayerRow(
+    val id: Long,
+    val parent: Int,
+    val depth: Int,
+    val flags: Int,
+    val radioGroup: Int,
+    val name: String,
+) {
+    val label get() = flags and Native.LAYER_FLAG_LABEL != 0
+    val visible get() = flags and Native.LAYER_FLAG_VISIBLE != 0
+    /** On in the document's default configuration. */
+    val defaultVisible get() = flags and Native.LAYER_FLAG_DEFAULT_VISIBLE != 0
+    /** /Locked: the panel can't switch it (a link or an outline action still can). */
+    val locked get() = flags and Native.LAYER_FLAG_LOCKED != 0
+    val hasChildren get() = flags and Native.LAYER_FLAG_HAS_CHILDREN != 0
+    val inRadioGroup get() = flags and Native.LAYER_FLAG_RADIO_GROUP != 0
+}
+
+/**
+ * The document's layers at one moment: the panel's rows depth first (parents before their
+ * children) and the state they were read with.
+ */
+@Immutable
+class LayerSnapshot(val rows: List<LayerRow>, val isDefault: Boolean, val generation: Long)
+
+/** What [Document.setLayerVisible] did. */
+enum class LayerToggleResult {
+    /** It moved to the state asked for. */
+    CHANGED,
+
+    /** It was already in the state asked for. */
+    UNCHANGED,
+
+    /** /Locked: the panel can't switch it. */
+    LOCKED,
+
+    /** No group has that id. */
+    NOT_FOUND,
 }
 
 /**

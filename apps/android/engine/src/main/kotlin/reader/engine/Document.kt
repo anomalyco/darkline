@@ -77,17 +77,22 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
             val items = Native.outlineItems(o).order(ByteOrder.nativeOrder())
             val strings = bytes(Native.outlineStrings(o))
             // Depth first with depths: rebuilt into a tree with a stack of open parents.
-            data class Node(val title: String, val page: Int, val top: Float, val depth: Int, val children: MutableList<Node> = ArrayList())
+            data class Node(
+                val title: String, val page: Int, val top: Float, val depth: Int, val ocgActionJson: String?,
+                val children: MutableList<Node> = ArrayList(),
+            )
             val roots = ArrayList<Node>()
             val stack = ArrayList<Node>()
             for (i in 0 until items.capacity() / OUTLINE_ITEM) {
                 val b = i * OUTLINE_ITEM
-                val n = Node(String(strings, items.getInt(b), items.getInt(b + 4), Charsets.UTF_8), items.getInt(b + 8), items.getFloat(b + 12), items.getInt(b + 16))
+                val actionLen = items.getInt(b + 28)
+                val action = if (actionLen > 0) String(strings, items.getInt(b + 24), actionLen, Charsets.UTF_8) else null
+                val n = Node(String(strings, items.getInt(b), items.getInt(b + 4), Charsets.UTF_8), items.getInt(b + 8), items.getFloat(b + 12), items.getInt(b + 16), action)
                 while (stack.isNotEmpty() && stack.last().depth >= n.depth) stack.removeAt(stack.size - 1)
                 (stack.lastOrNull()?.children ?: roots) += n
                 stack += n
             }
-            fun freeze(list: List<Node>): List<OutlineItem> = list.map { OutlineItem(it.title, it.page, it.top, freeze(it.children)) }
+            fun freeze(list: List<Node>): List<OutlineItem> = list.map { OutlineItem(it.title, it.page, it.top, freeze(it.children), it.ocgActionJson) }
             freeze(roots)
         } finally {
             Native.outlineFree(o)
@@ -133,6 +138,63 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         }
     }
 
+    // Layers (crates/ffi/src/layers.rs): the panel's rows and the changes two kinds of caller make.
+
+    /** Whether the document declares layers the panel can show. Cheap: nothing is built. */
+    fun hasLayers(): Boolean = use(false) { Native.documentHasLayers(it) }
+
+    /** Bumped on every change to the layer state: tiles rendered with another are stale. */
+    fun layerGeneration(): Long = use(0L) { Native.documentLayerGeneration(it) }
+
+    /**
+     * The panel's rows, depth first (parents before their children), and the state they were read
+     * with; an empty snapshot for a document without layers, null when the core can't read them.
+     */
+    fun layers(): LayerSnapshot? = use(null) { h ->
+        val state = LongArray(4)
+        val l = Native.layersOpen(h, state)
+        if (l == 0L) return@use null
+        try {
+            val records = Native.layersItems(l) ?: return@use null
+            val buf = ByteBuffer.wrap(records).order(ByteOrder.nativeOrder())
+            val strings = Native.layersStrings(l) ?: ByteArray(0)
+            LayerSnapshot(
+                rows = List(records.size / Native.LAYER_ROW) { i ->
+                    val b = i * Native.LAYER_ROW
+                    LayerRow(
+                        id = buf.getLong(b), parent = buf.getInt(b + 8), depth = buf.getInt(b + 12), flags = buf.getInt(b + 16),
+                        radioGroup = buf.getInt(b + 20),
+                        name = String(strings, buf.getInt(b + 24), buf.getInt(b + 28), Charsets.UTF_8),
+                    )
+                },
+                isDefault = state[2] != 0L,
+                generation = state[3],
+            )
+        } finally {
+            Native.layersFree(l)
+        }
+    }
+
+    /** Turn a layer on or off from the panel: a /Locked group doesn't move (an action still can). */
+    fun setLayerVisible(id: Long, visible: Boolean): LayerToggleResult = use(LayerToggleResult.NOT_FOUND) { h ->
+        when (Native.layerSetVisible(h, id, visible)) {
+            Native.LAYER_TOGGLE_CHANGED -> LayerToggleResult.CHANGED
+            Native.LAYER_TOGGLE_LOCKED -> LayerToggleResult.LOCKED
+            Native.LAYER_TOGGLE_NOT_FOUND -> LayerToggleResult.NOT_FOUND
+            else -> LayerToggleResult.UNCHANGED
+        }
+    }
+
+    /** Back to the document's default layer configuration: whether it moved. */
+    fun resetLayers(): Boolean = use(false) { Native.layersReset(it) }
+
+    /**
+     * Run a `SetOCGState` action as JSON (a [Link.ocgActionJson] or an [OutlineItem.ocgActionJson]):
+     * whether any layer's visibility changed. A /Locked group moves: the action is the document's
+     * own instruction.
+     */
+    fun applySetOcgState(json: String): Boolean = use(false) { Native.layersApplyOcgState(it, json) }
+
     fun links(page: Int): List<Link> = use(emptyList()) { h ->
         val l = Native.linksOpen(h, page)
         if (l == 0L) return@use emptyList()
@@ -143,15 +205,21 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
                 val b = i * LINK
                 val uriLen = items.getInt(b + 28)
                 val viewLen = items.getInt(b + 52)
+                val kind = items.getInt(b + 32)
+                // A layers link's action is JSON where a URI sits; its page is >= 0 only when
+                // the action chains to a /Next GoTo (otherwise -1 so tapping toggles layers in place).
+                val text = if (uriLen > 0) String(strings, items.getInt(b + 24), uriLen, Charsets.UTF_8) else null
                 Link(
                     items.getFloat(b), items.getFloat(b + 4), items.getFloat(b + 8), items.getFloat(b + 12),
-                    items.getInt(b + 16), items.getFloat(b + 20).let { if (it.isNaN()) 0f else it },
-                    if (uriLen > 0) String(strings, items.getInt(b + 24), uriLen, Charsets.UTF_8) else null,
-                    kind = items.getInt(b + 32),
+                    items.getInt(b + 16),
+                    items.getFloat(b + 20).let { if (it.isNaN()) 0f else it },
+                    if (kind == Link.SET_OCG_STATE) null else text,
+                    kind = kind,
                     annot = items.getInt(b + 36),
                     viewKind = items.getInt(b + 40),
                     viewIndex = items.getInt(b + 44),
                     view = if (viewLen > 0) String(strings, items.getInt(b + 48), viewLen, Charsets.UTF_8) else null,
+                    ocgActionJson = if (kind == Link.SET_OCG_STATE) text else null,
                 )
             }
         } finally {
@@ -403,7 +471,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         private const val CHAR = 40 // codepoint, line, quad[8]
         private const val SPAN = 28 // first, count, bbox, rtl
         private const val HIT = 20 // page, start, end, first_rect, rect_count
-        private const val OUTLINE_ITEM = 24 // title_offset, title_len, page, top, depth, open
+        private const val OUTLINE_ITEM = 32 // title_offset, title_len, page, top, depth, open, action_offset, action_len
         private const val LINK = 56 // rect, page, top, uri_offset, uri_len, kind, annot, view_kind, view_index, view_offset, view_len
 
         /** Loads the core's library (its JNI_OnLoad registers the natives): off the main thread, early, so the first open doesn't wait for it. */

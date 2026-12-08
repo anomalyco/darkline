@@ -16,11 +16,13 @@
 mod edit;
 #[cfg(feature = "jni")]
 mod jni;
+mod layers;
 mod media;
 mod memory;
 mod model3d;
 mod scan;
 pub use edit::*;
+pub use layers::*;
 pub use media::*;
 pub use model3d::*;
 pub use scan::*;
@@ -33,7 +35,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 41;
+pub const READER_ABI_VERSION: u32 = 42;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -289,6 +291,8 @@ pub struct ReaderHit {
 
 /// An outline entry, depth first: `depth` 0 at the top. `page` is 0-based, -1 when it goes
 /// nowhere in the document; `top` is the destination's top in page space, NaN when it names none.
+/// An item whose own action is a `SetOCGState` carries the action as JSON into the items' strings
+/// (`action_len` 0: none): tapping it switches the document's layers.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ReaderOutlineItem {
@@ -299,15 +303,26 @@ pub struct ReaderOutlineItem {
     pub depth: u32,
     /// 1 when the file shows it with its children open.
     pub open: u32,
+    /// The item's `SetOCGState` action, UTF-8 into the items' strings.
+    pub action_offset: u32,
+    pub action_len: u32,
 }
+
+// The layout is part of the interface: Kotlin reads these bytes at these offsets.
+const _: () = assert!(std::mem::size_of::<ReaderOutlineItem>() == 32);
+const _: () = assert!(std::mem::align_of::<ReaderOutlineItem>() == 4);
 
 /// What a link's target is (`ReaderLink.kind`).
 ///
 /// A page in this document: `page` 0-based and `top` (NaN when it names none). A URI: `page` -1
-/// and `uri_len` > 0. A `GoTo3DView` action: a 3D annotation and the view it selects.
+/// and `uri_len` > 0. A `GoTo3DView` action: a 3D annotation and the view it selects. A
+/// `SetOCGState` action: the action as JSON (`uri_offset`/`uri_len`, as reader_layers_apply_ocg_state
+/// takes it), and, when the action chains to a page (`/Next` to a `GoTo`), that page in `page` and
+/// `top` too: a tap switches the layers and turns to the page.
 pub const READER_LINK_GOTO: u32 = 0;
 pub const READER_LINK_URI: u32 = 1;
 pub const READER_LINK_GOTO_3D: u32 = 2;
+pub const READER_LINK_SET_OCG_STATE: u32 = 3;
 
 /// The view a `GoTo3DView` link selects (`ReaderLink.view_kind`): the action's `/V`, as
 /// `reader_3d_set_view`'s `kind`.
@@ -330,7 +345,7 @@ pub struct ReaderLink {
     pub top: f32,
     pub uri_offset: u32,
     pub uri_len: u32,
-    /// READER_LINK_GOTO, _URI or _GOTO_3D.
+    /// READER_LINK_GOTO, _URI, _GOTO_3D or _SET_OCG_STATE.
     pub kind: u32,
     /// A 3D target's place in its page's `/Annots` (-1 when `/TA` didn't resolve).
     pub annot: i32,
@@ -1097,7 +1112,17 @@ pub unsafe extern "C" fn reader_outline_open(document: *const ReaderDocument, ou
             .map(|(depth, it)| {
                 let (title_offset, title_len) = (strings.len() as u32, it.title.len() as u32);
                 strings.extend_from_slice(it.title.as_bytes());
-                ReaderOutlineItem { title_offset, title_len, page: it.page.map_or(-1, |p| p as i32), top: it.top.unwrap_or(f32::NAN), depth: depth as u32, open: it.open as u32 }
+                // An item's own SetOCGState action, for a bookmark that switches layers.
+                let (action_offset, action_len) = match &it.action {
+                    Some(reader_core::LinkTarget::SetOcgState(action)) => {
+                        let json = layers::action_json(action);
+                        let (offset, len) = (strings.len() as u32, json.len() as u32);
+                        strings.extend_from_slice(json.as_bytes());
+                        (offset, len)
+                    }
+                    _ => (strings.len() as u32, 0),
+                };
+                ReaderOutlineItem { title_offset, title_len, page: it.page.map_or(-1, |p| p as i32), top: it.top.unwrap_or(f32::NAN), depth: depth as u32, open: it.open as u32, action_offset, action_len }
             })
             .collect();
         unsafe { out(outline, Box::into_raw(Box::new(ReaderOutline { items, strings }))) }
@@ -1311,9 +1336,22 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
                             V::Direct(_) => READER_LINK_3D_VIEW_DEFAULT,
                         };
                     }
+                    reader_core::LinkTarget::SetOcgState(action) => {
+                        // The action as JSON in the strings, and the page it chains to (a
+                        // `/Next` `GoTo`) so a tap both switches the layers and turns there.
+                        link.kind = READER_LINK_SET_OCG_STATE;
+                        let json = layers::action_json(action);
+                        link.uri_offset = strings.len() as u32;
+                        link.uri_len = json.len() as u32;
+                        strings.extend_from_slice(json.as_bytes());
+                        if let Some(reader_core::LinkTarget::Page { page, top }) = l.next.iter().find(|t| matches!(t, reader_core::LinkTarget::Page { .. })) {
+                            link.page = *page as i32;
+                            link.top = top.unwrap_or(f32::NAN);
+                        }
+                    }
                     // Media targets reach the apps through reader_page_media, not this struct; a
                     // remote file or a named action has no place in the link ABI yet.
-                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::GoToR { .. } | reader_core::LinkTarget::Named(_) | reader_core::LinkTarget::SetOcgState(_) => return None,
+                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::GoToR { .. } | reader_core::LinkTarget::Named(_) => return None,
                 }
                 Some(link)
             })
