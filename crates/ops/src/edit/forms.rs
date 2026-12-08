@@ -41,6 +41,9 @@ pub struct Widget {
     pub rect: [f64; 4],
     /// The on-state this widget sets (check boxes, radio buttons).
     pub on: Option<String>,
+    /// Not editable: the field's `/Ff` bit 1, or the widget's own (a widget can be locked while the
+    /// rest of its field isn't). Tab skips it, and the apps don't type in or toggle it.
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -158,7 +161,9 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &HashMap<Ref, usize>, seen
         Some(b"Ch") => Kind::List { multi: ff & (1 << 21) != 0 },
         _ => Kind::Other,
     };
-    let v = inherited(d, r, b"V");
+    // A field with no /V is at its /DV (ISO 32000-1 §12.7.3.1: the value before the user changes
+    // it); an /V there, even an empty string, is the value someone gave it.
+    let v = inherited(d, r, b"V").or_else(|| inherited(d, r, b"DV"));
     let value = match &kind {
         Kind::Check | Kind::Radio => Value::On(v.and_then(|v| v.as_name().map(|n| String::from_utf8_lossy(n).into_owned())).filter(|n| n != "Off")),
         Kind::Combo { .. } | Kind::List { .. } => Value::Choice(match v {
@@ -188,14 +193,19 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &HashMap<Ref, usize>, seen
                 None => user,
             };
             let on = matches!(kind, Kind::Check | Kind::Radio).then(|| on_state(d, &wd).unwrap_or_else(|| "Yes".into()));
-            Some(Widget { annot: w, page, rect, on })
+            // The annotation's own /F ReadOnly (bit 7) is ignored for widgets (Table 165): a
+            // widget's /Ff bit 1 is the flag that counts, beside the field's.
+            let own_ff = d.dget(&wd, b"Ff").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
+            let read_only = ff & 1 != 0 || own_ff & 1 != 0;
+            Some(Widget { annot: w, page, rect, on, read_only })
         })
         .collect();
     out.push(FormField { field: r, name: inh.name, label: dict.get(b"TU").and_then(|t| text_of(d, t)), kind, value, options, read_only: ff & 1 != 0, widgets });
 }
 
 /// The order Tab goes through the fields' widgets: page by page, each page's annotation order
-/// (radio groups once, at their first button). Read-only fields and push buttons are skipped.
+/// (radio groups once, at their first button). Read-only fields, read-only widgets and push
+/// buttons are skipped.
 pub fn tab_order(fields: &[FormField]) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (fi, f) in fields.iter().enumerate() {
@@ -203,10 +213,13 @@ pub fn tab_order(fields: &[FormField]) -> Vec<(usize, usize)> {
             continue;
         }
         for (wi, w) in f.widgets.iter().enumerate() {
-            if f.kind == Kind::Radio && wi > 0 {
-                break;
+            if w.read_only {
+                continue;
             }
             order.push((w.page.unwrap_or(usize::MAX), order.len(), fi, wi));
+            if f.kind == Kind::Radio {
+                break;
+            }
         }
     }
     order.sort_by_key(|o| (o.0, o.1));
@@ -259,18 +272,21 @@ pub(crate) struct Look {
     pub rotate: i64,
 }
 
-/// A widget's look, from its own dictionary and the field's (and the form's `/DA` and `/Q`).
-pub(crate) fn look_of(d: &EditDoc, af: &Dict, field: Ref, wd: &Dict) -> Look {
+/// A widget's look, from its own dictionary and the field's (and the form's `/DA` and `/Q`). A
+/// widget's own `/DA` and `/Q` win over its field's: one field's widgets may be set at different
+/// sizes (a form made by another tool puts them there), and each shows its text at its own.
+pub(crate) fn look_of(d: &EditDoc, af: &Dict, field: Ref, w: Ref) -> Look {
+    let wd = d.get_dict(w).unwrap_or_default();
     let mk = |key: &[u8]| -> Option<Obj> {
         let in_dict = |dict: &Dict| d.dget(dict, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, key)));
-        in_dict(wd).or_else(|| d.get_dict(field).and_then(|fd| in_dict(&fd)))
+        in_dict(&wd).or_else(|| d.get_dict(field).and_then(|fd| in_dict(&fd)))
     };
     let bg = mk(b"BG").and_then(|o| color_arr(d, &o));
     let bc = mk(b"BC").and_then(|o| color_arr(d, &o));
     let bs_w = |dict: &Dict| d.dget(dict, b"BS").and_then(|b| b.as_dict().and_then(|bd| d.dget(bd, b"W"))).and_then(|w| w.as_f64());
-    let bw = bs_w(wd).or_else(|| d.get_dict(field).and_then(|fd| bs_w(&fd))).unwrap_or(1.0).clamp(0.0, 24.0);
-    let da = parse_da(&inherited(d, field, b"DA").or_else(|| d.dget(wd, b"DA")).or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
-    let align = inherited(d, field, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
+    let bw = bs_w(&wd).or_else(|| d.get_dict(field).and_then(|fd| bs_w(&fd))).unwrap_or(1.0).clamp(0.0, 24.0);
+    let da = parse_da(&inherited(d, w, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
+    let align = inherited(d, w, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
     let rotate = mk(b"R").and_then(|r| r.as_f64()).unwrap_or(0.0) as i64;
     Look { bg, bc, bw, color: rgb(&da.color), align: align.clamp(0, 2), rotate: rotate.rem_euclid(360) / 90 * 90 }
 }
@@ -783,7 +799,9 @@ fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
             field.set("V", Obj::name(on.as_deref().unwrap_or("Off").as_bytes()));
         }
         (Kind::Text { .. }, Value::Text(t)) => {
-            if t.is_empty() {
+            // Cleared, a field with a /DV gets an empty /V: dropping /V would leave the field
+            // showing its default as its value, which isn't what clearing it means.
+            if t.is_empty() && inherited(d, f.field, b"DV").is_none() {
                 field.remove(b"V");
             } else {
                 field.set("V", Obj::Str(encode_text(t)));
@@ -791,8 +809,11 @@ fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
         }
         (Kind::Combo { .. } | Kind::List { .. }, Value::Choice(c)) => {
             match c.as_slice() {
-                [] => {
+                [] if inherited(d, f.field, b"DV").is_none() => {
                     field.remove(b"V");
+                }
+                [] => {
+                    field.set("V", Obj::Str(encode_text("")));
                 }
                 [one] => field.set("V", Obj::Str(encode_text(one))),
                 many => field.set("V", Obj::Array(many.iter().map(|x| Obj::Str(encode_text(x))).collect())),
@@ -823,28 +844,28 @@ pub struct TextLook {
     pub turn: i32,
 }
 
-/// A text field's look (`TextLook`) on widget `w`.
-pub fn text_look(d: &EditDoc, f: &FormField, w: &Widget) -> TextLook {
+/// A text widget's look (`TextLook`).
+pub fn text_look(d: &EditDoc, w: &Widget) -> TextLook {
     let af = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()).unwrap_or_default();
-    let da = parse_da(&inherited(d, f.field, b"DA").or_else(|| inherited(d, w.annot, b"DA")).or_else(|| d.dget(&af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
-    let align = inherited(d, f.field, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(&af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
+    let da = parse_da(&inherited(d, w.annot, b"DA").or_else(|| d.dget(&af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
+    let align = inherited(d, w.annot, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(&af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
     let mk = d.get_dict(w.annot).and_then(|wd| d.dget(&wd, b"MK")).and_then(|mk| mk.as_dict().and_then(|m| d.dget(m, b"R")).and_then(|r| r.as_f64())).unwrap_or(0.0) as i32;
     let rotate = w.page.and_then(|p| d.page(p).ok()).map_or(0, |pr| super::PageGeom::of(d, pr).rotate);
     TextLook { size: da.size.max(0.0), align: align.clamp(0, 2), color: rgb(&da.color), turn: (rotate - mk).rem_euclid(360) / 90 * 90 }
 }
 
 /// The size in points text widget `w` of field `f` shows `text` at, as its appearance sets it: the
-/// field's `/DA` size, else fitted to the box (`fit`, with the field's font). What every app types
-/// over a field at, so the text keeps its size as it's committed.
+/// widget's `/DA` size, else its field's, else fitted to the box (`fit`, with the field's font).
+/// What every app types over a widget at, so the text keeps its size as it's committed.
 pub fn text_size(d: &EditDoc, f: &FormField, w: &Widget, text: &str) -> f64 {
     let af = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()).unwrap_or_default();
-    let da = parse_da(&inherited(d, f.field, b"DA").or_else(|| inherited(d, w.annot, b"DA")).or_else(|| d.dget(&af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
+    let da = parse_da(&inherited(d, w.annot, b"DA").or_else(|| d.dget(&af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
     if da.size > 0.0 {
         return da.size;
     }
     // The appearance's box, as `appear` takes it: the widget's, turned with it (/MK /R).
     let wd = d.get_dict(w.annot).unwrap_or_default();
-    let look = look_of(d, &af, f.field, &wd);
+    let look = look_of(d, &af, f.field, w.annot);
     let user = wd.get(b"Rect").and_then(|r| rect_of(d, r)).unwrap_or(w.rect);
     let turn = look.rotate;
     let (mut bw, mut bh) = (user[2] - user[0], user[3] - user[1]);
@@ -874,7 +895,7 @@ pub(crate) fn rgb(ops: &str) -> [f64; 3] {
 fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, force: bool) -> Result<()> {
     let mut wd = d.get_dict(w.annot).ok_or_else(|| invalid("widget object missing"))?;
     let user = wd.get(b"Rect").and_then(|r| rect_of(d, r)).unwrap_or([0.0; 4]);
-    let look = look_of(d, af, f.field, &wd);
+    let look = look_of(d, af, f.field, w.annot);
     // The appearance's box: the widget's, turned with it (/MK /R).
     let (mut bw, mut bh) = (user[2] - user[0], user[3] - user[1]);
     if look.rotate.rem_euclid(180) == 90 {
@@ -892,7 +913,7 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
             wd.set("AS", Obj::name(if on.as_deref() == Some(mine.as_str()) { mine.as_bytes() } else { b"Off" }));
         }
         (Kind::Text { .. } | Kind::Combo { .. } | Kind::List { .. }, _) => {
-            let da = parse_da(&inherited(d, f.field, b"DA").or_else(|| d.dget(&wd, b"DA")).or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
+            let da = parse_da(&inherited(d, w.annot, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
             let font = font_for(d, af, f.field, &da);
             let shown = match v {
                 Value::Text(t) => t.clone(),
@@ -929,7 +950,7 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
         }
         (Kind::Other, _) => {
             // Push buttons draw their caption; signature fields a faint line to sign on.
-            let da = parse_da(&inherited(d, f.field, b"DA").or_else(|| d.dget(&wd, b"DA")).or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
+            let da = parse_da(&inherited(d, w.annot, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
             let font = font_for(d, af, f.field, &da);
             let caption = d.dget(&wd, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, b"CA"))).and_then(|c| text_of(d, &c)).unwrap_or_default();
             let (encode, widths) = (|c: char| code(&font, c), |c: u8| font.widths[c as usize]);
@@ -960,8 +981,9 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
 }
 
 /// Draw every field that has a value but no appearance for it (text and choice fields without
-/// `/AP /N`; check boxes without an appearance for their state), as printing needs. A form that
-/// says `/NeedAppearances true` declares its text and choice appearances stale: those are all
+/// `/AP /N`; check boxes without an appearance for their state), as printing needs. A field with
+/// no `/V` is at its `/DV`, drawn like a value: the default value shows if nothing is set. A form
+/// that says `/NeedAppearances true` declares its text and choice appearances stale: those are all
 /// drawn again. Returns how many widgets were drawn.
 pub fn ensure_appearances(d: &mut EditDoc) -> Result<usize> {
     let Some(af) = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()) else { return Ok(0) };

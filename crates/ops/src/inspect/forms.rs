@@ -82,6 +82,9 @@ pub struct Widget {
     /// The on-state this widget sets (check boxes and radio buttons).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_state: Option<String>,
+    /// The widget's own `/Ff` bit 1 (a field's own read-only flag is the field's).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
@@ -292,7 +295,13 @@ impl Inspector {
                         (None, Some(r)) => r.map(crate::util::r2),
                         _ => [0.0; 4],
                     };
-                    Widget { page: page.map(|p| p + 1), rect, on_state: if kind == "checkbox" || kind == "radio" { on_state(w) } else { None }, id: w.obj_id().map(id_str) }
+                    Widget {
+                        page: page.map(|p| p + 1),
+                        rect,
+                        on_state: if kind == "checkbox" || kind == "radio" { on_state(w) } else { None },
+                        read_only: w.get::<i32>(b"Ff").unwrap_or(0) & 1 != 0,
+                        id: w.obj_id().map(id_str),
+                    }
                 })
                 .collect(),
             value,

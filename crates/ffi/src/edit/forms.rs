@@ -115,7 +115,7 @@ pub unsafe extern "C" fn reader_edit_form_fields(edit: *const ReaderEdit, page: 
             };
             let all = s.fields();
             for f in all.iter() {
-                let (kind, mut flags, max_len) = match &f.kind {
+                let (kind, flags, max_len) = match &f.kind {
                     Kind::Text { multiline, password, comb, max_len } => {
                         (READER_FIELD_TEXT, if *multiline { READER_FIELD_MULTILINE } else { 0 } | if *password { READER_FIELD_PASSWORD } else { 0 } | if *comb { READER_FIELD_COMB } else { 0 }, max_len.unwrap_or(0) as u32)
                     }
@@ -126,10 +126,10 @@ pub unsafe extern "C" fn reader_edit_form_fields(edit: *const ReaderEdit, page: 
                     Kind::Other if field_type(&s.doc, f.field).as_deref() == Some(b"Sig") => (READER_FIELD_SIGNATURE, 0, 0),
                     Kind::Other => (READER_FIELD_OTHER, 0, 0),
                 };
-                if f.read_only {
-                    flags |= READER_FIELD_READ_ONLY;
-                }
                 for w in f.widgets.iter().filter(|w| w.page == Some(page)) {
+                    // A widget can be locked on its own (/Ff bit 1 on its dictionary) while the
+                    // rest of its field isn't: each record says whether this one takes input.
+                    let flags = if f.read_only || w.read_only { flags | READER_FIELD_READ_ONLY } else { flags };
                     let (name_offset, name_len) = put(&f.name);
                     let (label_offset, label_len) = put(f.label.as_deref().unwrap_or(""));
                     let text = match &f.value {
@@ -146,7 +146,7 @@ pub unsafe extern "C" fn reader_edit_form_fields(edit: *const ReaderEdit, page: 
                         options.push(ReaderFieldOption { export_offset, export_len, text_offset, text_len, selected });
                     }
                     let r = w.rect;
-                    let look = (kind == READER_FIELD_TEXT).then(|| fm::text_look(&s.doc, f, w));
+                    let look = (kind == READER_FIELD_TEXT).then(|| fm::text_look(&s.doc, w));
                     items.push(ReaderField {
                         id: id_of(f.field),
                         widget: id_of(w.annot),
@@ -289,6 +289,9 @@ pub unsafe extern "C" fn reader_edit_set_field_bool(edit: *mut ReaderEdit, widge
                 return Err(bad(&format!("{} isn't a check box or a radio button", f.name)));
             }
             let w = f.widgets.iter().find(|w| id_of(w.annot) == widget).expect("found above");
+            if w.read_only {
+                return Err(bad(&format!("{} is read-only", f.name)));
+            }
             let v = if on != 0 { Value::On(Some(w.on.clone().ok_or_else(|| bad("that widget has no on state"))?)) } else { Value::On(None) };
             Ok((f.field, v))
         })

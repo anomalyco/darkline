@@ -47,6 +47,12 @@ fn fillable(f: &FormField) -> bool {
     !f.read_only && f.kind != Kind::Other
 }
 
+/// Widget `wi` of field `fi` takes input: its field is filled here, and the widget itself isn't
+/// locked (a widget's own `/Ff` bit 1 leaves its field's other widgets editable).
+fn editable(s: &App, fi: usize, wi: usize) -> bool {
+    field(s, fi).is_some_and(|f| fillable(f) && f.widgets.get(wi).is_some_and(|w| !w.read_only))
+}
+
 fn focused(s: &App) -> Option<(usize, usize)> {
     in_view(s, s.edit.fm.focus)
 }
@@ -97,7 +103,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             continue;
         }
         for (wi, w) in f.widgets.iter().enumerate() {
-            if w.page != Some(i) {
+            if w.page != Some(i) || w.read_only {
                 continue;
             }
             let r = w.rect;
@@ -204,6 +210,9 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
 // ---- Acting ----
 
 fn press(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
+    if !editable(s, fi, wi) {
+        return;
+    }
     if focused(s).is_some_and(|f| f != (fi, wi)) {
         commit(s);
     }
@@ -213,6 +222,9 @@ fn press(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
 
 /// Focus widget `wi` of field `fi`: a text field takes its value to type over.
 fn focus(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
+    if !editable(s, fi, wi) {
+        return;
+    }
     let Some(tab) = s.tab() else { return };
     let id = tab.id;
     let Some(f) = tab.edit.fields.get(fi) else { return };
