@@ -669,4 +669,15 @@
     <string name="layer_locked">Bloccato dal documento</string>
     <string name="layer_unnamed">Livello %1$s</string>
     <string name="layer_radio_group">In questo gruppo può essere mostrato un solo livello alla volta</string>
+    <string name="present">Presenta</string>
+    <string name="exit_presentation">Esci dalla presentazione</string>
+    <string name="previous_slide">Diapositiva precedente</string>
+    <string name="next_slide">Diapositiva successiva</string>
+    <string name="pause_auto_advance">Metti in pausa l’avanzamento automatico</string>
+    <string name="resume_auto_advance">Riprendi l’avanzamento automatico</string>
+    <string name="fullscreen_notice">La presentazione è in corso. Tocca Fine per uscire.</string>
+    <string name="gotor_sandboxed_title">Trova %1$s</string>
+    <string name="gotor_sandboxed_body">Questo documento rimanda a un altro PDF che non è aperto. Scegli il file per aprirlo.</string>
+    <string name="gotor_sandboxed_pick">Scegli file…</string>
+    <string name="gotor_blocked">Impossibile aprire %1$s.</string>
 </resources>

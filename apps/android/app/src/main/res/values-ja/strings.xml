@@ -625,4 +625,15 @@
     <string name="layer_locked">書類によりロック</string>
     <string name="layer_unnamed">レイヤー %1$s</string>
     <string name="layer_radio_group">このグループで表示できるレイヤーは一度に1つだけです</string>
+    <string name="present">プレゼンを開始</string>
+    <string name="exit_presentation">プレゼンを終了</string>
+    <string name="previous_slide">前のスライド</string>
+    <string name="next_slide">次のスライド</string>
+    <string name="pause_auto_advance">自動送りを一時停止</string>
+    <string name="resume_auto_advance">自動送りを再開</string>
+    <string name="fullscreen_notice">プレゼン中です。終了するには「完了」をタップしてください。</string>
+    <string name="gotor_sandboxed_title">%1$sを探す</string>
+    <string name="gotor_sandboxed_body">この書類は開かれていない別の PDF を指しています。開くファイルを選んでください。</string>
+    <string name="gotor_sandboxed_pick">ファイルを選択…</string>
+    <string name="gotor_blocked">%1$sを開けませんでした。</string>
 </resources>

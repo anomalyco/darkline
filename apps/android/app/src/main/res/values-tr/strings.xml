@@ -647,4 +647,15 @@
     <string name="layer_locked">Belge tarafından kilitli</string>
     <string name="layer_unnamed">Katman %1$s</string>
     <string name="layer_radio_group">Bu grupta aynı anda yalnızca bir katman gösterilebilir</string>
+    <string name="present">Sun</string>
+    <string name="exit_presentation">Sunumdan çık</string>
+    <string name="previous_slide">Önceki slayt</string>
+    <string name="next_slide">Sonraki slayt</string>
+    <string name="pause_auto_advance">Otomatik geçişi duraklat</string>
+    <string name="resume_auto_advance">Otomatik geçişi sürdür</string>
+    <string name="fullscreen_notice">Sunum sürüyor. Çıkmak için Bitti’ye dokunun.</string>
+    <string name="gotor_sandboxed_title">%1$s bul</string>
+    <string name="gotor_sandboxed_body">Bu belge açık olmayan başka bir PDF’ye bağlanıyor. Açmak için dosyayı seçin.</string>
+    <string name="gotor_sandboxed_pick">Dosya seç…</string>
+    <string name="gotor_blocked">%1$s açılamadı.</string>
 </resources>

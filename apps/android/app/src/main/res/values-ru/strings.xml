@@ -691,4 +691,15 @@
     <string name="layer_locked">Заблокирован документом</string>
     <string name="layer_unnamed">Слой %1$s</string>
     <string name="layer_radio_group">В этой группе можно показывать только один слой за раз</string>
+    <string name="present">Показ</string>
+    <string name="exit_presentation">Выйти из показа</string>
+    <string name="previous_slide">Предыдущий слайд</string>
+    <string name="next_slide">Следующий слайд</string>
+    <string name="pause_auto_advance">Приостановить автопереход</string>
+    <string name="resume_auto_advance">Продолжить автопереход</string>
+    <string name="fullscreen_notice">Показ идёт. Нажмите «Готово», чтобы выйти.</string>
+    <string name="gotor_sandboxed_title">Найти %1$s</string>
+    <string name="gotor_sandboxed_body">Этот документ ссылается на другой PDF, который не открыт. Выберите файл, чтобы открыть его.</string>
+    <string name="gotor_sandboxed_pick">Выбрать файл…</string>
+    <string name="gotor_blocked">Не удалось открыть %1$s.</string>
 </resources>

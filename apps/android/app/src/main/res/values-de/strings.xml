@@ -647,4 +647,15 @@
     <string name="layer_locked">Vom Dokument gesperrt</string>
     <string name="layer_unnamed">Ebene %1$s</string>
     <string name="layer_radio_group">In dieser Gruppe kann immer nur eine Ebene sichtbar sein</string>
+    <string name="present">Präsentieren</string>
+    <string name="exit_presentation">Präsentation beenden</string>
+    <string name="previous_slide">Vorherige Folie</string>
+    <string name="next_slide">Nächste Folie</string>
+    <string name="pause_auto_advance">Automatischen Wechsel pausieren</string>
+    <string name="resume_auto_advance">Automatischen Wechsel fortsetzen</string>
+    <string name="fullscreen_notice">Die Präsentation läuft. Tippe auf „Fertig“, um sie zu beenden.</string>
+    <string name="gotor_sandboxed_title">%1$s suchen</string>
+    <string name="gotor_sandboxed_body">Dieses Dokument verweist auf ein anderes PDF, das nicht geöffnet ist. Wähle die Datei, um sie zu öffnen.</string>
+    <string name="gotor_sandboxed_pick">Datei wählen …</string>
+    <string name="gotor_blocked">%1$s konnte nicht geöffnet werden.</string>
 </resources>

@@ -261,7 +261,7 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
                 tx.focus_when_shown(crate::scene3d::view::VIEW, false);
                 return;
             }
-            if click && d.clicks <= 1 && (crate::media::click(s, p, [pt.x, pt.y]) || crate::edit::markup::click(s, p, [pt.x as f64, pt.y as f64]) || crate::nav::follow(s, d.x, d.y)) {
+            if click && d.clicks <= 1 && (crate::media::click(s, p, [pt.x, pt.y]) || crate::edit::markup::click(s, p, [pt.x as f64, pt.y as f64]) || crate::nav::follow(s, tx, d.x, d.y)) {
                 return;
             }
             offer_primary(s, tx);

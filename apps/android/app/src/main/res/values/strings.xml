@@ -1227,4 +1227,26 @@
     <string name="layer_unnamed">Layer %1$s</string>
     <!-- Both apps, a radio-button layer's hint: its group shows one at a time. -->
     <string name="layer_radio_group">Only one layer in this group can be shown at a time</string>
+    <!-- Both apps, the button that shows the document full screen, one page at a time. -->
+    <string name="present">Present</string>
+    <!-- Both apps, the button that leaves presentation. -->
+    <string name="exit_presentation">Exit presentation</string>
+    <!-- Both apps, the button that goes to the page before. -->
+    <string name="previous_slide">Previous slide</string>
+    <!-- Both apps, the button that goes to the next page. -->
+    <string name="next_slide">Next slide</string>
+    <!-- Both apps, the button that stops the page's automatic advance (/Dur). -->
+    <string name="pause_auto_advance">Pause auto-advance</string>
+    <!-- Both apps, the same button once automatic advance is paused. -->
+    <string name="resume_auto_advance">Resume auto-advance</string>
+    <!-- Both apps, a notice over the first presentation of a document. -->
+    <string name="fullscreen_notice">You’re presenting. Tap Done to leave.</string>
+    <!-- Both apps, the file picker's title for a document link matched by name; $name is its file name. -->
+    <string name="gotor_sandboxed_title">Find %1$s</string>
+    <!-- Both apps, why the picker opens. -->
+    <string name="gotor_sandboxed_body">This document links to another PDF that isn’t open. Choose the file to open it.</string>
+    <!-- Both apps, the picker's button. -->
+    <string name="gotor_sandboxed_pick">Choose file…</string>
+    <!-- Both apps, a pill: a document link's name is refused. -->
+    <string name="gotor_blocked">Couldn’t open %1$s.</string>
 </resources>

@@ -625,4 +625,15 @@
     <string name="layer_locked">문서에서 잠김</string>
     <string name="layer_unnamed">레이어 %1$s</string>
     <string name="layer_radio_group">이 그룹에서는 한 번에 하나의 레이어만 표시할 수 있습니다</string>
+    <string name="present">프레젠테이션 시작</string>
+    <string name="exit_presentation">프레젠테이션 종료</string>
+    <string name="previous_slide">이전 슬라이드</string>
+    <string name="next_slide">다음 슬라이드</string>
+    <string name="pause_auto_advance">자동 넘김 일시정지</string>
+    <string name="resume_auto_advance">자동 넘김 다시 시작</string>
+    <string name="fullscreen_notice">프레젠테이션 중입니다. 나가려면 완료를 탭하세요.</string>
+    <string name="gotor_sandboxed_title">%1$s 찾기</string>
+    <string name="gotor_sandboxed_body">이 문서가 열려 있지 않은 다른 PDF를 가리킵니다. 열 파일을 선택하세요.</string>
+    <string name="gotor_sandboxed_pick">파일 선택…</string>
+    <string name="gotor_blocked">%1$s 파일을 열지 못했습니다.</string>
 </resources>

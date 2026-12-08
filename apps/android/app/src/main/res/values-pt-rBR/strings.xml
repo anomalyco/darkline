@@ -669,4 +669,15 @@
     <string name="layer_locked">Bloqueada pelo documento</string>
     <string name="layer_unnamed">Camada %1$s</string>
     <string name="layer_radio_group">Apenas uma camada deste grupo pode ser mostrada por vez</string>
+    <string name="present">Apresentar</string>
+    <string name="exit_presentation">Sair da apresentação</string>
+    <string name="previous_slide">Slide anterior</string>
+    <string name="next_slide">Próximo slide</string>
+    <string name="pause_auto_advance">Pausar o avanço automático</string>
+    <string name="resume_auto_advance">Retomar o avanço automático</string>
+    <string name="fullscreen_notice">A apresentação está em andamento. Toque em Concluído para sair.</string>
+    <string name="gotor_sandboxed_title">Localizar %1$s</string>
+    <string name="gotor_sandboxed_body">Este documento aponta para outro PDF que não está aberto. Escolha o arquivo para abri-lo.</string>
+    <string name="gotor_sandboxed_pick">Escolher arquivo…</string>
+    <string name="gotor_blocked">Não foi possível abrir %1$s.</string>
 </resources>

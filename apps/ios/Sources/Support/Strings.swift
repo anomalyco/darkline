@@ -1505,4 +1505,30 @@ enum Strings {
     }
     /// Both apps, a radio-button layer's hint: its group shows one at a time.
     static var layerRadioGroup: String { NSLocalizedString("mobile-layer-radio-group", comment: "") }
+    /// Both apps, the button that shows the document full screen, one page at a time.
+    static var present: String { NSLocalizedString("mobile-present", comment: "") }
+    /// Both apps, the button that leaves presentation.
+    static var exitPresentation: String { NSLocalizedString("mobile-exit-presentation", comment: "") }
+    /// Both apps, the button that goes to the page before.
+    static var previousSlide: String { NSLocalizedString("mobile-previous-slide", comment: "") }
+    /// Both apps, the button that goes to the next page.
+    static var nextSlide: String { NSLocalizedString("mobile-next-slide", comment: "") }
+    /// Both apps, the button that stops the page's automatic advance (/Dur).
+    static var pauseAutoAdvance: String { NSLocalizedString("mobile-pause-auto-advance", comment: "") }
+    /// Both apps, the same button once automatic advance is paused.
+    static var resumeAutoAdvance: String { NSLocalizedString("mobile-resume-auto-advance", comment: "") }
+    /// Both apps, a notice over the first presentation of a document.
+    static var fullscreenNotice: String { NSLocalizedString("mobile-fullscreen-notice", comment: "") }
+    /// Both apps, the file picker's title for a document link matched by name; $name is its file name.
+    static func gotorSandboxedTitle(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-gotor-sandboxed-title", comment: ""), locale: locale, name)
+    }
+    /// Both apps, why the picker opens.
+    static var gotorSandboxedBody: String { NSLocalizedString("mobile-gotor-sandboxed-body", comment: "") }
+    /// Both apps, the picker's button.
+    static var gotorSandboxedPick: String { NSLocalizedString("mobile-gotor-sandboxed-pick", comment: "") }
+    /// Both apps, a pill: a document link's name is refused.
+    static func gotorBlocked(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-gotor-blocked", comment: ""), locale: locale, name)
+    }
 }

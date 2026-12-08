@@ -625,4 +625,15 @@
     <string name="layer_locked">已由文档锁定</string>
     <string name="layer_unnamed">图层 %1$s</string>
     <string name="layer_radio_group">此组中一次只能显示一个图层</string>
+    <string name="present">开始演示</string>
+    <string name="exit_presentation">退出演示</string>
+    <string name="previous_slide">上一张幻灯片</string>
+    <string name="next_slide">下一张幻灯片</string>
+    <string name="pause_auto_advance">暂停自动换页</string>
+    <string name="resume_auto_advance">继续自动换页</string>
+    <string name="fullscreen_notice">演示正在进行。点按“完成”退出。</string>
+    <string name="gotor_sandboxed_title">查找 %1$s</string>
+    <string name="gotor_sandboxed_body">本文稿链接到另一个尚未打开的 PDF。请选择要打开的文件。</string>
+    <string name="gotor_sandboxed_pick">选择文件…</string>
+    <string name="gotor_blocked">无法打开 %1$s。</string>
 </resources>

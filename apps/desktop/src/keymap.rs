@@ -85,6 +85,8 @@ pub enum Scope {
     Selection,
     Tool,
     Reading,
+    /// Presenting the document (src/present.rs): its pages' keys, and Esc to leave.
+    Presentation,
     /// A video or sound playing.
     Media,
     Document,
@@ -92,7 +94,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 11] = [Scope::Global, Scope::Document, Scope::Media, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Scene3D, Scope::Field, Scope::Menu, Scope::Modal];
+    pub const ALL: [Scope; 12] = [Scope::Global, Scope::Document, Scope::Media, Scope::Presentation, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Scene3D, Scope::Field, Scope::Menu, Scope::Modal];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -105,6 +107,7 @@ impl Scope {
             Scope::Tool => t::scope_tool(),
             Scope::Reading => t::reading_mode(),
             Scope::Media => t::scope_media(),
+            Scope::Presentation => t::scope_presentation(),
             Scope::Document => t::scope_document(),
             Scope::Global => t::scope_global(),
         }
@@ -148,6 +151,8 @@ pub enum Layer {
     Scan,
     ReadingNote,
     Reading,
+    /// Presenting the document (src/present.rs): its pages' keys, and Esc to leave.
+    Presentation,
     /// A video or sound playing: its keys while focus is on it (one Tab stop) or nowhere, and
     /// Esc wherever focus is while it has a window of its own.
     Media,
@@ -160,11 +165,11 @@ pub enum Layer {
 /// The stack's order, top first. Pages selected and a text selection sit under the tools, so ⌫
 /// with a redaction tool takes back its mark rather than deleting the pages selected in the
 /// sidebar (the thumbnails with the keyboard on them come first).
-const ORDER: [Layer; 31] = {
+const ORDER: [Layer; 32] = {
     use Layer::*;
     [
         Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Customize, Scene3D, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Picked, Thumbnails, Outline, Crop, Sign, Markup, SplitChooser, Scan,
-        PagesSelected, TextSelection, ReadingNote, Reading, Media, Grid, Document, Global,
+        PagesSelected, TextSelection, ReadingNote, Reading, Presentation, Media, Grid, Document, Global,
     ]
 };
 
@@ -191,6 +196,7 @@ impl Layer {
             Crop | Sign | Markup | SplitChooser | Scan => Scope::Tool,
             ReadingNote | Reading => Scope::Reading,
             Media => Scope::Media,
+            Presentation => Scope::Presentation,
             Grid | Document => Scope::Document,
             Global => Scope::Global,
         }
@@ -289,6 +295,7 @@ impl Layer {
             ReadingNote => crate::reading::active(s) && tab.is_some_and(|t| t.reading.note.is_some()),
             Reading => crate::reading::active(s),
             Media => crate::media::keys_open(s, tx),
+            Presentation => crate::present::is_active(s),
             Grid => crate::arrange::grid(s),
             Document => tab.is_some_and(|t| t.doc.is_some()),
             Global => true,
@@ -353,6 +360,8 @@ impl Layer {
                 }
             }
             Reading => crate::nav::jump(s, crate::reading::to_page),
+            // Esc leaves presentation, full screen and all.
+            Presentation => crate::present::exit(s, tx),
             // Full screen goes back, then the panel goes back on the page, then the clip stops
             // and its poster and focus come back; nothing of the media's open, Esc goes on.
             Media if crate::media::escape(s, tx) => {}

@@ -60,6 +60,8 @@ pub mod ocr_models;
 pub mod outline;
 pub mod own_menu;
 pub mod palette;
+// Presenting: full screen, one page at a time (src/present.rs).
+pub mod present;
 // The browser build's page: its service worker and launch queue (assets/web/pwa.js).
 #[cfg(target_arch = "wasm32")]
 pub mod pwa;

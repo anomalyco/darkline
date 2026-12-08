@@ -141,6 +141,11 @@ fn has_document(s: &App) -> bool {
     s.tab().is_some_and(|t| t.doc.is_some())
 }
 
+/// Presenting shows the document's pages: there must be at least one.
+fn presentable(s: &App) -> bool {
+    s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.page_count() > 0)
+}
+
 fn reading(s: &App) -> bool {
     s.tab().is_some_and(|t| t.reading.shows())
 }
@@ -643,6 +648,8 @@ fn table() -> Vec<Command> {
         // ⌘+ and ⌘− are these while reading (`App::zoom_step`).
         plain("View", msg::READING_BIGGER, |s, _| crate::reading::bigger(s)).when(crate::reading::active).layer_(Reading),
         plain("View", msg::READING_SMALLER, |s, _| crate::reading::smaller(s)).when(crate::reading::active).layer_(Reading),
+        // Full screen, one page at a time, with the document's transitions (src/present.rs).
+        item("View", msg::PRESENT, per("mod+alt+p", "f5", "f5"), crate::present::enter).when(presentable).doc(),
         separator("View"),
         item("View", msg::ZOOM_IN, same("mod+plus"), |s, _| s.zoom_step(true)).doc(),
         item("View", msg::ZOOM_OUT, same("mod+minus"), |s, _| s.zoom_step(false)).doc(),
@@ -775,6 +782,13 @@ fn table() -> Vec<Command> {
         key(ImageViewer, msg::IMAGE_FIT, same("mod+0, 0"), crate::reading::images::fit).id_("image-fit"),
         key(ImageViewer, msg::IMAGE_SAVE, same("mod+s"), crate::reading::images::save).id_("image-save"),
         key(ImageViewer, msg::IMAGE_COPY, same("mod+c"), crate::reading::images::copy).id_("image-copy"),
+        // Presenting: the arrows, Space and Return turn the page (Esc leaves; its layer's), P
+        // pauses the automatic advance. In no menu, Settings and the HUD's buttons name them.
+        key(Presentation, msg::NEXT_SLIDE, same("space, right, down, pagedown, enter"), |s, tx| crate::present::step_event(s, tx, reader_core::PresentationEvent::Next)).id_("present-next"),
+        key(Presentation, msg::PREVIOUS_SLIDE, same("left, up, pageup, backspace"), |s, tx| crate::present::step_event(s, tx, reader_core::PresentationEvent::Prev)).id_("present-prev"),
+        key(Presentation, msg::FIRST_PAGE, same("home"), |s, tx| crate::present::step_event(s, tx, reader_core::PresentationEvent::First)).id_("present-first"),
+        key(Presentation, msg::LAST_PAGE, same("end"), |s, tx| crate::present::step_event(s, tx, reader_core::PresentationEvent::Last)).id_("present-last"),
+        key(Presentation, msg::PAUSE_AUTO_ADVANCE, same("p"), |s, tx| crate::present::step_event(s, tx, reader_core::PresentationEvent::TogglePause)).id_("present-toggle-pause"),
         // A video or sound playing, its keys while it has the keyboard (one Tab stop) or nothing
         // does: Space plays or pauses, ← and → seek 5 s, M mutes, F fills the window; Esc is its
         // layer's (`keymap::Layer::escape`). The pointer's controls are on its bar.

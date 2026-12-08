@@ -625,4 +625,15 @@
     <string name="layer_locked">Dikunci oleh dokumen</string>
     <string name="layer_unnamed">Lapisan %1$s</string>
     <string name="layer_radio_group">Hanya satu lapisan dalam grup ini yang dapat ditampilkan sekaligus</string>
+    <string name="present">Presentasikan</string>
+    <string name="exit_presentation">Keluar dari presentasi</string>
+    <string name="previous_slide">Slide sebelumnya</string>
+    <string name="next_slide">Slide berikutnya</string>
+    <string name="pause_auto_advance">Jeda maju otomatis</string>
+    <string name="resume_auto_advance">Lanjutkan maju otomatis</string>
+    <string name="fullscreen_notice">Presentasi sedang berjalan. Ketuk Selesai untuk keluar.</string>
+    <string name="gotor_sandboxed_title">Cari %1$s</string>
+    <string name="gotor_sandboxed_body">Dokumen ini menaut ke PDF lain yang belum terbuka. Pilih file untuk membukanya.</string>
+    <string name="gotor_sandboxed_pick">Pilih file…</string>
+    <string name="gotor_blocked">%1$s tidak dapat dibuka.</string>
 </resources>

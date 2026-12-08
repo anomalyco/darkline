@@ -647,4 +647,15 @@
     <string name="layer_locked">दस्तावेज़ द्वारा लॉक</string>
     <string name="layer_unnamed">परत %1$s</string>
     <string name="layer_radio_group">इस समूह में एक बार में केवल एक परत दिखाई जा सकती है</string>
+    <string name="present">प्रस्तुत करें</string>
+    <string name="exit_presentation">प्रस्तुति बंद करें</string>
+    <string name="previous_slide">पिछली स्लाइड</string>
+    <string name="next_slide">अगली स्लाइड</string>
+    <string name="pause_auto_advance">स्वचालित बदलाव रोकें</string>
+    <string name="resume_auto_advance">स्वचालित बदलाव फिर शुरू करें</string>
+    <string name="fullscreen_notice">प्रस्तुति चल रही है। बाहर निकलने के लिए हो गया दबाएँ।</string>
+    <string name="gotor_sandboxed_title">%1$s खोजें</string>
+    <string name="gotor_sandboxed_body">यह दस्तावेज़ किसी ऐसे दूसरे PDF से जुड़ा है जो खुला नहीं है। इसे खोलने के लिए फ़ाइल चुनें।</string>
+    <string name="gotor_sandboxed_pick">फ़ाइल चुनें…</string>
+    <string name="gotor_blocked">%1$s नहीं खोला जा सका।</string>
 </resources>

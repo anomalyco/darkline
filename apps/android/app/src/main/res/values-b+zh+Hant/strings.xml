@@ -625,4 +625,15 @@
     <string name="layer_locked">已由文件鎖定</string>
     <string name="layer_unnamed">圖層 %1$s</string>
     <string name="layer_radio_group">此群組一次只能顯示一個圖層</string>
+    <string name="present">開始簡報</string>
+    <string name="exit_presentation">結束簡報</string>
+    <string name="previous_slide">上一張投影片</string>
+    <string name="next_slide">下一張投影片</string>
+    <string name="pause_auto_advance">暫停自動換頁</string>
+    <string name="resume_auto_advance">繼續自動換頁</string>
+    <string name="fullscreen_notice">簡報正在進行。點一下「完成」結束。</string>
+    <string name="gotor_sandboxed_title">尋找 %1$s</string>
+    <string name="gotor_sandboxed_body">此文件連結到另一個尚未打開的 PDF。請選擇要打開的檔案。</string>
+    <string name="gotor_sandboxed_pick">選擇檔案…</string>
+    <string name="gotor_blocked">無法打開 %1$s。</string>
 </resources>

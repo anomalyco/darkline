@@ -181,6 +181,16 @@ pub struct App {
     pub zoom_since: Option<(u64, u32, Instant)>,
     /// The documents' videos and sounds: the playback machine's executor and its controls.
     pub media: crate::media::Media,
+    /// Presenting the active tab's document (src/present.rs): the session, its cached pages and
+    /// the machine's timing.
+    pub present: crate::present::PresentState,
+    /// A link to another document waiting for its question (outside the folder) or its file
+    /// (a sandboxed name): src/nav.rs.
+    pub pending_gotor: Option<crate::nav::PendingGoToR>,
+    /// The destination to apply to the file the sandboxed GoToR file picker opens next.
+    pub pending_gotor_pick_dest: Option<reader_core::gotor::RemoteDest>,
+    /// The last remote link that couldn't be followed, in words, for the error pill.
+    pub gotor_notice: Option<String>,
 }
 
 /// How many recent files the empty window lists.
@@ -338,6 +348,10 @@ pub fn init_with(headless: bool) -> App {
         sharp_scale: None,
         zoom_since: None,
         media: Default::default(),
+        present: Default::default(),
+        pending_gotor: None,
+        pending_gotor_pick_dest: None,
+        gotor_notice: None,
         gpu: crate::gpu::Scenes::new(std::env::var_os(brand::env_var("TRACE")).is_some()),
         recent: Vec::new(),
         tool_ids: None,
@@ -595,6 +609,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::reading::poll(s, tx);
     changed |= crate::reading::images::poll(s, tx);
     changed |= crate::media::poll(s, tx);
+    // Presentation's rendered pages, its timers and its transitions (src/present.rs).
+    changed |= crate::present::poll(s, tx);
     // A 3D model that finished decoding: its viewport shows it this frame.
     changed |= crate::scene3d::poll(s);
     // Its page scrolled away, its decode outlasting the poster's hold, a model opening by itself.
@@ -874,6 +890,12 @@ impl App {
         }
         tab.view.placed = true;
         tab.view.apply_scroll(viewport, scale);
+        // A remote link's destination, once the document is laid out: the page it names.
+        if let Some(dest) = tab.pending_remote_dest.take()
+            && let Some((page, top)) = tab.doc.as_ref().and_then(|d| d.resolve_remote_dest(&dest))
+        {
+            tab.view.go_to(page, top, viewport, scale);
+        }
     }
 
     /// `place` for the second view of a document split against itself (split.rs).

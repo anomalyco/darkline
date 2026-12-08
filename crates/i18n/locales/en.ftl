@@ -3629,3 +3629,76 @@ mobile-layer-locked = Locked by document
 mobile-layer-unnamed = Layer { $n }
 # Both apps, a radio-button layer's hint: its group shows one at a time.
 mobile-layer-radio-group = Only one layer in this group can be shown at a time
+
+## Presenting: full screen, one page at a time.
+
+# View ▸ Present: shows the document full screen, one page at a time, with its transitions.
+present = Present
+# The presentation's HUD button that leaves it (full screen too).
+exit-presentation = Exit presentation
+# The HUD's button that goes to the page before.
+previous-slide = Previous slide
+# The HUD's button that goes to the next page.
+next-slide = Next slide
+# The HUD's button that stops the page's automatic advance (/Dur).
+pause-auto-advance = Pause auto-advance
+# The same button once automatic advance is paused.
+resume-auto-advance = Resume auto-advance
+# Settings' name for presentation's keys (Esc, the arrows, Space, P).
+scope-presentation = Presentation
+# A notice over the first presentation of a document: the window went full screen.
+fullscreen-notice = You’re presenting in full screen. Press Esc to leave.
+# That notice's button.
+fullscreen-notice-action = Got it
+
+## Links to other documents (/GoToR).
+
+# The question about a file outside this document’s folder; $name is the file’s name.
+gotor-confirm-title = Open { $name }?
+# Why the question is asked: the link climbs out of this document’s folder.
+gotor-confirm-body-parent = { $name } is outside this document’s folder. Open it?
+# Why the question is asked: the link names an absolute path.
+gotor-confirm-body-absolute = { $name } is elsewhere on this computer. Open it?
+# Why the question is asked: the link goes through a shortcut out of the folder.
+gotor-confirm-body-symlink = { $name } links to a file outside this document’s folder. Open it?
+# The question's button that opens the file.
+gotor-confirm-open = Open file
+# The file picker's title for a document link a platform without folders can only match by name.
+gotor-sandboxed-title = Find { $name }
+# Why the picker opens.
+gotor-sandboxed-body = This document links to another PDF that isn’t open. Choose the file to open it.
+# The name the file should have, under the picker's explanation.
+gotor-sandboxed-body-hint = It’s named { $name }.
+# The picker's button.
+gotor-sandboxed-pick = Choose file…
+# A pill: a document link names a file that isn’t there.
+gotor-not-found = Couldn’t find { $name }.
+# A pill: a document link’s name is refused (a web address, a device, a hidden name).
+gotor-blocked = Couldn’t open { $name }.
+# A pill: the file is there but isn’t a PDF, or can’t be read.
+gotor-open-failed = Couldn’t open { $name }.
+
+## Both apps: presenting.
+
+# Both apps, the button that shows the document full screen, one page at a time.
+mobile-present = Present
+# Both apps, the button that leaves presentation.
+mobile-exit-presentation = Exit presentation
+# Both apps, the button that goes to the page before.
+mobile-previous-slide = Previous slide
+# Both apps, the button that goes to the next page.
+mobile-next-slide = Next slide
+# Both apps, the button that stops the page's automatic advance (/Dur).
+mobile-pause-auto-advance = Pause auto-advance
+# Both apps, the same button once automatic advance is paused.
+mobile-resume-auto-advance = Resume auto-advance
+# Both apps, a notice over the first presentation of a document.
+mobile-fullscreen-notice = You’re presenting. Tap Done to leave.
+# Both apps, the file picker's title for a document link matched by name; $name is its file name.
+mobile-gotor-sandboxed-title = Find { $name }
+# Both apps, why the picker opens.
+mobile-gotor-sandboxed-body = This document links to another PDF that isn’t open. Choose the file to open it.
+# Both apps, the picker's button.
+mobile-gotor-sandboxed-pick = Choose file…
+# Both apps, a pill: a document link's name is refused.
+mobile-gotor-blocked = Couldn’t open { $name }.

@@ -735,4 +735,15 @@
     <string name="layer_locked">مقفلة بواسطة المستند</string>
     <string name="layer_unnamed">الطبقة ⁨%1$s⁩</string>
     <string name="layer_radio_group">يمكن إظهار طبقة واحدة فقط في هذه المجموعة في كل مرة</string>
+    <string name="present">عرض</string>
+    <string name="exit_presentation">إنهاء العرض</string>
+    <string name="previous_slide">الشريحة السابقة</string>
+    <string name="next_slide">الشريحة التالية</string>
+    <string name="pause_auto_advance">إيقاف التقدم التلقائي مؤقتًا</string>
+    <string name="resume_auto_advance">استئناف التقدم التلقائي</string>
+    <string name="fullscreen_notice">العرض جارٍ. اضغط تم للخروج.</string>
+    <string name="gotor_sandboxed_title">البحث عن ⁨%1$s⁩</string>
+    <string name="gotor_sandboxed_body">يشير هذا المستند إلى ملف PDF آخر غير مفتوح. اختر الملف لفتحه.</string>
+    <string name="gotor_sandboxed_pick">اختيار ملف…</string>
+    <string name="gotor_blocked">تعذّر فتح ⁨%1$s⁩.</string>
 </resources>
