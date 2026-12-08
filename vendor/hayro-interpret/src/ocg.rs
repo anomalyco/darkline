@@ -72,6 +72,23 @@ impl OcgState {
     }
 
     pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
+        let visible = self.is_visible() && self.ocmd_active(ocmd);
+        self.visibility_stack.push(visible);
+    }
+
+    /// Whether an annotation's `/OC` is visible without entering it: the same test as marked
+    /// content's `BDC`, for content that isn't drawn through a marked-content operator.
+    pub(crate) fn oc_visible(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+        match props.get::<Name<'_>>(TYPE).as_deref() {
+            Some(OCMD) => self.ocmd_active(props),
+            _ => ref_id.is_none_or(|id| !self.inactive_ocgs.contains(&id)),
+        }
+    }
+
+    fn ocmd_active(&self, ocmd: &Dict<'_>) -> bool {
         let policy = ocmd
             .get::<Name<'_>>(P)
             .and_then(|n| OcmdPolicy::from_name(n.as_ref()))
@@ -89,19 +106,15 @@ impl OcgState {
             ocg_ids.push(ref_.into());
         }
 
-        let is_active = if ocg_ids.is_empty() {
-            true
-        } else {
-            match policy {
-                OcmdPolicy::AllOn => ocg_ids.iter().all(|id| !self.inactive_ocgs.contains(id)),
-                OcmdPolicy::AnyOn => ocg_ids.iter().any(|id| !self.inactive_ocgs.contains(id)),
-                OcmdPolicy::AnyOff => ocg_ids.iter().any(|id| self.inactive_ocgs.contains(id)),
-                OcmdPolicy::AllOff => ocg_ids.iter().all(|id| self.inactive_ocgs.contains(id)),
-            }
-        };
-
-        let visible = self.is_visible() && is_active;
-        self.visibility_stack.push(visible);
+        if ocg_ids.is_empty() {
+            return true;
+        }
+        match policy {
+            OcmdPolicy::AllOn => ocg_ids.iter().all(|id| !self.inactive_ocgs.contains(id)),
+            OcmdPolicy::AnyOn => ocg_ids.iter().any(|id| !self.inactive_ocgs.contains(id)),
+            OcmdPolicy::AnyOff => ocg_ids.iter().any(|id| self.inactive_ocgs.contains(id)),
+            OcmdPolicy::AllOff => ocg_ids.iter().all(|id| self.inactive_ocgs.contains(id)),
+        }
     }
 
     pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier) {

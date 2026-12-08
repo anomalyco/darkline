@@ -58,7 +58,10 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # hayro-interpret: 1-bit masks box-filtered to the size they're drawn at (the USGS map's stencil
 # took 720 MB for a 650-pixel preview); a glyph run's font dictionary, for text extraction;
 # annotations and fields without an appearance stream drawn from their data, as PDFium and
-# pdf.js draw them, a squiggly's zigzags bounded and free text broken in linear time; a mask
+# pdf.js draw them, a squiggly's zigzags bounded and free text broken in linear time; a Sound
+# annotation its standard Speaker/Mic icon and a Movie its `/Movie /Poster`, an image XObject
+# attached as `/AP /N` drawn in the rect, a degenerate appearance box skipped and an annotation's
+# `/OC` honoured; a mask
 # over 2^26 columns not drawn, a reduced cell's share in u64; notes (Text) and their pop-ups
 # left out on request (RenderContent::NO_ZOOM), for a viewer that draws them at one size; an
 # annotation left out of a drawing by its place in the page's list (what the editor draws

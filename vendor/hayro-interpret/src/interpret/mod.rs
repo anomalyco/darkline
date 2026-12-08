@@ -204,77 +204,186 @@ fn interpret_annotation<'a>(
         return;
     }
 
-    if let Some(apx) = appearance_stream(annot).and_then(|o| FormXObject::new(&o)) {
-        let Some(rect) = annot.get::<Rect>(RECT) else {
-            return;
-        };
+    // An annotation on an optional layer that's off isn't there to draw.
+    if !annotation_visible(annot, context) {
+        return;
+    }
 
-        let annot_rect = rect.to_kurbo();
-        // 12.5.5. Appearance streams
-        // "The algorithm outlined in this subclause shall be used
-        // to map from the coordinate system of the appearance XObject."
+    let Some(rect) = annot.get::<Rect>(RECT) else {
+        return;
+    };
 
-        // 1) The appearance’s bounding box (specified by its BBox entry)
-        // shall be transformed, using Matrix, to produce a
-        // quadrilateral with arbitrary orientation. The transformed
-        // appearance box is the smallest upright rectangle that
-        // encompasses this quadrilateral.
-        let transformed_rect = (apx.matrix
-            * kurbo::Rect::new(
-                apx.bbox[0] as f64,
-                apx.bbox[1] as f64,
-                apx.bbox[2] as f64,
-                apx.bbox[3] as f64,
-            )
-            .to_path(0.1))
-        .bounding_box();
-
-        // 2) A matrix A shall be computed that scales and translates
-        // the transformed appearance box to align with the edges
-        // of the annotation’s rectangle (specified by the Rect entry).
-        // A maps the lower-left corner (the corner with the smallest
-        // x and y coordinates) and the upper-right corner (the
-        // corner with the greatest x and y coordinates) of the
-        // transformed appearance box to the corresponding corners
-        // of the annotation’s rectangle.
-        let sx = annot_rect.width() / transformed_rect.width();
-        let sy = annot_rect.height() / transformed_rect.height();
-        let affine = Affine::new([
-            sx,
-            0.0,
-            0.0,
-            sy,
-            annot_rect.x0 - sx * transformed_rect.x0,
-            annot_rect.y0 - sy * transformed_rect.y0,
-        ]);
-
-        // 3) Matrix shall be concatenated with A to form a matrix
-        // AA that maps from the appearance’s coordinate system to
-        // the annotation’s rectangle in default user space.
-        context.save_state();
-        context.pre_concat_affine(affine);
-        context.push_root_transform();
-
-        apx.draw(resources, context, device);
-        context.pop_root_transform();
-        context.restore_state(device);
+    if let Some(stream) = appearance_stream(annot) {
+        if stream.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Image") {
+            // Some writers attach the image itself to `/AP /N` instead of a form that draws it.
+            draw_image_appearance(&stream, rect.to_kurbo(), resources, context, device);
+        } else if let Some(apx) = FormXObject::new(&stream) {
+            draw_form_appearance(&apx, rect.to_kurbo(), resources, context, device);
+        } else {
+            (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
+        }
     } else if annot.get::<Dict<'_>>(AP).is_some() {
         (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
     } else {
         // No appearance at all: the kinds readers draw from their data get one.
-        appearance::draw(annot, context, device);
+        appearance::draw(annot, resources, context, device);
     }
 }
 
+/// Whether the annotation's optional content (its `/OC`, a group or a membership dictionary) is
+/// on: an annotation on a layer that's off must not be drawn, as its content would not be.
+fn annotation_visible(annot: &Dict<'_>, context: &Context<'_>) -> bool {
+    let Some(oc) = annot.get::<Dict<'_>>(OC) else {
+        return true;
+    };
+    context
+        .ocg_state
+        .oc_visible(&oc, annot.get_ref(OC).map(Into::into))
+}
+
+/// Draw a form XObject appearance by the mapping in ISO 32000-2 12.5.5.
+fn draw_form_appearance<'a>(
+    apx: &FormXObject<'a>,
+    annot_rect: kurbo::Rect,
+    resources: &Resources<'a>,
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+) {
+    // 12.5.5. Appearance streams
+    // "The algorithm outlined in this subclause shall be used
+    // to map from the coordinate system of the appearance XObject."
+
+    // 1) The appearance’s bounding box (specified by its BBox entry)
+    // shall be transformed, using Matrix, to produce a
+    // quadrilateral with arbitrary orientation. The transformed
+    // appearance box is the smallest upright rectangle that
+    // encompasses this quadrilateral.
+    let transformed_rect = (apx.matrix
+        * kurbo::Rect::new(
+            apx.bbox[0] as f64,
+            apx.bbox[1] as f64,
+            apx.bbox[2] as f64,
+            apx.bbox[3] as f64,
+        )
+        .to_path(0.1))
+    .bounding_box();
+
+    let (bw, bh) = (transformed_rect.width(), transformed_rect.height());
+    let (rw, rh) = (annot_rect.width(), annot_rect.height());
+    // The print path skips zero-area boxes the same way. A degenerate `/BBox` or `/Rect` has no
+    // scale that maps one to the other, and dividing by it would put `inf`/`NaN` in the matrix.
+    // Written as a positive test so that NaN is rejected too.
+    if !(bw.is_finite()
+        && bh.is_finite()
+        && rw.is_finite()
+        && rh.is_finite()
+        && bw > 1e-9
+        && bh > 1e-9
+        && rw > 1e-9
+        && rh > 1e-9)
+    {
+        return;
+    }
+
+    // 2) A matrix A shall be computed that scales and translates
+    // the transformed appearance box to align with the edges
+    // of the annotation’s rectangle (specified by the Rect entry).
+    // A maps the lower-left corner (the corner with the smallest
+    // x and y coordinates) and the upper-right corner (the
+    // corner with the greatest x and y coordinates) of the
+    // transformed appearance box to the corresponding corners
+    // of the annotation’s rectangle.
+    let sx = rw / bw;
+    let sy = rh / bh;
+    let affine = Affine::new([
+        sx,
+        0.0,
+        0.0,
+        sy,
+        annot_rect.x0 - sx * transformed_rect.x0,
+        annot_rect.y0 - sy * transformed_rect.y0,
+    ]);
+
+    // 3) Matrix shall be concatenated with A to form a matrix
+    // AA that maps from the appearance’s coordinate system to
+    // the annotation’s rectangle in default user space.
+    context.save_state();
+    context.pre_concat_affine(affine);
+    context.push_root_transform();
+
+    apx.draw(resources, context, device);
+    context.pop_root_transform();
+    context.restore_state(device);
+}
+
+/// Draw an image XObject that's itself an annotation's normal appearance. An image draws into
+/// the unit square, so the annotation's rectangle is the whole of it.
+fn draw_image_appearance<'a>(
+    stream: &Stream<'a>,
+    annot_rect: kurbo::Rect,
+    resources: &Resources<'a>,
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+) {
+    let (w, h) = (annot_rect.width(), annot_rect.height());
+    if !(w.is_finite() && h.is_finite() && w > 1e-9 && h > 1e-9) {
+        return;
+    }
+    let warning_sink = context.settings.warning_sink.clone();
+    let transfer_function = context.compositing().transfer_function.clone();
+    let cache = context.interpreter_cache.object_cache.clone();
+    let Some(image) = ImageXObject::new(
+        stream,
+        |name| context.get_color_space(resources, name),
+        &warning_sink,
+        &cache,
+        transfer_function,
+    ) else {
+        (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
+        return;
+    };
+
+    context.save_state();
+    context.pre_concat_affine(Affine::new([w, 0.0, 0.0, h, annot_rect.x0, annot_rect.y0]));
+    context.push_root_transform();
+    image.draw(context, device);
+    context.pop_root_transform();
+    context.restore_state(device);
+}
+
+/// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
+/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
+/// flattener picks in the same order, so a page prints as it is shown.
 fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
     match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
         Object::Stream(stream) => Some(stream),
-        Object::Dict(states) => annot
-            .get::<Name<'_>>(AS)
-            .and_then(|state| states.get::<Stream<'_>>(state))
-            .or_else(|| states.get::<Stream<'_>>(b"Off")),
+        Object::Dict(states) => {
+            let state = appearance_state(annot, &states)?;
+            states.get::<Stream<'_>>(state.as_ref())
+        }
         _ => None,
     }
+}
+
+fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>> {
+    if let Some(name) = annot.get::<Name<'a>>(AS) {
+        if states.contains_key(name.as_ref()) {
+            return Some(name);
+        }
+    }
+    let mut off = None;
+    let mut on = Vec::new();
+    for (key, _) in states.entries() {
+        if key.as_ref() == b"Off" {
+            off = Some(key);
+        } else {
+            on.push(key);
+        }
+    }
+    if on.len() == 1 {
+        return on.pop();
+    }
+    off.or_else(|| on.into_iter().next())
 }
 
 /// Interpret the instructions from `ops` and render them into the device.

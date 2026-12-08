@@ -9,29 +9,34 @@ diff -ruN a/src/font/mod.rs b/src/font/mod.rs
  }
  
  impl<'run, 'a> GlyphRun<'run, 'a> {
-@@ -107,6 +108,12 @@
+@@ -106,6 +107,12 @@
+     /// Return the writing mode of the font the run was shown with.
      pub fn writing_mode(&self) -> WritingMode {
          self.writing_mode
-     }
++    }
 +
 +    /// Return the font dictionary the run was shown with (`None` for the fallback font), for
 +    /// its `/BaseFont` and `/FontDescriptor`.
 +    pub fn font_dict(&self) -> Option<&'run hayro_syntax::object::Dict<'a>> {
 +        self.font_dict
-+    }
+     }
  }
  
- /// A type3 glyph.
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
-@@ -0,0 +1,549 @@
+@@ -0,0 +1,647 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
 +//! polygon, ink, highlight, underline, strikeout, squiggly, a note's icon, free text), and form
 +//! fields from their values (text and combo box fields, check boxes and radio buttons, with their
 +//! background and border). Each is a small content stream in default user space, interpreted
 +//! with the form's resources (`/DR`) or, for fonts it lacks, the standard ones.
++//!
++//! Two media annotations get their document-defined static look here as well: a Sound annotation
++//! its standard Speaker or Mic icon (ISO 32000-2 12.5.6.16), and a Movie annotation its
++//! `/Movie /Poster` image when that is a stream (12.5.6.17). Screen and RichMedia have no
++//! default appearance: without `/AP` they draw nothing, and an app supplies its own chrome.
 +
 +use crate::BlendMode;
 +use crate::context::Context;
@@ -39,11 +44,13 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +use crate::interpret::interpret;
 +use crate::interpret::state::TextStateFont;
 +use crate::util::RectExt;
++use crate::x_object::ImageXObject;
 +use core::fmt::Write;
 +use hayro_syntax::content::TypedIter;
 +use hayro_syntax::object::{Array, Dict, Name, Object, Rect};
 +use hayro_syntax::page::Resources;
 +use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
++use kurbo::Affine;
 +
 +/// Fonts for appearance text the form's resources don't have.
 +const STANDARD: &[u8] = b"<< /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> /ZaDb << /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >> >> >>";
@@ -63,7 +70,12 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +}
 +
 +/// Draws an appearance for `annot`, which has no `/AP`, if it's a kind drawn without one.
-+pub(crate) fn draw<'a>(annot: &Dict<'a>, context: &mut Context<'a>, device: &mut impl Device<'a>) {
++pub(crate) fn draw<'a>(
++    annot: &Dict<'a>,
++    page_resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++) {
 +    let Some(subtype) = annot.get::<Name<'_>>(b"Subtype".as_slice()) else { return };
 +    let Some(rect) = annot.get::<Rect>(b"Rect".as_slice()).map(|r| r.to_kurbo()) else { return };
 +    let mut out = Out { s: String::new(), resources: None, opacity: annot.get::<f32>(b"CA".as_slice()).unwrap_or(1.0).clamp(0.0, 1.0), multiply: false };
@@ -109,6 +121,13 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +        b"Text" => note(annot, rect, &mut out.s),
 +        b"FreeText" => free_text(annot, rect, context, &mut out),
 +        b"Widget" => widget(annot, rect, context, &mut out),
++        b"Sound" => sound_icon(annot, rect, &mut out.s),
++        b"Movie" => {
++            movie_poster(annot, rect, page_resources, context, device, out.opacity);
++            return;
++        }
++        // ISO 32000-2 12.5.6.18 and 13.7.2: no `/AP` means no static appearance at all.
++        b"Screen" | b"RichMedia" => return,
 +        _ => return,
 +    }
 +    if out.s.is_empty() {
@@ -274,6 +293,85 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +        let ly = y + n - 7.0 - 3.5 * k as f64;
 +        let _ = writeln!(s, "{} {} m {} {} l S", x + 5.0, ly, x + n - 5.0, ly);
 +    }
++}
++
++/// ISO 32000-2 12.5.6.16: a Sound annotation without an appearance gets the reader's icon for
++/// its `/Name`, `Mic` for a microphone and Speaker (the default) otherwise, at its top left.
++fn sound_icon(d: &Dict<'_>, r: kurbo::Rect, s: &mut String) {
++    if r.width() <= 0.0 || r.height() <= 0.0 {
++        return;
++    }
++    let (x, y) = (r.x0, r.y1 - 20.0);
++    s.push_str("0 g 0 G\n");
++    if d.get::<Name<'_>>(b"Name".as_slice()).as_deref() == Some(b"Mic") {
++        // Capsule, cradle and stand.
++        ellipse(kurbo::Rect::new(x + 7.0, y + 10.0, x + 13.0, y + 18.0), s);
++        s.push_str("f\n");
++        let _ = writeln!(s, "0.8 w 1 J {} {} m {} {} {} {} {} {} c S", x + 6.0, y + 9.0, x + 6.0, y + 5.0, x + 14.0, y + 5.0, x + 14.0, y + 9.0);
++        let _ = writeln!(s, "{} {} m {} {} l S", x + 10.0, y + 5.0, x + 10.0, y + 2.0);
++        let _ = writeln!(s, "{} {} m {} {} l S", x + 7.0, y + 2.0, x + 13.0, y + 2.0);
++    } else {
++        // Box, cone and two sound waves.
++        let _ = writeln!(s, "{} {} 4 4 re f", x + 2.0, y + 8.0);
++        let _ = writeln!(s, "{} {} m {} {} l {} {} l {} {} l h f", x + 6.0, y + 8.0, x + 11.0, y + 4.0, x + 11.0, y + 16.0, x + 6.0, y + 12.0);
++        let _ = writeln!(s, "0.8 w 1 J {} {} m {} {} l {} {} l S", x + 13.0, y + 7.0, x + 15.0, y + 10.0, x + 13.0, y + 13.0);
++        let _ = writeln!(s, "{} {} m {} {} l {} {} l S", x + 15.0, y + 5.0, x + 18.0, y + 10.0, x + 15.0, y + 15.0);
++    }
++}
++
++/// A Movie annotation's `/Movie /Poster` when it is an image XObject stream (ISO 32000-2
++/// 12.5.6.17 and 13.4): the still shown without an `/AP`. `Poster true` means "take it from the
++/// movie file", which the player does; this renderer doesn't decode video frames.
++fn movie_poster<'a>(
++    d: &Dict<'a>,
++    rect: kurbo::Rect,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++    opacity: f32,
++) {
++    let Some(Object::Stream(stream)) = d
++        .get::<Dict<'a>>(b"Movie".as_slice())
++        .and_then(|m| m.get::<Object<'a>>(b"Poster".as_slice()))
++    else {
++        return;
++    };
++    let (w, h) = (rect.width(), rect.height());
++    if !(w > 0.0 && h > 0.0) {
++        return;
++    }
++    let warning_sink = context.settings.warning_sink.clone();
++    let transfer_function = context.compositing().transfer_function.clone();
++    let cache = context.interpreter_cache.object_cache.clone();
++    let Some(image) = ImageXObject::new(
++        &stream,
++        |name| context.get_color_space(resources, name),
++        &warning_sink,
++        &cache,
++        transfer_function,
++    ) else {
++        return;
++    };
++    // The poster keeps its aspect ratio in the annotation's rect, centred; `contain` never
++    // overflows, so it needs no clip.
++    let (iw, ih) = (image.width() as f64, image.height() as f64);
++    let scale = (w / iw).min(h / ih);
++    let (pw, ph) = (iw * scale, ih * scale);
++    let affine = Affine::new([
++        pw,
++        0.0,
++        0.0,
++        ph,
++        rect.x0 + (w - pw) / 2.0,
++        rect.y0 + (h - ph) / 2.0,
++    ]);
++    context.save_state();
++    context.fill_paint_mut().alpha = opacity;
++    context.pre_concat_affine(affine);
++    context.push_root_transform();
++    image.draw(context, device);
++    context.pop_root_transform();
++    context.restore_state(device);
 +}
 +
 +/// A `/DA` string's font name, size and color operator.
@@ -651,30 +749,257 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -174,6 +198,12 @@
+@@ -174,76 +198,194 @@
          return;
      }
  
+-    if let Some(apx) = appearance_stream(annot).and_then(|o| FormXObject::new(&o)) {
+-        let Some(rect) = annot.get::<Rect>(RECT) else {
+-            return;
+-        };
 +    if !context.settings.render_content.contains(RenderContent::NO_ZOOM)
 +        && matches!(annot.get::<Name<'_>>(SUBTYPE).as_deref(), Some(b"Text" | b"Popup"))
 +    {
 +        return;
 +    }
-+
-     if let Some(apx) = appearance_stream(annot).and_then(|o| FormXObject::new(&o)) {
-         let Some(rect) = annot.get::<Rect>(RECT) else {
-             return;
-@@ -230,6 +260,9 @@
-         context.restore_state(device);
+ 
+-        let annot_rect = rect.to_kurbo();
+-        // 12.5.5. Appearance streams
+-        // "The algorithm outlined in this subclause shall be used
+-        // to map from the coordinate system of the appearance XObject."
++    // An annotation on an optional layer that's off isn't there to draw.
++    if !annotation_visible(annot, context) {
++        return;
++    }
+ 
+-        // 1) The appearance’s bounding box (specified by its BBox entry)
+-        // shall be transformed, using Matrix, to produce a
+-        // quadrilateral with arbitrary orientation. The transformed
+-        // appearance box is the smallest upright rectangle that
+-        // encompasses this quadrilateral.
+-        let transformed_rect = (apx.matrix
+-            * kurbo::Rect::new(
+-                apx.bbox[0] as f64,
+-                apx.bbox[1] as f64,
+-                apx.bbox[2] as f64,
+-                apx.bbox[3] as f64,
+-            )
+-            .to_path(0.1))
+-        .bounding_box();
++    let Some(rect) = annot.get::<Rect>(RECT) else {
++        return;
++    };
+ 
+-        // 2) A matrix A shall be computed that scales and translates
+-        // the transformed appearance box to align with the edges
+-        // of the annotation’s rectangle (specified by the Rect entry).
+-        // A maps the lower-left corner (the corner with the smallest
+-        // x and y coordinates) and the upper-right corner (the
+-        // corner with the greatest x and y coordinates) of the
+-        // transformed appearance box to the corresponding corners
+-        // of the annotation’s rectangle.
+-        let sx = annot_rect.width() / transformed_rect.width();
+-        let sy = annot_rect.height() / transformed_rect.height();
+-        let affine = Affine::new([
+-            sx,
+-            0.0,
+-            0.0,
+-            sy,
+-            annot_rect.x0 - sx * transformed_rect.x0,
+-            annot_rect.y0 - sy * transformed_rect.y0,
+-        ]);
+-
+-        // 3) Matrix shall be concatenated with A to form a matrix
+-        // AA that maps from the appearance’s coordinate system to
+-        // the annotation’s rectangle in default user space.
+-        context.save_state();
+-        context.pre_concat_affine(affine);
+-        context.push_root_transform();
+-
+-        apx.draw(resources, context, device);
+-        context.pop_root_transform();
+-        context.restore_state(device);
++    if let Some(stream) = appearance_stream(annot) {
++        if stream.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Image") {
++            // Some writers attach the image itself to `/AP /N` instead of a form that draws it.
++            draw_image_appearance(&stream, rect.to_kurbo(), resources, context, device);
++        } else if let Some(apx) = FormXObject::new(&stream) {
++            draw_form_appearance(&apx, rect.to_kurbo(), resources, context, device);
++        } else {
++            (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
++        }
      } else if annot.get::<Dict<'_>>(AP).is_some() {
          (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
 +    } else {
 +        // No appearance at all: the kinds readers draw from their data get one.
-+        appearance::draw(annot, context, device);
++        appearance::draw(annot, resources, context, device);
      }
  }
  
-@@ -573,17 +606,23 @@
++/// Whether the annotation's optional content (its `/OC`, a group or a membership dictionary) is
++/// on: an annotation on a layer that's off must not be drawn, as its content would not be.
++fn annotation_visible(annot: &Dict<'_>, context: &Context<'_>) -> bool {
++    let Some(oc) = annot.get::<Dict<'_>>(OC) else {
++        return true;
++    };
++    context
++        .ocg_state
++        .oc_visible(&oc, annot.get_ref(OC).map(Into::into))
++}
++
++/// Draw a form XObject appearance by the mapping in ISO 32000-2 12.5.5.
++fn draw_form_appearance<'a>(
++    apx: &FormXObject<'a>,
++    annot_rect: kurbo::Rect,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++) {
++    // 12.5.5. Appearance streams
++    // "The algorithm outlined in this subclause shall be used
++    // to map from the coordinate system of the appearance XObject."
++
++    // 1) The appearance’s bounding box (specified by its BBox entry)
++    // shall be transformed, using Matrix, to produce a
++    // quadrilateral with arbitrary orientation. The transformed
++    // appearance box is the smallest upright rectangle that
++    // encompasses this quadrilateral.
++    let transformed_rect = (apx.matrix
++        * kurbo::Rect::new(
++            apx.bbox[0] as f64,
++            apx.bbox[1] as f64,
++            apx.bbox[2] as f64,
++            apx.bbox[3] as f64,
++        )
++        .to_path(0.1))
++    .bounding_box();
++
++    let (bw, bh) = (transformed_rect.width(), transformed_rect.height());
++    let (rw, rh) = (annot_rect.width(), annot_rect.height());
++    // The print path skips zero-area boxes the same way. A degenerate `/BBox` or `/Rect` has no
++    // scale that maps one to the other, and dividing by it would put `inf`/`NaN` in the matrix.
++    // Written as a positive test so that NaN is rejected too.
++    if !(bw.is_finite()
++        && bh.is_finite()
++        && rw.is_finite()
++        && rh.is_finite()
++        && bw > 1e-9
++        && bh > 1e-9
++        && rw > 1e-9
++        && rh > 1e-9)
++    {
++        return;
++    }
++
++    // 2) A matrix A shall be computed that scales and translates
++    // the transformed appearance box to align with the edges
++    // of the annotation’s rectangle (specified by the Rect entry).
++    // A maps the lower-left corner (the corner with the smallest
++    // x and y coordinates) and the upper-right corner (the
++    // corner with the greatest x and y coordinates) of the
++    // transformed appearance box to the corresponding corners
++    // of the annotation’s rectangle.
++    let sx = rw / bw;
++    let sy = rh / bh;
++    let affine = Affine::new([
++        sx,
++        0.0,
++        0.0,
++        sy,
++        annot_rect.x0 - sx * transformed_rect.x0,
++        annot_rect.y0 - sy * transformed_rect.y0,
++    ]);
++
++    // 3) Matrix shall be concatenated with A to form a matrix
++    // AA that maps from the appearance’s coordinate system to
++    // the annotation’s rectangle in default user space.
++    context.save_state();
++    context.pre_concat_affine(affine);
++    context.push_root_transform();
++
++    apx.draw(resources, context, device);
++    context.pop_root_transform();
++    context.restore_state(device);
++}
++
++/// Draw an image XObject that's itself an annotation's normal appearance. An image draws into
++/// the unit square, so the annotation's rectangle is the whole of it.
++fn draw_image_appearance<'a>(
++    stream: &Stream<'a>,
++    annot_rect: kurbo::Rect,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++) {
++    let (w, h) = (annot_rect.width(), annot_rect.height());
++    if !(w.is_finite() && h.is_finite() && w > 1e-9 && h > 1e-9) {
++        return;
++    }
++    let warning_sink = context.settings.warning_sink.clone();
++    let transfer_function = context.compositing().transfer_function.clone();
++    let cache = context.interpreter_cache.object_cache.clone();
++    let Some(image) = ImageXObject::new(
++        stream,
++        |name| context.get_color_space(resources, name),
++        &warning_sink,
++        &cache,
++        transfer_function,
++    ) else {
++        (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
++        return;
++    };
++
++    context.save_state();
++    context.pre_concat_affine(Affine::new([w, 0.0, 0.0, h, annot_rect.x0, annot_rect.y0]));
++    context.push_root_transform();
++    image.draw(context, device);
++    context.pop_root_transform();
++    context.restore_state(device);
++}
++
++/// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
++/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
++/// flattener picks in the same order, so a page prints as it is shown.
+ fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
+     match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
+         Object::Stream(stream) => Some(stream),
+-        Object::Dict(states) => annot
+-            .get::<Name<'_>>(AS)
+-            .and_then(|state| states.get::<Stream<'_>>(state))
+-            .or_else(|| states.get::<Stream<'_>>(b"Off")),
++        Object::Dict(states) => {
++            let state = appearance_state(annot, &states)?;
++            states.get::<Stream<'_>>(state.as_ref())
++        }
+         _ => None,
+     }
+ }
+ 
++fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>> {
++    if let Some(name) = annot.get::<Name<'a>>(AS) {
++        if states.contains_key(name.as_ref()) {
++            return Some(name);
++        }
++    }
++    let mut off = None;
++    let mut on = Vec::new();
++    for (key, _) in states.entries() {
++        if key.as_ref() == b"Off" {
++            off = Some(key);
++        } else {
++            on.push(key);
++        }
++    }
++    if on.len() == 1 {
++        return on.pop();
++    }
++    off.or_else(|| on.into_iter().next())
++}
++
+ /// Interpret the instructions from `ops` and render them into the device.
+ pub fn interpret<'a>(
+     mut ops: TypedIter<'_>,
+@@ -573,17 +715,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -740,10 +1065,66 @@ diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
          };
  
          let clip_path = if matches!(
+diff -ruN a/src/ocg.rs b/src/ocg.rs
+--- a/src/ocg.rs
++++ b/src/ocg.rs
+@@ -72,6 +72,23 @@
+     }
+ 
+     pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
++        let visible = self.is_visible() && self.ocmd_active(ocmd);
++        self.visibility_stack.push(visible);
++    }
++
++    /// Whether an annotation's `/OC` is visible without entering it: the same test as marked
++    /// content's `BDC`, for content that isn't drawn through a marked-content operator.
++    pub(crate) fn oc_visible(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
++        if !self.is_visible() {
++            return false;
++        }
++        match props.get::<Name<'_>>(TYPE).as_deref() {
++            Some(OCMD) => self.ocmd_active(props),
++            _ => ref_id.is_none_or(|id| !self.inactive_ocgs.contains(&id)),
++        }
++    }
++
++    fn ocmd_active(&self, ocmd: &Dict<'_>) -> bool {
+         let policy = ocmd
+             .get::<Name<'_>>(P)
+             .and_then(|n| OcmdPolicy::from_name(n.as_ref()))
+@@ -89,19 +106,15 @@
+             ocg_ids.push(ref_.into());
+         }
+ 
+-        let is_active = if ocg_ids.is_empty() {
+-            true
+-        } else {
+-            match policy {
+-                OcmdPolicy::AllOn => ocg_ids.iter().all(|id| !self.inactive_ocgs.contains(id)),
+-                OcmdPolicy::AnyOn => ocg_ids.iter().any(|id| !self.inactive_ocgs.contains(id)),
+-                OcmdPolicy::AnyOff => ocg_ids.iter().any(|id| self.inactive_ocgs.contains(id)),
+-                OcmdPolicy::AllOff => ocg_ids.iter().all(|id| self.inactive_ocgs.contains(id)),
+-            }
+-        };
+-
+-        let visible = self.is_visible() && is_active;
+-        self.visibility_stack.push(visible);
++        if ocg_ids.is_empty() {
++            return true;
++        }
++        match policy {
++            OcmdPolicy::AllOn => ocg_ids.iter().all(|id| !self.inactive_ocgs.contains(id)),
++            OcmdPolicy::AnyOn => ocg_ids.iter().any(|id| !self.inactive_ocgs.contains(id)),
++            OcmdPolicy::AnyOff => ocg_ids.iter().any(|id| self.inactive_ocgs.contains(id)),
++            OcmdPolicy::AllOff => ocg_ids.iter().all(|id| self.inactive_ocgs.contains(id)),
++        }
+     }
+ 
+     pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier) {
 diff -ruN a/src/types.rs b/src/types.rs
 --- a/src/types.rs
 +++ b/src/types.rs
-@@ -42,11 +42,27 @@
+@@ -42,9 +42,25 @@
          func: impl FnOnce(LumaData, &Paint<'a>),
          target_dimension: Option<(u32, u32)>,
      ) {
@@ -763,16 +1144,14 @@ diff -ruN a/src/types.rs b/src/types.rs
 +        if let Some(decoded) = self.image_xobject.decoded_mask(target_dimension, window) {
 +            func(decoded.luma, &self.paint, decoded.origin);
          }
-     }
- 
++    }
++
 +    /// What the stencil paints with.
 +    pub fn paint(&self) -> &Paint<'a> {
 +        &self.paint
-+    }
-+
+     }
+ 
      /// Return the underlying stream object.
-     ///
-     /// This allows you to get access to the raw encoded image data, without doing any decoding.
 diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 --- a/src/x_object/decode/image.rs
 +++ b/src/x_object/decode/image.rs
@@ -946,10 +1325,11 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
  fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>, u32)> {
      let default_decode = ctx
          .color_space
-@@ -145,3 +259,78 @@
+@@ -144,4 +258,79 @@
+         }
      }
      out
- }
++}
 +
 +/// A 1-bit mask too wide for `reduced_bilevel_mask`'s row buffers, reduced to (about) `target`
 +/// (2^16 columns without one): each output pixel the share of its source pixels that are set,
@@ -1024,7 +1404,7 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
 +        bit += take;
 +    }
 +    count
-+}
+ }
 diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
 --- a/src/x_object/image.rs
 +++ b/src/x_object/image.rs

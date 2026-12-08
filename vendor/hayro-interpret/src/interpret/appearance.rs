@@ -4,6 +4,11 @@
 //! fields from their values (text and combo box fields, check boxes and radio buttons, with their
 //! background and border). Each is a small content stream in default user space, interpreted
 //! with the form's resources (`/DR`) or, for fonts it lacks, the standard ones.
+//!
+//! Two media annotations get their document-defined static look here as well: a Sound annotation
+//! its standard Speaker or Mic icon (ISO 32000-2 12.5.6.16), and a Movie annotation its
+//! `/Movie /Poster` image when that is a stream (12.5.6.17). Screen and RichMedia have no
+//! default appearance: without `/AP` they draw nothing, and an app supplies its own chrome.
 
 use crate::BlendMode;
 use crate::context::Context;
@@ -11,11 +16,13 @@ use crate::device::Device;
 use crate::interpret::interpret;
 use crate::interpret::state::TextStateFont;
 use crate::util::RectExt;
+use crate::x_object::ImageXObject;
 use core::fmt::Write;
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Rect};
 use hayro_syntax::page::Resources;
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
+use kurbo::Affine;
 
 /// Fonts for appearance text the form's resources don't have.
 const STANDARD: &[u8] = b"<< /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> /ZaDb << /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >> >> >>";
@@ -35,7 +42,12 @@ struct Out<'a> {
 }
 
 /// Draws an appearance for `annot`, which has no `/AP`, if it's a kind drawn without one.
-pub(crate) fn draw<'a>(annot: &Dict<'a>, context: &mut Context<'a>, device: &mut impl Device<'a>) {
+pub(crate) fn draw<'a>(
+    annot: &Dict<'a>,
+    page_resources: &Resources<'a>,
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+) {
     let Some(subtype) = annot.get::<Name<'_>>(b"Subtype".as_slice()) else { return };
     let Some(rect) = annot.get::<Rect>(b"Rect".as_slice()).map(|r| r.to_kurbo()) else { return };
     let mut out = Out { s: String::new(), resources: None, opacity: annot.get::<f32>(b"CA".as_slice()).unwrap_or(1.0).clamp(0.0, 1.0), multiply: false };
@@ -81,6 +93,13 @@ pub(crate) fn draw<'a>(annot: &Dict<'a>, context: &mut Context<'a>, device: &mut
         b"Text" => note(annot, rect, &mut out.s),
         b"FreeText" => free_text(annot, rect, context, &mut out),
         b"Widget" => widget(annot, rect, context, &mut out),
+        b"Sound" => sound_icon(annot, rect, &mut out.s),
+        b"Movie" => {
+            movie_poster(annot, rect, page_resources, context, device, out.opacity);
+            return;
+        }
+        // ISO 32000-2 12.5.6.18 and 13.7.2: no `/AP` means no static appearance at all.
+        b"Screen" | b"RichMedia" => return,
         _ => return,
     }
     if out.s.is_empty() {
@@ -246,6 +265,85 @@ fn note(d: &Dict<'_>, r: kurbo::Rect, s: &mut String) {
         let ly = y + n - 7.0 - 3.5 * k as f64;
         let _ = writeln!(s, "{} {} m {} {} l S", x + 5.0, ly, x + n - 5.0, ly);
     }
+}
+
+/// ISO 32000-2 12.5.6.16: a Sound annotation without an appearance gets the reader's icon for
+/// its `/Name`, `Mic` for a microphone and Speaker (the default) otherwise, at its top left.
+fn sound_icon(d: &Dict<'_>, r: kurbo::Rect, s: &mut String) {
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return;
+    }
+    let (x, y) = (r.x0, r.y1 - 20.0);
+    s.push_str("0 g 0 G\n");
+    if d.get::<Name<'_>>(b"Name".as_slice()).as_deref() == Some(b"Mic") {
+        // Capsule, cradle and stand.
+        ellipse(kurbo::Rect::new(x + 7.0, y + 10.0, x + 13.0, y + 18.0), s);
+        s.push_str("f\n");
+        let _ = writeln!(s, "0.8 w 1 J {} {} m {} {} {} {} {} {} c S", x + 6.0, y + 9.0, x + 6.0, y + 5.0, x + 14.0, y + 5.0, x + 14.0, y + 9.0);
+        let _ = writeln!(s, "{} {} m {} {} l S", x + 10.0, y + 5.0, x + 10.0, y + 2.0);
+        let _ = writeln!(s, "{} {} m {} {} l S", x + 7.0, y + 2.0, x + 13.0, y + 2.0);
+    } else {
+        // Box, cone and two sound waves.
+        let _ = writeln!(s, "{} {} 4 4 re f", x + 2.0, y + 8.0);
+        let _ = writeln!(s, "{} {} m {} {} l {} {} l {} {} l h f", x + 6.0, y + 8.0, x + 11.0, y + 4.0, x + 11.0, y + 16.0, x + 6.0, y + 12.0);
+        let _ = writeln!(s, "0.8 w 1 J {} {} m {} {} l {} {} l S", x + 13.0, y + 7.0, x + 15.0, y + 10.0, x + 13.0, y + 13.0);
+        let _ = writeln!(s, "{} {} m {} {} l {} {} l S", x + 15.0, y + 5.0, x + 18.0, y + 10.0, x + 15.0, y + 15.0);
+    }
+}
+
+/// A Movie annotation's `/Movie /Poster` when it is an image XObject stream (ISO 32000-2
+/// 12.5.6.17 and 13.4): the still shown without an `/AP`. `Poster true` means "take it from the
+/// movie file", which the player does; this renderer doesn't decode video frames.
+fn movie_poster<'a>(
+    d: &Dict<'a>,
+    rect: kurbo::Rect,
+    resources: &Resources<'a>,
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+    opacity: f32,
+) {
+    let Some(Object::Stream(stream)) = d
+        .get::<Dict<'a>>(b"Movie".as_slice())
+        .and_then(|m| m.get::<Object<'a>>(b"Poster".as_slice()))
+    else {
+        return;
+    };
+    let (w, h) = (rect.width(), rect.height());
+    if !(w > 0.0 && h > 0.0) {
+        return;
+    }
+    let warning_sink = context.settings.warning_sink.clone();
+    let transfer_function = context.compositing().transfer_function.clone();
+    let cache = context.interpreter_cache.object_cache.clone();
+    let Some(image) = ImageXObject::new(
+        &stream,
+        |name| context.get_color_space(resources, name),
+        &warning_sink,
+        &cache,
+        transfer_function,
+    ) else {
+        return;
+    };
+    // The poster keeps its aspect ratio in the annotation's rect, centred; `contain` never
+    // overflows, so it needs no clip.
+    let (iw, ih) = (image.width() as f64, image.height() as f64);
+    let scale = (w / iw).min(h / ih);
+    let (pw, ph) = (iw * scale, ih * scale);
+    let affine = Affine::new([
+        pw,
+        0.0,
+        0.0,
+        ph,
+        rect.x0 + (w - pw) / 2.0,
+        rect.y0 + (h - ph) / 2.0,
+    ]);
+    context.save_state();
+    context.fill_paint_mut().alpha = opacity;
+    context.pre_concat_affine(affine);
+    context.push_root_transform();
+    image.draw(context, device);
+    context.pop_root_transform();
+    context.restore_state(device);
 }
 
 /// A `/DA` string's font name, size and color operator.
