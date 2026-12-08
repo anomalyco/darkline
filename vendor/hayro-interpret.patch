@@ -1,6 +1,20 @@
+diff -ruN a/src/context.rs b/src/context.rs
+--- a/src/context.rs	2026-12-08 07:31:19
++++ b/src/context.rs	2026-12-08 07:31:19
+@@ -91,7 +91,9 @@
+         state: State<'a>,
+         nesting_depth: u32,
+     ) -> Self {
+-        let ocg_state = {
++        let ocg_state = if let Some(visibility) = settings.ocg_visibility.clone() {
++            OcgState::from_visibility(visibility)
++        } else {
+             let root_ref = xref.root_id();
+             xref.get::<Dict<'_>>(root_ref)
+                 .map(|catalog| OcgState::from_catalog(&catalog))
 diff -ruN a/src/font/mod.rs b/src/font/mod.rs
---- a/src/font/mod.rs
-+++ b/src/font/mod.rs
+--- a/src/font/mod.rs	2026-12-08 07:31:19
++++ b/src/font/mod.rs	2026-12-08 07:31:19
 @@ -95,6 +95,7 @@
  pub struct GlyphRun<'run, 'a> {
      pub(crate) glyphs: &'run [PositionedGlyph<'a>],
@@ -23,8 +37,8 @@ diff -ruN a/src/font/mod.rs b/src/font/mod.rs
  }
  
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
---- a/src/interpret/appearance.rs
-+++ b/src/interpret/appearance.rs
+--- a/src/interpret/appearance.rs	1970-01-01 01:00:00
++++ b/src/interpret/appearance.rs	2026-12-08 07:31:19
 @@ -0,0 +1,650 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
@@ -677,9 +691,17 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +    }
 +}
 diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
---- a/src/interpret/mod.rs
-+++ b/src/interpret/mod.rs
-@@ -15,14 +15,15 @@
+--- a/src/interpret/mod.rs	2026-12-08 07:31:19
++++ b/src/interpret/mod.rs	2026-12-08 07:31:19
+@@ -8,6 +8,7 @@
+ };
+ use crate::interpret::state::handle_gs;
+ use crate::interpret::text::TextRenderingMode;
++use crate::ocg::is_ocmd_dict;
+ use crate::pattern::{Pattern, ShadingPattern};
+ use crate::shading::Shading;
+ use crate::util::RectExt;
+@@ -15,14 +16,15 @@
  use bitflags::bitflags;
  use hayro_syntax::content::TypedIter;
  use hayro_syntax::content::ops::TypedInstruction;
@@ -697,25 +719,34 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  pub(crate) mod path;
  pub(crate) mod stack;
  pub(crate) mod state;
-@@ -94,6 +95,9 @@
+@@ -94,6 +96,17 @@
      pub warning_sink: WarningSinkFn,
      /// Which parts of a page should be rendered.
      pub render_content: RenderContent,
 +    /// Annotations not to draw, by their place in the page's `/Annots` (every entry counting):
 +    /// one an editor draws itself while it's moved or typed in.
 +    pub hidden_annotations: Vec<usize>,
++    /// The layer state to draw with, when the caller has already resolved it.
++    ///
++    /// When this is set, the interpreter uses it instead of reading the catalog's
++    /// `/OCProperties`, so switching a layer doesn't pay for a catalog lookup or a set copy.
++    /// Two states that differ only in the order they were built have the same
++    /// [fingerprint](crate::OcgVisibility::fingerprint), and `None` means the document's own
++    /// default configuration decides.
++    pub ocg_visibility: Option<Arc<crate::OcgVisibility>>,
  }
  
  impl Default for InterpreterSettings {
-@@ -112,6 +116,7 @@
+@@ -112,6 +125,8 @@
              cmap_resolver: Arc::new(|_| None),
              warning_sink: Arc::new(|_| {}),
              render_content: RenderContent::all(),
 +            hidden_annotations: Vec::new(),
++            ocg_visibility: None,
          }
      }
  }
-@@ -124,6 +129,9 @@
+@@ -124,6 +139,9 @@
          const PAGE = 1 << 0;
          /// The annotations of the page.
          const ANNOTATIONS = 1 << 1;
@@ -725,7 +756,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
      }
  }
  
-@@ -156,8 +164,24 @@
+@@ -156,8 +174,24 @@
      if render_content.contains(RenderContent::ANNOTATIONS)
          && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
      {
@@ -752,7 +783,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -174,76 +198,195 @@
+@@ -174,76 +208,195 @@
          return;
      }
  
@@ -1003,7 +1034,88 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  /// Interpret the instructions from `ops` and render them into the device.
  pub fn interpret<'a>(
      mut ops: TypedIter<'_>,
-@@ -573,17 +716,23 @@
+@@ -252,6 +405,7 @@
+     device: &mut impl Device<'a>,
+ ) {
+     let num_states = context.num_states();
++    let ocg_scope = context.ocg_state.push_scope();
+     let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
+ 
+     context.save_state();
+@@ -493,36 +647,48 @@
+                 // 1. A Name that references an entry in the Resources/Properties dictionary
+                 // 2. An inline property-list dictionary
+ 
+-                let properties = bdc
+-                    .1
++                let named = bdc.1.clone().into_name();
++
++                let properties = named
+                     .clone()
+-                    .into_name()
+                     .and_then(|name| resources.properties.get::<Dict<'_>>(name))
+                     .or_else(|| dict_or_stream(bdc.1).map(|(props, _)| props.clone()));
+ 
+-                let oc = bdc
+-                    .1
+-                    .clone()
+-                    .into_name()
+-                    .and_then(|name| {
+-                        let r = resources.properties.get_ref(name.as_ref())?;
+-                        let d = resources
+-                            .properties
+-                            .get::<Dict<'_>>(name)
+-                            .unwrap_or_default();
+-                        Some((d, r))
++                // ISO 32000-2 8.11.3.2: optional content marked-content sequences use tag `/OC`,
++                // referencing a group or membership dictionary in `/Resources /Properties` (indirect
++                // or direct) or inline. Non-`/OC` tags only gate if their inline dict carries `/OC`.
++                let is_oc_tag = bdc.0.as_ref() == b"OC";
++                let oc = if is_oc_tag && let Some(name) = named {
++                    let id = resources.properties.get_ref(name.as_ref()).map(Into::into);
++                    match resources.properties.get::<Dict<'_>>(name) {
++                        Some(dict) => Some((dict, id)),
++                        None => id.map(|id| (Dict::default(), Some(id))),
++                    }
++                } else if named.is_none() {
++                    dict_or_stream(bdc.1).and_then(|(props, _)| {
++                        if is_oc_tag && is_ocmd_dict(props) {
++                            Some((props.clone(), None))
++                        } else if let Some(oc) = props.get::<Dict<'_>>(OC) {
++                            Some((oc, props.get_ref(OC).map(Into::into)))
++                        } else {
++                            None
++                        }
+                     })
+-                    .or_else(|| {
+-                        let (props, _) = dict_or_stream(bdc.1)?;
+-                        let r = props.get_ref(OC)?;
+-                        let d = props.get::<Dict<'_>>(OC).unwrap_or_default();
+-                        Some((d, r))
+-                    });
+-
+-                if let Some((dict, oc_ref)) = oc {
+-                    context.ocg_state.begin_ocg(&dict, oc_ref.into());
+                 } else {
+-                    context.ocg_state.begin_marked_content();
++                    None
++                };
++
++                match oc {
++                    Some((dict, oc_ref)) => {
++                        if is_ocmd_dict(&dict) {
++                            context.ocg_state.begin_ocmd(&dict);
++                        } else if let Some(oc_ref) = oc_ref {
++                            context.ocg_state.begin_single_oc(oc_ref);
++                        } else {
++                            context.ocg_state.begin_marked_content();
++                        }
++                    }
++                    None => context.ocg_state.begin_marked_content(),
+                 }
+ 
+                 device.begin_marked_content(bdc.0, properties.as_ref());
+@@ -573,17 +739,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -1029,9 +1141,17 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
+@@ -754,4 +926,7 @@
+     while context.num_states() > num_states {
+         context.restore_state(device);
+     }
++
++    // Whatever this stream left open, including an unclosed `BDC`, ends here.
++    context.ocg_state.pop_scope(ocg_scope);
+ }
 diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
---- a/src/interpret/state.rs
-+++ b/src/interpret/state.rs
+--- a/src/interpret/state.rs	2026-12-08 07:31:19
++++ b/src/interpret/state.rs	2026-12-08 07:31:19
 @@ -127,6 +127,9 @@
      pub(crate) horizontal_scaling: f32,
      pub(crate) leading: f32,
@@ -1059,8 +1179,8 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          "D" => {
              let arr = dict.get::<Array<'_>>(key)?;
 diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
---- a/src/interpret/text.rs
-+++ b/src/interpret/text.rs
+--- a/src/interpret/text.rs	2026-12-08 07:31:19
++++ b/src/interpret/text.rs	2026-12-08 07:31:19
 @@ -91,6 +91,7 @@
          let run = GlyphRun {
              glyphs: &ctx.glyph_scratch,
@@ -1069,37 +1189,267 @@ diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
          };
  
          let clip_path = if matches!(
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -54,6 +54,7 @@
+ pub use hayro_syntax;
+ pub use interpret::*;
+ pub use kurbo;
++pub use ocg::OcgVisibility;
+ pub use types::*;
+ pub use util::{RectExt, TransformExt};
+ pub use x_object::soft_mask::*;
 diff -ruN a/src/ocg.rs b/src/ocg.rs
 --- a/src/ocg.rs
 +++ b/src/ocg.rs
-@@ -72,6 +72,23 @@
+@@ -1,30 +1,160 @@
+-use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
+-use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
+-use std::collections::HashSet;
++use hayro_syntax::object::dict::keys::{
++    AS, BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE,
++};
++use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
++use rustc_hash::FxHashSet;
++use std::sync::{Arc, OnceLock};
+ 
++/// The set of optional content groups that are switched off, as one resolved layer state.
++///
++/// A renderer that has already resolved the document's layers passes one of these in
++/// [`InterpreterSettings::ocg_visibility`](crate::InterpreterSettings::ocg_visibility), so the
++/// interpreter never reads the catalog's `/OCProperties` again. The
++/// [`fingerprint`](Self::fingerprint) tells caches whether two states are the same.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct OcgVisibility {
++    inactive: FxHashSet<ObjectIdentifier>,
++    fingerprint: u64,
++}
++
++impl OcgVisibility {
++    /// A visibility state in which every optional content group is on.
++    ///
++    /// The empty state is created once and shared.
++    pub fn all_visible() -> Arc<Self> {
++        static ALL_VISIBLE: OnceLock<Arc<OcgVisibility>> = OnceLock::new();
++
++        ALL_VISIBLE
++            .get_or_init(|| {
++                Arc::new(Self {
++                    inactive: FxHashSet::default(),
++                    fingerprint: 0,
++                })
++            })
++            .clone()
++    }
++
++    /// Create a visibility state from the groups that are off.
++    ///
++    /// The order of the iterator doesn't matter: the groups are sorted before the
++    /// [`fingerprint`](Self::fingerprint) is computed, so two states of the same set get the
++    /// same fingerprint.
++    pub fn from_inactive(inactive: impl IntoIterator<Item = ObjectIdentifier>) -> Self {
++        let mut ids = inactive.into_iter().collect::<Vec<_>>();
++        ids.sort_unstable();
++        ids.dedup();
++
++        let fingerprint = if ids.is_empty() {
++            0
++        } else {
++            // FNV-1a, 64-bit, over each identifier's object and generation number in a fixed
++            // byte order: a cache key that doesn't depend on the platform or the hash seed.
++            let mut hash = 0xcbf2_9ce4_8422_2325u64;
++            for id in &ids {
++                for byte in id
++                    .obj_number
++                    .to_le_bytes()
++                    .into_iter()
++                    .chain(id.gen_number.to_le_bytes())
++                {
++                    hash ^= u64::from(byte);
++                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
++                }
++            }
++
++            // Zero means "nothing is off", which is only true for an empty set.
++            if hash == 0 { 1 } else { hash }
++        };
++
++        Self {
++            inactive: ids.into_iter().collect(),
++            fingerprint,
++        }
++    }
++
++    /// The fingerprint of this state, for cache keys. `0` means every group is on.
++    pub fn fingerprint(&self) -> u64 {
++        self.fingerprint
++    }
++
++    /// Whether the optional content group `id` is on.
++    pub fn is_active(&self, id: ObjectIdentifier) -> bool {
++        self.fingerprint == 0 || !self.inactive.contains(&id)
++    }
++
++    /// Whether every optional content group is on.
++    pub fn is_all_visible(&self) -> bool {
++        self.fingerprint == 0
++    }
++
++    /// Whether the optional content described by `props` is shown.
++    ///
++    /// `props` is an optional content group dictionary (with `ref_id` its reference), or an
++    /// optional content membership dictionary, in which case its `/OCGs`, `/P` and `/VE` decide.
++    /// The same test the interpreter applies to marked content and annotations, so a viewer can
++    /// ask it about a link or an annotation's `/OC` without drawing anything.
++    pub fn evaluate_oc_dict(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
++        evaluate_oc_dict_with(&|id| self.is_active(id), props, ref_id)
++    }
++}
++
++/// Whether a property dictionary is an optional content membership dictionary (`/OCMD`).
++///
++/// `/Type` is optional in an inline dictionary, so `/OCGs` or `/VE` also identify one.
++pub(crate) fn is_ocmd_dict(props: &Dict<'_>) -> bool {
++    props.get::<Name<'_>>(TYPE).as_deref() == Some(OCMD)
++        || props.contains_key(OCGS)
++        || props.contains_key(b"VE")
++}
++
++pub(crate) enum InactiveSet {
++    Shared(Arc<OcgVisibility>),
++    Owned(FxHashSet<ObjectIdentifier>),
++}
++
+ pub(crate) struct OcgState {
+-    inactive_ocgs: HashSet<ObjectIdentifier>,
++    inactive: InactiveSet,
+     visibility_stack: Vec<bool>,
++    /// Marked-content frames below this index belong to an enclosing scope.
++    base_depth: usize,
+ }
+ 
+ impl OcgState {
+     fn dummy() -> Self {
+         Self {
+-            inactive_ocgs: HashSet::default(),
++            inactive: InactiveSet::Owned(FxHashSet::default()),
+             visibility_stack: vec![],
++            base_depth: 0,
+         }
+     }
+ 
++    /// Use a visibility state that was resolved elsewhere: no catalog lookup and no set copy.
++    pub(crate) fn from_visibility(visibility: Arc<OcgVisibility>) -> Self {
++        Self {
++            inactive: InactiveSet::Shared(visibility),
++            visibility_stack: vec![],
++            base_depth: 0,
++        }
++    }
++
+     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
+         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
+             return Self::dummy();
+         };
+ 
+-        let Some(config) = oc_properties.get::<Dict<'_>>(D) else {
++        // `/D` is one configuration dictionary, but some writers put it in an array with the
++        // default configuration first.
++        let config = oc_properties.get::<Dict<'_>>(D).or_else(|| {
++            oc_properties
++                .get::<Array<'_>>(D)
++                .and_then(|configs| configs.iter::<Dict<'_>>().next())
++        });
++
++        let Some(config) = config else {
+             return Self::dummy();
+         };
+ 
+-        let mut inactive = HashSet::new();
++        let mut inactive = FxHashSet::default();
+ 
+         let base_state = config
+             .get::<Name<'_>>(BASE_STATE)
+@@ -41,74 +171,57 @@
+             }
+         }
+ 
+-        let mut read_ocg_array = |key, insert_active: bool| {
+-            if let Some(arr) = config.get::<Array<'_>>(key) {
+-                for item in arr.raw_iter() {
+-                    if let Some(ref_) = item.as_obj_ref() {
+-                        let id: ObjectIdentifier = ref_.into();
+-                        if insert_active {
+-                            inactive.remove(&id);
+-                        } else {
+-                            inactive.insert(id);
++        {
++            let mut read_ocg_array = |key, insert_active: bool| {
++                if let Some(arr) = config.get::<Array<'_>>(key) {
++                    for item in arr.raw_iter() {
++                        if let Some(ref_) = item.as_obj_ref() {
++                            let id: ObjectIdentifier = ref_.into();
++                            if insert_active {
++                                inactive.remove(&id);
++                            } else {
++                                inactive.insert(id);
++                            }
+                         }
+                     }
+                 }
+-            }
+-        };
++            };
+ 
+-        read_ocg_array(ON, true);
+-        read_ocg_array(OFF, false);
++            read_ocg_array(ON, true);
++            read_ocg_array(OFF, false);
++        }
+ 
++        apply_view_usage(&config, &mut inactive);
++
+         Self {
+-            inactive_ocgs: inactive,
++            inactive: InactiveSet::Owned(inactive),
+             visibility_stack: Vec::new(),
++            base_depth: 0,
+         }
+     }
+ 
++    fn is_ocg_active(&self, id: ObjectIdentifier) -> bool {
++        match &self.inactive {
++            InactiveSet::Shared(visibility) => visibility.is_active(id),
++            InactiveSet::Owned(inactive) => !inactive.contains(&id),
++        }
++    }
++
+     pub(crate) fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
+-        let is_active = !self.inactive_ocgs.contains(&ocg_id);
++        let is_active = self.is_ocg_active(ocg_id);
+         let visible = self.is_visible() && is_active;
+         self.visibility_stack.push(visible);
      }
  
      pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
-+        let visible = self.is_visible() && self.ocmd_active(ocmd);
-+        self.visibility_stack.push(visible);
-+    }
-+
-+    /// Whether an annotation's `/OC` is visible without entering it: the same test as marked
-+    /// content's `BDC`, for content that isn't drawn through a marked-content operator.
-+    pub(crate) fn oc_visible(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
-+        if !self.is_visible() {
-+            return false;
-+        }
-+        match props.get::<Name<'_>>(TYPE).as_deref() {
-+            Some(OCMD) => self.ocmd_active(props),
-+            _ => ref_id.is_none_or(|id| !self.inactive_ocgs.contains(&id)),
-+        }
-+    }
-+
-+    fn ocmd_active(&self, ocmd: &Dict<'_>) -> bool {
-         let policy = ocmd
-             .get::<Name<'_>>(P)
-             .and_then(|n| OcmdPolicy::from_name(n.as_ref()))
-@@ -89,19 +106,15 @@
-             ocg_ids.push(ref_.into());
-         }
- 
+-        let policy = ocmd
+-            .get::<Name<'_>>(P)
+-            .and_then(|n| OcmdPolicy::from_name(n.as_ref()))
+-            .unwrap_or(OcmdPolicy::AnyOn);
+-
+-        let mut ocg_ids: Vec<ObjectIdentifier> = Vec::new();
+-
+-        if let Some(arr) = ocmd.get::<Array<'_>>(OCGS) {
+-            for item in arr.raw_iter() {
+-                if let Some(ref_) = item.as_obj_ref() {
+-                    ocg_ids.push(ref_.into());
+-                }
+-            }
+-        } else if let Some(ref_) = ocmd.get_ref(OCGS) {
+-            ocg_ids.push(ref_.into());
+-        }
+-
 -        let is_active = if ocg_ids.is_empty() {
 -            true
 -        } else {
@@ -1112,22 +1462,309 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 -        };
 -
 -        let visible = self.is_visible() && is_active;
--        self.visibility_stack.push(visible);
-+        if ocg_ids.is_empty() {
-+            return true;
-+        }
-+        match policy {
-+            OcmdPolicy::AllOn => ocg_ids.iter().all(|id| !self.inactive_ocgs.contains(id)),
-+            OcmdPolicy::AnyOn => ocg_ids.iter().any(|id| !self.inactive_ocgs.contains(id)),
-+            OcmdPolicy::AnyOff => ocg_ids.iter().any(|id| self.inactive_ocgs.contains(id)),
-+            OcmdPolicy::AllOff => ocg_ids.iter().all(|id| self.inactive_ocgs.contains(id)),
++        let visible = self.is_visible() && eval_ocmd(ocmd, &|id| self.is_ocg_active(id));
+         self.visibility_stack.push(visible);
+     }
+ 
+-    pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier) {
+-        match props.get::<Name<'_>>(TYPE).as_deref() {
+-            Some(OCMD) => self.begin_ocmd(props),
+-            _ => self.begin_single_oc(ref_id),
+-        }
++    /// Whether an annotation's `/OC` is visible without entering it: the same test as marked
++    /// content's `BDC`, for content that isn't drawn through a marked-content operator.
++    pub(crate) fn oc_visible(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
++        self.is_visible() && evaluate_oc_dict_with(&|id| self.is_ocg_active(id), props, ref_id)
+     }
+ 
+     pub(crate) fn begin_marked_content(&mut self) {
+@@ -117,9 +230,28 @@
+     }
+ 
+     pub(crate) fn end_marked_content(&mut self) {
+-        self.visibility_stack.pop();
++        // A stray `EMC` can't pop a frame that belongs to the caller: a form XObject's `/OC`
++        // frame, or an outer stream's.
++        if self.visibility_stack.len() > self.base_depth {
++            self.visibility_stack.pop();
 +        }
      }
  
-     pub(crate) fn begin_ocg(&mut self, props: &Dict<'_>, ref_id: ObjectIdentifier) {
++    /// Start a scope whose marked-content frames can't be popped from inside it.
++    ///
++    /// Returns the previous base depth, to be passed to [`Self::pop_scope`].
++    pub(crate) fn push_scope(&mut self) -> usize {
++        let previous = self.base_depth;
++        self.base_depth = self.visibility_stack.len();
++        previous
++    }
++
++    /// End a scope: drop the frames it left open and restore the enclosing base depth.
++    pub(crate) fn pop_scope(&mut self, previous_base: usize) {
++        self.visibility_stack.truncate(self.base_depth);
++        self.base_depth = previous_base;
++    }
++
+     pub(crate) fn is_visible(&self) -> bool {
+         self.visibility_stack.last().copied().unwrap_or(true)
+     }
+@@ -128,6 +260,229 @@
+ impl Default for OcgState {
+     fn default() -> Self {
+         Self::dummy()
++    }
++}
++
++/// The visibility test shared by [`OcgVisibility`] and [`OcgState`].
++fn evaluate_oc_dict_with(
++    is_ocg_active: &dyn Fn(ObjectIdentifier) -> bool,
++    props: &Dict<'_>,
++    ref_id: Option<ObjectIdentifier>,
++) -> bool {
++    if is_ocmd_dict(props) {
++        eval_ocmd(props, is_ocg_active)
++    } else {
++        ref_id.is_none_or(is_ocg_active)
++    }
++}
++
++/// Apply the `/D /AS` usage applications for the `/View` event and category.
++fn apply_view_usage(config: &Dict<'_>, inactive: &mut FxHashSet<ObjectIdentifier>) {
++    let Some(applications) = config.get::<Array<'_>>(AS) else {
++        return;
++    };
++
++    for application in applications.iter::<Dict<'_>>() {
++        let is_view_event = application
++            .get::<Name<'_>>(b"Event")
++            .is_some_and(|event| event.as_ref() == b"View");
++        if !is_view_event {
++            continue;
++        }
++
++        let mentions_view = application
++            .get::<Array<'_>>(b"Category")
++            .is_some_and(|categories| {
++                categories
++                    .iter::<Name<'_>>()
++                    .any(|category| category.as_ref() == b"View")
++            });
++        if !mentions_view {
++            continue;
++        }
++
++        let Some(ocgs) = application.get::<Array<'_>>(OCGS) else {
++            continue;
++        };
++
++        let mut resolved = ocgs.flex_iter();
++        for item in ocgs.raw_iter() {
++            // Read as `Object` so non-dictionary entries still advance `resolved` in lockstep
++            // with `raw_iter`.
++            let ocg = resolved.next::<Object<'_>>();
++            let Some(ref_) = item.as_obj_ref() else {
++                continue;
++            };
++            let Some(Object::Dict(ocg)) = ocg else {
++                continue;
++            };
++
++            let view_state = ocg
++                .get::<Dict<'_>>(b"Usage")
++                .and_then(|usage| usage.get::<Dict<'_>>(b"View"))
++                .and_then(|view| view.get::<Name<'_>>(b"ViewState"));
++
++            match view_state.as_deref() {
++                Some(b"ON") => {
++                    inactive.remove(&ref_.into());
++                }
++                Some(b"OFF") => {
++                    inactive.insert(ref_.into());
++                }
++                _ => {}
++            }
++        }
++    }
++}
++
++/// Whether an optional content membership dictionary is active.
++fn eval_ocmd(ocmd: &Dict<'_>, is_ocg_active: &dyn Fn(ObjectIdentifier) -> bool) -> bool {
++    // A visibility expression decides on its own; `/OCGs` and `/P` are then ignored.
++    if let Some(ve) = ocmd.get::<Array<'_>>(b"VE") {
++        let mut budget = 256u32;
++        return eval_ve(&ve, 0, &mut budget, is_ocg_active);
++    }
++
++    let policy = ocmd
++        .get::<Name<'_>>(P)
++        .and_then(|n| OcmdPolicy::from_name(n.as_ref()))
++        .unwrap_or(OcmdPolicy::AnyOn);
++
++    if let Some(ocgs) = ocmd.get::<Array<'_>>(OCGS) {
++        return match policy {
++            OcmdPolicy::AllOn => {
++                for item in ocgs.raw_iter() {
++                    if let Some(ref_) = item.as_obj_ref()
++                        && !is_ocg_active(ref_.into())
++                    {
++                        return false;
++                    }
++                }
++                true
++            }
++            OcmdPolicy::AnyOn => {
++                let mut any = false;
++                for item in ocgs.raw_iter() {
++                    if let Some(ref_) = item.as_obj_ref() {
++                        any = true;
++                        if is_ocg_active(ref_.into()) {
++                            return true;
++                        }
++                    }
++                }
++                !any
++            }
++            OcmdPolicy::AnyOff => {
++                let mut any = false;
++                for item in ocgs.raw_iter() {
++                    if let Some(ref_) = item.as_obj_ref() {
++                        any = true;
++                        if !is_ocg_active(ref_.into()) {
++                            return true;
++                        }
++                    }
++                }
++                !any
++            }
++            OcmdPolicy::AllOff => {
++                for item in ocgs.raw_iter() {
++                    if let Some(ref_) = item.as_obj_ref()
++                        && is_ocg_active(ref_.into())
++                    {
++                        return false;
++                    }
++                }
++                true
++            }
++        };
++    }
++
++    if let Some(single) = ocmd.get_ref(OCGS) {
++        let is_active = is_ocg_active(single.into());
++        match policy {
++            OcmdPolicy::AllOn | OcmdPolicy::AnyOn => is_active,
++            OcmdPolicy::AnyOff | OcmdPolicy::AllOff => !is_active,
++        }
++    } else {
++        true
++    }
++}
++
++/// Evaluate a visibility expression by ISO 32000-2 8.11.2.2.2.
++///
++/// Malformed input and runaway nesting fail open: content is shown rather than hidden.
++fn eval_ve<'a>(
++    ve: &Array<'a>,
++    depth: u32,
++    budget: &mut u32,
++    is_ocg_active: &dyn Fn(ObjectIdentifier) -> bool,
++) -> bool {
++    if depth > 32 || *budget == 0 {
++        return true;
++    }
++    *budget -= 1;
++
++    let mut operands = ve.raw_iter();
++    // Resolves references in lockstep with `operands` so an indirect operator name or nested
++    // array can be told from an OCG reference.
++    let mut resolved = ve.flex_iter();
++    if operands.next().is_none() {
++        return true;
++    }
++    let Some(Object::Name(operator)) = resolved.next::<Object<'a>>() else {
++        return true;
++    };
++
++    match operator.as_ref() {
++        b"And" => {
++            for operand in operands {
++                let resolved = resolved.next::<Object<'a>>();
++                if eval_ve_operand(operand, resolved, depth, budget, is_ocg_active) == Some(false) {
++                    return false;
++                }
++            }
++            true
++        }
++        b"Or" => {
++            for operand in operands {
++                let resolved = resolved.next::<Object<'a>>();
++                if eval_ve_operand(operand, resolved, depth, budget, is_ocg_active) == Some(true) {
++                    return true;
++                }
++            }
++            false
++        }
++        b"Not" => {
++            for operand in operands {
++                let resolved = resolved.next::<Object<'a>>();
++                if let Some(value) =
++                    eval_ve_operand(operand, resolved, depth, budget, is_ocg_active)
++                {
++                    return !value;
++                }
++            }
++            true
++        }
++        _ => true,
++    }
++}
++
++fn eval_ve_operand<'a>(
++    operand: MaybeRef<Object<'a>>,
++    resolved: Option<Object<'a>>,
++    depth: u32,
++    budget: &mut u32,
++    is_ocg_active: &dyn Fn(ObjectIdentifier) -> bool,
++) -> Option<bool> {
++    match operand {
++        MaybeRef::NotRef(Object::Array(nested)) => {
++            Some(eval_ve(&nested, depth + 1, budget, is_ocg_active))
++        }
++        MaybeRef::Ref(ref_) => match resolved {
++            Some(Object::Array(nested)) => Some(eval_ve(&nested, depth + 1, budget, is_ocg_active)),
++            _ => Some(is_ocg_active(ref_.into())),
++        },
++        _ => None,
+     }
+ }
+ 
+diff -ruN a/src/pattern.rs b/src/pattern.rs
+--- a/src/pattern.rs	2026-12-08 07:31:18
++++ b/src/pattern.rs	2026-12-08 07:31:19
+@@ -272,10 +272,20 @@
+             )
+         });
+ 
++        // A tiling pattern's cells can carry marked content, so the layer state is part of the
++        // key.
++        let ocg_fingerprint = self
++            .settings
++            .ocg_visibility
++            .as_ref()
++            .map(|visibility| visibility.fingerprint())
++            .unwrap_or(0);
++
+         hash128(&(
+             self.cache_key,
+             self.matrix.cache_key(),
+             self.opacity.to_bits(),
++            ocg_fingerprint,
+             colors,
+         ))
+     }
 diff -ruN a/src/types.rs b/src/types.rs
---- a/src/types.rs
-+++ b/src/types.rs
+--- a/src/types.rs	2026-12-08 07:31:18
++++ b/src/types.rs	2026-12-08 07:31:19
 @@ -42,9 +42,25 @@
          func: impl FnOnce(LumaData, &Paint<'a>),
          target_dimension: Option<(u32, u32)>,
@@ -1157,8 +1794,8 @@ diff -ruN a/src/types.rs b/src/types.rs
  
      /// Return the underlying stream object.
 diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
---- a/src/x_object/decode/image.rs
-+++ b/src/x_object/decode/image.rs
+--- a/src/x_object/decode/image.rs	2026-12-08 07:31:18
++++ b/src/x_object/decode/image.rs	2026-12-08 07:31:19
 @@ -221,7 +221,7 @@
          {
              let obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
@@ -1178,8 +1815,8 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
          Some((alpha, matte_rgb))
      }
 diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
---- a/src/x_object/decode/mask.rs
-+++ b/src/x_object/decode/mask.rs
+--- a/src/x_object/decode/mask.rs	2026-12-08 07:31:18
++++ b/src/x_object/decode/mask.rs	2026-12-08 07:31:19
 @@ -16,17 +16,43 @@
      lut
  });
@@ -1409,11 +2046,68 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
 +    }
 +    count
  }
-diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
---- a/src/x_object/image.rs
-+++ b/src/x_object/image.rs
-@@ -201,12 +201,16 @@
+diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
+--- a/src/x_object/form.rs	2026-12-08 07:31:18
++++ b/src/x_object/form.rs	2026-12-08 07:31:19
+@@ -57,11 +57,13 @@
+             return;
          }
+ 
++        // The form's own `/OC` frame and anything its stream leaves open end with it, so a
++        // stray `EMC` can't pop the caller's frame.
++        let ocg_scope = context.ocg_state.push_scope();
++
+         let has_oc = xobject_oc(&self.dict, context);
+-        if !context.ocg_state.is_visible() {
+-            if has_oc {
+-                context.ocg_state.end_marked_content();
+-            }
++        if has_oc && !context.ocg_state.is_visible() {
++            context.ocg_state.pop_scope(ocg_scope);
+             context.end_nested_interpretation();
+             return;
+         }
+@@ -112,10 +114,7 @@
+         context.pop_root_transform();
+         context.restore_state(device);
+ 
+-        if has_oc {
+-            context.ocg_state.end_marked_content();
+-        }
+-
++        context.ocg_state.pop_scope(ocg_scope);
+         context.end_nested_interpretation();
+     }
+ }
+diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
+--- a/src/x_object/image.rs	2026-12-08 07:31:18
++++ b/src/x_object/image.rs	2026-12-08 07:31:19
+@@ -133,11 +133,13 @@
+             return;
+         }
+ 
++        // The image's own `/OC` frame ends with it, so a stray `EMC` inside it can't pop the
++        // caller's frame.
++        let ocg_scope = context.ocg_state.push_scope();
++
+         let has_oc = xobject_oc(self.stream.dict(), context);
+-        if !context.ocg_state.is_visible() {
+-            if has_oc {
+-                context.ocg_state.end_marked_content();
+-            }
++        if has_oc && !context.ocg_state.is_visible() {
++            context.ocg_state.pop_scope(ocg_scope);
+             return;
+         }
+ 
+@@ -196,17 +198,19 @@
+ 
+         context.restore_state(device);
+ 
+-        if has_oc {
+-            context.ocg_state.end_marked_content();
+-        }
++        context.ocg_state.pop_scope(ocg_scope);
      }
  
 -    pub(crate) fn decoded_mask(&self, target_dimension: Option<(u32, u32)>) -> Option<DecodedMask> {
@@ -1431,3 +2125,48 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
      }
  
      pub(crate) fn decoded_image(
+diff -ruN a/src/x_object/mod.rs b/src/x_object/mod.rs
+--- a/src/x_object/mod.rs	2026-12-08 07:31:18
++++ b/src/x_object/mod.rs	2026-12-08 07:31:19
+@@ -12,6 +12,7 @@
+ use crate::context::Context;
+ use crate::device::Device;
+ use crate::interpret::state::ActiveTransferFunction;
++use crate::ocg::is_ocmd_dict;
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Name;
+ use hayro_syntax::object::Stream;
+@@ -64,10 +65,12 @@
+         return false;
+     };
+ 
+-    if let Some(oc_ref) = dict.get_ref(OC) {
+-        context.ocg_state.begin_ocg(&oc_dict, oc_ref.into());
+-    } else {
+-        context.ocg_state.begin_ocmd(&oc_dict);
++    // An inline dictionary may leave out `/Type /OCMD`; `/OCGs` or `/VE` still make it one.
++    match dict.get_ref(OC) {
++        Some(oc_ref) if !is_ocmd_dict(&oc_dict) => {
++            context.ocg_state.begin_single_oc(oc_ref.into());
++        }
++        _ => context.ocg_state.begin_ocmd(&oc_dict),
+     }
+ 
+     true
+diff -ruN a/src/x_object/soft_mask.rs b/src/x_object/soft_mask.rs
+--- a/src/x_object/soft_mask.rs	2026-12-08 07:31:18
++++ b/src/x_object/soft_mask.rs	2026-12-08 07:31:19
+@@ -50,6 +50,13 @@
+         self.parent_resources_key.hash(state);
+         self.root_transform.cache_key().hash(state);
+         self.bbox.cache_key().hash(state);
++        // The mask's contents are drawn with the layer state, so two states mustn't share one.
++        self.settings
++            .ocg_visibility
++            .as_ref()
++            .map(|visibility| visibility.fingerprint())
++            .unwrap_or(0)
++            .hash(state);
+     }
+ }
+ 

@@ -2,6 +2,7 @@ use crate::Global;
 use crate::input::{Common, Input};
 use crate::out::{Fail, line, par_map, print_json, r2, schema};
 use clap::{Args, ValueEnum};
+use reader_core::layers::LayerId;
 use reader_core::{Bitmap, CancelToken, Document, PixelRect, RenderRequest};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -57,6 +58,15 @@ pub struct RenderArgs {
     /// Leave out annotation appearances (form fields, stamps).
     #[arg(long)]
     pub no_annotations: bool,
+    /// Turn this layer on for this render: its name, id ("12 0"), or unique object number.
+    #[arg(long = "layer-on", value_name = "LAYER")]
+    pub layer_on: Vec<String>,
+    /// Turn this layer off for this render: its name, id ("12 0"), or unique object number.
+    #[arg(long = "layer-off", value_name = "LAYER")]
+    pub layer_off: Vec<String>,
+    /// With --layer-on, also turn off the layer's radio-button group siblings.
+    #[arg(long = "preserve-rb")]
+    pub preserve_rb: bool,
     /// Rasteriser threads per page (0: automatic).
     #[arg(long, default_value_t = 0)]
     pub raster_threads: u16,
@@ -148,7 +158,21 @@ pub fn encode(bm_w: u32, bm_h: u32, rgba: &[u8], fmt: ImgFormat, quality: u8, ou
     }
 }
 
-pub fn render_page(doc: &Document, p: usize, scale: f32, region: Option<[f32; 4]>, annotations: bool, threads: u16, background: [u8; 4]) -> Result<(Bitmap, f32), Fail> {
+/// One page at `scale`, with `on` then `off` applied to the document's default layer state
+/// (none of them: the document's own state, through the plain render path).
+#[allow(clippy::too_many_arguments)]
+pub fn render_page(
+    doc: &Document,
+    p: usize,
+    scale: f32,
+    region: Option<[f32; 4]>,
+    annotations: bool,
+    threads: u16,
+    background: [u8; 4],
+    on: &[LayerId],
+    off: &[LayerId],
+    preserve_rb: bool,
+) -> Result<(Bitmap, f32), Fail> {
     let mut req = RenderRequest::page(p, scale).threads(threads);
     req.annotations = annotations;
     req.background = background;
@@ -156,8 +180,35 @@ pub fn render_page(doc: &Document, p: usize, scale: f32, region: Option<[f32; 4]
         req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
     }
     let t0 = std::time::Instant::now();
-    let bm = doc.render(&req, &CancelToken::new())?;
+    let cancel = CancelToken::new();
+    let bm = if on.is_empty() && off.is_empty() {
+        doc.render(&req, &cancel)?
+    } else {
+        doc.render_with_layers(&req, on, off, preserve_rb, &cancel)?
+    };
     Ok((bm, t0.elapsed().as_secs_f32() * 1000.0))
+}
+
+/// Resolve every `--layer-on` / `--layer-off` query once for a document: its exact name, its
+/// id (`"12 0"`), or a bare object number only one group has.
+fn resolve_layers(doc: &Document, on: &[String], off: &[String], file: &str) -> Result<(Vec<LayerId>, Vec<LayerId>), Fail> {
+    if on.is_empty() && off.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let catalog = doc.layers();
+    let resolve = |query: &str| -> Result<LayerId, Fail> {
+        let Some(catalog) = &catalog else {
+            return Err(Fail::usage(format!("`{file}` has no layers, so `{query}` names nothing")));
+        };
+        catalog.resolve_name_or_id(query).ok_or_else(|| {
+            let names: Vec<&str> = catalog.groups.iter().map(|g| g.name.as_str()).collect();
+            let known = if names.is_empty() { "it has none".to_string() } else { format!("its layers are: {}", names.join(", ")) };
+            Fail::usage(format!("no layer `{query}` in `{file}`")).hint(known)
+        })
+    };
+    let on = on.iter().map(|q| resolve(q)).collect::<Result<Vec<_>, _>>()?;
+    let off = off.iter().map(|q| resolve(q)).collect::<Result<Vec<_>, _>>()?;
+    Ok((on, off))
 }
 
 fn stem(name: &str) -> String {
@@ -191,6 +242,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input: &Input| {
         let doc = input.doc()?;
         let pages = a.common.pages(input)?;
+        let (on_ids, off_ids) = resolve_layers(doc, &a.layer_on, &a.layer_off, &input.name)?;
         if let Some(o) = &output {
             if o == "-" && (pages.len() != 1 || files.len() != 1) {
                 return Err(Fail::usage("`-o -` writes a single image; select one page with --pages"));
@@ -218,7 +270,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
                 _ if output.is_none() => thumb_px as f32 / rw.max(rh),
                 _ => 2.0,
             };
-            let (bm, ms) = render_page(doc, p, scale, region, !a.no_annotations, raster, bg)?;
+            let (bm, ms) = render_page(doc, p, scale, region, !a.no_annotations, raster, bg, &on_ids, &off_ids, a.preserve_rb)?;
             let mut path = String::new();
             if let Some(o) = &output {
                 path = o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem(&input.name));

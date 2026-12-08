@@ -36,7 +36,8 @@ pub fn preview_scale(w: f32, h: f32) -> f32 {
 }
 
 /// The tiles of `page_rect` (view points) that intersect `view` at render scale `rs`.
-fn tiles_in(doc: u64, page: usize, page_rect: Rect, view: Rect, zoom: f32, rs: f32, out: &mut Vec<TileKey>) {
+fn tiles_in(doc: (u64, u64), page: usize, page_rect: Rect, view: Rect, zoom: f32, rs: f32, out: &mut Vec<TileKey>) {
+    let (doc, layers) = doc;
     let r = page_rect.intersect(&view);
     if r.is_empty() {
         return;
@@ -51,7 +52,7 @@ fn tiles_in(doc: u64, page: usize, page_rect: Rect, view: Rect, zoom: f32, rs: f
     let r1 = (((r.y1 - page_rect.y0) * k).min(fh) / t).ceil() as u32;
     for row in r0..r1 {
         for col in c0..c1 {
-            out.push(TileKey::tile(doc, page, rs, col, row));
+            out.push(TileKey::tile(doc, page, rs, col, row).with_layers(layers));
         }
     }
 }
@@ -81,11 +82,12 @@ pub fn plan_with(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2
     let vis = l.range(view.y0, view.y1);
     let near = l.range(view.y0 - vh, view.y1 + vh);
     let id = doc.id();
+    let layers = doc.layer_generation();
 
     let mut jobs: Vec<TileJob> = Vec::new();
     let mut show: HashSet<TileKey> = HashSet::new();
     let job = |k: TileKey| TileJob { doc: doc.clone(), key: k };
-    let preview = |i: usize| preview_key(l, id, i);
+    let preview = |i: usize| preview_key(l, id, i, layers);
     // 1. Previews of what's on screen: fast, and the fallback everything else draws over.
     for i in vis.clone() {
         let k = preview(i);
@@ -97,7 +99,7 @@ pub fn plan_with(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2
     let grid = l.arrange.grid();
     let mut tiles = Vec::new();
     for i in vis.clone().filter(|i| !grid && !gpu(*i)) {
-        tiles_in(id, i, l.page_rect(i), shown_view, zoom, rs, &mut tiles);
+        tiles_in((id, layers), i, l.page_rect(i), shown_view, zoom, rs, &mut tiles);
     }
     let centre = view.center();
     let tile_centre = |k: &TileKey| {
@@ -122,7 +124,7 @@ pub fn plan_with(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2
     let mut ahead = Vec::new();
     let ahead_view = Rect::new(view.x0, view.y0 - vh * 0.5, view.x1, view.y1 + vh * 0.5);
     for i in l.range(ahead_view.y0, ahead_view.y1).filter(|i| !grid && !gpu(*i)) {
-        tiles_in(id, i, l.page_rect(i), ahead_view, zoom, rs, &mut ahead);
+        tiles_in((id, layers), i, l.page_rect(i), ahead_view, zoom, rs, &mut ahead);
     }
     jobs.extend(ahead.into_iter().filter(|k| !show.contains(k)).map(job));
     Plan { jobs, show, tiles, vis }
@@ -180,7 +182,7 @@ fn other(s: &App, scale: f32) -> Option<Other> {
         _ => plan(&doc, l, v.scroll, v.viewport, scale),
     };
     let rects = near.map(|i| (i, l.page_rect(i))).collect();
-    let previews = plan.vis.clone().map(|i| preview_key(l, id, i)).collect();
+    let previews = plan.vis.clone().map(|i| preview_key(l, id, i, doc.layer_generation())).collect();
     Some(Other { doc, id, rs: l.zoom * scale, scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid })
 }
 
@@ -370,14 +372,14 @@ pub fn sync(s: &mut App) -> bool {
     }
     // Previews of the hit pages ahead right after the on-screen ones (`plan` puts those first).
     let n = vis.len().min(jobs.len());
-    jobs.splice(n..n, prefetch.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i) }));
+    jobs.splice(n..n, prefetch.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i, doc.layer_generation()) }));
     // The other pane's on-screen previews after these, the rest of its work after the view's.
     if let Some(o) = &other {
         let m = o.plan.vis.len().min(o.plan.jobs.len());
         jobs.splice(n..n, o.plan.jobs[..m].iter().cloned());
         jobs.extend(o.plan.jobs[m..].iter().cloned());
     }
-    jobs.extend(likely.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i) }));
+    jobs.extend(likely.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i, doc.layer_generation()) }));
     jobs.extend(thumbs);
     // What the view holds, taken from the renderer's cache, isn't rendered again.
     jobs.retain(|j| !s.tiles.get(&j.key).is_some_and(|sh| sh.lent.is_some()));
@@ -500,7 +502,7 @@ pub fn sync(s: &mut App) -> bool {
         tiles.iter().filter(|k| !s.tiles.contains_key(k)).map(|k| k.page).collect();
     // A page whose preview for this layout hasn't landed keeps the one it had (stretched), so
     // changing layouts doesn't flash white.
-    let previewed: HashSet<u32> = vis.clone().filter(|&i| s.tiles.contains_key(&preview_key(&tab.view.layout, id, i))).map(|i| i as u32).collect();
+    let previewed: HashSet<u32> = vis.clone().filter(|&i| s.tiles.contains_key(&preview_key(&tab.view.layout, id, i, doc.layer_generation()))).map(|i| i as u32).collect();
     let gone: Vec<(TileKey, Shown)> = s
         .tiles
         .extract_if(|k, _| {
@@ -536,7 +538,7 @@ pub fn sync(s: &mut App) -> bool {
     }
     // The first page counts as shown once its preview or all of its on-screen tiles are up.
     let top = vis.start;
-    let covered = !vis.is_empty() && (s.tiles.contains_key(&preview_key(&tab.view.layout, id, top)) || top_tiles_up);
+    let covered = !vis.is_empty() && (s.tiles.contains_key(&preview_key(&tab.view.layout, id, top, doc.layer_generation())) || top_tiles_up);
     if covered {
         crate::launch::page_committed();
     }
@@ -572,7 +574,7 @@ pub fn sync(s: &mut App) -> bool {
         let mine: Vec<&TileKey> = tiles.iter().filter(|k| k.page as usize == p).collect();
         let on_gpu = s.gpu.as_ref().is_some_and(|g| g.draws(id, p));
         let sharp = if on_gpu { s.gpu.as_ref().is_some_and(|g| g.has(id, p)) } else { !mine.is_empty() && mine.iter().all(|k| s.tiles.contains_key(k)) };
-        let visible = sharp || s.tiles.contains_key(&preview_key(&tab.view.layout, id, p)) || mine.iter().any(|k| s.tiles.contains_key(k));
+        let visible = sharp || s.tiles.contains_key(&preview_key(&tab.view.layout, id, p, doc.layer_generation())) || mine.iter().any(|k| s.tiles.contains_key(k));
         let ms = at.elapsed().as_secs_f64() * 1000.0;
         if visible && !shown {
             s.jump = Some((p, at, true));
@@ -640,13 +642,14 @@ pub fn jumped(s: &mut App) {
 /// The previews of the active view's pages on screen that show nothing at all.
 fn bare_previews(s: &App) -> Vec<TileKey> {
     let Some(tab) = s.tab() else { return Vec::new() };
-    let Some(id) = tab.doc.as_ref().map(|d| d.id()) else { return Vec::new() };
+    let Some(doc) = tab.doc.as_ref() else { return Vec::new() };
+    let id = doc.id();
     let l = &tab.view.layout;
     let vis = l.range(tab.view.scroll[1], tab.view.scroll[1] + s.viewport[1]);
     vis.filter(|&i| {
         !s.gpu.as_ref().is_some_and(|g| g.has(id, i)) && !s.tiles.keys().any(|k| k.doc == id && k.page as usize == i)
     })
-    .map(|i| preview_key(l, id, i))
+    .map(|i| preview_key(l, id, i, doc.layer_generation()))
     .collect()
 }
 
@@ -675,10 +678,10 @@ fn settle_other(s: &mut App, o: &Other, scale: f32) -> bool {
 
 /// A page's preview: about 640 pixels long whatever the zoom, or in the grid one at the grid's
 /// own scale (a thumbnail, so hundreds of pages on screen stay small).
-pub fn preview_key(l: &Layout, id: u64, i: usize) -> TileKey {
+pub fn preview_key(l: &Layout, id: u64, i: usize, layers: u64) -> TileKey {
     let sz = l.sizes[i];
     let s = if l.arrange.grid() { l.zoom * l.scale } else { preview_scale(sz.w, sz.h) };
-    TileKey::preview(id, i, s)
+    TileKey::preview(id, i, s).with_layers(layers)
 }
 
 /// What, if it changes while scrolling, needs the view rebuilt: the visible pages, the

@@ -18,6 +18,7 @@ pub mod error;
 pub mod fonts;
 pub mod geom;
 pub mod gotor;
+pub mod layers;
 pub mod media;
 pub mod memtag;
 mod hayro;

@@ -57,11 +57,13 @@ impl<'a> FormXObject<'a> {
             return;
         }
 
+        // The form's own `/OC` frame and anything its stream leaves open end with it, so a
+        // stray `EMC` can't pop the caller's frame.
+        let ocg_scope = context.ocg_state.push_scope();
+
         let has_oc = xobject_oc(&self.dict, context);
-        if !context.ocg_state.is_visible() {
-            if has_oc {
-                context.ocg_state.end_marked_content();
-            }
+        if has_oc && !context.ocg_state.is_visible() {
+            context.ocg_state.pop_scope(ocg_scope);
             context.end_nested_interpretation();
             return;
         }
@@ -112,10 +114,7 @@ impl<'a> FormXObject<'a> {
         context.pop_root_transform();
         context.restore_state(device);
 
-        if has_oc {
-            context.ocg_state.end_marked_content();
-        }
-
+        context.ocg_state.pop_scope(ocg_scope);
         context.end_nested_interpretation();
     }
 }

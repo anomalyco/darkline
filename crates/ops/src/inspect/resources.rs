@@ -56,6 +56,49 @@ pub struct Layer {
     /// Print and export overrides from `/Usage`, when present: `print` and `export` as `ON`/`OFF`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub usage: BTreeMap<String, String>,
+    /// Radio-button groups it belongs to, as indices into the configuration's `rb_groups`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rb_groups: Vec<usize>,
+}
+
+/// A document's default optional-content configuration (`/OCProperties /D`): what a group starts
+/// as, which pages the panel lists, the radio-button groups, and the panel's order tree.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+pub struct LayerConfig {
+    /// `on` (the default), `off`, or `unchanged`: what `/BaseState` makes a group start as.
+    pub base_state: String,
+    /// `visible_pages` when the panel lists only the pages that show content; absent means all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_mode: Option<String>,
+    /// Radio-button groups (object ids, `"12 0"`): turning one member on turns the others off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rb_groups: Vec<Vec<String>>,
+    /// `/Order` as a tree of groups and headings, as the panel shows it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub order_tree: Vec<LayerOrderNode>,
+}
+
+impl Default for LayerConfig {
+    fn default() -> Self {
+        Self { base_state: "on".into(), list_mode: None, rb_groups: vec![], order_tree: vec![] }
+    }
+}
+
+/// One node of the panel's order tree: a toggleable group, or a heading that only groups.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LayerOrderNode {
+    /// A group the panel can toggle, with the groups and headings under it.
+    Group {
+        /// Object id (`"12 0"`).
+        id: String,
+        children: Vec<LayerOrderNode>,
+    },
+    /// A heading from `/Order` that isn't a group of its own.
+    Label {
+        title: String,
+        children: Vec<LayerOrderNode>,
+    },
 }
 
 pub(crate) struct ResourceCounts {
@@ -239,6 +282,7 @@ impl Inspector {
                 pages: vec![],
                 order: None,
                 usage,
+                rb_groups: vec![],
             });
         }
         for pg in 0..self.page_count() {
@@ -279,7 +323,47 @@ impl Inspector {
                 }
             }
         }
+        // Radio-button groups from the shared core catalog so indices match `layer_config()`.
+        if let Some(catalog) = reader_core::Document::from_engine(self.pdf.clone()).ok().and_then(|d| d.layers()) {
+            for (g, members) in catalog.rb_groups.iter().enumerate() {
+                for id in members {
+                    let oid = ObjectIdentifier::new(id.obj_num, i32::from(id.gen_num));
+                    if let Some(&i) = index.get(&oid) {
+                        layers[i].rb_groups.push(g);
+                    }
+                }
+            }
+        }
         layers
+    }
+
+    /// The document's default optional-content configuration (`/D`), or `None` without
+    /// `/OCProperties`. Uses the core's ISO 32000-2 parser so inspection and rendering agree.
+    pub fn layer_config(&self) -> Option<LayerConfig> {
+        let catalog = reader_core::Document::from_engine(self.pdf.clone()).ok()?.layers()?;
+        let base_state = match catalog.base_state {
+            reader_core::layers::LayerBaseState::On => "on",
+            reader_core::layers::LayerBaseState::Off => "off",
+            reader_core::layers::LayerBaseState::Unchanged => "unchanged",
+        };
+        let list_mode = match catalog.list_mode {
+            reader_core::layers::LayerListMode::AllPages => None,
+            reader_core::layers::LayerListMode::VisiblePages => Some("visible_pages".to_string()),
+        };
+        let rb_groups = catalog.rb_groups.iter().map(|g| g.iter().map(|id| id.to_string()).collect()).collect();
+        let order_tree = catalog.order.iter().map(order_node_from_core).collect();
+        Some(LayerConfig { base_state: base_state.to_string(), list_mode, rb_groups, order_tree })
+    }
+}
+
+fn order_node_from_core(node: &reader_core::layers::LayerTreeNode) -> LayerOrderNode {
+    match node {
+        reader_core::layers::LayerTreeNode::Group { id, children } => {
+            LayerOrderNode::Group { id: id.to_string(), children: children.iter().map(order_node_from_core).collect() }
+        }
+        reader_core::layers::LayerTreeNode::Label { title, children } => {
+            LayerOrderNode::Label { title: title.clone(), children: children.iter().map(order_node_from_core).collect() }
+        }
     }
 }
 

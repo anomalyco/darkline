@@ -12,8 +12,10 @@
 use crate::action::JsProbe;
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::{Quad, Size};
+use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, SetOcgStateAction};
 use crate::outline::OutlineItem;
 use crate::render::{Bitmap, CancelToken, RenderRequest};
+use std::sync::Arc;
 
 /// What a damaged file needed for it to be read. The engine repairs it in memory; the file on
 /// disk is untouched. Repairs found by reading an object (a stream) are known once it has been
@@ -207,6 +209,43 @@ pub trait Backend: Send + Sync {
     fn is_encrypted(&self) -> bool {
         self.info().encrypted
     }
+    /// Whether the document has optional content (layers) at all.
+    fn has_ocgs(&self) -> bool {
+        false
+    }
+    /// Whether the layers panel has anything to show (a group in `/Order`).
+    fn has_layers(&self) -> bool {
+        false
+    }
+    /// Bumped on every change to the layer state, for cache keys.
+    fn layer_generation(&self) -> u64 {
+        0
+    }
+    /// The document's layers, or none.
+    fn layers(&self) -> Option<Arc<LayerCatalog>> {
+        None
+    }
+    /// The layer state at one moment, for a panel that draws it.
+    fn layer_snapshot(&self) -> Option<LayerSnapshot> {
+        None
+    }
+    /// Turn a layer on or off from the layers UI.
+    fn set_layer_visible(&self, _id: LayerId, _visible: bool) -> LayerToggleResult {
+        LayerToggleResult::NotFound
+    }
+    /// Back to the document's default layer state.
+    fn reset_layers(&self) -> bool {
+        false
+    }
+    /// Run a `SetOCGState` action.
+    fn apply_set_ocg_state(&self, _action: &SetOcgStateAction) -> bool {
+        false
+    }
+    /// Rasterise a page region with `turn_on` then `turn_off` applied to the default layer
+    /// state, without changing the document's own state.
+    fn render_with_layers(&self, req: &RenderRequest, turn_on: &[LayerId], turn_off: &[LayerId], preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {
+        self.rasterizer().render_with_layers(req, turn_on, turn_off, preserve_rb, cancel)
+    }
     /// What reading the file has needed repairing so far (none for a sound file).
     fn repairs(&self) -> Vec<Repair> {
         Vec::new()
@@ -332,6 +371,12 @@ pub trait Rasterizer: Send + Sync {
     /// Render `req` into an RGBA8 bitmap. Check `cancel` as often as the engine allows; a
     /// cancelled render returns `ErrorKind::Cancelled`.
     fn render(&self, req: &RenderRequest, cancel: &CancelToken) -> Result<Bitmap>;
+
+    /// Render with `turn_on` then `turn_off` applied to the document's default layer state.
+    /// An engine without layers draws the page as it is.
+    fn render_with_layers(&self, req: &RenderRequest, _turn_on: &[LayerId], _turn_off: &[LayerId], _preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {
+        self.render(req, cancel)
+    }
 
     /// Render `req` straight into the caller's `pixels`: premultiplied RGBA8, rows `stride` pixels
     /// apart (at least the region's width), room for the region's rows (`stride * h * 4` bytes);

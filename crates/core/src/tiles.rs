@@ -28,6 +28,8 @@ pub struct TileKey {
     pub page: u32,
     pub scale_q: u32,
     pub kind: TileKind,
+    /// The document's layer generation the tile was drawn for (`0`: unversioned, or no layers).
+    pub layers: u64,
 }
 
 impl TileKey {
@@ -40,10 +42,15 @@ impl TileKey {
         self.scale_q as f32 / 256.0
     }
     pub fn tile(doc: u64, page: usize, scale: f32, col: u32, row: u32) -> Self {
-        Self { doc, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Tile { col: col as u16, row: row as u16 } }
+        Self { doc, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Tile { col: col as u16, row: row as u16 }, layers: 0 }
     }
     pub fn preview(doc: u64, page: usize, scale: f32) -> Self {
-        Self { doc, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Preview }
+        Self { doc, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Preview, layers: 0 }
+    }
+    /// The key of a tile drawn for layer generation `generation` ([`Document::layer_generation`]).
+    pub fn with_layers(mut self, generation: u64) -> Self {
+        self.layers = generation;
+        self
     }
     fn request(&self) -> RenderRequest {
         let mut req = RenderRequest::page(self.page as usize, self.scale());
@@ -464,8 +471,17 @@ fn worker(shared: Arc<Shared>) {
     }
 }
 
+/// Whether a job's layers moved since it was asked for: a toggle makes its pixels wrong.
+fn stale(job: &TileJob) -> bool {
+    job.doc.has_ocgs() && job.key.layers != job.doc.layer_generation()
+}
+
 /// Draws one job into the cache and tells the UI when it lands.
 fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
+    if stale(&job) {
+        shared.state.lock().unwrap().in_flight.remove(&job.key);
+        return;
+    }
     let t0 = crate::par::Instant::now();
     let mut req = job.key.request();
     // A tile that already has a placeholder waits for the exact one.
@@ -481,6 +497,11 @@ fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
     let landed = {
         let mut s = shared.state.lock().unwrap();
         s.in_flight.remove(&job.key);
+        // A toggle while the page was drawn: its pixels are the old state's, so drop them (the
+        // view asks again with the new generation).
+        if stale(&job) {
+            return;
+        }
         match result {
             Ok((bitmap, solid)) => {
                 // A placeholder: the exact tile goes to the back of the queue, after the

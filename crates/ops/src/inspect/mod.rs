@@ -21,7 +21,7 @@ pub use media::{MAX_MEDIA, MediaClip, MediaItem, MediaReport, MoviePlay, PlayPar
 pub use forms::{Field, Form, Widget};
 pub use images::{ExtractMode, ImageInfo, ImagePlacement, PageImages, PixelData};
 pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
-pub use resources::{FontInfo, Layer};
+pub use resources::{FontInfo, Layer, LayerConfig, LayerOrderNode};
 
 use crate::util::{Bytes, bad_pdf, decode_text, pdf_date};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString};

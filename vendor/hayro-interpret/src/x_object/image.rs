@@ -133,11 +133,13 @@ impl<'a> ImageXObject<'a> {
             return;
         }
 
+        // The image's own `/OC` frame ends with it, so a stray `EMC` inside it can't pop the
+        // caller's frame.
+        let ocg_scope = context.ocg_state.push_scope();
+
         let has_oc = xobject_oc(self.stream.dict(), context);
-        if !context.ocg_state.is_visible() {
-            if has_oc {
-                context.ocg_state.end_marked_content();
-            }
+        if has_oc && !context.ocg_state.is_visible() {
+            context.ocg_state.pop_scope(ocg_scope);
             return;
         }
 
@@ -196,9 +198,7 @@ impl<'a> ImageXObject<'a> {
 
         context.restore_state(device);
 
-        if has_oc {
-            context.ocg_state.end_marked_content();
-        }
+        context.ocg_state.pop_scope(ocg_scope);
     }
 
     pub(crate) fn decoded_mask(

@@ -238,6 +238,23 @@ impl TextIndex {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Every page's text changed at once (the document's layers moved): forget them all and every
+    /// query memo, so nothing searches text extracted under the old layer state.
+    pub fn invalidate_all(&self) {
+        for slot in &self.pages {
+            if let Some(old) = slot.lock().unwrap().take() {
+                self.forget(&old);
+            }
+        }
+        for lens in &self.lens {
+            lens.store(0, Ordering::Relaxed);
+        }
+        for claimed in &self.claimed {
+            claimed.store(0, Ordering::Relaxed);
+        }
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// The page's search text, from the index or extracted (and indexed when it fits).
     pub fn page_text(&self, doc: &Document, page: usize) -> Result<(Arc<PageText>, bool)> {
         if let Some(pt) = self.page(page) {

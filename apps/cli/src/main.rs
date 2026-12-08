@@ -77,7 +77,7 @@ pub enum Command {
     /// 3D models (annotations with /Subtype /3D): format, place, rect, views and activation; --decode adds meshes, vertices, triangles, nodes, materials, textures and bounds.
     #[command(visible_alias = "3d")]
     Models(cmd::models::ModelsArgs),
-    /// Optional content groups (layers): name, default visibility, lock, print and export state, order, pages.
+    /// Optional content groups (layers): name, default visibility, lock, print and export state, order, pages, radio groups; and the default configuration's base state and order tree.
     Layers(cmd::inspect::LayersArgs),
     /// Named destinations: name, target page, fit and top.
     Destinations(cmd::inspect::DestinationsArgs),
@@ -101,7 +101,7 @@ pub enum Command {
     /// Recognise text in scanned pages and images: words with quads and confidence.
     Ocr(cmd::ocr::OcrArgs),
     // Render
-    /// Render pages or a region to PNG or JPEG: scale, DPI or size, background, thumbnails, contact sheets.
+    /// Render pages or a region to PNG or JPEG: scale, DPI or size, background, thumbnails, contact sheets, and layers turned on or off for this render.
     Render(cmd::render::RenderArgs),
     /// The print-ready PDF a print job sends: chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images.
     Print(cmd::print::PrintArgs),

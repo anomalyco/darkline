@@ -71,8 +71,8 @@ fn fit(sz: Size) -> f32 {
 
 /// A thumbnail is its own small render (at most 320 pixels on its long side on a 2x display), not
 /// the viewer's 640-pixel preview: a quarter of the pixels to render and keep.
-fn thumb_key(doc: u64, page: usize, sz: Size, scale: f32) -> TileKey {
-    TileKey::preview(doc, page, fit(sz) * scale)
+fn thumb_key(doc: u64, layers: u64, page: usize, sz: Size, scale: f32) -> TileKey {
+    TileKey::preview(doc, page, fit(sz) * scale).with_layers(layers)
 }
 
 /// Whether the page sidebar is showing.
@@ -94,7 +94,7 @@ pub fn jobs(s: &App, doc: &Document, out: &mut Vec<TileJob>) {
     let (rows, more) = (s.edit.rows.clone(), wanted(s));
     for i in rows.clone().chain(more.filter(|i| !rows.contains(i))) {
         if let Some(&sz) = tab.view.layout.sizes.get(i) {
-            out.push(TileJob { doc: doc.clone(), key: thumb_key(doc.id(), i, sz, s.scale) });
+            out.push(TileJob { doc: doc.clone(), key: thumb_key(doc.id(), doc.layer_generation(), i, sz, s.scale) });
         }
     }
 }
@@ -109,7 +109,7 @@ pub fn sync(s: &mut App, doc: &Document) -> bool {
     let Some(tab) = s.tabs.get(s.active) else { return false };
     let id = doc.id();
     let range = wanted(s);
-    let keys: Vec<TileKey> = range.clone().filter_map(|i| tab.view.layout.sizes.get(i).map(|&sz| thumb_key(id, i, sz, s.scale))).collect();
+    let keys: Vec<TileKey> = range.clone().filter_map(|i| tab.view.layout.sizes.get(i).map(|&sz| thumb_key(id, doc.layer_generation(), i, sz, s.scale))).collect();
     let before = s.edit.thumbs.len();
     s.edit.thumbs.retain(|k, _| k.doc == id && range.contains(&(k.page as usize)) && keys.contains(k));
     let mut changed = s.edit.thumbs.len() != before;
@@ -493,7 +493,7 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
     let (w, h) = (sz.w * f, sz.h * f);
     let mut page = el().key("thumb").size(w, h).fill(Color::WHITE);
     if let Some(doc) = &tab.doc
-        && let Some(sh) = s.edit.thumbs.get(&thumb_key(doc.id(), i, sz, s.scale))
+        && let Some(sh) = s.edit.thumbs.get(&thumb_key(doc.id(), doc.layer_generation(), i, sz, s.scale))
     {
         page = match &sh.px {
             Some(px) => page.pixels(px),

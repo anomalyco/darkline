@@ -12,6 +12,7 @@ use crate::color::ColorSpace;
 use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::ActiveTransferFunction;
+use crate::ocg::is_ocmd_dict;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
@@ -64,10 +65,12 @@ fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
         return false;
     };
 
-    if let Some(oc_ref) = dict.get_ref(OC) {
-        context.ocg_state.begin_ocg(&oc_dict, oc_ref.into());
-    } else {
-        context.ocg_state.begin_ocmd(&oc_dict);
+    // An inline dictionary may leave out `/Type /OCMD`; `/OCGs` or `/VE` still make it one.
+    match dict.get_ref(OC) {
+        Some(oc_ref) if !is_ocmd_dict(&oc_dict) => {
+            context.ocg_state.begin_single_oc(oc_ref.into());
+        }
+        _ => context.ocg_state.begin_ocmd(&oc_dict),
     }
 
     true

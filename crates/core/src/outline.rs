@@ -11,6 +11,10 @@ pub struct OutlineItem {
     /// Shown with its children open (`/Count` positive), as the file has it.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub open: bool,
+    /// The item's own action, when it isn't just a destination: a `SetOCGState` that changes the
+    /// document's layers.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub action: Option<LinkTarget>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub children: Vec<OutlineItem>,
 }
@@ -98,6 +102,8 @@ pub enum LinkTarget {
     /// A media action on a link (a rendition, RichMediaExecute, movie or sound action): data,
     /// never executed by the core.
     Media(Box<crate::media::MediaAction>),
+    /// A `SetOCGState` action: layers turned on, off or over, in order.
+    SetOcgState(crate::layers::SetOcgStateAction),
     /// A `GoTo3DView` action: the 3D annotation it drives (its page and place in `/Annots` when
     /// the target resolves) and the view it selects. Never executed by the core; a viewer applies
     /// [`reader_3d::Viewer3D::goto_3d_view`] with `view`.

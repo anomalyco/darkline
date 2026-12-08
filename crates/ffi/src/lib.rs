@@ -1313,7 +1313,7 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
                     }
                     // Media targets reach the apps through reader_page_media, not this struct; a
                     // remote file or a named action has no place in the link ABI yet.
-                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::GoToR { .. } | reader_core::LinkTarget::Named(_) => return None,
+                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::GoToR { .. } | reader_core::LinkTarget::Named(_) | reader_core::LinkTarget::SetOcgState(_) => return None,
                 }
                 Some(link)
             })

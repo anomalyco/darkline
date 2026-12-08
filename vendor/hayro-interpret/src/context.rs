@@ -91,7 +91,9 @@ impl<'a> Context<'a> {
         state: State<'a>,
         nesting_depth: u32,
     ) -> Self {
-        let ocg_state = {
+        let ocg_state = if let Some(visibility) = settings.ocg_visibility.clone() {
+            OcgState::from_visibility(visibility)
+        } else {
             let root_ref = xref.root_id();
             xref.get::<Dict<'_>>(root_ref)
                 .map(|catalog| OcgState::from_catalog(&catalog))

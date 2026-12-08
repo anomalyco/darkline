@@ -376,12 +376,15 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
             // so a pass over every page would hold all of them.
             let page = &page.detached();
             let (w, h) = page.render_dimensions();
+            // The document's layer state, so text hidden now isn't extracted.
+            let mut settings = b.settings.clone();
+            settings.ocg_visibility = Some(b.current_visibility());
             let mut ctx = Context::new(
                 page.initial_transform(true).to_kurbo(),
                 KRect::new(0.0, 0.0, w as f64, h as f64),
                 &cache.interpreter_cache,
                 page.xref(),
-                b.settings.clone(),
+                settings,
             );
             interpret_page(page, &mut ctx, &mut dev);
         })

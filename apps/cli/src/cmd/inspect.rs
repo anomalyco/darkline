@@ -5,7 +5,7 @@ use crate::input::{Common, Docs, Input};
 use crate::out::{Fail, line, note, print_json, schema};
 use clap::Args;
 use reader_core::{Point, Rect};
-use reader_ops::inspect::{Annotation, Attachment, Field, FontInfo, Layer, Link, OutlineEntry};
+use reader_ops::inspect::{Annotation, Attachment, Field, FontInfo, Layer, LayerConfig, Link, OutlineEntry};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -441,20 +441,34 @@ pub struct LayersDoc {
     schema: String,
     file: String,
     count: usize,
+    /// The document's default configuration: base state, list mode, radio groups, order tree.
+    #[serde(flatten)]
+    config: LayerConfig,
     layers: Vec<Layer>,
 }
 
 pub fn layers(a: &LayersArgs, g: &Global) -> Result<(), Fail> {
     a.docs.each(g.json, |input| {
-        let layers = input.inspector()?.layers();
+        let insp = input.inspector()?;
+        let layers = insp.layers();
+        let config = insp.layer_config().unwrap_or_default();
         if g.json {
-            return print_json(&LayersDoc { schema: schema("layers"), file: input.name.clone(), count: layers.len(), layers });
+            return print_json(&LayersDoc { schema: schema("layers"), file: input.name.clone(), count: layers.len(), config, layers });
         }
         if layers.is_empty() {
             note(format!("{}: no layers", input.name));
         }
         for l in &layers {
-            line(format!("{:<6} {} {:<40} pages {}", l.id, if l.visible { "on " } else { "off" }, l.name, l.pages.len()))?;
+            let mut marks = Vec::new();
+            if l.locked {
+                marks.push("locked".to_string());
+            }
+            if !l.rb_groups.is_empty() {
+                // 1-based, as the configuration lists them.
+                marks.push(format!("radio {}", l.rb_groups.iter().map(|g| (g + 1).to_string()).collect::<Vec<_>>().join(",")));
+            }
+            let marks = if marks.is_empty() { String::new() } else { format!("  [{}]", marks.join(", ")) };
+            line(format!("{:<6} {} {:<40} pages {}{marks}", l.id, if l.visible { "on " } else { "off" }, l.name, l.pages.len()))?;
         }
         Ok(())
     })

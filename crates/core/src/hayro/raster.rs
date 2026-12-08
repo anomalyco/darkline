@@ -221,6 +221,9 @@ struct ListKey {
     no_zoom: bool,
     /// Glyphs as outlines (lists for other rasterisers, `crate::display`).
     vector: bool,
+    /// The layer state's fingerprint: a list recorded with one set of layers on is never drawn
+    /// with another (`0` for a document without any).
+    layers: u64,
 }
 
 type ListCell = Arc<OnceLock<Option<Arc<DisplayList>>>>;
@@ -312,8 +315,9 @@ fn display_list(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpre
 
 /// A page's list for another rasteriser (`crate::display`), from the same cache. Exact
 /// scale only: the caller decides what to draw meanwhile.
-pub(crate) fn page_list(b: &HayroBackend, page: usize, scale: f32, opts: crate::display::ListOptions) -> Option<Arc<DisplayList>> {
+pub(crate) fn page_list(b: &HayroBackend, page: usize, scale: f32, opts: crate::display::ListOptions, layers: Arc<hayro_interpret::OcgVisibility>) -> Option<Arc<DisplayList>> {
     let mut settings = b.settings.clone();
+    settings.ocg_visibility = Some(layers);
     if !opts.annotations {
         settings.render_content.remove(hayro_interpret::RenderContent::ANNOTATIONS);
     }
@@ -336,7 +340,7 @@ fn serving(l: &mut Lists, key: ListKey, scale: f32) -> Option<(f32, Arc<DisplayL
     let (k, from, list) = l
         .map
         .iter()
-        .filter(|(k, _)| k.doc == key.doc && k.page == key.page && k.annotations == key.annotations && k.no_zoom == key.no_zoom && !k.vector)
+        .filter(|(k, _)| k.doc == key.doc && k.page == key.page && k.annotations == key.annotations && k.no_zoom == key.no_zoom && k.layers == key.layers && !k.vector)
         .filter_map(|(k, e)| Some((*k, f32::from_bits(k.scale), e.cell.get()?.clone()?)))
         .filter(|(_, from, list)| list.serves(*from, scale))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -350,7 +354,8 @@ fn serving(l: &mut Lists, key: ListKey, scale: f32) -> Option<(f32, Arc<DisplayL
 
 fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::InterpreterSettings, vector: bool) -> Source {
     let _tag = crate::memtag::scope(crate::memtag::Tag::Record);
-    let key = ListKey { doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector };
+    let layers = settings.ocg_visibility.as_ref().map_or(0, |v| v.fingerprint());
+    let key = ListKey { doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector, layers };
     let cell = {
         let mut l = lists().lock().unwrap();
         // Zoomed in on a page whose list doesn't depend on its scale: that list, no new one.
@@ -374,7 +379,7 @@ fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret
             let nearest = l
                 .map
                 .iter()
-                .filter(|(k, _)| k.doc == key.doc && k.page == key.page && k.annotations == key.annotations && k.no_zoom == key.no_zoom && k.vector == key.vector && **k != key)
+                .filter(|(k, _)| k.doc == key.doc && k.page == key.page && k.annotations == key.annotations && k.no_zoom == key.no_zoom && k.layers == key.layers && k.vector == key.vector && **k != key)
                 .filter_map(|(k, e)| e.cell.get().and_then(|v| v.clone()).map(|list| (f32::from_bits(k.scale), list)))
                 .min_by(|a, b| (a.0 / req.scale).ln().abs().total_cmp(&(b.0 / req.scale).ln().abs()));
             if let Some((scale, list)) = nearest {
@@ -554,7 +559,7 @@ fn finish(mut ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Des
     data
 }
 
-pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut dest: Dest<'_>) -> Result<Bitmap> {
+pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut dest: Dest<'_>, layer_override: Option<Arc<hayro_interpret::OcgVisibility>>) -> Result<Bitmap> {
     if cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
@@ -568,7 +573,10 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     {
         return Err(Error::new(ErrorKind::InvalidArgument, format!("{} bytes at a stride of {stride} pixels can't hold {}x{}", px.len(), region.w, region.h)));
     }
+    let visibility = layer_override.unwrap_or_else(|| b.current_visibility());
+    let layer_key = visibility.fingerprint();
     let mut settings = b.settings.clone();
+    settings.ocg_visibility = Some(visibility);
     if !req.annotations {
         settings.render_content.remove(hayro_interpret::RenderContent::ANNOTATIONS);
     }
@@ -587,7 +595,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     // placeholder). A whole page uses a list only if one is there already.
     let reuse = whole && req.display_list && {
         let mut l = lists().lock().unwrap();
-        let key = ListKey { doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector: false };
+        let key = ListKey { doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector: false, layers: layer_key };
         l.map.get(&key).is_some_and(|e| e.cell.get().is_some_and(Option::is_some)) || serving(&mut l, key, req.scale).is_some()
     };
     if (!whole || reuse) && req.display_list && req.hidden_annot.is_none() {

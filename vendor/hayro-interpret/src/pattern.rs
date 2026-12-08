@@ -272,10 +272,20 @@ impl CacheKey for TilingPattern<'_> {
             )
         });
 
+        // A tiling pattern's cells can carry marked content, so the layer state is part of the
+        // key.
+        let ocg_fingerprint = self
+            .settings
+            .ocg_visibility
+            .as_ref()
+            .map(|visibility| visibility.fingerprint())
+            .unwrap_or(0);
+
         hash128(&(
             self.cache_key,
             self.matrix.cache_key(),
             self.opacity.to_bits(),
+            ocg_fingerprint,
             colors,
         ))
     }

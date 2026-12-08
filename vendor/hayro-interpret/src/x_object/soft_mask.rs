@@ -50,6 +50,13 @@ impl Hash for Repr<'_> {
         self.parent_resources_key.hash(state);
         self.root_transform.cache_key().hash(state);
         self.bbox.cache_key().hash(state);
+        // The mask's contents are drawn with the layer state, so two states mustn't share one.
+        self.settings
+            .ocg_visibility
+            .as_ref()
+            .map(|visibility| visibility.fingerprint())
+            .unwrap_or(0)
+            .hash(state);
     }
 }
 

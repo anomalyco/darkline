@@ -288,6 +288,116 @@ fn mcp_document_structure_round_trip() {
     assert_eq!(names, ["hello.txt", "icon.txt"], "{atts}");
 }
 
+
+/// A one-page 200x200 document with two layers: `Red` (off by default) and `Blue` (on), in one
+/// radio-button group together, and an order tree that puts a heading before `Blue`.
+fn layered_fixture(dir: &Path) -> std::path::PathBuf {
+    use lopdf::{Dictionary, Object, Stream, dictionary};
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let red = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Red") });
+    let blue = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Blue") });
+    let content = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"/OC /MC0 BDC 1 0 0 rg 20 20 60 60 re f EMC\n/OC /MC1 BDC 0 0 1 rg 120 20 60 60 re f EMC\n".to_vec(),
+    ));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Contents" => content,
+        "Resources" => dictionary! { "Properties" => dictionary! { "MC0" => Object::Reference(red), "MC1" => Object::Reference(blue) } },
+    });
+    let heading = Object::string_literal("Colours");
+    let ocp = dictionary! {
+        "OCGs" => vec![Object::Reference(red), Object::Reference(blue)],
+        "D" => dictionary! {
+            "OFF" => vec![Object::Reference(red)],
+            "RBGroups" => vec![Object::Array(vec![Object::Reference(red), Object::Reference(blue)])],
+            "Order" => vec![Object::Reference(red), heading, Object::Array(vec![Object::Reference(blue)])],
+        },
+    };
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id, "OCProperties" => ocp });
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] }));
+    doc.trailer.set("Root", catalog);
+    let path = dir.join("layered.pdf");
+    doc.save(&path).unwrap();
+    path
+}
+
+/// Red and blue pixels of a rendered PNG, its alpha run over white.
+fn colour_ink(path: &Path) -> (usize, usize) {
+    let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+    let mut reader = dec.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    buf.truncate(info.buffer_size());
+    let px: Vec<[u8; 3]> = match info.color_type {
+        png::ColorType::Rgba => buf
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| {
+                let a = p[3] as u32;
+                [
+                    ((p[0] as u32 * a + 255 * (255 - a)) / 255) as u8,
+                    ((p[1] as u32 * a + 255 * (255 - a)) / 255) as u8,
+                    ((p[2] as u32 * a + 255 * (255 - a)) / 255) as u8,
+                ]
+            })
+            .collect(),
+        png::ColorType::Rgb => buf.as_chunks::<3>().0.iter().map(|p| [p[0], p[1], p[2]]).collect(),
+        kind => panic!("render wrote {kind:?}"),
+    };
+    let red = px.iter().filter(|p| p[0] > 150 && p[1] < 130 && p[2] < 130).count();
+    let blue = px.iter().filter(|p| p[2] > 130 && p[0] < 130).count();
+    (red, blue)
+}
+
+/// `--layer-on` / `--layer-off` pick what a render draws from the default state, `--preserve-rb`
+/// keeps a radio-button group exclusive, an unknown layer is refused by name, and `layers`
+/// reports the configuration's radio groups and order tree.
+#[test]
+fn render_picks_layers_and_layers_reports_the_configuration() {
+    let d = tmp("author-layer-render");
+    let f = layered_fixture(&d);
+    let shot = |name: &str, extra: &[&str]| -> (usize, usize) {
+        let png = d.join(format!("{name}.png"));
+        let mut args = vec!["render", s(&f), "-p", "1", "--scale", "1", "-o", s(&png)];
+        args.extend(extra);
+        ok(&args);
+        colour_ink(&png)
+    };
+    // Default: Red is off, Blue on.
+    let (red, blue) = shot("default", &[]);
+    assert!(blue > 100 && red < 10, "the default state is wrong ({red} red, {blue} blue)");
+    // Off: the page draws nothing.
+    let (red, blue) = shot("off", &["--layer-off", "Blue"]);
+    assert_eq!((red, blue), (0, 0), "--layer-off Blue left ink");
+    // On: both are drawn.
+    let (red, blue) = shot("on", &["--layer-on", "Red"]);
+    assert!(red > 100 && blue > 100, "--layer-on Red didn't show it ({red} red, {blue} blue)");
+    // One of a radio-button group is on: turning Red on turns Blue off.
+    let (red, blue) = shot("preserve", &["--layer-on", "Red", "--preserve-rb"]);
+    assert!(red > 100 && blue < 10, "--preserve-rb didn't turn Blue off ({red} red, {blue} blue)");
+    // An unknown layer is a usage error, named.
+    let e = run(&["render", s(&f), "-p", "1", "--layer-on", "Nope", "-o", s(&d.join("x.png"))]);
+    assert_eq!(e.status.code(), Some(2), "{e:?}");
+    assert!(String::from_utf8_lossy(&e.stderr).contains("Nope"), "{}", String::from_utf8_lossy(&e.stderr));
+    // The report: the layer's radio group, and the document's configuration and order tree.
+    let list = json(&["layers", s(&f)]);
+    assert_eq!(list["schema"], "reader.layers/1");
+    assert_eq!(list["base_state"], "on", "{list}");
+    let all = list["layers"].as_array().unwrap();
+    assert_eq!(layer(all, "Red")["rb_groups"], json!([0]), "{list}");
+    assert_eq!(list["rb_groups"].as_array().unwrap().len(), 1, "{list}");
+    let tree = &list["order_tree"];
+    assert_eq!(tree[0]["kind"], "group", "{tree}");
+    assert_eq!(tree[1]["kind"], "label", "{tree}");
+    assert_eq!(tree[1]["title"], "Colours", "{tree}");
+    assert_eq!(tree[1]["children"][0]["kind"], "group", "{tree}");
+    assert_eq!(tree[1]["children"][0]["id"], layer(all, "Blue")["id"], "{tree}");
+}
+
 /// One MCP document call, in its own server (a batch's calls may run in any order), answered.
 fn mcp(dir: &Path, arguments: Value) -> Value {
     let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "document", "arguments": arguments}}).to_string() + "\n";

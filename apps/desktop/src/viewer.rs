@@ -76,7 +76,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
     let Some(doc) = &tab.doc else { return e };
     let id = doc.id();
     // This layout's preview, or while the page moves to it the one it had (stretched).
-    let pk = crate::tiles::preview_key(l, id, i);
+    let pk = crate::tiles::preview_key(l, id, i, doc.layer_generation());
     let moving = v.flip(i).is_some();
     let preview = app.tiles.get(&pk).or_else(|| if moving { app.tiles.iter().find(|(k, _)| k.doc == id && k.page as usize == i && k.kind == TileKind::Preview).map(|(_, s)| s) } else { None });
     if let Some(s) = preview {

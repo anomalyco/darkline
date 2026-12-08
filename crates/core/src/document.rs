@@ -4,6 +4,7 @@ use crate::backend::{Backend, DocInfo, PageContent};
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::{Rect, Size};
 use crate::hayro::{Bytes, HayroBackend};
+use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, OcgStateOp, SetOcgStateAction};
 use crate::ocr::{OcrPage, OcrRegion, Recognizer};
 use crate::outline::OutlineItem;
 use crate::render::{Bitmap, CancelToken, RenderRequest};
@@ -341,6 +342,85 @@ impl Document {
         self.inner.backend.links(page)
     }
 
+    /// Whether the document has optional content (layers) at all.
+    pub fn has_ocgs(&self) -> bool {
+        self.inner.backend.has_ocgs()
+    }
+
+    /// Whether the layers panel has anything to show (a group in `/Order`).
+    pub fn has_layers(&self) -> bool {
+        self.inner.backend.has_layers()
+    }
+
+    /// Bumped on every change to the layer state: tile keys carry it.
+    pub fn layer_generation(&self) -> u64 {
+        self.inner.backend.layer_generation()
+    }
+
+    /// The document's layers, or none.
+    pub fn layers(&self) -> Option<Arc<LayerCatalog>> {
+        self.inner.backend.layers()
+    }
+
+    /// The layer state at one moment (which groups are off), for a panel that draws it.
+    pub fn layer_snapshot(&self) -> Option<LayerSnapshot> {
+        self.inner.backend.layer_snapshot()
+    }
+
+    /// Turn a layer on or off from the layers panel. A `/Locked` group doesn't move.
+    pub fn set_layer_visible(&self, id: LayerId, visible: bool) -> LayerToggleResult {
+        let result = self.inner.backend.set_layer_visible(id, visible);
+        if matches!(result, LayerToggleResult::Changed { .. }) {
+            self.layers_changed();
+        }
+        result
+    }
+
+    /// Back to the document's default layer state.
+    pub fn reset_layers(&self) -> bool {
+        let changed = self.inner.backend.reset_layers();
+        if changed {
+            self.layers_changed();
+        }
+        changed
+    }
+
+    /// Run a `SetOCGState` action (a link or an outline item).
+    pub fn apply_set_ocg_state(&self, action: &SetOcgStateAction) -> bool {
+        let changed = self.inner.backend.apply_set_ocg_state(action);
+        if changed {
+            self.layers_changed();
+        }
+        changed
+    }
+
+    /// Run an action's state changes, resolving each name against this document's groups (by id,
+    /// object number or exact name).
+    pub fn apply_ocg_state_changes(&self, changes: &[crate::action::OcgStateChange], preserve_rb: bool) -> bool {
+        use crate::action::OcgStateChange;
+        let Some(catalog) = self.layers() else { return false };
+        let resolve = |names: &[String]| names.iter().filter_map(|name| catalog.resolve_name_or_id(name)).collect::<Vec<LayerId>>();
+        let ops = changes
+            .iter()
+            .map(|change| match change {
+                OcgStateChange::On(names) => OcgStateOp::On(resolve(names)),
+                OcgStateChange::Off(names) => OcgStateOp::Off(resolve(names)),
+                OcgStateChange::Toggle(names) => OcgStateOp::Toggle(resolve(names)),
+            })
+            .collect();
+        self.apply_set_ocg_state(&SetOcgStateAction { ops, preserve_rb })
+    }
+
+    /// What a layer change makes stale: text, analysis, OCR regions and annotations were read
+    /// with the old layer state, and the text index's pages with it.
+    fn layers_changed(&self) {
+        self.inner.text.lock().unwrap().pages.clear();
+        self.inner.analysis.lock().unwrap().clear();
+        self.inner.regions.lock().unwrap().clear();
+        self.inner.annots.lock().unwrap().clear();
+        self.inner.index.invalidate_all();
+    }
+
     /// The page's `/Trans` and `/Dur` (neither inheritable). Empty past the last page.
     pub fn page_presentation(&self, page: usize) -> crate::transition::PagePresentation {
         if page < self.page_count() { self.inner.backend.page_presentation(page) } else { crate::transition::PagePresentation::default() }
@@ -478,6 +558,12 @@ impl Document {
     /// Rasterise a page region. Call from any thread.
     pub fn render(&self, req: &RenderRequest, cancel: &CancelToken) -> Result<Bitmap> {
         crate::error::contained(ErrorKind::Render, "drawing the page", || self.inner.backend.rasterizer().render(req, cancel))
+    }
+
+    /// Rasterise a page region with `turn_on` then `turn_off` applied to the document's default
+    /// layer state, without changing the document's own state (a print, a preview).
+    pub fn render_with_layers(&self, req: &RenderRequest, turn_on: &[LayerId], turn_off: &[LayerId], preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {
+        crate::error::contained(ErrorKind::Render, "drawing the page", || self.inner.backend.render_with_layers(req, turn_on, turn_off, preserve_rb, cancel))
     }
 
     /// Rasterise a page region straight into the caller's `pixels` (premultiplied RGBA8, rows

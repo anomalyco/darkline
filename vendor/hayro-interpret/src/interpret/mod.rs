@@ -8,6 +8,7 @@ use crate::interpret::path::{
 };
 use crate::interpret::state::handle_gs;
 use crate::interpret::text::TextRenderingMode;
+use crate::ocg::is_ocmd_dict;
 use crate::pattern::{Pattern, ShadingPattern};
 use crate::shading::Shading;
 use crate::util::RectExt;
@@ -98,6 +99,14 @@ pub struct InterpreterSettings {
     /// Annotations not to draw, by their place in the page's `/Annots` (every entry counting):
     /// one an editor draws itself while it's moved or typed in.
     pub hidden_annotations: Vec<usize>,
+    /// The layer state to draw with, when the caller has already resolved it.
+    ///
+    /// When this is set, the interpreter uses it instead of reading the catalog's
+    /// `/OCProperties`, so switching a layer doesn't pay for a catalog lookup or a set copy.
+    /// Two states that differ only in the order they were built have the same
+    /// [fingerprint](crate::OcgVisibility::fingerprint), and `None` means the document's own
+    /// default configuration decides.
+    pub ocg_visibility: Option<Arc<crate::OcgVisibility>>,
 }
 
 impl Default for InterpreterSettings {
@@ -117,6 +126,7 @@ impl Default for InterpreterSettings {
             warning_sink: Arc::new(|_| {}),
             render_content: RenderContent::all(),
             hidden_annotations: Vec::new(),
+            ocg_visibility: None,
         }
     }
 }
@@ -395,6 +405,7 @@ pub fn interpret<'a>(
     device: &mut impl Device<'a>,
 ) {
     let num_states = context.num_states();
+    let ocg_scope = context.ocg_state.push_scope();
     let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
 
     context.save_state();
@@ -636,36 +647,48 @@ pub fn interpret<'a>(
                 // 1. A Name that references an entry in the Resources/Properties dictionary
                 // 2. An inline property-list dictionary
 
-                let properties = bdc
-                    .1
+                let named = bdc.1.clone().into_name();
+
+                let properties = named
                     .clone()
-                    .into_name()
                     .and_then(|name| resources.properties.get::<Dict<'_>>(name))
                     .or_else(|| dict_or_stream(bdc.1).map(|(props, _)| props.clone()));
 
-                let oc = bdc
-                    .1
-                    .clone()
-                    .into_name()
-                    .and_then(|name| {
-                        let r = resources.properties.get_ref(name.as_ref())?;
-                        let d = resources
-                            .properties
-                            .get::<Dict<'_>>(name)
-                            .unwrap_or_default();
-                        Some((d, r))
+                // ISO 32000-2 8.11.3.2: optional content marked-content sequences use tag `/OC`,
+                // referencing a group or membership dictionary in `/Resources /Properties` (indirect
+                // or direct) or inline. Non-`/OC` tags only gate if their inline dict carries `/OC`.
+                let is_oc_tag = bdc.0.as_ref() == b"OC";
+                let oc = if is_oc_tag && let Some(name) = named {
+                    let id = resources.properties.get_ref(name.as_ref()).map(Into::into);
+                    match resources.properties.get::<Dict<'_>>(name) {
+                        Some(dict) => Some((dict, id)),
+                        None => id.map(|id| (Dict::default(), Some(id))),
+                    }
+                } else if named.is_none() {
+                    dict_or_stream(bdc.1).and_then(|(props, _)| {
+                        if is_oc_tag && is_ocmd_dict(props) {
+                            Some((props.clone(), None))
+                        } else if let Some(oc) = props.get::<Dict<'_>>(OC) {
+                            Some((oc, props.get_ref(OC).map(Into::into)))
+                        } else {
+                            None
+                        }
                     })
-                    .or_else(|| {
-                        let (props, _) = dict_or_stream(bdc.1)?;
-                        let r = props.get_ref(OC)?;
-                        let d = props.get::<Dict<'_>>(OC).unwrap_or_default();
-                        Some((d, r))
-                    });
-
-                if let Some((dict, oc_ref)) = oc {
-                    context.ocg_state.begin_ocg(&dict, oc_ref.into());
                 } else {
-                    context.ocg_state.begin_marked_content();
+                    None
+                };
+
+                match oc {
+                    Some((dict, oc_ref)) => {
+                        if is_ocmd_dict(&dict) {
+                            context.ocg_state.begin_ocmd(&dict);
+                        } else if let Some(oc_ref) = oc_ref {
+                            context.ocg_state.begin_single_oc(oc_ref);
+                        } else {
+                            context.ocg_state.begin_marked_content();
+                        }
+                    }
+                    None => context.ocg_state.begin_marked_content(),
                 }
 
                 device.begin_marked_content(bdc.0, properties.as_ref());
@@ -903,4 +926,7 @@ pub fn interpret<'a>(
     while context.num_states() > num_states {
         context.restore_state(device);
     }
+
+    // Whatever this stream left open, including an unclosed `BDC`, ends here.
+    context.ocg_state.pop_scope(ocg_scope);
 }

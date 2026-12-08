@@ -3,6 +3,7 @@
 //! hayro because it's pure Rust (the core builds for iOS and Android as it is) and close to PDFium:
 //! SSIM 0.954-0.997 against PDFium at 2x on our corpus pages.
 
+mod layers;
 pub(crate) mod media;
 pub(crate) mod pdf3d;
 mod outline;
@@ -20,7 +21,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::geom::Size;
 use crate::outline::OutlineItem;
 use crate::render::{Bitmap, CancelToken, RenderRequest};
-use hayro_interpret::InterpreterSettings;
+use hayro_interpret::{InterpreterSettings, OcgVisibility};
 use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,6 +61,8 @@ pub struct HayroBackend {
     /// Posterless 3D annotations by page: one `/Annots` read, none at all for a page without 3D
     /// after its first render.
     posterless: std::sync::Mutex<std::collections::HashMap<usize, Arc<[crate::pdf3d::Model3DInfo]>>>,
+    /// The document's optional content (layers): none when it declares no `/OCProperties`.
+    layers: Option<Arc<crate::layers::LayerRuntime>>,
 }
 
 fn page_dims(p: &hayro_interpret::hayro_syntax::page::Page<'_>) -> Size {
@@ -116,8 +119,16 @@ impl HayroBackend {
         pages.settle();
         let count = pages.len();
         let js_probe = probe(&pdf);
+        let catalog = layers::parse_layers(&pdf);
+        let mut settings = settings();
+        if catalog.is_none() {
+            // A document without layers is drawn as one with every group on, so the interpreter
+            // never looks its catalog up (and finds nothing) page after page.
+            settings.ocg_visibility = Some(OcgVisibility::all_visible());
+        }
+        let layers = catalog.map(|catalog| Arc::new(crate::layers::LayerRuntime::new(catalog)));
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings: settings(), count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new(), js_probe, posterless: Default::default() })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new(), js_probe, posterless: Default::default(), layers })
     }
 
     fn check(&self, page: usize) -> Result<()> {
@@ -180,6 +191,14 @@ impl HayroBackend {
         }
         map.insert(page, list.clone());
         list
+    }
+
+    /// The layer state to draw with: the document's own when it has layers, else every group on.
+    pub(crate) fn current_visibility(&self) -> Arc<OcgVisibility> {
+        match &self.layers {
+            Some(layers) => layers.visibility(),
+            None => OcgVisibility::all_visible(),
+        }
     }
 }
 
@@ -336,12 +355,47 @@ impl Backend for HayroBackend {
         self.js_probe
     }
 
+    fn has_layers(&self) -> bool {
+        self.layers.as_ref().is_some_and(|l| l.has_ui_layers())
+    }
+
+    fn has_ocgs(&self) -> bool {
+        self.layers.is_some()
+    }
+
+    fn layer_generation(&self) -> u64 {
+        self.layers.as_ref().map_or(0, |l| l.generation())
+    }
+
+    fn layers(&self) -> Option<Arc<crate::layers::LayerCatalog>> {
+        self.layers.as_ref().map(|l| l.catalog())
+    }
+
+    fn layer_snapshot(&self) -> Option<crate::layers::LayerSnapshot> {
+        self.layers.as_ref().map(|l| l.snapshot())
+    }
+
+    fn set_layer_visible(&self, id: crate::layers::LayerId, visible: bool) -> crate::layers::LayerToggleResult {
+        match &self.layers {
+            Some(layers) => layers.set_visible(id, visible),
+            None => crate::layers::LayerToggleResult::NotFound,
+        }
+    }
+
+    fn reset_layers(&self) -> bool {
+        self.layers.as_ref().is_some_and(|l| l.reset())
+    }
+
+    fn apply_set_ocg_state(&self, action: &crate::layers::SetOcgStateAction) -> bool {
+        self.layers.as_ref().is_some_and(|l| l.apply_set_ocg_state(action))
+    }
+
     fn outline(&self) -> Vec<OutlineItem> {
         outline::read(&self.pdf, self.page_refs())
     }
 
     fn links(&self, page: usize) -> Vec<crate::outline::PageLink> {
-        outline::links(&self.pdf, page, self.page_refs.get().cloned())
+        outline::links(&self.pdf, page, self.page_refs.get().cloned(), &self.current_visibility())
     }
 
     fn page_presentation(&self, page: usize) -> crate::transition::PagePresentation {
@@ -379,7 +433,7 @@ impl Backend for HayroBackend {
     }
 
     fn annots(&self, page: usize) -> Vec<crate::outline::PageAnnot> {
-        outline::annots(&self.pdf, page)
+        outline::annots(&self.pdf, page, &self.current_visibility())
     }
 
     fn has_markup(&self, page: usize) -> bool {
@@ -474,7 +528,20 @@ impl Backend for HayroBackend {
         if opts.annotations && !self.posterless(page).is_empty() {
             return None;
         }
-        raster::page_list(self, page, scale, opts).map(|list| crate::display::PageList { list, scale })
+        let layers = self.current_visibility();
+        raster::page_list(self, page, scale, opts, layers.clone()).map(|list| crate::display::PageList { list, scale, layers: layers.fingerprint() })
+    }
+
+    fn render_with_layers(&self, req: &RenderRequest, turn_on: &[crate::layers::LayerId], turn_off: &[crate::layers::LayerId], preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {
+        self.check(req.page)?;
+        if !(req.scale.is_finite() && req.scale > 0.0 && req.scale <= 64.0) {
+            return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} is outside 0..64", req.scale)));
+        }
+        let visibility = match &self.layers {
+            Some(layers) => layers.compute_override(turn_on, turn_off, preserve_rb),
+            None => OcgVisibility::all_visible(),
+        };
+        raster::render(self, req, cancel, None, Some(visibility))
     }
 
     fn forget_lists(&self, pages: std::ops::Range<usize>, vector: bool) {
@@ -488,7 +555,7 @@ impl Rasterizer for HayroBackend {
         if !(req.scale.is_finite() && req.scale > 0.0 && req.scale <= 64.0) {
             return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} is outside 0..64", req.scale)));
         }
-        raster::render(self, req, cancel, None)
+        raster::render(self, req, cancel, None, None)
     }
 
     fn render_into(&self, req: &RenderRequest, pixels: &mut [u8], stride: u32, cancel: &CancelToken) -> Result<Bitmap> {
@@ -496,6 +563,6 @@ impl Rasterizer for HayroBackend {
         if !(req.scale.is_finite() && req.scale > 0.0 && req.scale <= 64.0) {
             return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} is outside 0..64", req.scale)));
         }
-        raster::render(self, req, cancel, Some((pixels, stride)))
+        raster::render(self, req, cancel, Some((pixels, stride)), None)
     }
 }

@@ -304,7 +304,7 @@ pub fn run(a: &DiffArgs, g: &Global) -> Result<(), Fail> {
     let pairs: Vec<(Option<usize>, Option<usize>)> = (0..n).map(|i| (pa.get(i).copied(), pb.get(i).copied())).collect();
     let scale = a.dpi / 72.0;
     let results = par_map(&pairs, g.threads, |&(x, y)| -> Result<PageDiff, Fail> {
-        let render = |d: &reader_core::Document, p: usize| crate::cmd::render::render_page(d, p, scale, None, true, 0, [255, 255, 255, 255]).map(|r| r.0);
+        let render = |d: &reader_core::Document, p: usize| crate::cmd::render::render_page(d, p, scale, None, true, 0, [255, 255, 255, 255], &[], &[], false).map(|r| r.0);
         let (ba, bb) = (x.map(|p| render(da, p)).transpose()?, y.map(|p| render(db, p)).transpose()?);
         let blank = |o: &Bitmap| {
             let mut b = o.clone();

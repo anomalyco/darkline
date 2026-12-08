@@ -2,10 +2,12 @@
 
 use super::strings::{decode_text_lines, decode_text_string, pdf_date};
 use crate::gotor::{FileSpec, RemoteDest};
+use crate::layers::{LayerId, OcgStateOp, SetOcgStateAction};
 use crate::outline::{LinkTarget, OutlineItem, PageAnnot, PageLink};
+use hayro_interpret::OcgVisibility;
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjRef, String as PdfString};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, ObjRef, String as PdfString};
 use std::collections::{HashMap, HashSet};
 
 const MAX_ITEMS: usize = 20_000;
@@ -100,7 +102,7 @@ pub(crate) fn has_markup(pdf: &Pdf, page: usize) -> bool {
 }
 
 /// Page `page`'s annotations a click could pick, bottom to top, in page space.
-pub(crate) fn annots(pdf: &Pdf, page: usize) -> Vec<PageAnnot> {
+pub(crate) fn annots(pdf: &Pdf, page: usize, vis: &OcgVisibility) -> Vec<PageAnnot> {
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
     let Some(list) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
     let tr = p.initial_transform(true).to_kurbo();
@@ -119,6 +121,9 @@ pub(crate) fn annots(pdf: &Pdf, page: usize) -> Vec<PageAnnot> {
             MaybeRef::NotRef(Object::Dict(d)) => Some((index, None, d)),
             MaybeRef::NotRef(_) => None,
         })
+        // A mark whose optional content is off draws nothing, so there is nothing to pick (its
+        // true place in `/Annots` is kept: `index` counts every entry).
+        .filter(|(_, _, annot)| shown_by_layers(annot, vis))
         .collect();
     // A reply names what it answers by object: its place in this list.
     let places: HashMap<ObjRef, usize> = items.iter().filter_map(|(i, r, _)| r.map(|r| (r, *i))).collect();
@@ -173,14 +178,14 @@ pub(crate) fn form_fields(pdf: &Pdf, page: usize) -> usize {
 
 /// Page `page`'s links to places in the document and to URIs.
 /// Page `page`'s links; `pages` each page's object and number when they're known already.
-pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap<ObjRef, usize>>>) -> Vec<PageLink> {
+pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap<ObjRef, usize>>>, vis: &OcgVisibility) -> Vec<PageLink> {
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
     let Some(ctx) = context(pdf, pages) else { return Vec::new() };
     let tr = p.initial_transform(true).to_kurbo();
     let mut out = Vec::new();
     for a in annots.iter::<Dict<'_>>().take(MAX_ITEMS) {
-        if a.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "Link") {
+        if a.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "Link") || !shown_by_layers(&a, vis) {
             continue;
         }
         let action = a.get::<Dict<'_>>(b"A");
@@ -255,8 +260,65 @@ fn action_target(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> {
         },
         "GoToR" => Some(goto_r(action)),
         "Named" => action.get::<Name<'_>>(b"N").map(|n| LinkTarget::Named(crate::action::NamedAction::from_pdf_name(n.as_str()))),
+        "SetOCGState" => ocg_state(action).map(LinkTarget::SetOcgState),
         _ => None,
     }
+}
+
+/// `/S /SetOCGState`: its `/State` array is a flat sequence of operation names (`/ON`, `/OFF`,
+/// `/Toggle`) each followed by indirect OCG references until the next name (ISO 32000-2 §12.6.4.13).
+/// `/PreserveRB` defaults to `true` when absent.
+fn ocg_state(action: &Dict<'_>) -> Option<SetOcgStateAction> {
+    let state = action.get::<Array<'_>>(b"State")?;
+    let preserve_rb = action.get::<bool>(b"PreserveRB").unwrap_or(true);
+    let mut ops: Vec<OcgStateOp> = Vec::new();
+    let mut mode: Option<fn(Vec<LayerId>) -> OcgStateOp> = None;
+    let mut pending: Vec<LayerId> = Vec::new();
+    let flush = |mode: Option<fn(Vec<LayerId>) -> OcgStateOp>, pending: &mut Vec<LayerId>, ops: &mut Vec<OcgStateOp>| {
+        if let Some(op) = mode && !pending.is_empty() {
+            ops.push(op(std::mem::take(pending)));
+        } else {
+            pending.clear();
+        }
+    };
+    let mut resolved = state.flex_iter();
+    for item in state.raw_iter() {
+        // Advance `resolved` on every element so it stays in lockstep with `raw_iter`.
+        let value = resolved.next::<Object<'_>>();
+        match (&item, &value) {
+            (_, Some(Object::Name(name))) => {
+                flush(mode, &mut pending, &mut ops);
+                mode = match name.as_ref() {
+                    b"ON" => Some(OcgStateOp::On),
+                    b"OFF" => Some(OcgStateOp::Off),
+                    b"Toggle" => Some(OcgStateOp::Toggle),
+                    _ => None,
+                };
+            }
+            // Tolerate a nested array of OCG refs if a writer wrapped them, while preserving order.
+            (_, Some(Object::Array(ids))) => {
+                if mode.is_some() {
+                    for sub in ids.raw_iter() {
+                        if let Some(r) = sub.as_obj_ref() {
+                            pending.push(LayerId::from(ObjectIdentifier::from(r)));
+                        }
+                    }
+                }
+            }
+            (MaybeRef::Ref(r), _) if mode.is_some() => {
+                pending.push(LayerId::from(ObjectIdentifier::from(*r)));
+            }
+            _ => {}
+        }
+    }
+    flush(mode, &mut pending, &mut ops);
+    (!ops.is_empty()).then_some(SetOcgStateAction { ops, preserve_rb })
+}
+
+/// Whether an annotation's or link's `/OC` shows it: the same test the interpreter applies to
+/// marked content.
+fn shown_by_layers(annot: &Dict<'_>, vis: &OcgVisibility) -> bool {
+    annot.get::<Dict<'_>>(b"OC").is_none_or(|oc| vis.evaluate_oc_dict(&oc, annot.get_ref(b"OC").map(ObjectIdentifier::from)))
 }
 
 /// `/S /GoToR`: the file specification, the destination as the other document wrote it (its page
@@ -441,10 +503,14 @@ fn children(ctx: &mut Ctx<'_>, parent: &Dict<'_>, depth: usize) -> Vec<OutlineIt
             break;
         }
         let title = item.get::<PdfString<'_>>(b"Title").map(|s| decode_text_string(s.as_bytes())).unwrap_or_default();
-        let (page, top) = destination(ctx, &item).unwrap_or((None, None));
+        let action = item.get::<Dict<'_>>(b"A");
+        // The item's own action when it isn't a destination (a SetOCGState); its destination,
+        // else a GoTo its action's `/Next` chain still has.
+        let own = action.as_ref().filter(|a| a.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "SetOCGState")).and_then(|a| action_target(ctx, a));
+        let (page, top) = destination(ctx, &item).or_else(|| action.as_ref().and_then(|a| next_goto(ctx, a, 0))).unwrap_or((None, None));
         let kids = children(ctx, &item, depth + 1);
         let open = item.get::<i64>(b"Count").is_some_and(|n| n > 0);
-        out.push(OutlineItem { title, page, top, open, children: kids });
+        out.push(OutlineItem { title, page, top, open, action: own, children: kids });
         next = item.get::<Dict<'_>>(b"Next");
     }
     out
@@ -460,6 +526,31 @@ fn destination(ctx: &Ctx<'_>, item: &Dict<'_>) -> Option<(Option<usize>, Option<
         return None;
     }
     resolve(ctx, action.get::<Object<'_>>(b"D")?, 0)
+}
+
+/// The first `GoTo` in an action's `/Next` chain: a `SetOCGState` item that also moves the view
+/// keeps its page when the layers change.
+fn next_goto(ctx: &Ctx<'_>, action: &Dict<'_>, depth: usize) -> Option<(Option<usize>, Option<f32>)> {
+    if depth >= 16 {
+        return None;
+    }
+    let mut chain: Vec<Dict<'_>> = Vec::new();
+    if let Some(next) = action.get::<Dict<'_>>(b"Next") {
+        chain.push(next);
+    } else if let Some(nodes) = action.get::<Array<'_>>(b"Next") {
+        chain.extend(nodes.iter::<Dict<'_>>());
+    }
+    for next in chain {
+        if next.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "GoTo")
+            && let Some(found) = next.get::<Object<'_>>(b"D").and_then(|d| resolve(ctx, d, 0))
+        {
+            return Some(found);
+        }
+        if let Some(found) = next_goto(ctx, &next, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn resolve(ctx: &Ctx<'_>, dest: Object<'_>, depth: u8) -> Option<(Option<usize>, Option<f32>)> {

@@ -329,6 +329,14 @@ pub fn follow(s: &mut App, x: f32, y: f32) -> bool {
             crate::scene3d::activate(s, page, annot);
             crate::scene3d::set_view(s, view);
         }
+        // Layers: the document applies the action, and tiles keyed by the new generation are
+        // asked for as the view redraws.
+        LinkTarget::SetOcgState(action) => {
+            let Some(doc) = s.tab().and_then(|t| t.doc.as_ref()) else { return false };
+            if !doc.apply_set_ocg_state(&action) {
+                return false;
+            }
+        }
         // Remote files and named actions are wired in the desktop/web UI follow-up PR.
         LinkTarget::GoToR { .. } | LinkTarget::Named(_) => return false,
     }

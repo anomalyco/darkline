@@ -61,6 +61,8 @@ pub trait Sink {
 pub struct PageList {
     pub(crate) list: Arc<DisplayList>,
     pub(crate) scale: f32,
+    /// The layer state's fingerprint it was recorded with (`0`: every group on).
+    pub(crate) layers: u64,
 }
 
 impl std::fmt::Debug for PageList {
@@ -73,6 +75,10 @@ impl PageList {
     /// The scale it was recorded at (device pixels per point).
     pub fn scale(&self) -> f32 {
         self.scale
+    }
+    /// The layer state it was recorded with; a list from another state draws other content.
+    pub fn layers_fingerprint(&self) -> u64 {
+        self.layers
     }
     /// The page's size in device pixels at that scale.
     pub fn size(&self) -> (u16, u16) {
