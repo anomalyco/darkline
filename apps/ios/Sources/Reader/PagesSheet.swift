@@ -16,7 +16,7 @@ struct PagesSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if !session.selectingPages {
-                    SideTabPicker(tab: $tab, outline: !session.outline.isEmpty)
+                    SideTabPicker(tab: $tab, outline: !session.outline.isEmpty, layers: session.hasLayers)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                 }
@@ -33,6 +33,9 @@ struct PagesSheet: View {
                         dismiss()
                         session.surface?.notes.reveal(n)
                     }
+                } else if tab == .layers, session.hasLayers, !session.selectingPages {
+                    // The sheet stays open: the pages above it at half height show each switch.
+                    LayersList(session: session)
                 } else {
                     ThumbnailGrid(session: session, current: session.currentPage, selecting: session.selectingPages, picked: session.selectedPages, line: session.insertLine) { page in
                         session.go(to: .page(page, nil))
@@ -68,6 +71,8 @@ struct PagesSheet: View {
                     ToolbarItem(placement: .topBarTrailing) { SelectButton(session: session) }
                 }
             }
+            // Layers kept from another document that has none: Pages, with its tab picked.
+            .onAppear { if tab == .layers, !session.hasLayers { tab = .pages } }
             .modifier(ExtractedMover(session: session))
             .modifier(InsertFileFlow(session: session))
             .sheet(item: $session.sharedPages, onDismiss: { session.pagesShared() }) { f in

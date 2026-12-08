@@ -11,6 +11,8 @@ struct OutlineList: View {
         let sections = Self.sections(session.outline, pages: session.document.pageCount)
         List(session.outline, children: \.children) { item in
             Button {
+                // A bookmark that switches layers does so first, then goes to its page if it has one.
+                if let json = item.ocgAction { session.applySetOcgState(json: json) }
                 if let d = item.destination { pick(d) }
             } label: {
                 HStack {

@@ -484,7 +484,12 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
                 "launch" -> said = Said.Launch
                 "focus" -> onFocusField?.invoke(e.optString("field"))
                 "log" -> Log.d(TAG, "document script: ${e.optString("message")}")
-                // A field's error is said under it (above); a layer change isn't shown.
+                // A layer change the scripts asked for (a button on the page runs setOCGState): applied as a
+                // link's is, its layers named as the script names them (the core resolves them).
+                "set_ocg_state" -> model.applySetOcgState(
+                    JSONObject().put("changes", e.optJSONArray("changes") ?: JSONArray()).put("preserve_rb", e.optBoolean("preserve", true)).toString(),
+                )
+                // A field's error is said under it (above).
                 else -> {}
             }
         }

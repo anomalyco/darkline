@@ -431,6 +431,21 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         markup.refresh()
     }
 
+    /// The layers changed (every page's revision just went up): the kept images, all of the old
+    /// state, go; each page shown keeps its old tiles and preview until the new ones cover them (no
+    /// blank frame). The text and links are read again (a hidden layer's words and links are gone).
+    func layersChanged() {
+        texts = [:]
+        textOrder = []
+        links = [:]
+        linkOrder = []
+        store.purge { _ in false }
+        for v in views.values { v.forgetDescription() }
+        update()
+        pagesChanged()
+        selection.refresh()
+    }
+
     func pageView(_ page: Int) -> PageView? { views[page] }
 
     /// Settles page `page` if its tiles for the current revision cover the view already.
@@ -702,7 +717,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             self?.withLinks(page) { links in
                 guard let self, v.page == page, !v.described else { return }
                 v.describe(lines: Self.lines(t), links: links.map { l in
-                    (self.label(l, t), l.rect, { @MainActor [weak self] in self?.session.go(to: l.destination) })
+                    (self.label(l, t), l.rect, { @MainActor [weak self] in self?.session.follow(l) })
                 })
             }
         }
@@ -1023,7 +1038,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     private func tapped(_ link: PageLink?) {
         if let link {
-            session.go(to: link.destination)
+            session.follow(link)
         } else {
             session.chromeHidden.toggle()
         }

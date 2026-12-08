@@ -1140,6 +1140,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     if (filling != null) commitFilling(false)
                                     model.open3D(link.page, link.annot, link.viewKind, link.viewIndex, link.view)
                                 }
+
+                                // A layers link: its layers switch, the pages drawn again where they are.
+                                override fun onSetOcgState(action: String) = model.applySetOcgState(action)
                             }
                             nextPageLabel = resources.getString(R.string.next_page)
                             previousPageLabel = resources.getString(R.string.previous_page)
@@ -1782,7 +1785,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             ReadingContents(outline, headings, pages.doc, onGo = { p, y ->
                 readingContents = false
                 reading.flow?.show(p, y)
-            }) { readingContents = false }
+            }, onLayers = model::applySetOcgState) { readingContents = false }
         }
     }
 }
@@ -2016,16 +2019,20 @@ private fun ReplacePill(text: TextFieldState, hits: Boolean, replacing: Boolean?
 private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntState, actions: PageActions?, picks: PagePicks, note: String?, modifier: Modifier, failed: Failure? = null, onGo: (Int, Float) -> Unit) {
     val t = LocalTokens.current
     val outline by model.outline.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val hasLayers by model.hasLayers.collectAsStateWithLifecycle()
+    var chosen by rememberSaveable { mutableIntStateOf(0) }
+    // A document without layers opened while Layers was the tab: Pages, for good (not while it's still unknown).
+    LaunchedEffect(hasLayers) { if (hasLayers == false && chosen == 3) chosen = 0 }
+    val tab = if (chosen == 3 && hasLayers != true) 0 else chosen
     Column(Modifier.fillMaxWidth().then(modifier).windowInsetsPadding(WindowInsets.navigationBars)) {
         val items = outline
-        // Pages, Contents (with an outline) and Notes: tab 0, 1 and 2.
-        val tabs = listOfNotNull(0 to R.string.pages, (1 to R.string.outline).takeIf { !items.isNullOrEmpty() }, 2 to R.string.notes)
+        // Pages, Contents (with an outline), Layers (with layers) and Notes: tab 0, 1, 3 and 2.
+        val tabs = listOfNotNull(0 to R.string.pages, (1 to R.string.outline).takeIf { !items.isNullOrEmpty() }, (3 to R.string.layers).takeIf { hasLayers == true }, 2 to R.string.notes)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             tabs.forEachIndexed { i, (id, label) ->
                 SegmentedButton(
                     selected = tab == id,
-                    onClick = { tab = id },
+                    onClick = { chosen = id },
                     shape = SegmentedButtonDefaults.itemShape(i, tabs.size, MaterialTheme.shapes.small),
                     icon = {},
                     colors = SegmentedButtonDefaults.colors(activeContainerColor = t.layer03, activeContentColor = t.text, inactiveContainerColor = t.bgBase, inactiveContentColor = t.textMuted, activeBorderColor = t.border, inactiveBorderColor = t.border),
@@ -2037,11 +2044,13 @@ private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntS
                 onGo(n.page, max(0f, n.rect[1] - 60f))
                 model.openNote(n)
             }
+        } else if (tab == 3) {
+            LayersList(model, Modifier.weight(1f))
         } else if (tab == 1 && !items.isNullOrEmpty()) {
             // A section's pages picked go to the Pages tab, where the bar acts on them (editing only).
-            Outline(items, count, onGo, onSelect = if (actions == null) null else { range ->
+            Outline(items, count, onGo, onLayers = model::applySetOcgState, onSelect = if (actions == null) null else { range ->
                 picks.start(range.toSet())
-                tab = 0
+                chosen = 0
             })
         } else {
             Thumbnails(pages, count, current, actions, picks, note, failed) { onGo(it, 0f) }
@@ -2321,12 +2330,14 @@ private fun Matches(model: ReaderModel, search: ReaderModel.Search, onGo: (Int) 
 }
 
 /**
- * The document's outline, a row each, indented by depth; a tap goes to its page. A long press offers
- * Go to page and, while editing ([onSelect]), Select pages: its section, from its page to the page
- * before the next entry at its depth or above (else the last page), picked for the Pages tab's bar.
+ * The document's outline, a row each, indented by depth; a tap goes to its page. An entry that
+ * switches layers ([OutlineItem.ocgActionJson], [onLayers]) switches them, then goes to its page if it
+ * has one. A long press offers Go to page and, while editing ([onSelect]), Select pages: its section,
+ * from its page to the page before the next entry at its depth or above (else the last page), picked
+ * for the Pages tab's bar.
  */
 @Composable
-private fun Outline(items: List<OutlineItem>, count: Int, onGo: (Int, Float) -> Unit, onSelect: ((IntRange) -> Unit)?) {
+private fun Outline(items: List<OutlineItem>, count: Int, onGo: (Int, Float) -> Unit, onLayers: (String) -> Unit, onSelect: ((IntRange) -> Unit)?) {
     val t = LocalTokens.current
     val rows = remember(items) {
         val out = ArrayList<Pair<Int, OutlineItem>>()
@@ -2342,10 +2353,18 @@ private fun Outline(items: List<OutlineItem>, count: Int, onGo: (Int, Float) -> 
     var menu by remember { mutableIntStateOf(-1) }
     LazyColumn(Modifier.fillMaxSize()) {
         itemsIndexed(rows) { k, (depth, item) ->
+            val action = item.ocgActionJson
             Box {
                 Row(
                     Modifier.fillMaxWidth().then(
-                        if (item.page < 0) Modifier else Modifier.combinedClickable(onLongClick = { menu = k }) { onGo(item.page, 0f) },
+                        when {
+                            action != null -> Modifier.combinedClickable(onLongClick = if (item.page < 0) null else ({ menu = k })) {
+                                onLayers(action)
+                                if (item.page >= 0) onGo(item.page, if (item.top.isNaN()) 0f else max(0f, item.top))
+                            }
+                            item.page < 0 -> Modifier
+                            else -> Modifier.combinedClickable(onLongClick = { menu = k }) { onGo(item.page, 0f) }
+                        },
                     ).padding(start = (16 + depth * 16).dp, end = 16.dp).height(48.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

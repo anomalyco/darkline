@@ -55,6 +55,8 @@ import reader.engine.PageNote
 import reader.engine.EditState
 import reader.engine.EngineException
 import reader.engine.Field
+import reader.engine.LayerSnapshot
+import reader.engine.LayerToggleResult
 import reader.engine.NeedsPassword
 import reader.engine.OutlineItem
 import reader.engine.PageImage
@@ -128,6 +130,17 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     val showNotes: StateFlow<Boolean> = _showNotes
     private val _outline = MutableStateFlow<List<OutlineItem>?>(null)
     val outline: StateFlow<List<OutlineItem>?> = _outline
+    private val _hasLayers = MutableStateFlow<Boolean?>(null)
+    /** Whether the document has layers to show (Contents' Layers tab): null until that's known. */
+    val hasLayers: StateFlow<Boolean?> = _hasLayers
+    private val _layerSnapshot = MutableStateFlow<LayerSnapshot?>(null)
+    /** The document's layers as last read (null: none, or not read yet), read again after every change to them. */
+    val layerSnapshot: StateFlow<LayerSnapshot?> = _layerSnapshot
+    private val _layerGeneration = MutableStateFlow(0L)
+    /** Bumped by every change to the layers shown ([onLayersChanged]): the panel, a link, an outline entry, a script. */
+    val layerGeneration: StateFlow<Long> = _layerGeneration
+    // Layer changes in the order they're made, off the main thread (the core's calls may not run on it).
+    private val layerOps = Dispatchers.IO.limitedParallelism(1)
 
     var uri: Uri? = null
         private set
@@ -218,6 +231,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 encrypted = password != null
                 _state.value = State.Ready(name, p)
                 beginEditing(d, uri, password)
+                // Cheap (nothing is built): only a document with layers reads its rows, after it shows.
+                val layered = d.hasLayers()
+                _layerSnapshot.value = if (layered) d.layers() else null
+                _hasLayers.value = layered
                 // Asked while the file is readable (its grant may not last); the recent list keeps the place.
                 val known = recents.find(uri)?.from
                 val source = runCatching { source(uri) }.getOrNull() ?: known?.let { Source(it, null) }
@@ -423,16 +440,72 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { _outline.value = d.outline() }
     }
 
+    /** Turns layer [id] on or off from the panel (a /Locked one doesn't move; a radio button's siblings go off). Never its children's. */
+    fun setLayerVisible(id: Long, visible: Boolean) {
+        val d = doc ?: return
+        viewModelScope.launch(layerOps) { if (d.setLayerVisible(id, visible) == LayerToggleResult.CHANGED) layersChanged(d) }
+    }
+
+    /** Every layer back as the document has it. */
+    fun resetLayers() {
+        val d = doc ?: return
+        viewModelScope.launch(layerOps) { if (d.resetLayers()) layersChanged(d) }
+    }
+
+    /** Runs a SetOCGState action ([json]: a link's, an outline entry's or a script's): the document's own, so a locked layer moves too. */
+    fun applySetOcgState(json: String) {
+        val d = doc ?: return
+        viewModelScope.launch(layerOps) { if (d.applySetOcgState(json)) layersChanged(d) }
+    }
+
+    /** [d]'s layers changed, on the layers' thread: its rows read again here, then shown. */
+    private suspend fun layersChanged(d: Document) {
+        val snap = d.layers()
+        withContext(Dispatchers.Main) { if (doc === d) onLayersChanged(snap) }
+    }
+
+    /**
+     * What a change to the layers makes stale, on the main thread: the panel's rows, every page's
+     * tiles and thumbnails (drawn again in place, the old ones shown until the new land), the links
+     * read, and the search's matches (found again, the old ones shown meanwhile).
+     */
+    private fun onLayersChanged(snap: LayerSnapshot?) {
+        _layerSnapshot.value = snap
+        _layerGeneration.value++
+        pages?.layersChanged()
+        snippets.clear()
+        val s = _search.value
+        if (s.query.isNotBlank()) search(s.query, page, keep = true)
+    }
+
+    /**
+     * Another document drawn (an edit, a save, a script's change swapped it in): its layers read, and
+     * when they aren't as the panel showed them, shown and drawn as a change's.
+     */
+    private fun rereadLayers() {
+        if (_hasLayers.value != true) return
+        val d = doc ?: return
+        viewModelScope.launch(layerOps) {
+            val snap = d.layers()
+            withContext(Dispatchers.Main) {
+                if (doc !== d) return@withContext
+                val before = _layerSnapshot.value
+                if (before == null || snap == null || before.rows != snap.rows) onLayersChanged(snap) else _layerSnapshot.value = snap
+            }
+        }
+    }
+
     /**
      * Searches every page for [query], from [from] onwards and round, [CHUNK] pages a call off the
      * main thread; hits show as they're found, in page order. A new query cancels the last, in the
      * core too.
      */
-    fun search(query: String, from: Int) {
+    fun search(query: String, from: Int, keep: Boolean = false) {
         searchJob?.cancel()
         if (query != _search.value.query) _replaceNotice.value = null
         val q = query.trim()
-        _search.value = Search(query, done = q.isEmpty())
+        // [keep]: the same query found again (the layers changed), its matches shown until the new ones land.
+        _search.value = if (keep && query == _search.value.query) _search.value.copy(done = q.isEmpty()) else Search(query, done = q.isEmpty())
         val d = doc ?: return
         if (q.isEmpty()) return
         searchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -623,6 +696,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         snippets.clear()
         _search.value = Search()
         _outline.value = null
+        _hasLayers.value = null
+        _layerSnapshot.value = null
         _source.value = null
         _state.value = State.Opening
         load(uri, null)
@@ -833,6 +908,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 if (shown.isNotEmpty()) _edits.value = shown.last().state
                 if (edited != null && p != null) {
                     p.swap(edited, shown.flatMap { it.dirty })
+                    rereadLayers()
                     if (shown.any { it.state.pagesMoved }) p.useSizes(edited.pageSizes)
                     onChanged?.invoke()
                     map?.let { onPagesMoved?.invoke(it) }
@@ -1455,6 +1531,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             return
         }
         p.swap(saved, c.dirty)
+        rereadLayers()
         _annot.value = null
         onChanged?.invoke()
     }
@@ -1939,6 +2016,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val p = pages
         if (edited != null && p != null) {
             p.swap(edited, c.dirty)
+            rereadLayers()
             onChanged?.invoke()
         } else {
             edited?.close()

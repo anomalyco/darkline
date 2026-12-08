@@ -10,7 +10,7 @@ struct DocumentSidebar: View {
     @Bindable var session: ReaderSession
     @SceneStorage("sidebar-tab") private var tab = SideTab.pages
 
-    private var thumbnails: Bool { tab == .pages || (tab == .outline && session.outline.isEmpty) || session.selectingPages }
+    private var thumbnails: Bool { tab == .pages || (tab == .outline && session.outline.isEmpty) || (tab == .layers && !session.hasLayers) || session.selectingPages }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +23,7 @@ struct DocumentSidebar: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 } else {
-                    SideTabPicker(tab: $tab, outline: !session.outline.isEmpty)
+                    SideTabPicker(tab: $tab, outline: !session.outline.isEmpty, layers: session.hasLayers)
                 }
                 if thumbnails {
                     InsertMenu(session: session) { session.onScan?() }
@@ -42,6 +42,8 @@ struct DocumentSidebar: View {
                     }
             } else if tab == .notes {
                 NotesList(session: session) { session.surface?.notes.reveal($0) }
+            } else if tab == .layers {
+                LayersList(session: session)
             } else {
                 OutlineList(session: session, pick: { session.go(to: $0) }, select: { pages in
                     tab = .pages
@@ -50,6 +52,8 @@ struct DocumentSidebar: View {
             }
         }
         .background(Color(.secondarySystemBackground).ignoresSafeArea())
+        // Layers kept from another document that has none: Pages, with its tab picked.
+        .onAppear { if tab == .layers, !session.hasLayers { tab = .pages } }
         .modifier(ExtractedMover(session: session))
         .modifier(InsertFileFlow(session: session))
     }

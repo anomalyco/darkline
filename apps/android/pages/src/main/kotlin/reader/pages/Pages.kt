@@ -133,6 +133,37 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
         landed()
     }
 
+    // Bumped by each [layersChanged]: a render that began before one was drawn with the layers as
+    // they were, so it stays stale though the document is the same.
+    @Volatile
+    private var layerChanges = 0L
+
+    /**
+     * The document's layers changed (the panel, a link's or outline entry's SetOCGState, a script),
+     * on the main thread: every tile and preview is drawn again, the old ones shown until each new
+     * one lands, as [swap]'s are; the pages' links already read are read again (one on a hidden
+     * layer goes with it), the old ones kept until then, and their text when it's next asked for.
+     */
+    fun layersChanged() {
+        val open = lock.withLock {
+            if (!running) return@withLock false
+            layerChanges++
+            stale += tiles.snapshot().keys
+            stale += solidTiles.snapshot().keys
+            stale += previews.snapshot().keys
+            for (k in inFlight) if (k != null) stale += k
+            changed.signalAll()
+            true
+        }
+        if (!open) return
+        strings.evictAll()
+        val read = links.snapshot().keys
+        if (read.isNotEmpty() && !data.isShutdown) {
+            runCatching { data.execute { for (page in read) links.put(page, runCatching { doc.links(page) }.getOrDefault(emptyList())) } }
+        }
+        landed()
+    }
+
     /** Whether a change's [dirty] areas reach tile [k] (two points' slack for antialiasing). */
     private fun touches(k: TileKey, dirty: List<Dirty>): Boolean {
         for (d in dirty) {
@@ -480,8 +511,9 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
                 return
             }
             try {
-                // The document this render reads: a change may swap in another meanwhile.
+                // The document this render reads: a change may swap in another meanwhile, or switch its layers.
                 val d = doc
+                val layers = layerChanges
                 // A tile wanted before a change took pages out (an undone insert): its page is gone.
                 val size = d.pageSizes.getOrNull(key.page) ?: continue
                 val scale = if (key.preview) previewWidth / size.width else key.scaleQ / 1000f
@@ -509,7 +541,7 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
                     spare = bmp
                     tiles.remove(key)
                     solidTiles.put(key, color)
-                    if (d === doc) stale.remove(key)
+                    if (d === doc && layers == layerChanges) stale.remove(key)
                     landed()
                     continue
                 }
@@ -523,8 +555,8 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
                     solidTiles.remove(key)
                     tiles.put(key, bmp)
                 }
-                // Drawn from the document as it is now: no longer stale (one from before a swap stays so).
-                if (d === doc) stale.remove(key)
+                // Drawn from the document as it is now: no longer stale (one from before a swap or a layer change stays so).
+                if (d === doc && layers == layerChanges) stale.remove(key)
                 landed()
                 if (key.preview) previewLanded()
             } finally {

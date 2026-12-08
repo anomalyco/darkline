@@ -146,6 +146,8 @@ class PageView(context: Context) : View(context) {
         fun onMediaTap(page: Int, media: PageMedia) {}
         /** A GoTo3DView link tapped ([Link.GOTO_3D]), its page already turned to: the app opens the model at the view it names. */
         fun onGoTo3D(link: Link) {}
+        /** A layers link tapped ([Link.SET_OCG_STATE]): the app switches the layers its [action] (JSON) names; the view turns to its page only when the action goes on to one. */
+        fun onSetOcgState(action: String) {}
         /**
          * A text box typed in place was kept: [id] 0 a new one; its [text] set in [rect] (its
          * top-left and the width it wraps at; one that [grows] is as wide as its text), [size]
@@ -3271,7 +3273,12 @@ class PageView(context: Context) : View(context) {
                 val link = pages?.linksNow(page)?.firstOrNull { px >= it.left && px <= it.right && py >= it.top && py <= it.bottom }
                 if (link != null) {
                     val uri = link.uri
-                    if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
+                    if (link.kind == Link.SET_OCG_STATE) {
+                        // A layers link: its layers switch where they're shown (the pages drawn again in place);
+                        // one whose action goes on to a page (its /Next) turns to it, else the view stays put.
+                        link.ocgActionJson?.let { listener?.onSetOcgState(it) }
+                        if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
+                    } else if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
                         // A model link: its annotation's page shown (turned to only when it's out of sight), then the
                         // app's viewer opens the model at the view the link names.
                         if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))

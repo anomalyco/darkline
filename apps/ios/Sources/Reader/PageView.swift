@@ -137,6 +137,9 @@ final class PageView: UIView {
         described = true
     }
 
+    /// Its lines and links are read again when VoiceOver next needs them (the layers changed).
+    func forgetDescription() { described = false }
+
     override var accessibilityElements: [Any]? {
         get {
             // Its notes' markers and its media (a play badge, the video's controls, what couldn't

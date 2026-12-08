@@ -359,6 +359,12 @@ final class ReaderSession: Hashable, Identifiable {
     @ObservationIgnored private(set) lazy var scripts = DocumentScripts(session: self)
     var chromeHidden = false
     var outline: [OutlineItem] = []
+    /// The document declares layers: the Layers tab shows.
+    let hasLayers: Bool
+    /// The Layers tab's rows and state, read again on every change (nil: no layers).
+    private(set) var layerSnapshot: LayerSnapshot?
+    /// Moves on with every change to the layers: the panel's, a link's, a bookmark's, a script's.
+    private(set) var layerGeneration: UInt64 = 0
 
     /// The search field shows (the toolbar's search, ⌘F).
     var searchShown = false {
@@ -397,6 +403,11 @@ final class ReaderSession: Hashable, Identifiable {
     init(document: PdfDocument, password: [UInt8]? = nil, store: TileStore, entry: UUID, url: URL, name: String, page: Int, offset: Double? = nil, opened: ContinuousClock.Instant, onPosition: @escaping (Int, Double?, Int) -> Void, onClose: @escaping () -> Void) {
         self.document = document
         pagesDocument = document
+        hasLayers = document.hasLayers
+        if hasLayers {
+            layerSnapshot = document.layers()
+            layerGeneration = document.layerGeneration
+        }
         editing = (document as? FfiDocument).map { Editing(document: $0, url: url, key: entry.uuidString, password: password) }
         self.store = store
         sizes = document.pageSizes
@@ -615,6 +626,7 @@ final class ReaderSession: Hashable, Identifiable {
         let pages = Set(c.dirty.map(\.page))
         for p in pages where fieldsByPage[p] != nil { reloadFields(p) }
         for p in pages { revisions[p, default: 0] += 1 }
+        carryLayers(to: c.document)
         pagesDocument = c.document
         editState = c.state
         surface?.redraw(c.dirty)
@@ -634,6 +646,7 @@ final class ReaderSession: Hashable, Identifiable {
         let base = (revisions.values.max() ?? 0) + 1
         revisions = Dictionary(uniqueKeysWithValues: map.indices.map { ($0, base) })
         let was = currentPage
+        carryLayers(to: c.document)
         document = c.document
         pagesDocument = c.document
         sizes = c.document.pageSizes
@@ -1173,6 +1186,69 @@ final class ReaderSession: Hashable, Identifiable {
         }
     }
 
+    /// A link tapped: a layers link switches its layers, and goes to its page only when it chains
+    /// one (else the reader stays exactly where it is); any other goes to its destination.
+    func follow(_ link: PageLink) {
+        guard let json = link.ocgAction else { return go(to: link.destination) }
+        applySetOcgState(json: json)
+        if link.ocgNavigates { go(to: link.destination) }
+    }
+
+    // MARK: Layers
+
+    /// The Layers tab's eye: a `/Locked` group doesn't move.
+    func setLayerVisible(id: UInt64, visible: Bool) {
+        guard case .changed = pagesDocument.setLayerVisible(id: id, visible: visible) else { return }
+        layersDidChange()
+    }
+
+    /// Reset layers: every group as the document has it.
+    func resetLayers() {
+        if pagesDocument.resetLayers() { layersDidChange() }
+    }
+
+    /// Runs a `SetOCGState` action as JSON (a link's, a bookmark's, a script's): whether any
+    /// layer's visibility changed.
+    @discardableResult
+    func applySetOcgState(json: String) -> Bool {
+        guard pagesDocument.applySetOcgState(json: json) else { return false }
+        layersDidChange()
+        return true
+    }
+
+    /// The layers changed: the tab reads them again, the text and links follow (the document
+    /// opened, which they're read from, is switched to match), and every page is drawn again under
+    /// a new revision, what it shows staying until the new tiles and thumbnails cover it; a search
+    /// runs again where it was, the reader not moved.
+    func layersDidChange() {
+        let snapshot = pagesDocument.layers()
+        if let snapshot, (document as AnyObject) !== (pagesDocument as AnyObject) { Self.apply(snapshot, to: document) }
+        layerSnapshot = snapshot
+        layerGeneration = pagesDocument.layerGeneration
+        let pages = Set(0..<pagesDocument.pageCount)
+        for p in pages { revisions[p, default: 0] += 1 }
+        surface?.layersChanged()
+        if searched, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { runSearch(reveal: false) }
+        NotificationCenter.default.post(name: .pagesRedrawn, object: self, userInfo: ["pages": pages])
+    }
+
+    /// An edit's document starts from the file's layers: the ones switched here are switched there
+    /// too before it draws a page.
+    private func carryLayers(to doc: PdfDocument) {
+        guard hasLayers, let snapshot = layerSnapshot, !snapshot.isDefault else { return }
+        Self.apply(snapshot, to: doc)
+        layerSnapshot = doc.layers()
+        layerGeneration = doc.layerGeneration
+    }
+
+    /// Every group in `doc` as `snapshot` has it, `/Locked` and radio-button groups included.
+    private static func apply(_ snapshot: LayerSnapshot, to doc: PdfDocument) {
+        let groups = snapshot.rows.filter { !$0.isLabel }
+        let ids = { (rows: [LayerRow]) in "[" + rows.map { String($0.id) }.joined(separator: ",") + "]" }
+        let off = ids(groups.filter { !$0.isVisible }), on = ids(groups.filter(\.isVisible))
+        _ = doc.applySetOcgState(json: #"{"ops":[{"op":"off","ids":\#(off)},{"op":"on","ids":\#(on)}],"preserve_rb":false}"#)
+    }
+
     // MARK: Search
 
     /// The current hit's number among all, from 1.
@@ -1191,7 +1267,8 @@ final class ReaderSession: Hashable, Identifiable {
         return (results[i].hits, current?.result == i ? current?.hit : nil)
     }
 
-    func runSearch() {
+    /// Looks for the query; `reveal` false keeps the reader where it is (the layers changed under it).
+    func runSearch(reveal: Bool = true) {
         searchCancel?.cancel()
         results = []
         resultIndex = [:]
@@ -1214,7 +1291,7 @@ final class ReaderSession: Hashable, Identifiable {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard !cancel.isCancelled else { return }
-                        self.add(batch, from: from)
+                        self.add(batch, from: from, reveal: reveal)
                     }
                 }
             }
@@ -1225,7 +1302,7 @@ final class ReaderSession: Hashable, Identifiable {
                     self.announce(self.hitCount > 0 ? Strings.matchTotal(self.hitCount) : Strings.noMatches)
                     if self.current == nil, !self.results.isEmpty {
                         self.current = (0, 0)
-                        self.surface?.revealCurrentHit()
+                        if reveal { self.surface?.revealCurrentHit() } else { self.surface?.updateHighlights() }
                     }
                 }
             }
@@ -1233,7 +1310,7 @@ final class ReaderSession: Hashable, Identifiable {
     }
 
     /// A batch of pages with hits: kept, and shown if any is in view.
-    private func add(_ batch: [SearchPage], from: Int) {
+    private func add(_ batch: [SearchPage], from: Int, reveal: Bool) {
         for p in batch {
             resultIndex[p.page] = results.count
             results.append(p)
@@ -1242,7 +1319,7 @@ final class ReaderSession: Hashable, Identifiable {
         // The first hit at or after the page the reader is on.
         if current == nil, let i = batch.firstIndex(where: { $0.page >= from }) {
             current = (results.count - batch.count + i, 0)
-            surface?.revealCurrentHit()
+            if reveal { surface?.revealCurrentHit() } else { surface?.updateHighlights() }
         } else if let surface, batch.contains(where: { surface.showing($0.page) }) {
             surface.updateHighlights()
         }

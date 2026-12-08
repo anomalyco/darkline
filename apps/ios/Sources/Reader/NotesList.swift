@@ -1,21 +1,24 @@
 import SwiftUI
 
-/// What the pages sheet and the iPad's sidebar show: the pages, the outline (Contents), or the notes.
+/// What the pages sheet and the iPad's sidebar show: the pages, the outline (Contents), the notes,
+/// or the layers.
 enum SideTab: String {
-    case pages, outline, notes
+    case pages, outline, notes, layers
 }
 
-/// The tabs over the sheet's and the sidebar's lists: Pages, Contents (when there's an outline) and
-/// Notes.
+/// The tabs over the sheet's and the sidebar's lists: Pages, Contents (when there's an outline),
+/// Notes and Layers (when the document has any).
 struct SideTabPicker: View {
     @Binding var tab: SideTab
     let outline: Bool
+    let layers: Bool
 
     var body: some View {
         Picker(selection: $tab) {
             Text(Strings.pages).tag(SideTab.pages)
             if outline { Text(Strings.outline).tag(SideTab.outline) }
             Text(Strings.notes).tag(SideTab.notes)
+            if layers { Text(Strings.layers).tag(SideTab.layers) }
         } label: { EmptyView() }
             .pickerStyle(.segmented)
     }

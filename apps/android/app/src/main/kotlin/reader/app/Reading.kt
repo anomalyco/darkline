@@ -398,11 +398,12 @@ fun ReadingChrome(reading: Reading, window: android.view.Window, bars: Boolean =
 /**
  * Contents while reading: the document's outline, or for a document without one the titles and
  * headings the core finds (the document flowed 24 pages at a time off the main thread, listed as
- * they're found; kept while the reader is open). A tap goes there in the flow.
+ * they're found; kept while the reader is open). A tap goes there in the flow; an entry that switches
+ * layers ([OutlineItem.ocgActionJson]) switches them first ([onLayers]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReadingContents(outline: List<OutlineItem>?, headings: Headings, doc: Document, onGo: (Int, Float) -> Unit, onDismiss: () -> Unit) {
+fun ReadingContents(outline: List<OutlineItem>?, headings: Headings, doc: Document, onGo: (Int, Float) -> Unit, onLayers: (String) -> Unit, onDismiss: () -> Unit) {
     val t = LocalTokens.current
     val pageLabel = LocalResources.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
@@ -411,11 +412,12 @@ fun ReadingContents(outline: List<OutlineItem>?, headings: Headings, doc: Docume
             Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = t.accent) }
             return@ModalBottomSheet
         }
-        val items: List<Triple<Int, String, Pair<Int, Float>>> = if (outline.isNotEmpty()) {
+        // Each row's depth, title and place, and the layers its entry switches (null: none).
+        val items: List<Pair<Triple<Int, String, Pair<Int, Float>>, String?>> = if (outline.isNotEmpty()) {
             buildList {
                 fun walk(l: List<OutlineItem>, depth: Int) {
                     for (o in l) {
-                        if (o.page >= 0) add(Triple(depth, o.title, o.page to (if (o.top.isNaN()) 0f else o.top)))
+                        if (o.page >= 0) add(Triple(depth, o.title, o.page to (if (o.top.isNaN()) 0f else o.top)) to o.ocgActionJson)
                         walk(o.children, depth + 1)
                     }
                 }
@@ -423,17 +425,21 @@ fun ReadingContents(outline: List<OutlineItem>?, headings: Headings, doc: Docume
             }
         } else {
             androidx.compose.runtime.LaunchedEffect(Unit) { headings.find(doc) }
-            headings.items.map { Triple(max0(it.level - 1), it.title, it.page to it.y) }
+            headings.items.map { Triple(max0(it.level - 1), it.title, it.page to it.y) to null }
         }
         if (outline.isEmpty() && headings.done && headings.items.isEmpty()) {
             Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { Text(stringResource(R.string.no_headings), color = t.textMuted) }
             return@ModalBottomSheet
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
-            items(items) { (depth, title, at) ->
+            items(items) { (row, action) ->
+                val (depth, title, at) = row
                 val spoken = pageLabel.getString(R.string.page, at.first + 1)
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onGo(at.first, at.second) }.padding(start = 20.dp + (depth * 16).dp, end = 20.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
+                        action?.let(onLayers)
+                        onGo(at.first, at.second)
+                    }.padding(start = 20.dp + (depth * 16).dp, end = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(title, Modifier.weight(1f), color = t.text, fontWeight = if (depth == 0) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis)

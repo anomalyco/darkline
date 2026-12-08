@@ -114,6 +114,10 @@ struct ScriptOutcome: Decodable, Sendable {
         let message: String?
         let fields: [String]?
         let exclude: Bool?
+        /// A `set_ocg_state`'s steps, each `{"on"|"off"|"toggle": [layer names]}`, and whether
+        /// radio-button groups keep one on (`preserve`).
+        let changes: [[String: [String]]]?
+        let preserve: Bool?
     }
 
     struct Timer: Decodable, Sendable {

@@ -483,8 +483,14 @@ final class DocumentScripts {
                 if let name = e.field { session.focus(named: name) }
             case "log":
                 DebugLog.write("document script: \(e.message ?? "")")
+            case "set_ocg_state":
+                // Layers switched as a link's action would (the pages and the Layers tab follow).
+                guard let changes = e.changes,
+                      let data = try? JSONSerialization.data(withJSONObject: ["changes": changes, "preserve_rb": e.preserve ?? true]),
+                      let json = String(data: data, encoding: .utf8) else { break }
+                session.applySetOcgState(json: json)
             default:
-                // A field's error is said under it (above); a layer change isn't shown.
+                // A field's error is said under it (above).
                 break
             }
         }
