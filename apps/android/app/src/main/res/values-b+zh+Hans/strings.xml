@@ -525,4 +525,21 @@
     <string name="reduce_replace_button">替换“%1$s”</string>
     <string name="reduce_size_mb">%1$s MB</string>
     <string name="reduce_size_kb">%1$s KB</string>
+    <string name="media_play">Play</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_mute">Mute</string>
+    <string name="media_unmute">Unmute</string>
+    <string name="media_fullscreen">Full screen</string>
+    <string name="media_exit_fullscreen">Exit full screen</string>
+    <string name="media_close">Close</string>
+    <string name="media_video">Video</string>
+    <string name="media_audio">Audio</string>
+    <string name="media_share">Save media…</string>
+    <string name="media_unsupported">Couldn’t play this media</string>
+    <string name="media_unsupported_detail">This format isn’t supported on this device.</string>
+    <string name="media_flash">This media uses Flash, which isn’t supported</string>
+    <string name="media_external_title">Open remote media?</string>
+    <string name="media_external_body">This document links to media at %1$s.</string>
+    <string name="media_external_open">Open in browser</string>
+    <string name="media_external_file">This media is stored outside the document</string>
 </resources>

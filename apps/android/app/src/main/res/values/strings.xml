@@ -1027,4 +1027,38 @@
     <string name="reduce_size_mb">%1$s MB</string>
     <!-- Both apps, the Reduce file size sheet: a size in binary kilobytes (as the desktop's size-kb). -->
     <string name="reduce_size_kb">%1$s KB</string>
+    <!-- Both apps, a video or sound on a page: its play button, and TalkBack's and VoiceOver's name for the badge over it. -->
+    <string name="media_play">Play</string>
+    <!-- Both apps, a video or sound playing: its pause button. -->
+    <string name="media_pause">Pause</string>
+    <!-- Both apps, a video or sound playing: turns its sound off. -->
+    <string name="media_mute">Mute</string>
+    <!-- Both apps, a video or sound playing: turns its sound back on. -->
+    <string name="media_unmute">Unmute</string>
+    <!-- Both apps, a video playing: shows it on the whole screen. -->
+    <string name="media_fullscreen">Full screen</string>
+    <!-- Both apps, a video on the whole screen: back to the page. -->
+    <string name="media_exit_fullscreen">Exit full screen</string>
+    <!-- Both apps, a video or sound playing: stops it and closes its controls. -->
+    <string name="media_close">Close</string>
+    <!-- Both apps: a video on a page, as TalkBack and VoiceOver name it (before its title, if it has one). -->
+    <string name="media_video">Video</string>
+    <!-- Both apps: a sound on a page, as TalkBack and VoiceOver name it (before its title, if it has one). -->
+    <string name="media_audio">Audio</string>
+    <!-- Both apps: saves a video or sound kept in the document as a file of its own (the share sheet follows). -->
+    <string name="media_share">Save media…</string>
+    <!-- Both apps, the error pill: a video or sound on a page couldn't be played. -->
+    <string name="media_unsupported">Couldn’t play this media</string>
+    <!-- Both apps, the error pill, under mobile-media-unsupported: why. -->
+    <string name="media_unsupported_detail">This format isn’t supported on this device.</string>
+    <!-- Both apps, the error pill: the page's media is Flash. -->
+    <string name="media_flash">This media uses Flash, which isn’t supported</string>
+    <!-- Both apps: asked before a video or sound the document links to on the web is opened in the browser. -->
+    <string name="media_external_title">Open remote media?</string>
+    <!-- Both apps, under mobile-media-external-title; $host is the web address's host (example.com). -->
+    <string name="media_external_body">This document links to media at %1$s.</string>
+    <!-- Both apps, that question's button: opens the link in the browser. -->
+    <string name="media_external_open">Open in browser</string>
+    <!-- Both apps, the error pill: the page's video or sound is a file the document only names, not one it keeps. -->
+    <string name="media_external_file">This media is stored outside the document</string>
 </resources>

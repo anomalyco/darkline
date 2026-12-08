@@ -3160,3 +3160,37 @@ mobile-reduce-replace-button = Replace “{ $name }”
 mobile-reduce-size-mb = { $size } MB
 # Both apps, the Reduce file size sheet: a size in binary kilobytes (as the desktop's size-kb).
 mobile-reduce-size-kb = { $size } KB
+# Both apps, a video or sound on a page: its play button, and TalkBack's and VoiceOver's name for the badge over it.
+mobile-media-play = Play
+# Both apps, a video or sound playing: its pause button.
+mobile-media-pause = Pause
+# Both apps, a video or sound playing: turns its sound off.
+mobile-media-mute = Mute
+# Both apps, a video or sound playing: turns its sound back on.
+mobile-media-unmute = Unmute
+# Both apps, a video playing: shows it on the whole screen.
+mobile-media-fullscreen = Full screen
+# Both apps, a video on the whole screen: back to the page.
+mobile-media-exit-fullscreen = Exit full screen
+# Both apps, a video or sound playing: stops it and closes its controls.
+mobile-media-close = Close
+# Both apps: a video on a page, as TalkBack and VoiceOver name it (before its title, if it has one).
+mobile-media-video = Video
+# Both apps: a sound on a page, as TalkBack and VoiceOver name it (before its title, if it has one).
+mobile-media-audio = Audio
+# Both apps: saves a video or sound kept in the document as a file of its own (the share sheet follows).
+mobile-media-share = Save media…
+# Both apps, the error pill: a video or sound on a page couldn't be played.
+mobile-media-unsupported = Couldn’t play this media
+# Both apps, the error pill, under mobile-media-unsupported: why.
+mobile-media-unsupported-detail = This format isn’t supported on this device.
+# Both apps, the error pill: the page's media is Flash.
+mobile-media-flash = This media uses Flash, which isn’t supported
+# Both apps: asked before a video or sound the document links to on the web is opened in the browser.
+mobile-media-external-title = Open remote media?
+# Both apps, under mobile-media-external-title; $host is the web address's host (example.com).
+mobile-media-external-body = This document links to media at { $host }.
+# Both apps, that question's button: opens the link in the browser.
+mobile-media-external-open = Open in browser
+# Both apps, the error pill: the page's video or sound is a file the document only names, not one it keeps.
+mobile-media-external-file = This media is stored outside the document

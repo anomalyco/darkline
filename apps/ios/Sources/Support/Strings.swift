@@ -1283,4 +1283,40 @@ enum Strings {
     static func reduceSizeKb(_ size: String) -> String {
         String(format: NSLocalizedString("mobile-reduce-size-kb", comment: ""), locale: locale, size)
     }
+    /// Both apps, a video or sound on a page: its play button, and TalkBack's and VoiceOver's name for the badge over it.
+    static var mediaPlay: String { NSLocalizedString("mobile-media-play", comment: "") }
+    /// Both apps, a video or sound playing: its pause button.
+    static var mediaPause: String { NSLocalizedString("mobile-media-pause", comment: "") }
+    /// Both apps, a video or sound playing: turns its sound off.
+    static var mediaMute: String { NSLocalizedString("mobile-media-mute", comment: "") }
+    /// Both apps, a video or sound playing: turns its sound back on.
+    static var mediaUnmute: String { NSLocalizedString("mobile-media-unmute", comment: "") }
+    /// Both apps, a video playing: shows it on the whole screen.
+    static var mediaFullscreen: String { NSLocalizedString("mobile-media-fullscreen", comment: "") }
+    /// Both apps, a video on the whole screen: back to the page.
+    static var mediaExitFullscreen: String { NSLocalizedString("mobile-media-exit-fullscreen", comment: "") }
+    /// Both apps, a video or sound playing: stops it and closes its controls.
+    static var mediaClose: String { NSLocalizedString("mobile-media-close", comment: "") }
+    /// Both apps: a video on a page, as TalkBack and VoiceOver name it (before its title, if it has one).
+    static var mediaVideo: String { NSLocalizedString("mobile-media-video", comment: "") }
+    /// Both apps: a sound on a page, as TalkBack and VoiceOver name it (before its title, if it has one).
+    static var mediaAudio: String { NSLocalizedString("mobile-media-audio", comment: "") }
+    /// Both apps: saves a video or sound kept in the document as a file of its own (the share sheet follows).
+    static var mediaShare: String { NSLocalizedString("mobile-media-share", comment: "") }
+    /// Both apps, the error pill: a video or sound on a page couldn't be played.
+    static var mediaUnsupported: String { NSLocalizedString("mobile-media-unsupported", comment: "") }
+    /// Both apps, the error pill, under mobile-media-unsupported: why.
+    static var mediaUnsupportedDetail: String { NSLocalizedString("mobile-media-unsupported-detail", comment: "") }
+    /// Both apps, the error pill: the page's media is Flash.
+    static var mediaFlash: String { NSLocalizedString("mobile-media-flash", comment: "") }
+    /// Both apps: asked before a video or sound the document links to on the web is opened in the browser.
+    static var mediaExternalTitle: String { NSLocalizedString("mobile-media-external-title", comment: "") }
+    /// Both apps, under mobile-media-external-title; $host is the web address's host (example.com).
+    static func mediaExternalBody(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-media-external-body", comment: ""), locale: locale, host)
+    }
+    /// Both apps, that question's button: opens the link in the browser.
+    static var mediaExternalOpen: String { NSLocalizedString("mobile-media-external-open", comment: "") }
+    /// Both apps, the error pill: the page's video or sound is a file the document only names, not one it keeps.
+    static var mediaExternalFile: String { NSLocalizedString("mobile-media-external-file", comment: "") }
 }
