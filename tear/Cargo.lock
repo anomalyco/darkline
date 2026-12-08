@@ -1249,11 +1249,13 @@ name = "reader-ops"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "fax",
  "flate2",
  "getrandom",
  "harfrust",
  "hayro-font",
  "hayro-interpret",
+ "jbig2enc-rust",
  "jpeg-encoder",
  "kurbo",
  "libc",
@@ -1299,6 +1301,7 @@ dependencies = [
 name = "reader-tear"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "jpeg-encoder",
  "reader-core",
  "reader-ffi",
