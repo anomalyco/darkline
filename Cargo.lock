@@ -3894,6 +3894,7 @@ dependencies = [
  "png",
  "reader-core",
  "reader-export",
+ "reader-js",
  "reader-log",
  "reader-mcp",
  "reader-ops",
@@ -4046,6 +4047,7 @@ dependencies = [
  "psychoscript",
  "reader-core",
  "reader-ops",
+ "serde_json",
 ]
 
 [[package]]
@@ -4064,6 +4066,7 @@ dependencies = [
  "base64",
  "reader-core",
  "reader-export",
+ "reader-js",
  "reader-ops",
  "serde_json",
  "zeroize",

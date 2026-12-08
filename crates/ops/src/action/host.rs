@@ -9,6 +9,43 @@
 
 use reader_core::action::OcgStateChange;
 
+/// One effect as JSON, for a report: a script asked for this, and nothing here does it.
+pub fn effect_json(effect: &ActionEffect) -> serde_json::Value {
+    use serde_json::json;
+    match effect {
+        ActionEffect::GoTo { page, top } => json!({"type": "goto", "page": page + 1, "top": top}),
+        ActionEffect::OpenUri { uri } => json!({"type": "open_uri", "uri": uri}),
+        ActionEffect::Beep => json!({"type": "beep"}),
+        ActionEffect::Print => json!({"type": "print"}),
+        ActionEffect::ResetForm { fields, exclude } => json!({"type": "reset_form", "fields": fields, "exclude": exclude}),
+        ActionEffect::SubmitForm { url, fields, flags } => json!({"type": "submit_form", "url": url, "fields": fields, "flags": flags}),
+        ActionEffect::SetFocus { field } => json!({"type": "set_focus", "field": field}),
+        ActionEffect::SetOcgState { changes, preserve_rb } => {
+            let changes: Vec<serde_json::Value> = changes
+                .iter()
+                .map(|c| match c {
+                    OcgStateChange::On(groups) => json!({"on": groups}),
+                    OcgStateChange::Off(groups) => json!({"off": groups}),
+                    OcgStateChange::Toggle(groups) => json!({"toggle": groups}),
+                })
+                .collect();
+            json!({"type": "set_ocg_state", "changes": changes, "preserve_rb": preserve_rb})
+        }
+        ActionEffect::FieldError { field, message } => json!({"type": "field_error", "field": field, "message": message}),
+        ActionEffect::ConsoleLog { message } => json!({"type": "console_log", "message": message}),
+        ActionEffect::LaunchRequested { target } => json!({"type": "launch", "target": target}),
+    }
+}
+
+/// One prompt as JSON: what a script asked, and the answer a headless host gave.
+pub fn prompt_json(prompt: &HostPrompt) -> serde_json::Value {
+    use serde_json::json;
+    match prompt {
+        HostPrompt::Alert { title, message, kind, buttons } => json!({"type": "alert", "title": title, "message": message, "kind": format!("{kind:?}").to_lowercase(), "buttons": buttons}),
+        HostPrompt::Response { title, question, default, password } => json!({"type": "response", "title": title, "question": question, "default": default, "password": password}),
+    }
+}
+
 /// What a host shows: the page, its place in the document, the zoom and the document's name
 /// (a sanitized basename, never a path).
 #[derive(Clone, Debug, Default, PartialEq)]

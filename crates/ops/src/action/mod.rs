@@ -5,7 +5,9 @@
 //! Static reading only: nothing here runs a script, opens a URI, submits a form or prints.
 
 pub mod host;
+pub mod inventory;
 pub mod parse;
 
-pub use host::{ActionEffect, ActionHost, ActionOutcome, AlertKind, DocViewState, HostPrompt, PromptAnswer};
+pub use host::{ActionEffect, ActionHost, ActionOutcome, AlertKind, DocViewState, HostPrompt, PromptAnswer, effect_json, prompt_json};
+pub use inventory::{FieldActionsReport, FieldScripts, NamedScript, OpenActionReport, PageTriggerScript, ScriptText, ScriptsReport, TriggerScript, script_inventory};
 pub use parse::{DocumentActions, MAX_DOC_BYTES, MAX_SCRIPT_BYTES, Script, action_chain, document_actions};

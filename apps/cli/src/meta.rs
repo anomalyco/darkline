@@ -31,6 +31,7 @@ pub const META: &[CmdMeta] = &[
     m("annotations", "inspect", false, false, &["annotations"]),
     m("forms", "inspect", false, false, &["forms"]),
     m("form", "transform", true, false, &["write"]),
+    m("scripts", "inspect", false, false, &["scripts"]),
     m("attachments", "inspect", true, false, &["attachments"]),
     m("media", "inspect", true, false, &["media"]),
     m("fonts", "inspect", false, false, &["fonts"]),
@@ -114,6 +115,7 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "links" => schema_for!(cmd::inspect::LinksDoc),
         "annotations" => schema_for!(cmd::inspect::AnnotationsDoc),
         "forms" => schema_for!(cmd::inspect::FormsDoc),
+        "scripts" => schema_for!(cmd::script::ScriptsDoc),
         "attachments" => schema_for!(cmd::inspect::AttachmentsDoc),
         "fonts" => schema_for!(cmd::inspect::FontsDoc),
         "runs" => schema_for!(cmd::inspect::RunsDoc),
@@ -159,7 +161,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "outline", "links", "annotations", "forms", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
+    "info", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
     "textdiff", "write", "repair", "metadata", "bookmarks", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
 ];
 
@@ -293,7 +295,7 @@ pub fn commands_doc() -> CommandsDoc {
         commands,
         exit_codes: vec![
             ExitDoc { exit: 0, codes: vec![], meaning: "success (also when stdout's reader goes away, as with | head)" },
-            ExitDoc { exit: 1, codes: vec!["no_match", "different"], meaning: "grep found nothing; diff and textdiff found differences" },
+            ExitDoc { exit: 1, codes: vec!["no_match", "different", "validation_failed"], meaning: "grep found nothing; diff and textdiff found differences; a form's validation rejected a value" },
             ExitDoc { exit: 2, codes: vec!["invalid_argument", "page_out_of_range", "would_overwrite_input", "outside_root"], meaning: "bad arguments" },
             ExitDoc { exit: 3, codes: vec!["io"], meaning: "reading or writing a file failed" },
             ExitDoc { exit: 4, codes: vec!["invalid_pdf", "truncated"], meaning: "not a PDF the engine can read, or one cut short before any of its pages" },

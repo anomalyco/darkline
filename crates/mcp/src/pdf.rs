@@ -139,6 +139,7 @@ const OPS: [(&str, &[&str]); 8] = [
             "page_labels",
             "set_page_labels",
             "set_viewer",
+            "scripts",
         ],
     ),
     ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"]),
@@ -168,6 +169,7 @@ const READS: &[&str] = &[
     "layers",
     "destinations",
     "page_labels",
+    "scripts",
 ];
 
 /// At most this many pages a listing or a recognition covers in one call.
@@ -369,8 +371,8 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "forms",
-            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, look as it takes them; font, font_file and font_index set its text font); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, options, max_len, look); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
-            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag, "required": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}})),
+            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, look as it takes them; font, font_file and font_index set its text font); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, options, max_len, look); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
+            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag, "required": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}})),
             true,
             false,
         ),
@@ -391,9 +393,13 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "document",
             format!(
-                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
+                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
             ),
-            schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page})),
+            {
+                let mut s = schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page}));
+                s["properties"]["source"] = json!({"type": "boolean"});
+                s
+            },
             true,
             false,
         ),
@@ -1462,16 +1468,38 @@ impl Run<'_> {
                 let fields = forms::fields(self.d);
                 let values = self.a.get("values").and_then(Value::as_object).filter(|v| !v.is_empty() && v.len() <= MAX_ITEMS).ok_or("fill needs values: {field name: value}")?;
                 let mut out = Vec::new();
+                let mut named = Vec::new();
                 for (name, v) in values {
                     let f = fields.iter().find(|f| f.name == *name).ok_or_else(|| format!("no field named {name:?}; list them"))?;
                     if f.read_only {
                         return Err(format!("{name} is read-only"));
                     }
-                    out.push((f.field, field_value(f, v)?));
+                    let value = field_value(f, v)?;
+                    out.push((f.field, value.clone()));
+                    named.push((name.clone(), value));
                 }
                 let n = out.len();
-                self.apply(Op::SetFields { values: out })?;
-                Ok(json!({"filled": n}))
+                let no_scripts = self.bool("no_scripts").unwrap_or(false);
+                if no_scripts || !reader_js::has_scripts(self.d) {
+                    self.apply(Op::SetFields { values: out })?;
+                    return Ok(json!({"filled": n}));
+                }
+                let now_ms = match self.str("script_date") {
+                    Some(s) => reader_js::epoch_ms(s).ok_or_else(|| format!("script_date `{s}` is not epoch milliseconds or an ISO 8601 date"))?,
+                    None => 0,
+                };
+                let seed = self.a.get("script_seed").and_then(Value::as_u64).unwrap_or(0);
+                let report = reader_js::fill(self.d, &named, &reader_js::FillOptions { now_ms, seed }).map_err(|e| {
+                    let mut m = e.to_string();
+                    if e.code == "validation_failed" {
+                        m.push_str("; no file was written (pass no_scripts to set it without validation)");
+                    }
+                    m
+                })?;
+                let mut v = report.json();
+                v["values"] = v["filled"].clone();
+                v["filled"] = json!(n);
+                Ok(v)
             }
             "add" => {
                 let mut v = self.a.get("field").cloned().ok_or("add needs field: {name, page, rect, kind, ...}")?;
@@ -2130,7 +2158,12 @@ impl Run<'_> {
                     self.apply(Op::SetViewerSettings { settings })?;
                 }
                 Ok(json!({"viewer": true}))
-            }            _ => unreachable!(),
+            }
+            "scripts" => {
+                let source = self.bool("source").unwrap_or(false);
+                Ok(serde_json::to_value(reader_ops::action::script_inventory(self.d, source)).map_err(|e| e.to_string())?)
+            }
+            _ => unreachable!(),
         }
     }
 

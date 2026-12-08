@@ -9,7 +9,7 @@ use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::Op;
 use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, RadioOption, TabOrder, WidgetLook};
-use reader_ops::edit::{FontSpec, StandardFont};
+use reader_ops::edit::{FontSpec, SaveMode, SaveOptions, StandardFont};
 use reader_ops::edit::forms;
 use serde_json::json;
 use std::collections::HashSet;
@@ -36,6 +36,8 @@ pub enum FormAction {
     AddWidget(AddWidgetArgs),
     /// Set the order Tab moves through pages' fields (/Tabs).
     TabOrder(TabOrderArgs),
+    /// Remove every script (and the calculation order, and XFA) as a rewrite.
+    StripScripts(StripScriptsArgs),
 }
 
 pub fn form(a: &FormArgs, g: &Global) -> Result<(), Fail> {
@@ -47,6 +49,7 @@ pub fn form(a: &FormArgs, g: &Global) -> Result<(), Fail> {
         FormAction::Flatten(x) => flatten(x, g),
         FormAction::AddWidget(x) => add_widget(x, g),
         FormAction::TabOrder(x) => tab_order(x, g),
+        FormAction::StripScripts(x) => strip_scripts(x, g),
     }
 }
 
@@ -353,6 +356,16 @@ pub struct FillArgs {
     /// A JSON object of {field name: value} instead of --set.
     #[arg(long = "json-values", value_name = "PATH")]
     pub json_values: Option<String>,
+    /// Don't run the document's scripts: set the values directly, with no calculation, validation
+    /// or formatting.
+    #[arg(long)]
+    pub no_scripts: bool,
+    /// Fix Date.now() for the scripts: epoch milliseconds, or an ISO 8601 date.
+    #[arg(long, value_name = "EPOCH_MS|ISO")]
+    pub script_date: Option<String>,
+    /// Fix Math.random()'s seed for the scripts.
+    #[arg(long, default_value_t = 0)]
+    pub script_seed: u64,
 }
 
 fn value_for(f: &forms::FormField, v: &serde_json::Value) -> Result<forms::Value, Fail> {
@@ -421,18 +434,39 @@ fn fill(a: &FillArgs, g: &Global) -> Result<(), Fail> {
     if values.is_empty() {
         return Err(Fail::usage("say what to fill: --set NAME=VALUE, or --json-values PATH"));
     }
+    let now_ms = match &a.script_date {
+        Some(s) => reader_js::epoch_ms(s).ok_or_else(|| Fail::usage(format!("--script-date `{s}` is not epoch milliseconds or an ISO 8601 date")))?,
+        None => 0,
+    };
     edit_each("form", &a.files, g, |_, doc| {
         let all = forms::fields(doc);
         let mut set = Vec::new();
+        let mut named = Vec::new();
         let mut seen = HashSet::new();
         for (name, v) in &values {
             let f = all.iter().find(|f| &f.name == name).ok_or_else(|| Fail::usage(format!("no form field named {name:?}")))?;
             seen.insert(name.clone());
-            set.push((f.field, value_for(f, v)?));
+            let value = value_for(f, v)?;
+            set.push((f.field, value.clone()));
+            named.push((name.clone(), value));
         }
         let n = set.len();
-        doc.apply(Op::SetFields { values: set }).map_err(Fail::from)?;
-        Ok((Default::default(), json!({"filled": n, "fields": seen}), vec![]))
+        let mut details = json!({"filled": n, "fields": seen});
+        if a.no_scripts || !reader_js::has_scripts(doc) {
+            doc.apply(Op::SetFields { values: set }).map_err(Fail::from)?;
+        } else {
+            let options = reader_js::FillOptions { now_ms, seed: a.script_seed };
+            let report = reader_js::fill(doc, &named, &options).map_err(|e| match e.code {
+                "validation_failed" => Fail::new("validation_failed", 1, e.to_string()).hint("correct the value, or pass --no-scripts to set it without validation"),
+                "invalid_argument" => Fail::usage(e.to_string()),
+                other => Fail::new(other, 6, e.to_string()),
+            })?;
+            let report = report.json();
+            details["values"] = report["filled"].clone();
+            details["calculated"] = report["calculated"].clone();
+            details["scripts"] = report["scripts"].clone();
+        }
+        Ok((Default::default(), details, vec![]))
     })
 }
 
@@ -671,5 +705,19 @@ fn tab_order(a: &TabOrderArgs, g: &Global) -> Result<(), Fail> {
         let n = pages.len();
         doc.apply(Op::SetTabOrder { pages: pages.clone(), order: a.order.order() }).map_err(Fail::from)?;
         Ok((Default::default(), json!({"pages": n, "order": format!("{:?}", a.order).to_lowercase()}), vec![]))
+    })
+}
+
+#[derive(Args, Debug)]
+pub struct StripScriptsArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+}
+
+fn strip_scripts(a: &StripScriptsArgs, g: &Global) -> Result<(), Fail> {
+    edit_each("form strip-scripts", &a.files, g, |_, doc| {
+        let removed = reader_ops::action::document_actions(doc).scripts.len();
+        doc.apply(Op::StripScripts).map_err(Fail::from)?;
+        Ok((SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }, json!({"scripts_removed": removed}), vec![]))
     })
 }

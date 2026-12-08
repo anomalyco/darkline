@@ -20,6 +20,8 @@
 #![forbid(unsafe_code)]
 
 pub mod compat;
+pub mod fill;
+pub mod headless;
 pub mod limits;
 pub mod session;
 pub mod shadow;
@@ -27,6 +29,8 @@ pub mod shadow;
 mod bundle;
 mod dispatch;
 
+pub use fill::{FillError, FillOptions, FillReport, FieldValue, ScriptRun, fill, has_scripts};
+pub use headless::{HeadlessHost, epoch_ms};
 pub use session::{JsOutcome, JsSession, KeystrokeOutcome, PromptAnswers};
 
 use std::sync::OnceLock;
