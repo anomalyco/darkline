@@ -117,6 +117,7 @@ struct Ctx<'a> {
     pdf: &'a Pdf,
     caps: &'a Capabilities,
     nodes: usize,
+    max_depth: usize,
 }
 
 fn dict_name(d: &Dict<'_>, key: &[u8]) -> Option<String> {
@@ -452,7 +453,7 @@ fn filespec_source(fs: &Dict<'_>, ct: Option<&str>) -> Option<(MediaSource, Medi
         let kind = match sniffed {
             Sniff::Media(f) => f.kind,
             Sniff::Denied(_) => MediaKind::Unsupported,
-            Sniff::Unknown => kind(declared.and_then(super::format_from_mime)).or_else(|| kind(name.as_deref().and_then(super::format_from_extension))).unwrap_or(MediaKind::Unsupported),
+            Sniff::Unknown => MediaKind::Unsupported,
         };
         return Some((MediaSource::Embedded { obj, filename: name.map(|n| crate::media::safe_file_name(Some(&n), match sniffed { Sniff::Media(f) => Some(f), _ => None }, "media")), mime: declared.map(str::to_string), size }, kind));
     }
@@ -573,6 +574,7 @@ fn eval_mcs(ctx: &mut Ctx<'_>, d: &Dict<'_>, depth: usize, active: &mut HashSet<
         return None;
     }
     ctx.nodes += 1;
+    ctx.max_depth = ctx.max_depth.max(depth);
     if !mh_keys(d, &[b"B", b"E"]) {
         return None;
     }
@@ -676,6 +678,7 @@ fn eval_mr(ctx: &mut Ctx<'_>, d: &Dict<'_>, depth: usize, active: &mut HashSet<O
         return None;
     }
     ctx.nodes += 1;
+    ctx.max_depth = ctx.max_depth.max(depth);
     if !mh_keys(d, &[b"C", b"P", b"SP"]) || !criteria(ctx, d) {
         return None;
     }
@@ -705,6 +708,7 @@ fn eval_sr(ctx: &mut Ctx<'_>, d: &Dict<'_>, depth: usize, active: &mut HashSet<O
         return None;
     }
     ctx.nodes += 1;
+    ctx.max_depth = ctx.max_depth.max(depth);
     if !mh_keys(d, &[b"R"]) || !criteria(ctx, d) {
         return None;
     }
@@ -729,9 +733,30 @@ fn eval_sr(ctx: &mut Ctx<'_>, d: &Dict<'_>, depth: usize, active: &mut HashSet<O
 
 /// Choose the rendition a rendition dictionary names.
 pub(crate) fn evaluate(pdf: &Pdf, d: &Dict<'_>, caps: &Capabilities) -> Option<ViableRendition> {
-    let mut ctx = Ctx { pdf, caps, nodes: 0 };
+    let mut ctx = Ctx { pdf, caps, nodes: 0, max_depth: 0 };
     let mut active = HashSet::new();
     eval_rendition(&mut ctx, d, 0, &mut active)
+}
+
+/// The answer a rendition tree gives for one platform, with what reading it cost: the chosen
+/// leaf or none, the nodes visited and the deepest nesting reached. Public so a headless surface
+/// (the CLI, `tear`) can ask what this platform would play without opening a stream. Nothing is
+/// cached: the same bytes under another [`Capabilities`] are evaluated afresh.
+pub fn select(pdf: &Pdf, obj: ObjId, caps: &Capabilities) -> Option<Selection> {
+    let r = hayro_interpret::hayro_syntax::object::ObjectIdentifier::new(obj.num, obj.generation as i32);
+    let d = pdf.xref().get::<Dict<'_>>(r)?;
+    let mut ctx = Ctx { pdf, caps, nodes: 0, max_depth: 0 };
+    let mut active = HashSet::new();
+    let rendition = eval_rendition(&mut ctx, &d, 0, &mut active);
+    Some(Selection { rendition, visited: ctx.nodes, max_depth: ctx.max_depth })
+}
+
+/// A rendition tree read once: the leaf this platform would play, and the walk's bounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selection {
+    pub rendition: Option<ViableRendition>,
+    pub visited: usize,
+    pub max_depth: usize,
 }
 
 fn eval_rendition(ctx: &mut Ctx<'_>, d: &Dict<'_>, depth: usize, active: &mut HashSet<ObjId>) -> Option<ViableRendition> {
@@ -1082,10 +1107,7 @@ pub(crate) fn classify_richmedia(pdf: &Pdf, annot: &Dict<'_>, _caps: &Capabiliti
     if !swf {
         let (kind, mime) = match sniffed {
             Sniff::Media(f) => (f.kind, Some(f.mime.to_string())),
-            _ => match mime.as_deref().and_then(super::format_from_mime).or_else(|| name.as_deref().and_then(super::format_from_extension)) {
-                Some(f) => (f.kind, Some(f.mime.to_string())),
-                None => (MediaKind::Unsupported, mime.clone()),
-            },
+            _ => (MediaKind::Unsupported, mime.clone()),
         };
         return match kind {
             MediaKind::Video => RichMediaClass::Video { source: source(obj, &name, &mime, size, &head), wrapper: None, mime },

@@ -498,14 +498,21 @@ impl Bits {
     }
 }
 
-/// A zlib stream of `n` zero bytes: one literal, then 258-byte matches at distance 1.
+/// A zlib stream of an MP4 header then `n - header` zero bytes: literals, then 258-byte
+/// matches at distance 1. The header keeps the decoded clip recognisably media, so the test
+/// reaches the size cap rather than the container check.
 fn deflate_zeros(n: usize) -> Vec<u8> {
+    const HEAD: &[u8] = b"\x00\x00\x00\x18ftypisom";
+    let body = n - HEAD.len();
     let mut w = Bits::new();
     w.field(1, 1); // BFINAL
     w.field(1, 2); // fixed Huffman
-    w.code(0x30, 8); // literal 0
-    let matches = (n - 1) / 258;
-    let rest = (n - 1) % 258;
+    for &b in HEAD {
+        w.code(0x30 + b as u32, 8);
+    }
+    w.code(0x30, 8); // the first zero
+    let matches = (body - 1) / 258;
+    let rest = (body - 1) % 258;
     for _ in 0..matches {
         w.code(0xC5, 8); // length code 285 = 258 bytes
         w.code(0, 5); // distance 1
@@ -516,9 +523,15 @@ fn deflate_zeros(n: usize) -> Vec<u8> {
     w.code(0, 7); // end of block
     let mut out = vec![0x78, 0x01];
     out.extend_from_slice(&w.out);
-    let s1 = 1u32;
-    let s2 = (n as u32) % 65_521;
-    out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    // Adler-32 over the header and the zeros; zero bytes leave s1 unchanged.
+    let mut s1 = 1u64;
+    let mut s2 = 0u64;
+    for &b in HEAD {
+        s1 = (s1 + b as u64) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    s2 = (s2 + (body as u64 % 65_521) * s1) % 65_521;
+    out.extend_from_slice(&(((s2 as u32) << 16) | s1 as u32).to_be_bytes());
     out
 }
 

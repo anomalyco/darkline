@@ -393,7 +393,9 @@ pub(crate) fn quads_of(t: Affine, d: &Dict<'_>) -> Vec<Quad> {
 
 /// Whether action `a`, or one it chains to with /Next, runs JavaScript.
 fn js_action(a: &Dict<'_>, depth: usize) -> bool {
-    if name(a, b"S").as_deref() == Some("JavaScript") {
+    // A `/JS` entry is script whatever the action's `/S` says: a rendition action can carry
+    // one (ISO 32000-2 Table 218), and the summary must not report such a file as script-free.
+    if name(a, b"S").as_deref() == Some("JavaScript") || a.contains_key(b"JS") {
         return true;
     }
     depth < 8

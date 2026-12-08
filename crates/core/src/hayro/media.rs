@@ -109,6 +109,8 @@ pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
                 user_unit,
                 poster,
                 reason: Some("3D content isn't played".into()),
+                wrapper: None,
+                native: true,
             }),
         };
         if let Some(mut e) = entry {
@@ -180,6 +182,8 @@ fn screen(
         user_unit: 1.0,
         poster,
         reason,
+        wrapper: None,
+        native: true,
     })
 }
 
@@ -197,11 +201,13 @@ fn richmedia(
     caps: &Capabilities,
 ) -> Option<PageMedia> {
     let class = rendition::classify_richmedia(pdf, &d, caps);
-    let (kind, source, reason) = match &class {
-        rendition::RichMediaClass::Video { source, .. } | rendition::RichMediaClass::Audio { source, .. } => (class.kind(), source.clone(), None),
-        rendition::RichMediaClass::ThreeD => (MediaKind::ThreeD, MediaSource::Unsupported { reason: "3D content".into() }, Some("3D content isn't played".into())),
-        rendition::RichMediaClass::Flash { .. } => (MediaKind::Unsupported, MediaSource::Unsupported { reason: "Flash content".into() }, Some("Flash content isn't supported".into())),
-        rendition::RichMediaClass::Unsupported { reason } => (MediaKind::Unsupported, MediaSource::Unsupported { reason: reason.clone() }, Some(reason.clone())),
+    let (kind, source, reason, wrapper, native) = match &class {
+        rendition::RichMediaClass::Video { source, wrapper, .. } | rendition::RichMediaClass::Audio { source, wrapper, .. } => {
+            (class.kind(), source.clone(), None, wrapper.clone(), wrapper.is_none())
+        }
+        rendition::RichMediaClass::ThreeD => (MediaKind::ThreeD, MediaSource::Unsupported { reason: "3D content".into() }, Some("3D content isn't played".into()), None, true),
+        rendition::RichMediaClass::Flash { .. } => (MediaKind::Unsupported, MediaSource::Unsupported { reason: "Flash content".into() }, Some("Flash content isn't supported".into()), None, false),
+        rendition::RichMediaClass::Unsupported { reason } => (MediaKind::Unsupported, MediaSource::Unsupported { reason: reason.clone() }, Some(reason.clone()), None, true),
     };
     let mut play = MediaPlayParams::default();
     let window = richmedia_presentation(&d, &mut play).unwrap_or(MediaWindow::Inline);
@@ -225,6 +231,8 @@ fn richmedia(
         user_unit: 1.0,
         poster,
         reason,
+        wrapper,
+        native,
     })
 }
 
@@ -277,6 +285,8 @@ fn movie(
         user_unit: 1.0,
         poster,
         reason,
+        wrapper: None,
+        native: true,
     })
 }
 
@@ -345,6 +355,8 @@ fn sound(
             user_unit: 1.0,
             poster,
             reason: Some("this note has no sound".into()),
+            wrapper: None,
+            native: true,
         });
     };
     let sound = sound_stream.dict();
@@ -377,6 +389,8 @@ fn sound(
         user_unit: 1.0,
         poster,
         reason,
+        wrapper: None,
+        native: true,
     })
 }
 
@@ -397,7 +411,9 @@ fn filespec_source(fs: &Dict<'_>) -> Option<(MediaSource, MediaKind)> {
         let kind = match sniffed {
             crate::media::Sniff::Media(f) => f.kind,
             crate::media::Sniff::Denied(_) => MediaKind::Unsupported,
-            crate::media::Sniff::Unknown => mime.as_deref().and_then(crate::media::format_from_mime).or_else(|| name.as_deref().and_then(crate::media::format_from_extension)).map(|f| f.kind).unwrap_or(MediaKind::Unsupported),
+            // The bytes are what decides an embedded clip: `/CT` and the filename are the
+            // writer's claims, never a way to make unrecognised bytes play.
+            crate::media::Sniff::Unknown => MediaKind::Unsupported,
         };
         let format = match sniffed {
             crate::media::Sniff::Media(f) => Some(f),
@@ -500,6 +516,9 @@ pub(crate) fn open_stream(pdf: &Arc<Pdf>, source: &MediaSource, rights: DocRight
                     let start = b.as_ptr() as usize;
                     if start >= base && start.checked_add(b.len()).is_some_and(|end| end <= base + data.len()) {
                         let offset = start - base;
+                        if b.is_empty() {
+                            return Err(Error::new(ErrorKind::Unsupported, "the media stream is empty"));
+                        }
                         let head = &b[..b.len().min(crate::media::MAX_SNIFF_BYTES)];
                         refuse_denied(head)?;
                         let meta = MediaMeta::from(head, declared.as_deref(), name.as_deref(), b.len() as u64);
@@ -518,6 +537,9 @@ pub(crate) fn open_stream(pdf: &Arc<Pdf>, source: &MediaSource, rights: DocRight
             let bytes = decoded.as_ref();
             if bytes.is_empty() && pdf.is_encrypted() {
                 return Err(Error::new(ErrorKind::Encrypted, "the media stream needs the document's password"));
+            }
+            if bytes.is_empty() {
+                return Err(Error::new(ErrorKind::Unsupported, "the media stream is empty"));
             }
             let head = &bytes[..bytes.len().min(crate::media::MAX_SNIFF_BYTES)];
             refuse_denied(head)?;

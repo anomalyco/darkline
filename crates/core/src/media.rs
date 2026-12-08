@@ -5,6 +5,7 @@
 //! This module holds no PDF parsing: `crate::hayro::media` reads dictionaries into these
 //! types. Nothing here touches the network or a path the document names.
 
+pub mod machine;
 pub mod rendition;
 pub mod stream;
 
@@ -388,6 +389,10 @@ pub struct PageMedia {
     pub poster: bool,
     /// Why it isn't playable, when it isn't.
     pub reason: Option<String>,
+    /// The allowlisted legacy wrapper this was unwrapped from, when it was.
+    pub wrapper: Option<String>,
+    /// True for a mechanism PDF 2.0 defines; false for an unwrapped legacy wrapper.
+    pub native: bool,
 }
 
 impl PageMedia {
@@ -672,17 +677,13 @@ pub struct MediaMeta {
 }
 
 impl MediaMeta {
-    pub fn from(bytes: &[u8], declared_mime: Option<&str>, name: Option<&str>, size: u64) -> Self {
+    pub fn from(bytes: &[u8], _declared_mime: Option<&str>, _name: Option<&str>, size: u64) -> Self {
         let (mime, extension, kind) = match sniff(bytes) {
             Sniff::Media(f) => (f.mime.to_string(), f.extension.to_string(), f.kind),
             Sniff::Denied(_) => ("application/octet-stream".to_string(), "bin".to_string(), MediaKind::Unsupported),
-            Sniff::Unknown => match declared_mime.filter(|m| !mime_is_denied(m)).and_then(format_from_mime) {
-                Some(f) => (f.mime.to_string(), f.extension.to_string(), f.kind),
-                None => match name.and_then(format_from_extension) {
-                    Some(f) => (f.mime.to_string(), f.extension.to_string(), f.kind),
-                    None => ("application/octet-stream".to_string(), "bin".to_string(), MediaKind::Unsupported),
-                },
-            },
+            // Unrecognised leading bytes stay unrecognised: a declared `/CT` or filename is
+            // writer-supplied data and must not turn arbitrary bytes into media.
+            Sniff::Unknown => ("application/octet-stream".to_string(), "bin".to_string(), MediaKind::Unsupported),
         };
         Self { mime, extension, kind, size }
     }

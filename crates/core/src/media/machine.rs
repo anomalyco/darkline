@@ -1,0 +1,1277 @@
+//! The playback and action lifecycle, as a pure decision: one `step` takes the state and one
+//! event and returns the effects to perform. No clock, thread, file, network or platform type is
+//! touched here, so every app and `tear` drive the same transitions.
+//!
+//! The machine holds what plays where and why, never the bytes or a decoder's pixels: a player
+//! handle `C` exists only inside [`Phase::Live`] and leaves through [`Effect::StopAndRelease`],
+//! so a dropped effect list still drops its clips (and `C`'s own `Drop` releases the player,
+//! spool or object URL).
+//!
+//! Ownership and policy:
+//!
+//! * **Slots** are a sorted map keyed by [`MediaKey`]: effects come out in key order, never in
+//!   hash order.
+//! * **Generations** fence every asynchronous answer. `Opened`, `Ended` and `BackendError` carry
+//!   the [`Ticket`] they answered; a ticket the state no longer holds changes nothing and its
+//!   payload drops.
+//! * **Focus** is claimed at one choke point (`Playback::start_playing`): at most one audible
+//!   slot is `Playing` in the process. A muted or silent slot never contends.
+//! * **Resources** are capped at [`Caps::max_players`]: opening another live slot evicts the
+//!   least recently used paused or ended one.
+//! * **Inline video** off screen is given [`Caps::off_screen_ms`] (150 ms) before it stops, so a
+//!   scroll that passes over a clip does not tear it down.
+//! * **No autoplay**: a page open, page visibility or other document-driven event never starts
+//!   playback. Only a user gesture does.
+//!
+//! The ISO tables this follows: `/OP 0..=4` of a rendition action (ISO 32000-2 Table 218),
+//! `/RichMediaExecute` (Table 222) and media play parameters (Table 291).
+
+use crate::media::{MediaKind, MediaRepeat, MediaRendition, MediaSource, MediaWindow, RenditionOp};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// A media annotation's process-wide name. `doc` is `Document::id`, `page` a 0-based page index,
+/// `annot` the place in that page's `/Annots` (the editor's and `hidden_annot`'s index).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MediaKey {
+    pub doc: u64,
+    pub page: u32,
+    pub annot: u32,
+}
+
+impl MediaKey {
+    pub const fn new(doc: u64, page: u32, annot: u32) -> Self {
+        Self { doc, page, annot }
+    }
+}
+
+impl std::fmt::Display for MediaKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}/{}", self.doc, self.page, self.annot)
+    }
+}
+
+/// The right to answer for one preparation. Every effect that reaches a player and every
+/// asynchronous answer carries it; a generation mismatch is a stale answer and is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ticket {
+    pub key: MediaKey,
+    pub generation: u64,
+}
+
+/// What the overlay and the controls show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Known, not prepared (never started, or stopped and unbound).
+    Idle,
+    Preparing,
+    Playing,
+    Paused,
+    /// Played to the end of its last repetition; the player is parked for a replay.
+    Ended,
+    /// An external URL waiting for the person's consent.
+    BlockedExternal { uri: Arc<str> },
+    /// A clip this build can't play (3D, Flash, an external file, a broken stream).
+    Unsupported { reason: Arc<str> },
+    Failed { message: Arc<str> },
+}
+
+/// Where a live clip shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowMode {
+    #[default]
+    Inline,
+    Floating,
+    Fullscreen,
+    /// The app's bar for an audio clip with no window of its own.
+    AudioBar,
+}
+
+/// What the player may do, and what the machine's budgets are. The defaults are a desktop:
+/// four decoders, 150 ms of scroll tolerance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    pub max_players: usize,
+    pub off_screen_ms: u64,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self { max_players: 4, off_screen_ms: 150 }
+    }
+}
+
+/// The keys a viewport shows, on the stack: a scroll must not allocate to describe itself.
+/// Eight is a working set, not a document limit; keys past the eighth are read as off screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OnScreen {
+    n: u8,
+    keys: [MediaKey; ON_SCREEN],
+}
+
+const ON_SCREEN: usize = 8;
+
+impl OnScreen {
+    pub fn new(keys: &[MediaKey]) -> Self {
+        let mut out = Self::default();
+        for key in keys.iter().take(ON_SCREEN) {
+            out.keys[out.n as usize] = *key;
+            out.n += 1;
+        }
+        out
+    }
+
+    pub fn contains(&self, key: MediaKey) -> bool {
+        self.keys[..self.n as usize].contains(&key)
+    }
+
+    pub fn keys(&self) -> &[MediaKey] {
+        &self.keys[..self.n as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.n as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+}
+
+/// One operation the caller performs, outside this module. Nothing here touches a player: a clip
+/// leaves only inside [`Effect::StopAndRelease`], which the caller drops after the step.
+#[derive(Debug)]
+pub enum Effect<C> {
+    /// Extract `source` and open a player; answer with `Event::Opened { ticket, .. }` or
+    /// `Event::BackendError { ticket, .. }`.
+    Prepare { ticket: Ticket, key: MediaKey, source: MediaSource },
+    Play { ticket: Ticket },
+    Pause { ticket: Ticket },
+    Seek { ticket: Ticket, seconds: f64 },
+    SetVolume { ticket: Ticket, volume: f32 },
+    SetMuted { ticket: Ticket, muted: bool },
+    SetLooping { ticket: Ticket, looping: bool },
+    /// Drop the player (which releases its spool or object URL) after the step.
+    StopAndRelease { ticket: Ticket, clip: C },
+    /// Ask the person before any network access; answer with `Event::ConfirmExternal`.
+    PromptExternalUrl { key: MediaKey, uri: Arc<str> },
+    ShowUnsupported { key: MediaKey, reason: Arc<str> },
+    ShowError { key: MediaKey, message: Arc<str> },
+    /// Ask the host's clock to wake us at `ms` so the off-screen dwell can be finished.
+    WakeAt { ms: u64 },
+}
+
+impl<C> Effect<C> {
+    /// The ticket the effect is issued for (none for the display-only effects).
+    pub fn ticket(&self) -> Option<Ticket> {
+        match self {
+            Self::Prepare { ticket, .. }
+            | Self::Play { ticket }
+            | Self::Pause { ticket }
+            | Self::Seek { ticket, .. }
+            | Self::SetVolume { ticket, .. }
+            | Self::SetMuted { ticket, .. }
+            | Self::SetLooping { ticket, .. }
+            | Self::StopAndRelease { ticket, .. } => Some(*ticket),
+            _ => None,
+        }
+    }
+
+    /// The effect's name, for a host's log or a test's witness.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Prepare { .. } => "prepare",
+            Self::Play { .. } => "play",
+            Self::Pause { .. } => "pause",
+            Self::Seek { .. } => "seek",
+            Self::SetVolume { .. } => "volume",
+            Self::SetMuted { .. } => "muted",
+            Self::SetLooping { .. } => "looping",
+            Self::StopAndRelease { .. } => "stop",
+            Self::PromptExternalUrl { .. } => "prompt",
+            Self::ShowUnsupported { .. } => "unsupported",
+            Self::ShowError { .. } => "error",
+            Self::WakeAt { .. } => "wake",
+        }
+    }
+}
+
+/// An ordered list of effects. Steady state is [`Effects::none`], which allocates nothing.
+#[derive(Debug)]
+pub struct Effects<E> {
+    items: Vec<E>,
+}
+
+impl<E> Default for Effects<E> {
+    fn default() -> Self {
+        Self { items: Vec::new() }
+    }
+}
+
+impl<E> Effects<E> {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn one(item: E) -> Self {
+        Self { items: vec![item] }
+    }
+
+    pub fn push(&mut self, item: E) {
+        self.items.push(item);
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, E> {
+        self.items.iter()
+    }
+
+    pub fn as_slice(&self) -> &[E] {
+        &self.items
+    }
+
+    pub fn into_vec(self) -> Vec<E> {
+        self.items
+    }
+}
+
+impl<E> IntoIterator for Effects<E> {
+    type Item = E;
+    type IntoIter = std::vec::IntoIter<E>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
+impl<'a, E> IntoIterator for &'a Effects<E> {
+    type Item = &'a E;
+    type IntoIter = std::slice::Iter<'a, E>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+/// What the caller tells the machine. Async answers carry the ticket they answer.
+#[derive(Debug)]
+pub enum Event<C> {
+    /// A page's media was discovered (or an edit added it). Idempotent.
+    Media { key: MediaKey, rendition: Arc<MediaRendition> },
+    /// The person clicked the clip or otherwise asked for it. `user_gesture: false` is a page
+    /// open, page visibility or another document-driven trigger: it never starts playback.
+    Activate { key: MediaKey, user_gesture: bool },
+    /// A rendition action's `/OP` (ISO 32000-2 Table 218).
+    Rendition { key: MediaKey, op: RenditionOp, rendition: Option<Arc<MediaRendition>>, user_gesture: bool },
+    /// A `/RichMediaExecute` command (Table 222). Closed set; unknown names are no-ops.
+    Execute { key: MediaKey, command: Arc<str>, args: Vec<f64> },
+    /// The prepared player is ready.
+    Opened { ticket: Ticket, clip: C, duration: Option<f64> },
+    /// The player reached the end of the section it was given.
+    Ended { ticket: Ticket },
+    /// The player failed after it was issued.
+    BackendError { ticket: Ticket, message: Arc<str> },
+    Seek { key: MediaKey, seconds: f64 },
+    SetVolume { key: MediaKey, volume: f32 },
+    SetMuted { key: MediaKey, muted: bool },
+    ToggleMute { key: MediaKey },
+    SetLooping { key: MediaKey, looping: bool },
+    /// The keys the viewport shows. Unchanged from the last report is a no-op.
+    PageVisibility { doc: u64, on_screen: OnScreen, now_ms: u64 },
+    /// A tab or window holding `doc` went to the background.
+    TabHidden { doc: u64 },
+    /// The chrome entered or left a window mode (fullscreen is exclusive).
+    SetWindow { key: MediaKey, window: WindowMode },
+    /// The person accepted an external URL's prompt.
+    ConfirmExternal { key: MediaKey },
+    /// Every slot of a closed document, in key order.
+    DocumentClosed { doc: u64 },
+    /// An annotation or clip was removed (an edit).
+    Close { key: MediaKey },
+    /// Virtual time advanced, for the off-screen dwell.
+    Tick { now_ms: u64 },
+}
+
+/// What a slot's player is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Run {
+    Playing,
+    Paused,
+    Ended,
+}
+
+/// The resource side of a slot. Only `Live` holds a player handle.
+enum Phase<C> {
+    Idle,
+    Preparing { ticket: Ticket },
+    Live { clip: C, run: Run },
+    Blocked { uri: Arc<str> },
+    Unsupported { reason: Arc<str> },
+    Failed { message: Arc<str> },
+}
+
+struct Slot<C> {
+    kind: MediaKind,
+    rendition: Arc<MediaRendition>,
+    phase: Phase<C>,
+    window: WindowMode,
+    prev_window: Option<WindowMode>,
+    volume: f32,
+    muted: bool,
+    section_start: f64,
+    section_end: Option<f64>,
+    /// The end in force for this repetition (a fractional repeat's last pass is partial).
+    play_end: Option<f64>,
+    duration: Option<f64>,
+    position: f64,
+    /// Repetitions left after this one; `None` is forever.
+    remaining: Option<f64>,
+    stamp: u64,
+    generation: u64,
+    /// When the inline video left the viewport, with no answer yet.
+    hidden_at: Option<u64>,
+}
+
+impl<C> Slot<C> {
+    fn audible(&self) -> bool {
+        matches!(self.phase, Phase::Live { run: Run::Playing, .. }) && !self.muted && self.volume > 0.0
+    }
+
+    fn live(&self) -> bool {
+        matches!(self.phase, Phase::Live { .. })
+    }
+
+    fn playing(&self) -> bool {
+        matches!(self.phase, Phase::Live { run: Run::Playing, .. })
+    }
+
+    fn paused(&self) -> bool {
+        matches!(self.phase, Phase::Live { run: Run::Paused, .. })
+    }
+
+    fn ended(&self) -> bool {
+        matches!(self.phase, Phase::Live { run: Run::Ended, .. })
+    }
+
+    fn ticket(&self, key: MediaKey) -> Ticket {
+        Ticket { key, generation: self.generation }
+    }
+
+    /// The range a seek is clamped to: the section, narrowed by a fractional pass.
+    fn bounds(&self) -> (f64, Option<f64>) {
+        (self.section_start, self.play_end.or(self.section_end).or(self.duration))
+    }
+}
+
+/// The playback machine: every open document's slots in one sorted map.
+pub struct Playback<C> {
+    slots: BTreeMap<MediaKey, Slot<C>>,
+    caps: Caps,
+    revision: u64,
+    stamp: u64,
+    focus: Option<MediaKey>,
+    /// The off-screen set last reported for each document, to make a repeat report free.
+    visible: BTreeMap<u64, OnScreen>,
+    pending_url: Option<MediaKey>,
+    now: u64,
+}
+
+impl<C> Playback<C> {
+    pub fn new(caps: Caps) -> Self {
+        Self { slots: BTreeMap::new(), caps, revision: 0, stamp: 0, focus: None, visible: BTreeMap::new(), pending_url: None, now: 0 }
+    }
+
+    /// Bumped only when what the overlay shows changes, not on every scroll report.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = MediaKey> + '_ {
+        self.slots.keys().copied()
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.slots.values().filter(|s| s.live()).count()
+    }
+
+    pub fn audible_count(&self) -> usize {
+        self.slots.values().filter(|s| s.audible()).count()
+    }
+
+    /// The one slot allowed to be audible, when one is.
+    pub fn focus(&self) -> Option<MediaKey> {
+        self.focus
+    }
+
+    /// The external URL prompt waiting for an answer.
+    pub fn pending_prompt(&self) -> Option<MediaKey> {
+        self.pending_url
+    }
+
+    pub fn status(&self, key: &MediaKey) -> Option<Status> {
+        let slot = self.slots.get(key)?;
+        Some(match &slot.phase {
+            Phase::Idle => Status::Idle,
+            Phase::Preparing { .. } => Status::Preparing,
+            Phase::Live { run, .. } => match run {
+                Run::Playing => Status::Playing,
+                Run::Paused => Status::Paused,
+                Run::Ended => Status::Ended,
+            },
+            Phase::Blocked { uri } => Status::BlockedExternal { uri: uri.clone() },
+            Phase::Unsupported { reason } => Status::Unsupported { reason: reason.clone() },
+            Phase::Failed { message } => Status::Failed { message: message.clone() },
+        })
+    }
+
+    pub fn window(&self, key: &MediaKey) -> Option<WindowMode> {
+        self.slots.get(key).map(|s| s.window)
+    }
+
+    pub fn position(&self, key: &MediaKey) -> Option<f64> {
+        self.slots.get(key).map(|s| s.position)
+    }
+
+    pub fn volume(&self, key: &MediaKey) -> Option<f32> {
+        self.slots.get(key).map(|s| s.volume)
+    }
+
+    pub fn is_muted(&self, key: &MediaKey) -> Option<bool> {
+        self.slots.get(key).map(|s| s.muted)
+    }
+
+    pub fn is_playing(&self, key: &MediaKey) -> bool {
+        self.slots.get(key).is_some_and(Slot::playing)
+    }
+
+    pub fn is_audible(&self, key: &MediaKey) -> bool {
+        self.slots.get(key).is_some_and(Slot::audible)
+    }
+
+    /// The ticket the slot's current generation answers for (an executor's `Ended` carries it).
+    pub fn ticket(&self, key: &MediaKey) -> Option<Ticket> {
+        self.slots.get(key).map(|s| s.ticket(*key))
+    }
+
+    /// The rendition the slot is bound to.
+    pub fn rendition(&self, key: &MediaKey) -> Option<&Arc<MediaRendition>> {
+        self.slots.get(key).map(|s| &s.rendition)
+    }
+
+    fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn next_stamp(&mut self) -> u64 {
+        self.stamp = self.stamp.wrapping_add(1);
+        self.stamp
+    }
+
+    /// The mode a rendition asks for.
+    fn mode_of(rendition: &MediaRendition) -> WindowMode {
+        match (&rendition.window, rendition.kind) {
+            (MediaWindow::Fullscreen, _) => WindowMode::Fullscreen,
+            (MediaWindow::Floating { .. }, _) => WindowMode::Floating,
+            (MediaWindow::Hidden, MediaKind::Audio) => WindowMode::AudioBar,
+            _ => WindowMode::Inline,
+        }
+    }
+
+    fn insert(&mut self, key: MediaKey, rendition: Arc<MediaRendition>) {
+        if self.slots.contains_key(&key) {
+            return;
+        }
+        let volume = if rendition.play.volume.is_finite() { rendition.play.volume.clamp(0.0, 1.0) } else { 1.0 };
+        let remaining = match rendition.play.repeat {
+            MediaRepeat::Forever => None,
+            MediaRepeat::Times(n) => Some(if n.is_finite() { n.max(0.0) as f64 } else { 1.0 }),
+        };
+        let window = Self::mode_of(&rendition);
+        let stamp = self.next_stamp();
+        let start = rendition.play.start_sec.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+        let end = rendition.play.end_sec.filter(|v| v.is_finite());
+        let duration = rendition.play.duration_sec.filter(|v| !v.is_nan());
+        self.slots.insert(
+            key,
+            Slot {
+                kind: rendition.kind,
+                rendition,
+                phase: Phase::Idle,
+                window,
+                prev_window: None,
+                volume,
+                muted: false,
+                section_start: start,
+                section_end: end,
+                play_end: end,
+                duration,
+                position: start,
+                remaining,
+                stamp,
+                generation: 0,
+                hidden_at: None,
+            },
+        );
+        self.touch();
+    }
+
+    /// The single point that starts an audible clip: any other audible slot is paused first, so
+    /// no caller can produce two. A muted or silent clip takes no focus and pauses nothing.
+    fn start_playing(&mut self, key: MediaKey, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.get(&key) else { return };
+        if !slot.live() {
+            return;
+        }
+        let audible = !slot.muted && slot.volume > 0.0;
+        if audible {
+            let others: Vec<MediaKey> = self.slots.iter().filter(|(k, s)| **k != key && s.audible()).map(|(k, _)| *k).collect();
+            for other in others {
+                if let Some(s) = self.slots.get_mut(&other)
+                    && let Phase::Live { run, .. } = &mut s.phase
+                    && *run == Run::Playing
+                {
+                    *run = Run::Paused;
+                    fx.push(Effect::Pause { ticket: s.ticket(other) });
+                }
+            }
+            self.focus = Some(key);
+        } else if self.focus == Some(key) {
+            self.focus = None;
+        }
+        if let Some(slot) = self.slots.get_mut(&key)
+            && let Phase::Live { run, .. } = &mut slot.phase
+        {
+            *run = Run::Playing;
+        }
+        self.touch();
+    }
+
+    /// Stop and release a slot; its player leaves in the effect.
+    fn stop(&mut self, key: MediaKey, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.remove(&key) else { return };
+        let ticket = slot.ticket(key);
+        if let Phase::Live { clip, .. } = slot.phase {
+            fx.push(Effect::StopAndRelease { ticket, clip });
+        }
+        if self.focus == Some(key) {
+            self.focus = None;
+        }
+        if self.pending_url == Some(key) {
+            self.pending_url = None;
+        }
+        self.touch();
+    }
+
+    fn pause(&mut self, key: MediaKey, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.get_mut(&key) else { return };
+        if let Phase::Live { run, .. } = &mut slot.phase
+            && *run == Run::Playing
+        {
+            *run = Run::Paused;
+            fx.push(Effect::Pause { ticket: slot.ticket(key) });
+            if self.focus == Some(key) {
+                self.focus = None;
+            }
+            self.touch();
+        }
+    }
+
+    fn resume(&mut self, key: MediaKey, fx: &mut Effects<Effect<C>>) {
+        if self.slots.get(&key).is_some_and(Slot::paused) {
+            self.start_playing(key, fx);
+            let ticket = self.slots[&key].ticket(key);
+            fx.push(Effect::Play { ticket });
+        }
+    }
+
+    /// Replay an ended association from its start, with its repetition count fresh.
+    fn restart(&mut self, key: MediaKey, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.get(&key) else { return };
+        let start = slot.section_start;
+        let end = slot.section_end.or(slot.duration);
+        let remaining = match slot.rendition.play.repeat {
+            MediaRepeat::Forever => None,
+            MediaRepeat::Times(n) => Some(if n.is_finite() { n.max(0.0) as f64 } else { 1.0 }),
+        };
+        let first_end = match (remaining, end) {
+            (Some(r), Some(e)) if r > 0.0 && r < 1.0 => Some(start + (e - start).max(0.0) * r),
+            _ => end,
+        };
+        let ticket = slot.ticket(key);
+        if let Some(slot) = self.slots.get_mut(&key) {
+            slot.remaining = remaining;
+            slot.position = start;
+            slot.play_end = first_end;
+            if let Phase::Live { run, .. } = &mut slot.phase {
+                *run = Run::Paused;
+            }
+        }
+        fx.push(Effect::Seek { ticket, seconds: start });
+        self.start_playing(key, fx);
+        let ticket = self.slots[&key].ticket(key);
+        fx.push(Effect::Play { ticket });
+    }
+
+    /// Set a slot's failure/blocked state, with the display effect that shows it.
+    fn fail(&mut self, key: MediaKey, status: Status, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.get_mut(&key) else { return };
+        let rendered = match status {
+            Status::Unsupported { reason } => {
+                slot.phase = Phase::Unsupported { reason: reason.clone() };
+                Effect::ShowUnsupported { key, reason }
+            }
+            Status::Failed { message } => {
+                slot.phase = Phase::Failed { message: message.clone() };
+                Effect::ShowError { key, message }
+            }
+            Status::BlockedExternal { uri } => {
+                slot.phase = Phase::Blocked { uri: uri.clone() };
+                self.pending_url = Some(key);
+                Effect::PromptExternalUrl { key, uri }
+            }
+            _ => return,
+        };
+        fx.push(rendered);
+        self.touch();
+    }
+
+    /// Bind and prepare the slot's own rendition. `user_gesture` decides whether the new clip may
+    /// also start playing; the prepare itself is a user gesture's work only.
+    fn prepare(&mut self, key: MediaKey, user_gesture: bool, allow_external: bool, fx: &mut Effects<Effect<C>>) {
+        // Preparing is a person's work: a page open or a hover never starts it either.
+        if !user_gesture {
+            return;
+        }
+        let Some(slot) = self.slots.get(&key) else { return };
+        if matches!(slot.phase, Phase::Preparing { .. } | Phase::Live { .. }) {
+            return;
+        }
+        let source = slot.rendition.source.clone();
+        // Silence now, not when the new player is ready: the old clip must not overlap the
+        // extraction. A muted or silent new clip doesn't contend for focus at all.
+        if slot.volume > 0.0 && !slot.muted {
+            let others: Vec<MediaKey> = self.slots.iter().filter(|(k, s)| **k != key && s.audible()).map(|(k, _)| *k).collect();
+            for other in others {
+                if let Some(s) = self.slots.get_mut(&other)
+                    && let Phase::Live { run, .. } = &mut s.phase
+                    && *run == Run::Playing
+                {
+                    *run = Run::Paused;
+                    fx.push(Effect::Pause { ticket: s.ticket(other) });
+                }
+            }
+            if self.focus.is_some_and(|f| f != key) {
+                self.focus = None;
+            }
+        }
+        let playable = matches!(source, MediaSource::Embedded { .. } | MediaSource::LegacySound { .. })
+            || (allow_external && matches!(source, MediaSource::ExternalUrl { .. }));
+        if playable {
+                let stamp = self.next_stamp();
+                let slot = self.slots.get_mut(&key).expect("the slot was just read");
+                slot.generation = slot.generation.wrapping_add(1);
+                slot.stamp = stamp;
+                // A retry starts the association over.
+                slot.position = slot.section_start;
+                slot.play_end = slot.section_end.or(slot.duration);
+                slot.remaining = match slot.rendition.play.repeat {
+                    MediaRepeat::Forever => None,
+                    MediaRepeat::Times(n) => Some(if n.is_finite() { n.max(0.0) as f64 } else { 1.0 }),
+                };
+                let ticket = slot.ticket(key);
+                slot.phase = Phase::Preparing { ticket };
+                self.touch();
+                fx.push(Effect::Prepare { ticket, key, source });
+        } else {
+            match source {
+                MediaSource::ExternalUrl { uri, .. } => {
+                    let uri: Arc<str> = Arc::from(uri);
+                    self.fail(key, Status::BlockedExternal { uri }, fx);
+                }
+                MediaSource::ExternalFile { .. } => {
+                    self.fail(key, Status::Unsupported { reason: Arc::from("a clip outside the document isn't opened") }, fx);
+                }
+                MediaSource::Unsupported { reason } => {
+                    self.fail(key, Status::Unsupported { reason: Arc::from(reason) }, fx);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Demote any other fullscreen slot, pausing it if it is audible. The new slot keeps the
+    /// mode it came from so leaving fullscreen returns there.
+    fn enter_fullscreen(&mut self, key: MediaKey, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.get_mut(&key) else { return };
+        // A clip can be born fullscreen (its rendition's `/W 1`): it still takes the screen
+        // from whichever clip held it.
+        if slot.window != WindowMode::Fullscreen {
+            slot.prev_window = Some(slot.window);
+            slot.window = WindowMode::Fullscreen;
+        }
+        let others: Vec<MediaKey> = self.slots.iter().filter(|(k, s)| **k != key && s.window == WindowMode::Fullscreen).map(|(k, _)| *k).collect();
+        for other in others {
+            if let Some(s) = self.slots.get_mut(&other) {
+                s.window = s.prev_window.take().unwrap_or(WindowMode::Inline);
+                if let Phase::Live { run, .. } = &mut s.phase
+                    && *run == Run::Playing
+                    && !s.muted
+                    && s.volume > 0.0
+                {
+                    *run = Run::Paused;
+                    fx.push(Effect::Pause { ticket: s.ticket(other) });
+                }
+            }
+            if self.focus == Some(other) {
+                self.focus = None;
+            }
+        }
+        self.touch();
+    }
+
+    fn set_window(&mut self, key: MediaKey, window: WindowMode, fx: &mut Effects<Effect<C>>) {
+        if window == WindowMode::Fullscreen {
+            self.enter_fullscreen(key, fx);
+            return;
+        }
+        let Some(slot) = self.slots.get_mut(&key) else { return };
+        if slot.window == window {
+            return;
+        }
+        slot.window = window;
+        slot.prev_window = None;
+        self.touch();
+    }
+
+    fn seek_to(&mut self, key: MediaKey, seconds: f64, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.get(&key) else { return };
+        if matches!(slot.phase, Phase::Idle | Phase::Blocked { .. } | Phase::Unsupported { .. } | Phase::Failed { .. }) {
+            return;
+        }
+        let (start, end) = slot.bounds();
+        let at = sanitize(seconds, start, end);
+        let live = matches!(slot.phase, Phase::Live { .. });
+        let ticket = slot.ticket(key);
+        if let Some(slot) = self.slots.get_mut(&key) {
+            slot.position = at;
+        }
+        if live {
+            fx.push(Effect::Seek { ticket, seconds: at });
+            self.touch();
+        }
+    }
+
+    fn set_volume(&mut self, key: MediaKey, volume: f32, fx: &mut Effects<Effect<C>>) {
+        if !volume.is_finite() {
+            return;
+        }
+        let volume = volume.clamp(0.0, 1.0);
+        let Some(slot) = self.slots.get_mut(&key) else { return };
+        if slot.volume == volume {
+            return;
+        }
+        slot.volume = volume;
+        let ticket = slot.ticket(key);
+        let playing = slot.playing();
+        let muted = slot.muted;
+        fx.push(Effect::SetVolume { ticket, volume });
+        self.touch();
+        if volume > 0.0 && !muted && playing {
+            // Unmuting a playing clip reclaims focus; the choke point pauses the one that had it.
+            self.start_playing(key, fx);
+        } else if self.focus == Some(key) {
+            self.focus = None;
+        }
+    }
+
+    fn set_muted(&mut self, key: MediaKey, muted: bool, fx: &mut Effects<Effect<C>>) {
+        let Some(slot) = self.slots.get(&key) else { return };
+        if slot.muted == muted {
+            return;
+        }
+        let ticket = slot.ticket(key);
+        let playing = slot.playing();
+        let volume = slot.volume;
+        if let Some(slot) = self.slots.get_mut(&key) {
+            slot.muted = muted;
+        }
+        fx.push(Effect::SetMuted { ticket, muted });
+        self.touch();
+        if muted {
+            if self.focus == Some(key) {
+                self.focus = None;
+            }
+        } else if playing && volume > 0.0 {
+            self.start_playing(key, fx);
+        }
+    }
+
+    fn execute(&mut self, key: MediaKey, command: &str, args: &[f64], fx: &mut Effects<Effect<C>>) {
+        match command {
+            "play" => {
+                if let Some(at) = args.first().copied() {
+                    self.seek_to(key, at, fx);
+                }
+                match self.status(&key) {
+                    Some(Status::Idle) => self.prepare(key, true, false, fx),
+                    Some(Status::Ended) => self.restart(key, fx),
+                    Some(Status::Paused) => {
+                        self.start_playing(key, fx);
+                        let ticket = self.slots[&key].ticket(key);
+                        fx.push(Effect::Play { ticket });
+                    }
+                    _ => {}
+                }
+            }
+            "pause" => self.pause(key, fx),
+            "playPause" | "togglePause" => {
+                if self.slots.get(&key).is_some_and(Slot::playing) {
+                    self.pause(key, fx);
+                } else if self.slots.get(&key).is_some_and(Slot::ended) {
+                    self.restart(key, fx);
+                } else if self.slots.get(&key).is_some_and(Slot::paused) {
+                    self.start_playing(key, fx);
+                    let ticket = self.slots[&key].ticket(key);
+                    fx.push(Effect::Play { ticket });
+                }
+            }
+            "stop" => {
+                self.pause(key, fx);
+                let start = self.slots.get(&key).map(|s| s.section_start);
+                if let Some(start) = start {
+                    self.seek_to(key, start, fx);
+                }
+            }
+            "rewind" => {
+                let start = self.slots.get(&key).map(|s| s.section_start);
+                if let Some(start) = start {
+                    self.seek_to(key, start, fx);
+                }
+            }
+            "seek" => {
+                if let Some(at) = args.first().copied() {
+                    self.seek_to(key, at, fx);
+                }
+            }
+            "volume" | "setVolume" => {
+                if let Some(v) = args.first().copied() {
+                    // The command's volume is a fraction; 0..=100 from a writer is read as percent.
+                    let v = if v > 1.0 { v / 100.0 } else { v };
+                    self.set_volume(key, v as f32, fx);
+                    if self.slots.get(&key).is_some_and(|s| s.muted) {
+                        self.set_muted(key, false, fx);
+                    }
+                }
+            }
+            "mute" | "toggleMute" => {
+                let muted = self.slots.get(&key).is_some_and(|s| s.muted);
+                self.set_muted(key, !muted, fx);
+            }
+            "unmute" => self.set_muted(key, false, fx),
+            // The command comes from the document: an unknown one is data, not an error.
+            _ => {}
+        }
+    }
+
+    fn ended(&mut self, ticket: Ticket, fx: &mut Effects<Effect<C>>) {
+        let key = ticket.key;
+        let Some(slot) = self.slots.get(&key) else { return };
+        if slot.generation != ticket.generation || !slot.playing() {
+            return;
+        }
+        // A forever loop over a clip with no end would spin: freeze on the final frame instead.
+        let infinite = matches!(slot.duration, Some(d) if d.is_infinite()) && slot.section_end.is_none();
+        let start = slot.section_start;
+        let end = slot.play_end.or(slot.section_end).or(slot.duration);
+        let empty = end.is_some_and(|e| e - start <= 1e-9);
+        match slot.remaining {
+            None if infinite || empty => {
+                if let Some(s) = self.slots.get_mut(&key) {
+                    s.remaining = Some(0.0);
+                    if let Phase::Live { run, .. } = &mut s.phase {
+                        *run = Run::Ended;
+                    }
+                    s.position = end.unwrap_or(start);
+                }
+                self.focus = None;
+                self.touch();
+            }
+            None => {
+                if let Some(s) = self.slots.get_mut(&key) {
+                    s.position = start;
+                    s.play_end = end;
+                }
+                let at = self.slots[&key].ticket(key);
+                fx.push(Effect::Seek { ticket: at, seconds: start });
+                self.start_playing(key, fx);
+                let at = self.slots[&key].ticket(key);
+                fx.push(Effect::Play { ticket: at });
+            }
+            Some(r) => {
+                let left = r - 1.0;
+                if left > 0.0 {
+                    // A fractional repetition's final pass stops partway through the section.
+                    let span = end.map(|e| (e - start).max(0.0));
+                    let partial = if left < 1.0 { span.map(|s| start + s * left) } else { end };
+                    if let Some(s) = self.slots.get_mut(&key) {
+                        s.remaining = Some(left);
+                        s.play_end = partial;
+                        s.position = start;
+                    }
+                    let at = self.slots[&key].ticket(key);
+                    fx.push(Effect::Seek { ticket: at, seconds: start });
+                    self.start_playing(key, fx);
+                    let at = self.slots[&key].ticket(key);
+                    fx.push(Effect::Play { ticket: at });
+                } else {
+                    if let Some(s) = self.slots.get_mut(&key) {
+                        s.remaining = Some(0.0);
+                        if let Phase::Live { run, .. } = &mut s.phase {
+                            *run = Run::Ended;
+                        }
+                        s.position = end.unwrap_or(s.position);
+                    }
+                    if self.focus == Some(key) {
+                        self.focus = None;
+                    }
+                    self.touch();
+                }
+            }
+        }
+    }
+
+    fn opened(&mut self, ticket: Ticket, clip: C, duration: Option<f64>, fx: &mut Effects<Effect<C>>) {
+        let key = ticket.key;
+        let Some(slot) = self.slots.get(&key) else { return };
+        if !matches!(slot.phase, Phase::Preparing { ticket: held } if held == ticket) {
+            // A stale answer: the clip drops here, after the step, as the caller's own handle.
+            return;
+        }
+        // The process's live-player budget: evict the least recently used paused or ended slot,
+        // else the least recently used silent one. If nothing can go, refuse this one.
+        if self.caps.max_players > 0 && self.live_count() >= self.caps.max_players {
+            let victim = self
+                .slots
+                .iter()
+                .filter(|(_, s)| s.live() && (s.paused() || s.ended() || !s.audible()))
+                .min_by_key(|(_, s)| s.stamp)
+                .map(|(k, _)| *k);
+            match victim {
+                Some(victim) => self.stop(victim, fx),
+                None => {
+                    if let Some(s) = self.slots.get_mut(&key) {
+                        s.phase = Phase::Idle;
+                    }
+                    self.touch();
+                    fx.push(Effect::StopAndRelease { ticket, clip });
+                    return;
+                }
+            }
+        }
+        let declared = self.slots[&key].duration;
+        let duration = duration.filter(|d| !d.is_nan()).or(declared);
+        let start = self.slots[&key].section_start;
+        let end = self.slots[&key].section_end.or(duration).map(|e| e.max(start));
+        let remaining = self.slots[&key].remaining;
+        let position = self.slots[&key].position;
+        let muted = self.slots[&key].muted;
+        let volume = self.slots[&key].volume;
+        let hidden = self.slots[&key].hidden_at.is_some() && self.slots[&key].kind == MediaKind::Video && self.slots[&key].window == WindowMode::Inline;
+        let stamp = self.next_stamp();
+        // A fraction below one plays that part of the section once.
+        let first_end = match (remaining, end) {
+            (Some(r), Some(e)) if r > 0.0 && r < 1.0 => Some(start + (e - start).max(0.0) * r),
+            _ => end,
+        };
+        let run = if remaining.is_some_and(|r| r <= 0.0) { Run::Ended } else { Run::Paused };
+        if let Some(s) = self.slots.get_mut(&key) {
+            s.duration = duration;
+            s.play_end = first_end;
+            s.section_end = end;
+            s.position = position.max(start);
+            s.stamp = stamp;
+            s.phase = Phase::Live { clip, run };
+        }
+        if self.slots[&key].window == WindowMode::Fullscreen {
+            self.enter_fullscreen(key, fx);
+        }
+        let ticket = self.slots[&key].ticket(key);
+        fx.push(Effect::SetVolume { ticket, volume });
+        if muted {
+            fx.push(Effect::SetMuted { ticket, muted: true });
+        }
+        if position > 0.0 {
+            fx.push(Effect::Seek { ticket, seconds: position });
+        }
+        if remaining.is_some_and(|r| r <= 0.0) || hidden {
+            self.touch();
+            return;
+        }
+        self.start_playing(key, fx);
+        let ticket = self.slots[&key].ticket(key);
+        fx.push(Effect::Play { ticket });
+    }
+
+    fn page_visibility(&mut self, doc: u64, on_screen: OnScreen, now_ms: u64, fx: &mut Effects<Effect<C>>) {
+        if self.visible.get(&doc) == Some(&on_screen) {
+            return;
+        }
+        self.visible.insert(doc, on_screen);
+        self.now = self.now.max(now_ms);
+        let mine: Vec<MediaKey> = self.slots.iter().filter(|(k, s)| k.doc == doc && s.kind == MediaKind::Video && s.window == WindowMode::Inline).map(|(k, _)| *k).collect();
+        let mut changed = false;
+        for key in mine {
+            let on = on_screen.contains(key);
+            if on {
+                if let Some(slot) = self.slots.get_mut(&key)
+                    && slot.hidden_at.take().is_some()
+                {
+                    changed = true;
+                }
+            } else if let Some(slot) = self.slots.get_mut(&key) {
+                let active = matches!(slot.phase, Phase::Live { run: Run::Playing | Run::Paused, .. } | Phase::Preparing { .. });
+                if active && slot.hidden_at.is_none() {
+                    slot.hidden_at = Some(now_ms);
+                    fx.push(Effect::WakeAt { ms: now_ms.saturating_add(self.caps.off_screen_ms) });
+                }
+            }
+        }
+        if changed {
+            self.touch();
+        }
+    }
+
+    fn tick(&mut self, now_ms: u64, fx: &mut Effects<Effect<C>>) {
+        self.now = self.now.max(now_ms);
+        let due: Vec<MediaKey> = self
+            .slots
+            .iter()
+            .filter(|(_, s)| s.hidden_at.is_some_and(|at| now_ms.saturating_sub(at) >= self.caps.off_screen_ms))
+            .map(|(k, _)| *k)
+            .collect();
+        for key in due {
+            self.stop(key, fx);
+        }
+    }
+
+    fn tab_hidden(&mut self, doc: u64, fx: &mut Effects<Effect<C>>) {
+        let keys: Vec<MediaKey> = self.slots.iter().filter(|(k, _)| k.doc == doc).map(|(k, _)| *k).collect();
+        for key in keys {
+            let (mode, video) = {
+                let Some(slot) = self.slots.get(&key) else { continue };
+                (slot.window, slot.kind == MediaKind::Video)
+            };
+            if mode == WindowMode::Fullscreen && video {
+                // Nothing can be fullscreen in a background tab: back to the mode it came from.
+                let back = self.slots.get(&key).and_then(|s| s.prev_window).unwrap_or(WindowMode::Inline);
+                self.set_window(key, back, fx);
+                self.pause(key, fx);
+            } else if mode == WindowMode::Inline && video {
+                // A video's content is its frames; audio has none and keeps playing.
+                self.pause(key, fx);
+            }
+        }
+    }
+
+    fn document_closed(&mut self, doc: u64, fx: &mut Effects<Effect<C>>) {
+        let keys: Vec<MediaKey> = self.slots.keys().copied().filter(|k| k.doc == doc).collect();
+        for key in keys {
+            self.stop(key, fx);
+        }
+        if self.pending_url.is_some_and(|k| k.doc == doc) {
+            self.pending_url = None;
+        }
+    }
+}
+
+/// Clamp `v` into `[start, end]`, sanitising NaN and the infinities at the boundary.
+fn sanitize(v: f64, start: f64, end: Option<f64>) -> f64 {
+    let mut v = if v.is_nan() { start } else { v };
+    if v < start {
+        v = start;
+    }
+    if let Some(end) = end
+        && v > end
+    {
+        v = end;
+    }
+    v
+}
+
+/// One event, one answer. Total: an event for a state it doesn't apply to has no effect.
+pub fn step<C>(p: &mut Playback<C>, event: Event<C>) -> Effects<Effect<C>> {
+    let mut fx = Effects::none();
+    match event {
+        Event::Media { key, rendition } => p.insert(key, rendition),
+        Event::Activate { key, user_gesture } => {
+            // A page open, page visibility, an OpenAction or a hover is not a person's click:
+            // playback only starts on one.
+            if !user_gesture {
+                return fx;
+            }
+            match p.status(&key) {
+                Some(Status::Idle) => p.prepare(key, true, false, &mut fx),
+                Some(Status::BlockedExternal { .. }) => {
+                    // Ask again; the person may have dismissed the first prompt.
+                    if let Some(slot) = p.slots.get(&key)
+                        && let Phase::Blocked { uri } = &slot.phase
+                    {
+                        p.pending_url = Some(key);
+                        fx.push(Effect::PromptExternalUrl { key, uri: uri.clone() });
+                    }
+                }
+                Some(Status::Paused) => p.resume(key, &mut fx),
+                Some(Status::Ended) => p.restart(key, &mut fx),
+                _ => {}
+            }
+        }
+        Event::Rendition { key, op, rendition, user_gesture } => {
+            // A document-driven play (page open, page visible, an OpenAction) is not a person's
+            // click: it neither starts nor replaces an association.
+            if !user_gesture && matches!(op, RenditionOp::Play | RenditionOp::PlayOrResume) {
+                return fx;
+            }
+            let provided = rendition.clone();
+            if let Some(r) = rendition {
+                p.insert(key, r);
+            }
+            match op {
+                RenditionOp::Play => {
+                    // OP 0 replaces any association on the target and starts from its beginning.
+                    let bound = provided.or_else(|| p.slots.get(&key).map(|s| s.rendition.clone()));
+                    p.stop(key, &mut fx);
+                    if let Some(rendition) = bound {
+                        p.insert(key, rendition);
+                    }
+                    if p.slots.get(&key).is_some_and(|s| s.rendition.source.is_playable()) {
+                        if user_gesture {
+                            p.prepare(key, true, false, &mut fx);
+                        }
+                    } else if let Some(slot) = p.slots.get(&key)
+                        && let MediaSource::ExternalUrl { uri, .. } = &slot.rendition.source
+                    {
+                        let uri: Arc<str> = Arc::from(uri.as_str());
+                        p.fail(key, Status::BlockedExternal { uri }, &mut fx);
+                    } else if let Some(slot) = p.slots.get(&key) {
+                        let reason: Arc<str> = match &slot.rendition.source {
+                            MediaSource::Unsupported { reason } => Arc::from(reason.as_str()),
+                            MediaSource::ExternalFile { .. } => Arc::from("a clip outside the document isn't opened"),
+                            _ => Arc::from("this clip isn't playable"),
+                        };
+                        p.fail(key, Status::Unsupported { reason }, &mut fx);
+                    }
+                    if let Some(slot) = p.slots.get(&key)
+                        && matches!(slot.rendition.window, MediaWindow::Fullscreen)
+                    {
+                        p.enter_fullscreen(key, &mut fx);
+                    }
+                }
+                RenditionOp::Stop => p.stop(key, &mut fx),
+                RenditionOp::Pause => p.pause(key, &mut fx),
+                RenditionOp::Resume => p.resume(key, &mut fx),
+                RenditionOp::PlayOrResume => {
+                    // Associated and playing: nothing. Associated and paused: resume it.
+                    // Unassociated: bind and play. A target bound to another association is
+                    // left alone, exactly as Table 218 says.
+                    match p.status(&key) {
+                        Some(Status::Playing) => {}
+                        Some(Status::Paused) => p.resume(key, &mut fx),
+                        Some(Status::Ended) => {
+                            if user_gesture {
+                                p.restart(key, &mut fx);
+                            }
+                        }
+                        Some(Status::Idle) => {
+                            if user_gesture {
+                                p.prepare(key, true, false, &mut fx);
+                            }
+                        }
+                        Some(Status::BlockedExternal { .. }) => {
+                            if user_gesture
+                                && let Some(slot) = p.slots.get(&key)
+                                && let Phase::Blocked { uri } = &slot.phase
+                            {
+                                p.pending_url = Some(key);
+                                fx.push(Effect::PromptExternalUrl { key, uri: uri.clone() });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Event::Execute { key, command, args } => p.execute(key, &command, &args, &mut fx),
+        Event::Opened { ticket, clip, duration } => p.opened(ticket, clip, duration, &mut fx),
+        Event::Ended { ticket } => p.ended(ticket, &mut fx),
+        Event::BackendError { ticket, message } => {
+            let key = ticket.key;
+            let current = p.slots.get(&key).is_some_and(|s| s.generation == ticket.generation);
+            if !current {
+                return fx;
+            }
+            if let Some(slot) = p.slots.get_mut(&key) {
+                // The player leaves through the effect; dropping it inside the step would run
+                // native teardown in the pure function. The slot stays, showing the failure.
+                let old = std::mem::replace(&mut slot.phase, Phase::Failed { message: message.clone() });
+                let ticket = slot.ticket(key);
+                if let Phase::Live { clip, .. } = old {
+                    fx.push(Effect::StopAndRelease { ticket, clip });
+                }
+                if p.focus == Some(key) {
+                    p.focus = None;
+                }
+                fx.push(Effect::ShowError { key, message });
+                p.touch();
+            }
+        }
+        Event::Seek { key, seconds } => p.seek_to(key, seconds, &mut fx),
+        Event::SetVolume { key, volume } => p.set_volume(key, volume, &mut fx),
+        Event::SetMuted { key, muted } => p.set_muted(key, muted, &mut fx),
+        Event::ToggleMute { key } => {
+            let muted = p.slots.get(&key).is_some_and(|s| s.muted);
+            p.set_muted(key, !muted, &mut fx);
+        }
+        Event::SetLooping { key, looping } => {
+            let Some(slot) = p.slots.get_mut(&key) else { return fx };
+            slot.remaining = if looping { None } else { Some(1.0) };
+            let ticket = slot.ticket(key);
+            fx.push(Effect::SetLooping { ticket, looping });
+            p.touch();
+        }
+        Event::PageVisibility { doc, on_screen, now_ms } => p.page_visibility(doc, on_screen, now_ms, &mut fx),
+        Event::TabHidden { doc } => p.tab_hidden(doc, &mut fx),
+        Event::SetWindow { key, window } => p.set_window(key, window, &mut fx),
+        Event::ConfirmExternal { key } => {
+            if p.slots.get(&key).is_some_and(|s| matches!(s.phase, Phase::Blocked { .. })) {
+                p.pending_url = None;
+                // The person accepted: the URL may now be opened by the executor.
+                p.prepare(key, true, true, &mut fx);
+            }
+        }
+        Event::DocumentClosed { doc } => p.document_closed(doc, &mut fx),
+        Event::Close { key } => p.stop(key, &mut fx),
+        Event::Tick { now_ms } => p.tick(now_ms, &mut fx),
+    }
+    // A prompt is live only while its slot is still blocked.
+    if let Some(key) = p.pending_url
+        && !p.slots.get(&key).is_some_and(|s| matches!(s.phase, Phase::Blocked { .. }))
+    {
+        p.pending_url = None;
+    }
+    fx
+}
