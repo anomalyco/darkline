@@ -128,7 +128,7 @@ impl ClipBackend for RuneClip {
     }
 
     fn surface(&self) -> Option<rune::NativeSurface> {
-        Some(self.inner.player.surface().clone())
+        (!self.inner.player.is_audio()).then(|| self.inner.player.surface().clone())
     }
 
     fn set_waker(&self, waker: rune::Waker) {
