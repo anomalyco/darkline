@@ -176,6 +176,76 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         }
     }
 
+    /// Whether page `page` has media, as a bit per kind (1 << READER_MEDIA_SOUND ... 1 << _3D;
+    /// 0: none). Cheap: it reuses the page's media list, read once and kept, so the scroll path may ask.
+    func mediaFlags(page: Int) -> UInt32 {
+        var flags: UInt32 = 0
+        guard reader_page_media_flags(doc, UInt32(page), &flags) == READER_STATUS_OK else { return 0 }
+        return flags
+    }
+
+    /// Whether page `page` has any media at all.
+    func hasMedia(page: Int) -> Bool { mediaFlags(page: page) != 0 }
+
+    /// Page `page`'s media in /Annots order, one record a clip (a Sound, a Movie, a Screen
+    /// rendition, a RichMedia asset or a 3D model). Reads dictionaries only: no clip is decoded.
+    func media(page: Int) -> [PageMedia] {
+        var list: OpaquePointer?
+        guard reader_page_media(doc, UInt32(page), &list) == READER_STATUS_OK, let list else { return [] }
+        defer { reader_media_list_free(list) }
+        var n = 0, len = 0
+        guard let items = reader_media_items(list, &n), n > 0 else { return [] }
+        let strings = reader_media_strings(list, &len)
+        _ = len
+        return (0..<n).map { i in
+            let m = items[i]
+            return PageMedia(
+                index: Int(m.index), kind: m.kind, flags: m.flags, tempPolicy: m.temp_policy,
+                size: Int64(bitPattern: m.size), rect: Self.rect(m.rect),
+                title: Self.string(strings, Int(m.title_offset), Int(m.title_len)),
+                ext: Self.string(strings, Int(m.ext_offset), Int(m.ext_len)),
+                mime: Self.string(strings, Int(m.mime_offset), Int(m.mime_len)),
+                uri: Self.string(strings, Int(m.uri_offset), Int(m.uri_len)))
+        }
+    }
+
+    /// Opens media `index` of `page` (a `PageMedia.index`) as a random-access stream over the
+    /// core's bytes: a window into the file for an unfiltered clip, a decode or a private spill
+    /// file otherwise. Nil when it can't be opened (`FfiDocument.lastError` says why). Close the
+    /// stream when the player is done.
+    func openMediaStream(page: Int, index: Int, cancel: Cancel? = nil) -> MediaStream? {
+        var stream: OpaquePointer?
+        var length: UInt64 = 0
+        var flags: UInt32 = 0
+        let status = reader_media_stream_open(doc, UInt32(page), UInt32(index), cancel?.handle, &stream, &length, &flags)
+        guard status == READER_STATUS_OK, let stream else {
+            if status != READER_STATUS_CANCELLED {
+                Self.log.error("a media stream did not open: \(Self.lastError, privacy: .public)")
+            }
+            return nil
+        }
+        var ml = 0, el = 0
+        let mime = Self.string(reader_media_stream_mime(stream, &ml), 0, ml)
+        let ext = Self.string(reader_media_stream_ext(stream, &el), 0, el)
+        return MediaStream(handle: stream, byteLength: Int64(bitPattern: length), mime: mime, ext: ext,
+                           zeroCopy: flags & UInt32(READER_MEDIA_STREAM_ZERO_COPY) != 0)
+    }
+
+    /// Writes media `index` of `page` into `fd`, a descriptor open for writing on a new file (the
+    /// caller's own: duplicated here, closed by the caller): the bytes written, or nil
+    /// (`FfiDocument.lastError`). Off the main thread: the core decodes once, straight into the file.
+    func writeMedia(page: Int, index: Int, fd: Int32, cancel: Cancel? = nil) -> Int64? {
+        var written: UInt64 = 0
+        let status = reader_media_write_fd(doc, UInt32(page), UInt32(index), fd, cancel?.handle, &written)
+        guard status == READER_STATUS_OK else {
+            if status != READER_STATUS_CANCELLED {
+                Self.log.error("a media stream could not be written: \(Self.lastError, privacy: .public)")
+            }
+            return nil
+        }
+        return Int64(bitPattern: written)
+    }
+
     func text(page: Int) -> PageText {
         var t: OpaquePointer?
         guard reader_text_open(doc, UInt32(page), &t) == READER_STATUS_OK, let t else { return .empty }
