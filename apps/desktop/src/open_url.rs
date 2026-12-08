@@ -77,6 +77,81 @@ pub fn display(uri: &str) -> String {
     head + &rest
 }
 
+/// The host a media consent dialog shows, in full: the host of a remote clip's URL, never the
+/// raw string and never the pill's 120-character truncation (a 40-character IDN host is what a truncated pill
+/// would hide). `None` for anything that isn't a web link this app asks about:
+///
+/// * not `http://` or `https://` (no `mailto:`, `file:`, `data:` or a relative string);
+/// * any control, space or format character (bidi overrides reorder a dialog's words);
+/// * userinfo (`@` before the first `/`): a media URL has no legitimate credentials, and `…@`
+///   still hides which side of the `@` is the host;
+/// * an empty host, an empty or non-numeric port, or a bad bracketed IPv6 literal.
+///
+/// The host is punycoded per label exactly as [`display`] does it, so a look-alike shows its
+/// `xn--` form, and lowercased; a non-default port is kept (`:8443`), the scheme's own is not.
+pub fn display_host(uri: &str) -> Option<String> {
+    if uri.len() > 8192 || uri.chars().any(|c| c.is_control() || c.is_whitespace() || format_char(c)) {
+        return None;
+    }
+    let lower = uri.to_ascii_lowercase();
+    let (scheme, default_port) = if lower.starts_with("https://") {
+        ("https://", 443u32)
+    } else if lower.starts_with("http://") {
+        ("http://", 80)
+    } else {
+        return None;
+    };
+    let rest = &uri[scheme.len()..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    // A bracketed IPv6 literal keeps its brackets; anything else splits at its one colon.
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (inside, after) = inner.split_once(']')?;
+        if inside.is_empty() || !inside.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return None;
+        }
+        (format!("[{inside}]"), after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port {
+        Some("") => return None,
+        Some(p) => {
+            if !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            // A port past 65535 is not a port; one the scheme already implies is not shown.
+            match p.parse::<u32>().ok().filter(|n| (1..=65535).contains(n)) {
+                Some(n) if n == default_port => None,
+                Some(n) => Some(n),
+                None => return None,
+            }
+        }
+        None => None,
+    };
+    // ASCII letters only, as the DNS is case-insensitive and a dialog shows one spelling: a
+    // non-ASCII label is left as it is and punycoded below.
+    let host = host.to_ascii_lowercase();
+    let labels: Vec<String> = host.split('.').map(|l| if l.is_ascii() { l.to_string() } else { punycode(l).map(|p| format!("xn--{p}")).unwrap_or_else(|| l.to_string()) }).collect();
+    if labels.iter().any(String::is_empty) {
+        return None;
+    }
+    let host = labels.join(".");
+    Some(match port {
+        Some(p) => format!("{host}:{p}"),
+        None => host,
+    })
+}
+
 fn escape(s: &str) -> String {
     s.chars().map(|c| if c.is_control() || format_char(c) { format!("\\u{{{:X}}}", c as u32) } else { c.to_string() }).collect()
 }
@@ -223,12 +298,46 @@ mod tests {
         assert!(!allowed("mailto:a@example.org?%61ttach=/etc/passwd"));
     }
 
+    /// A media consent dialog names the host in full: punycode, port kept when it isn't the
+    /// scheme's, and nothing that could pass for a host while the real one hides behind it.
+    fn media_dialog_names_the_whole_host() {
+        use super::display_host;
+        assert_eq!(display_host("https://example.org/clip.mp4").as_deref(), Some("example.org"));
+        assert_eq!(display_host("HTTPS://Example.ORG:8443/a").as_deref(), Some("example.org:8443"));
+        assert_eq!(display_host("http://example.org:80/a").as_deref(), Some("example.org"));
+        assert_eq!(display_host("https://example.org:443").as_deref(), Some("example.org"));
+        assert_eq!(display_host("https://bücher.example/a").as_deref(), Some("xn--bcher-kva.example"));
+        assert_eq!(display_host("http://[2001:db8::1]:8080/a").as_deref(), Some("[2001:db8::1]:8080"));
+        assert_eq!(display_host("http://127.0.0.1:9000").as_deref(), Some("127.0.0.1:9000"));
+        for no in [
+            "mailto:a@example.org",
+            "file:///etc/passwd",
+            "data:video/mp4;base64,AAAA",
+            "clip.mp4",
+            "https://",
+            "https://user:secret@example.org/a",
+            "https://user@example.org/a",
+            "https://example.org:/a",
+            "https://example.org:port/a",
+            "https://example.org:70000/a",
+            "https://exa\u{0}mple.org",
+            "https://evil.example/\u{202E}fdp.exe",
+            "https://exa\u{200B}mple.org",
+            "https://exa mple.org",
+            "https://[zz]/a",
+            "https://example..org/a",
+        ] {
+            assert_eq!(display_host(no), None, "{no:?}");
+        }
+    }
+
     /// L-1 (security audit): only web and mail links open; format characters and mail links that attach files are refused.
     #[test]
     fn links_never_spoof_or_attach() {
         let cases: &[(&str, fn())] = &[
             ("only_web_and_mail_links_open", only_web_and_mail_links_open),
             ("spoofing_characters_and_attachments_are_refused", spoofing_characters_and_attachments_are_refused),
+            ("media_dialog_names_the_whole_host", media_dialog_names_the_whole_host),
         ];
         for (name, case) in cases {
             eprintln!("case: {name}");

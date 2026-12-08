@@ -45,6 +45,8 @@ mod keymap;
 mod launch;
 mod layout;
 mod logs;
+// Media: the playback machine's executor and each platform's player (src/media).
+mod media;
 mod menu;
 mod nav;
 // The offers' queue: the default PDF reader's, then Connect OpenCode's.
