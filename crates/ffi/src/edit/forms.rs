@@ -29,6 +29,26 @@ pub const READER_FIELD_COMBO: u32 = 16;
 /// A combo box that takes text of its own besides its options.
 pub const READER_FIELD_EDITABLE: u32 = 32;
 pub const READER_FIELD_MULTI_SELECT: u32 = 64;
+/// The field's `/Ff` required bit: a value must be there before the form is submitted.
+pub const READER_FIELD_REQUIRED: u32 = 1 << 13;
+/// A push button (`/Ff` bit 17): it takes no value; a tap runs its action.
+pub const READER_FIELD_PUSHBUTTON: u32 = 1 << 7;
+/// The widget isn't drawn (`/F` `Hidden`).
+pub const READER_FIELD_HIDDEN: u32 = 1 << 14;
+/// The widget isn't shown on screen (`/F` `NoView`), though it prints.
+pub const READER_FIELD_NO_VIEW: u32 = 1 << 15;
+/// The widget doesn't print (`/F` without `Print`).
+pub const READER_FIELD_NO_PRINT: u32 = 1 << 16;
+/// The widget has an action (`/A`) or additional actions (`/AA`).
+pub const READER_FIELD_HAS_ACTION: u32 = 1 << 8;
+/// Its `/AA /K` (a keystroke script).
+pub const READER_FIELD_JS_KEYSTROKE: u32 = 1 << 9;
+/// Its `/AA /V` (a validation script).
+pub const READER_FIELD_JS_VALIDATE: u32 = 1 << 10;
+/// Its `/AA /C` (a calculation script).
+pub const READER_FIELD_JS_CALCULATE: u32 = 1 << 11;
+/// Its `/AA /F` (a formatting script).
+pub const READER_FIELD_JS_FORMAT: u32 = 1 << 12;
 
 /// A form field's widget on a page: the field's id (reader_edit_set_field_text and _choice take
 /// it) and this widget's (reader_edit_set_field_bool takes it: a radio button is a widget of its
@@ -39,7 +59,10 @@ pub const READER_FIELD_MULTI_SELECT: u32 = 64;
 /// `first_option`. A text field's look, to type over it in place (else zero): its text's size in
 /// points (`font_size`; 0: fitted to the box), alignment (`align`: 0 left, 1 centred, 2 right),
 /// colour (`color`, RGB 0..1) and turn on the page as shown (`turn`: 0, 90, 180 or 270 degrees
-/// clockwise; 0 is upright).
+/// clockwise; 0 is upright). Its flags also say whether it must be filled (REQUIRED), is a push
+/// button (PUSHBUTTON), is hidden, not shown or not printed (HIDDEN, NO_VIEW, NO_PRINT), has an
+/// action (HAS_ACTION), or carries a keystroke, validation, calculation or formatting script
+/// (JS_KEYSTROKE, JS_VALIDATE, JS_CALCULATE, JS_FORMAT): route its events through reader_js_fire.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ReaderField {
@@ -63,6 +86,10 @@ pub struct ReaderField {
     pub color: [f32; 3],
     pub turn: u32,
 }
+
+// The apps read this record's bytes at its layout's offsets (Android's Edit.kt: FIELD = 104): the
+// flags above say more without taking a byte of it.
+const _: () = assert!(std::mem::size_of::<ReaderField>() == 104);
 
 /// A choice field's option: the value it exports and the text it shows (offsets into the fields'
 /// string bytes), and whether it's chosen.
@@ -111,12 +138,38 @@ pub unsafe extern "C" fn reader_edit_form_fields(edit: *const ReaderEdit, page: 
                     Kind::Combo { editable } => (READER_FIELD_CHOICE, READER_FIELD_COMBO | if *editable { READER_FIELD_EDITABLE } else { 0 }, 0),
                     Kind::List { multi } => (READER_FIELD_CHOICE, if *multi { READER_FIELD_MULTI_SELECT } else { 0 }, 0),
                     Kind::Signature => (READER_FIELD_SIGNATURE, 0, 0),
-                    Kind::PushButton | Kind::Unknown => (READER_FIELD_OTHER, 0, 0),
+                    Kind::PushButton => (READER_FIELD_OTHER, READER_FIELD_PUSHBUTTON, 0),
+                    Kind::Unknown => (READER_FIELD_OTHER, 0, 0),
                 };
+                // The scripts its `/AA` carries, inherited like every other field attribute. A
+                // merged field and widget dictionary holds them on the field itself.
+                let script = |trigger: &str, bit: u32| if f.actions.iter().any(|(k, _)| k == trigger) { bit } else { 0 };
                 for w in f.widgets.iter().filter(|w| w.page == Some(page)) {
+                    let mut flags = flags;
                     // A widget can be locked on its own (/Ff bit 1 on its dictionary) while the
                     // rest of its field isn't: each record says whether this one takes input.
-                    let flags = if f.read_only || w.read_only { flags | READER_FIELD_READ_ONLY } else { flags };
+                    if f.read_only || w.read_only {
+                        flags |= READER_FIELD_READ_ONLY;
+                    }
+                    if f.required {
+                        flags |= READER_FIELD_REQUIRED;
+                    }
+                    if w.annot_flags & fm::F_HIDDEN != 0 {
+                        flags |= READER_FIELD_HIDDEN;
+                    }
+                    if w.annot_flags & fm::F_NO_VIEW != 0 {
+                        flags |= READER_FIELD_NO_VIEW;
+                    }
+                    if w.annot_flags & fm::F_PRINT == 0 {
+                        flags |= READER_FIELD_NO_PRINT;
+                    }
+                    if !f.actions.is_empty() || s.doc.get_dict(w.annot).is_some_and(|d| d.has(b"A") || d.has(b"AA")) {
+                        flags |= READER_FIELD_HAS_ACTION;
+                    }
+                    flags |= script("K", READER_FIELD_JS_KEYSTROKE);
+                    flags |= script("V", READER_FIELD_JS_VALIDATE);
+                    flags |= script("C", READER_FIELD_JS_CALCULATE);
+                    flags |= script("F", READER_FIELD_JS_FORMAT);
                     let (name_offset, name_len) = put(&f.name);
                     let (label_offset, label_len) = put(f.label.as_deref().unwrap_or(""));
                     let text = match &f.value {

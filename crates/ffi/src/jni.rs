@@ -198,6 +198,12 @@
 //!     external fun editAddSignatureText(edit: Long, page: Int, x0: Float, y0: Float, x1: Float, y1: Float, text: String, font: ByteBuffer, style: FloatArray): Int   // font: direct
 //!     // data: direct; width 0: a PNG or JPEG file, else RGBA pixels
 //!     external fun editAddSignatureImage(edit: Long, page: Int, x0: Float, y0: Float, x1: Float, y1: Float, data: ByteBuffer, width: Int, height: Int): Int
+//!     // document scripts (edit/js.rs): READER_JS_* capability and state bits, reader.js/1 JSON
+//!     external fun documentJavascript(doc: Long): Int
+//!     external fun jsBegin(edit: Long, enabled: Boolean): Int
+//!     external fun jsEnd(edit: Long)
+//!     external fun jsState(edit: Long): Int
+//!     external fun jsFire(edit: Long, event: String, answers: String?): ByteArray?
 //!     // camera scanning: scan*, editInsertScan, detector*, ocr* (Native.kt)
 //!     // content: editTextRuns, runs*, editSetText, editReplace, editTextBlocks, textBlocks*,
 //!     // paragraph*, editSetParagraph, editCloseUp, editPageImages, editImageAt,
@@ -1403,6 +1409,41 @@ extern "system" fn edit_add_signature_image(env: *mut JNIEnv, _: jclass, e: jlon
     })
 }
 
+// ---- Document scripts (edit/js.rs) ----
+
+extern "system" fn document_javascript(_: *mut JNIEnv, _: jclass, doc: jlong) -> jint {
+    guard(0, || unsafe { reader_document_javascript(doc as *const ReaderDocument) as jint })
+}
+
+extern "system" fn js_begin(_: *mut JNIEnv, _: jclass, e: jlong, enabled: jboolean) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe { reader_js_begin(ed(e), enabled != 0) })
+}
+
+extern "system" fn js_end(_: *mut JNIEnv, _: jclass, e: jlong) {
+    guard((), || unsafe { reader_js_end(ed(e)) })
+}
+
+extern "system" fn js_state(_: *mut JNIEnv, _: jclass, e: jlong) -> jint {
+    guard(0, || unsafe { reader_js_state(ed(e)) as jint })
+}
+
+extern "system" fn js_fire(env: *mut JNIEnv, _: jclass, e: jlong, event: jstring, answers: jstring) -> jbyteArray {
+    guard(ptr::null_mut(), || unsafe {
+        let ev = opt_c(env, event);
+        let ans = opt_c(env, answers);
+        let json = reader_js_fire(ed(e), opt_ptr(&ev), opt_ptr(&ans));
+        if json.is_null() {
+            return ptr::null_mut();
+        }
+        let bytes = CStr::from_ptr(json).to_bytes();
+        let a = (**env).NewByteArray.unwrap()(env, bytes.len() as jint);
+        if !a.is_null() {
+            (**env).SetByteArrayRegion.unwrap()(env, a, 0, bytes.len() as jint, bytes.as_ptr().cast());
+        }
+        a
+    })
+}
+
 // ---- Camera scanning (src/scan.rs) ----
 
 fn sc(s: jlong) -> *mut ReaderScan {
@@ -2414,6 +2455,11 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"editAddSignatureInk", c"(JIFFFF[F[I[F)I", edit_add_signature_ink as *mut c_void),
             method(c"editAddSignatureText", c"(JIFFFFLjava/lang/String;Ljava/nio/ByteBuffer;[F)I", edit_add_signature_text as *mut c_void),
             method(c"editAddSignatureImage", c"(JIFFFFLjava/nio/ByteBuffer;II)I", edit_add_signature_image as *mut c_void),
+            method(c"documentJavascript", c"(J)I", document_javascript as *mut c_void),
+            method(c"jsBegin", c"(JZ)I", js_begin as *mut c_void),
+            method(c"jsEnd", c"(J)V", js_end as *mut c_void),
+            method(c"jsState", c"(J)I", js_state as *mut c_void),
+            method(c"jsFire", c"(JLjava/lang/String;Ljava/lang/String;)[B", js_fire as *mut c_void),
             method(c"scanOpen", c"(Ljava/lang/String;)J", scan_open as *mut c_void),
             method(c"scanClose", c"(J)V", scan_close as *mut c_void),
             method(c"scanDiscard", c"(J)I", scan_discard as *mut c_void),

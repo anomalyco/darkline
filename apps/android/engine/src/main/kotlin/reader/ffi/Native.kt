@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 39
+    const val ABI = 40
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -425,6 +425,19 @@ object Native {
     external fun editAddSignatureText(edit: Long, page: Int, x0: Float, y0: Float, x1: Float, y1: Float, text: String, font: ByteBuffer, style: FloatArray): Int
     /** data: a direct buffer; width 0: a PNG or JPEG file, else width x height RGBA pixels. */
     external fun editAddSignatureImage(edit: Long, page: Int, x0: Float, y0: Float, x1: Float, y1: Float, data: ByteBuffer, width: Int, height: Int): Int
+
+    // Document scripts (crates/ffi/src/edit/js.rs), through the edit session: a callback-free JSON
+    // wire (reader.js_event/1 in, reader.js/1 out), prompts replayed with reader.js_answers/1.
+    /** READER_JS_* bits from the document's catalog: cheap, no VM, no page scan. */
+    external fun documentJavascript(doc: Long): Int
+    /** Gives the session its document's scripts (true) or takes them away (false). */
+    external fun jsBegin(edit: Long, enabled: Boolean): Int
+    /** Runs the document's `/AA /WC` if it has scripts, then drops the VM. */
+    external fun jsEnd(edit: Long)
+    /** READER_JS_* bits for the session now. */
+    external fun jsState(edit: Long): Int
+    /** reader.js/1 JSON for one reader.js_event/1 event with reader.js_answers/1 answers; null on failure. */
+    external fun jsFire(edit: Long, event: String, answers: String?): ByteArray?
 
     // Camera scanning (crates/ffi/src/scan.rs). A scan is a session over its draft folder (every
     // photo synced before the call returns). Corners: TL, TR, BR, BL, x then y, normalised to the

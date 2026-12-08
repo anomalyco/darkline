@@ -1,0 +1,408 @@
+//! Document JavaScript through an edit session: a script's events arrive as JSON, run
+//! synchronously in the document's confined VM (`reader-js`), and come back as JSON: what to
+//! show, what to ask, and the fields the run changed. Nothing calls back into the app.
+//!
+//! - `reader_document_javascript` says, from the catalog alone, whether a document carries
+//!   scripts: a few dictionary lookups at open, no VM, no page scan.
+//! - `reader_js_begin` gives a session its scripts (or takes them away); a session with no scripts
+//!   never builds one, and a document whose catalog has none never reaches the VM at all.
+//! - `reader_js_fire` runs one event (`reader.js_event/1`, with the answers already given in
+//!   `reader.js_answers/1`) and returns `reader.js/1`: whether it completed, the prompts still
+//!   waiting, the effects the app performs through its own paths, the diagnostics, the pages to
+//!   draw again, and, for a keystroke, the text and selection to show.
+//! - A run's changes are applied as one `Op::UpdateForm`: one undo step, one journal write, and
+//!   the fields' appearances regenerated, exactly as a form fill is.
+//!
+//! A prompt without an answer pauses the run; the app shows it, then calls `reader_js_fire` again
+//! with the same event and the answer. The session restores its starting snapshot and replays, so
+//! the script sees one deterministic run. There are no function pointers and no threads of the
+//! VM's own.
+
+use super::*;
+use reader_js::{JsOutcome, JsSession, KeystrokeOutcome, PromptAnswers};
+use reader_ops::action::{ActionEffect, ActionHost, AlertKind, DocViewState, HostPrompt, PromptAnswer};
+use reader_ops::edit::EditDoc;
+use serde_json::{Map, Value, json};
+
+/// What a document's catalog says about scripts (`reader_document_javascript`, reader-core's
+/// `JsProbe`): a hint, read at open. A page's, a field's or an annotation's `/AA` isn't in the
+/// catalog, so a document whose catalog has none may still run a field's script.
+pub const READER_JS_HAS_NAMES: u32 = 1;
+pub const READER_JS_HAS_OPEN_ACTION: u32 = 1 << 1;
+/// Its `/OpenAction`, or an action its `/Next` chains to, is JavaScript.
+pub const READER_JS_HAS_OPEN_ACTION_JS: u32 = 1 << 2;
+pub const READER_JS_HAS_DOC_ACTIONS: u32 = 1 << 3;
+pub const READER_JS_HAS_ACROFORM: u32 = 1 << 4;
+pub const READER_JS_HAS_CALCULATION_ORDER: u32 = 1 << 5;
+pub const READER_JS_HAS_XFA: u32 = 1 << 6;
+
+/// `reader_js_state`'s bits: a session has scripts (`reader_js_begin` with `enabled`), and its VM
+/// is still usable, not poisoned by a limit, read-only (certified `/DocMDP /P = 1`) or holding
+/// timers.
+pub const READER_JS_ACTIVE: u32 = 1;
+pub const READER_JS_ENABLED: u32 = 1 << 1;
+pub const READER_JS_POISONED: u32 = 1 << 2;
+pub const READER_JS_READONLY: u32 = 1 << 3;
+pub const READER_JS_PENDING_TIMERS: u32 = 1 << 4;
+
+// This thread's `reader.js/1`, valid until the thread's next `reader_js_fire`: JSON escapes a NUL,
+// so a NUL-terminated string carries the whole value, and no result needs freeing.
+thread_local! {
+    static JS_JSON: RefCell<CString> = RefCell::new(CString::default());
+}
+
+/// The host a run sees: its prompts come only from the answers the caller gave (a prompt without
+/// one pauses the run), and its effects come back in the `reader.js/1` JSON, never performed here.
+struct JsHost {
+    pages: usize,
+    title: String,
+}
+
+impl ActionHost for JsHost {
+    fn doc_view(&self) -> DocViewState {
+        DocViewState { page: 0, num_pages: self.pages, zoom: 1.0, title: self.title.clone() }
+    }
+
+    fn resolve_prompt(&mut self, _id: u32, _prompt: &HostPrompt) -> Option<PromptAnswer> {
+        // The caller's answers are handed to the session itself; a replay of a paused event uses
+        // exactly those (the session memoizes its clock and randomness).
+        None
+    }
+
+    fn emit(&mut self, _effect: ActionEffect) {
+        // The run's effects are in its outcome (`reader.js/1`): nothing runs here.
+    }
+}
+
+/// One event as `reader.js_event/1` carries it.
+struct JsEvent {
+    kind: String,
+    page: usize,
+    /// The field's fully qualified name.
+    name: String,
+    /// The field's id (`ReaderField::id`), for a caller that has only that.
+    field: Option<u64>,
+    value: String,
+    change: String,
+    sel_start: usize,
+    sel_end: usize,
+    commit: bool,
+    commit_key: i64,
+}
+
+/// A text event's result, as `reader.js/1` gives it.
+struct Key {
+    accepted: bool,
+    text: String,
+    sel_start: usize,
+    sel_end: usize,
+}
+
+fn number(v: Option<&Value>, default: u64) -> u64 {
+    match v {
+        Some(Value::Number(n)) => n.as_u64().or_else(|| n.as_f64().map(|f| f.max(0.0) as u64)).unwrap_or(default),
+        Some(Value::Bool(b)) => u64::from(*b),
+        _ => default,
+    }
+}
+
+fn text_of(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn parse_event(s: &str) -> Result<JsEvent, Fail> {
+    let v: Value = serde_json::from_str(s).map_err(|e| bad(&format!("the event isn't JSON: {e}")))?;
+    if v.get("schema").is_some_and(|schema| schema.as_str() != Some("reader.js_event/1")) {
+        return Err(bad("the event isn't reader.js_event/1"));
+    }
+    let kind = v.get("kind").and_then(Value::as_str).ok_or_else(|| bad("the event has no kind"))?.to_string();
+    Ok(JsEvent {
+        kind,
+        page: number(v.get("page"), 0) as usize,
+        name: text_of(v.get("name")),
+        field: v.get("field").and_then(Value::as_u64),
+        value: text_of(v.get("value")),
+        change: text_of(v.get("change")),
+        sel_start: number(v.get("sel_start"), 0) as usize,
+        sel_end: number(v.get("sel_end"), 0) as usize,
+        commit: v.get("commit").and_then(Value::as_bool).or_else(|| v.get("will_commit").and_then(Value::as_bool)).unwrap_or(false),
+        commit_key: number(v.get("commit_key"), 0) as i64,
+    })
+}
+
+/// The answers already given (`reader.js_answers/1`): a button index for an alert (0 the first,
+/// 1 the second), text for a response.
+fn parse_answers(s: Option<&str>) -> Result<PromptAnswers, Fail> {
+    let mut out = PromptAnswers::new();
+    let Some(s) = s else { return Ok(out) };
+    let v: Value = serde_json::from_str(s).map_err(|e| bad(&format!("the answers aren't JSON: {e}")))?;
+    if v.get("schema").is_some_and(|schema| schema.as_str() != Some("reader.js_answers/1")) {
+        return Err(bad("the answers aren't reader.js_answers/1"));
+    }
+    let Some(map) = v.get("answers").and_then(Value::as_object) else { return Ok(out) };
+    for (id, answer) in map {
+        let id: u32 = id.parse().map_err(|_| bad(&format!("{id} isn't a prompt id")))?;
+        let answer = match answer {
+            Value::Number(n) => match n.as_u64() {
+                Some(0) => PromptAnswer::Ok,
+                Some(1) => PromptAnswer::Cancel,
+                Some(i) => PromptAnswer::Text(i.to_string()),
+                None => return Err(bad(&format!("prompt {id}'s answer isn't a button index"))),
+            },
+            Value::String(text) => PromptAnswer::Text(text.clone()),
+            Value::Bool(ok) => {
+                if *ok {
+                    PromptAnswer::Ok
+                } else {
+                    PromptAnswer::Cancel
+                }
+            }
+            _ => return Err(bad(&format!("prompt {id}'s answer isn't a number or text"))),
+        };
+        out.insert(id, answer);
+    }
+    Ok(out)
+}
+
+fn name_of(doc: &EditDoc, event: &JsEvent) -> Result<String, Fail> {
+    if !event.name.is_empty() {
+        return Ok(event.name.clone());
+    }
+    let id = event.field.ok_or_else(|| bad("the event names no field"))?;
+    reader_ops::edit::forms::fields(doc).into_iter().find(|f| id_of(f.field) == id).map(|f| f.name).ok_or_else(|| bad(&format!("no form field {id}")))
+}
+
+fn run_event(js: &mut JsSession, doc: &EditDoc, event: &JsEvent, answers: &PromptAnswers, host: &mut JsHost) -> Result<(JsOutcome, Option<Key>), Fail> {
+    let page = |p: usize| {
+        if p < doc.page_count() {
+            Ok(p)
+        } else {
+            Err(Fail(ReaderStatus::PageOutOfRange, format!("page {p} is out of range (the document has {} pages)", doc.page_count())))
+        }
+    };
+    let outcome = match event.kind.as_str() {
+        "open" => js.open(doc, host, answers),
+        "page_open" => js.page_open(doc, page(event.page)?, host, answers),
+        "page_close" => js.page_close(doc, page(event.page)?, host, answers),
+        "keystroke" if event.commit => return keystroke(js.commit_text(doc, &name_of(doc, event)?, &event.value, event.commit_key, host, answers)),
+        "keystroke" => return keystroke(js.keystroke(doc, &name_of(doc, event)?, &event.value, &event.change, event.sel_start, event.sel_end, host, answers)),
+        "validate" => return keystroke(js.commit_text(doc, &name_of(doc, event)?, &event.value, event.commit_key, host, answers)),
+        "calculate" => js.calculate_now(doc, host, answers),
+        "click" => js.click_pushbutton(doc, &name_of(doc, event)?, host, answers),
+        "focus" => js.focus(doc, &name_of(doc, event)?, host, answers),
+        "blur" => js.blur(doc, &name_of(doc, event)?, host, answers),
+        "mouse_enter" => js.mouse_enter(doc, &name_of(doc, event)?, host, answers),
+        "mouse_exit" => js.mouse_exit(doc, &name_of(doc, event)?, host, answers),
+        "mouse_down" => js.mouse_down(doc, &name_of(doc, event)?, host, answers),
+        "mouse_up" => js.mouse_up(doc, &name_of(doc, event)?, host, answers),
+        "doc_will_save" => js.will_save(doc, host, answers),
+        "doc_did_save" => js.did_save(doc, host, answers),
+        "doc_will_print" => js.will_print(doc, host, answers),
+        "doc_did_print" => js.did_print(doc, host, answers),
+        "doc_will_close" => js.will_close(doc, host, answers),
+        other => return Err(bad(&format!("no JavaScript event kind {other}"))),
+    };
+    Ok((outcome, None))
+}
+
+fn keystroke(k: KeystrokeOutcome) -> Result<(JsOutcome, Option<Key>), Fail> {
+    Ok((k.js, Some(Key { accepted: k.accepted, text: k.text, sel_start: k.sel_start, sel_end: k.sel_end })))
+}
+
+fn icon(kind: AlertKind) -> &'static str {
+    match kind {
+        AlertKind::Error => "error",
+        AlertKind::Warning => "warning",
+        AlertKind::Info => "info",
+        AlertKind::Status => "status",
+    }
+}
+
+fn prompt_json((id, prompt): &(u32, HostPrompt)) -> Value {
+    match prompt {
+        HostPrompt::Alert { title, message, kind, buttons } => json!({"id": id, "kind": "alert", "icon": icon(*kind), "buttons": buttons, "title": title, "message": message}),
+        HostPrompt::Response { title, question, default, password } => json!({"id": id, "kind": "response", "title": title, "question": question, "default": default, "password": password}),
+    }
+}
+
+fn ocg_json(changes: &[reader_core::OcgStateChange]) -> Value {
+    Value::Array(
+        changes
+            .iter()
+            .map(|change| match change {
+                reader_core::OcgStateChange::On(groups) => json!({"on": groups}),
+                reader_core::OcgStateChange::Off(groups) => json!({"off": groups}),
+                reader_core::OcgStateChange::Toggle(groups) => json!({"toggle": groups}),
+            })
+            .collect(),
+    )
+}
+
+fn effect_json(effect: &ActionEffect) -> Value {
+    match effect {
+        ActionEffect::GoTo { page, top } => json!({"kind": "goto", "page": page, "top": top}),
+        ActionEffect::OpenUri { uri } => json!({"kind": "open_uri", "uri": uri}),
+        ActionEffect::Beep => json!({"kind": "beep"}),
+        ActionEffect::Print => json!({"kind": "print"}),
+        ActionEffect::ResetForm { fields, exclude } => json!({"kind": "reset_form", "fields": fields, "exclude": exclude}),
+        ActionEffect::SubmitForm { url, fields, flags } => json!({"kind": "submit_form", "url": url, "fields": fields, "flags": flags}),
+        ActionEffect::SetFocus { field } => json!({"kind": "focus", "field": field}),
+        ActionEffect::SetOcgState { changes, preserve_rb } => json!({"kind": "set_ocg_state", "changes": ocg_json(changes), "preserve": preserve_rb}),
+        ActionEffect::FieldError { field, message } => json!({"kind": "field_error", "field": field, "message": message}),
+        ActionEffect::ConsoleLog { message } => json!({"kind": "log", "message": message}),
+        ActionEffect::LaunchRequested { target } => json!({"kind": "launch", "target": target}),
+    }
+}
+
+/// `reader.js/1`: the run's outcome, the prompts still waiting, the effects, and (for a text
+/// event) the text and selection to show.
+fn outcome_json(outcome: &JsOutcome, key: Option<&Key>, dirty: &[ReaderDirty]) -> Result<Vec<u8>, Fail> {
+    let mut o = Map::new();
+    o.insert("schema".into(), json!("reader.js/1"));
+    o.insert("complete".into(), json!(outcome.complete));
+    o.insert("converged".into(), json!(outcome.converged));
+    o.insert("pending".into(), Value::Array(outcome.pending.iter().map(prompt_json).collect()));
+    o.insert("effects".into(), Value::Array(outcome.effects.iter().map(effect_json).collect()));
+    o.insert("diagnostics".into(), json!(outcome.diagnostics));
+    let mut pages: Vec<u32> = dirty.iter().map(|d| d.page).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    o.insert("dirty_pages".into(), json!(pages));
+    if let Some(k) = key {
+        o.insert("accepted".into(), json!(k.accepted));
+        o.insert("text".into(), json!(k.text));
+        o.insert("sel_start".into(), json!(k.sel_start));
+        o.insert("sel_end".into(), json!(k.sel_end));
+    }
+    serde_json::to_vec(&Value::Object(o)).map_err(|e| Fail(ReaderStatus::Internal, e.to_string()))
+}
+
+unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_char) -> Result<Vec<u8>, Fail> {
+    let event = parse_event(unsafe { text_arg(event, "the event") }?.ok_or_else(|| bad("no event"))?)?;
+    let answers = parse_answers(unsafe { text_arg(answers, "the answers") }?)?;
+    unsafe {
+        session(edit, std::ptr::null_mut(), |s| {
+            if !s.js_enabled {
+                return Err(bad("scripts are off for this session: reader_js_begin with enabled"));
+            }
+            if s.js.is_none() {
+                s.js = Some(JsSession::new(&s.doc)?);
+            }
+            let title = s.file_stem();
+            let (mut outcome, key) = {
+                let Session { doc, js, .. } = &mut *s;
+                // SAFETY: made just above.
+                let js = js.as_mut().expect("a JavaScript session");
+                let mut host = JsHost { pages: doc.page_count(), title };
+                run_event(js, doc, &event, &answers, &mut host)?
+            };
+            let mut dirty = Vec::new();
+            if outcome.complete && let Some(op) = outcome.op.take() {
+                s.apply(vec![op])?;
+                dirty = s.dirty.clone();
+            }
+            outcome_json(&outcome, key.as_ref(), &dirty)
+        })
+    }
+}
+
+/// What the document's catalog says about scripts (`READER_JS_*` bits): cheap (a few dictionary
+/// lookups, no VM, no page scan), and zero for a document without scripts. 0 without a document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_javascript(document: *const ReaderDocument) -> u32 {
+    get(0, || unsafe { document.as_ref() }.map_or(0, |d| d.doc.js_probe().bits() as u32))
+}
+
+/// Give the session its document's scripts (`enabled` true), building the VM lazily on the first
+/// event, or take them away (`enabled` false: the VM is dropped). A session with scripts that
+/// never runs an event pays no VM. Returns READER_STATUS_OK, or a status for a failure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_js_begin(edit: *const ReaderEdit, enabled: bool) -> c_int {
+    call(|| unsafe {
+        session(edit, std::ptr::null_mut(), |s| {
+            s.js_enabled = enabled;
+            if !enabled {
+                s.js = None;
+            } else if s.js.is_none() {
+                s.js = Some(JsSession::new(&s.doc)?);
+            }
+            Ok(())
+        })
+    }) as c_int
+}
+
+/// End the session's scripts: a document's `/AA /WC` runs if it has scripts, then the VM and its
+/// state are dropped. Null does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_js_end(edit: *mut ReaderEdit) {
+    if edit.is_null() {
+        return;
+    }
+    let _ = call(|| unsafe {
+        session(edit, std::ptr::null_mut(), |s| {
+            if let Some(mut js) = s.js.take() {
+                let mut host = JsHost { pages: s.doc.page_count(), title: s.file_stem() };
+                let _ = js.will_close(&s.doc, &mut host, &PromptAnswers::new());
+            }
+            s.js_enabled = false;
+            Ok(())
+        })
+    });
+}
+
+/// `READER_JS_*` bits for the session now: active, enabled, poisoned, read-only, timers pending.
+/// 0 for no session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_js_state(edit: *const ReaderEdit) -> u32 {
+    get(0, || unsafe {
+        session(edit, std::ptr::null_mut(), |s| {
+            let mut bits = 0;
+            if s.js_enabled {
+                bits |= READER_JS_ENABLED;
+            }
+            if let Some(js) = s.js.as_mut() {
+                bits |= READER_JS_ACTIVE;
+                if js.is_poisoned() {
+                    bits |= READER_JS_POISONED;
+                }
+                if js.is_read_only() {
+                    bits |= READER_JS_READONLY;
+                }
+                if !js.pending_timers().is_empty() {
+                    bits |= READER_JS_PENDING_TIMERS;
+                }
+            }
+            Ok(bits)
+        })
+        .unwrap_or(0)
+    })
+}
+
+/// Run one event (`reader.js_event/1` JSON) with the answers already given (`reader.js_answers/1`
+/// JSON, null for none), synchronously, and return `reader.js/1` JSON: `complete` (false: a prompt
+/// waits), `pending` (each with `id`, and an alert's icon, title and message or a response's
+/// question, default and password), `effects` (goto, open_uri, beep, print, reset_form,
+/// submit_form, focus, set_ocg_state, field_error, log, launch), `converged`, `diagnostics`,
+/// `dirty_pages`, and for a keystroke or a commit `accepted`, `text`, `sel_start`, `sel_end`.
+/// A complete run's field changes are applied as one undo step before it returns. A paused run
+/// changes nothing: answer it, then call again with the same event. The JSON is UTF-8, valid on
+/// this thread until its next reader_js_fire; null on failure (reader_last_error).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_js_fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_char) -> *mut c_char {
+    let mut out = std::ptr::null_mut();
+    let status = call(|| {
+        let utf8 = unsafe { fire(edit, event, answers) }?;
+        let c = CString::new(utf8).map_err(|_| Fail(ReaderStatus::Internal, "the effect JSON holds a NUL".into()))?;
+        out = JS_JSON.with(|b| {
+            *b.borrow_mut() = c;
+            b.borrow().as_ptr().cast_mut()
+        });
+        Ok(())
+    });
+    if status == ReaderStatus::Ok { out } else { std::ptr::null_mut() }
+}

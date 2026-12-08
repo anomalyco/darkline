@@ -23,6 +23,10 @@ reader-core = { path = "../core" }
 reader-ops = { path = "../ops" }
 # 3D scenes, the viewer and the software rasteriser (src/model3d.rs).
 reader-3d = { path = "../pdf3d" }
+# Document scripts (edit/js.rs): the confined form engine behind reader_document_javascript,
+# reader_js_begin/fire/end/state. The engine is linked here and in no other crate the apps' UI
+# builds on, so a document without scripts pays no VM.
+reader-js = { path = "../js" }
 # A text box's glyphs placed, and a paragraph's preview drawn, in the app's pixels
 # (edit/text_box.rs, edit/paragraph.rs): the version reader-ops uses.
 kurbo = "0.13"

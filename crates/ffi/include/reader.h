@@ -48,7 +48,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 39
+#define READER_ABI_VERSION 40
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -408,6 +408,93 @@
 #define READER_FIELD_EDITABLE 32
 
 #define READER_FIELD_MULTI_SELECT 64
+
+/**
+ * The field's `/Ff` required bit: a value must be there before the form is submitted.
+ */
+#define READER_FIELD_REQUIRED (1 << 13)
+
+/**
+ * A push button (`/Ff` bit 17): it takes no value; a tap runs its action.
+ */
+#define READER_FIELD_PUSHBUTTON (1 << 7)
+
+/**
+ * The widget isn't drawn (`/F` `Hidden`).
+ */
+#define READER_FIELD_HIDDEN (1 << 14)
+
+/**
+ * The widget isn't shown on screen (`/F` `NoView`), though it prints.
+ */
+#define READER_FIELD_NO_VIEW (1 << 15)
+
+/**
+ * The widget doesn't print (`/F` without `Print`).
+ */
+#define READER_FIELD_NO_PRINT (1 << 16)
+
+/**
+ * The widget has an action (`/A`) or additional actions (`/AA`).
+ */
+#define READER_FIELD_HAS_ACTION (1 << 8)
+
+/**
+ * Its `/AA /K` (a keystroke script).
+ */
+#define READER_FIELD_JS_KEYSTROKE (1 << 9)
+
+/**
+ * Its `/AA /V` (a validation script).
+ */
+#define READER_FIELD_JS_VALIDATE (1 << 10)
+
+/**
+ * Its `/AA /C` (a calculation script).
+ */
+#define READER_FIELD_JS_CALCULATE (1 << 11)
+
+/**
+ * Its `/AA /F` (a formatting script).
+ */
+#define READER_FIELD_JS_FORMAT (1 << 12)
+
+/**
+ * What a document's catalog says about scripts (`reader_document_javascript`, reader-core's
+ * `JsProbe`): a hint, read at open. A page's, a field's or an annotation's `/AA` isn't in the
+ * catalog, so a document whose catalog has none may still run a field's script.
+ */
+#define READER_JS_HAS_NAMES 1
+
+#define READER_JS_HAS_OPEN_ACTION (1 << 1)
+
+/**
+ * Its `/OpenAction`, or an action its `/Next` chains to, is JavaScript.
+ */
+#define READER_JS_HAS_OPEN_ACTION_JS (1 << 2)
+
+#define READER_JS_HAS_DOC_ACTIONS (1 << 3)
+
+#define READER_JS_HAS_ACROFORM (1 << 4)
+
+#define READER_JS_HAS_CALCULATION_ORDER (1 << 5)
+
+#define READER_JS_HAS_XFA (1 << 6)
+
+/**
+ * `reader_js_state`'s bits: a session has scripts (`reader_js_begin` with `enabled`), and its VM
+ * is still usable, not poisoned by a limit, read-only (certified `/DocMDP /P = 1`) or holding
+ * timers.
+ */
+#define READER_JS_ACTIVE 1
+
+#define READER_JS_ENABLED (1 << 1)
+
+#define READER_JS_POISONED (1 << 2)
+
+#define READER_JS_READONLY (1 << 3)
+
+#define READER_JS_PENDING_TIMERS (1 << 4)
 
 #define READER_BLOCK_SPLIT 0
 
@@ -1393,7 +1480,10 @@ typedef struct ReaderPageImage {
  * `first_option`. A text field's look, to type over it in place (else zero): its text's size in
  * points (`font_size`; 0: fitted to the box), alignment (`align`: 0 left, 1 centred, 2 right),
  * colour (`color`, RGB 0..1) and turn on the page as shown (`turn`: 0, 90, 180 or 270 degrees
- * clockwise; 0 is upright).
+ * clockwise; 0 is upright). Its flags also say whether it must be filled (REQUIRED), is a push
+ * button (PUSHBUTTON), is hidden, not shown or not printed (HIDDEN, NO_VIEW, NO_PRINT), has an
+ * action (HAS_ACTION), or carries a keystroke, validation, calculation or formatting script
+ * (JS_KEYSTROKE, JS_VALIDATE, JS_CALCULATE, JS_FORMAT): route its events through reader_js_fire.
  */
 typedef struct ReaderField {
   uint64_t id;
@@ -3153,6 +3243,44 @@ enum ReaderStatus reader_edit_add_signature_image(struct ReaderEdit *edit,
                                                   uint32_t width,
                                                   uint32_t height,
                                                   struct ReaderEditState *state);
+
+/**
+ * What the document's catalog says about scripts (`READER_JS_*` bits): cheap (a few dictionary
+ * lookups, no VM, no page scan), and zero for a document without scripts. 0 without a document.
+ */
+uint32_t reader_document_javascript(const struct ReaderDocument *document);
+
+/**
+ * Give the session its document's scripts (`enabled` true), building the VM lazily on the first
+ * event, or take them away (`enabled` false: the VM is dropped). A session with scripts that
+ * never runs an event pays no VM. Returns READER_STATUS_OK, or a status for a failure.
+ */
+int reader_js_begin(const struct ReaderEdit *edit, bool enabled);
+
+/**
+ * End the session's scripts: a document's `/AA /WC` runs if it has scripts, then the VM and its
+ * state are dropped. Null does nothing.
+ */
+void reader_js_end(struct ReaderEdit *edit);
+
+/**
+ * `READER_JS_*` bits for the session now: active, enabled, poisoned, read-only, timers pending.
+ * 0 for no session.
+ */
+uint32_t reader_js_state(const struct ReaderEdit *edit);
+
+/**
+ * Run one event (`reader.js_event/1` JSON) with the answers already given (`reader.js_answers/1`
+ * JSON, null for none), synchronously, and return `reader.js/1` JSON: `complete` (false: a prompt
+ * waits), `pending` (each with `id`, and an alert's icon, title and message or a response's
+ * question, default and password), `effects` (goto, open_uri, beep, print, reset_form,
+ * submit_form, focus, set_ocg_state, field_error, log, launch), `converged`, `diagnostics`,
+ * `dirty_pages`, and for a keystroke or a commit `accepted`, `text`, `sel_start`, `sel_end`.
+ * A complete run's field changes are applied as one undo step before it returns. A paused run
+ * changes nothing: answer it, then call again with the same event. The JSON is UTF-8, valid on
+ * this thread until its next reader_js_fire; null on failure (reader_last_error).
+ */
+char *reader_js_fire(struct ReaderEdit *edit, const char *event, const char *answers);
 
 /**
  * Page `page`'s blocks of running text, as reading mode tells them, with `manual`'s splits and

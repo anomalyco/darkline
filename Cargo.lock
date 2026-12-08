@@ -4017,6 +4017,7 @@ dependencies = [
  "reader-3d",
  "reader-core",
  "reader-export",
+ "reader-js",
  "reader-ops",
  "reader-scan",
  "serde_json",

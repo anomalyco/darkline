@@ -32,11 +32,13 @@ use zeroize::Zeroizing;
 
 mod content;
 mod forms;
+mod js;
 mod paragraph;
 mod stamps;
 mod text_box;
 pub use content::*;
 pub use forms::*;
+pub use js::*;
 pub use paragraph::*;
 pub use stamps::*;
 pub use text_box::*;
@@ -240,6 +242,12 @@ pub(crate) struct Session {
     added: Option<(usize, u64)>,
     /// The document's form fields (`fields`), with the revision and history length they were read at.
     fields: std::cell::RefCell<Option<((u64, usize), Fields)>>,
+    /// The session's document scripts (`reader_js_begin`), built on first use. A VM belongs to the
+    /// thread that runs it; a session's calls are serialised by its mutex, so only one thread
+    /// enters it at a time.
+    js: Option<reader_js::JsSession>,
+    /// Whether `reader_js_begin` gave the session its scripts.
+    js_enabled: bool,
 }
 
 /// A document's form fields, shared by the calls that read them (`Session::fields`).
@@ -714,7 +722,7 @@ pub unsafe extern "C" fn reader_edit_begin(document: *const ReaderDocument, pass
         });
         let picks = doc.picks();
         let n = doc.page_count();
-        let s = Session { base: rd.doc.clone(), home, password: pw, doc, steps: Vec::new(), undone: Vec::new(), journal, journal_ok: true, found, rev: 0, dirty: Vec::new(), map: (0..n as i32).collect(), moved: false, picks, preview: None, pass: None, close_up: None, added: None, fields: Default::default() };
+        let s = Session { base: rd.doc.clone(), home, password: pw, doc, steps: Vec::new(), undone: Vec::new(), journal, journal_ok: true, found, rev: 0, dirty: Vec::new(), map: (0..n as i32).collect(), moved: false, picks, preview: None, pass: None, close_up: None, added: None, fields: Default::default(), js: None, js_enabled: false };
         unsafe { out(edit, Box::into_raw(Box::new(ReaderEdit { session: Mutex::new(s) }))) }
     })
 }
