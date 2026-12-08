@@ -891,6 +891,10 @@ impl App {
             v.viewport = vp;
             let zoom = v.fit_zoom(v.fit, vp).unwrap_or(v.layout.zoom);
             v.zoom_to(zoom, [vp[0] * 0.5, 0.0], vp, scale);
+            if v.fit != Fit::None {
+                v.centre_across(vp);
+                v.apply_scroll(vp, scale);
+            }
         };
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             if tab.doc.is_none() {
@@ -1181,8 +1185,11 @@ impl App {
         if let Some(z) = tab.view.fit_zoom(fit, viewport) {
             let page = tab.view.current_page(viewport);
             tab.view.zoom_to(z, [viewport[0] * 0.5, 0.0], viewport, scale);
+            tab.view.centre_across(viewport);
             if fit == Fit::Page {
                 tab.view.go_to(page, None, viewport, scale);
+            } else {
+                tab.view.apply_scroll(viewport, scale);
             }
         }
         // Split and synced: the other pane fits its own pages, then follows.

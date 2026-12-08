@@ -36,6 +36,23 @@ impl Arrange {
     }
 }
 
+/// How many pages the first row holds before rows of `per_row`: one short of it for a cover,
+/// so with an even count per row each pair of cells holds a spread (2-3, 4-5, ...).
+fn first_row(a: Arrange, len: usize) -> usize {
+    let n = a.per_row.max(1) as usize;
+    if a.cover && n.is_multiple_of(2) { (n - 1).min(len) } else { 0 }
+}
+
+/// What a fit fills the view with for page `page` arranged as `a`: the page, or the largest of
+/// its row's pages on each axis.
+pub fn row_size(sizes: &[Size], a: Arrange, page: usize) -> Size {
+    let (n, first) = (a.per_row.max(1) as usize, first_row(a, sizes.len()));
+    let page = page.min(sizes.len().saturating_sub(1));
+    let start = if page < first { 0 } else { first + (page - first) / n * n };
+    let end = if page < first { first } else { (start + n).min(sizes.len()) };
+    sizes.get(start..end).unwrap_or_default().iter().fold(Size::default(), |a, s| Size::new(a.w.max(s.w), a.h.max(s.h)))
+}
+
 /// The zoom at which `n` columns of pages `max_w` wide fill `width` (the grid's).
 pub fn grid_zoom(max_w: f32, width: f32, n: usize) -> f32 {
     ((width - (n + 1) as f32 * GAP) / (n as f32 * max_w.max(1.0))).max(0.005)
@@ -80,11 +97,10 @@ impl Layout {
         // grid draws them one device pixel per pixel, so nothing is resampled.
         let zoom = reader_core::TileKey::quantize(zoom * scale) as f32 / 256.0 / scale;
         let label = if a.grid() { LABEL } else { 0.0 };
-        // A cover leaves the first cell empty, so with an even count per row each pair of cells
-        // holds a spread (2-3, 4-5, ...), in a grid as in a spread.
+        // A cover leaves the first cell empty (`first_row`), in a grid as in a spread.
         let cover = a.cover && n.is_multiple_of(2);
         // The rows as page ranges: one short first for a cover, then `n` at a time.
-        let first = if cover { (n - 1).min(sizes.len()) } else { 0 };
+        let first = first_row(a, sizes.len());
         let rows = (first > 0).then_some(0..first).into_iter().chain((first..sizes.len()).step_by(n).map(|s| s..(s + n).min(sizes.len())));
         let row_h = |r: &Range<usize>| sizes[r.clone()].iter().map(|s| s.h).fold(0.0, f32::max) * zoom + label;
         let (cell, count) = (max_w * zoom, rows.clone().count());
@@ -177,9 +193,5 @@ impl Layout {
 
     pub fn to_view(&self, page: usize, p: Point) -> Point {
         Point::new(self.lefts[page] + p.x * self.zoom, self.tops[page] + p.y * self.zoom)
-    }
-
-    pub fn max_page_size(&self) -> Size {
-        self.sizes.iter().fold(Size::default(), |a, s| Size::new(a.w.max(s.w), a.h.max(s.h)))
     }
 }

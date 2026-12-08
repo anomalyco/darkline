@@ -132,7 +132,7 @@ impl Tab {
         let page = to.page.min(self.view.layout.len() - 1);
         let zoom = match to.fit {
             Fit::None => to.zoom,
-            f => self.view.fit_zoom(f, viewport).unwrap_or(to.zoom),
+            f => crate::tab::fit_zoom_of(&self.view.layout.sizes, page, to.arrange, f, viewport).unwrap_or(to.zoom),
         };
         self.view.fit = to.fit;
         let from = self.view.layout.arrange;

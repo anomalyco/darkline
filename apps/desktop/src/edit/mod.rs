@@ -26,7 +26,6 @@ pub mod text_fonts;
 
 use reader_i18n::t;
 use crate::app::App;
-use crate::layout::Layout;
 use crate::tiles::Shown;
 use reader_core::{Document, TileKey};
 use reader_ops::Bytes;
@@ -564,22 +563,9 @@ pub(crate) fn show(s: &mut App, i: usize) {
 /// A view of an edited document laid out for its new pages, the page in view kept in view
 /// (where it went, if it moved).
 fn relay(v: &mut crate::tab::View, sizes: Arc<Vec<reader_core::Size>>, pairs: &[(usize, usize)], viewport: [f32; 2], scale: f32) {
-    let l = &v.layout;
-    let top = if l.len() > 0 { l.page_at(v.scroll[1]) } else { 0 };
-    let frac = if l.len() > 0 { (v.scroll[1] - l.tops[top]) / (l.sizes[top].h * l.zoom + crate::layout::GAP) } else { 0.0 };
-    let new_top = pairs.iter().find(|(p, _)| *p == top).map_or(top.min(sizes.len().saturating_sub(1)), |(_, j)| *j);
+    let last = sizes.len().saturating_sub(1);
     v.selection = None;
-    v.layout = Layout::arranged(sizes, v.layout.zoom, [viewport[0].max(1.0), viewport[1]], scale, v.layout.arrange);
-    if let Some(z) = v.fit_zoom(v.fit, viewport)
-        && v.fit != crate::tab::Fit::None
-    {
-        v.layout = Layout::arranged(v.layout.sizes.clone(), z, [viewport[0].max(1.0), viewport[1]], scale, v.layout.arrange);
-    }
-    let l = &v.layout;
-    if l.len() > 0 {
-        v.scroll[1] = l.tops[new_top] + frac * (l.sizes[new_top].h * l.zoom + crate::layout::GAP);
-    }
-    v.apply_scroll(viewport, scale);
+    v.relay(sizes, |p| pairs.iter().find(|(o, _)| *o == p).map_or(p.min(last), |(_, j)| *j), viewport, scale);
 }
 
 /// What a selection command acts on: the pages selected where they show, else the page in view.

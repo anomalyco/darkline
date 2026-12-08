@@ -1,8 +1,8 @@
 //! One open document (its search, outline and edits) and its views: a camera each (zoom,
 //! scroll, pinch, selection).
 
-use crate::layout::{Arrange, GAP, Layout, MAX_ZOOM, MIN_ZOOM};
-use reader_core::{CancelToken, Document, FindProgress, PageMatches, Point, Rect, SearchHit, Selection};
+use crate::layout::{Arrange, GAP, Layout, MAX_ZOOM, MIN_ZOOM, row_size};
+use reader_core::{CancelToken, Document, FindProgress, PageMatches, Point, Rect, SearchHit, Selection, Size};
 use rune::{GesturePhase, Live, Spring, WheelEvent};
 use std::path::PathBuf;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -248,26 +248,42 @@ pub struct VisKey {
     pub cell: (i32, i32),
 }
 
-/// The layout and scroll a freshly opened document starts at: a saved position, or the top at
-/// the fit zoom.
-pub fn initial_view(sizes: std::sync::Arc<Vec<reader_core::Size>>, fit: Fit, restore: Option<Restore>, arrange: Arrange, viewport: [f32; 2], scale: f32) -> (Layout, [f32; 2]) {
-    let probe = Layout::new(sizes.clone(), 1.0, viewport, scale);
-    let m = probe.max_page_size();
-    let cols = if arrange.per_row == 2 { 2.0 } else { 1.0 };
-    let fit_zoom = |fit: Fit| {
-        let zw = (viewport[0] - (cols + 1.0) * GAP) / (cols * m.w.max(1.0));
-        let zh = (viewport[1] - 2.0 * GAP) / m.h.max(1.0);
-        match fit {
-            Fit::Page => zw.min(zh),
-            _ => zw.min(4.0),
-        }
+/// The zoom a fit mode gives page `page` arranged as `a` (none in the grid, whose zoom is its
+/// own): that page, or its row in a spread, fills the view rather than the document's widest
+/// page, so one oversized page (a plan folded into a report) leaves the rest at their fit, and a
+/// page cropped small fits as a close-up. It's worked out when a fit is applied (opening,
+/// choosing it, a resize, an edit resizing the page in view), never as the view scrolls past
+/// pages of other sizes: the column keeps one zoom.
+pub fn fit_zoom_of(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2]) -> Option<f32> {
+    let m = row_size(sizes, a, page);
+    if m.w <= 0.0 || viewport[0] <= 0.0 || a.grid() {
+        return None;
+    }
+    // A spread fits two pages and the spine between them across.
+    let cols = if a.per_row == 2 { 2.0 } else { 1.0 };
+    let zw = (viewport[0] - (cols + 1.0) * GAP) / (cols * m.w);
+    let zh = (viewport[1] - 2.0 * GAP) / m.h.max(1.0);
+    let zoom = match fit {
+        // Past 4× only while the whole page still shows: a small page (a 99×130 pt crop) fills
+        // the view, 6× in a 1440×800 one, where a narrow strip stays at 4× rather than a tower.
+        Fit::Width => zw.min(zh.max(4.0)),
+        Fit::Page => zw.min(zh),
+        Fit::None => return None,
     };
+    Some(zoom.clamp(MIN_ZOOM, MAX_ZOOM))
+}
+
+/// The layout and scroll a freshly opened document starts at: a saved position, or the top at
+/// the fit zoom of the page it opens at.
+pub fn initial_view(sizes: std::sync::Arc<Vec<Size>>, fit: Fit, restore: Option<Restore>, arrange: Arrange, viewport: [f32; 2], scale: f32) -> (Layout, [f32; 2]) {
+    let page = restore.map_or(0, |r| r.page);
     let zoom = match restore {
         Some(r) if fit == Fit::None => r.zoom,
-        _ => fit_zoom(fit),
+        _ => fit_zoom_of(&sizes, page, arrange, if fit == Fit::Page { Fit::Page } else { Fit::Width }, viewport).unwrap_or(1.0),
     };
     let layout = Layout::arranged(sizes, zoom.clamp(MIN_ZOOM, MAX_ZOOM), viewport, scale, arrange);
-    let mut scroll = [0.0, 0.0];
+    // The pages' middle across (`View::centre_across`), past a wider page elsewhere.
+    let mut scroll = [(layout.width - viewport[0]).max(0.0) * 0.5, 0.0];
     if let Some(r) = restore
         && r.page < layout.len()
     {
@@ -277,6 +293,7 @@ pub fn initial_view(sizes: std::sync::Arc<Vec<reader_core::Size>>, fit: Fit, res
     // Clamp as `apply_scroll` does, so a prerender asks for the same tiles.
     let maxy = (layout.height - viewport[1]).max(0.0);
     scroll[1] = ((scroll[1].clamp(0.0, maxy)) * scale).round() / scale;
+    scroll[0] = (scroll[0] * scale).round() / scale;
     (layout, scroll)
 }
 
@@ -485,30 +502,27 @@ impl View {
         self.fit_zoom_in(self.layout.arrange, fit, viewport)
     }
 
-    /// The zoom a fit mode gives arranged as `a` (none in the grid, whose zoom is its own).
+    /// The zoom a fit mode gives arranged as `a`, for the page in view (`fit_zoom_of`).
     pub fn fit_zoom_in(&self, a: Arrange, fit: Fit, viewport: [f32; 2]) -> Option<f32> {
-        let m = self.layout.max_page_size();
-        if m.w <= 0.0 || viewport[0] <= 0.0 || a.grid() {
-            return None;
-        }
-        // A spread fits two pages and the spine between them across.
-        let cols = if a.per_row == 2 { 2.0 } else { 1.0 };
-        let zw = (viewport[0] - (cols + 1.0) * GAP) / (cols * m.w);
-        let zh = (viewport[1] - 2.0 * GAP) / m.h;
-        Some(match fit {
-            Fit::Width => zw.min(4.0),
-            Fit::Page => zw.min(zh),
-            Fit::None => return None,
-        })
+        fit_zoom_of(&self.layout.sizes, self.current_page(viewport), a, fit, viewport)
+    }
+
+    /// Puts the pages' middle across in the view's: a column's pages are centred on it and a
+    /// spread's spine is on it, so a fitted page shows whole, not pushed aside by a wider page
+    /// elsewhere in the document (`Layout::arranged` makes the content as wide as that one).
+    pub fn centre_across(&mut self, viewport: [f32; 2]) {
+        self.scroll[0] = (self.layout.width - viewport[0]).max(0.0) * 0.5;
     }
 
     /// The document's exact page sizes replace provisional ones: re-lay out, keeping the page
     /// at the top of the view where it is (most long documents have one page size, so nothing
     /// moves but the scroll bar).
-    pub fn set_sizes(&mut self, sizes: std::sync::Arc<Vec<reader_core::Size>>, viewport: [f32; 2], scale: f32) {
+    pub fn set_sizes(&mut self, sizes: std::sync::Arc<Vec<Size>>, viewport: [f32; 2], scale: f32) {
         if sizes.len() != self.layout.len() && self.layout.len() != 0 {
             // The tree had fewer pages than its count promised: start from the top.
+            let width = self.layout.width;
             self.layout = Layout::arranged(sizes, self.layout.zoom.max(MIN_ZOOM), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
+            self.scroll[0] += (self.layout.width - width) * 0.5;
             self.apply_scroll(viewport, scale);
             return;
         }
@@ -516,20 +530,36 @@ impl View {
             self.layout = Layout::arranged(sizes, 1.0, [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
             return;
         }
+        self.relay(sizes, |p| p, viewport, scale);
+    }
+
+    /// New page sizes, page `p` now `moved(p)` (an edit's, or exact ones for provisional):
+    /// re-lay out, keeping the page at the top of the view where it is, and the pages' middle
+    /// where it is across (a wider page coming or going leaves the page in view still). A fit is
+    /// worked out again only when the page in view (its row in a spread) changed size: a crop
+    /// shows the cropped page as a close-up, from its top, and Undo brings its fit back. Another
+    /// page's change, or an annotation, moves nothing.
+    pub fn relay(&mut self, sizes: std::sync::Arc<Vec<Size>>, moved: impl Fn(usize) -> usize, viewport: [f32; 2], scale: f32) {
         let l = &self.layout;
-        let y = self.scroll[1];
-        let p = l.tops.partition_point(|t| *t <= y).saturating_sub(1).min(l.len().saturating_sub(1));
-        let frac = (y - l.tops[p]) / (l.sizes[p].h * l.zoom + GAP);
-        let zoom = l.zoom;
-        self.layout = Layout::arranged(sizes, zoom, viewport, scale, self.layout.arrange);
-        if let Some(z) = self.fit_zoom(self.fit, viewport)
-            && self.fit != Fit::None
-            && (z - zoom).abs() > 1e-4
-        {
-            self.layout = Layout::arranged(self.layout.sizes.clone(), z, viewport, scale, self.layout.arrange);
+        let top = if l.len() > 0 { l.page_at(self.scroll[1]) } else { 0 };
+        let frac = if l.len() > 0 { (self.scroll[1] - l.tops[top]) / (l.sizes[top].h * l.zoom + GAP) } else { 0.0 };
+        let focus = self.current_page(viewport);
+        let (a, zoom, width, was) = (l.arrange, l.zoom, l.width, row_size(&l.sizes, l.arrange, focus));
+        let (top, focus) = (moved(top), moved(focus));
+        let vp = [viewport[0].max(1.0), viewport[1]];
+        self.layout = Layout::arranged(sizes, zoom, vp, scale, a);
+        let refit = if row_size(&self.layout.sizes, a, focus) != was { fit_zoom_of(&self.layout.sizes, focus, a, self.fit, viewport) } else { None };
+        if let Some(z) = refit.filter(|z| (z - zoom).abs() > 1e-4) {
+            self.layout = Layout::arranged(self.layout.sizes.clone(), z, vp, scale, a);
+            self.centre_across(viewport);
+            self.go_to(focus, None, viewport, scale);
+            return;
         }
         let l = &self.layout;
-        self.scroll[1] = l.tops[p] + frac * (l.sizes[p].h * l.zoom + GAP);
+        if top < l.len() {
+            self.scroll[1] = l.tops[top] + frac * (l.sizes[top].h * l.zoom + GAP);
+        }
+        self.scroll[0] += (l.width - width) * 0.5;
         self.apply_scroll(viewport, scale);
     }
 
@@ -788,13 +818,14 @@ impl View {
     }
 
     /// Lay the pages out as `a` at `zoom`, keeping the content point drawn at `anchor` (view
-    /// points) where it is, or at `scroll`, or with `page`'s top at the view's when given. The
+    /// points) where it is, or at `scroll`, or with `page`'s top at the view's when given;
+    /// `centre` puts the pages' middle across in the view's (`centre_across`) instead. The
     /// pages on screen, before or after, move from where they were drawn to their new places on
     /// `MOVE` (leaving it, `EXIT`), picked up mid-flight at the speed they had when the last change
     /// is still moving; Reduce Motion lands them at once (Rune does that for smoothed offsets and
     /// scales).
     #[allow(clippy::too_many_arguments)]
-    pub fn rearrange(&mut self, a: Arrange, zoom: f32, anchor: [f32; 2], page: Option<usize>, scroll: Option<[f32; 2]>, viewport: [f32; 2], scale: f32) {
+    pub fn rearrange(&mut self, a: Arrange, zoom: f32, anchor: [f32; 2], page: Option<usize>, scroll: Option<[f32; 2]>, centre: bool, viewport: [f32; 2], scale: f32) {
         if self.layout.len() == 0 {
             return;
         }
@@ -809,6 +840,9 @@ impl View {
         let before = std::mem::replace(&mut self.layout, next);
         let nw = self.layout.to_view(at, pt);
         self.scroll = scroll.unwrap_or([nw.x - anchor[0], nw.y - anchor[1]]);
+        if centre && scroll.is_none() {
+            self.centre_across(viewport);
+        }
         self.pinch_at = None;
         self.over = [0.0, 0.0];
         self.gesture = Gesture::Idle;
@@ -894,4 +928,112 @@ impl View {
 /// its edge, on each axis.
 fn just_off(at: [f32; 2], size: [f32; 2], viewport: [f32; 2]) -> [f32; 2] {
     [at[0].clamp(-size[0] - GAP, viewport[0] + GAP), at[1].clamp(-size[1] - GAP, viewport[1] + GAP)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    const VP: [f32; 2] = [1440.0, 800.0];
+    const SCALE: f32 = 2.0;
+
+    /// 24 pages of 794×496 pt with a 2382×1488 pt one (three times the size) as page 25, as
+    /// G20 found it, laid out at fit width from the top.
+    fn report() -> (Vec<Size>, View) {
+        let mut sizes = vec![Size::new(794.0, 496.0); 25];
+        sizes[24] = Size::new(2382.0, 1488.0);
+        let mut v = View::new();
+        (v.layout, v.scroll) = initial_view(Arc::new(sizes.clone()), Fit::Width, None, Arrange::default(), VP, SCALE);
+        (v.placed, v.viewport) = (true, VP);
+        v.apply_scroll(VP, SCALE);
+        (sizes, v)
+    }
+
+    /// Page `i`'s rectangle in the view.
+    fn shown(v: &View, i: usize) -> Rect {
+        let r = v.layout.page_rect(i);
+        Rect::from_xywh(r.x0 - v.scroll[0], r.y0 - v.scroll[1], r.width(), r.height())
+    }
+
+    fn centred(v: &View, i: usize) -> bool {
+        let r = shown(v, i);
+        ((r.x0 + r.x1) * 0.5 - VP[0] * 0.5).abs() < 1.0
+    }
+
+    /// Fit width fits the page in view, not the widest page in the document, and that page
+    /// shows in the middle of the view though the wider one makes the content nearly three times
+    /// as wide.
+    #[test]
+    fn fit_width_fits_the_page_in_view_not_the_widest() {
+        let (sizes, v) = report();
+        let z = (VP[0] - 2.0 * GAP) / 794.0;
+        assert!((v.zoom() - z).abs() < 0.01, "{} (the widest page's fit is 0.59)", v.zoom());
+        assert!(v.layout.width > 2.5 * VP[0], "{}", v.layout.width);
+        assert!(centred(&v, 0), "{:?} scrolled {:?}", shown(&v, 0), v.scroll);
+        // A long document opens on provisional sizes (all page 1's): the exact ones widen the
+        // content and leave page 1 where it is, at the same zoom.
+        let mut p = View::new();
+        (p.layout, p.scroll) = initial_view(Arc::new(vec![sizes[0]; 25]), Fit::Width, None, Arrange::default(), VP, SCALE);
+        (p.placed, p.viewport) = (true, VP);
+        p.apply_scroll(VP, SCALE);
+        let before = shown(&p, 0);
+        p.set_sizes(Arc::new(sizes), VP, SCALE);
+        assert_eq!((p.zoom(), shown(&p, 0)), (v.zoom(), before));
+        // A phone's portrait pages with one turned page: page 1 fills the width.
+        let mut phone = vec![Size::new(400.0, 800.0); 12];
+        phone[5] = Size::new(800.0, 400.0);
+        let (l, s) = initial_view(Arc::new(phone), Fit::Width, None, Arrange::default(), VP, SCALE);
+        assert!((l.page_rect(0).width() - (VP[0] - 2.0 * GAP)).abs() < 2.0, "{:?}", l.page_rect(0));
+        assert_eq!(s[0], ((l.width - VP[0]) * 0.5 * SCALE).round() / SCALE);
+    }
+
+    /// Scrolling through pages of other sizes never changes the zoom or jumps: the wide page
+    /// overflows the view on both sides, the others stay in its middle.
+    #[test]
+    fn scrolling_past_a_wider_page_keeps_zoom_and_place() {
+        let (_, mut v) = report();
+        let (zoom, x) = (v.zoom(), v.scroll[0]);
+        let end = ((v.layout.height - VP[1]) * SCALE).round() / SCALE;
+        while v.scroll[1] < end {
+            let y = v.scroll[1];
+            v.pan([0.0, 100.0], false, VP, SCALE);
+            assert_eq!((v.zoom(), v.scroll[0]), (zoom, x));
+            assert_eq!(v.scroll[1], (y + 100.0).min(end));
+        }
+        let wide = shown(&v, 24);
+        assert!(wide.x0 < 0.0 && wide.x1 > VP[0] && centred(&v, 24), "{wide:?}");
+    }
+
+    /// Cropping the page in view to a small box fits it as a close-up, whole and in the middle
+    /// of the view; an edit elsewhere moves nothing; Undo brings the page's own fit back.
+    #[test]
+    fn a_crop_fits_a_close_up_and_undo_fits_back() {
+        let (mut sizes, mut v) = report();
+        v.go_to(24, None, VP, SCALE);
+        let zoom = v.zoom();
+        assert_eq!(v.current_page(VP), 24);
+        // An annotation, or another page cropped: nothing on screen moves.
+        let at = shown(&v, 24);
+        v.relay(Arc::new(sizes.clone()), |p| p, VP, SCALE);
+        assert_eq!((v.zoom(), shown(&v, 24)), (zoom, at));
+        sizes[3] = Size::new(300.0, 200.0);
+        v.relay(Arc::new(sizes.clone()), |p| p, VP, SCALE);
+        assert_eq!((v.zoom(), shown(&v, 24)), (zoom, at));
+        sizes[3] = Size::new(794.0, 496.0);
+        v.relay(Arc::new(sizes.clone()), |p| p, VP, SCALE);
+        // Page 25 cropped to the figure, 99×130 pt: fit width zooms past 4× while it all shows.
+        let full = sizes[24];
+        sizes[24] = Size::new(99.0, 130.0);
+        v.relay(Arc::new(sizes.clone()), |p| p, VP, SCALE);
+        let r = shown(&v, 24);
+        assert!((v.zoom() - (VP[1] - 2.0 * GAP) / 130.0).abs() < 0.02, "{}", v.zoom());
+        assert!(r.y0 >= 0.0 && r.y1 <= VP[1] && r.height() > VP[1] * 0.9 && centred(&v, 24), "{r:?}");
+        // Undo: the page's own size and fit, its top at the view's.
+        sizes[24] = full;
+        v.relay(Arc::new(sizes), |p| p, VP, SCALE);
+        let r = shown(&v, 24);
+        assert!((v.zoom() - (VP[0] - 2.0 * GAP) / 2382.0).abs() < 0.01, "{}", v.zoom());
+        assert!((r.y0 - GAP).abs() < 1.0 && centred(&v, 24) && r.x0 >= 0.0, "{r:?}");
+    }
 }
