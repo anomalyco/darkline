@@ -36,6 +36,12 @@ protocol PdfDocument: AnyObject, Sendable {
     /// Calls `found` (on the calling thread) with the pages that have matches, in page order, a
     /// batch at a time (the pages searched since the last).
     func search(_ query: String, cancel: Cancel, found: ([SearchPage]) -> Void)
+    /// Page `page`'s 3D annotations (`/Subtype /3D`), in `/Annots` order: dictionaries only, no
+    /// model decoded, cheap enough to ask while scrolling.
+    func models3D(page: Int) -> [Model3DInfo]
+    /// Decode the 3D model at place `annotIndex` of `page` into a scene. Off the main thread: a
+    /// large model is tens of milliseconds.
+    func openScene3D(page: Int, annotIndex: Int, cancel: Cancel) throws -> Scene3D
 }
 
 /// How a file asks its spreads to be paired: two pages side by side, the first alone (a book's
@@ -69,6 +75,13 @@ final class Cancel: @unchecked Sendable {
 
 extension PdfDocument {
     func notes(page: Int) -> [PageNote] { notes(page: page, also: nil) }
+
+    /// A document without 3D annotations (every implementation but the core's).
+    func models3D(page: Int) -> [Model3DInfo] { [] }
+
+    func openScene3D(page: Int, annotIndex: Int, cancel: Cancel) throws -> Scene3D {
+        throw FfiError(READER_STATUS_UNSUPPORTED)
+    }
 
     func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel) -> RenderedImage? {
         render(page: page, scale: scale, rect: rect, cancel: cancel, annotations: true)

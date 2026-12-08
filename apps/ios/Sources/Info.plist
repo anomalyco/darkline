@@ -38,6 +38,12 @@
 			</array>
 		</dict>
 	</array>
+	<!-- ProMotion: without this an iPhone caps the app's whole frame rate (the 3D viewport's
+	     CAMetalLayer and its display link) at 60 Hz. It is spelled here, not as an
+	     INFOPLIST_KEY_* build setting, because the target has its own Info.plist and Xcode merges
+	     only its known INFOPLIST_KEY_* settings into one. The simulator caps at 60 either way. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<!-- The core encrypts PDFs with its own AES (and reads RC4), so App Store Connect asks for export compliance. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<true/>
