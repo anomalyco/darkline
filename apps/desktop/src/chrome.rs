@@ -569,11 +569,6 @@ pub fn page_menu_at(s: &mut App, x: f32, y: f32, _tx: &mut Tx) {
     open_page_menu(s, crate::own_menu::At::Point(x, y));
 }
 
-/// The selection's menu beside the text a finger selected (`own_menu::At::Beside`).
-pub fn selection_menu_beside(s: &mut App) {
-    open_page_menu(s, crate::own_menu::At::Beside);
-}
-
 /// The selection's menu from the keyboard (the menu key, Shift+F10): under its last line,
 /// scrolled into view.
 pub fn selection_menu(s: &mut App, _tx: &mut Tx) {

@@ -5,12 +5,10 @@ use reader_i18n::t;
 use crate::app::App;
 use crate::tab::{Tab, View};
 use crate::tiles::Shown;
-use reader_core::{Document, Granularity, Point, Rect, Selection, TextPos, TileKey, TileKind};
+use reader_core::{Granularity, Point, Rect, Selection, TileKey, TileKind};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Spring, WheelEvent, el};
-use rune::time::Instant;
 use rune_kit::Kit;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 /// The ground the pages sit on: a light grey under white paper in light, the frame's own dark
 /// around it in dark.
@@ -136,126 +134,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
         return e;
     }
     let e = crate::edit::markup::overlay(app, i, z, k, e);
-    let e = crate::edit::crop::overlay(app, i, z, k, e);
-    if grid { e } else { handles(app, v, doc, i, z, e) }
-}
-
-/// A finger's text selection: a handle at each end of it to drag, and while one is dragged,
-/// how it was taken.
-#[derive(Clone, Copy, Default)]
-pub struct Handles {
-    held: Option<Held>,
-}
-
-/// A handle under a finger: where its end of the selection was when it was taken (the middle
-/// of its line's edge, in the layout), and where the finger was in the window and the pages'
-/// scroll then. The end follows the finger from there, so it stays on the line over the knob.
-#[derive(Clone, Copy)]
-struct Held {
-    end: [f32; 2],
-    finger: [f32; 2],
-    scroll: [f32; 2],
-}
-
-/// A handle's knob across, and the room round it a finger can land in.
-const KNOB: f32 = 12.0;
-const HANDLE_ROOM: f32 = 44.0;
-
-/// The selection's lines on page `i`, in view points from the page's corner.
-fn selected_lines(sel: &Selection, doc: &Document, i: usize, z: f32) -> Vec<Rect> {
-    let Ok(tp) = doc.text_page(i) else { return Vec::new() };
-    let Some(range) = sel.page_range(i, tp.chars.len()) else { return Vec::new() };
-    tp.range_rects(range).iter().filter(|r| r.width() > 0.5).map(|r| scale_rect(r, z)).collect()
-}
-
-/// A finger's selection on page `i`: its handles, where it starts and where it ends, and what
-/// its menu opens beside (`own_menu::At::Beside`): its lines on the page it ends on, down to
-/// under the knobs. A mouse's selection has none of it.
-fn handles(app: &App, v: &View, doc: &Document, i: usize, z: f32, mut e: El) -> El {
-    let Some(sel) = v.selection.filter(|sel| app.handles.is_some() && !sel.is_empty()) else { return e };
-    let lines = selected_lines(&sel, doc, i, z);
-    let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return e };
-    let (a, b) = sel.range();
-    if i == b.page {
-        let all = lines.iter().fold(Rect::EMPTY, |all, r| Rect::new(all.x0.min(r.x0), all.y0.min(r.y0), all.x1.max(r.x1), all.y1.max(r.y1)));
-        e = e.child(el().key(crate::own_menu::BESIDE).absolute(all.x0, all.y0).size(all.width(), all.height() + KNOB + 4.0).a11y_hidden());
-        e = e.child(handle(true, last.x1, last.y0, last.y1));
-    }
-    if i == a.page {
-        e = e.child(handle(false, first.x0, first.y0, first.y1));
-    }
-    e
-}
-
-/// A handle at `x`, the edge of a line from `top` to `bottom`: a stem along the edge and a
-/// knob under it, in the selection's colour. A finger drags it from where it lands.
-fn handle(end: bool, x: f32, top: f32, bottom: f32) -> El {
-    let ink = crate::chrome::kit(false).c.bg_accent;
-    let (left, up) = (x - HANDLE_ROOM / 2.0, bottom + KNOB / 2.0 - HANDLE_ROOM / 2.0);
-    el().key(if end { "select-end" } else { "select-start" })
-        .absolute(left, up)
-        .size(HANDLE_ROOM, HANDLE_ROOM)
-        .a11y_hidden()
-        .child(el().absolute(x - 1.0 - left, top - up).size(2.0, bottom - top).fill(ink))
-        .child(el().absolute(x - KNOB / 2.0 - left, bottom - up).size(KNOB, KNOB).radius(KNOB / 2.0).fill(ink))
-        .on_drag(move |s: &mut App, d: &mut Drag, _: &mut rune::Tx| drag_handle(s, d, end))
-        .touch_drags_at_once()
-}
-
-/// `sel` as a handle holds it: its end (`end`, else its start) free to move by characters,
-/// the other staying where it is.
-fn held_by(sel: &Selection, end: bool) -> Selection {
-    let (a, b) = sel.range();
-    let (kept, moved) = if end { (a, b) } else { (b, a) };
-    Selection { anchor_start: kept, anchor_end: kept, focus: moved, granularity: Granularity::Char }
-}
-
-/// The held end goes to `to`, short of the end that stays: a handle never empties its selection.
-fn move_end(sel: &mut Selection, to: TextPos) {
-    if to != sel.anchor_start {
-        sel.focus = to;
-    }
-}
-
-/// A handle dragged: its end of the selection follows the finger, over lines and pages, the
-/// other end staying (past it, the two change places). The selection's menu is away while it
-/// is dragged, and back when it's let go.
-fn drag_handle(s: &mut App, d: &Drag, end: bool) {
-    let finger = d.window_point();
-    let Some(tab) = s.tab() else { return };
-    let (Some(doc), Some(sel)) = (tab.doc.clone(), tab.view.selection) else { return };
-    let (l, scroll) = (&tab.view.layout, tab.view.scroll);
-    match d.phase {
-        Phase::Down => {
-            let held = held_by(&sel, end);
-            let page = held.focus.page;
-            if page >= l.len() {
-                return;
-            }
-            let lines = selected_lines(&sel, &doc, page, l.zoom);
-            let Some(r) = (if end { lines.last() } else { lines.first() }) else { return };
-            let at = l.page_rect(page);
-            let at = [at.x0 + if end { r.x1 } else { r.x0 }, at.y0 + (r.y0 + r.y1) / 2.0];
-            s.handles = Some(Handles { held: Some(Held { end: at, finger, scroll }) });
-            if let Some(tab) = s.tab_mut() {
-                tab.view.selection = Some(held);
-            }
-            crate::own_menu::close_beside(s);
-        }
-        Phase::Move => {
-            let Some(h) = s.handles.and_then(|h| h.held) else { return };
-            let (p, pt) = l.to_page(Point::new(h.end[0] + finger[0] - h.finger[0] + scroll[0] - h.scroll[0], h.end[1] + finger[1] - h.finger[1] + scroll[1] - h.scroll[1]));
-            let Ok(tp) = doc.text_page(p) else { return };
-            let to = TextPos::new(p, tp.caret_at(pt));
-            if let Some(sel) = s.tab_mut().and_then(|t| t.view.selection.as_mut()) {
-                move_end(sel, to);
-            }
-        }
-        Phase::Up => {
-            s.handles = Some(Handles::default());
-            crate::chrome::selection_menu_beside(s);
-        }
-    }
+    crate::edit::crop::overlay(app, i, z, k, e)
 }
 
 /// A grid page's number under it, and its ring: the page holding the current search hit in the
@@ -293,14 +172,6 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 }
 
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
-    // A press on the pages puts away the menu beside a finger's selection (its tap lets the
-    // selection go, below; its scroll keeps it), and a mouse's press takes the handles.
-    if d.phase == Phase::Down {
-        crate::own_menu::close_beside(s);
-        if !d.touch() {
-            s.handles = None;
-        }
-    }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
     if crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
@@ -329,12 +200,6 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
         }
         crate::nav::jump(s, |s| crate::edit::pages::pick(s, p, mods));
     }
-    // A finger scrolls the pages where a mouse's drag selects their text. With a text mark on
-    // (Highlight, Underline, Strike-through) it marks what it is dragged over, as the mouse does.
-    let scrolls = d.touch() && !s.edit.mk.tool.marks();
-    if scrolls && finger(s, d, tx) {
-        return;
-    }
     let Ok(tp) = doc.text_page(p) else { return };
     let caret = tp.caret_at(pt);
     if s.trace {
@@ -359,11 +224,6 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
             }
         }
         Phase::Up => {
-            // A finger's tap, which began no selection of its own: what was selected lets go, as
-            // on a mouse's press.
-            if scrolls {
-                tab.view.selection = None;
-            }
             let click = tab.view.selection.is_none_or(|sel| sel.is_empty());
             if tab.view.selection.is_some_and(|sel| sel.is_empty()) {
                 tab.view.selection = None;
@@ -389,245 +249,6 @@ fn offer_primary(s: &App, tx: &mut rune::Tx) {
         return;
     }
     tx.offer_primary_selection(move |_: &App| doc.selection_text(&sel).unwrap_or_default());
-}
-
-/// The pages' speed falls to this share of itself every millisecond once a finger lets go of
-/// them: UIScrollView's normal deceleration, so a flick carries about as far as people expect.
-const COAST: f32 = 0.998;
-/// Under this speed, in points a second, a coast is over.
-const COAST_END: f32 = 30.0;
-/// Fastest coast a fling can start at, in points a second (matches Rune's own touch scroll cap:
-/// about 4,000 pt of travel at `COAST`), so a noisy burst never jumps the pages to an end.
-const MAX_SPEED: f32 = 8000.0;
-/// A finger that rested this long before it lifted put the pages down: no coast.
-const REST: Duration = Duration::from_millis(100);
-/// Rolling window over which release velocity is measured when the finger lifts.
-const WINDOW: Duration = Duration::from_millis(80);
-/// Minimum span between the window's oldest and newest sample, so coalesced or back-to-back
-/// batched moves never divide by a near-zero `dt`.
-const MIN_SPAN: f32 = 0.010;
-/// Moves closer than this belong to one coalesced batch (winit expands `getCoalescedEvents()`
-/// synchronously inside one callback, often within a single 0.1 ms browser timer tick).
-const MERGE_DT: Duration = Duration::from_millis(1);
-/// Minimum travel in points before an opposing move counts as a direction reversal rather than a
-/// slight roll as the finger lifts off the screen.
-const REVERSE_SLOP: f32 = 4.0;
-/// Inline capacity for recent `(time, position)` samples (about 200 ms at 120 Hz).
-const SAMPLES: usize = 24;
-
-/// A finger scrolling the pages, and the coast it leaves them on: the pages follow it both ways
-/// at once, and when it lifts while moving they go on at its speed and slow to a stop
-/// (`app::settle` steps it). The browser can't scroll them for us (the page is one canvas), and
-/// Rune's own touch scrolling is for its scroll views, which the pages aren't.
-#[derive(Clone, Copy, Debug)]
-pub struct Finger {
-    /// Where it is, in the pane's points; None once it has lifted.
-    at: Option<[f32; 2]>,
-    /// When the coast last stepped.
-    then: Instant,
-    /// Recent `(time, position)` samples while the finger is down, newest last.
-    samples: [(Instant, [f32; 2]); SAMPLES],
-    len: u8,
-    /// Last significant scroll delta (`by`), to reset the window on a direction reversal.
-    dir: [f32; 2],
-    /// The coast's speed in points a second.
-    speed: [f32; 2],
-    /// Sub-pixel travel carried between coast steps (`apply_scroll` snaps to whole device pixels).
-    rem: [f32; 2],
-    /// It has moved the pages: lifting it ends a scroll, not a tap.
-    scrolled: bool,
-}
-
-impl Finger {
-    pub fn down(at: [f32; 2], now: Instant) -> Self {
-        Self {
-            at: Some(at),
-            then: now,
-            samples: [(now, at); SAMPLES],
-            len: 1,
-            dir: [0.0; 2],
-            speed: [0.0; 2],
-            rem: [0.0; 2],
-            scrolled: false,
-        }
-    }
-
-    /// It moved to `to`: how far the pages scroll with it.
-    pub fn moved(&mut self, to: [f32; 2], now: Instant) -> [f32; 2] {
-        let Some(from) = self.at else { return [0.0; 2] };
-        let by = [from[0] - to[0], from[1] - to[1]];
-        self.at = Some(to);
-        if by != [0.0, 0.0] {
-            self.scrolled = true;
-        }
-        self.record(to, by, now);
-        by
-    }
-
-    fn record(&mut self, to: [f32; 2], by: [f32; 2], now: Instant) {
-        let last = self.samples[self.len as usize - 1];
-        if now < last.0 {
-            return;
-        }
-        if by[0].hypot(by[1]) >= REVERSE_SLOP {
-            if self.dir != [0.0, 0.0] && self.dir[0] * by[0] + self.dir[1] * by[1] < 0.0 {
-                self.samples[0] = last;
-                self.len = 1;
-            }
-            self.dir = by;
-        }
-        let n = self.len as usize;
-        if now.saturating_duration_since(self.samples[n - 1].0) < MERGE_DT {
-            self.samples[n - 1].1 = to;
-            return;
-        }
-        if n < SAMPLES {
-            self.samples[n] = (now, to);
-            self.len += 1;
-        } else {
-            self.samples.copy_within(1.., 0);
-            self.samples[SAMPLES - 1] = (now, to);
-        }
-    }
-
-    fn release_velocity(&self, now: Instant) -> [f32; 2] {
-        let n = self.len as usize;
-        if n < 2 {
-            return [0.0; 2];
-        }
-        let newest = self.samples[n - 1];
-        if now.saturating_duration_since(newest.0) > REST {
-            return [0.0; 2];
-        }
-        let mut oldest_idx = n - 1;
-        while oldest_idx > 0 && newest.0.saturating_duration_since(self.samples[oldest_idx - 1].0) <= WINDOW {
-            oldest_idx -= 1;
-        }
-        if oldest_idx == n - 1 {
-            // One slow interval between `WINDOW` and `REST` (a dropped frame right before lift).
-            if newest.0.saturating_duration_since(self.samples[n - 2].0) <= REST {
-                oldest_idx = n - 2;
-            } else {
-                return [0.0; 2];
-            }
-        }
-        let oldest = self.samples[oldest_idx];
-        let dt = newest.0.saturating_duration_since(oldest.0).as_secs_f32();
-        if dt < MIN_SPAN {
-            return [0.0; 2];
-        }
-        let v = [(oldest.1[0] - newest.1[0]) / dt, (oldest.1[1] - newest.1[1]) / dt];
-        let mag = v[0].hypot(v[1]);
-        if !mag.is_finite() || mag < COAST_END {
-            return [0.0; 2];
-        }
-        if mag > MAX_SPEED {
-            let k = MAX_SPEED / mag;
-            [v[0] * k, v[1] * k]
-        } else {
-            v
-        }
-    }
-
-    /// It lifted. True when the pages coast on.
-    pub fn lifted(&mut self, now: Instant) -> bool {
-        self.speed = if self.scrolled { self.release_velocity(now) } else { [0.0; 2] };
-        self.rem = [0.0; 2];
-        (self.at, self.then) = (None, now);
-        self.coasting()
-    }
-
-    pub fn coasting(&self) -> bool {
-        self.at.is_none() && self.speed[0].hypot(self.speed[1]) >= COAST_END
-    }
-
-    /// The coast's step to `now`: how far the pages scroll, or None when they are at rest (or
-    /// the finger is still down). Returns `Some([0.0, 0.0])` if called again in the same clock
-    /// tick (e.g. a same-frame follow-up `poll` right after lift) without losing momentum.
-    pub fn coast(&mut self, now: Instant) -> Option<[f32; 2]> {
-        if !self.coasting() {
-            return None;
-        }
-        // A frame that came late (a hidden tab) doesn't throw the pages.
-        let dt = now.saturating_duration_since(self.then).as_secs_f32().min(0.1);
-        if dt == 0.0 {
-            return Some([0.0, 0.0]);
-        }
-        self.then = now;
-        let by = [self.rem[0] + self.speed[0] * dt, self.rem[1] + self.speed[1] * dt];
-        let slower = COAST.powf(dt * 1000.0);
-        self.speed = [self.speed[0] * slower, self.speed[1] * slower];
-        self.rem = [0.0; 2];
-        Some(by)
-    }
-
-    /// Reconciles a coast step with what `pan` actually moved (snapped to whole device pixels,
-    /// clamped to `0..=max`): an axis at an end drops its speed; otherwise fractional rounding
-    /// stays for the next frame so short ticks (120 Hz or mid-frame wakes) never stop the coast.
-    pub fn after_pan(&mut self, asked: [f32; 2], moved: [f32; 2], at: [f32; 2], max: [f32; 2]) {
-        for a in 0..2 {
-            let hit_min = asked[a] < 0.0 && at[a] <= 0.0;
-            let hit_max = asked[a] > 0.0 && at[a] >= max[a];
-            if hit_min || hit_max {
-                self.speed[a] = 0.0;
-                self.rem[a] = 0.0;
-            } else {
-                self.rem[a] = asked[a] - moved[a];
-            }
-        }
-    }
-}
-
-/// A finger on the pages (`Finger`). True when the phase was the scroll's; false for the lift of
-/// a tap, which is a click and the caller's: it picks what is there or follows a link.
-fn finger(s: &mut App, d: &Drag, tx: &mut rune::Tx) -> bool {
-    // Each touch event's arrival time before Rune batches moves to rAF, not when the handler ran.
-    let at = tx.input_time().unwrap_or_else(Instant::now);
-    match d.phase {
-        // Down, it stops pages that were coasting. It may be a tap yet.
-        Phase::Down => s.finger = Some(Finger::down([d.x, d.y], at)),
-        Phase::Move => {
-            let Some(f) = &mut s.finger else { return true };
-            let by = f.moved([d.x, d.y], at);
-            if !s.pan(by[0], by[1]) {
-                tx.live_only();
-            }
-        }
-        Phase::Up => {
-            let Some(mut f) = s.finger.take() else { return true };
-            // Taken away (a long press, a second finger for a pinch): neither a tap nor a coast.
-            if d.cancelled() {
-                return true;
-            }
-            if !f.scrolled {
-                return false;
-            }
-            if f.lifted(at) {
-                f.then = Instant::now();
-                s.finger = Some(f);
-                tx.wake_after(Duration::ZERO);
-            }
-            tx.live_only();
-        }
-    }
-    true
-}
-
-/// A finger held on a word selects it (a long press, which Rune gives as a secondary press), so
-/// the menu that opens there is its selection's: Copy, Highlight and the rest. The selection
-/// has handles to drag (`handles`). False when there was no word under it.
-fn hold_selects(s: &mut App, x: f32, y: f32) -> bool {
-    let Some(tab) = s.tab_mut() else { return false };
-    let Some(doc) = tab.doc.clone() else { return false };
-    if tab.view.layout.len() == 0 || tab.view.layout.arrange.grid() {
-        return false;
-    }
-    let (p, pt) = hit(tab, x, y);
-    let Ok(tp) = doc.text_page(p) else { return false };
-    let Some(i) = tp.char_near(pt) else { return false };
-    tab.view.selection = Some(Selection::start(&tp, i, Granularity::Word));
-    s.handles = Some(Handles::default());
-    true
 }
 
 /// Hold Space and drag, or drag with the middle button: the pages follow the hand, as in
@@ -773,7 +394,6 @@ pub fn other_pane(app: &App, k: &Kit, dark: bool, side: usize) -> El {
 
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
-    s.finger = None;
     if e.mods.cmd {
                 s.pinch(-e.dy / 200.0, [e.x, e.y]);
                 tx.wake_after(std::time::Duration::from_millis(60));
@@ -792,7 +412,6 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
 }
 
 fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
-    s.finger = None;
     s.pinch(e.delta, [e.x, e.y]);
     if e.phase == GesturePhase::Ended && !e.wheel {
         s.commit_pinch();
@@ -858,10 +477,6 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             if crate::edit::markup::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
                 return;
             }
-            // A finger's word: its menu beside it, clear of the finger and the handles.
-            if p.touch() && hold_selects(s, p.x, p.y) {
-                return crate::chrome::selection_menu_beside(s);
-            }
             crate::chrome::page_menu_at(s, p.window_x, p.window_y, tx)
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| crate::split::route(s, side, |s| crate::nav::hover(s, p, tx)));
@@ -910,163 +525,4 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     }
     body = body.child(world);
     body
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A finger dragged up the screen at a steady 600 points a second, a move every 16 ms.
-    fn flick(rest: Duration) -> (Finger, f32, Instant) {
-        let start = Instant::now();
-        let mut f = Finger::down([100.0, 500.0], start);
-        let mut scrolled = 0.0;
-        for i in 1..=10u32 {
-            scrolled += f.moved([100.0, 500.0 - 9.6 * i as f32], start + Duration::from_millis(16 * u64::from(i)))[1];
-        }
-        let lift = start + Duration::from_millis(160) + rest;
-        f.lifted(lift);
-        (f, scrolled, lift)
-    }
-
-    /// The pages follow the finger point for point, and coast on the way it was going when it
-    /// lifts, ever slower, to a stop.
-    #[test]
-    fn a_flick_scrolls_with_the_finger_and_coasts_to_a_stop() {
-        let (mut f, scrolled, lift) = flick(Duration::ZERO);
-        assert!((scrolled - 96.0).abs() < 0.01, "{scrolled}");
-        let (mut coasted, mut last, mut steps) = (0.0, f32::MAX, 0);
-        while let Some(by) = f.coast(lift + Duration::from_millis(16 * (steps + 1))) {
-            assert_eq!(by[0], 0.0);
-            assert!(by[1] > 0.0 && by[1] < last, "step {steps}: {by:?} after {last}");
-            (coasted, last, steps) = (coasted + by[1], by[1], steps + 1);
-            assert!(steps < 600, "the coast never ends");
-        }
-        // 600 points a second at UIScrollView's rate carries about 300 points, in under 2 s.
-        assert!((200.0..400.0).contains(&coasted), "{coasted}");
-        assert!(steps > 30 && steps < 125, "{steps}");
-    }
-
-    /// A handle moves its own end of the selection and leaves the other: dragged out it grows
-    /// the selection, over lines and pages; dragged in it shrinks it, never to nothing; dragged
-    /// past the other end, the two change places.
-    #[test]
-    fn a_handle_moves_its_end_of_the_selection() {
-        let at = TextPos::new;
-        // A long press's word: characters 10..14 of page 0, the word its anchor.
-        let word = Selection { anchor_start: at(0, 10), anchor_end: at(0, 14), focus: at(0, 14), granularity: Granularity::Word };
-        // The end handle, out: along the line, to a later line, on to the next page.
-        let mut sel = held_by(&word, true);
-        assert_eq!(sel.range(), word.range());
-        for to in [at(0, 30), at(0, 200), at(1, 5)] {
-            move_end(&mut sel, to);
-            assert_eq!(sel.range(), (at(0, 10), to));
-        }
-        // Back in: it shrinks, by characters (inside the word it began as), and stops short of
-        // the start.
-        move_end(&mut sel, at(0, 12));
-        assert_eq!(sel.range(), (at(0, 10), at(0, 12)));
-        move_end(&mut sel, at(0, 10));
-        assert_eq!(sel.range(), (at(0, 10), at(0, 12)));
-        assert!(!sel.is_empty());
-        // Past the start: the selection lies the other way, from there to the start.
-        move_end(&mut sel, at(0, 3));
-        assert_eq!(sel.range(), (at(0, 3), at(0, 10)));
-        // The start handle moves the start, and the end stays.
-        let mut sel = held_by(&word, false);
-        assert_eq!(sel.range(), word.range());
-        move_end(&mut sel, at(0, 2));
-        assert_eq!(sel.range(), (at(0, 2), at(0, 14)));
-        move_end(&mut sel, at(0, 14));
-        assert_eq!(sel.range(), (at(0, 2), at(0, 14)));
-        move_end(&mut sel, at(0, 13));
-        assert_eq!(sel.range(), (at(0, 13), at(0, 14)));
-    }
-
-    /// A finger that stops before it lifts puts the pages down, and a tap moves nothing.
-    #[test]
-    fn a_rested_finger_and_a_tap_leave_no_coast() {
-        let (mut f, _, lift) = flick(Duration::from_millis(250));
-        assert_eq!(f.coast(lift + Duration::from_millis(16)), None);
-        let now = Instant::now();
-        let mut tap = Finger::down([10.0, 10.0], now);
-        assert!(!tap.lifted(now + Duration::from_millis(80)));
-        assert_eq!(tap.coast(now + Duration::from_millis(96)), None);
-    }
-
-    /// Coalesced moves inside a single 0.1 ms browser timer tick neither blow up the velocity to
-    /// jump straight to an end nor erase it; an extreme flick caps at `MAX_SPEED`, and a gesture
-    /// whose moves all land inside one tick does not coast.
-    #[test]
-    fn coalesced_moves_keep_true_velocity_and_cap_extremes() {
-        let start = Instant::now();
-        let mut f = Finger::down([100.0, 600.0], start);
-        // Six 16 ms frames, each delivering two coalesced samples 0.1 ms apart (~1500 pt/s total).
-        let mut y = 600.0;
-        for i in 1..=6u64 {
-            let frame = start + Duration::from_millis(i * 16);
-            y -= 12.0;
-            f.moved([100.0, y], frame);
-            y -= 12.0;
-            f.moved([100.0, y], frame + Duration::from_micros(100));
-        }
-        let lift = start + Duration::from_millis(98);
-        assert!(f.lifted(lift));
-        assert!((f.speed[1] - 1500.0).abs() < 15.0, "got {}", f.speed[1]);
-
-        // Unreasonably fast swipe is capped at MAX_SPEED.
-        let mut fast = Finger::down([100.0, 5000.0], start);
-        fast.moved([100.0, 4000.0], start + Duration::from_millis(16));
-        fast.moved([100.0, 2000.0], start + Duration::from_millis(32));
-        assert!(fast.lifted(start + Duration::from_millis(34)));
-        assert!((fast.speed[1] - MAX_SPEED).abs() < 0.01, "got {}", fast.speed[1]);
-
-        // All moves batched inside a single sub-ms burst: no coast.
-        let mut burst = Finger::down([100.0, 500.0], start);
-        burst.moved([100.0, 420.0], start + Duration::from_micros(100));
-        assert!(!burst.lifted(start + Duration::from_micros(200)));
-    }
-
-    /// A same-tick follow-up poll right after lift (`dt == 0`) or a short tick whose step snaps to
-    /// zero device pixels keeps coasting and carries the fraction; hitting an end stops it.
-    #[test]
-    fn same_tick_and_subpixel_steps_keep_coasting_until_end() {
-        let (mut f, _, lift) = flick(Duration::ZERO);
-        assert_eq!(f.coast(lift), Some([0.0, 0.0]));
-        assert!(f.coasting());
-
-        // Short 0.2 ms tick (~0.12 pt, snaps to 0 device px away from bounds): keeps remainder.
-        let tiny = f.coast(lift + Duration::from_micros(200)).unwrap();
-        assert!(tiny[1] > 0.0 && tiny[1] < 0.2, "{tiny:?}");
-        f.after_pan(tiny, [0.0, 0.0], [0.0, 200.0], [0.0, 1000.0]);
-        assert!(f.coasting());
-        assert!((f.rem[1] - tiny[1]).abs() < 1e-4);
-
-        // Reaching the bottom stops the vertical coast immediately.
-        let step = f.coast(lift + Duration::from_millis(16)).unwrap();
-        f.after_pan(step, [0.0, 1.0], [0.0, 1000.0], [0.0, 1000.0]);
-        assert!(!f.coasting());
-    }
-
-    /// Stationary moves before lift stop the coast, and reversing direction flings the new way.
-    #[test]
-    fn stationary_hold_stops_and_reversal_flings_final_direction() {
-        let start = Instant::now();
-        let mut held = Finger::down([100.0, 500.0], start);
-        held.moved([100.0, 400.0], start + Duration::from_millis(16));
-        for i in 2..=8u64 {
-            held.moved([100.0, 400.0], start + Duration::from_millis(i * 16));
-        }
-        assert!(!held.lifted(start + Duration::from_millis(130)));
-
-        let mut rev = Finger::down([100.0, 500.0], start);
-        for i in 1..=4u64 {
-            rev.moved([100.0, 500.0 - 20.0 * i as f32], start + Duration::from_millis(i * 16));
-        }
-        for i in 1..=3u64 {
-            rev.moved([100.0, 420.0 + 16.0 * i as f32], start + Duration::from_millis((4 + i) * 16));
-        }
-        assert!(rev.lifted(start + Duration::from_millis(114)));
-        assert!(rev.speed[1] < -900.0, "expected negative coast, got {}", rev.speed[1]);
-    }
 }

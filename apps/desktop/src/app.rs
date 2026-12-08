@@ -117,10 +117,6 @@ pub struct App {
     pub held: Option<(&'static crate::commands::Command, rune::Key)>,
     /// A hand pan (Space or the middle button) in progress: where the pointer was last.
     pub panning: Option<[f32; 2]>,
-    /// A finger scrolling the pages, or the coast it left them on (viewer.rs).
-    pub finger: Option<crate::viewer::Finger>,
-    /// The text selection is a finger's: it has a handle at each end (viewer.rs).
-    pub handles: Option<crate::viewer::Handles>,
     /// Two panes (split.rs), and the canvas they share: its size (`viewport` is the focused
     /// pane's) and where it is in the window.
     pub split: Option<crate::split::Split>,
@@ -342,8 +338,6 @@ pub fn init() -> App {
         space: None,
         held: None,
         panning: None,
-        finger: None,
-        handles: None,
         split: None,
         compare: None,
         canvas: [0.0, 0.0],
@@ -459,31 +453,6 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
             changed = true;
         } else if tab.view.flip_at.is_some() {
             tx.wake_after(Duration::from_millis(1600));
-        }
-    }
-    // Pages a finger let go of coast on, until they stop or reach an end.
-    if let Some(by) = s.finger.as_mut().and_then(|f| f.coast(rune::time::Instant::now())) {
-        if by != [0.0, 0.0] {
-            let from = s.tab().map(|t| t.view.scroll);
-            changed |= s.pan(by[0], by[1]);
-            if let (Some(from), Some(tab)) = (from, s.tab()) {
-                let scale = s.scale.max(1e-3);
-                let max = [
-                    ((tab.view.layout.width - s.viewport[0]).max(0.0) * scale).round() / scale,
-                    ((tab.view.layout.height - s.viewport[1]).max(0.0) * scale).round() / scale,
-                ];
-                let at = tab.view.scroll;
-                if let Some(f) = &mut s.finger {
-                    f.after_pan(by, [at[0] - from[0], at[1] - from[1]], at, max);
-                }
-            } else {
-                s.finger = None;
-            }
-        }
-        if s.finger.is_some_and(|f| f.coasting()) {
-            tx.wake_after(Duration::ZERO);
-        } else {
-            s.finger = None;
         }
     }
     if let Some(tab) = s.tabs.get(s.active)
