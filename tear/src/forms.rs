@@ -359,7 +359,7 @@ fn looks(doc: &EditDoc, at: &str) -> Result<(), Failure> {
             (Kind::List { .. }, Value::Choice(c)) => {
                 for w in &f.widgets {
                     let ap = normal_appearance(doc, w.annot);
-                    let marked = ap.as_ref().map_or(0, |b| b.windows(16).filter(|x| *x == b"0.6 0.75 0.95 rg").count());
+                    let marked = ap.as_ref().map_or(0, |b| b.windows(17).filter(|x| *x == b"0.72 0.82 0.95 rg").count());
                     if ap.is_some() || !c.is_empty() {
                         expect_eq!(&format!("{at}-list-appearance"), marked, c.len());
                     }
@@ -404,7 +404,15 @@ fn drawn(bytes: &[u8], at: &str) -> Result<(), Failure> {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(common::ok("render", doc.render(&RenderRequest::page(p, 2.0), &CancelToken::new()))?),
             };
-            let n = ink(page, w.rect);
+            // A check box or radio button draws its own frame in both states, so that a field is
+            // visible on its own; the mark in the middle of it is what says which state it is in.
+            let r = if matches!(f.kind, Kind::Check | Kind::Radio) {
+                let (dx, dy) = ((w.rect[2] - w.rect[0]) * 0.25, (w.rect[3] - w.rect[1]) * 0.25);
+                [w.rect[0] + dx, w.rect[1] + dy, w.rect[2] - dx, w.rect[3] - dy]
+            } else {
+                w.rect
+            };
+            let n = ink(page, r);
             if (n > 0) != want {
                 return Err(Failure::assert(format!("{at}-drawn"), format!("{} on page {p} with {:?} shows {n} dark pixels", key(&f, w), f.value)));
             }
