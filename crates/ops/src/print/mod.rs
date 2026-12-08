@@ -575,7 +575,7 @@ fn sound_icon(d: &mut EditDoc, ad: &Dict) -> Ref {
     form.set("Type", Obj::name(b"XObject"));
     form.set("Subtype", Obj::name(b"Form"));
     form.set("BBox", Obj::Array([0.0, 0.0, SOUND_ICON, SOUND_ICON].iter().map(|x| crate::edit::real(*x)).collect()));
-    d.add(Obj::Stream(Box::new(StreamObj { dict: form, data: crate::pdf::Data::Bytes(s.as_bytes().to_vec()) })))
+    d.add(Obj::Stream(Box::new(StreamObj { dict: form, data: crate::pdf::Data::Bytes(s.as_bytes().to_vec().into()) })))
 }
 
 /// Put `form` in the page's (copied) resources under a fresh name.
