@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 37
+    const val ABI = 38
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -30,6 +30,26 @@ object Native {
     const val IMAGE_JPEG = 1
     const val IMAGE_JP2 = 2
     const val IMAGE_PNG = 3
+    /** [pageMedia]'s kinds (READER_MEDIA_*): the annotation the bytes come from. */
+    const val MEDIA_SOUND = 1
+    const val MEDIA_MOVIE = 2
+    const val MEDIA_SCREEN = 3
+    const val MEDIA_RICH = 4
+    const val MEDIA_3D = 5
+    /** [pageMedia]'s flags (READER_MEDIA_*). */
+    const val MEDIA_EMBEDDED = 1
+    const val MEDIA_EXTERNAL = 2
+    const val MEDIA_HAS_POSTER = 4
+    const val MEDIA_HIDDEN = 8
+    const val MEDIA_HAS_VIDEO = 16
+    const val MEDIA_PLAYABLE = 32
+    const val MEDIA_NO_ZOOM = 64
+    const val MEDIA_NO_ROTATE = 128
+    /** [mediaStreamOpen]'s flags (READER_MEDIA_STREAM_*). */
+    const val MEDIA_STREAM_ZERO_COPY = 1
+    const val MEDIA_STREAM_SPILLED = 2
+    /** sizeof(ReaderMedia): the record [mediaItems] gives, checked once (Document.preload). */
+    const val MEDIA_RECORD = 72
     /** [editReplace]'s refusals' kinds (READER_REFUSED_*). */
     const val REFUSED_OTHER = 0
     const val REFUSED_LAYOUT = 1
@@ -153,6 +173,35 @@ object Native {
      * lists, figures, footnotes, images, chars.
      */
     external fun export(doc: Long, format: Int, fd: Int, cancel: Long, report: LongArray?): Int
+    /**
+     * Whether [page] has media, as a bit per kind (1 shl MEDIA_SOUND ... 1 shl MEDIA_3D; 0: none):
+     * the scroll path's question, reusing the page's media list (read once and kept) and allocating no records.
+     */
+    external fun pageMediaFlags(doc: Long, page: Int): Int
+    /** Page [page]'s media (dictionaries only, nothing decoded): a list for [mediaItems], [mediaStrings] and [mediaListFree]; 0: [lastStatus]. */
+    external fun pageMedia(doc: Long, page: Int): Long
+    /** ReaderMedia records, MEDIA_RECORD bytes each, valid until [mediaListFree]. */
+    external fun mediaItems(list: Long): ByteBuffer
+    /** The UTF-8 bytes the records' offsets are into, valid until [mediaListFree]. */
+    external fun mediaStrings(list: Long): ByteBuffer
+    external fun mediaListFree(list: Long)
+    /**
+     * Opens media [index] of [page] as a random-access stream over the core's bytes (a window into
+     * the file for an unfiltered clip, a bounded decode or a private spill file otherwise), filling
+     * [out] with [byte length, MEDIA_STREAM_* flags]; 0: [lastStatus]. Off the main thread.
+     */
+    external fun mediaStreamOpen(doc: Long, page: Int, index: Int, cancel: Long, out: LongArray): Long
+    /** The opened stream's MIME type, sniffed from its bytes. */
+    external fun mediaStreamMime(stream: Long): ByteBuffer
+    /** The opened stream's extension (no dot), sniffed from its bytes. */
+    external fun mediaStreamExt(stream: Long): ByteBuffer
+    /** Copies up to [len] bytes from [offset] into [buf] at [bufOffset]: the bytes read, or -1 ([lastStatus]). */
+    external fun mediaStreamReadAt(stream: Long, offset: Long, buf: ByteArray, bufOffset: Int, len: Int): Int
+    external fun mediaStreamFree(stream: Long)
+    /** Writes media [index] of [page] into [fd], the caller's own descriptor (duplicated here): [out] gets [bytes written]. */
+    external fun mediaWriteFd(doc: Long, page: Int, index: Int, fd: Int, cancel: Long, out: LongArray): Int
+    /** sizeof(ReaderMedia): 72, the one layout assumption the app makes. */
+    external fun mediaRecordSize(): Int
 
     // Editing (crates/ffi/src/edit.rs): a session per document. A change returns its status; then
     // editState fills [revision, pageCount, pagesMoved, canUndo, canRedo, unsaved, journaled], and

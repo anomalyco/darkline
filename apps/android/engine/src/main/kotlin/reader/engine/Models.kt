@@ -1,6 +1,8 @@
 package reader.engine
 
 import androidx.compose.runtime.Immutable
+import java.io.Closeable
+import reader.ffi.Native
 
 /** A page's shown size in points. */
 @Immutable
@@ -59,3 +61,52 @@ class PageNote(
 /** Where a note's marker goes (pixels from the page's top left at the zoom asked for), its side, and whether it's a markup's comment. */
 @Immutable
 class NoteMarker(val index: Int, val x: Float, val y: Float, val side: Float, val comment: Boolean)
+
+/**
+ * A page's media as the core lists it: a Sound clip, a Movie, a Screen rendition, a RichMedia asset
+ * or a 3D model. [index] is its place in the page's /Annots ([Document.openMediaStream] takes it),
+ * [rect] is page points from the top-left, [size] a length hint (0: unknown; the stream says it),
+ * and [title], [mime], [ext] and [uri] what the file declares (empty when none).
+ */
+@Immutable
+class PageMedia(
+    val index: Int, val kind: Int, val flags: Int, val tempPolicy: Int, val size: Long,
+    val rect: FloatArray, val title: String, val mime: String, val ext: String, val uri: String,
+) {
+    /** Its bytes are in the file: they can be streamed or written out. */
+    val embedded get() = flags and Native.MEDIA_EMBEDDED != 0
+    /** A path or URL the document names: reported, never opened, nothing to stream. */
+    val external get() = flags and Native.MEDIA_EXTERNAL != 0
+    val hasPoster get() = flags and Native.MEDIA_HAS_POSTER != 0
+    val hidden get() = flags and Native.MEDIA_HIDDEN != 0
+    /** A video container, not audio. */
+    val hasVideo get() = flags and Native.MEDIA_HAS_VIDEO != 0
+    /** The core can stream it ([Document.openMediaStream]). */
+    val playable get() = flags and Native.MEDIA_PLAYABLE != 0
+}
+
+/**
+ * A clip's bytes as a random-access stream over the core's own backing (a window into the PDF for
+ * an unfiltered clip, a bounded decode in RAM, or a private spill file): [size] bytes, the [mime]
+ * and [ext] sniffed from them, and [zeroCopy] when they are the file's own. Close it when the
+ * player is done; reads are serialised, so a player may read from its own thread.
+ */
+class MediaStream internal constructor(
+    private var handle: Long,
+    val size: Long,
+    val mime: String,
+    val ext: String,
+    val zeroCopy: Boolean,
+) : Closeable {
+    private val lock = Any()
+
+    /** Copies up to [len] bytes from [offset] into [buf] at [bufOffset]: the bytes read (0 at or past the end), or -1. */
+    fun readAt(offset: Long, buf: ByteArray, bufOffset: Int = 0, len: Int = buf.size - bufOffset): Int = synchronized(lock) {
+        if (handle == 0L) -1 else Native.mediaStreamReadAt(handle, offset, buf, bufOffset, len)
+    }
+
+    override fun close() = synchronized(lock) {
+        if (handle != 0L) Native.mediaStreamFree(handle)
+        handle = 0L
+    }
+}

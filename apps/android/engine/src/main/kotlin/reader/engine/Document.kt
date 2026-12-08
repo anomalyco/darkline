@@ -152,6 +152,70 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         }
     }
 
+    /**
+     * Whether [page] has media, as a bit per kind ([Native.MEDIA_SOUND] ... [Native.MEDIA_3D]; 0:
+     * none). Cheap: it reuses the page's media list, read once and kept, so the scroll path may ask.
+     */
+    fun mediaFlags(page: Int): Int = use(0) { Native.pageMediaFlags(it, page) }
+
+    /** Whether [page] has any media at all. */
+    fun hasMedia(page: Int): Boolean = mediaFlags(page) != 0
+
+    /**
+     * [page]'s media in /Annots order, one record a clip (a Sound, a Movie, a Screen rendition, a
+     * RichMedia asset or a 3D model). Reads dictionaries only: no clip is decoded.
+     */
+    fun media(page: Int): List<PageMedia> = use(emptyList()) { h ->
+        val l = Native.pageMedia(h, page)
+        if (l == 0L) return@use emptyList()
+        try {
+            val items = Native.mediaItems(l).order(ByteOrder.nativeOrder())
+            val strings = bytes(Native.mediaStrings(l))
+            List(items.capacity() / Native.MEDIA_RECORD) { i ->
+                val b = i * Native.MEDIA_RECORD
+                PageMedia(
+                    index = items.getInt(b), kind = items.getInt(b + 4), flags = items.getInt(b + 8),
+                    tempPolicy = items.getInt(b + 12), size = items.getLong(b + 16),
+                    rect = floatArrayOf(items.getFloat(b + 24), items.getFloat(b + 28), items.getFloat(b + 32), items.getFloat(b + 36)),
+                    title = String(strings, items.getInt(b + 40), items.getInt(b + 44), Charsets.UTF_8),
+                    ext = String(strings, items.getInt(b + 48), items.getInt(b + 52), Charsets.UTF_8),
+                    mime = String(strings, items.getInt(b + 56), items.getInt(b + 60), Charsets.UTF_8),
+                    uri = String(strings, items.getInt(b + 64), items.getInt(b + 68), Charsets.UTF_8),
+                )
+            }
+        } finally {
+            Native.mediaListFree(l)
+        }
+    }
+
+    /**
+     * Opens media [index] of [page] (a [PageMedia.index]) as a random-access stream over the core's
+     * bytes: a window into the file for an unfiltered clip, a decode or a private spill file
+     * otherwise. Null when it can't be opened ([Native.lastStatus]); close the stream when done.
+     */
+    fun openMediaStream(page: Int, index: Int, cancel: Cancel? = null): MediaStream? = use(null) { h ->
+        val out = LongArray(2)
+        val stream = Native.mediaStreamOpen(h, page, index, cancel?.handle ?: 0L, out)
+        if (stream == 0L) return@use null
+        val mime = Native.mediaStreamMime(stream)
+        val ext = Native.mediaStreamExt(stream)
+        MediaStream(
+            stream, out[0], String(bytes(mime), Charsets.UTF_8), String(bytes(ext), Charsets.UTF_8),
+            out[1] and Native.MEDIA_STREAM_ZERO_COPY.toLong() != 0L,
+        )
+    }
+
+    /**
+     * Writes media [index] of [page] into [fd], a descriptor open for writing on a new file (the
+     * caller's own: duplicated here, closed by the caller): the bytes written, or -1
+     * ([Native.lastStatus]). Off the main thread: the core decodes once, straight into the file.
+     */
+    fun writeMediaToFd(page: Int, index: Int, fd: Int, cancel: Cancel? = null): Long = use(-1L) { h ->
+        val out = LongArray(1)
+        if (Native.mediaWriteFd(h, page, index, fd, cancel?.handle ?: 0L, out) != OK) return@use -1L
+        out[0]
+    }
+
     fun text(page: Int): PageText = use(PageText(FloatArray(0), IntArray(0), IntArray(0))) { h ->
         val t = Native.textOpen(h, page)
         if (t == 0L) return@use PageText(FloatArray(0), IntArray(0), IntArray(0))
@@ -300,6 +364,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         /** Loads the core's library (its JNI_OnLoad registers the natives): off the main thread, early, so the first open doesn't wait for it. */
         fun preload() {
             Native.abiVersion()
+            check(Native.mediaRecordSize() == Native.MEDIA_RECORD) { "ReaderMedia is ${Native.mediaRecordSize()} bytes, the app reads ${Native.MEDIA_RECORD}" }
         }
 
         /** Bound the core's caches to about [bytes] (reader_set_memory_budget); before the first open. */
