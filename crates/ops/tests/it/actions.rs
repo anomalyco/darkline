@@ -2,12 +2,14 @@
 //! `/Next` chains (with their cycles), the encodings a script comes in, bounded stream decoding,
 //! the incremental save's object numbering, and undo/redo leaving the document whole.
 
+use crate::common::Tmp;
 use reader_core::action::{ActionOwner, ActionTrigger, DocumentAction, JsProbe};
 use reader_core::{Document, decode_js_bytes, decode_text_raw};
 use reader_ops::Bytes;
 use reader_ops::action::document_actions;
-use reader_ops::edit::{self, Pick, SaveOptions};
+use reader_ops::edit::{self, Op, Pick, SaveMode, SaveOptions};
 use reader_ops::pdf::{Data, Dict, Obj, Ref, Source, StreamObj};
+use reader_ops::print::{self, PrintOptions};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -74,6 +76,31 @@ fn scripted() -> Vec<u8> {
     o[20] = Some(b"<< /Title (Item) /A 22 0 R >>".to_vec());
     o[21] = Some(action("outline"));
     o[22] = Some(action("willclose"));
+    build(&o, None)
+}
+
+/// Two pages whose catalog, page and form carry every kind of script a rewrite must keep: a name
+/// tree whose value is an action with a /JS stream, an open action into page 2, a will-close
+/// action, a calculation order and /SigFlags, a certification, and a page action whose
+/// destination is page 2.
+fn scripted_pages() -> Vec<u8> {
+    let mut o: Vec<Option<Vec<u8>>> = vec![None; 12];
+    o[0] = Some(b"<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [(named) 5 0 R] >> >> /OpenAction 6 0 R /AA << /WC 7 0 R >> /AcroForm 8 0 R /Perms << /DocMDP 12 0 R >> >>".to_vec());
+    o[1] = Some(b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec());
+    o[2] = Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [9 0 R] /AA << /O << /S /GoTo /D [4 0 R /Fit] >> >> >>".to_vec());
+    o[3] = Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [10 0 R] >>".to_vec());
+    o[4] = Some(b"<< /S /JavaScript /JS 11 0 R >>".to_vec());
+    o[5] = Some(b"<< /S /GoTo /D [4 0 R /Fit] >>".to_vec());
+    o[6] = Some(action("wc()"));
+    o[7] = Some(b"<< /Fields [9 0 R 10 0 R] /CO [10 0 R 9 0 R] /SigFlags 1 >>".to_vec());
+    o[8] = Some(b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (one) /Rect [10 10 50 50] /P 3 0 R >>".to_vec());
+    o[9] = Some(b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (two) /Rect [10 10 50 50] /P 4 0 R >>".to_vec());
+    let js = b"named()";
+    let mut s = format!("<< /Length {} >>\nstream\n", js.len()).into_bytes();
+    s.extend_from_slice(js);
+    s.extend_from_slice(b"\nendstream");
+    o[10] = Some(s);
+    o[11] = Some(b"<< /Type /Sig /Filter /Adobe.PPKLite /Contents <00> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 2 /V /1.2 >> >>] >>".to_vec());
     build(&o, None)
 }
 
@@ -211,6 +238,78 @@ fn undo_and_redo_keep_the_document_whole() {
     assert!(!d.can_undo());
 }
 
+/// A non-sanitizing full rewrite keeps the scripts and the form's calculation order, remapping
+/// every reference they hold; a page left out of a destination is clamped, never cut out of the
+/// array; print still strips everything interactive.
+fn a_rewrite_keeps_scripts_and_print_strips_them() {
+    let tmp = Tmp::new("actions-rewrite-keeps-scripts");
+    let mut d = open(&scripted_pages());
+    let path = tmp.path("rewritten.pdf");
+    d.save(&path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }).unwrap();
+    let r = open(&std::fs::read(&path).unwrap());
+    let a = document_actions(&r);
+    assert_eq!(a.names, vec![("named".to_string(), "named()".to_string())], "the name tree, its action and /JS stream renamed with it");
+    assert_eq!(a.open_action.as_ref().map(|c| c.action.clone()), Some(DocumentAction::GoTo(reader_core::LinkTarget::Page { page: 1, top: None })));
+    assert!(scripts_include(&r, ActionOwner::Catalog, ActionTrigger::DocWillClose, "wc()"));
+    let cat = r.catalog().unwrap();
+    let af = r.dget(&cat, b"AcroForm").and_then(|o| o.as_dict().cloned()).expect("the form");
+    assert_eq!(af.get(b"SigFlags").and_then(|s| r.resolve(s).as_f64()), Some(1.0));
+    let co = r.dget(&af, b"CO").and_then(|o| o.as_array().cloned()).expect("/CO");
+    assert_eq!(co.len(), 2, "the calculation order kept");
+    assert!(co.iter().all(|f| r.get_dict(f.as_ref().unwrap()).unwrap().has(b"T")));
+    let perms = r.dget(&cat, b"Perms").and_then(|o| o.as_dict().cloned()).expect("the certification");
+    let mdp = r.dget(&perms, b"DocMDP").and_then(|o| o.as_dict().cloned()).expect("/DocMDP");
+    assert_eq!(mdp.name(b"Type"), Some(b"Sig".as_slice()));
+
+    // Page 2 left out: the open action into it goes; the kept page's /AA destination is clamped
+    // to the page that stayed, so its array keeps its shape and still parses.
+    d.apply(Op::SetPages { picks: vec![Pick { source: 0, page: 0, rotate: 0 }], options: Default::default() }).unwrap();
+    let path = tmp.path("subset.pdf");
+    d.save(&path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }).unwrap();
+    let sub = open(&std::fs::read(&path).unwrap());
+    let a = document_actions(&sub);
+    assert!(a.open_action.is_none(), "an open action into a page left out goes with it");
+    assert_eq!(a.names.len(), 1, "the scripts stay");
+    assert!(scripts_include(&sub, ActionOwner::Catalog, ActionTrigger::DocWillClose, "wc()"));
+    let page = sub.page(0).unwrap();
+    let aa = sub.key(page, b"AA").and_then(|o| sub.resolve(&o).as_dict().cloned()).expect("the page's /AA");
+    let chain = reader_ops::action::action_chain(&sub, aa.get(b"O").unwrap()).expect("the destination kept its page entry");
+    assert_eq!(chain.action, DocumentAction::GoTo(reader_core::LinkTarget::Page { page: 0, top: None }), "clamped to the page kept, not shifted");
+    let cat = sub.catalog().unwrap();
+    let af = sub.dget(&cat, b"AcroForm").and_then(|o| o.as_dict().cloned()).expect("the form");
+    let fields = sub.dget(&af, b"Fields").and_then(|o| o.as_array().cloned()).expect("the fields");
+    assert_eq!(fields.len(), 1, "the field on the page left out went");
+    let co = sub.dget(&af, b"CO").and_then(|o| o.as_array().cloned()).expect("/CO");
+    assert_eq!(co.len(), 1, "its calculation order entry went with it");
+    assert_eq!(co[0].as_ref(), fields[0].as_ref());
+
+    // Page 2 alone: the open action into it comes along, its page remapped to the one there is.
+    let mut d = open(&scripted_pages());
+    d.apply(Op::SetPages { picks: vec![Pick { source: 0, page: 1, rotate: 0 }], options: Default::default() }).unwrap();
+    let path = tmp.path("page2.pdf");
+    d.save(&path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }).unwrap();
+    let two = open(&std::fs::read(&path).unwrap());
+    let a = document_actions(&two);
+    assert_eq!(a.open_action.as_ref().map(|c| c.action.clone()), Some(DocumentAction::GoTo(reader_core::LinkTarget::Page { page: 0, top: None })));
+    assert_eq!(a.names.len(), 1, "the scripts stay");
+    let cat = two.catalog().unwrap();
+    let af = two.dget(&cat, b"AcroForm").and_then(|o| o.as_dict().cloned()).expect("the form");
+    let fields = two.dget(&af, b"Fields").and_then(|o| o.as_array().cloned()).expect("the fields");
+    let co = two.dget(&af, b"CO").and_then(|o| o.as_array().cloned()).expect("/CO");
+    assert_eq!((fields.len(), co.len()), (1, 1));
+    assert_eq!(co[0].as_ref(), fields[0].as_ref());
+
+    // A print job is stripped: its catalog holds no names, open action or additional actions, on
+    // the pages either.
+    let job = tmp.path("job.pdf");
+    print::print_document(&open(&scripted_pages()), &PrintOptions::all(2), &job).unwrap();
+    let bytes = std::fs::read(&job).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"/JavaScript"), "the print job kept a script");
+    let p = open(&bytes);
+    let pa = document_actions(&p);
+    assert!(pa.names.is_empty() && pa.open_action.is_none() && pa.scripts.is_empty(), "{pa:?}");
+}
+
 fn js_probe_sees_the_catalog() {
     let plain = Document::from_bytes(tiny(1), None).unwrap();
     assert!(plain.js_probe().is_empty());
@@ -248,6 +347,7 @@ fn actions_parse_scripts_and_encodings() {
         ("bounded_streams", bounded_streams),
         ("a_stale_size_does_not_shadow_objects", a_stale_size_does_not_shadow_objects),
         ("undo_and_redo_keep_the_document_whole", undo_and_redo_keep_the_document_whole),
+        ("a_rewrite_keeps_scripts_and_print_strips_them", a_rewrite_keeps_scripts_and_print_strips_them),
         ("js_probe_sees_the_catalog", js_probe_sees_the_catalog),
     ];
     for (name, case) in cases {

@@ -12,6 +12,11 @@ use std::collections::{HashMap, HashSet};
 pub struct Plan {
     pub objs: HashMap<Ref, Obj>,
     pub drop: HashSet<Ref>,
+    /// Every source page: a destination into one left out is clamped to `clamp`, never dropped
+    /// from its array (which would shift the entries after it).
+    pub pages: HashSet<Ref>,
+    /// An output page, for destinations into pages left out.
+    pub clamp: Option<Ref>,
     pub root: Ref,
     pub info: Option<Ref>,
     pub warnings: Vec<String>,
@@ -213,6 +218,24 @@ fn field_has(d: &EditDoc, r: Ref, kept: &HashSet<Ref>, depth: usize) -> bool {
     }
 }
 
+/// The field `o` names and the fields under it, for keeping a calculation-order entry only
+/// while its field is still in the rewritten document.
+fn field_refs(d: &EditDoc, o: &Obj, out: &mut HashSet<Ref>, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    let Some(r) = o.as_ref() else { return };
+    if !out.insert(r) {
+        return;
+    }
+    let Some(f) = d.get_dict(r) else { return };
+    if let Some(Obj::Array(k)) = d.dget(&f, b"Kids") {
+        for x in k {
+            field_refs(d, &x, out, depth + 1);
+        }
+    }
+}
+
 #[allow(clippy::needless_range_loop)]
 pub fn plan(d: &EditDoc) -> Result<Plan> {
     let picks: Vec<Pick> = d.picks();
@@ -382,6 +405,8 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     if dup_widgets {
         warnings.push("form fields on duplicated pages appear on the first copy only".into());
     }
+    // A destination into a page left out points here, its array otherwise intact.
+    let clamp = kids.first().and_then(|o| o.as_ref());
     let mut pages = Dict::new();
     pages.set("Type", Obj::name(b"Pages"));
     pages.set("Count", Obj::Int(kids.len() as i64));
@@ -432,16 +457,20 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         let mut form = Dict::new();
         let mut names = HashSet::new();
         let mut xfa = false;
+        let mut calc: Vec<Obj> = Vec::new();
         for s in 0..d.sources.len() {
             let Some(Obj::Dict(af)) = d.dget(&cats[s], b"AcroForm") else { continue };
             xfa |= af.has(b"XFA");
             let kept: HashSet<Ref> = c.srcs[s].annot_page.iter().filter(|(_, p)| c.srcs[s].kept.contains(p)).map(|(a, _)| *a).collect();
-            for k in [b"DR".as_slice(), b"DA", b"Q", b"NeedAppearances"] {
+            for k in [b"DR".as_slice(), b"DA", b"Q", b"NeedAppearances", b"AA", b"SigFlags"] {
                 if !form.has(k)
                     && let Some(v) = af.get(k)
                 {
                     form.set(k, v.clone());
                 }
+            }
+            if let Some(Obj::Array(order)) = d.dget(&af, b"CO") {
+                calc.extend(order);
             }
             let top_fields: Vec<Ref> = d.dget(&af, b"Fields").and_then(|f| f.as_array().cloned()).unwrap_or_default().iter().filter_map(|x| x.as_ref()).collect();
             for f in top_fields {
@@ -474,6 +503,17 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             warnings.push("XFA form data is not carried over; the AcroForm fields are".into());
         }
         if !fields.is_empty() {
+            // The calculation order keeps only fields still in the output (a field whose pages
+            // went is gone; pointing at it would leave a dangling reference).
+            let mut included = HashSet::new();
+            for f in &fields {
+                field_refs(d, f, &mut included, 0);
+            }
+            let mut seen = HashSet::new();
+            calc.retain(|f| f.as_ref().is_some_and(|r| included.contains(&r) && seen.insert(r)));
+            if !calc.is_empty() {
+                form.set("CO", Obj::Array(calc));
+            }
             form.set("Fields", Obj::Array(fields));
             catalog.set("AcroForm", Obj::Dict(form));
         }
@@ -589,6 +629,17 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     if let Some(action) = cats[m].get(b"OpenAction").and_then(|o| remap_open_action(&mut c, m, o, &out_of)) {
         catalog.set("OpenAction", action);
     }
+    // The catalog's document-level scripts (will close, save, print...): carried as stored, so
+    // every action and stream they name is reachable from the new catalog and renumbered by the
+    // writer (`FullMap`), as a destination's page is clamped when that page went.
+    if let Some(Obj::Dict(aa)) = d.dget(&cats[m], b"AA") {
+        catalog.set("AA", Obj::Dict(aa));
+    }
+    // A certification is part of the document's identity; a rewrite keeps it as stored (whether
+    // an edit leaves it valid is the signer's call, as with form filling).
+    if let Some(perms) = cats[m].get(b"Perms") {
+        catalog.set("Perms", perms.clone());
+    }
 
     // Named destinations, their pages remapped, kept beside the embedded files.
     let mut dest_entries: Vec<(Vec<u8>, Obj)> = Vec::new();
@@ -611,7 +662,27 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         }
     }
 
-    if !embedded.is_empty() || !dest_entries.is_empty() {
+    // The scripts a document registers by name: the same entries, in the same order, from every
+    // source (a name two sources use is kept with a suffix so neither script is lost). Their
+    // actions stay as stored; the writer renumbers every action and stream they name.
+    let mut scripts: Vec<(Vec<u8>, Obj)> = Vec::new();
+    for cat in &cats {
+        let Some(Obj::Dict(n)) = d.dget(cat, b"Names") else { continue };
+        let Some(tree) = n.get(b"JavaScript") else { continue };
+        let mut v = Vec::new();
+        c.name_tree(tree, &mut v);
+        for (k, val) in v {
+            let mut key = k.clone();
+            let mut i = 2;
+            while scripts.iter().any(|(e, _)| *e == key) {
+                key = [k.as_slice(), format!(" ({i})").as_bytes()].concat();
+                i += 1;
+            }
+            scripts.push((key, val));
+        }
+    }
+
+    if !embedded.is_empty() || !dest_entries.is_empty() || !scripts.is_empty() {
         let mut names = Dict::new();
         if !embedded.is_empty() {
             let root = crate::pdf::trees::build_name_tree(embedded, &mut |o| c.add(o));
@@ -620,6 +691,10 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         if !dest_entries.is_empty() {
             let root = crate::pdf::trees::build_name_tree(dest_entries, &mut |o| c.add(o));
             names.set("Dests", root);
+        }
+        if !scripts.is_empty() {
+            let root = crate::pdf::trees::build_name_tree(scripts, &mut |o| c.add(o));
+            names.set("JavaScript", root);
         }
         catalog.set("Names", Obj::Dict(names));
     }
@@ -638,8 +713,9 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         catalog.set("PageMode", Obj::name(mode));
     }
     let info = if m == 0 { d.info_ref() } else { d.sources[m].trailer.info };
+    let all_pages = c.srcs.iter().flat_map(|s| s.all.iter().copied()).collect();
     let root = c.add(Obj::Dict(catalog));
-    Ok(Plan { objs: c.objs, drop, root, info, warnings })
+    Ok(Plan { objs: c.objs, drop, pages: all_pages, clamp, root, info, warnings })
 }
 
 /// A run of output pages with one label: where it starts, its style and prefix, its first

@@ -2,8 +2,8 @@
 //!
 //! - Page operations ([`Op::SetPages`]) pick, reorder, duplicate and combine pages of one or more
 //!   documents; saving writes only the objects the kept pages reach and carries the outline,
-//!   links, form fields, layers, attachments, named destinations, page labels and the open
-//!   action across.
+//!   links, form fields, layers, attachments, named destinations, page labels, scripts, document
+//!   actions and the open action across.
 //! - Object operations (rotate, crop, metadata, stamp, redact, replace images) change a few
 //!   objects; an incremental save appends just those.
 //! - Authoring ([`Op::InsertBlank`], [`Op::Draw`], [`Op::AddText`], [`Op::AddImage`]): blank

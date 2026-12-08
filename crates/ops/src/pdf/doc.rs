@@ -1003,9 +1003,11 @@ impl EditDoc {
         if let Some(p) = &plan {
             report.warnings = p.warnings.clone();
         }
-        let (extra, drop, root, info) = match &plan {
-            Some(p) => (&p.objs, &p.drop, p.root, p.info),
-            None => (&HashMap::new() as &HashMap<Ref, Obj>, &HashSet::new() as &HashSet<Ref>, self.root().ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "no catalog"))?, self.info_ref()),
+        let none_objs: HashMap<Ref, Obj> = HashMap::new();
+        let none_refs: HashSet<Ref> = HashSet::new();
+        let (extra, drop, pages, clamp, root, info) = match &plan {
+            Some(p) => (&p.objs, &p.drop, &p.pages, p.clamp, p.root, p.info),
+            None => (&none_objs, &none_refs, &none_refs, None, self.root().ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "no catalog"))?, self.info_ref()),
         };
         let fetch = |r: Ref| -> Option<Obj> { extra.get(&r).cloned().or_else(|| self.get(r)) };
         let base = self.sources.first();
@@ -1040,7 +1042,7 @@ impl EditDoc {
         wr.object_streams = packing;
         wr.level = o.compress.as_ref().map_or(6, |c| c.level.clamp(1, 9));
         wr.header(&version).map_err(io)?;
-        let mut m = FullMap { map: HashMap::new(), queue: VecDeque::new(), next: 1, drop, dupes: &dupes };
+        let mut m = FullMap { map: HashMap::new(), queue: VecDeque::new(), next: 1, drop, pages, clamp, dupes: &dupes };
         let root_n = m.map(root).expect("root");
         let info_n = info.and_then(|i| m.map(i));
         let mut written = 0usize;
@@ -1387,15 +1389,25 @@ struct FullMap<'a> {
     queue: VecDeque<Ref>,
     next: u32,
     drop: &'a HashSet<Ref>,
+    /// Every source page: one left out is clamped rather than dropped from an array.
+    pages: &'a HashSet<Ref>,
+    clamp: Option<Ref>,
     dupes: &'a HashMap<Ref, Ref>,
 }
 
 impl RefMap for FullMap<'_> {
     fn map(&mut self, r: Ref) -> Option<(u32, u16)> {
-        if self.drop.contains(&r) {
-            return None;
-        }
-        let r = *self.dupes.get(&r).unwrap_or(&r);
+        let r = if self.drop.contains(&r) {
+            // A destination into a page left out points at `clamp`: dropping the reference would
+            // shift the array after it (`[page /Fit]` written as `[/Fit]`), which no reader can
+            // follow. Other left-out objects (annotations, fields) go as they are.
+            if !self.pages.contains(&r) {
+                return None;
+            }
+            self.clamp?
+        } else {
+            *self.dupes.get(&r).unwrap_or(&r)
+        };
         if let Some(&n) = self.map.get(&r) {
             return Some((n, 0));
         }
