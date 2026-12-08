@@ -143,8 +143,8 @@ fn encrypted(s: &App) -> bool {
 /// A document item picked from a menu (File and Edit, the thumbnails').
 pub fn pick(s: &mut App, id: &str, tx: &mut Tx) {
     match id {
-        "stamp" => super::stamps::open(s, super::stamps::Kind::Stamp),
-        "number" => super::stamps::open(s, super::stamps::Kind::Number),
+        "stamp" => super::stamps::open(s, super::stamps::Kind::Stamp, tx),
+        "number" => super::stamps::open(s, super::stamps::Kind::Number, tx),
         "properties" => open(s, Which::Properties, tx),
         "reduce" => open(s, Which::Reduce, tx),
         "encrypt" => open(s, Which::Encrypt, tx),

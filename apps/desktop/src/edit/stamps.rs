@@ -114,7 +114,7 @@ pub fn format_open(s: &App) -> bool {
     s.edit.st.format_open
 }
 
-pub fn open(s: &mut App, kind: Kind) {
+pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
     if s.tab().is_none_or(|t| t.doc.is_none()) || super::editor(s).is_none() {
         return;
     }
@@ -141,6 +141,13 @@ pub fn open(s: &mut App, kind: Kind) {
     st.error = None;
     st.pressed = false;
     st.preview = None;
+    // The words come selected in their field, so typing replaces them (the default
+    // "CONFIDENTIAL", or the last ones used) rather than adding to them.
+    if kind == Kind::Stamp {
+        let n = st.text.text.len();
+        st.text.set_selection(0, n);
+        tx.focus_when_shown("stamp-text", false);
+    }
     let (jobs, rx) = worker();
     st.jobs = Some(jobs);
     st.rx = Some(rx);

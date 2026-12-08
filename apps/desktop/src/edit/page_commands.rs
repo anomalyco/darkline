@@ -77,8 +77,8 @@ pub static ALL: &[PageCommand] = &[
     PageCommand { id: "insert", scope: Scope::Gap, icon: &crate::tools::INSERT, title: |_| t::insert_file().into(), bar: None, applies: always, group: 4, danger: false, run: Run::At(super::insert_dialog_at) },
     PageCommand { id: "scan", scope: Scope::Gap, icon: &crate::scan::SCANNER, title: |_| t::insert_scanner().into(), bar: None, applies: always, group: 4, danger: false, run: Run::At(crate::scan::insert_at) },
     PageCommand { id: "crop", scope: Scope::Document, icon: &super::crop::ICON, title: |_| t::crop().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(super::crop::open) },
-    PageCommand { id: "stamp", scope: Scope::Document, icon: &crate::tools::STAMP, title: |_| t::stamp().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(|s, _| super::stamps::open(s, super::stamps::Kind::Stamp)) },
-    PageCommand { id: "number", scope: Scope::Document, icon: &crate::tools::NUMBER, title: |_| t::number_pages().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(|s, _| super::stamps::open(s, super::stamps::Kind::Number)) },
+    PageCommand { id: "stamp", scope: Scope::Document, icon: &crate::tools::STAMP, title: |_| t::stamp().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(|s, tx| super::stamps::open(s, super::stamps::Kind::Stamp, tx)) },
+    PageCommand { id: "number", scope: Scope::Document, icon: &crate::tools::NUMBER, title: |_| t::number_pages().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(|s, tx| super::stamps::open(s, super::stamps::Kind::Number, tx)) },
 ];
 
 impl PageCommand {
