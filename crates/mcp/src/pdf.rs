@@ -1538,9 +1538,10 @@ impl Run<'_> {
     /// Each match's text replaced as the person's own editing would: in a block the app edits as a
     /// paragraph, the paragraph set anew with it (`EditBlock`, reflowed and checked as typing it
     /// is); elsewhere in its run (`EditText`: the run's glyphs kept but the changed ones), unless
-    /// the text after it on the line is another run, which a different length would leave a gap
-    /// before or run into. A block's or a run's matches are one edit, made from the page's foot
-    /// up, so an edit pushing text down never moves a match still to come.
+    /// another run continues its words on the line, which a different length would leave a gap
+    /// before or run into, or the new text would reach a run further along the line. A block's or
+    /// a run's matches are one edit, made from the page's foot up, so an edit pushing text down
+    /// never moves a match still to come.
     fn replace(&mut self) -> Result<Value, String> {
         let with = self.str("with").ok_or("replace needs with: the text each match becomes")?.chars().take(4000).collect::<String>();
         let view = self.view()?;

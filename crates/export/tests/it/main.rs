@@ -3,3 +3,6 @@
 mod columns;
 mod footnotes;
 mod furniture;
+// Replace's own tests need the `edit` feature (the app's, the phones' and the agents' builds).
+#[cfg(feature = "edit")]
+mod replace_all;

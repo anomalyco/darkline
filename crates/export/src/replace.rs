@@ -4,11 +4,11 @@
 //!
 //! In a block edited as a paragraph, the paragraph is set anew with its matches replaced
 //! (`Op::EditBlock`, reflowed and checked as typing it is); elsewhere a match is replaced in its run
-//! (`Op::EditText`: the run's glyphs kept but the changed ones), unless the text after it on the
-//! line is another run, which a different length would leave a gap before or run into. A block's
-//! or a run's matches are one edit, made from the page's foot up, so an edit pushing text down
-//! never moves a match still to come. A match that can't be replaced cleanly is refused, saying
-//! why, with its kind.
+//! (`Op::EditText`: the run's glyphs kept but the changed ones), unless another run continues its
+//! words on the line, which a different length would leave a gap before or run into, or the new
+//! text would reach a run further along the line. A block's or a run's matches are one edit, made
+//! from the page's foot up, so an edit pushing text down never moves a match still to come. A match
+//! that can't be replaced cleanly is refused, saying why, with its kind.
 
 use crate::{Pass, text_blocks};
 use reader_core::{CancelToken, Document, Result, TextPage};
@@ -32,7 +32,7 @@ pub struct Match {
 /// Why a match wasn't replaced, in kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Its line would change: another run follows it there.
+    /// Its line would change: a run continues its words, or the new text would reach one.
     Layout,
     /// It runs over more than one line.
     Lines,
@@ -179,9 +179,6 @@ fn in_runs(d: &mut EditDoc, page: usize, list: &[Named], with: &str) -> Vec<Edit
     let mut refused = Vec::new();
     for (i, h, t) in list {
         match run_of(&runs, &h.rects, t, dir) {
-            Ok((run, _)) if t.chars().count() != with.chars().count() && followed(&runs, run, dir) => {
-                refused.push(Refusal { index: *i, kind: Refused::Layout, reason: "the text after it on its line is another run, which a different length would leave a gap before or run into; this line is edited a run at a time (content edit_text)".to_string() });
-            }
             Ok((run, at)) => {
                 let e = edits.entry(run.index).or_insert_with(|| (run.text.clone(), Vec::new()));
                 if !e.1.iter().any(|(a, b, _)| at < *b && at + t.len() > *a) {
@@ -194,9 +191,18 @@ fn in_runs(d: &mut EditDoc, page: usize, list: &[Named], with: &str) -> Vec<Edit
     let mut out = vec![(0, refused, None)];
     for (index, (old, mut ranges)) in edits.into_iter().rev() {
         ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
+        let old_len = old.chars().count();
         let mut new = old;
         for (a, b, _) in &ranges {
             new.replace_range(*a..*b, with);
+        }
+        // A run's matches are one edit: where what it would say can't keep the line as it is,
+        // none of them is replaced.
+        if let Some(run) = runs.iter().find(|r| r.index == index)
+            && let Some(why) = breaks(&runs, run, old_len, new.chars().count(), dir)
+        {
+            out.push((0, ranges.into_iter().map(|(_, _, i)| Refusal { index: i, kind: Refused::Layout, reason: why.to_string() }).collect(), None));
+            continue;
         }
         match d.apply(Op::EditText { page, index, text: new }) {
             Ok(OpResult::Text(s)) => out.push((ranges.len(), Vec::new(), Some(s))),
@@ -225,17 +231,42 @@ fn span(r: &[f64; 4], dir: (f64, f64)) -> (f64, f64) {
     (a.min(b), a.max(b))
 }
 
-/// Whether another run follows `run` along its line (in `dir`), close enough to be its next words.
-fn followed(runs: &[Run], run: &Run, dir: (f64, f64)) -> bool {
+/// The gap, in ems of a run's size, within which the run after it continues its words: a word
+/// space is about a third of an em, and a borderless table's cells split where their words are
+/// wider apart than this (`tables::stream`). Further off, another run on the line is another thing
+/// (a column, a table's cell, a signature), which a change of length doesn't pull apart or run
+/// into unless the text actually reaches it.
+const WORDS: f64 = 1.2;
+
+/// Why run `run` of `runs`, set from `old` characters to `new` along `dir`, can't keep its line
+/// as it is: the run after it continues its words, which a different length would leave a gap
+/// before or run into; or, further along the line, the new text would reach that run. Its glyphs
+/// are taken evenly spaced (as [`run_of`] places them), so an em is kept clear: a proportional
+/// face's characters can be wider than the run's average.
+fn breaks(runs: &[Run], run: &Run, old: usize, new: usize, dir: (f64, f64)) -> Option<&'static str> {
+    if old == new {
+        return None;
+    }
     let perp = (-dir.1, dir.0);
-    let (_, hi) = span(&run.rect, dir);
+    let (lo, hi) = span(&run.rect, dir);
     let (rlo, rhi) = span(&run.rect, perp);
-    runs.iter().any(|x| {
-        let (lo, _) = span(&x.rect, dir);
-        let (xclo, xchi) = span(&x.rect, perp);
-        let v = xchi.min(rhi) - xclo.max(rlo);
-        x.index != run.index && !x.text.trim().is_empty() && v > 0.5 * (xchi - xclo).min(rhi - rlo) && lo >= hi - 1.0 && lo < hi + 3.0 * run.size.max(1.0)
-    })
+    let em = run.size.max(1.0);
+    let next = runs
+        .iter()
+        .filter(|x| x.index != run.index && !x.text.trim().is_empty())
+        .filter(|x| {
+            let (xlo, _) = span(&x.rect, dir);
+            let (xclo, xchi) = span(&x.rect, perp);
+            let v = xchi.min(rhi) - xclo.max(rlo);
+            v > 0.5 * (xchi - xclo).min(rhi - rlo) && xlo >= hi - 1.0
+        })
+        .min_by(|a, b| span(&a.rect, dir).0.total_cmp(&span(&b.rect, dir).0))?;
+    let (next_lo, _) = span(&next.rect, dir);
+    if next_lo - hi < WORDS * em {
+        return Some("the text after it on its line is another run of its words, which a different length would leave a gap before or run into; this line is edited a run at a time (content edit_text)");
+    }
+    let grown = (hi - lo) * new as f64 / old.max(1) as f64;
+    (lo + grown > next_lo - em).then_some("a longer text would reach the run after it on its line; this line is edited a run at a time (content edit_text)")
 }
 
 /// The run holding all of a match (its `rects`, its text `t`), and where `t` starts in its text;

@@ -217,7 +217,7 @@ pub struct ReaderRefusal {
 
 /// Why a match wasn't replaced, in kind (ReaderRefusal::kind).
 pub const READER_REFUSED_OTHER: u32 = 0;
-/// Its line would change: another run follows it there.
+/// Its line would change: a run continues its words, or the new text would reach one.
 pub const READER_REFUSED_LAYOUT: u32 = 1;
 /// It runs over more than one line.
 pub const READER_REFUSED_LINES: u32 = 2;

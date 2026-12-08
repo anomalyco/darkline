@@ -271,7 +271,7 @@
 #define READER_REFUSED_OTHER 0
 
 /**
- * Its line would change: another run follows it there.
+ * Its line would change: a run continues its words, or the new text would reach one.
  */
 #define READER_REFUSED_LAYOUT 1
 
