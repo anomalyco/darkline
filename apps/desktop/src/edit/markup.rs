@@ -1154,7 +1154,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let field = text_input(&mk.note, k.ty.ui)
             .key("note-text")
             .placeholder(t::markup_note().to_string(), k.c.text_faint)
-            .w(260.0)
+            .w(NOTE_W)
             .min_h(72.0)
             .max_lines(12)
             .px(8.0)
@@ -1198,8 +1198,29 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Regular).on_press(close_note).build(k).key("note-done"));
         // A comment's bubble opens under its line, so its words stay in sight; a note's beside it.
         let on_words = picked.as_ref().and_then(|(_, a)| a.markup.as_ref()).is_some_and(|m| matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_)));
-        let _ = Popover::new("markup-note").label(t::markup_note()).trigger(el()).open(true).placement(if on_words { Placement::BottomStart } else { Placement::RightStart }).on_close_tx(close_from).padding(10.0).child(rune::col().key("note-bubble").children(head).child(field).children(replies).child(actions)).build(k, layer);
+        // The bubble's body is the field's width and its padding.
+        let placement = match bubble_anchor_span(s) {
+            _ if on_words => Placement::BottomStart,
+            Some(span) => crate::chrome::beside_or_under(s, span, NOTE_W + 20.0, Placement::RightStart),
+            None => Placement::RightStart,
+        };
+        let _ = Popover::new("markup-note").label(t::markup_note()).trigger(el()).open(true).placement(placement).on_close_tx(close_from).padding(10.0).child(rune::col().key("note-bubble").children(head).child(field).children(replies).child(actions)).build(k, layer);
     }
+}
+
+/// The note bubble's field, as wide as the bubble's body.
+const NOTE_W: f32 = 260.0;
+
+/// The left and right edges, in the window, of what the bubble is anchored to (`overlay`'s
+/// `markup-note-trigger`): the picked note's marker, else the picked annotation's outline.
+fn bubble_anchor_span(s: &App) -> Option<[f32; 2]> {
+    if let Some(span) = super::notes::picked_marker_span(s) {
+        return Some(span);
+    }
+    let (page, r) = picked_annot(s).map(|(page, a)| (page, a.rect))?;
+    let z = s.tab()?.view.layout.zoom;
+    let (x, _) = super::notes::window_point(s, page, r[0] as f32 * z - 2.0, r[1] as f32 * z)?;
+    Some([x, x + (r[2] - r[0]) as f32 * z + 4.0])
 }
 
 /// What markup draws on page `i` (at zoom `z`): the shape being drawn, the picked annotation's

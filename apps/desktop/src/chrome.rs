@@ -9,7 +9,7 @@ use rune::time::Instant;
 use rune::{Color, Direction, El, Icon, LineCap, PointerPress, Shape, TextStyle, Tween, Tx, canvas, col, el, icon, row, text, text_input};
 use std::time::Duration;
 use rune_kit::shell::{Sidebar, SidebarRow, TabDensity, TabItem, TabItemStatus, TabOrientation, TabStrip, TabWords, WindowTitlebar};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Placement, SegmentedControl};
 use reader_i18n::t;
 use rune_theme_opencode::icons as ic;
 
@@ -876,6 +876,28 @@ pub fn top_notice(s: &App, p: El, k: &Kit) -> El {
     let top = if s.search_open { below_find(s) } else { INSET };
     row().key("top-notice").pin(Some(0.0), Some(top), Some(0.0), None).px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating))
 }
+/// Where a popover for something on the page goes when it is asked for beside it: there, while
+/// the pages' pane has room for its `wide` points on one side of the thing or the other (Rune
+/// flips it to the side with room); else under it, where Rune moves it along to stay in the
+/// window. Beside a thing with room on neither side (a note's bubble on a phone) Rune narrows the
+/// surface to the room there is, and a body that can't narrow, a field of a set width, ran off
+/// the window's edge. `anchor` is the thing's left and right edges in the window.
+pub fn beside_or_under(s: &App, anchor: [f32; 2], wide: f32, beside: Placement) -> Placement {
+    if fits_beside(anchor, wide, [s.canvas_at[0], s.canvas_at[0] + s.viewport[0]]) { beside } else { Placement::BottomStart }
+}
+
+/// Rune keeps an anchored surface this far inside the window (`Anchor::DEFAULT_MARGIN`), and
+/// the kit's popovers stand this far off their anchors.
+const POPOVER_MARGIN: f32 = 8.0;
+const POPOVER_GAP: f32 = 4.0;
+
+/// Whether `wide` points fit on one side of `anchor` (its left and right edges) within `room`
+/// (a left and a right edge), margins and the gap between them counted.
+fn fits_beside(anchor: [f32; 2], wide: f32, room: [f32; 2]) -> bool {
+    let need = wide + POPOVER_GAP + POPOVER_MARGIN;
+    room[1] - anchor[1] >= need || anchor[0] - room[0] >= need
+}
+
 /// A pill centred in the stack and lifted, as every note.
 pub fn lifted(pill: El, k: &Kit) -> El {
     row().justify_center().child(k.elevate(pill, &k.elevation.floating))
@@ -1412,4 +1434,25 @@ pub fn failed(tab: &crate::tab::Tab, error: &str, k: &Kit) -> El {
 /// better over the band, as OpenCode judges it.
 pub fn caption(k: &Kit) -> Color {
     if k.c.bg_deep.luminance() < 0.179 { Color::WHITE } else { Color::BLACK }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A popover asked for beside something on the page stays beside it while one side of it has
+    /// the room, and goes under it when neither has: a note's bubble on a phone, which ran off the
+    /// window's right edge with its field and its Done button cut.
+    #[test]
+    fn a_popover_goes_under_what_has_no_room_beside_it() {
+        // A 280-point bubble for a 20-point marker in a 1280-point pane: room on the right.
+        assert!(fits_beside([420.0, 440.0], 280.0, [0.0, 1280.0]));
+        // By the pane's right edge: room on the left, where Rune flips it.
+        assert!(fits_beside([1240.0, 1260.0], 280.0, [0.0, 1280.0]));
+        // The marker of the user's screenshot, in a 412-point phone: room on neither side.
+        assert!(!fits_beside([188.0, 208.0], 280.0, [0.0, 412.0]));
+        // Just enough is enough: the bubble, the gap to its anchor, the margin Rune keeps.
+        assert!(fits_beside([100.0, 120.0], 280.0, [0.0, 412.0]));
+        assert!(!fits_beside([100.0, 121.0], 280.0, [0.0, 412.0]));
+    }
 }

@@ -227,6 +227,15 @@ pub fn picked_marker(s: &App, z: f32) -> Option<(f32, f32, f32)> {
     placed(doc, page, z, room(s, page)).into_iter().find(|m| m.comment && m.annot.index == index).map(|m| (m.x, m.y, m.side))
 }
 
+/// The picked marker's left and right edges in the window (`chrome::beside_or_under`).
+pub fn picked_marker_span(s: &App) -> Option<[f32; 2]> {
+    let (page, _) = picked(s)?;
+    let z = s.tab()?.view.layout.zoom;
+    let (x, y, side) = picked_marker(s, z)?;
+    let (wx, _) = window_point(s, page, x, y)?;
+    Some([wx, wx + side])
+}
+
 /// The note whose marker is under page point `pt` of page `page` at zoom `z`, topmost first
 /// (a markup's comment marker takes its own clicks: `markers`).
 pub fn under(doc: &Document, page: usize, pt: [f64; 2], z: f32) -> Option<PageAnnot> {
@@ -315,7 +324,7 @@ fn on_page(s: &App, doc: &Document, i: usize, z: f32) -> Vec<Shown> {
 }
 
 /// Where page point (`x`, `y`) of page `page` (view points at the zoom) is in the window.
-fn window_point(s: &App, page: usize, x: f32, y: f32) -> Option<(f32, f32)> {
+pub(super) fn window_point(s: &App, page: usize, x: f32, y: f32) -> Option<(f32, f32)> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
     if page >= l.len() {
