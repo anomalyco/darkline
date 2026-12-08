@@ -51,11 +51,14 @@ pub struct PageImage {
 }
 
 /// What to do with an image.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Change {
     /// Move or resize it to fill this page-space box (its bounding box).
     To([f64; 4]),
     Remove,
+    /// New pixels in the same place: a fresh image XObject behind this one `Do`, its matrix,
+    /// clipping, z-order and marked-content section left as they are.
+    Replace(super::picture::ImageData),
 }
 
 /// A content stream walked: the page's (the first) or a form's.
@@ -560,6 +563,45 @@ pub fn change(d: &mut EditDoc, page: usize, index: usize, c: Change) -> Result<(
     if !w.complete(p.stream) {
         return Err(invalid(format!("page {}: its content doesn't read cleanly, so it isn't changed", page + 1)));
     }
+    if let Change::Replace(image) = &c {
+        // Its pixels only: the same `Do`, matrix, clip and section, through a new XObject under a
+        // name of its own in that stream's resources, so another use of the old image (another
+        // page, another paint here) keeps it.
+        if p.info.inline {
+            return Err(invalid("an inline image can't be replaced; it can be removed"));
+        }
+        let (stream, at) = (p.stream, p.op);
+        let mut streams = w.streams;
+        let (im, _) = super::images::image_object(d, &image.name, &image.bytes)?;
+        let mut ops = (*streams[stream].ops).clone();
+        let name = if streams[stream].form.is_none() {
+            let mut pd = d.get_dict(pid).ok_or_else(|| invalid("page object missing"))?;
+            let name = add_resource(d, pid, &mut pd, b"XObject", "RdrIm", im);
+            d.set(pid, Obj::Dict(pd));
+            name
+        } else {
+            // A form's own resources (or the ones it inherits, copied into it): the name goes in
+            // the copy `write` makes of it.
+            let mut res = streams[stream].res.clone();
+            let mut xo = d.dget(&res, b"XObject").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+            let mut n = 0;
+            let name = loop {
+                let cand = format!("RdrIm{n}").into_bytes();
+                if !xo.has(&cand) {
+                    break cand;
+                }
+                n += 1;
+            };
+            xo.set(name.clone(), Obj::Ref(im));
+            res.set("XObject", Obj::Dict(xo));
+            streams[stream].res = res;
+            String::from_utf8_lossy(&name).into_owned()
+        };
+        if let Some(op) = ops.get_mut(at) {
+            op.operands = vec![Obj::Name(name.into_bytes())];
+        }
+        return write(&streams, d, pid, stream, ops);
+    }
     let unit = w.unit(p);
     let (s, ops) = match c {
         Change::To(r) => {
@@ -597,6 +639,7 @@ pub fn change(d: &mut EditDoc, page: usize, index: usize, c: Change) -> Result<(
             ops.drain(a..=b);
             (s, ops)
         }
+        Change::Replace(_) => unreachable!("replaced above"),
     };
     let streams = w.streams;
     write(&streams, d, pid, s, ops)

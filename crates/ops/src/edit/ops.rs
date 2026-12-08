@@ -94,8 +94,32 @@ pub enum Op {
     /// Move or resize image `index` that page `page` draws to fill `rect` (page space; see
     /// [`super::page_images`]).
     MovePageImage { page: usize, index: usize, rect: [f64; 4] },
+    /// New pixels for image `index` that page `page` draws, in the same place (see
+    /// [`super::page_images`]).
+    ReplacePageImage { page: usize, index: usize, image: super::picture::ImageData },
     /// Remove image `index` that page `page` draws.
     RemovePageImage { page: usize, index: usize },
+    /// Place page `src_page` (0-based) of `bytes` on page `page`, filling `rect` (page space), as
+    /// vectors and text (see [`super::artwork`]).
+    PlacePdfPage {
+        page: usize,
+        #[serde(with = "crate::util::b64_arc")]
+        bytes: std::sync::Arc<Vec<u8>>,
+        src_page: usize,
+        rect: [f64; 4],
+        #[serde(default)]
+        opts: super::picture::PlaceOpts,
+    },
+    /// Place an SVG on page `page`, filling `rect` (page space), drawn as vectors (see
+    /// [`super::artwork`]).
+    PlaceSvg {
+        page: usize,
+        #[serde(with = "crate::util::b64_arc")]
+        bytes: std::sync::Arc<Vec<u8>>,
+        rect: [f64; 4],
+        #[serde(default)]
+        opts: super::picture::PlaceOpts,
+    },
     /// New pages, one per image, sized to it and showing it unchanged, inserted before page `at`
     /// into the document's own page tree (see [`super::images::insert`]).
     InsertImages { at: usize, images: Vec<super::picture::ImageData> },
@@ -104,8 +128,15 @@ pub enum Op {
     InsertScans { at: usize, pages: Vec<super::scan::ScanPage> },
     /// Invisible text over page `page` (recognised words), so it can be searched and selected.
     AddTextLayer { page: usize, words: Vec<super::scan::LayerWord> },
-    /// Change the text of run `index` of page `page` (see [`super::text`]).
-    EditText { page: usize, index: usize, text: String },
+    /// Change the text of run `index` of page `page` (see [`super::text`]). With `font`, the run
+    /// is set in that face at the size and place it had (it can't be edited as its own font).
+    EditText {
+        page: usize,
+        index: usize,
+        text: String,
+        #[serde(default)]
+        font: Option<super::fonts::FontSpec>,
+    },
     /// Set a block of page `page`'s text (its lines' boxes, page space from the top) anew as a
     /// paragraph saying `text` (see [`super::text::edit_block`]).
     EditBlock {
@@ -268,11 +299,17 @@ impl Op {
             Op::MoveImage { page, id, rect } => super::picture::set_rect(d, *page, id, *rect).map(|_| OpResult::None),
             Op::RemoveImage { page, id } => super::picture::remove(d, *page, id).map(|_| OpResult::None),
             Op::MovePageImage { page, index, rect } => super::page_images::change(d, *page, *index, super::page_images::Change::To(*rect)).map(|_| OpResult::None),
+            Op::ReplacePageImage { page, index, image } => super::page_images::change(d, *page, *index, super::page_images::Change::Replace(image.clone())).map(|_| OpResult::None),
             Op::RemovePageImage { page, index } => super::page_images::change(d, *page, *index, super::page_images::Change::Remove).map(|_| OpResult::None),
+            Op::PlacePdfPage { page, bytes, src_page, rect, opts } => super::artwork::place_pdf_page(d, *page, bytes.clone(), *src_page, *rect, opts).map(|_| OpResult::None),
+            Op::PlaceSvg { page, bytes, rect, opts } => super::artwork::place_svg(d, *page, bytes, *rect, opts).map(|_| OpResult::None),
             Op::InsertImages { at, images } => super::images::insert(d, *at, images).map(|_| OpResult::None),
             Op::InsertScans { at, pages } => super::scan::insert(d, *at, pages).map(|_| OpResult::None),
             Op::AddTextLayer { page, words } => super::scan::add_text_layer(d, *page, words).map(|_| OpResult::None),
-            Op::EditText { page, index, text } => super::text::edit(d, *page, *index, text).map(OpResult::Text),
+            Op::EditText { page, index, text, font } => match font {
+                Some(face) => super::text::edit_in(d, *page, *index, text, face).map(OpResult::Text),
+                None => super::text::edit(d, *page, *index, text).map(OpResult::Text),
+            },
             Op::EditBlock { page, lines, text, grow } => super::text::edit_block(d, *page, lines, text, *grow).map(OpResult::Text),
             Op::CloseUp { page, lines, by, leading } => super::text::close_up(d, *page, lines, *by, *leading).map(|_| OpResult::None),
             Op::AddSignature { page, rect, sig, id, date } => super::sign::add(d, *page, *rect, sig, id, date).map(OpResult::Annot),

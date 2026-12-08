@@ -1304,6 +1304,56 @@ pub fn edit(d: &mut EditDoc, page: usize, index: usize, text: &str) -> Result<Se
     Ok(setting)
 }
 
+/// [`edit`], setting the run in `face` instead: the run's own glyphs are emptied (they're drawn
+/// in a font the caller doesn't want), and the text is set at the run's left edge and baseline,
+/// at its size, in the face. For changing a document's typeface, an accent, or a script the run's
+/// font has no glyphs for.
+pub fn edit_in(d: &mut EditDoc, page: usize, index: usize, text: &str, face: &super::fonts::FontSpec) -> Result<Setting> {
+    let before = d.clone();
+    match edit_in_with(d, page, index, text, face) {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            *d = before;
+            Err(e)
+        }
+    }
+}
+
+fn edit_in_with(d: &mut EditDoc, page: usize, index: usize, text: &str, face: &super::fonts::FontSpec) -> Result<Setting> {
+    let run = runs(d, page)?.into_iter().find(|r| r.index == index).ok_or_else(|| invalid("there's no such text on the page"))?;
+    if !(run.size.is_finite() && run.size > 0.0) {
+        return Err(invalid("that text has no size to set the new font at"));
+    }
+    // Where it starts and its baseline, and the colour it's drawn in, as the line is now.
+    let (x, baseline, color) = match preview(d, page, index, &run.text, 1.0, Search::Full) {
+        Ok(p) if !p.carets.is_empty() && !p.baselines.is_empty() => ([p.carets[0], p.baselines[0]], p.baselines[0], [p.color[0] as f64, p.color[1] as f64, p.color[2] as f64]),
+        _ => {
+            let ascent = super::fonts::vertical_metrics(face, run.size).0;
+            ([run.rect[0], run.rect[1] + ascent], run.rect[1] + ascent, [0.0, 0.0, 0.0])
+        }
+    };
+    // The old glyphs go (its own font can't set the new text), then the new face sets it there.
+    edit(d, page, index, "")?;
+    let ascent = super::fonts::vertical_metrics(face, run.size).0;
+    let item = super::fonts::TextBox {
+        text: text.to_string(),
+        rect: [x[0], baseline - ascent, x[0], 0.0],
+        font: face.clone(),
+        size: run.size,
+        line_height: 1.2,
+        color,
+        opacity: 1.0,
+        align: super::fonts::Align::Left,
+        rotate_deg: 0.0,
+        under: false,
+        ocg: None,
+        invisible: false,
+        letter_spacing: 0.0,
+    };
+    super::fonts::add_text(d, page, &item)?;
+    Ok(Setting::default())
+}
+
 /// Spaces in a row as one: an edit sets them as one word space, as PDF text has them.
 fn spaced(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

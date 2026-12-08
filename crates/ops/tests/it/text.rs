@@ -245,7 +245,7 @@ fn a_line_in_times_without_its_widths_is_measured_by_its_metrics_and_edits() {
     assert_eq!(r.blocked, None);
     // Times-Roman's AFM: "Lorem ipsum" is 5361 thousandths of an em.
     assert!((r.rect[2] - r.rect[0] - 5.361 * 13.0).abs() < 0.01, "{:?}", r.rect);
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "Caf\u{e9} cr\u{e8}me".into() }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "Caf\u{e9} cr\u{e8}me".into(), font: None }).unwrap();
     assert_eq!(text::runs(&d, 0).unwrap()[0].text, "Caf\u{e9} cr\u{e8}me");
 }
 
@@ -253,7 +253,7 @@ fn a_line_in_times_without_its_widths_is_measured_by_its_metrics_and_edits() {
 fn saving_after_page_text_edits_rewrites_the_file_so_the_old_text_is_gone() {
     let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(simple_doc())), None, 0).unwrap()));
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into() }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into(), font: None }).unwrap();
     let mut out = Vec::new();
     let report = d.save_to(&mut out, &reader_ops::pdf::SaveOptions::default()).unwrap();
     assert_eq!(report.mode, "rewrite", "{}", report.reason);
@@ -261,7 +261,7 @@ fn saving_after_page_text_edits_rewrites_the_file_so_the_old_text_is_gone() {
     // Signed, it's appended to (the signatures kept) and the report says the old text stays.
     let signed = simple_doc_with("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [<< /FT /Sig /T (s) /V << /Type /Sig >> >>] >> >>");
     let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(signed)), None, 0).unwrap()));
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into() }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into(), font: None }).unwrap();
     let report = d.save_to(&mut Vec::new(), &reader_ops::pdf::SaveOptions::default()).unwrap();
     assert_eq!(report.mode, "incremental", "{}", report.reason);
     assert!(report.warnings.iter().any(|w| w.contains("still in the file")), "{:?}", report.warnings);

@@ -211,7 +211,7 @@ fn spec(s: &App) -> StampSpec {
         _ if st.watermark => (StampFont::HelveticaBold, Anchor::Center, 45.0, rgb(super::markup::color(st.color, false)), st.opacity as f64),
         _ => (StampFont::HelveticaBold, ANCHORS[st.anchor].0, 0.0, rgb(super::markup::color(st.color, false)), st.opacity as f64),
     };
-    StampSpec { font, size: st.size as f64, color, opacity, rotate, anchor, margin: 28.0, offset: (0.0, 0.0), under: false, face: None }
+    StampSpec { font, size: st.size as f64, color, opacity, rotate, anchor, margin: 28.0, offset: (0.0, 0.0), under: false, face: None, origin: None, invisible: false, letter_spacing: 0.0, ocg: None }
 }
 
 fn number(t: &TextEdit) -> Option<u64> {

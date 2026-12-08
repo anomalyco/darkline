@@ -259,6 +259,13 @@ pub struct TextBox {
     /// An optional content group (layer) the text belongs to.
     #[serde(default)]
     pub ocg: Option<Ref>,
+    /// Invisible text (`3 Tr`): found, searched and selected, drawing nothing (a text layer over
+    /// a picture).
+    #[serde(default)]
+    pub invisible: bool,
+    /// Extra space between characters, points (`Tc`), counted in a line's width and its wrapping.
+    #[serde(default)]
+    pub letter_spacing: f64,
 }
 
 fn one() -> f64 {
@@ -267,7 +274,21 @@ fn one() -> f64 {
 
 impl Default for TextBox {
     fn default() -> Self {
-        TextBox { text: String::new(), rect: [0.0; 4], font: FontSpec::Standard(StandardFont::Helvetica), size: 12.0, line_height: 1.2, color: [0.0; 3], opacity: 1.0, align: Align::Left, rotate_deg: 0.0, under: false, ocg: None }
+        TextBox {
+            text: String::new(),
+            rect: [0.0; 4],
+            font: FontSpec::Standard(StandardFont::Helvetica),
+            size: 12.0,
+            line_height: 1.2,
+            color: [0.0; 3],
+            opacity: 1.0,
+            align: Align::Left,
+            rotate_deg: 0.0,
+            under: false,
+            ocg: None,
+            invisible: false,
+            letter_spacing: 0.0,
+        }
     }
 }
 
@@ -320,8 +341,9 @@ const MAX_CHARS: usize = 200_000;
 
 /// Break `para` into lines no wider than `max` points (0: one line), measured in `setter` at
 /// `size`; spaces at a break are dropped. A word longer than the box is left whole (it can't be
-/// broken), and the error is a character no font has.
-fn wrap(setter: &mut Setter, para: &str, max: f64, size: f64) -> std::result::Result<Vec<String>, char> {
+/// broken), and the error is a character no font has. `spacing` is the extra space between
+/// characters (`Tc`), counted in each line's width.
+fn wrap(setter: &mut Setter, para: &str, max: f64, size: f64, spacing: f64) -> std::result::Result<Vec<String>, char> {
     if max <= 0.0 {
         return Ok(vec![para.to_string()]);
     }
@@ -335,7 +357,9 @@ fn wrap(setter: &mut Setter, para: &str, max: f64, size: f64) -> std::result::Re
     while start < para.len() {
         let mut last = None;
         for &at in ends.iter().filter(|&&at| at > start) {
-            if setter.measure(para[start..at].trim_end())? * size / 1000.0 <= max {
+            let line = para[start..at].trim_end();
+            let gaps = line.chars().count().saturating_sub(1) as f64 * spacing;
+            if setter.measure(line)? * size / 1000.0 + gaps <= max {
                 last = Some(at);
             } else {
                 break;
@@ -388,6 +412,12 @@ pub(crate) struct LinePlace {
     pub color: [f64; 3],
     pub opacity: f64,
     pub under: bool,
+    /// `3 Tr`: drawn by nothing, read and searched the same.
+    pub invisible: bool,
+    /// Extra space between characters, points (`Tc`).
+    pub letter_spacing: f64,
+    /// An optional content group (layer) the line belongs to.
+    pub ocg: Option<Ref>,
 }
 
 /// Rename the font resources the setter wrote (`/RdrU0 …`) to the page's names, in two phases: a
@@ -407,7 +437,8 @@ fn apply_renames(ops: &mut String, renames: &[(String, String)]) {
 
 /// One line set in `font` and embedded (or in a standard font), at `at` (the baseline's origin,
 /// and its turn): the operators, the page's resources for its fonts, and nothing else on the page.
-fn line_ops(d: &mut EditDoc, pid: Ref, g: &PageGeom, font: &FontSpec, line: &str, size: f64, at: ([f64; 2], f64)) -> Result<String> {
+#[allow(clippy::too_many_arguments)]
+fn line_ops(d: &mut EditDoc, pid: Ref, g: &PageGeom, font: &FontSpec, line: &str, size: f64, at: ([f64; 2], f64), invisible: bool, spacing: f64) -> Result<String> {
     let (origin, rotate) = at;
     let base = standard_base(font);
     let encode = encoder(font, base);
@@ -433,23 +464,36 @@ fn line_ops(d: &mut EditDoc, pid: Ref, g: &PageGeom, font: &FontSpec, line: &str
     let m = (g.to_page().inverse() * place).as_coeffs();
     let mut ops = setter.show(&l, &base_name, 1.0);
     apply_renames(&mut ops, &renames);
-    Ok(format!("BT /{base_name} 1.00 Tf {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} Tm {ops} ET", m[0], m[1], m[2], m[3], m[4], m[5]))
+    // `Tc` is in unscaled text space: the size baked into `Tm` multiplies it, so the value here
+    // is a point of spacing divided by that size (ISO 32000-1 9.3.2).
+    let tc = if spacing.is_finite() && spacing != 0.0 && size > 0.0 { format!("{} Tc ", fmt(spacing / size)) } else { String::new() };
+    let tr = if invisible { "3 Tr " } else { "" };
+    let tr_end = if invisible { " 0 Tr" } else { "" };
+    Ok(format!("BT /{base_name} 1.00 Tf {tc}{tr}{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} Tm {ops}{tr_end} ET", m[0], m[1], m[2], m[3], m[4], m[5]))
 }
 
 /// A single line for a stamp, drawn where `place` says. Returns the line's width in points.
 pub(crate) fn draw_line(d: &mut EditDoc, pid: Ref, font: &FontSpec, text: &str, size: f64, place: &LinePlace) -> Result<f64> {
     let g = PageGeom::of(d, pid);
-    let w = measure(font, text, size)?;
+    let spacing = if place.letter_spacing.is_finite() { place.letter_spacing } else { 0.0 };
+    let w = measure(font, text, size)? + text.chars().count().saturating_sub(1) as f64 * spacing;
     // The line's own fonts go on the page first; the resources below are added to what it made.
-    let content = line_ops(d, pid, &g, font, text, size, (place.origin, place.rotate))?;
+    let content = line_ops(d, pid, &g, font, text, size, (place.origin, place.rotate), place.invisible, spacing)?;
     let mut pd = d.get_dict(pid).ok_or_else(|| invalid("page object missing"))?;
     let gs = global_state(d, pid, &mut pd, place.opacity.clamp(0.0, 1.0), place.opacity.clamp(0.0, 1.0));
+    let oc = place.ocg.map(|r| ocg_name(d, pid, &mut pd, r));
     let mut body = String::from("q\n");
+    if let Some(name) = &oc {
+        let _ = writeln!(body, "/OC /{name} BDC");
+    }
     if let Some(name) = gs {
         let _ = writeln!(body, "/{name} gs");
     }
     let _ = writeln!(body, "{} {} {} rg", fmt(place.color[0]), fmt(place.color[1]), fmt(place.color[2]));
     body.push_str(&content);
+    if oc.is_some() {
+        body.push_str("\nEMC");
+    }
     body.push_str("\nQ\n");
     add_content(d, &mut pd, body.as_bytes(), place.under);
     d.set(pid, Obj::Dict(pd));
@@ -492,6 +536,12 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
     let box_w = if x1 > x0 { x1 - x0 } else { 0.0 };
     let box_h = if y1 > y0 { y1 - y0 } else { 0.0 };
     let size = item.size;
+    let spacing = if item.letter_spacing.is_finite() { item.letter_spacing } else { 0.0 };
+    // The `Tc` an operator sets, between the characters of a line: in unscaled text space, so the
+    // size in `Tm` multiplies it (ISO 32000-1 9.3.2); `spacing` is in points.
+    let tc = if spacing != 0.0 && size > 0.0 { format!("{} Tc ", fmt(spacing / size)) } else { String::new() };
+    let tr = if item.invisible { "3 Tr " } else { "" };
+    let tr_end = if item.invisible { " 0 Tr" } else { "" };
     let lh = if item.line_height > 0.0 { item.line_height } else { 1.2 };
     let base = standard_base(&item.font);
     let encode = encoder(&item.font, base);
@@ -500,7 +550,7 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
     seed(&mut setter, &item.font)?;
     let mut lines = Vec::new();
     for para in item.text.split('\n') {
-        lines.extend(wrap(&mut setter, para, box_w, size).map_err(|c| unreadable(&item.font, c))?);
+        lines.extend(wrap(&mut setter, para, box_w, size, spacing).map_err(|c| unreadable(&item.font, c))?);
     }
     // The base font's dictionary (the standard one, or the name embedded runs switch back to).
     let base_ref = write_standard_font(d, base);
@@ -520,7 +570,7 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
             break;
         }
         let line = setter.line(text).map_err(|c| unreadable(&item.font, c))?;
-        let w = line.width * size / 1000.0;
+        let w = line.width * size / 1000.0 + text.chars().count().saturating_sub(1) as f64 * spacing;
         let dx = match item.align {
             Align::Left => 0.0,
             Align::Center => (box_w - w) / 2.0,
@@ -531,7 +581,7 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
             * Affine::new([size, 0.0, 0.0, -size, 0.0, 0.0]);
         let m = (g.to_page().inverse() * place).as_coeffs();
         let shown = setter.show(&line, &base_name, 1.0);
-        let _ = writeln!(ops, "BT /{base_name} 1.00 Tf {:.4} {:.4} {:.4} {:.4} {:.4} {:.4} Tm {shown} ET", m[0], m[1], m[2], m[3], m[4], m[5]);
+        let _ = writeln!(ops, "BT /{base_name} 1.00 Tf {tc}{tr}{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} Tm {shown}{tr_end} ET", m[0], m[1], m[2], m[3], m[4], m[5]);
         rendered += 1;
     }
     if rendered == 0 {

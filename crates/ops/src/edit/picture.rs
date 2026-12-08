@@ -96,6 +96,10 @@ pub struct PlaceOpts {
     /// An optional content group the image belongs to.
     #[serde(default)]
     pub ocg: Option<crate::pdf::Ref>,
+    /// Plain page content: no marked-content section, so no reader (nor `placed`) finds it as an
+    /// image to pick up and move. For a logo, a background, stationery.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl PlaceOpts {
@@ -135,20 +139,21 @@ pub fn add_with(d: &mut EditDoc, page: usize, rect: [f64; 4], image: &ImageData,
         let gs_name = add_resource(d, pid, &mut pd, b"ExtGState", "RdrGS", r);
         ops.insert(0, Operation::new("gs", vec![Obj::Name(gs_name.into_bytes())]));
     }
-    // The marked-content section stays the image's own; a layer wraps it.
-    let mut props = crate::pdf::Dict::new();
-    props.set("Id", Obj::Str(encode_text(id)));
-    let mut body = vec![
-        Operation::new("BDC", vec![Obj::Name(TAG.to_vec()), Obj::Dict(props)]),
-        Operation::new("q", vec![]),
-    ];
+    let mut body = vec![Operation::new("q", vec![])];
     body.extend(ops);
     body.extend([
         Operation::new("cm", nums(matrix)),
         Operation::new("Do", vec![Obj::Name(name.into_bytes())]),
         Operation::new("Q", vec![]),
-        Operation::new("EMC", vec![]),
     ]);
+    if !opts.locked {
+        // The marked-content section stays the image's own; a layer wraps it. A locked image is
+        // plain page content: no section, so nothing finds it as an image to move or remove.
+        let mut props = crate::pdf::Dict::new();
+        props.set("Id", Obj::Str(encode_text(id)));
+        body.insert(0, Operation::new("BDC", vec![Obj::Name(TAG.to_vec()), Obj::Dict(props)]));
+        body.push(Operation::new("EMC", vec![]));
+    }
     if let Some(ocg) = opts.ocg {
         let oc = add_resource(d, pid, &mut pd, b"Properties", "RdrOC", ocg);
         body.insert(0, Operation::new("BDC", vec![Obj::Name(b"OC".to_vec()), Obj::Name(oc.into_bytes())]));

@@ -436,6 +436,9 @@ impl Session {
             | Op::RemoveImage { page, .. }
             | Op::MovePageImage { page, .. }
             | Op::RemovePageImage { page, .. }
+            | Op::ReplacePageImage { page, .. }
+            | Op::PlacePdfPage { page, .. }
+            | Op::PlaceSvg { page, .. }
             | Op::EditText { page, .. }
             | Op::EditBlock { page, .. }
             | Op::CloseUp { page, .. }

@@ -158,8 +158,10 @@ pub enum Command {
     AddImage(cmd::draw::AddImageArgs),
     /// Move, resize (--to) or remove (--remove) an image a page draws, given by page and its place among the page's images.
     EditImage(cmd::edit::EditImageArgs),
-    /// Change a run of page text where it stands (given by page and its place among the page's runs): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned).
+    /// Change a run of page text where it stands (given by page and its place among the page's runs): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned). With --font or --font-file, set the run in that face at its size and place.
     EditText(cmd::edit::EditTextArgs),
+    /// Replace text everywhere it matches (or everywhere a kind of text matches: email, phone, iban, card, date, url), as editing it in the app would.
+    Replace(cmd::edit::ReplaceArgs),
     /// Scan into a PDF: one JSON event a page, straightened, cropped, turned upright, blank pages left out, each page black and white (lossless JBIG2), grey or colour (JPEG), its text recognised; `--session` keeps the pages for more runs (the backs, after a jam) until `--finish`; `scan devices` and `scan status` say what is there.
     Scan(cmd::scan::ScanArgs),
     /// EXPERIMENTAL: remove text, image pixels and annotations under areas or search matches, verified by re-extracting.
@@ -232,6 +234,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::AddImage(a) => cmd::draw::add_image(a, g),
         Command::EditImage(a) => cmd::edit::edit_image(a, g),
         Command::EditText(a) => cmd::edit::edit_text(a, g),
+        Command::Replace(a) => cmd::edit::replace(a, g),
         Command::Scan(a) => cmd::scan::run(a, g),
         Command::Redact(a) => cmd::redact::run(a, g),
         Command::Commands(a) => meta::commands(a, g),

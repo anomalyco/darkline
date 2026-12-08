@@ -106,6 +106,10 @@ impl Look {
             offset,
             under: self.under,
             face: self.face()?,
+            origin: None,
+            invisible: false,
+            letter_spacing: 0.0,
+            ocg: None,
         })
     }
 }
@@ -149,11 +153,30 @@ pub struct StampArgs {
     /// A stamp annotation's width in points, before it's turned.
     #[arg(long, default_value_t = 140.0)]
     pub width: f64,
-    /// A stamp annotation's centre, `x,y` in points from the page's top left (default the middle).
+    /// Where the stamp goes, `x,y` in points from the page's top left: a text stamp's top-left
+    /// corner, or a stamp annotation's centre (default the middle).
     #[arg(long, value_name = "X,Y")]
     pub at: Option<String>,
+    /// Invisible text (`3 Tr`): found and searched, drawing nothing (a text layer over a scan).
+    #[arg(long)]
+    pub invisible: bool,
+    /// Extra space between characters, points.
+    #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
+    pub letter_spacing: f64,
+    /// The layer (optional content group) the stamp goes in, by id (`12 0`) or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
     #[command(flatten)]
     pub look: Look,
+}
+
+/// `--at x,y`, when given.
+fn at_point(s: &str) -> Result<[f64; 2], Fail> {
+    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| Fail::usage("--at takes x,y"))?;
+    match v[..] {
+        [x, y] => Ok([x, y]),
+        _ => Err(Fail::usage("--at takes x,y")),
+    }
 }
 
 fn report_boxes(boxes: &[[f64; 4]], items: &[(usize, String)]) -> serde_json::Value {
@@ -165,11 +188,17 @@ pub fn stamp(a: &StampArgs, g: &Global) -> Result<(), Fail> {
         return stamp_annotation(a, g);
     }
     let text = a.text.clone().unwrap_or_default();
-    let spec = if a.diagonal { a.look.spec(Anchor::Center, 72.0, "gray", 0.25, 45.0)? } else { a.look.spec(Anchor::Center, 36.0, "red", 0.5, 0.0)? };
+    let mut spec = if a.diagonal { a.look.spec(Anchor::Center, 72.0, "gray", 0.25, 45.0)? } else { a.look.spec(Anchor::Center, 36.0, "red", 0.5, 0.0)? };
+    // Without --annotation, --at places the text itself (it used to be read for annotations only).
+    spec.origin = a.at.as_deref().map(at_point).transpose()?;
+    spec.invisible = a.invisible;
+    spec.letter_spacing = a.letter_spacing;
     edit_each("stamp", &a.files, g, |input, doc| {
         let n = doc.page_count();
         let pages = parse_pages(&a.look.pages, n, false)?;
         let items = edit::stamp_labels(&text, &pages, n, &crate::cmd::edit::stem(&input.name));
+        let mut spec = spec.clone();
+        spec.ocg = a.layer.as_deref().map(|l| edit::layers::find_layer(doc, l).map_err(Fail::from)).transpose()?;
         let boxes = match doc.apply(edit::Op::Stamp { items: items.clone(), spec: spec.clone() }).map_err(Fail::from)? {
             edit::OpResult::Boxes(b) => b,
             _ => vec![],

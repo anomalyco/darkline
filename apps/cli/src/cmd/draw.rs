@@ -111,6 +111,9 @@ pub struct DrawArgs {
     /// Draw beneath the page's content instead of over it.
     #[arg(long)]
     pub under: bool,
+    /// The layer (optional content group) it goes in, by id (`12 0`) or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
 }
 
 fn points(s: &str, flag: &str) -> Result<Vec<[f64; 2]>, Fail> {
@@ -204,7 +207,9 @@ pub fn draw(a: &DrawArgs, g: &Global) -> Result<(), Fail> {
     let item = DrawItem { shape, style, rotate_deg: a.rotate, clip_rect: None, under: a.under, ocg: None };
     edit_each("draw", &a.files, g, |_, doc| {
         let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
-        doc.apply(edit::Op::Draw { page, items: vec![item.clone()] }).map_err(Fail::from)?;
+        let mut item = item.clone();
+        item.ocg = a.layer.as_deref().map(|l| edit::layers::find_layer(doc, l).map_err(Fail::from)).transpose()?;
+        doc.apply(edit::Op::Draw { page, items: vec![item] }).map_err(Fail::from)?;
         Ok((edit::SaveOptions::default(), serde_json::json!({"page": page + 1, "shape": kind}), vec![]))
     })
 }
@@ -252,26 +257,40 @@ pub struct AddTextArgs {
     /// Draw beneath the page's content.
     #[arg(long)]
     pub under: bool,
+    /// Invisible text (`3 Tr`): searchable and selectable, drawing nothing (a text layer over a
+    /// picture).
+    #[arg(long)]
+    pub invisible: bool,
+    /// Extra space between characters, points.
+    #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
+    pub letter_spacing: f64,
+    /// The layer (optional content group) it goes in, by id (`12 0`) or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
 }
 
 /// The font the flags name: a file to embed, a standard font or a system family.
-fn font(a: &AddTextArgs) -> Result<edit::FontSpec, Fail> {
-    if let Some(path) = &a.font_file {
+pub(crate) fn font_from(font: &Option<String>, font_file: &Option<String>, font_index: u32) -> Result<edit::FontSpec, Fail> {
+    if let Some(path) = font_file {
         crate::confine::read(path)?;
         let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
         if bytes.is_empty() {
             return Err(Fail::usage(format!("{path} is empty")));
         }
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
-        return Ok(edit::FontSpec::Embedded { bytes: Arc::new(bytes), index: a.font_index, name });
+        return Ok(edit::FontSpec::Embedded { bytes: Arc::new(bytes), index: font_index, name });
     }
-    Ok(match &a.font {
+    Ok(match font {
         Some(f) => match edit::StandardFont::from_name(f) {
             Some(s) => edit::FontSpec::Standard(s),
             None => edit::FontSpec::System(f.clone()),
         },
         None => edit::FontSpec::Standard(edit::StandardFont::Helvetica),
     })
+}
+
+fn font(a: &AddTextArgs) -> Result<edit::FontSpec, Fail> {
+    font_from(&a.font, &a.font_file, a.font_index)
 }
 
 pub fn add_text(a: &AddTextArgs, g: &Global) -> Result<(), Fail> {
@@ -305,11 +324,16 @@ pub fn add_text(a: &AddTextArgs, g: &Global) -> Result<(), Fail> {
         rotate_deg: a.rotate,
         under: a.under,
         ocg: None,
+        invisible: a.invisible,
+        letter_spacing: a.letter_spacing,
     };
     edit_each("add-text", &a.files, g, |_, doc| {
         let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
-        doc.apply(edit::Op::AddText { page, item: item.clone() }).map_err(Fail::from)?;
-        Ok((edit::SaveOptions::default(), serde_json::json!({"page": page + 1, "font": item.font.describe(), "rect": rect}), vec![]))
+        let mut item = item.clone();
+        item.ocg = a.layer.as_deref().map(|l| edit::layers::find_layer(doc, l).map_err(Fail::from)).transpose()?;
+        let font = item.font.describe();
+        doc.apply(edit::Op::AddText { page, item }).map_err(Fail::from)?;
+        Ok((edit::SaveOptions::default(), serde_json::json!({"page": page + 1, "font": font, "rect": rect}), vec![]))
     })
 }
 
@@ -320,12 +344,16 @@ pub struct AddImageArgs {
     /// The page (1-based).
     #[arg(short, long)]
     pub page: usize,
-    /// The image: a JPEG or a PNG (its transparency kept).
+    /// The artwork: a JPEG or a PNG (its transparency kept), an SVG (drawn as vectors), or a PDF
+    /// page (its vectors and text kept, as a Form XObject).
     #[arg(long, value_name = "FILE")]
     pub image: String,
     /// Where: `x,y,w,h`, page space.
     #[arg(long, value_name = "X,Y,W,H")]
     pub r#box: String,
+    /// An SVG's or a PDF's page to place (1-based; the first when left out).
+    #[arg(long, default_value_t = 1)]
+    pub src_page: usize,
     /// Degrees counter-clockwise, about the box's centre.
     #[arg(long, allow_hyphen_values = true, default_value_t = 0.0)]
     pub rotate: f64,
@@ -335,6 +363,12 @@ pub struct AddImageArgs {
     /// Draw beneath the page's content.
     #[arg(long)]
     pub under: bool,
+    /// Plain page content: not a pickable image (`--static` says the same).
+    #[arg(long, alias = "static")]
+    pub locked: bool,
+    /// The layer (optional content group) it goes in, by id (`12 0`) or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
 }
 
 pub fn add_image(a: &AddImageArgs, g: &Global) -> Result<(), Fail> {
@@ -343,17 +377,46 @@ pub fn add_image(a: &AddImageArgs, g: &Global) -> Result<(), Fail> {
     if !(rect[2] > rect[0] && rect[3] > rect[1]) {
         return Err(Fail::usage("--box needs a width and height above 0"));
     }
+    if a.src_page == 0 {
+        return Err(Fail::usage("--src-page is 1 or more"));
+    }
     crate::confine::read(&a.image)?;
     let bytes = std::fs::read(&a.image).map_err(|e| Fail::usage(format!("couldn't read {}: {e}", a.image)))?;
     let name = Path::new(&a.image).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let artwork = edit::artwork::kind(&name, &bytes);
+    let src_page = a.src_page - 1;
     // Checked now, so a bad file is refused before anything is opened.
-    edit::picture::natural_size(&name, &bytes).map_err(Fail::from)?;
-    let image = edit::picture::ImageData { name, bytes: Arc::new(bytes) };
-    let opts = edit::PlaceOpts { rotate_deg: a.rotate, opacity: a.opacity.map(|o| o.clamp(0.0, 1.0)), under: a.under, ocg: None };
+    match artwork {
+        Some(_) => {
+            edit::artwork::natural_size(&name, &bytes, src_page).map_err(Fail::from)?;
+        }
+        None => {
+            edit::picture::natural_size(&name, &bytes).map_err(Fail::from)?;
+        }
+    }
+    let image = edit::picture::ImageData { name: name.clone(), bytes: Arc::new(bytes.clone()) };
+    let opts = edit::PlaceOpts { rotate_deg: a.rotate, opacity: a.opacity.map(|o| o.clamp(0.0, 1.0)), under: a.under, ocg: None, locked: a.locked };
+    let kind = match artwork {
+        Some(edit::artwork::Artwork::Svg) => "svg",
+        Some(edit::artwork::Artwork::Pdf) => "pdf",
+        None => "image",
+    };
     edit_each("add-image", &a.files, g, |_, doc| {
         let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
-        let id = edit::annots::stamp().0;
-        doc.apply(edit::Op::AddImage { page, rect, image: image.clone(), id, opts: opts.clone() }).map_err(Fail::from)?;
-        Ok((edit::SaveOptions::default(), serde_json::json!({"page": page + 1, "rect": rect, "image": image.name}), vec![]))
+        let mut opts = opts.clone();
+        opts.ocg = a.layer.as_deref().map(|l| edit::layers::find_layer(doc, l).map_err(Fail::from)).transpose()?;
+        match artwork {
+            Some(edit::artwork::Artwork::Svg) => {
+                doc.apply(edit::Op::PlaceSvg { page, bytes: Arc::new(bytes.clone()), rect, opts }).map_err(Fail::from)?;
+            }
+            Some(edit::artwork::Artwork::Pdf) => {
+                doc.apply(edit::Op::PlacePdfPage { page, bytes: Arc::new(bytes.clone()), src_page, rect, opts }).map_err(Fail::from)?;
+            }
+            None => {
+                let id = edit::annots::stamp().0;
+                doc.apply(edit::Op::AddImage { page, rect, image: image.clone(), id, opts }).map_err(Fail::from)?;
+            }
+        }
+        Ok((edit::SaveOptions::default(), serde_json::json!({"page": page + 1, "rect": rect, "image": name, "kind": kind}), vec![]))
     })
 }

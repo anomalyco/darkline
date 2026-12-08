@@ -563,7 +563,7 @@ pub fn commit(s: &mut App) -> bool {
     let (page, tab) = (o.page, o.tab);
     let drawn = s.edit.te.drawn.borrow().clone().filter(|(k, _)| k.0 == t);
     let op = match &o.what {
-        What::Line { run, .. } => Op::EditText { page, index: run.index, text: t.clone() },
+        What::Line { run, .. } => Op::EditText { page, index: run.index, text: t.clone(), font: None },
         What::Para(p) => {
             // Too long for the room below it: what to do is asked (set smaller, overlap, undo).
             if drawn.as_ref().is_some_and(|(_, d)| d.preview.overflow) {

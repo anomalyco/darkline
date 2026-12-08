@@ -14,6 +14,7 @@ use reader_ops::edit::{self, AssembleOptions, EditDoc, Op, OutlineMode, Pick, Sa
 use reader_ops::pdf::crypt;
 use schemars::JsonSchema;
 use serde::Serialize;
+use serde_json::Map;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -433,6 +434,28 @@ pub struct PagesArgs {
     /// Which source pages --rotate applies to (default: all kept pages).
     #[arg(long, value_name = "PAGES")]
     pub rotate_pages: Option<String>,
+    /// Insert blank pages here: `1` before the first page, `end` after the last.
+    #[arg(long, value_name = "AT")]
+    pub insert_blank: Option<String>,
+    /// How many blank pages to insert.
+    #[arg(long, default_value_t = 1, requires = "insert_blank")]
+    pub blank_count: usize,
+    /// Their size: a4, letter, legal, a3, a5 or WxH (`210x297mm`); default the page next to them.
+    #[arg(long, value_name = "SIZE", requires = "insert_blank")]
+    pub size: Option<String>,
+    /// Insert the pages of another PDF, at --before.
+    #[arg(long, value_name = "PATH")]
+    pub insert_file: Option<String>,
+    /// Which of that file's pages to insert (default all).
+    #[arg(long, value_name = "PAGES")]
+    pub src_pages: Option<String>,
+    /// Insert images (JPEG or PNG), one page each, at --before.
+    #[arg(long, value_name = "FILES", num_args = 1..)]
+    pub insert_images: Vec<String>,
+    /// Where inserted files' or images' pages go: `1` before the first page, `end` after the last
+    /// (the default).
+    #[arg(long, value_name = "AT")]
+    pub before: Option<String>,
     #[arg(long, value_enum, default_value_t = OutlineArg::Keep)]
     pub outline: OutlineArg,
     #[command(flatten)]
@@ -461,16 +484,129 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
         return Err(Fail::usage("--rotate takes a multiple of 90"));
     }
     let rot_set: Option<HashSet<usize>> = a.rotate_pages.as_deref().map(|s| parse_pages(s, n, false)).transpose()?.map(|v| v.into_iter().collect());
-    let picks: Vec<Pick> = sel.iter().map(|&page| Pick { source: 0, page, rotate: if rot_set.as_ref().is_none_or(|s| s.contains(&page)) { rot } else { 0 } }).collect();
+    let mut picks: Vec<Pick> = sel.iter().map(|&page| Pick { source: 0, page, rotate: if rot_set.as_ref().is_none_or(|s| s.contains(&page)) { rot } else { 0 } }).collect();
+    let inserted = a.insert_blank.is_some() || a.insert_file.is_some() || !a.insert_images.is_empty();
+    // Pages go into the document's own tree when the selection is untouched and one kind of
+    // insert is asked for: an incremental save appends just them, and undo takes them back.
+    let plain = a.pages == "all" && a.delete.is_none() && !a.reverse && a.rotate.is_none();
+    let single_insert = a.insert_blank.is_some() != !a.insert_images.is_empty();
+    let mut in_tree = false;
+    if plain && single_insert && a.insert_file.is_none() && doc.can_insert_pages_in_place() {
+        if let Some(spec) = &a.insert_blank {
+            let at = insert_at(Some(spec), picks.len())?.min(doc.page_count());
+            let count = a.blank_count.clamp(1, 100);
+            let size = match &a.size {
+                Some(s) => page_size(s)?,
+                None => pick_size(&doc, picks.get(at).or_else(|| picks.last()))?,
+            };
+            doc.apply(Op::InsertBlank { at, count, size }).map_err(Fail::from)?;
+            in_tree = true;
+        } else {
+            let at = insert_at(a.before.as_deref(), picks.len())?.min(doc.page_count());
+            let images = read_images(&a.insert_images)?;
+            doc.apply(Op::InsertImages { at, images }).map_err(Fail::from)?;
+            in_tree = true;
+        }
+    }
+    if !in_tree {
+        if let Some(spec) = &a.insert_blank {
+            let at = insert_at(Some(spec), picks.len())?;
+            let count = a.blank_count.clamp(1, 100);
+            let size = match &a.size {
+                Some(s) => page_size(s)?,
+                None => pick_size(&doc, picks.get(at).or_else(|| picks.last()))?,
+            };
+            let bytes = edit::new_blank(count, size).map_err(Fail::from)?.to_bytes(&SaveOptions::default()).map_err(Fail::from)?;
+            let source = add_source_bytes(&mut doc, bytes)?;
+            picks.splice(at..at, (0..count).map(|page| Pick { source, page, rotate: 0 }));
+        }
+        if let Some(path) = &a.insert_file {
+            crate::confine::read(path)?;
+            let other = Input::open(path, a.password.get()?)?;
+            let index = u16::try_from(doc.source_count()).map_err(|_| Fail::usage("too many inserted documents"))?;
+            let src = source(&other, a.password.get()?, index)?;
+            let m = src.page_refs().len();
+            let pages = match &a.src_pages {
+                Some(r) => parse_pages(r, m, false)?,
+                None => (0..m).collect(),
+            };
+            if pages.is_empty() {
+                return Err(Fail::usage(format!("{path} inserts no pages")));
+            }
+            let at = insert_at(a.before.as_deref(), picks.len())?;
+            let source = doc.add_source(src);
+            picks.splice(at..at, pages.into_iter().map(|page| Pick { source, page, rotate: 0 }));
+        }
+        if !a.insert_images.is_empty() {
+            let images = read_images(&a.insert_images)?;
+            let count = images.len();
+            let made = edit::images_to_pdf(&images.iter().map(|i| edit::ImageInput { name: i.name.clone(), bytes: i.bytes.as_ref().clone() }).collect::<Vec<_>>(), edit::PageSize::Natural).map_err(Fail::from)?;
+            let bytes = made.to_bytes(&SaveOptions::default()).map_err(Fail::from)?;
+            let source = add_source_bytes(&mut doc, bytes)?;
+            let at = insert_at(a.before.as_deref(), picks.len())?;
+            picks.splice(at..at, (0..count).map(|page| Pick { source, page, rotate: 0 }));
+        }
+        let options = AssembleOptions { outline: outline_mode(a.outline, vec![]), ..Default::default() };
+        doc.apply(Op::SetPages { picks, options }).map_err(Fail::from)?;
+    }
     let (out, in_place) = (a.write.target(&a.file, std::slice::from_ref(&a.file))?, a.write.in_place);
-    let options = AssembleOptions { outline: outline_mode(a.outline, vec![]), ..Default::default() };
-    doc.apply(Op::SetPages { picks, options }).map_err(Fail::from)?;
-    let o = SaveOptions { encrypt: crypt::kept(doc.source(0)).map_err(Fail::from)?, ..Default::default() };
-    let mut w = save_doc(&doc, &out, in_place, &a.write, o, sel.len())?;
-    w.source_pages = Some(sel.iter().map(|p| p + 1).collect());
+    let (encrypt, unlike) = kept(&doc)?;
+    let o = SaveOptions { encrypt, ..Default::default() };
+    let n = doc.page_count();
+    let mut w = save_doc(&doc, &out, in_place, &a.write, o, n)?;
+    if !inserted {
+        w.source_pages = Some(sel.iter().map(|p| p + 1).collect());
+    }
     let mut rep = WriteReport::new("pages", vec![a.file.clone()], a.write.dry_run);
     rep.outputs.push(w);
+    if unlike {
+        rep.warnings.push("the inputs weren't all encrypted alike; the result is encrypted as the strictest of them: their password, and only what every encrypted input allows".into());
+    }
     report(rep, g.json)
+}
+
+/// Where `--insert-blank` / `--before` puts an inserted run in the output (1-based, `end`).
+fn insert_at(spec: Option<&str>, len: usize) -> Result<usize, Fail> {
+    match spec {
+        None => Ok(len),
+        Some(s) if s.eq_ignore_ascii_case("end") || s.eq_ignore_ascii_case("last") => Ok(len),
+        Some(s) => match s.parse::<usize>() {
+            Ok(n) if n >= 1 => Ok((n - 1).min(len)),
+            _ => Err(Fail::usage(format!("--insert-blank/--before `{s}` is a page position (1 or more) or `end`"))),
+        },
+    }
+}
+
+/// A pick's page size, for a blank page beside it; letter when there's no page to ask.
+fn pick_size(doc: &EditDoc, p: Option<&Pick>) -> Result<[f64; 2], Fail> {
+    match p {
+        Some(p) => {
+            let r = doc.source_pages(p.source).get(p.page).copied().ok_or_else(|| Fail::usage("that pick's page isn't in its document"))?;
+            let (w, h) = edit::PageGeom::of(doc, r).size();
+            Ok([w, h])
+        }
+        None => Ok([612.0, 792.0]),
+    }
+}
+
+/// Image files as placed pictures, each checked before the document is touched.
+fn read_images(paths: &[String]) -> Result<Vec<edit::picture::ImageData>, Fail> {
+    let mut out = Vec::new();
+    for path in paths {
+        crate::confine::read(path)?;
+        let bytes = std::fs::read(path).map_err(|e| Fail::io(format!("{path}: {e}")))?;
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        edit::picture::natural_size(&name, &bytes).map_err(Fail::from)?;
+        out.push(edit::picture::ImageData { name, bytes: Arc::new(bytes) });
+    }
+    Ok(out)
+}
+
+/// Bytes added to `doc` as a source of pages, returning its index.
+fn add_source_bytes(doc: &mut EditDoc, bytes: Vec<u8>) -> Result<usize, Fail> {
+    let index = u16::try_from(doc.source_count()).map_err(|_| Fail::usage("too many inserted documents"))?;
+    let src = edit::source(Arc::new(reader_ops::Bytes::Owned(bytes)), None, None, index).map_err(Fail::from)?;
+    Ok(doc.add_source(Arc::new(src)))
 }
 
 // ---- rotate ----
@@ -537,11 +673,15 @@ pub struct EditImageArgs {
     #[arg(short, long)]
     pub index: usize,
     /// Move or resize it to fill this box (its bounding box), in page points from the displayed top-left: `x,y,w,h`.
-    #[arg(long, value_name = "X,Y,W,H", allow_hyphen_values = true, conflicts_with = "remove", required_unless_present = "remove")]
+    #[arg(long, value_name = "X,Y,W,H", allow_hyphen_values = true, conflicts_with_all = ["remove", "replace"], required_unless_present_any = ["remove", "replace"])]
     pub to: Option<String>,
     /// Remove it.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "replace")]
     pub remove: bool,
+    /// Put these pixels (a JPEG or a PNG) in its place: the same box, clipping and order, and the
+    /// same image elsewhere (another page, another use here) left as it was.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["to", "remove"])]
+    pub replace: Option<String>,
 }
 
 pub fn edit_image(a: &EditImageArgs, g: &Global) -> Result<(), Fail> {
@@ -551,15 +691,25 @@ pub fn edit_image(a: &EditImageArgs, g: &Global) -> Result<(), Fail> {
         let image = a.index.checked_sub(1).and_then(|i| list.get(i)).ok_or_else(|| Fail::usage(format!("page {} draws {} images; there's no image {}", a.page, list.len(), a.index)))?;
         let index = image.index;
         let mut details = serde_json::json!({"page": a.page, "index": a.index, "object": image.object, "inline": image.inline, "from": image.rect.map(|v| (v * 100.0).round() / 100.0)});
-        match &a.to {
-            Some(to) => {
+        match (&a.to, &a.replace) {
+            (Some(to), _) => {
                 let v = nums(to, "--to")?;
                 let [x, y, w, h] = v[..] else { return Err(Fail::usage(format!("--to `{to}` needs x,y,w,h"))) };
                 let rect = [x, y, x + w, y + h];
                 doc.apply(Op::MovePageImage { page, index, rect }).map_err(Fail::from)?;
                 details["to"] = serde_json::json!(rect);
             }
-            None => {
+            (None, Some(path)) => {
+                crate::confine::read(path)?;
+                let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+                let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                // Checked now, so a bad file is refused before anything changes.
+                reader_ops::edit::picture::natural_size(&name, &bytes).map_err(Fail::from)?;
+                let image = reader_ops::edit::picture::ImageData { name, bytes: Arc::new(bytes) };
+                doc.apply(Op::ReplacePageImage { page, index, image }).map_err(Fail::from)?;
+                details["replaced"] = serde_json::json!(true);
+            }
+            (None, None) => {
                 doc.apply(Op::RemovePageImage { page, index }).map_err(Fail::from)?;
                 details["removed"] = serde_json::json!(true);
             }
@@ -1150,6 +1300,66 @@ pub fn images_to_pdf(a: &ImagesToPdfArgs, g: &Global) -> Result<(), Fail> {
 }
 
 #[derive(Args, Debug)]
+pub struct ReplaceArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// Text to find (whitespace matches any run of it).
+    #[arg(long, required_unless_present = "pattern")]
+    pub query: Option<String>,
+    /// A kind of text instead, each match checked (an IBAN's check digits, a card number's Luhn
+    /// digit): email, phone, iban, card, date or url.
+    #[arg(long, value_parser = ["email", "phone", "iban", "card", "date", "url"], conflicts_with = "query")]
+    pub pattern: Option<String>,
+    /// What each match becomes.
+    #[arg(long, allow_hyphen_values = true)]
+    pub with: String,
+    /// Pages to change (default all).
+    #[arg(short, long, default_value = "all")]
+    pub pages: String,
+    /// Match case.
+    #[arg(long, short = 's')]
+    pub case_sensitive: bool,
+    /// Match only whole words.
+    #[arg(long, short = 'w')]
+    pub whole_word: bool,
+    /// Treat the query as a regular expression.
+    #[arg(long, short = 'e')]
+    pub regex: bool,
+    /// Match letters regardless of accents ("cafe" finds "café").
+    #[arg(long)]
+    pub ignore_diacritics: bool,
+}
+
+/// `replace`: the same engine the agent tools' `content replace` and the app's find bar use, so a
+/// script, `batch` and an agent change text alike.
+pub fn replace(a: &ReplaceArgs, g: &Global) -> Result<(), Fail> {
+    edit_each("replace", &a.files, g, |input, doc| {
+        let base = input.doc()?;
+        let mut args = Map::new();
+        args.insert("op".into(), serde_json::json!("replace"));
+        if let Some(q) = &a.query {
+            args.insert("query".into(), serde_json::json!(q));
+        }
+        if let Some(p) = &a.pattern {
+            args.insert("pattern".into(), serde_json::json!(p));
+        }
+        for (k, v) in [
+            ("with", serde_json::json!(a.with)),
+            ("pages", serde_json::json!(a.pages)),
+            ("case_sensitive", serde_json::json!(a.case_sensitive)),
+            ("whole_word", serde_json::json!(a.whole_word)),
+            ("regex", serde_json::json!(a.regex)),
+            ("ignore_diacritics", serde_json::json!(a.ignore_diacritics)),
+        ] {
+            args.insert(k.into(), v);
+        }
+        let host = crate::mcp::Files { password: a.files.password.get()?.map(|p| crate::secret::Secret::new(p.to_string())) };
+        let done = reader_mcp::pdf::call(reader_mcp::pdf::Kind::File, "content", &args, doc, base, &host).map_err(Fail::usage)?;
+        Ok((SaveOptions::default(), done.answer, vec![]))
+    })
+}
+
+#[derive(Args, Debug)]
 pub struct EditTextArgs {
     #[command(flatten)]
     pub files: EditFiles,
@@ -1166,6 +1376,16 @@ pub struct EditTextArgs {
     /// What it says after.
     #[arg(long, allow_hyphen_values = true)]
     pub text: String,
+    /// Set the run in this standard font or system family instead of its own (a new face for a
+    /// line whose font can't set the text).
+    #[arg(long, conflicts_with = "block")]
+    pub font: Option<String>,
+    /// Or in this TTF, OTF or collection (embedded, subsetted to the text).
+    #[arg(long, value_name = "PATH", conflicts_with = "block")]
+    pub font_file: Option<String>,
+    /// The face's index in a collection (0 is the first).
+    #[arg(long, default_value_t = 0)]
+    pub font_index: u32,
     /// A block left a line or more shorter: close up the space below it too, where the editor
     /// would offer to.
     #[arg(long, requires = "block")]
@@ -1221,7 +1441,11 @@ pub fn edit_text(a: &EditTextArgs, g: &Global) -> Result<(), Fail> {
         let n = a.run.unwrap_or(0);
         let run = n.checked_sub(1).and_then(|i| runs.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} runs; there's no run {n}", a.page, runs.len())))?;
         let from = run.text.clone();
-        let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::EditText { page, index: run.index, text: a.text.clone() }).map_err(Fail::from)? else {
+        let font = match (&a.font, &a.font_file) {
+            (None, None) => None,
+            _ => Some(crate::cmd::draw::font_from(&a.font, &a.font_file, a.font_index)?),
+        };
+        let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::EditText { page, index: run.index, text: a.text.clone(), font }).map_err(Fail::from)? else {
             return Err(Fail::usage("not a text edit"));
         };
         let details = serde_json::json!({"page": a.page, "run": n, "from": from, "to": a.text, "fallbacks": s.fallbacks});

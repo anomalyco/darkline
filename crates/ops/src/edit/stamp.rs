@@ -139,6 +139,20 @@ pub struct StampSpec {
     /// only have a standard font name).
     #[serde(default)]
     pub face: Option<super::fonts::FontSpec>,
+    /// Where the text's top-left corner goes, page space: it sets the anchor, margin and offset
+    /// aside (`--at x,y`).
+    #[serde(default)]
+    pub origin: Option<[f64; 2]>,
+    /// Invisible text (`3 Tr`): found and searched, drawing nothing. Over a scan it names what the
+    /// picture shows.
+    #[serde(default)]
+    pub invisible: bool,
+    /// Extra space between characters, points (`Tc`).
+    #[serde(default)]
+    pub letter_spacing: f64,
+    /// An optional content group (layer) the stamp belongs to.
+    #[serde(default)]
+    pub ocg: Option<Ref>,
 }
 
 /// A character's code in WinAnsi (what the standard Type 1 fonts take), where it has one.
@@ -330,25 +344,33 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
         let id = d.page(*p)?;
         let size = spec.size;
         let bytes = legacy.then(|| win_ansi(text)).transpose()?;
+        let spacing = if spec.letter_spacing.is_finite() { spec.letter_spacing } else { 0.0 };
+        // Between the characters, not after the last: what the line's drawn width gains.
+        let gaps = text.chars().count().saturating_sub(1) as f64 * spacing;
         let (w, cap, desc) = match &spec.face {
             Some(face) => {
-                let w = super::fonts::measure(face, text, size)?;
+                let w = super::fonts::measure(face, text, size)? + gaps;
                 let (cap, desc) = super::fonts::vertical_metrics(face, size);
                 (w, cap, desc)
             }
             None => {
                 let bytes = bytes.as_ref().expect("read for the standard font");
-                (bytes.iter().map(|&c| spec.font.width(c)).sum::<f64>() * size / 1000.0, stamp_ascent(spec.font, size), stamp_descent(spec.font, size))
+                (bytes.iter().map(|&c| spec.font.width(c)).sum::<f64>() * size / 1000.0 + gaps, stamp_ascent(spec.font, size), stamp_descent(spec.font, size))
             }
         };
         let g = PageGeom::of(d, id);
         let (pw, ph) = g.size();
         let (ha, va) = spec.anchor.align();
         let m = spec.margin;
-        let ax = [m, pw / 2.0, pw - m][ha as usize] + spec.offset.0;
-        let ay = [m, ph / 2.0, ph - m][va as usize] + spec.offset.1;
-        let dx = [0.0, -w / 2.0, -w][ha as usize];
-        let dy = [cap, cap / 2.0, -desc][va as usize];
+        let (ax, ay, dx, dy) = match spec.origin {
+            // An explicit top-left: the text starts there, its cap below it.
+            Some([x, y]) => (x, y, 0.0, cap),
+            None => {
+                let ax = [m, pw / 2.0, pw - m][ha as usize] + spec.offset.0;
+                let ay = [m, ph / 2.0, ph - m][va as usize] + spec.offset.1;
+                (ax, ay, [0.0, -w / 2.0, -w][ha as usize], [cap, cap / 2.0, -desc][va as usize])
+            }
+        };
         let local = Affine::translate((ax, ay)) * Affine::rotate(-spec.rotate.to_radians()) * Affine::translate((dx, dy));
         let corners = [(0.0, desc), (w, desc), (w, -cap), (0.0, -cap)].map(|(x, y)| local * kurbo::Point::new(x, y));
         boxes.push([
@@ -361,7 +383,16 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
             (Some(face), _) => {
                 // The text starts where it did, turned about the anchor as before.
                 let o = local * kurbo::Point::new(0.0, 0.0);
-                let place = super::fonts::LinePlace { origin: [o.x, o.y], rotate: spec.rotate, color: spec.color, opacity: spec.opacity, under: spec.under };
+                let place = super::fonts::LinePlace {
+                    origin: [o.x, o.y],
+                    rotate: spec.rotate,
+                    color: spec.color,
+                    opacity: spec.opacity,
+                    under: spec.under,
+                    invisible: spec.invisible,
+                    letter_spacing: spacing,
+                    ocg: spec.ocg,
+                };
                 super::fonts::draw_line(d, id, face, text, size, &place)?;
             }
             (None, Some(bytes)) => {
@@ -371,11 +402,22 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
                     Some(g) => format!("/{} gs ", add_resource(d, id, &mut pd, b"ExtGState", "RdrGS", g)),
                     None => String::new(),
                 };
+                let oc = spec.ocg.map(|r| add_resource(d, id, &mut pd, b"Properties", "RdrOC", r));
+                let layer = match &oc {
+                    Some(n) => format!("/OC /{n} BDC "),
+                    None => String::new(),
+                };
+                let layer_end = if oc.is_some() { "EMC " } else { "" };
+                // A stamp's text state: its spacing, and invisible (drawn by nothing, read the same).
+                // `Tc` is in unscaled text space, and the size baked into `Tm` multiplies it.
+                let tc = if spacing != 0.0 && size > 0.0 { format!("{} Tc ", fmt(spacing / size)) } else { String::new() };
+                let tr = if spec.invisible { "3 Tr " } else { "" };
+                let tr_end = if spec.invisible { " 0 Tr" } else { "" };
                 let [r, gg, b] = spec.color;
                 let user = g.to_page().inverse() * local * Affine::new([size, 0.0, 0.0, -size, 0.0, 0.0]);
                 let c = user.as_coeffs();
                 let content = format!(
-                    "q {gs}{} {} {} rg BT /{fname} 1 Tf {} {} {} {} {} {} Tm {} Tj ET Q\n",
+                    "q {layer}{gs}{} {} {} rg BT /{fname} 1 Tf {tc}{tr}{} {} {} {} {} {} Tm {} Tj{tr_end} ET {layer_end}Q\n",
                     fmt(r), fmt(gg), fmt(b), fmt(c[0]), fmt(c[1]), fmt(c[2]), fmt(c[3]), fmt(c[4]), fmt(c[5]), pdf_string(bytes)
                 );
                 add_content(d, &mut pd, content.as_bytes(), spec.under);

@@ -17,6 +17,7 @@
 //! renumbering map, the cross-reference table), not the file's bytes.
 
 pub mod annots;
+pub mod artwork;
 pub mod assemble;
 pub mod attachments;
 pub mod blank;

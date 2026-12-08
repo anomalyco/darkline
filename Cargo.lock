@@ -3734,6 +3734,7 @@ dependencies = [
  "subsetter",
  "unicode-bidi",
  "unicode-linebreak",
+ "usvg",
  "windows-sys 0.61.2",
  "zeroize",
 ]

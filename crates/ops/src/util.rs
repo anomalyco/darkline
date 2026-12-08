@@ -333,3 +333,16 @@ pub mod b64 {
         decode(&s).ok_or_else(|| serde::de::Error::custom("not base64"))
     }
 }
+
+/// Base64 for bytes an operation shares (`Arc<Vec<u8>>`, as artwork is carried).
+pub mod b64_arc {
+    use std::sync::Arc;
+
+    pub fn serialize<S: serde::Serializer>(b: &Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        super::b64::serialize(b.as_slice(), s)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<Vec<u8>>, D::Error> {
+        super::b64::deserialize(d).map(Arc::new)
+    }
+}
