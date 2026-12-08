@@ -193,7 +193,7 @@ pub fn process_ms() -> f64 {
 pub(crate) fn outline_rows(items: &[OutlineItem]) -> Vec<OutlineRow> {
     let mut flat = Vec::new();
     OutlineItem::walk(items, &mut flat, 0);
-    flat.into_iter().map(|(depth, i)| OutlineRow { depth, title: i.title.clone(), page: i.page, top: i.top, open: i.open }).collect()
+    flat.into_iter().map(|(depth, i)| OutlineRow { depth, title: i.title.clone(), page: i.page, top: i.top, open: i.open, action: i.action.clone() }).collect()
 }
 
 /// The app's folders (state, data, cache, logs).
@@ -626,6 +626,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         tx.set_title(title.clone());
         s.title = title;
     }
+    // The Layers panel caught up with a document just opened or a change to its layers.
+    changed |= crate::layers::poll(s);
     // macOS: the menu bar's items enabled as they can run now.
     crate::menu::sync(s);
     // What holds memory, once a second (with READER_TRACE).
@@ -956,6 +958,11 @@ impl App {
             tiles::let_go(self);
             self.search_open = false;
             self.goto_open = false;
+            // The tab's search was found with the layers as they were before a change: run it
+            // again now that it's the one showing.
+            if let Some(q) = self.tab().filter(|t| t.search.stale && !t.search.query.trim().is_empty()).map(|t| t.search.query.clone()) {
+                self.start_search(q);
+            }
             tiles::sync(self);
             self.mark_dirty();
         }
@@ -1384,7 +1391,9 @@ impl App {
         let Some(tab) = self.tab_mut() else { return };
         let from = tab.view.current_page(viewport);
         tab.search.stop();
-        let shown = std::mem::replace(&mut tab.search, crate::tab::Search::new(query.clone()));
+        let mut shown = std::mem::replace(&mut tab.search, crate::tab::Search::new(query.clone()));
+        // What the old search showed runs again here, so its stale flag is cleared with it.
+        shown.stale = false;
         let Some(doc) = tab.doc.clone() else { return };
         if query.trim().is_empty() {
             return;

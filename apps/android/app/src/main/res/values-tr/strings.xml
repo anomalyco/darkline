@@ -640,4 +640,11 @@
     <string name="script_submit_refused">Bu belgenin betikleri formu %1$s adresine göndermeye çalıştı. %2$s form göndermez, bu yüzden hiçbir şey gönderilmedi.</string>
     <string name="script_launch_refused">Bu belgenin betikleri başka bir dosya veya uygulama açmaya çalıştı. Açılmadı.</string>
     <string name="field_invalid">Bu alan yazılanı kabul etmiyor. Değiştirin ya da geri almak için İptal’e dokunun.</string>
+    <string name="layers">Katmanlar</string>
+    <string name="layers_reset">Katmanları sıfırla</string>
+    <string name="layer_show">%1$s göster</string>
+    <string name="layer_hide">%1$s gizle</string>
+    <string name="layer_locked">Belge tarafından kilitli</string>
+    <string name="layer_unnamed">Katman %1$s</string>
+    <string name="layer_radio_group">Bu grupta aynı anda yalnızca bir katman gösterilebilir</string>
 </resources>

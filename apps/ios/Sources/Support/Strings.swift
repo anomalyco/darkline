@@ -1485,4 +1485,24 @@ enum Strings {
     static var scriptLaunchRefused: String { NSLocalizedString("mobile-script-launch-refused", comment: "") }
     /// Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
     static var fieldInvalid: String { NSLocalizedString("mobile-field-invalid", comment: "") }
+    /// Both apps, the layers panel's title and its button.
+    static var layers: String { NSLocalizedString("mobile-layers", comment: "") }
+    /// Both apps, the button that puts every layer back as the document has it.
+    static var layersReset: String { NSLocalizedString("mobile-layers-reset", comment: "") }
+    /// Both apps, a layer's switch, and its accessible name when it's off.
+    static func layerShow(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-layer-show", comment: ""), locale: locale, name)
+    }
+    /// Both apps, a layer's switch when it's on: what pressing it does.
+    static func layerHide(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-layer-hide", comment: ""), locale: locale, name)
+    }
+    /// Both apps, a locked layer's state, in place of its switch.
+    static var layerLocked: String { NSLocalizedString("mobile-layer-locked", comment: "") }
+    /// Both apps, the name of a layer the document doesn't name: $n is its place among the layers, from 1.
+    static func layerUnnamed(_ n: String) -> String {
+        String(format: NSLocalizedString("mobile-layer-unnamed", comment: ""), locale: locale, n)
+    }
+    /// Both apps, a radio-button layer's hint: its group shows one at a time.
+    static var layerRadioGroup: String { NSLocalizedString("mobile-layer-radio-group", comment: "") }
 }

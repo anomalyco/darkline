@@ -2,7 +2,7 @@
 //! scroll, pinch, selection).
 
 use crate::layout::{Arrange, GAP, Layout, MAX_ZOOM, MIN_ZOOM, row_size};
-use reader_core::{CancelToken, Document, FindProgress, PageMatches, Point, Rect, SearchHit, Selection, Size};
+use reader_core::{CancelToken, Document, FindProgress, LinkTarget, PageMatches, Point, Rect, SearchHit, Selection, Size};
 use rune::{GesturePhase, Live, Spring, WheelEvent};
 use std::path::PathBuf;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -128,6 +128,8 @@ pub struct OutlineRow {
     pub top: Option<f32>,
     /// Open in the file (`/Count` positive).
     pub open: bool,
+    /// The entry's own action (a `SetOCGState`), run as well as its destination.
+    pub action: Option<LinkTarget>,
 }
 
 /// What the search's threads send the view.
@@ -157,13 +159,16 @@ pub struct Search {
     pub back: bool,
     /// Hit rectangles of the pages asked for (on screen, or the current hit's).
     pub resolved: HashMap<usize, Vec<SearchHit>>,
-    asked: HashSet<usize>,
+    pub asked: HashSet<usize>,
     pub cancel: Option<CancelToken>,
     pub rx: Option<Receiver<SearchMsg>>,
     pub resolve: Option<crate::background::Lane<usize>>,
     pub done: bool,
     /// A new query's search, and when it started, while this one stays shown (`App::drain_search`).
     pub next: Option<(Box<Search>, Instant)>,
+    /// The document's layers changed since this search ran: its pages and counts are the old
+    /// state's, and `App::activate` runs it again when the tab comes forward.
+    pub stale: bool,
 }
 
 impl Search {
@@ -397,6 +402,8 @@ pub struct Tab {
     pub outline: Vec<OutlineRow>,
     /// The sidebar's folding and filter of `outline`.
     pub ov: crate::outline::View,
+    /// The sidebar's Layers panel: the document's layers as rows, and their folding.
+    pub layers_ui: crate::layers::State,
     pub opened_at: Instant,
     pub first_paint: Option<f32>,
     pub edit: crate::edit::TabEdit,
@@ -430,6 +437,7 @@ impl Tab {
             search: Search::default(),
             outline: Vec::new(),
             ov: Default::default(),
+            layers_ui: Default::default(),
             opened_at: Instant::now(),
             first_paint: None,
             edit: Default::default(),

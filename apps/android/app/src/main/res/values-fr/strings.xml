@@ -662,4 +662,11 @@
     <string name="script_submit_refused">Les scripts de ce document ont tenté d’envoyer le formulaire à %1$s. %2$s n’envoie pas de formulaires : rien n’a été envoyé.</string>
     <string name="script_launch_refused">Les scripts de ce document ont tenté d’ouvrir un autre fichier ou une autre app. Rien n’a été ouvert.</string>
     <string name="field_invalid">Ce champ n’accepte pas ce qui a été saisi. Modifiez-le ou touchez Annuler pour revenir en arrière.</string>
+    <string name="layers">Calques</string>
+    <string name="layers_reset">Réinitialiser les calques</string>
+    <string name="layer_show">Afficher %1$s</string>
+    <string name="layer_hide">Masquer %1$s</string>
+    <string name="layer_locked">Verrouillé par le document</string>
+    <string name="layer_unnamed">Calque %1$s</string>
+    <string name="layer_radio_group">Un seul calque de ce groupe peut être affiché à la fois</string>
 </resources>

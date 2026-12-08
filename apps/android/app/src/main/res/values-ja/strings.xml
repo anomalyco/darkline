@@ -618,4 +618,11 @@
     <string name="script_submit_refused">この書類のスクリプトがフォームを%1$sに送信しようとしました。%2$sはフォームを送信しないため、何も送信されていません。</string>
     <string name="script_launch_refused">この書類のスクリプトが別のファイルまたはアプリを開こうとしました。開いていません。</string>
     <string name="field_invalid">このフィールドには入力した内容を使えません。変更するか、「キャンセル」をタップして元に戻してください。</string>
+    <string name="layers">レイヤー</string>
+    <string name="layers_reset">レイヤーをリセット</string>
+    <string name="layer_show">%1$sを表示</string>
+    <string name="layer_hide">%1$sを非表示</string>
+    <string name="layer_locked">書類によりロック</string>
+    <string name="layer_unnamed">レイヤー %1$s</string>
+    <string name="layer_radio_group">このグループで表示できるレイヤーは一度に1つだけです</string>
 </resources>

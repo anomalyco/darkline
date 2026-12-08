@@ -640,4 +640,11 @@
     <string name="script_submit_refused">इस दस्तावेज़ की स्क्रिप्ट ने फ़ॉर्म को %1$s पर भेजने की कोशिश की। %2$s फ़ॉर्म नहीं भेजता, इसलिए कुछ नहीं भेजा गया।</string>
     <string name="script_launch_refused">इस दस्तावेज़ की स्क्रिप्ट ने कोई दूसरी फ़ाइल या ऐप खोलने की कोशिश की। उसे नहीं खोला गया।</string>
     <string name="field_invalid">यह फ़ील्ड लिखी गई चीज़ स्वीकार नहीं करता। इसे बदलें, या पहले जैसा करने के लिए रद्द करें पर टैप करें।</string>
+    <string name="layers">परतें</string>
+    <string name="layers_reset">परतें रीसेट करें</string>
+    <string name="layer_show">%1$s दिखाएँ</string>
+    <string name="layer_hide">%1$s छिपाएँ</string>
+    <string name="layer_locked">दस्तावेज़ द्वारा लॉक</string>
+    <string name="layer_unnamed">परत %1$s</string>
+    <string name="layer_radio_group">इस समूह में एक बार में केवल एक परत दिखाई जा सकती है</string>
 </resources>

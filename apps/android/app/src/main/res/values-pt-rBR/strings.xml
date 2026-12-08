@@ -662,4 +662,11 @@
     <string name="script_submit_refused">Os scripts deste documento tentaram enviar o formulário para %1$s. O %2$s não envia formulários, então nada foi enviado.</string>
     <string name="script_launch_refused">Os scripts deste documento tentaram abrir outro arquivo ou app. Nada foi aberto.</string>
     <string name="field_invalid">Este campo não aceita o que foi digitado. Altere ou toque em Cancelar para voltar ao que era.</string>
+    <string name="layers">Camadas</string>
+    <string name="layers_reset">Redefinir camadas</string>
+    <string name="layer_show">Mostrar %1$s</string>
+    <string name="layer_hide">Ocultar %1$s</string>
+    <string name="layer_locked">Bloqueada pelo documento</string>
+    <string name="layer_unnamed">Camada %1$s</string>
+    <string name="layer_radio_group">Apenas uma camada deste grupo pode ser mostrada por vez</string>
 </resources>

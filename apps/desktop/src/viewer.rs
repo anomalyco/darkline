@@ -48,8 +48,10 @@ fn place(e: El, r: Rect) -> El {
 /// One bitmap placed on its page at the current zoom.
 fn bitmap(key: &TileKey, s: &Shown, zoom: f32) -> El {
     let k = zoom / key.scale();
+    // The layer generation is part of the name: a toggle's new tiles are drawn over the old
+    // ones for the moment both exist.
     let name = match key.kind {
-        TileKind::Tile { col, row } => format!("t{}-{col}-{row}", key.scale_q),
+        TileKind::Tile { col, row } => format!("t{}-{col}-{row}-{}", key.scale_q, key.layers),
         TileKind::Preview => "preview".into(),
     };
     show(el().key(name).absolute(s.x as f32 * k, s.y as f32 * k).size(s.w as f32 * k, s.h as f32 * k), s)
@@ -75,10 +77,18 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
     }
     let Some(doc) = &tab.doc else { return e };
     let id = doc.id();
-    // This layout's preview, or while the page moves to it the one it had (stretched).
-    let pk = crate::tiles::preview_key(l, id, i, doc.layer_generation());
-    let moving = v.flip(i).is_some();
-    let preview = app.tiles.get(&pk).or_else(|| if moving { app.tiles.iter().find(|(k, _)| k.doc == id && k.page as usize == i && k.kind == TileKind::Preview).map(|(_, s)| s) } else { None });
+    let generation = doc.layer_generation();
+    // This layout's preview at the layers now, or the one the page had: another layout's while
+    // it moves to this one (stretched), or the generation before a layer change until the new
+    // one lands (a toggle never flashes a placeholder).
+    let pk = crate::tiles::preview_key(l, id, i, generation);
+    let preview = app.tiles.get(&pk).or_else(|| {
+        app.tiles
+            .iter()
+            .filter(|(k, _)| k.doc == id && k.page as usize == i && k.kind == TileKind::Preview)
+            .max_by_key(|(k, _)| (k.layers, k.scale_q))
+            .map(|(_, s)| s)
+    });
     if let Some(s) = preview {
         e = e.child(show(el().absolute(0.0, 0.0).size(r.width(), r.height()), s));
     } else if app.renderer.failed(&pk) {
@@ -88,11 +98,12 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
     if v.flip(i).is_some_and(|f| f.leaving) {
         return e;
     }
-    // Older-zoom tiles first, current ones over them (the grid has none).
+    // Older layers' tiles first, then older zooms', the current ones over them (the grid has
+    // none). A layer change's new tiles paint over the old generation's as they land.
     let current_q = TileKey::quantize(z * app.scale);
     let mut tiles: Vec<(&TileKey, &Shown)> =
         if grid { Vec::new() } else { app.tiles.iter().filter(|(k, _)| k.doc == id && k.page as usize == i && matches!(k.kind, TileKind::Tile { .. })).collect() };
-    tiles.sort_by_key(|(k, _)| (k.scale_q == current_q, match k.kind {
+    tiles.sort_by_key(|(k, _)| (k.layers == generation, k.scale_q == current_q, match k.kind {
         TileKind::Tile { col, row } => (row, col),
         TileKind::Preview => (0, 0),
     }));

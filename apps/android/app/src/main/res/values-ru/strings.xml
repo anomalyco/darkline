@@ -684,4 +684,11 @@
     <string name="script_submit_refused">Скрипты этого документа пытались отправить форму на %1$s. %2$s не отправляет формы, поэтому ничего не отправлено.</string>
     <string name="script_launch_refused">Скрипты этого документа пытались открыть другой файл или приложение. Ничего не открыто.</string>
     <string name="field_invalid">Это поле не принимает введённое. Измените текст или нажмите «Отмена», чтобы вернуть прежний.</string>
+    <string name="layers">Слои</string>
+    <string name="layers_reset">Сбросить слои</string>
+    <string name="layer_show">Показать %1$s</string>
+    <string name="layer_hide">Скрыть %1$s</string>
+    <string name="layer_locked">Заблокирован документом</string>
+    <string name="layer_unnamed">Слой %1$s</string>
+    <string name="layer_radio_group">В этой группе можно показывать только один слой за раз</string>
 </resources>

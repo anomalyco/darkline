@@ -113,6 +113,15 @@ pub struct Nav {
     pub over_link: Option<LinkTarget>,
 }
 
+impl Nav {
+    /// The document's layers changed: every page's links were read with the old state, so a
+    /// hidden layer's links stop being clickable and a shown one's start at once.
+    pub fn clear_links(&mut self) {
+        self.links.clear();
+        self.over_link = None;
+    }
+}
+
 impl Tab {
     /// The view now.
     pub fn spot(&self) -> Option<Spot> {
@@ -295,52 +304,71 @@ fn pill_text(u: &str) -> String {
 }
 
 /// A click at view point (x, y): a link followed, as a jump, or opened (a web or mail link).
-/// Whether there was one.
+/// Whether there was one. Its action runs first, then each target its `/Next` chains to, in
+/// order: a layer change that then goes to a page, or a jump that then changes the layers.
 pub fn follow(s: &mut App, x: f32, y: f32) -> bool {
     if crate::edit::markup::busy(s) || s.edit.cr.on {
         return false;
     }
     let Some(link) = s.tab_mut().and_then(|t| t.link_at(x, y)) else { return false };
     let page = s.tab().filter(|t| t.view.layout.len() > 0).map_or(0, |t| t.view.layout.to_page(reader_core::Point::new(t.view.scroll[0] + x, t.view.scroll[1] + y)).0);
-    match link.target {
+    let mut handled = false;
+    for target in std::iter::once(&link.target).chain(link.next.iter()) {
+        handled |= follow_target(s, page, target);
+    }
+    handled
+}
+
+/// One target of a link whose annotation is on `page`: whether it did something.
+fn follow_target(s: &mut App, page: usize, target: &LinkTarget) -> bool {
+    match target {
         LinkTarget::Page { page, top } => {
             if s.trace {
                 eprintln!("trace: link to page {}", page + 1);
             }
-            jump(s, |s| s.go_to_page(page, top));
+            jump(s, |s| s.go_to_page(*page, *top));
+            true
         }
-        LinkTarget::Uri(u) => crate::open_url::open(&u, s.trace),
+        LinkTarget::Uri(u) => {
+            crate::open_url::open(u, s.trace);
+            true
+        }
         // A button or link carrying a rendition, movie, sound or RichMediaExecute action: the
         // clip it names plays, pauses or stops (the click is the person's gesture).
-        LinkTarget::Media(action) => return crate::media::follow(s, page, &action),
+        LinkTarget::Media(action) => crate::media::follow(s, page, action),
         LinkTarget::View3D { page, annot, view } => {
             // The annotation's page, or this one when the action doesn't resolve one (ISO
             // 32000-1: a GoTo3DView without /TA drives the annotation holding the link).
             let here = s.tab().and_then(Tab::spot).map(|spot| spot.page);
-            let page = page.or(here).unwrap_or(0);
-            let Some(annot) = s.tab_mut().and_then(|tab| crate::scene3d::resolve(tab, page, annot)) else { return false };
-            if here != Some(page) {
-                jump(s, |s| s.go_to_page(page, None));
+            let to_page = page.or(here).unwrap_or(0);
+            let Some(annot) = s.tab_mut().and_then(|tab| crate::scene3d::resolve(tab, to_page, *annot)) else { return false };
+            if here != Some(to_page) {
+                jump(s, |s| s.go_to_page(to_page, None));
             }
             if s.trace {
-                eprintln!("trace: link to the 3D annotation {} on page {}", annot, page + 1);
+                eprintln!("trace: link to the 3D annotation {} on page {}", annot, to_page + 1);
             }
             // The view applies at once when the model is decoded, else the instant it is.
-            crate::scene3d::activate(s, page, annot);
-            crate::scene3d::set_view(s, view);
+            crate::scene3d::activate(s, to_page, annot);
+            crate::scene3d::set_view(s, view.clone());
+            true
         }
-        // Layers: the document applies the action, and tiles keyed by the new generation are
-        // asked for as the view redraws.
+        // Layers: the document applies the action, and the view asks for tiles of the new
+        // generation while it keeps the old ones until they land. Handled even when the layers
+        // were already in that state: the link still led here, and its `/Next` still runs.
         LinkTarget::SetOcgState(action) => {
-            let Some(doc) = s.tab().and_then(|t| t.doc.as_ref()) else { return false };
-            if !doc.apply_set_ocg_state(&action) {
-                return false;
+            let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return false };
+            let id = doc.id();
+            let before = doc.layer_generation();
+            doc.apply_set_ocg_state(action);
+            if doc.layer_generation() != before {
+                crate::tiles::layers_changed(s, id);
             }
+            true
         }
         // Remote files and named actions are wired in the desktop/web UI follow-up PR.
-        LinkTarget::GoToR { .. } | LinkTarget::Named(_) => return false,
+        LinkTarget::GoToR { .. } | LinkTarget::Named(_) => false,
     }
-    true
 }
 
 #[cfg(test)]

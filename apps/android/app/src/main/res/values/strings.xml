@@ -1213,4 +1213,18 @@
     <string name="script_launch_refused">This document’s scripts tried to open another file or app. It wasn’t opened.</string>
     <!-- Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was. -->
     <string name="field_invalid">This field doesn’t take what was typed. Change it, or tap Cancel to put it back.</string>
+    <!-- Both apps, the layers panel's title and its button. -->
+    <string name="layers">Layers</string>
+    <!-- Both apps, the button that puts every layer back as the document has it. -->
+    <string name="layers_reset">Reset layers</string>
+    <!-- Both apps, a layer's switch, and its accessible name when it's off. -->
+    <string name="layer_show">Show %1$s</string>
+    <!-- Both apps, a layer's switch when it's on: what pressing it does. -->
+    <string name="layer_hide">Hide %1$s</string>
+    <!-- Both apps, a locked layer's state, in place of its switch. -->
+    <string name="layer_locked">Locked by document</string>
+    <!-- Both apps, the name of a layer the document doesn't name: $n is its place among the layers, from 1. -->
+    <string name="layer_unnamed">Layer %1$s</string>
+    <!-- Both apps, a radio-button layer's hint: its group shows one at a time. -->
+    <string name="layer_radio_group">Only one layer in this group can be shown at a time</string>
 </resources>

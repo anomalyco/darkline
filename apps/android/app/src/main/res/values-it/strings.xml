@@ -662,4 +662,11 @@
     <string name="script_submit_refused">Gli script di questo documento hanno provato a inviare il modulo a %1$s. %2$s non invia moduli, quindi non è stato inviato nulla.</string>
     <string name="script_launch_refused">Gli script di questo documento hanno provato ad aprire un altro file o un\'altra app. Non è stato aperto nulla.</string>
     <string name="field_invalid">Questo campo non accetta ciò che è stato digitato. Modificalo o tocca Annulla per ripristinarlo.</string>
+    <string name="layers">Livelli</string>
+    <string name="layers_reset">Reimposta livelli</string>
+    <string name="layer_show">Mostra %1$s</string>
+    <string name="layer_hide">Nascondi %1$s</string>
+    <string name="layer_locked">Bloccato dal documento</string>
+    <string name="layer_unnamed">Livello %1$s</string>
+    <string name="layer_radio_group">In questo gruppo può essere mostrato un solo livello alla volta</string>
 </resources>

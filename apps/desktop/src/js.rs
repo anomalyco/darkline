@@ -469,7 +469,15 @@ fn act(s: &mut App, tab: u64, effect: ActionEffect, tx: &mut Tx) {
         ActionEffect::LaunchRequested { .. } => s.tabs[i].js.said = Some(Said::Launch),
         ActionEffect::SetFocus { field } if shown => crate::edit::forms::focus_named(s, &field, tx),
         ActionEffect::ConsoleLog { message } => tracing::debug!("document script: {message}"),
-        ActionEffect::SetOcgState { .. } => tracing::debug!("document script: a layer change isn't shown"),
+        // A layer change the document's scripts asked for (a button on the page runs
+        // `setOCGState`): applied as one, and the view follows it as a link's.
+        ActionEffect::SetOcgState { changes, preserve_rb } => {
+            let Some(doc) = s.tabs.get(i).and_then(|t| t.doc.clone()) else { return };
+            let id = doc.id();
+            if doc.apply_ocg_state_changes(&changes, preserve_rb) {
+                crate::tiles::layers_changed(s, id);
+            }
+        }
         _ => {}
     }
 }

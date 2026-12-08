@@ -618,4 +618,11 @@
     <string name="script_submit_refused">此文件的腳本嘗試將表單傳送到 %1$s。%2$s 不會傳送表單，因此未傳送任何內容。</string>
     <string name="script_launch_refused">此文件的腳本嘗試打開另一個檔案或 App。未打開任何內容。</string>
     <string name="field_invalid">此欄位不接受輸入的內容。請修改，或點一下「取消」還原。</string>
+    <string name="layers">圖層</string>
+    <string name="layers_reset">重設圖層</string>
+    <string name="layer_show">顯示 %1$s</string>
+    <string name="layer_hide">隱藏 %1$s</string>
+    <string name="layer_locked">已由文件鎖定</string>
+    <string name="layer_unnamed">圖層 %1$s</string>
+    <string name="layer_radio_group">此群組一次只能顯示一個圖層</string>
 </resources>

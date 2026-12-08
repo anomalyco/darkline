@@ -3584,3 +3584,48 @@ mobile-script-submit-refused = This document’s scripts tried to send the form 
 mobile-script-launch-refused = This document’s scripts tried to open another file or app. It wasn’t opened.
 # Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
 mobile-field-invalid = This field doesn’t take what was typed. Change it, or tap Cancel to put it back.
+## Layers (optional content): the toolbar's Layers button and its panel.
+
+# The toolbar button that shows or hides the Layers panel.
+layers = Layers
+# The button's tooltip (DESIGN.md: an icon-only button names its action).
+layers-help = Show or hide document layers
+# The panel's button that puts every layer back as the document has it.
+layers-reset = Reset layers
+# Under layers-reset.
+layers-reset-help = Restore the document’s default layer visibility
+# A layer's switch, and its accessible name when it's off.
+layer-show = Show { $name }
+# A layer's switch when it's on: what pressing it does.
+layer-hide = Hide { $name }
+# A locked layer's state, in place of its switch.
+layer-locked = Locked by document
+# A locked layer's tooltip, naming it.
+layer-locked-help = { $name } is locked by the document and cannot be toggled
+# The name of a layer the document doesn't name: $n is its place among the layers, from 1.
+layer-unnamed = Layer { $n }
+# A radio-button layer's tooltip: its group shows one at a time.
+layer-radio-help = Only one layer in this group can be shown at a time
+# A layer's disclosure arrow, opening its nested layers.
+layer-expand = Expand { $name }
+# A layer's disclosure arrow, closing its nested layers.
+layer-collapse = Collapse { $name }
+# The panel with nothing to show: a document without layers.
+layers-empty = This document has no layers.
+
+## Both apps: layers (optional content).
+
+# Both apps, the layers panel's title and its button.
+mobile-layers = Layers
+# Both apps, the button that puts every layer back as the document has it.
+mobile-layers-reset = Reset layers
+# Both apps, a layer's switch, and its accessible name when it's off.
+mobile-layer-show = Show { $name }
+# Both apps, a layer's switch when it's on: what pressing it does.
+mobile-layer-hide = Hide { $name }
+# Both apps, a locked layer's state, in place of its switch.
+mobile-layer-locked = Locked by document
+# Both apps, the name of a layer the document doesn't name: $n is its place among the layers, from 1.
+mobile-layer-unnamed = Layer { $n }
+# Both apps, a radio-button layer's hint: its group shows one at a time.
+mobile-layer-radio-group = Only one layer in this group can be shown at a time

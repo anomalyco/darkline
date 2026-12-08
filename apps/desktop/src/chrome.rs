@@ -986,6 +986,10 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
     if s.edit.panel == crate::edit::Panel::Changes && crate::compare::active(s) {
         return Some(crate::edit::sidebar(s, k, dark, Some(crate::compare::panel(s, k, dark))));
     }
+    // The document's layers.
+    if crate::layers::shows(s) {
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::layers::panel(s, k, dark))));
+    }
     if !crate::edit::shows_outline(s) {
         return Some(crate::edit::sidebar(s, k, dark, None));
     }
@@ -1018,13 +1022,8 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             }
             let Some(r) = tab.ov.shown.get(i).map(|&r| r as usize) else { return el() };
             let item = &tab.outline[r];
-            let (page, top) = (item.page, item.top);
-            let go = move |s: &mut App, _tx: &mut Tx| {
-                s.edit.ol.selected = Some(r);
-                if let Some(p) = page {
-                    crate::nav::jump(s, |s| s.go_to_page(p, top));
-                }
-            };
+            let page = item.page;
+            let go = move |s: &mut App, _tx: &mut Tx| crate::outline::activate(s, r);
             // The picked entry, or the one it's folded into.
             let picked = bookmarks::target(s).and_then(|p| tab.ov.listed_at(p));
             if tab.ov.filtering() {

@@ -46,6 +46,7 @@ mod i18n;
 mod js;
 mod keymap;
 mod launch;
+mod layers;
 mod layout;
 mod logs;
 // Media: the documents' videos and sounds, their controls, and each platform's player.

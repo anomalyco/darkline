@@ -167,11 +167,14 @@ mod imp {
         scene: Option<Arc<PageScene>>,
         /// The scale asked for last (built or not).
         wanted: f32,
+        /// The document's layer generation `scene` was recorded for. A change makes every scene
+        /// the old state's, drawn until the new ones land.
+        layers: u64,
         /// The page has no list: the CPU draws it.
         cpu_only: bool,
         tick: u64,
-        /// The page changed (an edit) since `scene` was built: it's still drawn, so the page never
-        /// goes blank, until the rebuilt scene replaces it.
+        /// The page changed (an edit, or a layer change) since `scene` was built: it's still
+        /// drawn, so the page never goes blank, until the rebuilt scene replaces it.
         stale: bool,
     }
 
@@ -179,6 +182,8 @@ mod imp {
         doc: Document,
         page: usize,
         scale: f32,
+        /// The layer generation the scene records, kept with it when it lands.
+        layers: u64,
     }
 
     #[derive(Default)]
@@ -311,7 +316,7 @@ mod imp {
                 st.tick += 1;
             }
             let tick = st.tick;
-            let id = doc.id();
+            let (id, layers) = (doc.id(), doc.layer_generation());
             let mut queue = Vec::new();
             for page in pages {
                 let building = st.building.contains(&(id, page, scale.to_bits()));
@@ -322,11 +327,14 @@ mod imp {
                     continue;
                 }
                 e.tick = tick;
-                if e.cpu_only || building || (!e.stale && e.wanted == scale && e.scene.as_ref().is_some_and(|s| s.scale() == scale)) {
+                if e.cpu_only
+                    || building
+                    || (!e.stale && e.layers == layers && e.wanted == scale && e.scene.as_ref().is_some_and(|s| s.scale() == scale))
+                {
                     continue;
                 }
                 e.wanted = scale;
-                queue.push(Job { doc: doc.clone(), page, scale });
+                queue.push(Job { doc: doc.clone(), page, scale, layers });
             }
             if fresh {
                 st.queue = queue;
@@ -395,6 +403,22 @@ mod imp {
             cv.notify_all();
         }
 
+        /// The document's layers changed: its scenes are the old state's, still drawn (so the
+        /// page never goes blank) until the scenes recorded for the new state land. `want` asks
+        /// for those on the next sync; queued builds of the old state go.
+        pub fn invalidate_doc_layers(&self, doc: u64) {
+            let (lock, cv) = &*self.shared;
+            let mut st = lock.lock().unwrap();
+            for ((d, _), e) in st.map.iter_mut() {
+                if *d == doc && e.scene.is_some() {
+                    e.stale = true;
+                }
+            }
+            st.queue.retain(|j| j.doc.id() != doc);
+            drop(st);
+            cv.notify_all();
+        }
+
         pub fn get(&self, doc: u64, page: usize) -> Option<Arc<PageScene>> {
             if FAILED.load(Ordering::Relaxed) || self.ready.load(Ordering::Acquire) == CPU_FOR_NOW {
                 return None;
@@ -453,19 +477,19 @@ mod imp {
         }
 
         /// Whether the GPU draws this page from the document as it is now: false while it's still
-        /// the scene from before an edit (or none yet), until the rebuilt one lands; none when the
-        /// CPU draws it.
-        pub fn current(&self, doc: u64, page: usize) -> Option<bool> {
+        /// the scene from before an edit or a layer change (or none yet), until the rebuilt one
+        /// lands; none when the CPU draws it.
+        pub fn current(&self, doc: &Document, page: usize) -> Option<bool> {
             if FAILED.load(Ordering::Relaxed) || self.ready.load(Ordering::Acquire) == CPU_FOR_NOW {
                 return None;
             }
             let st = self.shared.0.lock().unwrap();
-            if st.failed.contains(&doc) {
+            if st.failed.contains(&doc.id()) {
                 return None;
             }
-            match st.map.get(&(doc, page)) {
+            match st.map.get(&(doc.id(), page)) {
                 Some(e) if e.cpu_only => None,
-                Some(e) => Some(!e.stale && e.scene.is_some()),
+                Some(e) => Some(!e.stale && e.scene.is_some() && e.layers == doc.layer_generation()),
                 None => Some(false),
             }
         }
@@ -535,14 +559,15 @@ mod imp {
             let waker = {
                 let mut st = lock.lock().unwrap();
                 st.building.remove(&key);
-                if let Some(e) = st.map.get_mut(&(id, job.page)) {
+                if let Some(e) = st.map.get_mut(&(id, job.page)) && job.layers >= e.layers {
                     match scene {
                         Some(s) => e.scene = Some(s),
                         // A changed page the GPU can't draw any more: CPU tiles, not its old scene.
                         None if e.stale => (e.cpu_only, e.scene) = (true, None),
                         None => e.cpu_only = true,
                     }
-                    e.stale = false;
+                    e.stale = job.layers != job.doc.layer_generation();
+                    e.layers = job.layers;
                 }
                 st.waker.clone()
             };
@@ -1261,6 +1286,7 @@ mod imp {
         pub fn want(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32) {}
         pub fn want_more(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32) {}
         pub fn forget(&self, _doc: u64) {}
+        pub fn invalidate_doc_layers(&self, _doc: u64) {}
         pub fn replace_doc(&self, _old: u64, _new: u64, _pairs: &[(usize, usize)], _redrawn: &std::collections::HashSet<usize>) {}
         pub fn draws(&self, _doc: u64, _page: usize) -> bool {
             false
@@ -1268,7 +1294,7 @@ mod imp {
         pub fn has(&self, _doc: u64, _page: usize) -> bool {
             false
         }
-        pub fn current(&self, _doc: u64, _page: usize) -> Option<bool> {
+        pub fn current(&self, _doc: &Document, _page: usize) -> Option<bool> {
             None
         }
         pub fn wait_idle(&self, _timeout: std::time::Duration) {}

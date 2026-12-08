@@ -640,4 +640,11 @@
     <string name="script_submit_refused">Die Skripte dieses Dokuments wollten das Formular an %1$s senden. %2$s sendet keine Formulare, es wurde nichts gesendet.</string>
     <string name="script_launch_refused">Die Skripte dieses Dokuments wollten eine andere Datei oder App öffnen. Sie wurde nicht geöffnet.</string>
     <string name="field_invalid">Dieses Feld nimmt die Eingabe nicht an. Ändere sie oder tippe auf „Abbrechen“, um sie zurückzusetzen.</string>
+    <string name="layers">Ebenen</string>
+    <string name="layers_reset">Ebenen zurücksetzen</string>
+    <string name="layer_show">%1$s einblenden</string>
+    <string name="layer_hide">%1$s ausblenden</string>
+    <string name="layer_locked">Vom Dokument gesperrt</string>
+    <string name="layer_unnamed">Ebene %1$s</string>
+    <string name="layer_radio_group">In dieser Gruppe kann immer nur eine Ebene sichtbar sein</string>
 </resources>

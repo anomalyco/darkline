@@ -110,8 +110,11 @@ pub fn sync(s: &mut App, doc: &Document) -> bool {
     let id = doc.id();
     let range = wanted(s);
     let keys: Vec<TileKey> = range.clone().filter_map(|i| tab.view.layout.sizes.get(i).map(|&sz| thumb_key(id, doc.layer_generation(), i, sz, s.scale))).collect();
+    // A page whose thumbnail for the layers now hasn't landed keeps the one it had, so a layer
+    // toggle never flashes an empty box; it goes when the new one shows.
+    let missing: std::collections::HashSet<u32> = keys.iter().filter(|k| !s.edit.thumbs.contains_key(k)).map(|k| k.page).collect();
     let before = s.edit.thumbs.len();
-    s.edit.thumbs.retain(|k, _| k.doc == id && range.contains(&(k.page as usize)) && keys.contains(k));
+    s.edit.thumbs.retain(|k, _| k.doc == id && range.contains(&(k.page as usize)) && (keys.contains(k) || missing.contains(&k.page)));
     let mut changed = s.edit.thumbs.len() != before;
     for k in keys {
         // Kept from before an edit changed the page: replaced once the new one lands.
@@ -492,13 +495,16 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
     let f = fit(sz);
     let (w, h) = (sz.w * f, sz.h * f);
     let mut page = el().key("thumb").size(w, h).fill(Color::WHITE);
-    if let Some(doc) = &tab.doc
-        && let Some(sh) = s.edit.thumbs.get(&thumb_key(doc.id(), doc.layer_generation(), i, sz, s.scale))
-    {
-        page = match &sh.px {
-            Some(px) => page.pixels(px),
-            None => page.fill(sh.solid),
-        };
+    if let Some(doc) = &tab.doc {
+        let now = thumb_key(doc.id(), doc.layer_generation(), i, sz, s.scale);
+        // The thumbnail for the layers now, or the one the page had until it lands.
+        let shown = s.edit.thumbs.get(&now).or_else(|| s.edit.thumbs.iter().filter(|(k, _)| k.doc == doc.id() && k.page as usize == i).max_by_key(|(k, _)| k.layers).map(|(_, sh)| sh));
+        if let Some(sh) = shown {
+            page = match &sh.px {
+                Some(px) => page.pixels(px),
+                None => page.fill(sh.solid),
+            };
+        }
     }
     // The current page ringed in the focus colour; the page sits on it, raised like the pages.
     let ring = if tab.view.vis.current == i { c.border_focus } else { Color { a: 0.0, ..c.border_focus } };

@@ -618,4 +618,11 @@
     <string name="script_submit_refused">Skrip dokumen ini mencoba mengirim formulir ke %1$s. %2$s tidak mengirim formulir, jadi tidak ada yang terkirim.</string>
     <string name="script_launch_refused">Skrip dokumen ini mencoba membuka file atau aplikasi lain. File atau aplikasi itu tidak dibuka.</string>
     <string name="field_invalid">Kolom ini tidak menerima yang diketik. Ubah, atau ketuk Batal untuk mengembalikannya.</string>
+    <string name="layers">Lapisan</string>
+    <string name="layers_reset">Setel ulang lapisan</string>
+    <string name="layer_show">Tampilkan %1$s</string>
+    <string name="layer_hide">Sembunyikan %1$s</string>
+    <string name="layer_locked">Dikunci oleh dokumen</string>
+    <string name="layer_unnamed">Lapisan %1$s</string>
+    <string name="layer_radio_group">Hanya satu lapisan dalam grup ini yang dapat ditampilkan sekaligus</string>
 </resources>

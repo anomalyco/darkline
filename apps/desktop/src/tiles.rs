@@ -134,12 +134,14 @@ pub fn plan_with(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2
 /// kept from before an edit: its GPU scene rebuilt, or its CPU tiles on screen and none of them
 /// provisional. (A line just edited stays drawn over the page until then.)
 pub fn page_current(s: &App, page: usize) -> bool {
-    let Some(id) = s.tab().and_then(|t| t.doc.as_ref()).map(|d| d.id()) else { return true };
-    if let Some(ready) = s.gpu.as_ref().and_then(|g| g.current(id, page)) {
+    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return true };
+    let id = doc.id();
+    if let Some(ready) = s.gpu.as_ref().and_then(|g| g.current(&doc, page)) {
         return ready;
     }
+    let generation = doc.layer_generation();
     let mut any = false;
-    for (_, sh) in s.tiles.iter().filter(|(k, _)| k.doc == id && k.page as usize == page && matches!(k.kind, TileKind::Tile { .. })) {
+    for (_, sh) in s.tiles.iter().filter(|(k, _)| k.doc == id && k.page as usize == page && k.layers == generation && matches!(k.kind, TileKind::Tile { .. })) {
         if sh.provisional {
             return false;
         }
@@ -284,6 +286,49 @@ fn give_back(s: &App, k: TileKey, sh: Shown) {
     s.renderer.put(k, &lent, data);
 }
 
+/// The document's layer state changed (a link's or outline entry's `SetOCGState`, a script,
+/// or the layers panel): the layers' links, search hits and everyone's read-ahead text are the
+/// old state's, and the view asks for pictures of the new one. What's on screen stays until
+/// those land: GPU scenes record anew while the old ones draw, and a page's old preview and
+/// tiles stay under the new ones (DESIGN.md: never a flash of placeholders).
+pub fn layers_changed(s: &mut App, doc: u64) {
+    // The Layers panel shows the new state on the next frame.
+    crate::layers::changed(s, doc);
+    let active = s.active;
+    let mut restart = None;
+    for (i, tab) in s.tabs.iter_mut().enumerate() {
+        if tab.doc.as_ref().is_none_or(|d| d.id() != doc) {
+            continue;
+        }
+        // A page's links were read with the old state.
+        tab.view.nav.clear_links();
+        if let Some(v) = &mut tab.second {
+            v.nav.clear_links();
+        }
+        // Hits were found in text read with the old state: the active tab's search runs again
+        // from where the reader is, and another tab's when it comes forward (`App::activate`).
+        if !tab.search.query.trim().is_empty() {
+            tab.search.resolved.clear();
+            tab.search.asked.clear();
+            tab.search.current = None;
+            tab.search.stale = true;
+            if i == active {
+                restart = Some(tab.search.query.clone());
+            }
+        }
+    }
+    // A page's text is read again for the state now, the next time it's wanted.
+    s.prefetched.retain(|(d, _)| *d != doc);
+    if let Some(q) = restart {
+        s.start_search(q);
+    }
+    if let Some(g) = &s.gpu {
+        g.invalidate_doc_layers(doc);
+    }
+    sync(s);
+    s.mark_dirty();
+}
+
 /// Bring requests and shown pixels in line with the active tab's camera (and, split, the
 /// other pane's). Returns true when what the view shows changed.
 pub fn sync(s: &mut App) -> bool {
@@ -303,6 +348,7 @@ pub fn sync(s: &mut App) -> bool {
         return false;
     }
     let id = doc.id();
+    let generation = doc.layer_generation();
     let rs = tab.view.layout.zoom * scale;
     // Stepping through search hits (holding cmd-G): the next hit pages the way the jumps go, and
     // the pages beside them a jump can show, so each jump finds its page ready.
@@ -512,6 +558,14 @@ pub fn sync(s: &mut App) -> bool {
                 || (k.doc == id
                     && matches!(k.kind, TileKind::Tile { .. })
                     && k.scale_q != current_q
+                    && vis.contains(&(k.page as usize))
+                    && incomplete.contains(&k.page))
+                // The layers changed: the old generation's tiles stay under the new ones, page
+                // by page, until every tile that page needs now has landed (never a flash of
+                // placeholders while a layer toggles).
+                || (k.doc == id
+                    && matches!(k.kind, TileKind::Tile { .. })
+                    && k.layers != generation
                     && vis.contains(&(k.page as usize))
                     && incomplete.contains(&k.page)))
         })

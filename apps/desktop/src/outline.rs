@@ -192,11 +192,34 @@ pub fn same(a: &[OutlineRow], b: &[OutlineRow]) -> bool {
 // ---- What the sidebar, keys and menus do ----
 
 use crate::app::App;
+use reader_core::LinkTarget;
 
 /// The active tab's outline and its view.
 fn tab_view(s: &mut App) -> Option<(&[OutlineRow], &mut View)> {
     let t = s.tab_mut()?;
     Some((&t.outline, &mut t.ov))
+}
+
+/// Activate row `r`: its own action (a layer change), then its destination, if it names one.
+pub fn activate(s: &mut App, r: usize) {
+    let Some(tab) = s.tab() else { return };
+    let Some(row) = tab.outline.get(r) else { return };
+    let (page, top, action) = (row.page, row.top, row.action.clone());
+    s.edit.ol.selected = Some(r);
+    if let Some(LinkTarget::SetOcgState(action)) = action
+        && let Some(doc) = s.tab().and_then(|t| t.doc.clone())
+    {
+        let id = doc.id();
+        let before = doc.layer_generation();
+        doc.apply_set_ocg_state(&action);
+        if doc.layer_generation() != before {
+            crate::tiles::layers_changed(s, id);
+        }
+    }
+    if let Some(p) = page {
+        crate::nav::jump(s, |s| s.go_to_page(p, top));
+    }
+    s.mark_dirty();
 }
 
 /// The session keeps what the reader folded, per document.
@@ -297,12 +320,7 @@ pub fn filter_changed(s: &mut App) {
 pub fn filter_jump(s: &mut App) {
     let Some(t) = s.tab() else { return };
     let Some(r) = t.ov.first_match() else { return };
-    let (page, top) = (t.outline[r].page, t.outline[r].top);
-    s.edit.ol.selected = Some(r);
-    if let Some(p) = page {
-        crate::nav::jump(s, |s| s.go_to_page(p, top));
-    }
-    s.mark_dirty();
+    activate(s, r);
 }
 
 /// Esc in the filter: cleared and gone, the list as the folding has it.

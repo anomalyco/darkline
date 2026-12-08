@@ -98,6 +98,8 @@ pub enum Panel {
     Outline,
     /// A comparison's changes (compare.rs).
     Changes,
+    /// The document's layers (layers.rs), listed only when it has some.
+    Layers,
 }
 
 /// What to do once unsaved changes are settled.
@@ -214,35 +216,51 @@ pub fn show_panel(s: &mut App, panel: Panel) {
     crate::tiles::sync(s);
 }
 
-/// The sidebar's column: the Pages and Outline switch (in a row level with the frame's
-/// toolbar) over the pages, or over `outline`.
+/// The sidebar's column: the switch between its panels (in a row level with the frame's
+/// toolbar) over the pages, or over `outline` (the outline, the layers or the changes).
 pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
     // F6's region for the pages and the outline.
     let mut side = col().key("sidebar").role("navigation").label(t::sidebar()).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0);
     {
-        // Comparing, a third: the changes.
+        // Pages and Outline; Layers for a document that has some; comparing, the changes. Each
+        // with its icon for where the words don't fit, and its command's shortcut.
         let comparing = crate::compare::active(s);
-        let picked = match s.edit.panel {
-            Panel::Changes if comparing => 2,
-            _ => outline.is_some() as usize,
+        let layered = crate::layers::available(s);
+        let mut panels: Vec<(Panel, &str, &'static rune::Icon, &str)> = vec![(Panel::Pages, t::pages(), &ic::FILE_DOCUMENT, "pages"), (Panel::Outline, t::outline(), &ic::BULLET_LIST, "outline")];
+        if layered {
+            panels.push((Panel::Layers, t::layers(), &crate::layers::ICON, "layers"));
+        }
+        if comparing {
+            panels.push((Panel::Changes, t::changes(), &ic::REVIEW, ""));
+        }
+        let shown = match s.edit.panel {
+            _ if outline.is_none() => Panel::Pages,
+            Panel::Changes if comparing => Panel::Changes,
+            Panel::Layers if layered => Panel::Layers,
+            _ => Panel::Outline,
         };
-        let labels: &[&str] = if comparing { &[t::pages(), t::outline(), t::changes()] } else { &[t::pages(), t::outline()] };
+        let picked = panels.iter().position(|p| p.0 == shown).unwrap_or(0);
+        let mut order = [Panel::Pages; 4];
+        for (o, p) in order.iter_mut().zip(&panels) {
+            *o = p.0;
+        }
+        let last = panels.len() - 1;
+        let labels: Vec<&str> = panels.iter().map(|p| p.1).collect();
         let tabs = |labels: &[&str]| {
-            SegmentedControl::new(labels, Some(picked))
-                .width(Some(crate::chrome::SIDEBAR_W - 16.0))
-                .label(t::sidebar())
-                .shortcut(0, crate::keymap::label("pages"))
-                .shortcut(1, crate::keymap::label("outline"))
-                .on_pick(|s: &mut App, i, _tx: &mut Tx| show_panel(s, [Panel::Pages, Panel::Outline, Panel::Changes][i.min(2)]))
+            let mut pick = SegmentedControl::new(labels, Some(picked)).width(Some(crate::chrome::SIDEBAR_W - 16.0)).label(t::sidebar());
+            for (i, p) in panels.iter().enumerate().filter(|(_, p)| !p.3.is_empty()) {
+                pick = pick.shortcut(i, crate::keymap::label(p.3));
+            }
+            pick.on_pick(move |s: &mut App, i, _tx: &mut Tx| show_panel(s, order[i.min(last)]))
         };
         // Words, each tab as wide as its own needs, where they all read whole; where they
         // wouldn't (three tabs in German), icons for all, each named in its tooltip and to
         // assistive technology.
-        let mut pick = tabs(labels);
+        let mut pick = tabs(&labels);
         if !pick.labels_fit(k) {
-            pick = tabs(&["", "", ""][..labels.len()]);
-            for (i, (label, glyph)) in labels.iter().zip([&ic::FILE_DOCUMENT, &ic::BULLET_LIST, &ic::REVIEW]).enumerate() {
-                pick = pick.icon(i, glyph).help(i, *label);
+            pick = tabs(&["", "", "", ""][..labels.len()]);
+            for (i, p) in panels.iter().enumerate() {
+                pick = pick.icon(i, p.2).help(i, p.1);
             }
         }
         side = side.child(row().key("sidebar-switch").w_full().h(40.0).px(8.0).center_y().child(pick.build(k)));
