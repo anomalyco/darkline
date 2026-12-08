@@ -834,8 +834,11 @@ fn table() -> Vec<Command> {
         })
         // In a text box Return is a new line.
         .when(|s| s.edit.te.open.is_some()),
-        key(FormField, msg::NEXT_FIELD, same("tab"), |s, tx| crate::edit::forms::step(s, true, tx)),
-        key(FormField, msg::PREVIOUS_FIELD, same("shift+tab"), |s, tx| crate::edit::forms::step(s, false, tx)),
+        // Tab and ⇧Tab while a field is being filled (elsewhere Tab moves through the window's
+        // controls); from the palette, a document's fields to fill. Their ids from before "form"
+        // was in their names, which the settings file's shortcuts go by.
+        key(FormField, msg::NEXT_FIELD, same("tab"), |s, tx| crate::edit::forms::step(s, true, tx)).when(crate::edit::forms::has_fillable).listed().id_("next-field"),
+        key(FormField, msg::PREVIOUS_FIELD, same("shift+tab"), |s, tx| crate::edit::forms::step(s, false, tx)).when(crate::edit::forms::has_fillable).listed().id_("previous-field"),
         key(FormField, msg::PRESS_FIELD, same("enter, space"), |s, _| crate::edit::forms::act(s))
             .when(crate::edit::forms::on_widget)
             .instead(&["next-screen-or-pan", "grid-open", "apply-crop", "choose", "scan-next-page", "edit-text-box", "place-text-box", "stamp-place-middle"])
@@ -914,5 +917,16 @@ mod tests {
     #[test]
     fn replace_is_in_a_build_without_agents() {
         assert!(by_id("replace").is_some_and(|c| c.needs.is_none()));
+    }
+
+    /// The palette found nothing for "field" or "form": Next and Previous form field were keys
+    /// only. They're listed now, Tab and ⇧Tab still the form field's alone.
+    #[test]
+    fn form_field_steps_are_in_the_palette() {
+        for (id, keys) in [("next-field", "tab"), ("previous-field", "shift+tab")] {
+            let c = by_id(id).unwrap();
+            assert!(c.in_palette() && matches!(c.title, Title::Msg(m) if m.english().contains("form field")), "{id}");
+            assert_eq!((c.layer(), c.default_keys()), (Layer::FormField, same(keys)));
+        }
     }
 }

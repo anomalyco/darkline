@@ -15,9 +15,9 @@
 //! window, so it can't drift from what's on screen. Two rules keep keys where people expect them:
 //!
 //! - A layer that belongs to a part of the window (the thumbnails, the outline, the palette, a
-//!   field's bar) hears keys only while focus is in it, or nowhere. While a text field has focus,
-//!   only the layer that owns it hears keys without ⌘, Ctrl or Alt (the palette's ↑ and ↓,
-//!   Return in Find).
+//!   field's bar, the form field being filled) hears keys only while focus is in it, or nowhere.
+//!   While a text field has focus, only the layer that owns it hears keys without ⌘, Ctrl or Alt
+//!   (the palette's ↑ and ↓, Return in Find).
 //! - While a text field has focus, the chords it edits with (⌘A, C, V, X, Z, arrows, Home, End
 //!   and ⌫ with modifiers) are its own.
 //!
@@ -185,7 +185,7 @@ impl Layer {
     }
 
     /// Where focus must be for a key without ⌘, Ctrl or Alt to work here (or nowhere); none: the
-    /// page view.
+    /// page view, but for a form's (`focus_in`).
     fn regions(self) -> &'static [&'static str] {
         use Layer::*;
         match self {
@@ -337,13 +337,30 @@ impl Layer {
         Esc::Done
     }
 
+    /// It belongs to a part of the window rather than the page. A form's part is the field being
+    /// filled, though it sits on the page: as the page's, its Tab would wait for the field to pass
+    /// it on (`after`), and Rune's Tab, which the field doesn't, would take focus to the window's
+    /// controls first.
+    fn has_part(self) -> bool {
+        self == Layer::FormField || !self.regions().is_empty()
+    }
+
+    /// Whether focus is in this layer's part of the window. A form's is the field being filled,
+    /// keyed by field and widget (`forms::keyboard_on`), so it isn't one of `regions`.
+    fn focus_in(self, s: &App, tx: &Tx) -> bool {
+        match self {
+            Layer::FormField => crate::edit::forms::keyboard_on(s, tx),
+            _ => self.regions().iter().any(|r| tx.focus_within(r)),
+        }
+    }
+
     /// Whether a key reaches this part of the window's layer, by where focus is: in it, or
     /// nowhere; while a text field has focus, only the layer that owns the field.
-    fn reaches(self, tx: &Tx) -> bool {
+    fn reaches(self, s: &App, tx: &Tx) -> bool {
         if tx.text_focused() && !self.owns_field() {
             return false;
         }
-        tx.focused().is_none() || self.regions().iter().any(|r| tx.focus_within(r))
+        tx.focused().is_none() || self.focus_in(s, tx)
     }
 }
 
@@ -422,10 +439,10 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     // Under a layer that blocks, only what works everywhere.
     let reach = stack.iter().position(|l| l.blocks()).map_or(stack.len(), |i| i + 1);
     let found = stack.iter().enumerate().find_map(|(i, &layer)| {
-        let page = layer.regions().is_empty();
+        let page = !layer.has_part();
         let hears = match phase {
             // A part of the window's: with focus in it. The page's: what has modifiers.
-            Phase::First => if page { !bare } else { layer.reaches(tx) },
+            Phase::First => if page { !bare } else { layer.reaches(s, tx) },
             // The control passed it on: the page's keys without modifiers.
             Phase::After => page && bare,
         };

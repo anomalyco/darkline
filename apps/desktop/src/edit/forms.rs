@@ -1,8 +1,9 @@
 //! Filling forms: the document's AcroForm fields, washed in the accent, take clicks and keys
 //! where they sit on the page. A text field is typed in place; a check box or radio button
 //! changes on a click or Space; a combo or list box opens its options in a `Menu`. Tab and ⇧Tab go
-//! through the fields in the form's order. Each change is one `Op::SetFields` (one undo), whose
-//! appearances reader-ops draws, so the preview, other readers and printing show the same.
+//! through the fields in the form's order, as Next form field and Previous form field do from the
+//! palette. Each change is one `Op::SetFields` (one undo), whose appearances reader-ops draws, so
+//! the preview, other readers and printing show the same.
 
 use crate::app::App;
 use reader_ops::edit::forms::{self, FormField, Kind, Value};
@@ -14,6 +15,9 @@ use rune_kit::{Kit, Menu, MenuItem};
 pub struct State {
     /// The field being filled: tab id, index into the tab's fields, widget.
     pub focus: Option<(u64, usize, usize)>,
+    /// The field filled last, which the palette's Next and Previous form field go on from (the
+    /// palette took focus from it).
+    last: Option<(u64, usize, usize)>,
     /// A text field's value as it's typed.
     pub text: TextEdit,
     /// The focused combo or list box shows its options.
@@ -44,8 +48,32 @@ fn fillable(f: &FormField) -> bool {
 }
 
 fn focused(s: &App) -> Option<(usize, usize)> {
+    in_view(s, s.edit.fm.focus)
+}
+
+/// Field `f`'s field and widget, if it's one of the document in view's.
+fn in_view(s: &App, f: Option<(u64, usize, usize)>) -> Option<(usize, usize)> {
     let tab = s.tab()?;
-    s.edit.fm.focus.filter(|f| f.0 == tab.id).map(|f| (f.1, f.2)).filter(|&(fi, wi)| tab.edit.fields.get(fi).is_some_and(|f| wi < f.widgets.len()))
+    f.filter(|f| f.0 == tab.id).map(|f| (f.1, f.2)).filter(|&(fi, wi)| tab.edit.fields.get(fi).is_some_and(|f| wi < f.widgets.len()))
+}
+
+/// A field to fill in the document in view, drawn where it takes the keyboard (not under a tool
+/// putting something on the page, nor while reading): Next form field and Previous form field.
+pub fn has_fillable(s: &App) -> bool {
+    s.tab().is_some_and(|t| t.edit.fields.iter().any(fillable)) && !super::markup::busy(s) && !crate::reading::active(s)
+}
+
+/// The keyboard is on the field being filled, its editor or its widget: the form's keys come
+/// before the field's and Rune's Tab (`keymap.rs`).
+pub fn keyboard_on(s: &App, tx: &Tx) -> bool {
+    let Some((fi, wi)) = focused(s) else { return false };
+    tx.focused().is_some_and(|k| field(s, fi).is_some_and(|f| k == key(f, fi, wi)))
+}
+
+/// What widget `wi` of field `f` (`fi`) is keyed as on the page: a text field's editor
+/// while it's being filled.
+fn key(f: &FormField, fi: usize, wi: usize) -> String {
+    if matches!(f.kind, Kind::Text { .. }) { format!("form-text-{fi}-{wi}") } else { format!("form-{fi}-{wi}") }
 }
 
 fn field(s: &App, fi: usize) -> Option<&FormField> {
@@ -212,9 +240,10 @@ fn focus(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
         s.edit.fm.certified = Some((id, level));
     }
     s.edit.fm.focus = Some((id, fi, wi));
+    s.edit.fm.last = s.edit.fm.focus;
     s.edit.fm.choosing = false;
-    let key = if text { format!("form-text-{fi}-{wi}") } else { format!("form-{fi}-{wi}") };
-    tx.focus_when_shown(key, true);
+    let Some(f) = field(s, fi) else { return };
+    tx.focus_when_shown(key(f, fi, wi), true);
 }
 
 /// What a click or Space does to the focused field: a check box flips, a radio button is chosen,
@@ -279,7 +308,8 @@ pub fn commit(s: &mut App) {
     set(s, fi, Value::Text(t));
 }
 
-/// Tab or ⇧Tab: the next field in the form's order (wrapping), scrolled into view.
+/// Tab or ⇧Tab: the next field in the form's order (wrapping), scrolled into view. From the
+/// palette, the one after (or before) the field filled last, else the first (or last).
 pub fn step(s: &mut App, forward: bool, tx: &mut Tx) {
     commit(s);
     let Some(tab) = s.tab() else { return };
@@ -287,7 +317,7 @@ pub fn step(s: &mut App, forward: bool, tx: &mut Tx) {
     if order.is_empty() {
         return;
     }
-    let at = focused(s).and_then(|(fi, wi)| order.iter().position(|o| *o == (fi, wi)).or_else(|| order.iter().position(|o| o.0 == fi)));
+    let at = focused(s).or_else(|| in_view(s, s.edit.fm.last)).and_then(|(fi, wi)| order.iter().position(|o| *o == (fi, wi)).or_else(|| order.iter().position(|o| o.0 == fi)));
     let n = order.len();
     let next = match at {
         Some(i) if forward => (i + 1) % n,
