@@ -155,11 +155,15 @@ class ReaderActivity : ComponentActivity() {
         model.onLeave?.invoke()
         // Where reading is, and how many pages, before Home (resumed next) reads its list.
         model.savePosition()
+        // A clip playing pauses with the reader covered (a call, another app), giving focus back.
+        model.playback.onPause()
     }
 
     override fun onStop() {
         super.onStop()
         // Edits are saved where the file is when it can be written there; else the journal keeps them.
         model.saveOnLeave()
+        // Out of sight: the player and its stream go, the clip's place kept for Play.
+        model.playback.onStop()
     }
 }

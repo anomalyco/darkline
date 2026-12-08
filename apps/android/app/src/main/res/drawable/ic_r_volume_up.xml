@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sound on, drawn for the media controls in Material Symbols Rounded's grid (960 units, 24 dp). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+  <path
+      android:fillColor="#FF000000"
+      android:pathData="M160,600Q143,600 131.5,588.5Q120,577 120,560V400Q120,383 131.5,371.5Q143,360 160,360H280L412,228Q431,209 455.5,219.5Q480,230 480,256V704Q480,730 455.5,740.5Q431,751 412,732L280,600Z"/>
+  <path
+      android:strokeColor="#FF000000"
+      android:strokeWidth="64"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M590,370A150,150 0 0 1 590,590"/>
+  <path
+      android:strokeColor="#FF000000"
+      android:strokeWidth="64"
+      android:strokeLineCap="round"
+      android:strokeLineJoin="round"
+      android:pathData="M660,260A290,290 0 0 1 660,700"/>
+</vector>

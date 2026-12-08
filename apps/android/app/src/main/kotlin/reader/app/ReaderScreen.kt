@@ -6,6 +6,7 @@ import android.net.Uri
 import android.print.PrintManager
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.View
 import android.view.Window
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -174,10 +175,13 @@ import reader.engine.Annot
 import reader.engine.Edit
 import reader.engine.Field
 import reader.engine.OutlineItem
+import reader.engine.PageMedia
 import reader.engine.PageNote
 import reader.engine.Snippet
 import reader.engine.TextBlock
 import reader.ffi.Native
+import reader.pages.MediaBackdrop
+import reader.pages.MediaOverlay
 import reader.pages.PageView
 import reader.pages.Pages
 import reader.pages.TileKey
@@ -317,6 +321,27 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val leave = { model.leave(onBack) }
     val restoredFirst by model.restoredFirst.collectAsStateWithLifecycle()
     var chrome by rememberSaveable { mutableStateOf(true) }
+    // A page's video or sound playing (the model's, one at a time). Full screen hides the chrome
+    // and puts it back as it was, on the same frame; a clip closing while full screen does too.
+    val playback = model.playback
+    var chromeBeforeFull by remember { mutableStateOf(true) }
+    var wasFull by remember { mutableStateOf(false) }
+    val setFullscreen: (Boolean) -> Unit = { on ->
+        if (on != playback.fullscreen) {
+            if (on) {
+                chromeBeforeFull = chrome
+                chrome = false
+            } else {
+                chrome = chromeBeforeFull
+            }
+            wasFull = on
+            playback.fullscreen = on
+        }
+    }
+    LaunchedEffect(playback.fullscreen) {
+        if (!playback.fullscreen && wasFull) chrome = chromeBeforeFull
+        wasFull = playback.fullscreen
+    }
     // The tool on (ON_*), drawing's tool (PageView.TOOL_*) and the colour marks are made in (SWATCHES).
     var mode by rememberSaveable { mutableIntStateOf(ON_NONE) }
     // What Highlight's tool marks with (Edit.HIGHLIGHT, UNDERLINE or STRIKE) and its colour: a wide window's Highlight ▾ picks them.
@@ -657,6 +682,14 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             }
         }
     } ?: saveError?.let { Failure(stringResource(R.string.save_failed, name), stringResource(R.string.save_copy), onClose = model::dismissSaveError, onFix = model::askSaveCopy) }
+        // A clip that can't play here, and Save media… for one kept in the document; why, on a second line where the
+        // window has the room (a phone's pill, beside Save media…, has two lines for the first alone).
+        ?: playback.problem?.let { pr ->
+            val detail = pr.detail?.takeIf { wide || pr.save == null }?.let { "\n" + stringResource(it) } ?: ""
+            val text = if (pr.arg != null) stringResource(pr.text, pr.arg) else stringResource(pr.text) + detail
+            val fix = pr.save?.let { stringResource(if (pr.text == R.string.save_failed) R.string.try_again else R.string.media_share) }
+            Failure(text, fix, onClose = { playback.problem = null }) { pr.save?.let { playback.save(pr.page, it) } }
+        }
     // Each one that changes pages goes back to them first (the pane shows beside the flow too).
     val pageActions = if (edits == null) null else PageActions(
         rotate = { list, turn ->
@@ -698,9 +731,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     )
 
     val controller = remember(window) { WindowCompat.getInsetsController(window, window.decorView) }
-    DisposableEffect(chrome) {
+    DisposableEffect(chrome, playback.fullscreen) {
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (chrome) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (chrome && !playback.fullscreen) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {}
     }
 
@@ -719,6 +752,21 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     LaunchedEffect(edits?.unsaved) { if (edits?.unsaved != true) view?.clearOverlaps() }
     BackHandler(enabled = !searching && (annot != null || mode != ON_NONE)) {
         if (annot != null) model.deselect() else mode = ON_NONE
+    }
+    // Declared last: a video on the whole window takes Back first, back to its page in one frame.
+    BackHandler(enabled = playback.fullscreen) { setFullscreen(false) }
+    // A clip written out by Save media…: on to the share sheet.
+    LaunchedEffect(playback.saved) {
+        val (u, type) = playback.saved ?: return@LaunchedEffect
+        playback.saved = null
+        val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { context.startActivity(Intent.createChooser(send, null)) }
+    }
+    playback.remote?.let { r ->
+        RemoteMediaDialog(r, onOpen = {
+            playback.remote = null
+            onUri(r.uri)
+        }) { playback.remote = null }
     }
 
     // A picture from the photo picker, onto the page in view (made ready off the main thread).
@@ -823,6 +871,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             if (e.action != KeyEvent.ACTION_DOWN) return@handler false
             val ctrl = e.isCtrlPressed
             when {
+                playback.fullscreen && e.keyCode == KeyEvent.KEYCODE_ESCAPE -> setFullscreen(false)
+                playback.fullscreen -> return@handler false
                 ctrl && e.keyCode == KeyEvent.KEYCODE_H -> toggleReading()
                 // Replace…, the desktop's key off the Mac (Ctrl+H is Reading mode's); again with the row open, it closes it.
                 ctrl && e.isShiftPressed && e.keyCode == KeyEvent.KEYCODE_F -> if (edits != null) {
@@ -996,6 +1046,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     searchKey++
                                     searching = true
                                 }
+
+                                // A clip's badge: it plays (or pauses), or the pill or the question says why it can't.
+                                override fun onMediaTap(page: Int, media: PageMedia) {
+                                    if (filling != null) commitFilling(false)
+                                    playback.tap(page, media)
+                                }
                             }
                             nextPageLabel = resources.getString(R.string.next_page)
                             previousPageLabel = resources.getString(R.string.previous_page)
@@ -1007,6 +1063,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             noteIcon = ContextCompat.getDrawable(ctx, R.drawable.ic_r_note)?.mutate()
                             noteName = { noteName(it, resources) }
                             editTextLabel = resources.getString(R.string.edit_text)
+                            videoLabel = resources.getString(R.string.media_video)
+                            audioLabel = resources.getString(R.string.media_audio)
+                            mediaName = { m ->
+                                val kind = if (m.hasVideo) videoLabel else audioLabel
+                                if (m.title.isEmpty()) kind else "$kind, ${m.title}"
+                            }
                             stampActionLabels = arrayOf(R.string.stamps_turn_right, R.string.stamps_turn_left, R.string.move_left, R.string.move_right, R.string.stamps_move_up, R.string.stamps_move_down, R.string.stamps_bigger, R.string.stamps_smaller, R.string.delete).map(resources::getString).toTypedArray()
                             model.onEditFailed = ::dropPending
                             model.onChanged = {
@@ -1025,9 +1087,18 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             view = this
                             model.where = ::position
                         }
+                        // The clip playing, over its page's box: after the pages (drawn just after them, the
+                        // same frame), under the editors; full screen, the black between it and the pages.
+                        val overlay = MediaOverlay(ctx).apply { onSurface = playback::setSurface }
                         // The box a field is typed in, over the pages.
                         FrameLayout(ctx).apply {
                             addView(pv)
+                            addView(MediaBackdrop(ctx))
+                            addView(overlay)
+                            // Full screen follows the window's size (a rotation keeps the surface: the activity isn't made again).
+                            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                                if (overlay.full && (r - l != or - ol || b - t != ob - ot)) overlay.fill(r - l, b - t)
+                            }
                             addView(pv.fieldEditor)
                             addView(pv.boxEditor.apply { contentDescription = ctx.getString(R.string.text_box) })
                             addView(pv.paragraphEditor)
@@ -1067,6 +1138,42 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.noteInk = t.onContrast.toArgb()
                         v.notesShown = showNotes
                         v.openNote = openNote?.let { (it.page.toLong() shl 32) or it.index.toLong() } ?: -1L
+                        // The clip playing: a video's overlay on its box (the window's, full screen; the pages under
+                        // the black held still and hidden from TalkBack), its badge left off; with its player let go
+                        // (the reader left, memory short), the badge again until Play. Read here, states this update
+                        // observes: it runs when they change, and does only what changed.
+                        val back = frame.getChildAt(1)
+                        val o = frame.getChildAt(2) as MediaOverlay
+                        val c = playback.clip
+                        val full = playback.fullscreen
+                        if (c != null && c.video && (playback.live || full)) {
+                            o.open(c.width, c.height, playback.turn)
+                            v.shownMedia = (c.page.toLong() shl 32) or c.media.index.toLong()
+                            if (full && !o.full) {
+                                v.stopMotion()
+                                v.detachAnchor()
+                                back.visibility = View.VISIBLE
+                                v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                                o.fill(frame.width, frame.height)
+                            } else if (!full) {
+                                if (o.full) o.unfill()
+                                back.visibility = View.GONE
+                                v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                                v.attachAnchor(c.page, c.media.rect, o)
+                            }
+                        } else {
+                            v.detachAnchor()
+                            v.shownMedia = -1L
+                            o.close()
+                            back.visibility = View.GONE
+                            v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                        }
+                    },
+                    // The reader's view goes (another document, leaving): the clip stops before its surface goes.
+                    onRelease = { frame ->
+                        playback.close()
+                        (frame.getChildAt(2) as MediaOverlay).onSurface = null
+                        (frame.getChildAt(0) as PageView).detachAnchor()
                     },
                 )
                 // A note's bubble, by its marker (or under its words, before its marker is drawn). The
@@ -1346,9 +1453,20 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 added?.let { a -> AddedPill(a.count, above.padding(bottom = 56.dp + dockGap), onUndo = model::undoScans) }
                 // A failed action, above the dock and the page pill, 16 in from the sides; not over a bar typed in or search's
                 // pills (it's back once they go). In the Pages sheet while that's open.
-                if (shownFailure != null && !(contents && !showPane) && f == null && pe == null && !boxTyping && !searching) {
-                    Box(Modifier.fillMaxSize().then(above).padding(bottom = 56.dp + dockGap, start = 16.dp, end = 16.dp), contentAlignment = Alignment.BottomCenter) {
-                        ErrorPill(shownFailure.text, shownFailure.fix, shownFailure.onFix, shownFailure.onClose)
+                // The clip playing's controls in the same place, under the pill: a video's bar (at the window's foot, full
+                // screen), a sound's pill.
+                val failing = shownFailure != null && !(contents && !showPane) && f == null && pe == null && !boxTyping && !searching
+                val clip = playback.clip?.takeIf { f == null && pe == null && !boxTyping && !searching }
+                if (failing || clip != null) {
+                    val at = if (playback.fullscreen) Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 16.dp) else above.padding(bottom = 56.dp + dockGap)
+                    Box(Modifier.fillMaxSize().then(at).padding(start = 16.dp, end = 16.dp), contentAlignment = Alignment.BottomCenter) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (failing && shownFailure != null) ErrorPill(shownFailure.text, shownFailure.fix, shownFailure.onFix, shownFailure.onClose)
+                            if (clip != null) {
+                                if (clip.video) TransportBar(playback, onFullscreen = { setFullscreen(!playback.fullscreen) }, onClose = playback::close)
+                                else AudioPill(playback, onClose = playback::close)
+                            }
+                        }
                     }
                 }
                 // Search's field, floating under the top bar as iOS's (the pages don't move).

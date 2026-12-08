@@ -146,6 +146,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private var pages: Pages? = null
     private var searchJob: Job? = null
 
+    /** A page's video or sound playing (one at a time), from the document as drawn now. */
+    internal val playback = Playback(app, viewModelScope) { doc }
+
     private var name: String? = null
     private var tries = 0
 
@@ -521,6 +524,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun trim(level: Int) {
+        playback.trim(level)
         val m = getApplication<Application>().resources.displayMetrics
         pages?.trim(level, m.widthPixels * m.heightPixels * 4 * 2)
         // The core's caches too, once it's loaded (a document is open): off the main thread.
@@ -556,6 +560,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     private fun restart(uri: Uri) {
         savePosition()
+        // The clip playing is the document's: it stops before the document goes.
+        playback.close()
         searchJob?.cancel()
         val oldPages = pages
         val oldDoc = doc
@@ -675,6 +681,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        playback.close()
         searchJob?.cancel()
         exportCancel?.cancel()
         // Unsaved edits stay journaled for the next time.

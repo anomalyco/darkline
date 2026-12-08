@@ -3,8 +3,9 @@
      app's own storage): the Scans folder, where scans made with no document open are kept; the
      built-in sample's copy; with the person's Share log file, the debug log; the cache's
      exports, Word and Excel files on their way to the share sheet; its shared reduced copy, on its
-     way to the share sheet; and its images, a reading-mode
-     picture on its way to the share sheet or the clipboard. -->
+     way to the share sheet; its images, a reading-mode
+     picture on its way to the share sheet or the clipboard; and its media, a page's video or sound
+     written out by Save media… on its way to the share sheet. -->
 <paths>
     <files-path name="scans" path="Scans/" />
     <files-path name="sample" path="sample/" />
@@ -12,4 +13,5 @@
     <cache-path name="exports" path="exports/" />
     <cache-path name="reduced-shared" path="reduced-shared/" />
     <cache-path name="images" path="images/" />
+    <cache-path name="media" path="media/" />
 </paths>
