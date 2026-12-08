@@ -1263,7 +1263,12 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let field = text_input(&mk.note, k.ty.ui)
             .key("note-text")
             .placeholder(t::markup_note().to_string(), k.c.text_faint)
+            // The bubble's width while there is room for it, and the bubble's own when Rune
+            // narrows it to fit the window (in its row, below): it kept this width then, and
+            // stood out past the bubble's edge.
             .w(NOTE_W)
+            .shrink()
+            .min_w(0.0)
             .min_h(72.0)
             .max_lines(12)
             .px(8.0)
@@ -1284,10 +1289,10 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let note = (!texty_box).then(|| super::notes::picked(s).and_then(|(p, i)| super::notes::note(s, p, i))).flatten();
         let c = &k.c;
         let head = note.as_ref().map(|n| (super::notes::byline(&n.annot), n.annot.color)).filter(|(by, _)| !by.is_empty()).map(|(by, colour)| {
-            row().key("note-head").w_full().pb(6.0).gap(6.0).center_y().children(super::notes::dot(colour, k)).child(text(by).font(k.ty.small).color(c.text_faint).truncate().shrink())
+            row().key("note-head").w_full().pb(6.0).gap(6.0).center_y().children(super::notes::dot(colour, k)).child(text(by).font(k.ty.small).color(c.text_faint).wrap().shrink().min_w(0.0))
         });
         let replies = note.iter().flat_map(|n| n.replies.iter()).map(|r| {
-            rune::col().w_full().pt(8.0).gap(2.0).child(text(super::notes::byline(r)).font(k.ty.small).color(c.text_faint)).child(text(r.contents.clone().unwrap_or_default()).font(k.ty.ui).color(c.text_base).wrap())
+            rune::col().w_full().pt(8.0).gap(2.0).child(text(super::notes::byline(r)).font(k.ty.small).color(c.text_faint).wrap()).child(text(r.contents.clone().unwrap_or_default()).font(k.ty.ui).color(c.text_base).wrap())
         });
         let current = current_color(s);
         let swatches = (!texty_box).then(|| {
@@ -1313,11 +1318,12 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             Some(span) => crate::chrome::beside_or_under(s, span, NOTE_W + 20.0, Placement::RightStart),
             None => Placement::RightStart,
         };
-        let _ = Popover::new("markup-note").label(t::markup_note()).trigger(el()).open(true).placement(placement).on_close_tx(close_from).padding(10.0).child(rune::col().key("note-bubble").children(head).child(field).children(replies).child(actions)).build(k, layer);
+        let _ = Popover::new("markup-note").label(t::markup_note()).trigger(el()).open(true).placement(placement).on_close_tx(close_from).padding(10.0).child(rune::col().key("note-bubble").max_w(NOTE_W).children(head).child(row().w_full().child(field)).children(replies).child(actions)).build(k, layer);
     }
 }
 
-/// The note bubble's field, as wide as the bubble's body.
+/// The note bubble's body across: its field's width, and the most its other rows take (a long
+/// author or reply wraps in it).
 const NOTE_W: f32 = 260.0;
 
 /// The left and right edges, in the window, of what the bubble is anchored to (`overlay`'s
