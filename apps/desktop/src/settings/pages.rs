@@ -94,7 +94,7 @@ fn general(s: &App, k: &Kit) -> El {
         .on_press_tx(crate::i18n::menu)
         .build(k)
         .key("language");
-    let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language)), crate::theme_color::setting(k)];
+    let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language)), crate::theme_color::setting(k), crate::js::setting(s, k)];
     #[cfg(feature = "fs")]
     rows.extend(default_app(k));
     rows.push(settings_file(s, k));

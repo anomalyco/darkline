@@ -3960,6 +3960,7 @@ dependencies = [
  "reader-core",
  "reader-export",
  "reader-i18n",
+ "reader-js",
  "reader-log",
  "reader-mcp",
  "reader-ops",

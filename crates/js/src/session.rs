@@ -720,6 +720,33 @@ impl JsSession {
         })
     }
 
+    /// A `ResetForm` action's reset: the named fields put back at their defaults (every field but
+    /// them when `exclude`; every field when none is named), then one calculation.
+    pub fn reset_fields(
+        &mut self,
+        doc: &EditDoc,
+        fields: &[String],
+        exclude: bool,
+        host: &mut dyn ActionHost,
+        answers: &PromptAnswers,
+    ) -> JsOutcome {
+        let fields = fields.to_vec();
+        self.run(doc, host, answers, move |rt| {
+            let only = if fields.is_empty() {
+                None
+            } else if exclude {
+                let st = rt.state.borrow();
+                Some(st.shadow.fields.iter().map(|f| f.name.clone()).filter(|n| !fields.contains(n)).collect())
+            } else {
+                Some(fields.clone())
+            };
+            if dispatch::reset_fields(rt.ctx, rt.state, only).is_ok() {
+                dispatch::calculate(rt.ctx, rt.state);
+            }
+            Ok(())
+        })
+    }
+
     /// The timers a document has armed: `(id, due epoch ms)`, earliest first.
     pub fn pending_timers(&mut self) -> Vec<(u32, i64)> {
         let Some(live) = self.live.as_mut() else {

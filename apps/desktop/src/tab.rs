@@ -406,6 +406,8 @@ pub struct Tab {
     pub second: Option<View>,
     /// The file needed repairing to be read (repair.rs).
     pub damaged: Option<crate::repair::Damaged>,
+    /// The document's scripts: whether it has any, their session, what they ask (src/js.rs).
+    pub js: crate::js::Scripts,
     /// Reading mode: the document as a column of text (reading/).
     pub reading: crate::reading::Reading,
 }
@@ -431,6 +433,7 @@ impl Tab {
             view: View::new(),
             second: None,
             damaged: None,
+            js: Default::default(),
             reading: Default::default(),
         }
     }

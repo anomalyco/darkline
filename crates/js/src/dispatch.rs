@@ -795,6 +795,7 @@ fn alert<'a>(
     let title = loose_text(ctx, args.get(0));
     let message = loose_text(ctx, args.get(1));
     let icon = number(args.get(2)) as i64;
+    let buttons = (number(args.get(3)) as i64).clamp(0, 3) as u8;
     let kind = match icon {
         1 => AlertKind::Warning,
         2 => AlertKind::Info,
@@ -807,6 +808,7 @@ fn alert<'a>(
             title: if title.is_empty() { None } else { Some(title) },
             message,
             kind,
+            buttons,
         },
     );
     Ok(Val::num(match answer {
@@ -855,14 +857,13 @@ fn launch<'a>(
     args: Args<'a>,
 ) -> Result<Val<'a>, Val<'a>> {
     let uri = loose_text(ctx, args.get(0));
+    // Every request goes to the host, whatever its scheme: the host's allowlist refuses what it
+    // won't open, and says so, rather than the request vanishing here.
     if !uri.is_empty() {
-        let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
-        if scheme == "http" || scheme == "https" || scheme == "mailto" {
-            state
-                .borrow_mut()
-                .effects
-                .push(ActionEffect::OpenUri { uri });
-        }
+        state
+            .borrow_mut()
+            .effects
+            .push(ActionEffect::OpenUri { uri });
     }
     Ok(Val::undefined())
 }
@@ -1014,7 +1015,7 @@ pub(crate) fn reset_document(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<HostState
     calculate(ctx, state);
 }
 
-fn reset_fields<'a>(
+pub(crate) fn reset_fields<'a>(
     ctx: &mut HostCtx<'a>,
     state: &Rc<RefCell<HostState>>,
     only: Option<Vec<String>>,

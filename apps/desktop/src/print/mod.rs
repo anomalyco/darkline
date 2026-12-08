@@ -349,6 +349,11 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
     if s.print.busy {
         return;
     }
+    // What's being typed goes into the job, then the document's Will Print scripts (their change
+    // too); the job is written without scripts (`reader_ops::print`), and Did Print runs once the
+    // dialog closes.
+    crate::edit::commit_typing(s);
+    crate::js::will_print(s);
     let Some(Source { doc, path, title, current, selected, sizes }) = source(s) else { return };
     trace("print asked");
     // A headless run says why first, on every system (one without a print path yet too).
@@ -469,6 +474,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 macos::release();
                 s.print.busy = false;
                 s.print.preparing = None;
+                crate::js::printed(s);
             }
             Event::NoDialog(f) => {
                 s.print.busy = false;
@@ -489,6 +495,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// File ▸ Save as PDF…: the print-ready PDF of every page (annotations flattened by their Print
 /// flag, form values drawn, nothing interactive left) written to a file.
 pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
+    crate::edit::commit_typing(s);
     let Some(Source { doc, path, title, .. }) = source(s) else { return };
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t::print_document().into());
     let options = FileDialogOptions { title: t::print_save_title().into(), file_name: Some(t::print_file_name(stem)), directory: path.parent().map(Path::to_path_buf), ..Default::default() }.filter("PDF", &["pdf"]);

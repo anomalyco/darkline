@@ -1,6 +1,8 @@
 //! The app's sounds (Settings ▸ Sounds): an agent taking control of a window, and handing it
 //! back: a felt-marimba note rising a major third, and falling. They're quiet (-27 LUFS) and
-//! under half a second, made from one take (assets/sounds/README.md). Nothing else in the app makes a sound: when in doubt, it's left out.
+//! under half a second, made from one take (assets/sounds/README.md). And a document script's
+//! `app.beep()`: the system's own alert sound, at most one a [`GAP`] whatever the script asks.
+//! Nothing else in the app makes a sound: when in doubt, it's left out.
 //!
 //! When: the take waits [`SETTLE`], and if the agent hands back control within it, neither sound
 //! plays. Two sounds are at least [`GAP`] apart: a hand-back waits for it, so a take always gets
@@ -29,6 +31,7 @@ pub const SETTINGS: Page = Page { id: "sounds", title: t::sounds, icon: &rune_th
 /// Kept in Rune's prefs: any sound at all, the agent's. The phones use the same keys.
 const PREF_SOUNDS: &str = "sounds";
 const PREF_AGENT: &str = "sound-agent";
+const PREF_BEEP: &str = "sound-beep";
 
 /// How long a take waits, so a take and a hand-back within it play nothing.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -39,6 +42,8 @@ const GAP: Duration = Duration::from_secs(1);
 pub enum Sound {
     AgentTake,
     AgentRelease,
+    /// A document script's beep: the system's alert sound (no file of ours).
+    Beep,
 }
 
 impl Sound {
@@ -46,6 +51,7 @@ impl Sound {
         match self {
             Self::AgentTake => "agent-take",
             Self::AgentRelease => "agent-release",
+            Self::Beep => "beep",
         }
     }
 
@@ -55,6 +61,8 @@ impl Sound {
         match self {
             Self::AgentTake => include_bytes!("../assets/sounds/agent-take.wav"),
             Self::AgentRelease => include_bytes!("../assets/sounds/agent-release.wav"),
+            // The system's alert sound plays instead (`os::play`).
+            Self::Beep => &[],
         }
     }
 }
@@ -64,13 +72,14 @@ impl Sound {
 struct Prefs {
     all: bool,
     agent: bool,
+    beep: bool,
 }
 
 impl Default for Prefs {
     /// Off until Play sounds is switched on in Settings (the owner's call: the apps make no sound
     /// unless asked); then each sound plays unless its own switch is off.
     fn default() -> Self {
-        Self { all: false, agent: true }
+        Self { all: false, agent: true, beep: true }
     }
 }
 
@@ -78,13 +87,14 @@ impl Prefs {
     fn read() -> Self {
         let p = rune::prefs::Prefs::open(crate::brand::BUNDLE_ID);
         let d = Self::default();
-        Self { all: p.get(PREF_SOUNDS).unwrap_or(d.all), agent: p.get(PREF_AGENT).unwrap_or(d.agent) }
+        Self { all: p.get(PREF_SOUNDS).unwrap_or(d.all), agent: p.get(PREF_AGENT).unwrap_or(d.agent), beep: p.get(PREF_BEEP).unwrap_or(d.beep) }
     }
 
     fn allow(self, sound: Sound) -> bool {
         self.all
             && match sound {
                 Sound::AgentTake | Sound::AgentRelease => self.agent,
+                Sound::Beep => self.beep,
             }
     }
 }
@@ -94,6 +104,9 @@ pub struct Sounds {
     /// The switches, read when first needed (a sound due, Settings opened).
     prefs: Option<Prefs>,
     gate: Gate,
+    /// When a script's beep last played: its own slot, so a script's beeps never take an agent's
+    /// sound's turn.
+    beeped: Option<Instant>,
 }
 
 impl Sounds {
@@ -127,6 +140,16 @@ pub fn agent(s: &mut App, tx: &mut Tx) {
     {
         play(sound);
     }
+}
+
+/// A document script's `app.beep()` (src/js.rs): the system's alert sound, when sounds are on
+/// and Script beeps is, at most one a [`GAP`] (a script beeping in a loop is one beep a second).
+pub fn beep(s: &mut App, tx: &mut Tx) {
+    if s.sounds.beeped.is_some_and(|t| t.elapsed() < GAP) || !heard(tx) || !s.sounds.prefs().allow(Sound::Beep) {
+        return;
+    }
+    s.sounds.beeped = Some(Instant::now());
+    play(Sound::Beep);
 }
 
 /// A person's window, shown: a headless run (`--script`, `--snap`, `--realtime`), a scripted
@@ -185,6 +208,7 @@ fn page(s: &App, k: &Kit) -> El {
     // Each sound's own switch, while sounds play at all.
     if p.all {
         rows.push(setting(k, "sounds-agent", t::sounds_agent(), Some(t::sounds_agent_about()), Some(switch(p.agent, t::sounds_agent(), "sounds-agent-switch", PREF_AGENT))));
+        rows.push(setting(k, "sounds-beep", t::sounds_beep(), Some(t::sounds_beep_about()), Some(switch(p.beep, t::sounds_beep(), "sounds-beep-switch", PREF_BEEP))));
     }
     section(k, "sounds", None, rows)
 }
@@ -236,7 +260,18 @@ mod os {
     /// Each sound's system sound, made from its file the first time it plays.
     static IDS: Mutex<[Option<u32>; 2]> = Mutex::new([None; 2]);
 
+    /// The alert sound the person chose in System Settings (kSystemSoundID_UserPreferredAlert).
+    const USER_ALERT: u32 = 0x1000;
+
     pub fn play(sound: Sound) -> Result<(), String> {
+        if sound == Sound::Beep {
+            // SAFETY: a system sound id that always exists; it plays asynchronously.
+            #[allow(unsafe_code)]
+            unsafe {
+                AudioServicesPlaySystemSound(USER_ALERT)
+            };
+            return Ok(());
+        }
         let mut ids = IDS.lock().unwrap_or_else(|e| e.into_inner());
         let slot = &mut ids[sound as usize];
         let id = match *slot {
@@ -280,6 +315,7 @@ mod os {
     const ACCEPTS_NOTIFICATIONS: i32 = 5;
 
     type PlaySoundW = unsafe extern "system" fn(*const c_void, *mut c_void, u32) -> i32;
+    type MessageBeep = unsafe extern "system" fn(u32) -> i32;
     type QueryNotificationState = unsafe extern "system" fn(*mut i32) -> i32;
 
     /// A function from a system DLL, loaded the first time a sound plays (no import at launch).
@@ -309,6 +345,17 @@ mod os {
                 return Ok(());
             }
         }
+        if sound == Sound::Beep {
+            // The Default Beep the person set in Sound's system sounds (MB_OK).
+            let f = function("user32.dll", c"MessageBeep").ok_or("no MessageBeep")?;
+            // SAFETY: the function's own signature (winuser.h).
+            #[allow(unsafe_code)]
+            let beep: MessageBeep = unsafe { std::mem::transmute(f) };
+            // SAFETY: MB_OK; it plays asynchronously.
+            #[allow(unsafe_code)]
+            let ok = unsafe { beep(0) };
+            return if ok == 0 { Err("MessageBeep failed".into()) } else { Ok(()) };
+        }
         let f = function("winmm.dll", c"PlaySoundW").ok_or("no PlaySoundW")?;
         // SAFETY: the function's own signature (mmsystem.h).
         #[allow(unsafe_code)]
@@ -329,7 +376,7 @@ use std::time::Duration;
 
     /// Opens the system's output, plays the sound to its end, and lets go of the device.
     pub fn play(sound: Sound) -> Result<(), String> {
-        let (rate, pcm) = super::pcm(sound.wav()).ok_or("not a 16-bit mono WAV")?;
+        let (rate, pcm) = if sound == Sound::Beep { super::beep_pcm() } else { super::pcm(sound.wav()).ok_or("not a 16-bit mono WAV")? };
         let spec = AudioOutputSpec::new(SampleFormat::I16, rate, 1).app_name(crate::brand::NAME).stream_name(sound.name());
         let out = AudioOutput::open(spec).map_err(|e| format!("{e:?}"))?;
         out.push_i16(&pcm).map_err(|e| format!("{e:?}"))?;
@@ -342,6 +389,23 @@ use std::time::Duration;
         }
         Ok(())
     }
+}
+
+/// A beep where the system has no alert sound to ask for: 120 ms of 880 Hz at 24 kHz, quiet
+/// (about a fifth of full scale), faded in and out over 10 ms so it doesn't click.
+#[cfg(target_os = "linux")]
+fn beep_pcm() -> (u32, Vec<i16>) {
+    const RATE: u32 = 24_000;
+    let n = RATE as usize * 120 / 1000;
+    let fade = RATE as usize / 100;
+    let pcm = (0..n)
+        .map(|i| {
+            let edge = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
+            let v = (i as f32 * 880.0 * std::f32::consts::TAU / RATE as f32).sin();
+            (v * edge * 6500.0) as i16
+        })
+        .collect();
+    (RATE, pcm)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]

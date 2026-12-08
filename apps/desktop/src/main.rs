@@ -41,6 +41,7 @@ mod files;
 mod frames;
 mod gpu;
 mod i18n;
+mod js;
 mod keymap;
 mod launch;
 mod layout;
@@ -185,6 +186,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::dialogs(s, k, &mut layer);
     export::dialog(s, k, &mut layer);
     edit::closing_dialog(s, k, &mut layer);
+    // A document script's alert or question, or a link or reset it asked for.
+    js::dialogs(s, k, &mut layer);
     about::dialog(s, k, &mut layer);
     recovery::dialog(s, k, &mut layer);
     recovery::failed_dialog(s, k, &mut layer);

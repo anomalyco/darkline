@@ -257,6 +257,7 @@ impl Layer {
                     || s.export.open.is_some()
                     || crate::media::asking(s)
                     || crate::edit::dialog_open(s)
+                    || crate::js::dialog_open(s)
             }
             ShortcutList => crate::settings::on_shortcuts(s),
             Settings => s.settings.open,
@@ -312,7 +313,7 @@ impl Layer {
                 crate::edit::text_edit::cancel(s);
                 tx.blur();
             }
-            FormField => s.edit.fm.focus = None,
+            FormField => crate::edit::forms::cancel(s),
             OutlinePreview => crate::edit::bookmarks::dismiss(s),
             Picked => crate::edit::markup::let_go(s),
             Thumbnails if s.tab().is_some_and(|t| !t.edit.selected.is_empty()) => {

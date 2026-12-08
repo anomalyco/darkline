@@ -30,8 +30,8 @@ pub enum Opened {
     Outline { tab: u64, rows: Vec<OutlineRow> },
     /// Every page's size, for a document opened with provisional ones.
     Sizes { tab: u64, sizes: Vec<reader_core::Size> },
-    /// The document's form fields.
-    Form { tab: u64, fields: Vec<reader_ops::edit::forms::FormField> },
+    /// The document's form fields, and whether it has scripts (its form's, pages' or catalog's).
+    Form { tab: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool },
 }
 
 pub struct App {
@@ -139,6 +139,8 @@ pub struct App {
     /// window setup, overflowing Windows' 1 MB main thread at launch.
     pub edit: Box<crate::edit::Edit>,
     pub settings: crate::settings::Settings,
+    /// Document scripts: the setting, and their requests waiting for the window (src/js.rs).
+    pub js: crate::js::Js,
     /// The offer to be the default PDF reader: its pacing.
     #[cfg(feature = "fs")]
     pub default_app: crate::default_app::Offer,
@@ -307,6 +309,7 @@ pub fn init() -> App {
         reveal_tab: true,
         edit: Default::default(),
         settings: Default::default(),
+        js: Default::default(),
         #[cfg(feature = "fs")]
         default_app: Default::default(),
         about: Default::default(),
@@ -598,6 +601,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.drain_search();
     changed |= crate::print::poll(s, tx);
+    changed |= crate::js::poll(s, tx);
     changed |= crate::about::poll(s, now, tx);
     changed |= crate::edit::replace::tick(s, tx);
     let recognised = crate::ocr::finished(s);
@@ -773,11 +777,14 @@ impl App {
                 tiles::sync(self);
                 return;
             }
-            Opened::Form { tab, fields } => {
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab)
-                    && t.edit.editor.is_none()
-                {
-                    t.edit.fields = fields;
+            Opened::Form { tab, fields, scripts } => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                    if scripts {
+                        crate::js::found(t);
+                    }
+                    if t.edit.editor.is_none() {
+                        t.edit.fields = fields;
+                    }
                 }
                 return;
             }
@@ -810,6 +817,7 @@ impl App {
                 // A document left in reading mode reopens in it (reading::poll, once it's shown).
                 tab.reading.resume = !tab.reading.on && self.reading_docs.contains(&tab.path);
                 crate::repair::check(tab);
+                crate::js::opened(tab);
                 tab.view.layout = Layout::new(sizes.clone(), 1.0, [viewport[0].max(1.0), viewport[1]], scale);
                 if viewport[0] > 0.0 {
                     Self::place(tab, viewport, scale);
@@ -952,6 +960,7 @@ impl App {
         if i >= self.tabs.len() || crate::edit::ask_before_closing(self, i) {
             return;
         }
+        crate::js::closing(self, i);
         // In the split: it ends, and the tab of the other pane stays active.
         let in_split = self.split.is_some();
         let keep = crate::split::closing(self, self.tabs[i].id);

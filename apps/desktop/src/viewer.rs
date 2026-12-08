@@ -377,12 +377,13 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let panel = crate::media::panel(app, k, foot);
     // Under them, actions that failed, each in an error pill that stays until it's closed
     // (DESIGN.md: errors), then a scan's notice.
-    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::media::error_pill(app, k), crate::scan::notice(app, k)].into_iter().flatten().collect();
+    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::media::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k)].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
     over.extend(capsule);
     over.extend(panel);
-    // A notice about the document (repaired) under the top bar, as the phones' banner.
-    over.extend(crate::repair::notice(app, k));
+    // A notice about the document under the top bar, as the phones' banner: repaired, else its
+    // scripts not running (one at a time: the second shows once the first is closed).
+    over.extend(crate::repair::notice(app, k).or_else(|| crate::js::notice(app, k)));
     over.extend(agent);
     if side.is_none() {
         over.extend(crate::split::drop_tint(app, k));

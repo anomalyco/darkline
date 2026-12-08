@@ -1,0 +1,905 @@
+//! Document scripts (a PDF's JavaScript) in the window: a thin adapter between a tab's
+//! [`JsSession`] and what the app shows. The session runs the scripts and returns at most one
+//! form change and a list of requests; this applies the change as one undo step and turns each
+//! request into the window's own: a dialog, a page, a focused field, a print dialog, a link asked
+//! about first. Nothing here reads a script.
+//!
+//! Scripts run by default (Settings ▸ General ▸ Run document scripts): the engine is confined, so
+//! a scripted form just works and shows nothing extra. A document without scripts never gets a
+//! session: [`Scripts::present`] comes from the catalog's probe at open and, for a form, from the
+//! opening worker's read of it, and everything here checks it first. With scripts off, or stopped
+//! for the tab, a neutral notice under the top bar offers to turn them on.
+//!
+//! The engine never waits: a script's `app.alert` or `app.response` ends the event unfinished with
+//! the question, the dialog shows it, and the answer replays the event from its start with that
+//! answer known (the session restores its own state first, so the replay is exact and the document
+//! is touched once, when the event finishes). An alert while a field's value is checked (typing,
+//! committing) is said under the field instead (DESIGN.md: errors), never in a dialog.
+
+use crate::app::App;
+use reader_i18n::t;
+use reader_js::{JsOutcome, JsSession, PromptAnswers};
+use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, PromptAnswer};
+use reader_ops::edit::EditDoc;
+use reader_ops::edit::forms::FormField;
+use rune::time::Instant;
+use rune::{El, TextEdit, Tx, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Switch, TextInput};
+use rune_theme_opencode::icons as ic;
+use std::time::Duration;
+
+/// Kept in Rune's prefs: whether documents' scripts run (true unless switched off).
+const PREF: &str = "scripts";
+/// Dialogs a document's scripts may open within [`BURST_WINDOW`]; one more pauses them, so a
+/// script asking in a loop can never hold the window.
+const BURST: usize = 3;
+const BURST_WINDOW: Duration = Duration::from_secs(5);
+/// A dialog open this long was read, not clicked through: the count starts again.
+const DWELL: Duration = Duration::from_secs(2);
+/// The most of a script's message or title a dialog shows (a hostile one can be megabytes).
+const MAX_WORDS: usize = 2000;
+const MAX_TITLE: usize = 120;
+
+/// The app's side: the setting, and what waits for the window.
+#[derive(Default)]
+pub struct Js {
+    /// Settings' switch, read when the first scripted document opens (or Settings does).
+    enabled: Option<bool>,
+    /// The tab printing, for its Did Print once the print dialog closes (the browser doesn't print).
+    #[cfg(feature = "printing")]
+    printing: Option<u64>,
+    /// Requests that need the window (a dialog, a page, a field's focus), and the tab that asked.
+    queue: Vec<(u64, ActionEffect)>,
+    /// What's typed in answer to a script's question (`app.response`).
+    answer: TextEdit,
+}
+
+/// A tab's scripts.
+#[derive(Default)]
+pub struct Scripts {
+    /// The document has scripts.
+    pub present: bool,
+    /// Turned on for this tab (the notice's Turn on while Settings has them off).
+    on: bool,
+    /// Stopped for this tab: a dialog's Stop scripts, or too many dialogs.
+    stopped: bool,
+    /// Too many dialogs: the pill with Resume shows.
+    paused: bool,
+    /// A script ran past its time or memory and ended the session.
+    failed: bool,
+    /// The notice was closed.
+    dismissed: bool,
+    session: Option<Box<JsSession>>,
+    /// The document's open scripts ran.
+    opened: bool,
+    /// The page the scripts last saw open.
+    page: Option<usize>,
+    /// The question a script is waiting on, and how to replay it.
+    pending: Option<Pending>,
+    /// When the dialogs of the last few seconds showed ([`BURST`]).
+    shown: Vec<Instant>,
+    /// A link to open or a reset to make, asked first.
+    ask: Option<Ask>,
+    /// A request that was refused, said in a pill until it's closed.
+    said: Option<Said>,
+    /// A value a field's scripts refused, said under the field.
+    pub error: Option<FieldError>,
+    /// The next timer the scripts armed: its id and when it's due (epoch ms).
+    timer: Option<(u32, i64)>,
+}
+
+/// A value a field's scripts refused: the field's name and what to say under it.
+pub struct FieldError {
+    pub field: String,
+    pub words: String,
+}
+
+/// One event of the document's, to run or to replay.
+#[derive(Clone, Debug)]
+enum Event {
+    Open,
+    PageOpen(usize),
+    PageClose(usize),
+    Focus(String),
+    Blur(String),
+    Down(String),
+    Up(String),
+    /// A text field's typing: the text before, what replaces the selection and where it was.
+    Key { field: String, text: String, change: String, start: usize, end: usize },
+    Commit { field: String, text: String, key: i64 },
+    Toggle(String),
+    Choose(String, Vec<usize>),
+    Click(String),
+    WillSave,
+    DidSave,
+    #[cfg(feature = "printing")]
+    WillPrint,
+    #[cfg(feature = "printing")]
+    DidPrint,
+    Timer(u32),
+    Reset { fields: Vec<String>, exclude: bool },
+    /// An alert already answered (a value check's that was accepted): shown, nothing replays.
+    Shown,
+}
+
+impl Event {
+    /// A value being checked: its alerts are said under the field, not in a dialog.
+    fn checks(&self) -> bool {
+        matches!(self, Event::Key { .. } | Event::Commit { .. })
+    }
+}
+
+struct Pending {
+    event: Event,
+    answers: PromptAnswers,
+    id: u32,
+    prompt: HostPrompt,
+    since: Instant,
+}
+
+enum Ask {
+    Link(String),
+    Reset { fields: Vec<String>, exclude: bool },
+}
+
+enum Said {
+    Link,
+    Submit(String),
+    Launch,
+}
+
+/// What running an event did.
+enum Ran {
+    /// The scripts don't run here (off, stopped, none).
+    Off,
+    /// A question waits for its answer.
+    Waiting,
+    /// It ran to its end: whether a value check accepted, and the text it left.
+    Done { accepted: bool, text: Option<String> },
+}
+
+/// The engine's host: the clock and randomness (the browser's own, where the core has none). The
+/// requests come back in the outcome and questions are answered by replaying, so nothing else.
+struct Host;
+
+impl ActionHost for Host {
+    fn doc_view(&self) -> DocViewState {
+        DocViewState::default()
+    }
+
+    fn resolve_prompt(&mut self, _: u32, _: &HostPrompt) -> Option<PromptAnswer> {
+        None
+    }
+
+    fn emit(&mut self, _: ActionEffect) {}
+
+    #[cfg(target_arch = "wasm32")]
+    fn now_epoch_ms(&mut self) -> i64 {
+        js_sys::Date::now() as i64
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn random_f64(&mut self) -> f64 {
+        js_sys::Math::random()
+    }
+}
+
+fn read() -> bool {
+    rune::prefs::Prefs::open(crate::brand::BUNDLE_ID).get(PREF).unwrap_or(true)
+}
+
+/// Whether tab `i`'s scripts run now.
+fn runs(s: &App, i: usize) -> bool {
+    s.tabs.get(i).is_some_and(|t| {
+        let sc = &t.js;
+        sc.present && t.doc.is_some() && !sc.stopped && !sc.failed && (sc.on || s.js.enabled.unwrap_or(true))
+    })
+}
+
+/// Whether the active tab's scripts run (push buttons take clicks only then).
+pub fn active(s: &App) -> bool {
+    runs(s, s.active)
+}
+
+/// Whether field `f` has a script for `trigger` (its `/AA` key: `K`, `V`, `C`, `F`, …).
+pub fn handles(f: &FormField, trigger: &str) -> bool {
+    fn script(c: &reader_core::action::ActionChain) -> bool {
+        matches!(c.action, reader_core::action::DocumentAction::JavaScript { .. }) || c.next.iter().any(script)
+    }
+    f.actions.iter().any(|(k, c)| k == trigger && script(c))
+}
+
+/// Tab `i`'s session, made the first time (with the editor it reads).
+fn session(s: &mut App, i: usize) -> bool {
+    match s.tabs.get(i) {
+        None => return false,
+        Some(t) if t.js.session.is_some() => return true,
+        Some(_) => {}
+    }
+    let fresh = s.tabs[i].edit.editor.is_none();
+    if crate::edit::editor_at(s, i).is_none() {
+        return false;
+    }
+    let tab = &mut s.tabs[i];
+    let Some(ed) = tab.edit.editor.as_ref() else { return false };
+    // The opening worker's fields don't come once an editor exists: read them from it.
+    if fresh {
+        tab.edit.fields = reader_ops::edit::forms::fields(&ed.doc);
+    }
+    match JsSession::new(&ed.doc) {
+        Ok(js) => {
+            tab.js.session = Some(Box::new(js));
+            true
+        }
+        Err(e) => {
+            tracing::warn!("document scripts didn't start: {e}");
+            tab.js.failed = true;
+            false
+        }
+    }
+}
+
+fn fire(js: &mut JsSession, doc: &EditDoc, event: &Event, answers: &PromptAnswers) -> (JsOutcome, Option<(bool, String)>) {
+    let h = &mut Host;
+    match event {
+        Event::Open => (js.open(doc, h, answers), None),
+        Event::PageOpen(p) => (js.page_open(doc, *p, h, answers), None),
+        Event::PageClose(p) => (js.page_close(doc, *p, h, answers), None),
+        Event::Focus(f) => (js.focus(doc, f, h, answers), None),
+        Event::Blur(f) => (js.blur(doc, f, h, answers), None),
+        Event::Down(f) => (js.mouse_down(doc, f, h, answers), None),
+        Event::Up(f) => (js.mouse_up(doc, f, h, answers), None),
+        Event::Key { field, text, change, start, end } => {
+            let k = js.keystroke(doc, field, text, change, *start, *end, h, answers);
+            (k.js, Some((k.accepted, k.text)))
+        }
+        Event::Commit { field, text, key } => {
+            let k = js.commit_text(doc, field, text, *key, h, answers);
+            (k.js, Some((k.accepted, k.text)))
+        }
+        Event::Toggle(f) => (js.toggle_button(doc, f, h, answers), None),
+        Event::Choose(f, picked) => (js.select_choice(doc, f, picked, h, answers), None),
+        Event::Click(f) => (js.click_pushbutton(doc, f, h, answers), None),
+        Event::WillSave => (js.will_save(doc, h, answers), None),
+        Event::DidSave => (js.did_save(doc, h, answers), None),
+        #[cfg(feature = "printing")]
+        Event::WillPrint => (js.will_print(doc, h, answers), None),
+        #[cfg(feature = "printing")]
+        Event::DidPrint => (js.did_print(doc, h, answers), None),
+        Event::Timer(id) => (js.fire_timer(*id, doc, h, answers), None),
+        Event::Reset { fields, exclude } => (js.reset_fields(doc, fields, *exclude, h, answers), None),
+        Event::Shown => (JsOutcome { complete: true, converged: true, ..JsOutcome::default() }, None),
+    }
+}
+
+/// Run `event` on tab `i`'s scripts with the answers given so far, and show what it did: its
+/// change as one undo step, its requests, its question in a dialog.
+fn run(s: &mut App, i: usize, event: Event, mut answers: PromptAnswers) -> Ran {
+    if !runs(s, i) || !session(s, i) {
+        return Ran::Off;
+    }
+    let checks = event.checks();
+    // A value check's alerts, answered here and said under the field.
+    let mut alerts: Vec<String> = Vec::new();
+    let (outcome, value) = loop {
+        let tab = &mut s.tabs[i];
+        let (Some(js), Some(ed)) = (tab.js.session.as_mut(), tab.edit.editor.as_ref()) else { return Ran::Off };
+        let (outcome, value) = fire(js, &ed.doc, &event, &answers);
+        if js.is_poisoned() {
+            // Past its time or memory: this document's scripts end; its values stay as they are.
+            tracing::warn!("document scripts stopped: {}", js.diagnostics().last().map_or("", String::as_str));
+            let sc = &mut tab.js;
+            (sc.failed, sc.dismissed, sc.session, sc.pending, sc.ask) = (true, false, None, None, None);
+            return Ran::Off;
+        }
+        if outcome.complete || !checks || alerts.len() >= 16 {
+            break (outcome, value);
+        }
+        for (id, prompt) in &outcome.pending {
+            let answer = match prompt {
+                HostPrompt::Alert { message, .. } => {
+                    alerts.push(message.clone());
+                    PromptAnswer::Ok
+                }
+                HostPrompt::Response { .. } => PromptAnswer::Cancel,
+            };
+            answers.insert(*id, answer);
+        }
+    };
+    for d in &outcome.diagnostics {
+        tracing::debug!("document script: {d}");
+    }
+    if !outcome.complete {
+        // Unfinished with nothing to ask: a script failed, and nothing changed.
+        let Some((id, prompt)) = outcome.pending.into_iter().next() else { return Ran::Off };
+        return if may_ask(&mut s.tabs[i].js) {
+            s.js.answer = TextEdit::new(match &prompt {
+                HostPrompt::Response { default, .. } => truncate(default, MAX_WORDS),
+                HostPrompt::Alert { .. } => String::new(),
+            });
+            s.tabs[i].js.pending = Some(Pending { event, answers, id, prompt, since: Instant::now() });
+            Ran::Waiting
+        } else {
+            Ran::Off
+        };
+    }
+    if s.trace {
+        let changes = match &outcome.op {
+            Some(reader_ops::edit::Op::UpdateForm { changes, .. }) => changes.len(),
+            _ => 0,
+        };
+        eprintln!("trace: scripts: {event:?} changed {changes} fields, asked {} things", outcome.effects.len());
+    }
+    if let Some(op) = outcome.op {
+        // The open scripts' formatting is the document as it opens, not an edit to save.
+        let clean = matches!(event, Event::Open) && !s.tabs[i].edit.dirty();
+        if crate::edit::apply_at(s, i, op) && clean {
+            crate::edit::settle_clean(s, i);
+        }
+    }
+    let (accepted, text) = value.map_or((true, None), |(a, t)| (a, Some(t)));
+    if let Event::Key { field, .. } | Event::Commit { field, .. } = &event {
+        let commit = matches!(event, Event::Commit { .. });
+        let sc = &mut s.tabs[i].js;
+        if !accepted {
+            // A keystroke refused without a word is reverted quietly.
+            if commit || !alerts.is_empty() {
+                let words = alerts.first().map_or_else(|| t::field_invalid().to_string(), |m| truncate(m, MAX_WORDS));
+                sc.error = Some(FieldError { field: field.clone(), words });
+            }
+        } else if commit {
+            sc.error = None;
+            // A check that accepted and still said something: shown, nothing to replay.
+            if let Some(message) = alerts.into_iter().next() {
+                let prompt = HostPrompt::Alert { title: None, message, kind: reader_ops::action::AlertKind::Info, buttons: 0 };
+                if may_ask(sc) {
+                    sc.pending = Some(Pending { event: Event::Shown, answers: PromptAnswers::new(), id: 0, prompt, since: Instant::now() });
+                }
+            }
+        }
+    }
+    let id = s.tabs[i].id;
+    s.js.queue.extend(outcome.effects.into_iter().filter(|e| !matches!(e, ActionEffect::FieldError { .. })).map(|e| (id, e)));
+    let tab = &mut s.tabs[i];
+    if let Some(js) = tab.js.session.as_mut() {
+        tab.js.timer = js.pending_timers().first().copied();
+    }
+    Ran::Done { accepted, text }
+}
+
+/// A dialog the scripts open (a question, a link or a reset to confirm, a print): true when it may
+/// show. One more than [`BURST`] within [`BURST_WINDOW`], none of them read for long, pauses the
+/// tab's scripts instead, with a pill to resume them.
+fn may_ask(sc: &mut Scripts) -> bool {
+    sc.shown.retain(|t| t.elapsed() < BURST_WINDOW);
+    sc.shown.push(Instant::now());
+    if sc.shown.len() <= BURST {
+        return true;
+    }
+    tracing::warn!("a document's scripts opened {} dialogs in {} s: paused", sc.shown.len(), BURST_WINDOW.as_secs());
+    (sc.paused, sc.stopped, sc.pending, sc.ask) = (true, true, None, None);
+    sc.shown.clear();
+    false
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((at, _)) => format!("{}…", &s[..at]),
+        None => s.to_string(),
+    }
+}
+
+// ---- What the rest of the app calls ----
+
+/// From the app's poll: the requests that need the window, the active tab's open scripts (once
+/// its first page is up), its page changes and its timers. A document without scripts returns at
+/// its first check.
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    for (tab, effect) in std::mem::take(&mut s.js.queue) {
+        act(s, tab, effect, tx);
+        changed = true;
+    }
+    let i = s.active;
+    if !s.tabs.get(i).is_some_and(|t| t.js.present && t.doc.is_some()) {
+        return changed;
+    }
+    if s.js.enabled.is_none() {
+        s.js.enabled = Some(read());
+    }
+    if !runs(s, i) || s.tabs[i].js.pending.is_some() || !crate::launch::page_shown() {
+        return changed;
+    }
+    let page = s.tabs[i].view.current_page(s.viewport);
+    if !s.tabs[i].js.opened {
+        s.tabs[i].js.opened = true;
+        s.tabs[i].js.page = Some(page);
+        run(s, i, Event::Open, PromptAnswers::new());
+        return true;
+    }
+    if let Some(was) = s.tabs[i].js.page.filter(|p| *p != page) {
+        s.tabs[i].js.page = Some(page);
+        if !matches!(run(s, i, Event::PageClose(was), PromptAnswers::new()), Ran::Waiting) {
+            run(s, i, Event::PageOpen(page), PromptAnswers::new());
+        }
+        changed = true;
+    }
+    if let Some((id, at)) = s.tabs.get(i).and_then(|t| t.js.timer) {
+        let now = Host.now_epoch_ms();
+        if now >= at {
+            s.tabs[i].js.timer = None;
+            run(s, i, Event::Timer(id), PromptAnswers::new());
+            changed = true;
+        } else {
+            tx.wake_after(Duration::from_millis((at - now) as u64));
+        }
+    }
+    changed
+}
+
+/// A request a script made, as the window's own. Nothing a document asks for happens silently:
+/// a link and a reset are asked first, a print opens the print dialog, and what's refused is said.
+fn act(s: &mut App, tab: u64, effect: ActionEffect, tx: &mut Tx) {
+    let Some(i) = s.tabs.iter().position(|t| t.id == tab) else { return };
+    // A request from a tab whose scripts were stopped since it was made is dropped.
+    if !runs(s, i) {
+        return;
+    }
+    let shown = i == s.active;
+    match effect {
+        ActionEffect::GoTo { page, top } if shown => s.go_to_page(page, top),
+        ActionEffect::OpenUri { uri } if crate::open_url::allowed(&uri) => {
+            if may_ask(&mut s.tabs[i].js) {
+                s.tabs[i].js.ask = Some(Ask::Link(uri));
+            }
+        }
+        ActionEffect::OpenUri { .. } => s.tabs[i].js.said = Some(Said::Link),
+        ActionEffect::Beep => beep(s, tx),
+        ActionEffect::Print if shown => {
+            if may_ask(&mut s.tabs[i].js) {
+                crate::print::open(s, tx);
+            }
+        }
+        ActionEffect::ResetForm { fields, exclude } => {
+            if may_ask(&mut s.tabs[i].js) {
+                s.tabs[i].js.ask = Some(Ask::Reset { fields, exclude });
+            }
+        }
+        ActionEffect::SubmitForm { url, .. } => s.tabs[i].js.said = Some(Said::Submit(host_of(&crate::open_url::display(&url)))),
+        ActionEffect::LaunchRequested { .. } => s.tabs[i].js.said = Some(Said::Launch),
+        ActionEffect::SetFocus { field } if shown => crate::edit::forms::focus_named(s, &field, tx),
+        ActionEffect::ConsoleLog { message } => tracing::debug!("document script: {message}"),
+        ActionEffect::SetOcgState { .. } => tracing::debug!("document script: a layer change isn't shown"),
+        _ => {}
+    }
+}
+
+#[cfg(feature = "agents")]
+fn beep(s: &mut App, tx: &mut Tx) {
+    crate::sounds::beep(s, tx);
+}
+
+/// The browser makes no sounds (src/sounds.rs isn't in it).
+#[cfg(not(feature = "agents"))]
+fn beep(_: &mut App, _: &mut Tx) {}
+
+/// The document opened in `tab`: whether its catalog says it has scripts (a few dictionary
+/// lookups, made at open).
+pub fn opened(tab: &mut crate::tab::Tab) {
+    if let Some(doc) = &tab.doc {
+        tab.js.present |= doc.js_probe().has_any_js_hint();
+    }
+}
+
+/// The opening worker found scripts in the document's form, pages or catalog.
+pub fn found(tab: &mut crate::tab::Tab) {
+    tab.js.present = true;
+}
+
+/// A field took the keys (`Fo`) or let go of them (`Bl`), or a click went down or up on it (`D`,
+/// `U`).
+pub fn focused(s: &mut App, field: &str) {
+    run(s, s.active, Event::Focus(field.to_string()), PromptAnswers::new());
+}
+
+pub fn blurred(s: &mut App, field: &str) {
+    run(s, s.active, Event::Blur(field.to_string()), PromptAnswers::new());
+}
+
+pub fn pressed(s: &mut App, field: &str, down: bool) {
+    let field = field.to_string();
+    run(s, s.active, if down { Event::Down(field) } else { Event::Up(field) }, PromptAnswers::new());
+}
+
+/// Typing in field `fi` turned `before` into `now`: what its keystroke script makes of it. None
+/// when it has none (or scripts don't run); else whether the change stands and the text to show.
+pub fn keystroke(s: &mut App, fi: usize, before: &str, now: &str) -> Option<(bool, String)> {
+    let f = s.tab()?.edit.fields.get(fi).filter(|f| handles(f, "K"))?;
+    let field = f.name.clone();
+    if !active(s) {
+        return None;
+    }
+    // What changed, in characters: the selection it replaced in `before`, and what replaced it.
+    let (a, b): (Vec<char>, Vec<char>) = (before.chars().collect(), now.chars().collect());
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let change: String = b[pre..b.len() - suf].iter().collect();
+    let event = Event::Key { field, text: before.to_string(), change, start: pre, end: a.len() - suf };
+    match run(s, s.active, event, PromptAnswers::new()) {
+        Ran::Done { accepted, text } => Some((accepted, text.unwrap_or_else(|| now.to_string()))),
+        _ => None,
+    }
+}
+
+/// Commit `text` to text field `fi` (`key`: 0 none, 1 a click away, 2 Return, 3 Tab): its
+/// keystroke, validation, calculation and format scripts. None when scripts don't run here (the
+/// caller writes it itself); else whether it was taken. Refused, the field's error is set and the
+/// editor stays.
+pub fn commit_text(s: &mut App, fi: usize, text: &str, key: i64) -> Option<bool> {
+    if !active(s) {
+        return None;
+    }
+    let f = s.tab()?.edit.fields.get(fi)?;
+    let field = f.name.clone();
+    // Committed only when it's changed (a click through a field leaves it as it was).
+    if matches!(&f.value, reader_ops::edit::forms::Value::Text(v) if v == text) {
+        if let Some(t) = s.tab_mut() {
+            t.js.error = None;
+        }
+        return Some(true);
+    }
+    match run(s, s.active, Event::Commit { field, text: text.to_string(), key }, PromptAnswers::new()) {
+        Ran::Done { accepted, .. } => Some(accepted),
+        Ran::Waiting => Some(true),
+        Ran::Off => None,
+    }
+}
+
+/// A check box flipped, or a radio button chosen (by committing its on-state), through the
+/// scripts. False when they don't run here (the caller does it).
+pub fn toggled(s: &mut App, fi: usize, radio_on: Option<String>) -> bool {
+    let Some(f) = s.tab().and_then(|t| t.edit.fields.get(fi)) else { return false };
+    let field = f.name.clone();
+    let event = match radio_on {
+        Some(on) => Event::Commit { field, text: on, key: 0 },
+        None => Event::Toggle(field),
+    };
+    !matches!(run(s, s.active, event, PromptAnswers::new()), Ran::Off)
+}
+
+/// A combo or list box's choice (its options' indices), through the scripts. False when they
+/// don't run here.
+pub fn chosen(s: &mut App, fi: usize, picked: Vec<usize>) -> bool {
+    let Some(f) = s.tab().and_then(|t| t.edit.fields.get(fi)) else { return false };
+    let field = f.name.clone();
+    !matches!(run(s, s.active, Event::Choose(field, picked), PromptAnswers::new()), Ran::Off)
+}
+
+/// A push button clicked: its down, its action, its up.
+pub fn clicked(s: &mut App, fi: usize) {
+    let Some(f) = s.tab().and_then(|t| t.edit.fields.get(fi)) else { return };
+    let field = f.name.clone();
+    run(s, s.active, Event::Click(field), PromptAnswers::new());
+}
+
+/// Before tab `i` is saved (`WS`): its change goes into the save.
+pub fn will_save(s: &mut App, i: usize) {
+    run(s, i, Event::WillSave, PromptAnswers::new());
+}
+
+/// After tab `i` is saved (`DS`).
+pub fn did_save(s: &mut App, i: usize) {
+    run(s, i, Event::DidSave, PromptAnswers::new());
+}
+
+/// Before the active tab prints (`WP`): its change goes into the job.
+#[cfg(feature = "printing")]
+pub fn will_print(s: &mut App) {
+    let i = s.active;
+    if matches!(run(s, i, Event::WillPrint, PromptAnswers::new()), Ran::Done { .. }) {
+        s.js.printing = s.tabs.get(i).map(|t| t.id);
+    }
+}
+
+/// The print dialog closed (`DP`).
+#[cfg(feature = "printing")]
+pub fn printed(s: &mut App) {
+    let Some(i) = s.js.printing.take().and_then(|id| s.tabs.iter().position(|t| t.id == id)) else { return };
+    run(s, i, Event::DidPrint, PromptAnswers::new());
+}
+
+/// Tab `i` is closing (`WC`): its scripts run a last time, and what they'd change or ask goes
+/// with the tab.
+pub fn closing(s: &mut App, i: usize) {
+    if !runs(s, i) {
+        return;
+    }
+    let Some(tab) = s.tabs.get_mut(i) else { return };
+    if let (Some(js), Some(ed)) = (tab.js.session.as_mut(), tab.edit.editor.as_ref()) {
+        let _ = js.will_close(&ed.doc, &mut Host, &PromptAnswers::new());
+    }
+    tab.js.session = None;
+}
+
+/// Undo or redo moved the document (the session reads the fields again itself, and runs
+/// nothing): an error about a value that's no longer there goes.
+pub fn undone(s: &mut App) {
+    if let Some(t) = s.tab_mut() {
+        t.js.error = None;
+    }
+}
+
+/// The error under field `name` of the active tab, if its scripts refused what was typed.
+pub fn error_for<'a>(s: &'a App, name: &str) -> Option<&'a str> {
+    s.tab()?.js.error.as_ref().filter(|e| e.field == name).map(|e| e.words.as_str())
+}
+
+// ---- Turning them on and off ----
+
+fn set_enabled(s: &mut App, on: bool) {
+    if let Err(e) = rune::prefs::Prefs::open(crate::brand::BUNDLE_ID).set(PREF, &on) {
+        tracing::warn!("couldn't keep {PREF}: {e:?}");
+    }
+    s.js.enabled = Some(on);
+    if !on {
+        // Off: no session is kept (a tab turned on by itself keeps its own).
+        for t in s.tabs.iter_mut().filter(|t| !t.js.on) {
+            let sc = &mut t.js;
+            (sc.session, sc.opened, sc.pending, sc.ask, sc.error, sc.timer) = (None, false, None, None, None, None);
+        }
+    }
+}
+
+/// The notice's Turn on and the pill's Resume: this tab's scripts run (its open scripts too, if
+/// they haven't), whatever stopped them.
+fn turn_on(s: &mut App) {
+    let Some(t) = s.tab_mut() else { return };
+    let sc = &mut t.js;
+    if sc.failed {
+        (sc.session, sc.opened) = (None, false);
+    }
+    (sc.on, sc.stopped, sc.paused, sc.failed, sc.dismissed) = (true, false, false, false, false);
+    sc.shown.clear();
+}
+
+/// A dialog's Stop scripts: the tab's scripts stop until they're turned on again, and the question
+/// goes unanswered.
+fn stop(s: &mut App) {
+    let Some(t) = s.tab_mut() else { return };
+    let sc = &mut t.js;
+    (sc.stopped, sc.pending, sc.ask, sc.timer, sc.dismissed) = (true, None, None, None, false);
+}
+
+/// Settings ▸ General: Run document scripts.
+pub fn setting(s: &App, k: &Kit) -> El {
+    let on = s.js.enabled.unwrap_or_else(read);
+    let switch = Switch::new(on)
+        .label(t::scripts_setting())
+        .hide_label()
+        .on_toggle(move |s: &mut App| set_enabled(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("scripts-switch");
+    crate::settings::setting(k, "scripts", t::scripts_setting(), Some(t::scripts_setting_about()), Some(switch))
+}
+
+// ---- What shows ----
+
+/// The notice under the top bar, neutral (it isn't an error): a document with scripts whose
+/// scripts don't run, with Turn on and Close. Nothing while they run.
+pub fn notice(s: &App, k: &Kit) -> Option<El> {
+    let tab = s.tab()?;
+    let sc = &tab.js;
+    if !sc.present || sc.dismissed || sc.paused || tab.doc.is_none() || runs(s, s.active) {
+        return None;
+    }
+    let words = if sc.failed {
+        t::scripts_failed_notice()
+    } else if sc.stopped {
+        t::scripts_stopped_notice()
+    } else {
+        t::scripts_off_notice()
+    };
+    let c = &k.c;
+    let dismiss: fn(&mut App) = |s| {
+        if let Some(t) = s.tab_mut() {
+            t.js.dismissed = true;
+        }
+    };
+    let p = row()
+        .key("scripts-notice")
+        .min_h(28.0)
+        .py(2.0)
+        .pl(12.0)
+        .pr(4.0)
+        .gap(6.0)
+        .radius(14.0)
+        .center()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.bg_base)
+        .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0))
+        .child(Button::new(t::scripts_turn_on()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(k).key("scripts-turn-on"))
+        .child(close_button("scripts-notice-close", dismiss, k));
+    Some(crate::chrome::top_notice(s, p, k))
+}
+
+fn close_button(key: &str, f: fn(&mut App), k: &Kit) -> El {
+    IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f).build(k).key(key.to_string())
+}
+
+/// A pill where the status pills sit, neutral and staying until it's closed: scripts paused for
+/// asking too often (with Resume), or a request that was refused.
+pub fn pill(s: &App, k: &Kit) -> Option<El> {
+    let sc = &s.tab()?.js;
+    let (key, words, resume) = if sc.paused {
+        ("scripts-paused", t::scripts_paused().to_string(), true)
+    } else {
+        let words = match sc.said.as_ref()? {
+            Said::Link => t::script_link_refused().to_string(),
+            Said::Submit(host) => t::script_submit_refused(host, crate::brand::NAME),
+            Said::Launch => t::script_launch_refused().to_string(),
+        };
+        ("scripts-said", words, false)
+    };
+    let c = &k.c;
+    let mut p = row()
+        .key(key)
+        .role("status")
+        .min_h(28.0)
+        .pl(12.0)
+        .pr(4.0)
+        .gap(6.0)
+        .radius(14.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.bg_base)
+        .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0).py(5.0));
+    if resume {
+        p = p.child(Button::new(t::scripts_resume()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(k).key("scripts-resume"));
+    }
+    let close: fn(&mut App) = if resume {
+        // Closed, they stay paused: the notice under the top bar offers Turn on.
+        |s| {
+            if let Some(t) = s.tab_mut() {
+                t.js.paused = false;
+            }
+        }
+    } else {
+        |s| {
+            if let Some(t) = s.tab_mut() {
+                t.js.said = None;
+            }
+        }
+    };
+    p = p.child(close_button(&format!("{key}-close"), close, k));
+    Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)))
+}
+
+/// A script's dialog or a confirmation is open over the active tab (Esc goes to it).
+pub fn dialog_open(s: &App) -> bool {
+    s.tab().is_some_and(|t| t.js.pending.is_some() || t.js.ask.is_some())
+}
+
+fn answer(s: &mut App, a: PromptAnswer) {
+    let i = s.active;
+    let Some(p) = s.tabs.get_mut(i).and_then(|t| t.js.pending.take()) else { return };
+    if p.since.elapsed() >= DWELL {
+        s.tabs[i].js.shown.clear();
+    }
+    let mut answers = p.answers;
+    answers.insert(p.id, a);
+    run(s, i, p.event, answers);
+}
+
+fn answer_text(s: &mut App) {
+    let typed = s.js.answer.text.clone();
+    s.js.answer = TextEdit::new("");
+    answer(s, PromptAnswer::Text(typed));
+}
+
+/// The dialogs: a script's alert or question, with the provenance line under its title and Stop
+/// scripts at its foot; a link or a reset a script asked for, confirmed first. Sentence-case verbs,
+/// no × beside Cancel; Esc or a click outside is Cancel.
+pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    let Some(tab) = s.tab() else { return };
+    if let Some(p) = &tab.js.pending {
+        prompt(s, tab, p, k, layer);
+    } else if let Some(a) = &tab.js.ask {
+        confirm(a, k, layer);
+    }
+}
+
+fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<El>) {
+    let ok = |label: &str, key: &str, f: fn(&mut App)| Button::new(label.to_string()).variant(ButtonVariant::Submit).shortcut("↩").on_press(f).build(k).key(key.to_string()).default_button();
+    let ghost = |label: &str, key: &str, f: fn(&mut App)| Button::new(label.to_string()).variant(ButtonVariant::Ghost).on_press(f).build(k).key(key.to_string());
+    let (title, message, buttons, field) = match &p.prompt {
+        HostPrompt::Alert { title, message, buttons, .. } => {
+            let b: Vec<El> = match buttons {
+                0 => vec![ok(t::close(), "script-ok", |s| answer(s, PromptAnswer::Ok))],
+                1 => vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok))],
+                _ => vec![ghost(t::script_dont_continue(), "script-no", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok))],
+            };
+            (title.clone(), message.clone(), b, None)
+        }
+        HostPrompt::Response { title, question, password, .. } => {
+            let mut input = TextInput::new(&s.js.answer).label(t::script_answer()).width(None).on_edit(|s: &mut App| &mut s.js.answer).on_submit(|s: &mut App, _tx: &mut Tx| answer_text(s));
+            // Masked when the script asks (the owner's call): the provenance line says whose question it is.
+            if *password {
+                input = input.secure();
+            }
+            let b = vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", answer_text)];
+            (title.clone(), question.clone(), b, Some(input.build(k).key("script-answer")))
+        }
+    };
+    let on_close: fn(&mut App) = match &p.prompt {
+        // One button: closing is its answer.
+        HostPrompt::Alert { buttons: 0, .. } => |s| answer(s, PromptAnswer::Ok),
+        _ => |s| answer(s, PromptAnswer::Cancel),
+    };
+    let title = title.filter(|t| !t.trim().is_empty()).map_or_else(|| tab.title.clone(), |t| truncate(&t, MAX_TITLE));
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .child(Button::new(t::scripts_stop()).variant(ButtonVariant::GhostMuted).on_press(stop).build(k).key("scripts-stop"))
+        .child(rune::el().grow(1.0))
+        .children(buttons);
+    let mut d = Dialog::new("script-dialog", title)
+        .close_button(false)
+        .description(t::script_from().to_string())
+        .width(440.0)
+        .fit()
+        .open(true)
+        .on_close(on_close)
+        .child(text(truncate(&message, MAX_WORDS)).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().px(16.0).pb(8.0).key("script-message"));
+    if let Some(field) = field {
+        d = d.child(row().w_full().px(16.0).pb(4.0).child(field.grow(1.0)));
+    }
+    d.child(actions).build(k, layer);
+}
+
+fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
+    let cancel: fn(&mut App) = |s| {
+        if let Some(t) = s.tab_mut() {
+            t.js.ask = None;
+        }
+    };
+    let (title, about, verb, variant, go): (String, String, &str, ButtonVariant, fn(&mut App)) = match a {
+        Ask::Link(uri) => {
+            let shown = crate::open_url::display(uri);
+            (t::script_link_title(host_of(&shown)), t::script_link_about(&shown), t::open_link(), ButtonVariant::Submit, open_link)
+        }
+        Ask::Reset { .. } => (t::script_reset_title().to_string(), t::script_reset_about().to_string(), t::script_reset(), ButtonVariant::Danger, reset),
+    };
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("script-ask-cancel"))
+        .child(Button::new(verb.to_string()).variant(variant).shortcut("↩").on_press(go).build(k).key("script-ask-ok").default_button());
+    Dialog::new("script-ask", title).close_button(false).description(about).width(440.0).fit().open(true).on_close(cancel).child(actions).build(k, layer);
+}
+
+/// A shown link's host (`open_url::display`'s), or the address of a mail link.
+fn host_of(shown: &str) -> String {
+    let rest = shown.split_once("://").map_or(shown, |(_, r)| r);
+    let rest = rest.strip_prefix("mailto:").unwrap_or(rest);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    // A web link's user name (`…@`) isn't its host; a mail address is shown whole.
+    if shown.contains("://") { host.rsplit('@').next().unwrap_or(host).to_string() } else { host.to_string() }
+}
+
+/// Open link, from the confirmation's button (the press a browser needs for a new tab).
+fn open_link(s: &mut App) {
+    let Some(Ask::Link(uri)) = s.tab_mut().and_then(|t| t.js.ask.take()) else { return };
+    crate::open_url::open(&uri, s.trace);
+}
+
+/// Clear fields, from the confirmation's button: one step, undone as one.
+fn reset(s: &mut App) {
+    let Some(Ask::Reset { fields, exclude }) = s.tab_mut().and_then(|t| t.js.ask.take()) else { return };
+    run(s, s.active, Event::Reset { fields, exclude }, PromptAnswers::new());
+}

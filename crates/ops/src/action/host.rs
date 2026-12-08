@@ -33,7 +33,9 @@ pub enum AlertKind {
 /// A question a script asks. A UI shows it non-blockingly; a headless host answers it at once.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostPrompt {
-    Alert { title: Option<String>, message: String, kind: AlertKind },
+    /// `app.alert`. `buttons` is its `nType`: 0 one button (OK), 1 OK and Cancel, 2 Yes and No,
+    /// 3 Yes, No and Cancel; a UI words them as its own.
+    Alert { title: Option<String>, message: String, kind: AlertKind, buttons: u8 },
     /// `app.response`; when `password` is true the UI masks input under the document's provenance header.
     Response { title: Option<String>, question: String, default: String, password: bool },
 }

@@ -46,6 +46,9 @@ updates = ["threads", "fs", "dep:sha2"]
 reader-core = { path = "../../crates/core", default-features = false }
 # Editing (src/edit): operations, previews, saving.
 reader-ops = { path = "../../crates/ops", default-features = false }
+# Document scripts (src/js.rs): the confined engine a scripted PDF's forms run on. A document
+# without scripts never starts it.
+reader-js = { path = "../../crates/js" }
 # Scanning (src/scan): scanners, and pages processed for a document.
 reader-scan = { path = "../../crates/scan", features = ["pdf"], optional = true }
 # File ▸ Export (Markdown, text, Word, Excel) and Copy as Markdown (images saved beside the

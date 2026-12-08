@@ -1250,7 +1250,54 @@ sounds-play-about = Short, quiet sounds at a few moments.
 sounds-agent = Agent takes or hands back control
 # Under that switch.
 sounds-agent-about = Rising notes when an agent starts working in a window; falling notes when it finishes or is stopped.
-
+# Settings ▸ Sounds, a switch shown while sounds are on: a beep when a document’s script asks for one (app.beep).
+sounds-beep = Script beeps
+# Under that switch.
+sounds-beep-about = The system’s alert sound when a document’s script asks for a beep.
+# Settings ▸ General, a switch: whether documents’ scripts (PDF JavaScript in forms) run.
+scripts-setting = Run document scripts
+# Under that switch.
+scripts-setting-about = Forms can check what’s typed, work out totals and ask questions. Scripts run confined: they can’t reach your files, and a print or a link asks you first.
+# Neutral notice under the top bar: the document has scripts and the setting is off.
+scripts-off-notice = This document has scripts, and document scripts are off, so some of its fields may not respond.
+# Neutral notice under the top bar: the document’s scripts were stopped for this tab (Stop scripts, or paused).
+scripts-stopped-notice = This document’s scripts are stopped, so some of its fields may not respond.
+# Neutral notice under the top bar: a script ran too long or used too much memory, so the document’s scripts ended.
+scripts-failed-notice = This document’s scripts stopped: one ran too long or used too much memory.
+# The notices’ button: run this document’s scripts.
+scripts-turn-on = Turn on
+# A script’s dialog (app.alert, app.response): the line under its title saying where it comes from.
+script-from = From this document’s scripts
+# A script’s dialog: the button that goes on (OK, or Yes).
+script-continue = Continue
+# A script’s yes-or-no dialog: the button that doesn’t (No).
+script-dont-continue = Don’t continue
+# A script’s dialog, at its foot: stop this document’s scripts until they’re turned on again.
+scripts-stop = Stop scripts
+# A script’s question (app.response): the answer field’s label.
+script-answer = Your answer
+# Neutral pill that stays: a document’s scripts opened dialogs too fast, so they were paused.
+scripts-paused = This document opened too many dialogs, so its scripts are paused.
+# That pill’s button: run them again.
+scripts-resume = Resume
+# Confirmation dialog’s title: a document’s script asked to open a link; $host is its address.
+script-link-title = Open { $host }?
+# Under that title; $link is the link as it will open.
+script-link-about = This document’s scripts want to open { $link }.
+# Neutral pill: a script asked to open something that isn’t a web or email link.
+script-link-refused = This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened.
+# Confirmation dialog’s title: a document’s script asked to reset the form.
+script-reset-title = Clear the form’s fields?
+# Under that title.
+script-reset-about = This document’s scripts asked to clear what’s filled in. You can undo it.
+# That dialog’s button.
+script-reset = Clear fields
+# Neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
+script-submit-refused = This document’s scripts tried to send the form to { $host }. { $app } doesn’t send forms, so nothing was sent.
+# Neutral pill: a script asked to open another file or app (a Launch action).
+script-launch-refused = This document’s scripts tried to open another file or app. It wasn’t opened.
+# Under a form field, in the danger colour: its scripts refused what was typed and said nothing about why.
+field-invalid = This field doesn’t take what was typed. Change it, or press Esc to go back.
 ## Settings ▸ Keyboard Shortcuts, and the system's own shortcuts it won't take.
 
 # Settings page title, and the main menu's item (macOS: the app menu's) that opens it.

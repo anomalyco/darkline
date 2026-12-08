@@ -425,6 +425,34 @@ pub fn apply(s: &mut App, op: Op) -> Option<reader_ops::edit::OpResult> {
     }
 }
 
+/// Apply an operation to tab `i` (a document script's form change, which may come from a tab in
+/// the background) as one undo step, and show it. False when it failed (said as `apply` says it).
+pub(crate) fn apply_at(s: &mut App, i: usize, op: Op) -> bool {
+    s.edit.ol.applied = None;
+    let Some(ed) = editor_at(s, i) else { return false };
+    let before = ed.doc.history().len();
+    match ed.doc.apply(op) {
+        Ok(_) => {
+            ed.groups.retain(|g| g.end <= before);
+            s.edit.error = None;
+            show(s, i);
+            true
+        }
+        Err(e) => {
+            s.edit.error = Some(e.to_string());
+            false
+        }
+    }
+}
+
+/// Tab `i`'s document as it is now is its clean point: what its open scripts drew into its form
+/// as it opened isn't a change to save (closing doesn't ask about it).
+pub(crate) fn settle_clean(s: &mut App, i: usize) {
+    if let Some(ed) = s.tabs.get_mut(i).and_then(|t| t.edit.editor.as_mut()) {
+        ed.saved = ed.doc.state_mark();
+    }
+}
+
 /// Something to undo or redo in the document in view (Undo and Redo show, and run, only then).
 pub fn can_undo(s: &App) -> bool {
     s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|ed| ed.doc.can_undo())
@@ -446,6 +474,8 @@ pub fn undo(s: &mut App) {
     }
     clamp_selection(s);
     show(s, s.active);
+    // Undo never runs a document's scripts again: the step holds what they made.
+    crate::js::undone(s);
 }
 
 pub fn redo(s: &mut App) {
@@ -462,6 +492,7 @@ pub fn redo(s: &mut App) {
     }
     clamp_selection(s);
     show(s, s.active);
+    crate::js::undone(s);
 }
 
 fn clamp_selection(s: &mut App) {
@@ -792,7 +823,7 @@ fn write(doc: &EditDoc, path: &Path, in_place: bool, whole: bool, saved_file: Op
 /// document before a save. (A note's or text box's text was left out: saved empty, and the
 /// editor went with the reload, its text lost.)
 pub(crate) fn commit_typing(s: &mut App) {
-    forms::commit(s);
+    let _ = forms::commit(s);
     text_edit::commit(s);
     text_box::commit(s);
     markup::close_note(s);
@@ -807,6 +838,8 @@ pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
     if i == s.active {
         commit_typing(s);
     }
+    // The document's Will Save scripts: what they change is saved with it.
+    crate::js::will_save(s, i);
     // A scan still coming in, or its text still being read: saved once they're done.
     if crate::scan::wait_to_save(s, i, &to) {
         return false;
@@ -882,6 +915,8 @@ pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         tab.path = path;
     }
+    // After the clean point: what the Did Save scripts change is an edit after the save.
+    crate::js::did_save(s, i);
     s.mark_dirty();
     true
 }
@@ -988,7 +1023,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
 /// Closing tab `i` with unsaved changes asks first: true when it asked.
 pub fn ask_before_closing(s: &mut App, i: usize) -> bool {
     if i == s.active {
-        forms::commit(s);
+        let _ = forms::commit(s);
         text_edit::commit(s);
         text_box::commit(s);
     }
