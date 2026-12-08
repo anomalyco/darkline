@@ -325,6 +325,19 @@ fn g711_tables_and_padded_frames() {
 }
 
 #[test]
+fn sixteen_bit_padding_is_below_one_frame() {
+    // A trailing odd byte is not a complete sample, so it never adds a frame's worth of padding.
+    let mono = decode_sound(SoundParams { rate: 8000, channels: 1, bits: 16, encoding: SoundEncoding::Signed }, &[0x00, 0x01, 0x02]).unwrap();
+    assert_eq!(mono.samples, vec![1]);
+    assert_eq!(mono.padded_samples, 0);
+    // Five complete samples across two channels: two whole frames, the last frame short one
+    // sample, so exactly one zero is padded.
+    let stereo = decode_sound(SoundParams { rate: 8000, channels: 2, bits: 16, encoding: SoundEncoding::Signed }, &[0, 1, 0, 2, 0, 3, 0, 4, 0, 5]).unwrap();
+    assert_eq!(stereo.samples, vec![1, 2, 3, 4, 5, 0]);
+    assert_eq!(stereo.padded_samples, 1);
+}
+
+#[test]
 fn selector_prefers_the_embedded_clip_and_cycles_terminate() {
     // A remote MR first, an embedded MP4 second: the embedded one is chosen.
     let mut b = Builder::new();
@@ -473,6 +486,26 @@ fn temp_file_policy_is_fail_closed() {
     assert!(TempFile::Always.allows_temp_file(encrypted_no_bits));
     assert_eq!(media::safe_file_name(Some("../../etc/passwd"), None, "media"), "passwd.bin");
     assert_eq!(media::safe_file_name(Some("CON"), None, "media"), "_CON.bin");
+}
+
+#[test]
+fn safe_file_name_stays_within_120_bytes_and_hides_device_extensions() {
+    // The cap counts bytes: 40 emoji are 160 bytes before the extension, and a cut cannot split
+    // one, so the stem loses whole characters rather than overflowing.
+    let long = media::safe_file_name(Some(&"\u{1F600}".repeat(40)), None, "media");
+    assert!(long.len() <= 120, "{} bytes: {long:?}", long.len());
+    assert!(long.ends_with(".bin"), "{long:?}");
+    // Windows reserves the name before the first dot for every extension spelling.
+    assert_eq!(media::safe_file_name(Some("CON.foo.bar"), None, "media"), "_CON.foo.bar");
+    assert_eq!(media::safe_file_name(Some("nul.txt.gz"), None, "media"), "_nul.txt.gz");
+    // Windows ignores trailing spaces in the base name, so the device hides behind them too.
+    assert_eq!(media::safe_file_name(Some("CON .foo.bar"), None, "media"), "_CON .foo.bar");
+    assert_eq!(media::safe_file_name(Some("COM1.a.b"), None, "media"), "_COM1.a.b");
+    assert_eq!(media::safe_file_name(Some("lpt9.x.y"), None, "media"), "_lpt9.x.y");
+    // A prefixed device name still fits the cap.
+    let device = media::safe_file_name(Some(&format!("con.{}.txt", "\u{1F600}".repeat(40))), None, "media");
+    assert!(device.len() <= 120, "{} bytes: {device:?}", device.len());
+    assert!(device.starts_with("_con."), "{device:?}");
 }
 
 // ---- A Flate bomb past the in-memory cap, refused when spilling isn't allowed ----

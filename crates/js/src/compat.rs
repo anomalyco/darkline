@@ -36,7 +36,8 @@ use std::collections::BTreeSet;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    AssignmentTarget, BindingPattern, Expression, Function, Statement, VariableDeclarationKind,
+    AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetProperty, BindingPattern,
+    Expression, Function, Statement, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -88,7 +89,7 @@ fn transform(source: &str) -> Option<String> {
     let mut scan = Scan::default();
     scan.visit_program(&parsed.program);
 
-    let mut out = apply_removals(source, &scan.removals);
+    let mut out = apply_edits(source, &scan.removals, &scan.wraps);
     if !scan.undeclared.is_empty() {
         let mut names = String::new();
         for (i, name) in scan.undeclared.iter().enumerate() {
@@ -102,19 +103,40 @@ fn transform(source: &str) -> Option<String> {
     Some(out)
 }
 
-/// Apply `new ` removals back to front so earlier spans keep their offsets.
-fn apply_removals(source: &str, removals: &[Span]) -> String {
-    if removals.is_empty() {
+/// The span of the call a stripped `new String/Number/Boolean(...)` becomes, or `None` for any
+/// other expression.
+fn stripped_call_span(new_expr: &oxc_ast::ast::NewExpression<'_>) -> Option<Span> {
+    match &new_expr.callee {
+        Expression::Identifier(id)
+            if matches!(id.name.as_str(), "String" | "Number" | "Boolean") =>
+        {
+            Some(Span::new(id.span.start, new_expr.span.end))
+        }
+        _ => None,
+    }
+}
+
+/// Apply the `new ` removals and the parentheses that keep a nested `new` parseable, back to
+/// front so earlier spans keep their offsets.
+fn apply_edits(source: &str, removals: &[Span], wraps: &[Span]) -> String {
+    if removals.is_empty() && wraps.is_empty() {
         return source.to_string();
     }
+    let mut edits: Vec<(u32, u32, &str)> = Vec::with_capacity(removals.len() + wraps.len() * 2);
+    for span in removals {
+        edits.push((span.start, span.end, ""));
+    }
+    for span in wraps {
+        edits.push((span.start, span.start, "("));
+        edits.push((span.end, span.end, ")"));
+    }
+    edits.sort_by_key(|&(start, end, _)| (std::cmp::Reverse(start), std::cmp::Reverse(end)));
     let mut out = source.to_string();
-    let mut spans: Vec<Span> = removals.to_vec();
-    spans.sort_by_key(|s| std::cmp::Reverse(s.start));
-    for span in spans {
-        let start = span.start as usize;
-        let end = (span.end as usize).min(out.len());
+    for (start, end, text) in edits {
+        let start = start as usize;
+        let end = (end as usize).min(out.len());
         if start <= end {
-            out.replace_range(start..end, "");
+            out.replace_range(start..end, text);
         }
     }
     out
@@ -253,6 +275,9 @@ struct Scan {
     undeclared: BTreeSet<String>,
     /// `new ` prefixes to delete (from `new`'s start to the callee's start).
     removals: Vec<Span>,
+    /// Stripped constructors that are an outer `new`'s direct callee, as the call span to
+    /// parenthesise (`new new String(1)` -> `new (String(1))`).
+    wraps: Vec<Span>,
 }
 
 impl Scan {
@@ -273,6 +298,52 @@ impl Scan {
     fn write(&mut self, name: &str) {
         if !self.bound(name) && !is_known_global(name) {
             self.undeclared.insert(name.to_string());
+        }
+    }
+
+    /// Every name an assignment target writes, including nested patterns, defaults and rests:
+    /// `[a, {b: c = 1}, ...d] = v` writes a, c and d. A member target (`obj.x`, `arr[0]`) writes
+    /// through an object, not a name, so it contributes nothing.
+    fn write_assignment_target(&mut self, target: &AssignmentTarget<'_>) {
+        match target {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => self.write(&id.name),
+            AssignmentTarget::ArrayAssignmentTarget(array) => {
+                for element in array.elements.iter().flatten() {
+                    self.write_assignment_target_maybe_default(element);
+                }
+                if let Some(rest) = &array.rest {
+                    self.write_assignment_target(&rest.target);
+                }
+            }
+            AssignmentTarget::ObjectAssignmentTarget(object) => {
+                for property in &object.properties {
+                    match property {
+                        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                            self.write(&property.binding.name);
+                        }
+                        AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                            self.write_assignment_target_maybe_default(&property.binding);
+                        }
+                    }
+                }
+                if let Some(rest) = &object.rest {
+                    self.write_assignment_target(&rest.target);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn write_assignment_target_maybe_default(&mut self, target: &AssignmentTargetMaybeDefault<'_>) {
+        match target {
+            AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(with_default) => {
+                self.write_assignment_target(&with_default.binding);
+            }
+            target => {
+                if let Some(target) = target.as_assignment_target() {
+                    self.write_assignment_target(target);
+                }
+            }
         }
     }
 
@@ -484,32 +555,24 @@ impl<'a> Visit<'a> for Scan {
 
     fn visit_for_in_statement(&mut self, stmt: &oxc_ast::ast::ForInStatement<'a>) {
         let mut names = Vec::new();
-        match &stmt.left {
-            oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) => {
-                for declarator in &decl.declarations {
-                    pattern_names(&declarator.id, &mut names);
-                }
+        if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) = &stmt.left {
+            for declarator in &decl.declarations {
+                pattern_names(&declarator.id, &mut names);
             }
-            oxc_ast::ast::ForStatementLeft::AssignmentTargetIdentifier(id) => {
-                self.write(&id.name);
-            }
-            _ => {}
+        } else if let Some(target) = stmt.left.as_assignment_target() {
+            self.write_assignment_target(target);
         }
         self.frame_with(names, |scan| walk::walk_for_in_statement(scan, stmt));
     }
 
     fn visit_for_of_statement(&mut self, stmt: &oxc_ast::ast::ForOfStatement<'a>) {
         let mut names = Vec::new();
-        match &stmt.left {
-            oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) => {
-                for declarator in &decl.declarations {
-                    pattern_names(&declarator.id, &mut names);
-                }
+        if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) = &stmt.left {
+            for declarator in &decl.declarations {
+                pattern_names(&declarator.id, &mut names);
             }
-            oxc_ast::ast::ForStatementLeft::AssignmentTargetIdentifier(id) => {
-                self.write(&id.name);
-            }
-            _ => {}
+        } else if let Some(target) = stmt.left.as_assignment_target() {
+            self.write_assignment_target(target);
         }
         self.frame_with(names, |scan| walk::walk_for_of_statement(scan, stmt));
     }
@@ -531,9 +594,7 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_assignment_expression(&mut self, expr: &oxc_ast::ast::AssignmentExpression<'a>) {
-        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &expr.left {
-            self.write(&id.name);
-        }
+        self.write_assignment_target(&expr.left);
         walk::walk_assignment_expression(self, expr);
     }
 
@@ -546,11 +607,16 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_new_expression(&mut self, expr: &oxc_ast::ast::NewExpression<'a>) {
-        if let Expression::Identifier(id) = &expr.callee
-            && matches!(id.name.as_str(), "String" | "Number" | "Boolean")
+        if let Some(call) = stripped_call_span(expr) {
+            self.removals.push(Span::new(expr.span.start, call.start));
+        } else if let Expression::NewExpression(inner) = &expr.callee
+            && let Some(call) = stripped_call_span(inner)
         {
-            self.removals
-                .push(Span::new(expr.span.start, id.span.start));
+            // `new new String(1)` parses as `new (new String(1))`: deleting the inner `new `
+            // would leave `new String(1)`, changing the tree and keeping a boxed constructor.
+            // Parenthesise the call the inner constructor becomes, so the outer `new` still
+            // receives exactly one argument and a second pass has nothing left to rewrite.
+            self.wraps.push(call);
         }
         walk::walk_new_expression(self, expr);
     }

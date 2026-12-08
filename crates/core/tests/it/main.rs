@@ -7,4 +7,5 @@ mod media_appearance;
 mod ocr_cache;
 mod ocr_merge;
 mod page_order;
+mod transition;
 mod truncated;

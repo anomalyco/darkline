@@ -61,6 +61,10 @@ fn names_that_can_never_be_files_are_refused() {
     assert_eq!(refused("a\u{7f}.pdf"), Refusal::Control);
     assert_eq!(refused("invoice\u{202E}fdp.pdf"), Refusal::Bidi);
     assert_eq!(refused("a\u{200B}.pdf"), Refusal::Bidi);
+    // Invisible format characters outside the bidi block hide a name just as well.
+    assert_eq!(refused("a\u{061C}.pdf"), Refusal::Bidi, "Arabic letter mark");
+    assert_eq!(refused("a\u{180E}.pdf"), Refusal::Bidi, "Mongolian vowel separator");
+    assert_eq!(refused("a\u{2060}.pdf"), Refusal::Bidi, "word joiner");
     assert_eq!(refused("\u{FEFF}a.pdf"), Refusal::Bidi);
     // A `/FS /URL` file specification says it is a URL.
     let mut url = plain("a.pdf");

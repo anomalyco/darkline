@@ -182,8 +182,10 @@ pub fn decode_sound(params: SoundParams, raw: &[u8]) -> Result<DecodedSound> {
     }
     // The trailing partial frame counts as a whole one (its complete samples are decoded, the
     // rest zero-padded), so the cap and the allocation cover it: rounding down here would let a
-    // stream of just under twice the cap through.
-    let total_frames = raw.len().div_ceil(frame);
+    // stream of just under twice the cap through. A 16-bit stream's trailing odd byte is not a
+    // sample, so it never adds a frame: only the channels a partial frame is missing get padding.
+    let complete_samples = if params.bits == 16 { raw.len() / 2 } else { raw.len() };
+    let total_frames = complete_samples.div_ceil(params.channels as usize);
     let samples_len = total_frames.checked_mul(params.channels as usize).ok_or_else(|| invalid("sound sample count overflows"))?;
     // 16-bit output, checked before the allocation.
     let bytes = samples_len.checked_mul(2).ok_or_else(|| invalid("sound sample bytes overflow"))?;

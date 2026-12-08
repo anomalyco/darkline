@@ -222,7 +222,10 @@ impl PageTransition {
                 n.direction = TransitionDirection::None;
             }
             if n.direction == TransitionDirection::None && n.scale == 1.0 {
+                // A cut has no direction: keep the fixed point (Degrees(0), not None) so a
+                // second normalize() is a no-op.
                 n.style = TransitionStyle::Replace;
+                n.direction = TransitionDirection::Degrees(0);
             }
         }
         n

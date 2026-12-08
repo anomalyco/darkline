@@ -652,18 +652,33 @@ pub fn safe_file_name(declared: Option<&str>, format: Option<MediaFormat>, fallb
         Some((n, e)) if !n.is_empty() => (n.to_string(), Some(e.to_ascii_lowercase())),
         _ => (stem, None),
     };
-    if name.chars().count() > 96 {
-        name = name.chars().take(96).collect();
-    }
-    let devices = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"];
-    if devices.contains(&name.to_ascii_lowercase().as_str()) {
-        name.insert(0, '_');
-    }
     let ext = match (format, ext) {
         (Some(f), _) => f.extension.to_string(),
         (None, Some(e)) if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) => e,
         _ => "bin".to_string(),
     };
+    // Windows reserves the name before the *first* dot for every extension spelling, so
+    // `CON.foo.bar` names the console just as `CON` does (the same rule as gotor::is_reserved).
+    let devices = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"];
+    let reserved = devices.contains(
+        &name.split('.').next().unwrap_or(&name).trim_end_matches(' ').to_ascii_lowercase().as_str(),
+    );
+    // The cap counts bytes, not characters: truncate at a char boundary so `{name}.{ext}` (and
+    // the `_` a device name needs) always fits, leaving room for the dot and extension.
+    let budget = 120usize.saturating_sub(1 + ext.len() + usize::from(reserved));
+    if name.len() > budget {
+        let mut cut = budget;
+        while cut > 0 && !name.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        name.truncate(cut);
+    }
+    if name.is_empty() {
+        name = "clip".chars().take(budget).collect();
+    }
+    if reserved {
+        name.insert(0, '_');
+    }
     format!("{name}.{ext}")
 }
 

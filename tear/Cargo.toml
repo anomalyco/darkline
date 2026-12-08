@@ -30,6 +30,11 @@ serde = { version = "1", features = ["derive"] }
 # Exact floats: answers cross tear's channel as JSON and are compared with ones made in-process.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
+[dev-dependencies]
+tear-pbt = { git = "ssh://git@github.com/anomalyco/tear.git", rev = "e2fa2f3b438e4663fa88382de29234bbdda51a90" }
+hayro-syntax = "0.9.0"
+hayro-interpret = "0.9.0"
+
 # The root Cargo.toml's patched engine crates, for the ones this crate builds
 # (scripts/guardrails.sh checks they match).
 [patch.crates-io]

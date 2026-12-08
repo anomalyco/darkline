@@ -690,6 +690,30 @@ fn compat_rewrites_what_a_legacy_script_wrote() {
 }
 
 #[test]
+fn compat_hoists_every_destructuring_assignment_target() {
+    // Every bound name in a nested pattern, its defaults and rests is a write; a member target
+    // (`obj.k`) writes through an object and must not be declared.
+    let prepared = reader_js::compat::prepare_script(
+        "0;\n[a, {b: c = 1, ...d}, ...e] = value;\nfor ([f, {g: h}] of items) {}\nfor (obj.k in items) {}",
+    );
+    let first = prepared.split('\n').next().unwrap();
+    assert_eq!(first, "var a, c, d, e, f, h;", "{prepared}");
+    assert!(!first.contains("obj"), "a member target is not a name: {prepared}");
+}
+
+#[test]
+fn compat_parenthesises_a_nested_stripped_constructor() {
+    // Deleting the inner `new ` would leave `new String(1)`: the call is parenthesised so the
+    // outer `new` keeps one argument and the rewrite is a fixed point.
+    let once = reader_js::compat::prepare_script("new new String(1)");
+    assert_eq!(once, "new (String(1))");
+    assert_eq!(reader_js::compat::prepare_script(&once), once, "a second pass must be a no-op");
+    assert!(!once.contains("new String"), "{once}");
+    assert_eq!(reader_js::compat::prepare_script("new new new String(1)"), "new new (String(1))");
+    assert_eq!(reader_js::compat::prepare_script("new (String(1))"), "new (String(1))");
+}
+
+#[test]
 fn legacy_javascript_runs_inside_the_engine() {
     let script = r#"<!-- legacy wrapper
 total = 2 + 3;
