@@ -38,6 +38,8 @@ use std::path::Path;
 
 /// Print as image: the default resolution.
 pub const IMAGE_DPI: f32 = 300.0;
+/// A Sound annotation's standard icon is 20 points square (its appearance's `/BBox`).
+const SOUND_ICON: f64 = 20.0;
 /// What a document that allows only low-quality printing prints at.
 pub const LOW_QUALITY_DPI: f32 = 150.0;
 
@@ -194,11 +196,15 @@ pub fn needs_rewrite(d: &EditDoc) -> Option<&'static str> {
                 Obj::Ref(r) => d.key(*r, k).map(|v| d.resolve(&v)),
                 other => other.as_dict().and_then(|x| x.get(k).map(|v| d.resolve(v))),
             };
-            if matches!(key(b"Subtype").as_ref().and_then(|t| t.as_name()), Some(b"Link" | b"Popup")) {
+            let subtype = key(b"Subtype");
+            let subtype = subtype.as_ref().and_then(|t| t.as_name());
+            if matches!(subtype, Some(b"Link" | b"Popup")) {
                 continue;
             }
             let flags = key(b"F").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
-            if flags & 4 != 0 && flags & 2 == 0 && key(b"AP").is_some() {
+            // A Sound annotation prints its standard icon without an /AP too (ISO 32000-2
+            // 12.5.6.16), so the job has to be rebuilt for it as well.
+            if flags & 4 != 0 && flags & 2 == 0 && (key(b"AP").is_some() || subtype == Some(b"Sound")) {
                 return Some("annotations that print");
             }
         }
@@ -450,8 +456,9 @@ fn build_page(d: &mut EditDoc, page: Ref, turn: i32, o: &PrintOptions, layers: &
     (out, needs_image)
 }
 
-/// An annotation to print: its appearance (a form XObject) and where it goes in user space
-/// (ISO 32000 §12.5.5), or `None` when it doesn't print.
+/// An annotation to print: its appearance (a form or image XObject) and where it goes in user
+/// space (ISO 32000 §12.5.5), or `None` when it doesn't print. Only a real `/AP /N` (or a
+/// Sound's standard icon) is drawn: never a UI fallback (`/MK /I`) or a video frame.
 fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &Layers) -> Option<(Ref, Affine)> {
     let sub = ad.name(b"Subtype").unwrap_or(b"");
     let flags = d.dget(ad, b"F").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
@@ -467,27 +474,45 @@ fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &
     {
         return None;
     }
-    let normal = d.dget(ad, b"AP").and_then(|ap| ap.as_dict().and_then(|a| a.get(b"N").cloned()))?;
-    let form = match d.resolve(&normal) {
-        Obj::Stream(_) => normal.as_ref()?,
-        Obj::Dict(states) => {
-            let state = ad.name(b"AS")?;
-            states.get(state)?.as_ref()?
-        }
-        _ => return None,
-    };
-    let Some(Obj::Stream(s)) = d.get(form) else { return None };
     let rect = rect_of(d, ad.get(b"Rect")?)?;
-    let bbox = rect_of(d, s.dict.get(b"BBox")?)?;
-    let matrix = d.dget(&s.dict, b"Matrix").and_then(|m| {
-        let v: Vec<f64> = m.as_array()?.iter().filter_map(|x| d.resolve(x).as_f64()).collect();
-        (v.len() == 6).then(|| Affine::new([v[0], v[1], v[2], v[3], v[4], v[5]]))
-    });
-    let t = matrix.unwrap_or(Affine::IDENTITY).transform_rect_bbox(kurbo::Rect::new(bbox[0], bbox[1], bbox[2], bbox[3]));
-    if t.width() <= 1e-9 || t.height() <= 1e-9 || rect[2] - rect[0] <= 1e-9 || rect[3] - rect[1] <= 1e-9 {
+    if rect[2] - rect[0] <= 1e-9 || rect[3] - rect[1] <= 1e-9 {
         return None;
     }
-    let mut at = Affine::translate((rect[0], rect[1])) * Affine::scale_non_uniform((rect[2] - rect[0]) / t.width(), (rect[3] - rect[1]) / t.height()) * Affine::translate((-t.x0, -t.y0));
+    let Some(normal) = d.dget(ad, b"AP").and_then(|ap| ap.as_dict().and_then(|a| a.get(b"N").cloned())) else {
+        // A Sound annotation prints the icon a reader supplies when it has no appearance
+        // (ISO 32000-2 12.5.6.16); the other media types have no defined one, so they print
+        // nothing. Screen and RichMedia likewise must not be printed without an appearance.
+        if sub != b"Sound" {
+            return None;
+        }
+        return Some((sound_icon(d, ad), Affine::translate((rect[0], rect[3] - SOUND_ICON))));
+    };
+    let state = match d.resolve(&normal) {
+        Obj::Stream(_) => None,
+        Obj::Dict(states) => Some(appearance_state(ad, &states)?),
+        _ => return None,
+    };
+    let form = match state {
+        Some(state) => d.resolve(&normal).as_dict()?.get(&state)?.as_ref()?,
+        None => normal.as_ref()?,
+    };
+    let Some(Obj::Stream(s)) = d.get(form) else { return None };
+    let is_image = s.dict.name(b"Subtype") == Some(b"Image");
+    let mut at = if is_image {
+        // An image XObject draws into the unit square; the rect is the whole of it.
+        Affine::translate((rect[0], rect[1])) * Affine::scale_non_uniform(rect[2] - rect[0], rect[3] - rect[1])
+    } else {
+        let bbox = rect_of(d, s.dict.get(b"BBox")?)?;
+        let matrix = d.dget(&s.dict, b"Matrix").and_then(|m| {
+            let v: Vec<f64> = m.as_array()?.iter().filter_map(|x| d.resolve(x).as_f64()).collect();
+            (v.len() == 6).then(|| Affine::new([v[0], v[1], v[2], v[3], v[4], v[5]]))
+        });
+        let t = matrix.unwrap_or(Affine::IDENTITY).transform_rect_bbox(kurbo::Rect::new(bbox[0], bbox[1], bbox[2], bbox[3]));
+        if t.width() <= 1e-9 || t.height() <= 1e-9 {
+            return None;
+        }
+        Affine::translate((rect[0], rect[1])) * Affine::scale_non_uniform((rect[2] - rect[0]) / t.width(), (rect[3] - rect[1]) / t.height()) * Affine::translate((-t.x0, -t.y0))
+    };
     // NoRotate (bit 5): upright on the turned page, pivoting on its top-left corner as shown.
     if flags & 16 != 0 && g.rotate != 0 {
         let to_page = g.to_page();
@@ -499,14 +524,58 @@ fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &
         let turn = Affine::rotate((g.rotate as f64).to_radians());
         at = Affine::translate(pivot.to_vec2()) * turn * Affine::translate(-pivot.to_vec2()) * at;
     }
-    // An appearance must be a form XObject to be drawn with `Do`; some files leave its type out.
-    if s.dict.name(b"Subtype") != Some(b"Form") {
+    // A form appearance must be a form XObject to be drawn with `Do`; some files leave its type
+    // out. An image XObject's type is its appearance's, and `Do` draws it as it is.
+    if !is_image && s.dict.name(b"Subtype") != Some(b"Form") {
         let mut s = *s;
         s.dict.set("Type", Obj::name(b"XObject"));
         s.dict.set("Subtype", Obj::name(b"Form"));
         d.set(form, Obj::Stream(Box::new(StreamObj { dict: s.dict, data: s.data })));
     }
     Some((form, at))
+}
+
+/// The state an appearance state subdictionary's normal appearance comes from, picked in the same
+/// order as the renderer (hayro-interpret): `/AS`, the only state that isn't `Off`, `Off`, then
+/// the first state by name.
+fn appearance_state(ad: &Dict, states: &Dict) -> Option<Vec<u8>> {
+    if let Some(name) = ad.name(b"AS")
+        && states.has(name)
+    {
+        return Some(name.to_vec());
+    }
+    let mut off = None;
+    let mut on = Vec::new();
+    for (key, _) in states.iter() {
+        if key == b"Off" {
+            off = Some(key.clone());
+        } else {
+            on.push(key.clone());
+        }
+    }
+    if on.len() == 1 {
+        return on.pop();
+    }
+    on.sort();
+    off.or_else(|| on.into_iter().next())
+}
+
+/// A Sound annotation's standard icon (ISO 32000-2 12.5.6.16) as a form XObject: its `/Name`,
+/// `Mic` for a microphone and the default Speaker otherwise, drawn at the annotation's top left.
+fn sound_icon(d: &mut EditDoc, ad: &Dict) -> Ref {
+    // Same geometry as the renderer's icon (vendor/hayro-interpret's appearance.rs), in a
+    // 20 x 20 box: a filled capsule with a cradle and stand for `Mic`, a box and cone with two
+    // waves otherwise.
+    let s = if ad.name(b"Name") == Some(b"Mic") {
+        "0 g 0 G 10 10 m 12.65 10 12.65 18 10 18 c 7.35 18 7.35 10 10 10 c h f 1 w 1 J 6 9 m 6 5 14 5 14 9 c S 10 5 m 10 2 l S 7 2 m 13 2 l S"
+    } else {
+        "0 g 0 G 2 8 4 4 re f 6 8 m 11 4 l 11 16 l 6 12 l h f 0.8 w 1 J 13 7 m 15 10 l 13 13 l S 15 5 m 18 10 l 15 15 l S"
+    };
+    let mut form = Dict::new();
+    form.set("Type", Obj::name(b"XObject"));
+    form.set("Subtype", Obj::name(b"Form"));
+    form.set("BBox", Obj::Array([0.0, 0.0, SOUND_ICON, SOUND_ICON].iter().map(|x| crate::edit::real(*x)).collect()));
+    d.add(Obj::Stream(Box::new(StreamObj { dict: form, data: crate::pdf::Data::Bytes(s.as_bytes().to_vec()) })))
 }
 
 /// Put `form` in the page's (copied) resources under a fresh name.
