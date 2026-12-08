@@ -189,6 +189,32 @@ fn editing_links_and_annotations_keeps_encryption() {
     }
 }
 
+/// A link's layer is part of it: an edit that doesn't name another keeps it (the raw /OC entry,
+/// which a resolved lookup turned into the group's own dictionary and lost).
+#[test]
+fn editing_a_link_keeps_its_layer() {
+    let d = tmp("author-link-edit-layer");
+    let f0 = fixture(&d);
+    let layered = d.join("layered.pdf");
+    ok(&["layer", "add", s(&f0), "--name", "Review", "-o", s(&layered)]);
+    let link = d.join("link.pdf");
+    ok(&["link", "add", s(&layered), "-p", "1", "--box", "70,20,150,20", "--uri", "https://example.com/layer", "--layer", "Review", "-o", s(&link)]);
+    let id = link_id(&links(&link), "uri", Some("https://example.com/layer"));
+    let edited = d.join("edited.pdf");
+    ok(&["link", "edit", s(&link), "-p", "1", "--id", &id, "--uri", "https://example.com/layer/edited", "-o", s(&edited)]);
+    let raw = json(&["annotations", s(&edited), "--type", "Link"]);
+    let a = raw["annotations"].as_array().unwrap().iter().find(|a| a["id"] == id.as_str()).unwrap();
+    assert_eq!(a["raw"]["A"]["URI"], "https://example.com/layer/edited", "{a}");
+    assert!(a["raw"]["OC"].is_object(), "the edit dropped the link's layer: {a}");
+
+    // The MCP edit takes the same path.
+    let m = d.join("mcp.pdf");
+    mcp_op(&d, "edit_link", serde_json::json!({"file": s(&link), "id": id, "rect": [80.0, 20.0, 230.0, 40.0], "output": s(&m)}));
+    let raw = json(&["annotations", s(&m), "--type", "Link"]);
+    let a = raw["annotations"].as_array().unwrap().iter().find(|a| a["id"] == id.as_str()).unwrap();
+    assert!(a["raw"]["OC"].is_object(), "the MCP edit dropped the link's layer: {a}");
+}
+
 fn mcp_call(dir: &Path, call: Value) -> Value {
     let o = run_stdin(&["mcp", "--root", s(dir)], format!("{call}\n").as_bytes());
     let out = String::from_utf8(o.stdout).unwrap();

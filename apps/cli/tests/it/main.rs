@@ -8,6 +8,7 @@ mod author_extras;
 mod author_extras_two;
 mod author_forms;
 mod author_links_annots;
+mod author_showcase;
 mod cli;
 mod compress;
 mod edit;

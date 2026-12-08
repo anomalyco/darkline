@@ -479,7 +479,9 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
         b"P" => "push",
         _ => "none",
     }.to_string());
-    spec.ocg = d.dget(&a, b"OC").and_then(|o| o.as_ref());
+    // `/OC` is an indirect reference, and `dget` follows references: read the raw entry, or an
+    // edit would drop the link's layer whenever it doesn't name one again.
+    spec.ocg = a.get(b"OC").and_then(|o| o.as_ref());
     Ok(spec)
 }
 

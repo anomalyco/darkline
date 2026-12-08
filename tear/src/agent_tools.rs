@@ -10,7 +10,9 @@
 
 use crate::common;
 use reader_ops::Bytes;
-use reader_ops::edit::{self, EditDoc, annots, forms};
+use reader_ops::edit::{self, EditDoc, annots, forms, links};
+use reader_ops::inspect::Inspector;
+use reader_ops::pdf::Obj;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -39,14 +41,32 @@ pub struct PageM {
     pub rot: i32,
     pub marks: usize,
     pub secret: bool,
-    /// It holds the form field's widget.
+    /// It holds the fixture's own form field widget (not the fields the tools add).
     pub widget: bool,
+    /// Links on it.
+    pub links: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Model {
     pub pages: Vec<PageM>,
     pub field: Option<String>,
+    /// Layers by name, sorted, and whether each is shown.
+    pub layers: Vec<(String, bool)>,
+    /// Embedded files' names, sorted.
+    pub attachments: Vec<String>,
+    /// Named destinations' names, sorted, and the page each goes to (0-based).
+    pub dests: Vec<String>,
+    pub dest_pages: BTreeMap<String, usize>,
+    /// The document has page labels.
+    pub page_labels: bool,
+    /// Fields the tools added, by name, with their value (none when empty), and the page each
+    /// sits on (0-based).
+    pub extra_fields: BTreeMap<String, Option<String>>,
+    pub extra_field_pages: BTreeMap<String, usize>,
+    /// The catalog's page mode and page layout.
+    pub page_mode: Option<String>,
+    pub page_layout: Option<String>,
 }
 
 /// Where a changing call writes.
@@ -75,6 +95,24 @@ pub enum Action {
     Mark { page: usize, kind: String, dest: Dest },
     Unmark { page: usize, dest: Dest },
     Fill { dest: Dest },
+    Draw { page: usize, layer: String, dest: Dest },
+    AddText { page: usize, token: String, dest: Dest },
+    AddLink { page: usize, dest: Dest },
+    DeleteLink { page: usize, dest: Dest },
+    AddFormField { page: usize, name: String, value: String, dest: Dest },
+    DeleteFormField { name: String, dest: Dest },
+    AddLayer { name: String, visible: bool, dest: Dest },
+    ToggleLayer { name: String, visible: bool, dest: Dest },
+    DeleteLayer { name: String, dest: Dest },
+    AddAttachment { name: String, dest: Dest },
+    RemoveAttachment { name: String, dest: Dest },
+    SetDest { name: String, page: usize, dest: Dest },
+    SetPageLabels { dest: Dest },
+    SetViewer { mode: String, layout: String, dest: Dest },
+    ListLinks,
+    ListLayers,
+    ListDests,
+    ListPageLabels,
     RedactPreview { page: usize },
     RedactApply { page: usize, dest: Dest },
     ListAnnots,
@@ -94,6 +132,8 @@ pub enum Action {
 pub enum Call {
     Tool { tool: String, args: Value },
     Unmark { page: usize, args: Value },
+    /// A delete of a link on a page, its id found by listing them first.
+    DeleteLink { page: usize, args: Value },
 }
 
 /// A tool call's result, as the protocol returned it.
@@ -108,6 +148,8 @@ pub struct Answer {
     pub output_there: Option<bool>,
     /// An unmark's listing found no markup to delete (and deleted nothing).
     pub no_markup: Option<String>,
+    /// A delete-link's listing found none on the page (and deleted nothing).
+    pub no_link: Option<String>,
 }
 
 struct Server {
@@ -117,12 +159,16 @@ struct Server {
     next: u64,
 }
 
+/// A file read for a snapshot: its model, each page's text, and each page's decoded content
+/// length.
+type ReadResult = Result<(Model, Vec<String>, Vec<usize>), String>;
+
 pub struct Session {
     server: Server,
     dir: PathBuf,
     bug: bool,
     /// Each PDF read for a snapshot, by the hash of its bytes.
-    read: Mutex<HashMap<u64, Result<Model, String>>>,
+    read: Mutex<HashMap<u64, ReadResult>>,
 }
 
 /// The CLI's binary: READER_CLI_BIN, else the [[bin]] apps/cli/Cargo.toml names, beside this host
@@ -249,11 +295,19 @@ fn fixture() -> Vec<u8> {
 }
 
 /// What a file holds, as a reader of it sees it.
-fn read_model(path: &Path) -> Result<Model, Failure> {
+/// What the file holds, and the two things a call's own answer can't say and the expected model
+/// doesn't hold (adding them to the model would make every compare depend on how a page was
+/// written): its text, and its decoded content's length.
+fn read_model(path: &Path) -> Result<(Model, Vec<String>, Vec<usize>), Failure> {
     let bytes = Bytes::open(path).map_err(|e| Failure::assert("read-file", format!("{}: {e}", path.display())))?;
     let doc: EditDoc = edit::open(Arc::new(bytes), None, Some(path)).map_err(|e| Failure::assert("read-file", e.to_string()))?;
     let text = reader_core::Document::open(path).map_err(|e| Failure::assert("read-text", e.to_string()))?;
     let mut pages = Vec::new();
+    let (mut texts, mut contents) = (Vec::new(), Vec::new());
+    let all = forms::fields(&doc);
+    // A page's widget flag follows the fixture's own field, whose page the page edits move and
+    // delete; the fields the tools add are their own state, not this flag's.
+    let field_pages: Vec<usize> = all.iter().find(|f| f.name == FIELD).map(|f| f.widgets.iter().filter_map(|w| w.page).collect()).unwrap_or_default();
     for i in 0..doc.page_count() {
         let r = doc.page(i).map_err(|e| Failure::assert("read-page", e.to_string()))?;
         let w = doc
@@ -264,16 +318,81 @@ fn read_model(path: &Path) -> Result<Model, Failure> {
             .unwrap_or(0.0) as u32;
         let rot = doc.inherited(r, b"Rotate").and_then(|o| doc.resolve(&o).as_f64()).unwrap_or(0.0) as i32;
         let list = annots::list(&doc, i).map_err(|e| Failure::assert("list-annots", e.to_string()))?;
-        let marks = list.iter().filter(|a| a.subtype != "Widget").count();
-        let secret = text.text_page(i).map_err(|e| Failure::assert("read-text", e.to_string()))?.text().contains(SECRET);
-        let widget = list.iter().any(|a| a.subtype == "Widget");
-        pages.push(PageM { w, rot: rot.rem_euclid(360), marks, secret, widget });
+        // Markups are what the mark call makes: links and widgets are their own state.
+        let marks = list.iter().filter(|a| !matches!(a.subtype.as_str(), "Widget" | "Link" | "FileAttachment")).count();
+        let page_text = text.text_page(i).map_err(|e| Failure::assert("read-text", e.to_string()))?;
+        let secret = page_text.text().contains(SECRET);
+        let widget = field_pages.contains(&i);
+        let links = links::list(&doc, i).map_err(|e| Failure::assert("list-links", e.to_string()))?.len();
+        texts.push(page_text.text().to_string());
+        contents.push(content_len(&doc, i));
+        pages.push(PageM { w, rot: rot.rem_euclid(360), marks, secret, widget, links });
     }
-    let field = forms::fields(&doc).into_iter().find(|f| f.name == FIELD).map(|f| match f.value {
-        forms::Value::Text(t) => t,
+    let field = all.iter().find(|f| f.name == FIELD).map(|f| match &f.value {
+        forms::Value::Text(t) => t.clone(),
         other => format!("{other:?}"),
     });
-    Ok(Model { pages, field })
+    let mut extra_fields = BTreeMap::new();
+    let mut extra_field_pages = BTreeMap::new();
+    for f in all.into_iter().filter(|f| f.name != FIELD) {
+        let value = match f.value {
+            forms::Value::Text(t) => Some(t),
+            forms::Value::On(Some(s)) => Some(s),
+            forms::Value::On(None) => None,
+            forms::Value::Choice(v) => Some(v.join(",")),
+        };
+        if let Some(page) = f.widgets.iter().find_map(|w| w.page) {
+            extra_field_pages.insert(f.name.clone(), page);
+        }
+        extra_fields.insert(f.name, value);
+    }
+    let bytes = Bytes::open(path).map_err(|e| Failure::assert("read-file", format!("{}: {e}", path.display())))?;
+    let insp = Inspector::open(Arc::new(bytes), None).map_err(|e| Failure::assert("read-file", e.to_string()))?;
+    let mut layers: Vec<(String, bool)> = insp.layers().into_iter().map(|l| (l.name, l.visible)).collect();
+    layers.sort();
+    let mut attachments: Vec<String> = insp.attachments().into_iter().map(|a| a.filename).collect();
+    attachments.sort();
+    let mut dests = Vec::new();
+    let mut dest_pages = BTreeMap::new();
+    for d in insp.destinations() {
+        if let Some(page) = d.page {
+            dest_pages.insert(d.name.clone(), page - 1);
+        }
+        dests.push(d.name);
+    }
+    dests.sort();
+    let (ranges, _) = insp.page_labels();
+    let cat = doc.catalog();
+    let cat_name = |k: &[u8]| cat.as_ref().and_then(|c| doc.dget(c, k)).and_then(|o| o.as_name().map(|n| String::from_utf8_lossy(n).into_owned()));
+    let model = Model {
+        pages,
+        field,
+        layers,
+        attachments,
+        dests,
+        dest_pages,
+        page_labels: !ranges.is_empty(),
+        extra_fields,
+        extra_field_pages,
+        page_mode: cat_name(b"PageMode"),
+        page_layout: cat_name(b"PageLayout"),
+    };
+    Ok((model, texts, contents))
+}
+
+/// A page's decoded content length: what a Draw must make longer.
+fn content_len(doc: &EditDoc, page: usize) -> usize {
+    let Ok(r) = doc.page(page) else { return 0 };
+    let Some(pd) = doc.get_dict(r) else { return 0 };
+    let len = |o: &Obj| match doc.resolve(o) {
+        Obj::Stream(s) => doc.stream_decoded(&s).map(|b| b.len()).unwrap_or(0),
+        _ => 0,
+    };
+    match doc.dget(&pd, b"Contents") {
+        Some(Obj::Array(a)) => a.iter().map(&len).sum(),
+        Some(o) => len(&o),
+        None => 0,
+    }
 }
 
 /// PDF point (x, y) as the tools take it: from the top-left of the page as shown.
@@ -305,6 +424,12 @@ pub struct FileSnap {
     pub hash: u64,
     pub len: usize,
     pub pdf: Option<Result<Model, String>>,
+    /// Each page's text, and its decoded content's length: a call's own check reads these, the
+    /// model doesn't hold them.
+    #[serde(default)]
+    pub texts: Vec<String>,
+    #[serde(default)]
+    pub contents: Vec<usize>,
     pub secret: bool,
 }
 
@@ -326,32 +451,46 @@ impl ServerHost {
                     }
                     app.server.call(tool, &args)?
                 }
+                // The id a delete takes is the saved file's: list the page first, then delete one.
                 Call::Unmark { page, .. } => app.server.call("annotations", &json!({"op": "list", "file": FILE, "pages": format!("{}", page + 1)}))?,
+                Call::DeleteLink { page, .. } => app.server.call("annotations", &json!({"op": "list_links", "file": FILE, "pages": format!("{}", page + 1)}))?,
             };
-            waiting.insert(id, (i, matches!(call, Call::Unmark { .. })));
+            waiting.insert(id, (i, matches!(call, Call::Unmark { .. } | Call::DeleteLink { .. })));
         }
         let mut answers: Vec<Option<Answer>> = vec![None; calls.len()];
         while !waiting.is_empty() {
             let (id, r) = app.server.answer()?;
             let Some((i, listing)) = waiting.remove(&id) else { continue };
-            let Call::Unmark { page, args } = &calls[i] else {
-                answers[i] = Some(answer_of(&r));
-                continue;
-            };
             if !listing {
                 answers[i] = Some(answer_of(&r));
                 continue;
             }
             let list = answer_of(&r);
-            let markup = list.structured["annotations"].as_array().into_iter().flatten().find(|a| a["kind"] != json!("Widget")).and_then(|a| a["id"].as_str().map(str::to_string));
-            match markup {
-                Some(markup) if !list.error => {
-                    let mut args = args.clone();
-                    args["id"] = json!(markup);
-                    args["page"] = json!(page + 1);
-                    waiting.insert(app.server.call("annotations", &args)?, (i, false));
+            match &calls[i] {
+                Call::Unmark { page, args } => {
+                    let markup = list.structured["annotations"].as_array().into_iter().flatten().find(|a| !matches!(a["kind"].as_str(), Some("Widget" | "Link" | "FileAttachment"))).and_then(|a| a["id"].as_str().map(str::to_string));
+                    match markup {
+                        Some(markup) if !list.error => {
+                            let mut args = args.clone();
+                            args["id"] = json!(markup);
+                            args["page"] = json!(page + 1);
+                            waiting.insert(app.server.call("annotations", &args)?, (i, false));
+                        }
+                        _ => answers[i] = Some(Answer { no_markup: Some(format!("page {} lists none: {}", page + 1, list.text)), ..list }),
+                    }
                 }
-                _ => answers[i] = Some(Answer { no_markup: Some(format!("page {} lists none: {}", page + 1, list.text)), ..list }),
+                Call::DeleteLink { page, args } => {
+                    let link = list.structured["links"].as_array().into_iter().flatten().find(|l| l["page"] == json!(page + 1)).and_then(|l| l["id"].as_str().map(str::to_string));
+                    match link {
+                        Some(link) if !list.error => {
+                            let mut args = args.clone();
+                            args["items"] = json!([{"page": page + 1, "id": link}]);
+                            waiting.insert(app.server.call("annotations", &args)?, (i, false));
+                        }
+                        _ => answers[i] = Some(Answer { no_link: Some(format!("page {} lists none: {}", page + 1, list.text)), ..list }),
+                    }
+                }
+                Call::Tool { .. } => unreachable!("only a listing waits for a second call"),
             }
         }
         Ok(calls
@@ -360,7 +499,7 @@ impl ServerHost {
             .map(|(call, a)| {
                 let mut a = a.unwrap_or_default();
                 let args = match call {
-                    Call::Tool { args, .. } | Call::Unmark { args, .. } => args,
+                    Call::Tool { args, .. } | Call::Unmark { args, .. } | Call::DeleteLink { args, .. } => args,
                 };
                 a.output_there = args["output"].as_str().map(|o| app.dir.join(o).exists());
                 a
@@ -400,8 +539,20 @@ impl Host for ServerHost {
             let path = entry.path();
             let bytes = std::fs::read(&path).unwrap_or_default();
             let hash = hash(&bytes);
-            let pdf = name.ends_with(".pdf").then(|| read.entry(hash).or_insert_with(|| read_model(&path).map_err(|f| f.message)).clone());
-            out.insert(name, FileSnap { hash, len: bytes.len(), secret: String::from_utf8_lossy(&bytes).contains(SECRET), pdf });
+            let (mut texts, mut contents) = (Vec::new(), Vec::new());
+            let pdf = if name.ends_with(".pdf") {
+                match read.entry(hash).or_insert_with(|| read_model(&path).map_err(|f| f.message)).clone() {
+                    Ok((model, t, c)) => {
+                        texts = t;
+                        contents = c;
+                        Some(Ok(model))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            } else {
+                None
+            };
+            out.insert(name, FileSnap { hash, len: bytes.len(), pdf, texts, contents, secret: String::from_utf8_lossy(&bytes).contains(SECRET) });
         }
         Some(out)
     }
@@ -431,6 +582,10 @@ pub struct Files {
     /// Every file in the folder, with the hash of the bytes it must hold.
     pub files: BTreeMap<String, u64>,
     pub copies: Vec<String>,
+    /// The file's pages' decoded content lengths, as the last write left them: a draw's own check
+    /// needs what the page held before it.
+    #[serde(default)]
+    pub contents: Vec<usize>,
 }
 
 #[derive(Default, Serialize)]
@@ -482,36 +637,145 @@ fn pdf_in<'a>(name: &str, folder: &'a BTreeMap<String, FileSnap>, file: &str) ->
     }
 }
 
+/// Moves the pages named destinations and added fields stand on with the pages themselves, and
+/// drops those whose page went.
+fn remap_pages(m: &mut Model, keep: impl Fn(usize) -> Option<usize>) {
+    let map = |old: &BTreeMap<String, usize>| old.iter().filter_map(|(k, p)| keep(*p).map(|q| (k.clone(), q))).collect::<BTreeMap<_, _>>();
+    m.extra_field_pages = map(&m.extra_field_pages);
+    m.dest_pages = map(&m.dest_pages);
+    let fields: Vec<String> = m.extra_field_pages.keys().cloned().collect();
+    m.extra_fields.retain(|k, _| fields.contains(k));
+    m.dests = m.dest_pages.keys().cloned().collect();
+}
+
 /// The model after a call, from what the file held before it; none when it must be refused.
 fn after(m: &Model, p: &Pending) -> Option<Model> {
     match &p.action {
         Action::Rotate { page, deg, .. } => edited(m, |pg| pg.get_mut(*page).map(|x| x.rot = (x.rot + deg).rem_euclid(360)).is_some()),
-        Action::Delete { page, .. } => edited(m, |pg| (*page < pg.len()).then(|| pg.remove(*page)).is_some()),
-        Action::Move { page, before, .. } => edited(m, |pg| {
-            if *page >= pg.len() || *before > pg.len() + 1 {
-                return false;
-            }
-            let x = pg.remove(*page);
-            let at = if before - 1 > *page { before - 2 } else { before - 1 };
-            pg.insert(at, x);
-            true
+        Action::Delete { page, .. } => edited(m, |pg| (*page < pg.len()).then(|| pg.remove(*page)).is_some()).map(|mut a| {
+            remap_pages(&mut a, |p| if p == *page { None } else { Some(if p > *page { p - 1 } else { p }) });
+            a
         }),
+        Action::Move { page, before, .. } => {
+            let at = if before - 1 > *page { before - 2 } else { before - 1 };
+            edited(m, |pg| {
+                if *page >= pg.len() || *before > pg.len() + 1 {
+                    return false;
+                }
+                let x = pg.remove(*page);
+                pg.insert(at, x);
+                true
+            })
+            .map(|mut a| {
+                // After the remove and the insert: an index past the moved page comes down one,
+                // then one at or past the destination goes up one.
+                remap_pages(&mut a, |p| {
+                    Some(if p == *page {
+                        at
+                    } else {
+                        let q = if p > *page { p - 1 } else { p };
+                        if q >= at { q + 1 } else { q }
+                    })
+                });
+                a
+            })
+        }
         // The copy has the page's markups but not its form widget: a field stays on one page.
         Action::Duplicate { page, .. } => edited(m, |pg| {
             let Some(x) = pg.get(*page).map(|x| PageM { widget: false, ..x.clone() }) else { return false };
             pg.insert(page + 1, x);
             true
+        })
+        .map(|mut a| {
+            remap_pages(&mut a, |p| Some(if p > *page { p + 1 } else { p }));
+            a
         }),
         Action::InsertFile { before, .. } => edited(m, |pg| {
             if *before > pg.len() + 1 {
                 return false;
             }
-            pg.insert(before - 1, PageM { w: EXTRA_W, rot: 0, marks: 0, secret: false, widget: false });
+            pg.insert(before - 1, PageM { w: EXTRA_W, rot: 0, marks: 0, secret: false, widget: false, links: 0 });
             true
+        })
+        .map(|mut a| {
+            let at = before - 1;
+            remap_pages(&mut a, |p| Some(if p >= at { p + 1 } else { p }));
+            a
         }),
         Action::Mark { page, .. } => edited(m, |pg| pg.get_mut(*page).map(|x| x.marks += 1).is_some()),
         Action::Unmark { page, .. } => edited(m, |pg| pg.get_mut(*page).filter(|x| x.marks > 0).map(|x| x.marks -= 1).is_some()),
         Action::Fill { .. } => m.field.is_some().then(|| Model { field: Some(p.value.clone()), ..m.clone() }),
+        // A draw appends content (whose length the call's own check compares); the model itself
+        // says nothing about shapes.
+        Action::Draw { page, .. } | Action::AddText { page, .. } => m.pages.get(*page).map(|_| m.clone()),
+        Action::AddLink { page, .. } => m.pages.get(*page).map(|_| {
+            let mut a = m.clone();
+            a.pages[*page].links += 1;
+            a
+        }),
+        Action::DeleteLink { page, .. } => m.pages.get(*page).filter(|x| x.links > 0).map(|_| {
+            let mut a = m.clone();
+            a.pages[*page].links -= 1;
+            a
+        }),
+        Action::AddFormField { page, name, value, .. } => m.pages.get(*page).map(|_| {
+            let mut a = m.clone();
+            a.extra_fields.insert(name.clone(), Some(value.clone()));
+            a.extra_field_pages.insert(name.clone(), *page);
+            a
+        }),
+        Action::DeleteFormField { name, .. } => m.extra_fields.contains_key(name).then(|| {
+            let mut a = m.clone();
+            a.extra_fields.remove(name);
+            a.extra_field_pages.remove(name);
+            a
+        }),
+        Action::AddLayer { name, visible, .. } => (!m.layers.iter().any(|(n, _)| n == name)).then(|| {
+            let mut a = m.clone();
+            a.layers.push((name.clone(), *visible));
+            a.layers.sort();
+            a
+        }),
+        Action::ToggleLayer { name, visible, .. } => m.layers.iter().any(|(n, _)| n == name).then(|| {
+            let mut a = m.clone();
+            if let Some(x) = a.layers.iter_mut().find(|(n, _)| n == name) {
+                x.1 = *visible;
+            }
+            a
+        }),
+        Action::DeleteLayer { name, .. } => m.layers.iter().any(|(n, _)| n == name).then(|| {
+            let mut a = m.clone();
+            a.layers.retain(|(n, _)| n != name);
+            a
+        }),
+        Action::AddAttachment { name, .. } => (!m.attachments.iter().any(|n| n == name)).then(|| {
+            let mut a = m.clone();
+            a.attachments.push(name.clone());
+            a.attachments.sort();
+            a
+        }),
+        Action::RemoveAttachment { name, .. } => m.attachments.iter().any(|n| n == name).then(|| {
+            let mut a = m.clone();
+            a.attachments.retain(|n| n != name);
+            a
+        }),
+        Action::SetDest { name, page, .. } => m.pages.get(*page).map(|_| {
+            let mut a = m.clone();
+            a.dest_pages.insert(name.clone(), *page);
+            a.dests = a.dest_pages.keys().cloned().collect();
+            a
+        }),
+        Action::SetPageLabels { .. } => {
+            let mut a = m.clone();
+            a.page_labels = true;
+            Some(a)
+        }
+        Action::SetViewer { mode, layout, .. } => {
+            let mut a = m.clone();
+            a.page_mode = Some(mode.clone());
+            a.page_layout = Some(layout.clone());
+            Some(a)
+        }
         Action::RedactApply { page, .. } => m.pages.get(*page).filter(|x| x.secret).map(|_| {
             let mut a = m.clone();
             a.pages[*page].secret = false;
@@ -541,26 +805,51 @@ fn apply(f: &mut Files, p: &Pending, folder: &BTreeMap<String, FileSnap>, change
             (None, _) => {}
         }
     }
+    if let Action::DeleteLink { page, .. } = &p.action {
+        let count = m.pages.get(*page).map_or(0, |x| x.links);
+        match (&a.no_link, count) {
+            (Some(why), 1..) => return Err(Failure::assert("delete-link-finds-link", why.clone())),
+            (Some(_), 0) => return Ok(()),
+            (None, 0) => return Err(Failure::assert("delete-link-finds-link", format!("page {} lists no link, yet one was deleted", page + 1))),
+            (None, _) if changed && a.error => return Ok(()),
+            (None, _) => {}
+        }
+    }
     if let Some(dest) = dest {
         let Some(after) = after(m, p) else { return refused("refused-call-is-tool-error", a) };
         match dest {
             Dest::InPlace => {
+                if changed && a.error && may_race(&p.action) {
+                    return Ok(());
+                }
                 let v = ok_answer(&tool_name(&p.action), a)?;
                 expect_eq!("written-pages", v["written"]["pages"], json!(after.pages.len()));
                 expect_eq!("written-not-dry", v["dry_run"], json!(false));
+                let actual = folder.get(FILE).ok_or_else(|| Failure::assert("file-there", format!("{FILE} isn't there")))?;
+                check_written(&p.action, &f.contents, actual, changed)?;
+                let contents = actual.contents.clone();
                 f.model = after;
-                f.files.insert(FILE.into(), folder.get(FILE).map_or(0, |x| x.hash));
+                f.contents = contents;
+                f.files.insert(FILE.into(), actual.hash);
             }
             Dest::Copy => {
+                if changed && a.error && may_race(&p.action) {
+                    return Ok(());
+                }
                 ok_answer(&tool_name(&p.action), a)?;
                 if !folder.contains_key(&p.target) {
                     return Err(Failure::assert("copy-written", format!("{} wasn't written", p.target)));
                 }
+                let snap = &folder[&p.target];
                 expect_eq!("copy-reads-back", pdf_in("copy-written", folder, &p.target)?, &after);
-                f.files.insert(p.target.clone(), folder[&p.target].hash);
+                check_written(&p.action, &f.contents, snap, changed)?;
+                f.files.insert(p.target.clone(), snap.hash);
                 f.copies.push(p.target.clone());
             }
             Dest::DryRun => {
+                if changed && a.error && may_race(&p.action) {
+                    return Ok(());
+                }
                 let v = ok_answer(&tool_name(&p.action), a)?;
                 expect_eq!("dry-run-says-so", v["dry_run"], json!(true));
                 expect_eq!("dry-run-pages", v["written"]["pages"], json!(after.pages.len()));
@@ -588,7 +877,7 @@ fn apply(f: &mut Files, p: &Pending, folder: &BTreeMap<String, FileSnap>, change
         Action::ListAnnots => {
             let v = ok_answer("annotations-list", a)?;
             let mut per = vec![0usize; n];
-            for x in v["annotations"].as_array().into_iter().flatten().filter(|x| x["kind"] != json!("Widget")) {
+            for x in v["annotations"].as_array().into_iter().flatten().filter(|x| !matches!(x["kind"].as_str(), Some("Widget" | "Link" | "FileAttachment"))) {
                 if let Some(p) = x["page"].as_u64().and_then(|p| per.get_mut(p as usize - 1)) {
                     *p += 1;
                 }
@@ -599,6 +888,38 @@ fn apply(f: &mut Files, p: &Pending, folder: &BTreeMap<String, FileSnap>, change
             let v = ok_answer("forms-list", a)?;
             let value = v["fields"].as_array().into_iter().flatten().find(|x| x["name"] == json!(FIELD)).map(|x| x["value"].clone());
             expect_eq!("listed-field", value, m.field.as_ref().map(|x| json!(x)));
+        }
+        Action::ListLinks => {
+            let v = ok_answer("list-links", a)?;
+            let mut per = vec![0usize; n];
+            for x in v["links"].as_array().into_iter().flatten() {
+                if let Some(p) = x["page"].as_u64().and_then(|p| per.get_mut(p as usize - 1)) {
+                    *p += 1;
+                }
+            }
+            expect_eq!("listed-links", per, m.pages.iter().map(|p| p.links).collect::<Vec<_>>());
+        }
+        Action::ListLayers => {
+            let v = ok_answer("layers", a)?;
+            let mut listed: Vec<(String, bool)> = v["layers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| (x["name"].as_str().unwrap_or_default().to_string(), x["visible"].as_bool().unwrap_or(false)))
+                .collect();
+            listed.sort();
+            expect_eq!("listed-layers", listed, m.layers.clone());
+        }
+        Action::ListDests => {
+            let v = ok_answer("destinations", a)?;
+            let mut listed: Vec<String> = v["destinations"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str().map(str::to_string)).collect();
+            listed.sort();
+            expect_eq!("listed-dests", listed, m.dests.clone());
+        }
+        Action::ListPageLabels => {
+            let v = ok_answer("page-labels", a)?;
+            let ranges = v["ranges"].as_array().map_or(0, |x| x.len());
+            expect_eq!("listed-labels", ranges > 0, m.page_labels);
         }
         Action::Info => {
             let v = ok_answer("document-info", a)?;
@@ -630,6 +951,20 @@ fn dest_of(a: &Action) -> Option<Dest> {
         | Action::Mark { dest, .. }
         | Action::Unmark { dest, .. }
         | Action::Fill { dest }
+        | Action::Draw { dest, .. }
+        | Action::AddText { dest, .. }
+        | Action::AddLink { dest, .. }
+        | Action::DeleteLink { dest, .. }
+        | Action::AddFormField { dest, .. }
+        | Action::DeleteFormField { dest, .. }
+        | Action::AddLayer { dest, .. }
+        | Action::ToggleLayer { dest, .. }
+        | Action::DeleteLayer { dest, .. }
+        | Action::AddAttachment { dest, .. }
+        | Action::RemoveAttachment { dest, .. }
+        | Action::SetDest { dest, .. }
+        | Action::SetPageLabels { dest }
+        | Action::SetViewer { dest, .. }
         | Action::RedactApply { dest, .. } => Some(*dest),
         Action::DeleteAll | Action::BadPage | Action::BadArg => Some(Dest::InPlace),
         _ => None,
@@ -638,12 +973,71 @@ fn dest_of(a: &Action) -> Option<Dest> {
 
 fn tool_name(a: &Action) -> String {
     match a {
-        Action::Mark { .. } | Action::Unmark { .. } => "annotations",
-        Action::Fill { .. } => "forms",
+        Action::Mark { .. } | Action::Unmark { .. } | Action::AddLink { .. } | Action::DeleteLink { .. } | Action::ListLinks => "annotations",
+        Action::Fill { .. } | Action::AddFormField { .. } | Action::DeleteFormField { .. } => "forms",
+        Action::Draw { .. } | Action::AddText { .. } => "content",
+        Action::AddLayer { .. }
+        | Action::ToggleLayer { .. }
+        | Action::DeleteLayer { .. }
+        | Action::AddAttachment { .. }
+        | Action::RemoveAttachment { .. }
+        | Action::SetDest { .. }
+        | Action::SetPageLabels { .. }
+        | Action::SetViewer { .. }
+        | Action::ListLayers
+        | Action::ListDests
+        | Action::ListPageLabels => "document",
         Action::RedactApply { .. } => "redact",
         _ => "pages",
     }
     .into()
+}
+
+/// What a call's own answer can't say: the page's text has the token it added, and the page's
+/// content grew by what it drew. Another call of the step that changes the file makes the page
+/// and its bytes its own concern, so only a lone write is checked here.
+fn check_written(action: &Action, before_contents: &[usize], actual: &FileSnap, changed: bool) -> Result<(), Failure> {
+    if changed {
+        return Ok(());
+    }
+    match action {
+        Action::Draw { page, .. } => {
+            let (Some(b), Some(a)) = (before_contents.get(*page), actual.contents.get(*page)) else { return Ok(()) };
+            if a <= b {
+                return Err(Failure::assert("draw-adds-content", format!("page {} content is still {a} bytes", page + 1)));
+            }
+        }
+        Action::AddText { page, token, .. } => {
+            let Some(text) = actual.texts.get(*page) else { return Ok(()) };
+            if !text.contains(token.as_str()) {
+                return Err(Failure::assert("text-is-in-page", format!("page {} doesn't read {token:?}: {text:?}", page + 1)));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A call that reads the document's authoring state another call of the step may remove (a
+/// layer a draw goes in, a field a delete names): its refusal is the race, not a bug.
+fn may_race(a: &Action) -> bool {
+    matches!(
+        a,
+        Action::Draw { .. }
+            | Action::AddText { .. }
+            | Action::AddLink { .. }
+            | Action::DeleteLink { .. }
+            | Action::AddFormField { .. }
+            | Action::DeleteFormField { .. }
+            | Action::AddLayer { .. }
+            | Action::ToggleLayer { .. }
+            | Action::DeleteLayer { .. }
+            | Action::AddAttachment { .. }
+            | Action::RemoveAttachment { .. }
+            | Action::SetDest { .. }
+            | Action::SetPageLabels { .. }
+            | Action::SetViewer { .. }
+    )
 }
 
 /// The step's calls, judged in turn in `order`; the file as they leave it is what the folder holds.
@@ -685,7 +1079,7 @@ impl Test for AgentToolsTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "agent-tools".into(),
-            description: Some("The document tools over the CLI's mcp server on a file: page edits, markups, forms, redaction, info and export, written in place, as copies, dry or refused, up to three at once".into()),
+            description: Some("The document tools over the CLI's mcp server on a file: page edits, markups, links, forms, text and shapes, layers, attachments, destinations, page labels, viewer settings, redaction, info and export, written in place, as copies, dry or refused, up to three at once".into()),
             max_steps: Some(24),
             bug: Some(BUG.into()),
             concurrency: Some(3),
@@ -698,15 +1092,32 @@ impl Test for AgentToolsTest {
     }
 
     fn state(&self) -> State {
-        let model = Model { pages: WIDTHS.iter().enumerate().map(|(i, &w)| PageM { w, rot: 0, marks: 0, secret: true, widget: i == 0 }).collect(), field: Some("Alice".into()) };
+        let model = Model {
+            pages: WIDTHS
+                .iter()
+                .enumerate()
+                .map(|(i, &w)| PageM { w, rot: 0, marks: 0, secret: true, widget: i == 0, links: 0 })
+                .collect(),
+            field: Some("Alice".into()),
+            ..Model::default()
+        };
         let files = [(FILE, fixture()), (EXTRA, common::pages_by_width(&[EXTRA_W]))].map(|(f, bytes)| (f.to_string(), hash(&bytes)));
-        State { held: Files { model, files: BTreeMap::from(files), copies: vec![] }, ..State::default() }
+        State { held: Files { model, files: BTreeMap::from(files), copies: vec![], contents: vec![] }, ..State::default() }
     }
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
         let s = &w.state.held;
         let n = s.model.pages.len();
-        let dests = [(Dest::InPlace, 6), (Dest::Copy, 3), (Dest::DryRun, 1), (Dest::Input, 1), (Dest::NoDir, 1), (Dest::Outside, 1)];
+        // A delete of a markup or link lists the page, then deletes by the id it read: ids hold
+        // until the document changes, and a page rewrite between the two would renumber objects
+        // and the id would name another. So every other step offers those two-call deletes, and
+        // no call that writes the file in place is in the same step's list; the steps between
+        // offer in-place writes and no such delete.
+        let two_step = w.step.is_multiple_of(2);
+        let dests: Vec<(Dest, u32)> = [(Dest::InPlace, 6), (Dest::Copy, 3), (Dest::DryRun, 1), (Dest::Input, 1), (Dest::NoDir, 1), (Dest::Outside, 1)]
+            .into_iter()
+            .filter(|(d, _)| !two_step || *d != Dest::InPlace)
+            .collect();
         let mut c = Vec::new();
         // Rarely: a copy made earlier, as output.
         if !s.copies.is_empty() && w.step.is_multiple_of(4) {
@@ -718,11 +1129,12 @@ impl Test for AgentToolsTest {
                 c.push(Choice::exact(Action::InsertFile { before: n + 1, dest }).weight(wt));
             }
         }
+        let layers = s.model.layers.clone();
         for (i, p) in s.model.pages.iter().enumerate() {
             for &(dest, wt) in &dests {
                 c.push(Choice::exact(Action::Rotate { page: i, deg: [90, 180, 270][(i + wt as usize) % 3], dest }).weight(wt));
                 c.push(Choice::exact(Action::Mark { page: i, kind: ["note", "rectangle", "highlight"][(i + wt as usize) % 3].into(), dest }).weight(wt));
-                if p.marks > 0 {
+                if p.marks > 0 && two_step {
                     c.push(Choice::exact(Action::Unmark { page: i, dest }).weight(wt));
                 }
                 if p.secret && wt > 1 {
@@ -735,14 +1147,75 @@ impl Test for AgentToolsTest {
                 if n < MAX_PAGES {
                     c.push(Choice::exact(Action::Duplicate { page: i, dest }));
                 }
+                // Authoring: a shape in a layer, text, and a link (deleted by listing its page).
+                if !layers.is_empty() {
+                    let layer = layers[(i + wt as usize) % layers.len()].0.clone();
+                    c.push(Choice::exact(Action::Draw { page: i, layer, dest }).weight(wt));
+                }
+                c.push(Choice::exact(Action::AddText { page: i, token: String::new(), dest }).weight(wt));
+                c.push(Choice::exact(Action::AddLink { page: i, dest }).weight(wt));
+                if p.links > 0 && two_step {
+                    c.push(Choice::exact(Action::DeleteLink { page: i, dest }).weight(wt));
+                }
             }
             c.push(Choice::exact(Action::RedactPreview { page: i }));
+        }
+        // Layers: add one, or change and remove those there.
+        if layers.len() < 4 {
+            for &(dest, wt) in &dests {
+                c.push(Choice::exact(Action::AddLayer { name: String::new(), visible: wt % 2 == 0, dest }).weight(wt));
+            }
+        }
+        for (name, visible) in &layers {
+            for &(dest, wt) in &dests {
+                c.push(Choice::exact(Action::ToggleLayer { name: name.clone(), visible: !visible, dest }).weight(wt / 2 + 1));
+            }
+            if !two_step {
+                c.push(Choice::exact(Action::DeleteLayer { name: name.clone(), dest: Dest::InPlace }).weight(2));
+            }
+            c.push(Choice::exact(Action::DeleteLayer { name: name.clone(), dest: Dest::Copy }).weight(2));
+        }
+        // Embedded files.
+        if s.model.attachments.len() < 3 {
+            for &(dest, wt) in &dests {
+                c.push(Choice::exact(Action::AddAttachment { name: String::new(), dest }).weight(wt));
+            }
+        }
+        for name in &s.model.attachments {
+            for &(dest, wt) in &dests {
+                c.push(Choice::exact(Action::RemoveAttachment { name: name.clone(), dest }).weight(wt / 2 + 1));
+            }
+        }
+        // Named destinations, page labels and the opening view.
+        for i in 0..n {
+            for &(dest, wt) in &dests {
+                c.push(Choice::exact(Action::SetDest { name: String::new(), page: i, dest }).weight(wt / 2 + 1));
+            }
+        }
+        for &(dest, wt) in &dests {
+            c.push(Choice::exact(Action::SetPageLabels { dest }).weight(wt));
+            c.push(Choice::exact(Action::SetViewer { mode: "UseThumbs".into(), layout: "OneColumn".into(), dest }).weight(wt));
+        }
+        // Fields the tools add.
+        for name in s.model.extra_fields.keys() {
+            for &(dest, wt) in &dests {
+                c.push(Choice::exact(Action::DeleteFormField { name: name.clone(), dest }).weight(wt / 2 + 1));
+            }
+        }
+        if s.model.extra_fields.len() < 4 {
+            for &(dest, wt) in &dests {
+                c.push(Choice::exact(Action::AddFormField { page: 0, name: String::new(), value: String::new(), dest }).weight(wt));
+            }
         }
         if s.model.field.is_some() {
             for &(dest, wt) in &dests {
                 c.push(Choice::exact(Action::Fill { dest }).weight(wt));
             }
         }
+        c.push(Choice::exact(Action::ListLinks).weight(3));
+        c.push(Choice::exact(Action::ListLayers).weight(2));
+        c.push(Choice::exact(Action::ListDests).weight(2));
+        c.push(Choice::exact(Action::ListPageLabels).weight(2));
         c.push(Choice::exact(Action::ListAnnots).weight(3));
         c.push(Choice::exact(Action::ListForms).weight(2));
         c.push(Choice::exact(Action::Info).weight(3));
@@ -750,9 +1223,11 @@ impl Test for AgentToolsTest {
             c.push(Choice::exact(Action::Export { format: f.into(), clash: false }).weight(2));
         }
         c.push(Choice::exact(Action::Export { format: "markdown".into(), clash: true }));
-        c.push(Choice::exact(Action::DeleteAll));
-        c.push(Choice::exact(Action::BadPage));
-        c.push(Choice::exact(Action::BadArg));
+        if !two_step {
+            c.push(Choice::exact(Action::DeleteAll));
+            c.push(Choice::exact(Action::BadPage));
+            c.push(Choice::exact(Action::BadArg));
+        }
         c.push(Choice::exact(Action::UnknownTool));
         c
     }
@@ -761,6 +1236,17 @@ impl Test for AgentToolsTest {
         let s = &mut *w.state;
         s.calls += 1;
         let k = s.calls;
+        // The names a step's calls give the things they make are set here, from the call's number:
+        // two adds in one step never collide, and the expected model knows the name before the
+        // answer comes.
+        let action = match action {
+            Action::AddText { page, dest, .. } => Action::AddText { page, token: format!("TEXT{k}"), dest },
+            Action::AddFormField { page, dest, .. } => Action::AddFormField { page, name: format!("F{k}"), value: format!("V{k}"), dest },
+            Action::AddLayer { visible, dest, .. } => Action::AddLayer { name: format!("L{k}"), visible, dest },
+            Action::AddAttachment { dest, .. } => Action::AddAttachment { name: format!("A{k}.pdf"), dest },
+            Action::SetDest { page, dest, .. } => Action::SetDest { name: format!("D{k}"), page, dest },
+            a => a,
+        };
         let m = &s.held.model;
         let n = m.pages.len();
         let pages = |page: usize| format!("{}", page + 1);
@@ -785,6 +1271,37 @@ impl Test for AgentToolsTest {
                 value = format!("Bob {k}");
                 ("forms", json!({"op": "fill", "values": {FIELD: value}}), Some(*dest))
             }
+            Action::Draw { page, layer, dest } => {
+                let r = corner(&m.pages[*page]);
+                ("content", json!({"op": "draw", "page": page + 1, "shapes": [{"kind": "rect", "rect": [r[0], r[1], r[2], r[3]], "radius": 3.0, "fill": "#3366cc", "stroke": "black"}], "layer": layer}), Some(*dest))
+            }
+            Action::AddText { page, token, dest } => {
+                // Down the displayed page's left edge, clear of the fixture's line at 300.
+                let y = 140.0 + (k % 10) as f64 * 14.0;
+                ("content", json!({"op": "add_text", "page": page + 1, "text": token, "at": [10.0, y], "font_size": 6.0}), Some(*dest))
+            }
+            Action::AddLink { page, dest } => {
+                let y = 110.0 + (k % 6) as f64 * 12.0;
+                ("annotations", json!({"op": "add_link", "page": page + 1, "rect": [10.0, y, 70.0, y + 10.0], "uri": "https://example.org/tear"}), Some(*dest))
+            }
+            Action::DeleteLink { dest, .. } => ("annotations", json!({"op": "delete_link"}), Some(*dest)),
+            Action::AddFormField { page, name, value, dest } => {
+                let y = 40.0 + (k % 4) as f64 * 20.0;
+                ("forms", json!({"op": "add", "field": {"name": name, "page": page + 1, "rect": [10.0, y, 80.0, y + 16.0], "kind": "text", "value": value}}), Some(*dest))
+            }
+            Action::DeleteFormField { name, dest } => ("forms", json!({"op": "delete", "names": [name]}), Some(*dest)),
+            Action::AddLayer { name, visible, dest } => ("document", json!({"op": "add_layer", "name": name, "visible": visible}), Some(*dest)),
+            Action::ToggleLayer { name, visible, dest } => ("document", json!({"op": "edit_layer", "layer": name, "visible": visible}), Some(*dest)),
+            Action::DeleteLayer { name, dest } => ("document", json!({"op": "delete_layer", "layer": name}), Some(*dest)),
+            Action::AddAttachment { name, dest } => ("document", json!({"op": "add_attachment", "path": EXTRA, "name": name}), Some(*dest)),
+            Action::RemoveAttachment { name, dest } => ("document", json!({"op": "remove_attachment", "name": name}), Some(*dest)),
+            Action::SetDest { name, page, dest } => ("document", json!({"op": "set_destinations", "dests": [{"name": name, "page": page + 1, "fit": "fit"}]}), Some(*dest)),
+            Action::SetPageLabels { dest } => ("document", json!({"op": "set_page_labels", "labels": [{"page": 1, "style": "D", "first": 1}]}), Some(*dest)),
+            Action::SetViewer { mode, layout, dest } => ("document", json!({"op": "set_viewer", "page_mode": mode, "page_layout": layout}), Some(*dest)),
+            Action::ListLinks => ("annotations", json!({"op": "list_links", "file": FILE}), None),
+            Action::ListLayers => ("document", json!({"op": "layers", "file": FILE}), None),
+            Action::ListDests => ("document", json!({"op": "destinations", "file": FILE}), None),
+            Action::ListPageLabels => ("document", json!({"op": "page_labels", "file": FILE}), None),
             Action::RedactPreview { page } => ("redact", json!({"op": "preview", "file": FILE, "query": SECRET, "pages": pages(*page)}), None),
             Action::RedactApply { page, dest } => ("redact", json!({"op": "apply", "query": SECRET, "pages": pages(*page)}), Some(*dest)),
             Action::ListAnnots => ("annotations", json!({"op": "list", "file": FILE}), None),
@@ -824,6 +1341,7 @@ impl Test for AgentToolsTest {
         }
         let call = match &action {
             Action::Unmark { page, .. } => Call::Unmark { page: *page, args },
+            Action::DeleteLink { page, .. } => Call::DeleteLink { page: *page, args },
             _ => Call::Tool { tool: tool.into(), args },
         };
         // A page past the last when it was sent: in a step whose other calls add pages, it may be
