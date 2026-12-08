@@ -1,0 +1,1356 @@
+//! Media playback: the document's videos and sounds, and the window's controls for them.
+//!
+//! The decision of what plays where is `reader_core::media::machine` (pure, `tear`-tested);
+//! [`host::MediaHost`] is its executor for a window, and each platform gets one player:
+//!
+//! | Module | Targets | What it plays |
+//! |---|---|---|
+//! | [`audio_clip`] | native (macOS, Windows, Linux) | audio decoded in memory (`AudioClipPlayer`) |
+//! | [`gst`] | Linux | video and long audio (GStreamer, `dlopen`ed, `appsrc`) |
+//! | [`rune_player`] | macOS, Windows | video and long audio (Rune's `Player`) |
+//! | [`web_source`] | the browser | video and audio (a Blob in the page's media element) |
+//!
+//! [`backend`] is the common shape all four answer to. This file draws (top level, so
+//! `scripts/guardrails.sh`'s English-literal scan reads every word it shows):
+//!
+//! * on a page at rest, the poster the renderer already drew, untouched, and a 28 pt play pill
+//!   just outside its bottom-leading corner (a framed card where the PDF has no poster);
+//! * a playing video's frames over its `/Rect`, its 32 pt transport bar along the foot;
+//! * a sound (or a clip with no window of its own) in a 44 pt capsule at the bottom of the pane,
+//!   so the pages stay readable while it plays;
+//! * the floating panel and the in-window full screen;
+//! * the remote-media question, and what a clip that won't play says under its rect.
+//!
+//! Nothing here exists on a page without media: `Document::has_media_on_page` answers from a
+//! cache, and the page builders return before they allocate or add an element.
+
+pub mod backend;
+pub mod host;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod audio_clip;
+#[cfg(target_os = "linux")]
+pub mod gst;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod rune_player;
+#[cfg(target_arch = "wasm32")]
+pub mod web_source;
+
+use crate::app::App;
+use crate::tab::{Tab, View};
+use host::MediaHost;
+use reader_core::Document;
+use reader_core::media::machine::{MediaKey, Status, WindowMode};
+use reader_core::media::{MediaAction, MediaKind, MediaOrigin, MediaRendition, MediaSource, MediaTarget, PageMedia};
+use reader_i18n::t;
+use rune::{Color, Cursor, Direction, Drag, El, Icon, Live, Phase, Tx, col, el, icon, row, text};
+use rune_kit::Kit;
+use rune_theme_opencode::icons as ic;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+static PLAY: Icon = Icon { name: "media-play", view: 16.0, body: r#"<path d="M5 3.25L12.75 8L5 12.75Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>"# };
+static PAUSE: Icon = Icon { name: "media-pause", view: 16.0, body: r#"<rect x="4" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/><rect x="9.5" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/>"# };
+static SPEAKER: Icon = Icon {
+    name: "media-speaker",
+    view: 16.0,
+    body: r#"<path d="M2.5 6H5L8.5 3V13L5 10H2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M11 5.5C11.75 6.2 12.15 7.05 12.15 8C12.15 8.95 11.75 9.8 11 10.5" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+static MUTED: Icon = Icon { name: "media-muted", view: 16.0, body: r#"<path d="M2.5 6H5L8.5 3V13L5 10H2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M11 6.25L14 9.25M14 6.25L11 9.25" stroke="currentColor" stroke-linecap="round"/>"# };
+static POP_OUT: Icon = Icon { name: "media-pop-out", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke="currentColor"/><rect x="8" y="8" width="4" height="3" rx="0.5" fill="currentColor"/>"# };
+static PUT_BACK: Icon = Icon { name: "media-put-back", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke="currentColor"/><path d="M5 6.5V9.5H8M5 9.5L9.5 5.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"# };
+static LEAVE_FULL: Icon = Icon { name: "media-leave-full", view: 16.0, body: r#"<path d="M6 2.5V6H2.5M10 2.5V6H13.5M13.5 10H10V13.5M6 13.5V10H2.5" stroke="currentColor" stroke-linecap="square"/>"# };
+
+/// The pill at rest, the transport bar and the audio capsule: each a capsule (radius half its
+/// height) with its items one inset (4) in, every shape inside concentric (DESIGN.md: bars).
+const PILL: f32 = 28.0;
+const BAR: f32 = 32.0;
+const CAPSULE: f32 = 44.0;
+const INSET: f32 = 4.0;
+/// The play disc over a poster the pointer is on, and the poster-less card's play capsule.
+const DISC: f32 = 44.0;
+const CARD_PILL: f32 = 32.0;
+/// The card's foot kept for its play capsule: the capsule and its 12 pt off the edge.
+const CARD_FOOT: f32 = CARD_PILL + 12.0 + 4.0;
+/// The audio capsule's widest.
+const CAPSULE_MAX_W: f32 = 420.0;
+/// The floating panel's picture: 320 wide, 180 high until the clip says its own shape, then as
+/// high as that makes it, within 140–240.
+const PANEL: [f32; 2] = [320.0, 180.0];
+/// Narrower transport bars drop pop-out and full screen first, then mute (never greyed out).
+const BAR_POP: f32 = 420.0;
+const BAR_MUTE: f32 = 340.0;
+/// The scrub's track and the seek step of ← and →.
+const TRACK_H: f32 = 4.0;
+const SEEK_STEP: f64 = 5.0;
+/// A clip whose player isn't ready within this keeps its pill and shows a spinner in it
+/// (DESIGN.md: keep the current view up to 150 ms, then show progress).
+const BUSY_AFTER: f64 = 0.15;
+/// The bar's time and fill move while a clip plays: the fill 10 times a second through a live
+/// value (no layout), the time once a second (one rebuild).
+const TICK: Duration = Duration::from_millis(100);
+/// Places a flip's marks are kept at, beside the notes' (`edit::notes::layer`).
+const MARK: usize = 1 << 30;
+/// A sound action names a `/Sound` object, not an annotation: its slot's key is the object's
+/// number above every annotation index a page can have.
+const SOUND_SLOT: u32 = 1 << 31;
+
+/// Where focus must be for the media keys (`keymap::Layer::Media`): the page's media, the audio
+/// capsule, the floating panel or full screen.
+pub const REGIONS: [&str; 4] = ["media", "media-bar", "media-panel", "media-full"];
+
+/// The window's media: the playback machine's executor and what its controls show.
+pub struct Media {
+    pub host: MediaHost,
+    /// The clip the pointer is over in the focused pane: its play disc shows, its bar stays up.
+    hover: Option<MediaKey>,
+    /// The clip the person last pressed: what the media keys act on.
+    picked: Option<MediaKey>,
+    /// The clip whose pill, picture or capsule has the keyboard: the keys act on it first.
+    focused: Option<MediaKey>,
+    /// The scrub being dragged: its position wins over the player's, whose 10 Hz tick would
+    /// fight the pointer.
+    seeking: Option<(MediaKey, f64)>,
+    /// Each shown scrub's fill and track width, placed through a live value.
+    tracks: Mutex<Vec<Track>>,
+    /// The whole second each playing clip's time shows: the bar rebuilds when it changes.
+    seconds: Vec<(MediaKey, u64)>,
+    /// A clip preparing, since when (on the window's clock), and whether its spinner shows.
+    busy: Option<(MediaKey, f64, bool)>,
+    /// Where full screen goes back to.
+    before_full: Option<WindowMode>,
+    /// The floating panel's offset from its corner, dragged 1:1, and where the last drag left it.
+    panel_at: Live<[f32; 2]>,
+    panel_rest: [f32; 2],
+    /// A clip whose link this app won't open (a user name in it, a scheme it doesn't take).
+    refused: Option<MediaKey>,
+    /// The clip whose card shows its engine words (Details).
+    details: Option<MediaKey>,
+    /// A save that failed, and whether its engine words show; a save running answers on `saved`.
+    save_failed: Option<String>,
+    save_details: bool,
+    saved: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Self {
+            host: MediaHost::default(),
+            hover: None,
+            picked: None,
+            focused: None,
+            seeking: None,
+            tracks: Mutex::new(Vec::new()),
+            seconds: Vec::new(),
+            busy: None,
+            before_full: None,
+            panel_at: Live::new([0.0, 0.0]),
+            panel_rest: [0.0, 0.0],
+            refused: None,
+            details: None,
+            save_failed: None,
+            save_details: false,
+            saved: None,
+        }
+    }
+}
+
+struct Track {
+    key: MediaKey,
+    fill: Live<[f32; 4]>,
+    w: f32,
+}
+
+impl Media {
+    /// The fill of `key`'s scrub (one per clip shown, made the first time it's asked for).
+    fn fill(&self, key: MediaKey) -> Live<[f32; 4]> {
+        let mut tracks = self.tracks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = tracks.iter().find(|t| t.key == key) {
+            return t.fill.clone();
+        }
+        let fill = Live::new([0.0, 0.0, 0.0, TRACK_H]);
+        tracks.push(Track { key, fill: fill.clone(), w: 0.0 });
+        fill
+    }
+
+    /// Place `key`'s fill at `frac` of its track (`w`, when its layout just said).
+    fn place(&self, key: MediaKey, frac: f64, w: Option<f32>) {
+        let mut tracks = self.tracks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = tracks.iter_mut().find(|t| t.key == key) {
+            if let Some(w) = w {
+                t.w = w;
+            }
+            t.fill.snap([0.0, 0.0, t.w * frac.clamp(0.0, 1.0) as f32, TRACK_H]);
+        }
+    }
+}
+
+// ---- What a page carries ----------------------------------------------------
+
+/// A media annotation's key in the machine.
+fn key_of(doc: &Document, m: &PageMedia) -> MediaKey {
+    MediaKey::new(doc.id(), m.page as u32, m.index as u32)
+}
+
+/// What a click or the keyboard can reach: not hidden, and not a 3D model (its own viewer).
+fn shown(m: &PageMedia) -> bool {
+    !m.hidden && m.kind != MediaKind::ThreeD
+}
+
+/// The rendition the machine learns for an annotation. A clip on the web is listed as
+/// unsupported (nothing here streams it), which the machine refuses outright; it learns it as
+/// the video or sound it declares instead, so a click reaches the question and the browser. The
+/// host still never fetches it.
+fn rendition_of(m: &PageMedia) -> Arc<MediaRendition> {
+    let kind = match &m.source {
+        MediaSource::ExternalUrl { uri, mime } if m.kind == MediaKind::Unsupported => {
+            let declared = mime.as_deref().and_then(reader_core::media::format_from_mime).or_else(|| reader_core::media::format_from_extension(uri.split(['?', '#']).next().unwrap_or(uri)));
+            if declared.is_some_and(|f| f.kind == MediaKind::Audio) { MediaKind::Audio } else { MediaKind::Video }
+        }
+        _ => m.kind,
+    };
+    Arc::new(MediaRendition { source: m.source.clone(), kind, play: m.play, window: m.window.clone(), temp_file: m.temp_file })
+}
+
+/// A sound, by what it is or what it came from (a broken sound annotation is still a sound).
+fn is_sound(m: &PageMedia) -> bool {
+    m.kind == MediaKind::Audio || (m.kind != MediaKind::Video && m.origin == MediaOrigin::Sound)
+}
+
+/// Its name: the PDF's title, else what it is.
+fn title_of(m: &PageMedia) -> String {
+    match m.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) => title.to_string(),
+        None if is_sound(m) => t::media_sound().to_string(),
+        None => t::media_video().to_string(),
+    }
+}
+
+/// What a clip is called to assistive technology: "Video: <title>".
+fn named(m: &PageMedia) -> String {
+    let title = title_of(m);
+    if is_sound(m) { t::media_sound_named(title) } else { t::media_video_named(title) }
+}
+
+/// The document a key belongs to, from the open tabs.
+fn doc_of(s: &App, id: u64) -> Option<Document> {
+    s.tabs.iter().filter_map(|t| t.doc.as_ref()).find(|d| d.id() == id).cloned()
+}
+
+/// The annotation a key names, when it is one (a sound action's slot isn't).
+fn item(s: &App, key: MediaKey) -> Option<PageMedia> {
+    if key.annot >= SOUND_SLOT {
+        return None;
+    }
+    let doc = doc_of(s, key.doc)?;
+    let page = key.page as usize;
+    if !doc.has_media_on_page(page) {
+        return None;
+    }
+    doc.media(page).iter().find(|m| m.index == key.annot as usize).cloned()
+}
+
+/// The media annotation under page point `pt` on `page`, topmost first.
+fn hit(doc: &Document, page: usize, pt: [f32; 2]) -> Option<MediaKey> {
+    if !doc.has_media_on_page(page) {
+        return None;
+    }
+    let list = doc.media(page);
+    let inside = |r: &[f32; 4]| pt[0] >= r[0] && pt[0] <= r[2] && pt[1] >= r[1] && pt[1] <= r[3];
+    list.iter().rev().find(|m| shown(m) && inside(&m.rect)).map(|m| key_of(doc, m))
+}
+
+/// The clip under view point (x, y) of the focused pane.
+fn at_view_point(tab: &Tab, x: f32, y: f32) -> Option<MediaKey> {
+    let doc = tab.doc.as_ref()?;
+    let l = &tab.view.layout;
+    if l.len() == 0 || tab.view.pinch != 1.0 || l.arrange.grid() || tab.reading.shows() {
+        return None;
+    }
+    let (page, pt) = l.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
+    hit(doc, page, [pt.x, pt.y])
+}
+
+// ---- What the person does ---------------------------------------------------
+
+/// The person pressed a clip (its pill, its poster, its picture, Space on it): it plays, or
+/// pauses, or asks about its host first. A clip whose own click action names another clip
+/// drives that one, as the PDF says.
+fn activate(s: &mut App, key: MediaKey) {
+    let Some(doc) = doc_of(s, key.doc) else { return };
+    let Some(m) = item(s, key) else { return };
+    s.media.host.add_document(doc.clone());
+    s.media.picked = Some(key);
+    s.media.details = None;
+    if s.media.refused == Some(key) {
+        s.media.refused = None;
+    }
+    if let Some(action) = m.activate.as_deref()
+        && let Some(target) = target_of(&doc, m.page, Some(key), action)
+        && target != key
+    {
+        announce(s, &doc, target);
+        s.media.host.dispatch_action(target, action, true);
+        s.media.picked = Some(target);
+        return;
+    }
+    s.media.host.announce(key, rendition_of(&m));
+    s.media.host.toggle_play(key);
+    if s.trace {
+        let source = match &m.source {
+            MediaSource::Embedded { .. } => "embedded",
+            MediaSource::LegacySound { .. } => "sound",
+            MediaSource::ExternalUrl { .. } => "url",
+            MediaSource::ExternalFile { .. } => "file",
+            MediaSource::Unsupported { .. } => "unsupported",
+        };
+        eprintln!("trace: media {key} pressed ({:?}, {source}): {:?}", m.kind, s.media.host.status(&key));
+    }
+}
+
+/// A clip the machine may not know yet (stopped, or never shown): it learns its rendition.
+fn announce(s: &mut App, doc: &Document, key: MediaKey) {
+    if key.annot >= SOUND_SLOT || s.media.host.status(&key).is_some() {
+        return;
+    }
+    let page = key.page as usize;
+    if !doc.has_media_on_page(page) {
+        return;
+    }
+    if let Some(m) = doc.media(page).iter().find(|m| m.index == key.annot as usize) {
+        s.media.host.announce(key, rendition_of(m));
+    }
+}
+
+/// The clip a media action drives. `owner` is the annotation it came from (a link has none);
+/// `page` the page it's on.
+fn target_of(doc: &Document, page: usize, owner: Option<MediaKey>, action: &MediaAction) -> Option<MediaKey> {
+    let target = match action {
+        MediaAction::Rendition { target, .. } | MediaAction::RichMediaExecute { target, .. } | MediaAction::Movie { target, .. } => target,
+        MediaAction::Sound { sound, .. } => return Some(MediaKey::new(doc.id(), page as u32, SOUND_SLOT | sound.num)),
+    };
+    let find = |page: usize, f: &dyn Fn(&PageMedia) -> bool| {
+        if !doc.has_media_on_page(page) {
+            return None;
+        }
+        doc.media(page).iter().find(|m| f(m)).map(|m| key_of(doc, m))
+    };
+    match target {
+        MediaTarget::Owner => owner,
+        MediaTarget::Annot { page: Some(p), index: Some(i), .. } => Some(MediaKey::new(doc.id(), *p as u32, *i as u32)),
+        MediaTarget::Annot { obj, page: p, .. } => find(p.unwrap_or(page), &|m| m.obj == *obj),
+        MediaTarget::Title(title) => find(page, &|m| m.title.as_deref() == Some(title.as_str())),
+    }
+}
+
+/// A link's media action (`LinkTarget::Media`), followed from page `page`: the clip it names
+/// plays, pauses or stops. Whether it named one.
+pub fn follow(s: &mut App, page: usize, action: &MediaAction) -> bool {
+    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return false };
+    let Some(target) = target_of(&doc, page, None, action) else { return false };
+    s.media.host.add_document(doc.clone());
+    announce(s, &doc, target);
+    s.media.host.dispatch_action(target, action, true);
+    s.media.picked = Some(target);
+    true
+}
+
+/// A click on the pages at page point `pt` of `page` (`viewer::on_drag`, before markup picks
+/// what's there): the clip under it, pressed. Whether there was one.
+pub fn click(s: &mut App, page: usize, pt: [f32; 2]) -> bool {
+    if crate::edit::markup::busy(s) || s.edit.cr.on {
+        return false;
+    }
+    let Some(key) = s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| hit(d, page, pt)) else { return false };
+    activate(s, key);
+    true
+}
+
+/// The pointer over the pages (`nav::hover`): the clip under it, for its disc and bar. Whether
+/// that changed (the view is built again only then).
+pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
+    let over = if crate::edit::markup::busy(s) || s.edit.cr.on { None } else { s.tab().and_then(|t| at_view_point(t, x, y)) };
+    if over == s.media.hover {
+        return false;
+    }
+    s.media.hover = over;
+    true
+}
+
+/// Whether the pointer is over a clip in the focused pane (the hand, not the text cursor).
+pub fn hovering(s: &App) -> bool {
+    s.media.hover.is_some()
+}
+
+/// The clip the media keys act on: the one last pressed while it's live, else the one that
+/// may be heard, else any live one in the document shown.
+fn current(s: &App) -> Option<MediaKey> {
+    let host = &s.media.host;
+    let live = |k: &MediaKey| matches!(host.status(k), Some(Status::Playing | Status::Paused | Status::Ended));
+    if let Some(k) = s.media.picked.filter(live) {
+        return Some(k);
+    }
+    if let Some(k) = host.playback().focus().filter(live) {
+        return Some(k);
+    }
+    let doc = s.tab().and_then(|t| t.doc.as_ref()).map(Document::id);
+    host.playback().keys().find(|k| Some(k.doc) == doc && live(k))
+}
+
+/// Whether the media keys have a clip to act on (`commands.rs`): one with the keyboard, or one
+/// live.
+pub fn active(s: &App) -> bool {
+    s.media.focused.is_some() || current(s).is_some()
+}
+
+/// Whether the media keys' layer is open (`keymap::Layer::Media`): a clip with the keyboard, or
+/// a live one while focus is on it or nowhere; full screen and the panel take Esc wherever focus
+/// is.
+pub fn keys_open(s: &App, tx: &Tx) -> bool {
+    if keyed(s, tx).is_some() {
+        return true;
+    }
+    let Some(key) = current(s) else { return false };
+    matches!(s.media.host.window(&key), Some(WindowMode::Fullscreen | WindowMode::Floating)) || tx.focused().is_none() || REGIONS.iter().any(|r| tx.focus_within(r))
+}
+
+/// The clip with the keyboard, while focus really is on the media (an element that went away
+/// with focus on it never says it lost it).
+fn keyed(s: &App, tx: &Tx) -> Option<MediaKey> {
+    s.media.focused.filter(|_| REGIONS.iter().any(|r| tx.focus_within(r)))
+}
+
+/// A clip's pill, picture or capsule took the keyboard, or let it go.
+fn focus(s: &mut App, key: MediaKey, on: bool) {
+    if on {
+        s.media.focused = Some(key);
+    } else if s.media.focused == Some(key) {
+        s.media.focused = None;
+    }
+}
+
+/// Space: the clip with the keyboard plays or pauses (one at rest starts), else the live one.
+pub fn play_pause(s: &mut App, tx: &mut Tx) {
+    match keyed(s, tx).or_else(|| current(s)) {
+        Some(key) if item(s, key).is_some() && s.media.host.status(&key).is_none_or(|st| !matches!(st, Status::Playing | Status::Paused | Status::Ended)) => activate(s, key),
+        Some(key) => s.media.host.toggle_play(key),
+        None => {}
+    }
+}
+
+fn seek_by(s: &mut App, tx: &Tx, by: f64) {
+    if let Some(key) = keyed(s, tx).or_else(|| current(s)) {
+        let at = s.media.host.position(&key) + by;
+        s.media.host.seek(key, at.max(0.0));
+    }
+}
+
+pub fn seek_back(s: &mut App, tx: &mut Tx) {
+    seek_by(s, tx, -SEEK_STEP);
+}
+
+pub fn seek_forward(s: &mut App, tx: &mut Tx) {
+    seek_by(s, tx, SEEK_STEP);
+}
+
+pub fn toggle_mute(s: &mut App, tx: &mut Tx) {
+    if let Some(key) = keyed(s, tx).or_else(|| current(s)) {
+        s.media.host.toggle_mute(key);
+    }
+}
+
+/// F: full screen, or back to where the clip was. A sound has no picture to fill it with.
+pub fn toggle_full(s: &mut App, tx: &mut Tx) {
+    if let Some(key) = current(s) {
+        full(s, key);
+        focus_where(s, key, tx);
+    }
+}
+
+/// The keyboard goes where the clip shows now (its one Tab stop), after a change of place.
+fn focus_where(s: &App, key: MediaKey, tx: &mut Tx) {
+    let to = match s.media.host.window(&key) {
+        Some(WindowMode::Fullscreen) => "media-full".to_string(),
+        Some(WindowMode::Floating) => "media-panel-card".to_string(),
+        Some(WindowMode::AudioBar) => "media-capsule".to_string(),
+        Some(WindowMode::Inline) if s.media.host.surface(&key).is_some() => surface_key(key),
+        Some(WindowMode::Inline) => "media-capsule".to_string(),
+        None => return,
+    };
+    tx.focus_when_shown(to, false);
+}
+
+fn full(s: &mut App, key: MediaKey) {
+    if s.media.host.surface(&key).is_none() {
+        return;
+    }
+    match s.media.host.window(&key) {
+        Some(WindowMode::Fullscreen) => {
+            let back = s.media.before_full.take().unwrap_or(WindowMode::Inline);
+            s.media.host.set_window_mode(key, back);
+        }
+        Some(mode) => {
+            s.media.before_full = Some(mode);
+            s.media.host.set_window_mode(key, WindowMode::Fullscreen);
+        }
+        None => {}
+    }
+}
+
+/// The floating panel, or back on the page.
+pub fn toggle_floating(s: &mut App, tx: &mut Tx) {
+    if let Some(key) = current(s) {
+        floating(s, key);
+        focus_where(s, key, tx);
+    }
+}
+
+fn floating(s: &mut App, key: MediaKey) {
+    if s.media.host.surface(&key).is_none() {
+        return;
+    }
+    let to = if s.media.host.window(&key) == Some(WindowMode::Floating) { WindowMode::Inline } else { WindowMode::Floating };
+    s.media.before_full = None;
+    s.media.host.set_window_mode(key, to);
+}
+
+/// Whether the current clip has a picture (full screen and the panel need one).
+pub fn has_picture(s: &App) -> bool {
+    current(s).is_some_and(|k| s.media.host.surface(&k).is_some())
+}
+
+/// Close: stop, let go of the player, and the poster is back with its pill (and the keys).
+fn close(s: &mut App, key: MediaKey, tx: Option<&mut Tx>) {
+    s.media.host.close_clip(key);
+    s.media.seeking = None;
+    s.media.before_full = None;
+    if let Some(tx) = tx {
+        tx.focus_when_shown(pill_key(key), false);
+    }
+}
+
+/// Esc (`keymap::Layer::escape`): full screen goes back, then the panel goes back on the page,
+/// then the clip stops and its poster and focus come back. False when nothing of the media's
+/// was open, so Esc keeps its page meaning.
+pub fn escape(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(key) = current(s) else { return false };
+    match s.media.host.window(&key) {
+        Some(WindowMode::Fullscreen) => full(s, key),
+        Some(WindowMode::Floating) => floating(s, key),
+        Some(_) => {
+            close(s, key, Some(tx));
+            return true;
+        }
+        None => return false,
+    }
+    focus_where(s, key, tx);
+    true
+}
+
+// ---- Lifecycle --------------------------------------------------------------
+
+/// A document is open in a tab: its clips can play.
+pub fn opened(s: &mut Media, doc: &Document) {
+    s.host.add_document(doc.clone());
+}
+
+/// A tab's document was replaced (an edit, a save, a repair): the old one's clips stop, the new
+/// one's can play.
+pub fn replaced(s: &mut Media, old: Option<&Document>, new: &Document) {
+    if let Some(old) = old.filter(|o| o.id() != new.id()) {
+        closed(s, old.id());
+    }
+    opened(s, new);
+}
+
+/// A document closed: its clips stop and their players go now, not when a frame drops them.
+pub fn closed(s: &mut Media, doc: u64) {
+    s.host.on_document_closed(doc);
+    s.hover = s.hover.filter(|k| k.doc != doc);
+    s.picked = s.picked.filter(|k| k.doc != doc);
+    s.focused = s.focused.filter(|k| k.doc != doc);
+    s.seeking = s.seeking.filter(|(k, _)| k.doc != doc);
+    s.refused = s.refused.filter(|k| k.doc != doc);
+}
+
+/// The tab showing `doc` went behind another: its inline videos pause, full screen goes back;
+/// sound keeps playing.
+pub fn hidden(s: &mut Media, doc: u64) {
+    s.host.on_tab_hidden(doc);
+    s.hover = None;
+}
+
+/// The window's waker reaches the players, so a state change arrives without polling.
+pub fn setup(s: &mut Media, waker: rune::Waker) {
+    s.host.set_waker(waker);
+}
+
+/// The frame's media work (`app::poll`): players' news into the machine, the off-screen dwell,
+/// the fill and time of what plays. True when the view must be built again.
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    s.media.host.begin_frame();
+    let mut changed = s.media.host.poll();
+    // Nothing known and nothing asked: no more work this frame (every document without media).
+    if s.media.host.playback().is_empty() && s.media.host.ask().is_none() && s.media.saved.is_none() {
+        changed |= s.media.busy.take().is_some() | !s.media.seconds.is_empty();
+        s.media.seconds.clear();
+        return changed;
+    }
+    let now = tx.clock();
+    let now_ms = (now * 1000.0).max(0.0) as u64;
+    if let Some(uri) = s.media.host.take_open() {
+        crate::open_url::open(&uri, s.trace);
+    }
+    // A link with a user name in it or a scheme this app doesn't open is never asked about.
+    if let Some(ask) = s.media.host.ask()
+        && ask.host.is_none()
+    {
+        let key = ask.key;
+        s.media.host.dismiss_prompt(key);
+        s.media.refused = Some(key);
+        changed = true;
+    }
+    changed |= visibility(s, now_ms);
+    if let Some(at) = s.media.host.next_wake() {
+        if now_ms >= at {
+            s.media.host.on_tick(now_ms);
+            changed |= s.media.host.poll();
+        } else {
+            tx.wake_at(at as f64 / 1000.0);
+        }
+    }
+    // A clip still preparing after 150 ms shows a spinner in its pill.
+    let preparing = s.media.host.playback().keys().find(|k| s.media.host.status(k) == Some(Status::Preparing));
+    match (preparing, s.media.busy) {
+        (None, Some(_)) => {
+            s.media.busy = None;
+            changed = true;
+        }
+        (Some(k), Some((b, since, shown))) if k == b => {
+            if !shown && now - since >= BUSY_AFTER {
+                s.media.busy = Some((k, since, true));
+                changed = true;
+            } else if !shown {
+                tx.wake_at(since + BUSY_AFTER);
+            }
+        }
+        (Some(k), _) => {
+            s.media.busy = Some((k, now, false));
+            tx.wake_at(now + BUSY_AFTER);
+        }
+        (None, None) => {}
+    }
+    // What plays: its fill at the player's position, its time once a second.
+    let mut playing = false;
+    let mut seconds = std::mem::take(&mut s.media.seconds);
+    seconds.retain(|(k, _)| s.media.host.clip(k).is_some());
+    for k in s.media.host.playback().keys().collect::<Vec<_>>() {
+        if s.media.host.clip(&k).is_none() {
+            continue;
+        }
+        playing |= s.media.host.is_playing(&k);
+        let at = s.media.host.position(&k);
+        let whole = at.max(0.0) as u64;
+        match seconds.iter_mut().find(|(sk, _)| *sk == k) {
+            Some((_, sec)) if *sec == whole => {}
+            Some((_, sec)) => {
+                *sec = whole;
+                changed = true;
+            }
+            None => seconds.push((k, whole)),
+        }
+        if s.media.seeking.is_none_or(|(sk, _)| sk != k) {
+            let frac = s.media.host.duration(&k).filter(|d| *d > 0.0 && d.is_finite()).map_or(0.0, |d| at / d);
+            s.media.place(k, frac, None);
+        }
+    }
+    s.media.seconds = seconds;
+    s.media.tracks.lock().unwrap_or_else(PoisonError::into_inner).retain(|t| s.media.host.clip(&t.key).is_some());
+    if playing {
+        tx.wake_after(TICK);
+    }
+    // A save's answer.
+    if let Some(rx) = &s.media.saved
+        && let Ok(result) = rx.try_recv()
+    {
+        s.media.saved = None;
+        s.media.save_failed = result.err();
+        s.media.save_details = false;
+        changed = true;
+    }
+    changed
+}
+
+/// The clips the view shows, for the machine's off-screen dwell (an inline video scrolled away
+/// stops after 150 ms): on the stack, and nothing sent when it's what was sent last.
+fn visibility(s: &mut App, now_ms: u64) -> bool {
+    let Some(tab) = s.tab() else { return false };
+    let Some(doc) = tab.doc.clone() else { return false };
+    let id = doc.id();
+    if !s.media.host.playback().keys().any(|k| k.doc == id) {
+        return false;
+    }
+    let mut keys = [MediaKey::default(); 8];
+    let mut n = 0;
+    let v = &tab.view;
+    if !tab.reading.shows() {
+        for page in v.layout.range(v.scroll[1], v.scroll[1] + s.viewport[1]) {
+            if !doc.has_media_on_page(page) {
+                continue;
+            }
+            for m in doc.media(page).iter().filter(|m| shown(m)) {
+                if n < keys.len() {
+                    keys[n] = key_of(&doc, m);
+                    n += 1;
+                }
+            }
+        }
+    }
+    let before = s.media.host.playback().revision();
+    s.media.host.on_page_visibility(id, &keys[..n], now_ms);
+    s.media.host.playback().revision() != before
+}
+
+// ---- Saving a clip ----------------------------------------------------------
+
+/// Save media…: the clip's own bytes (a `/Sound` as a WAV) where the person picks.
+fn save(s: &mut App, key: MediaKey, tx: &mut Tx) {
+    let (Some(doc), Some(m)) = (doc_of(s, key.doc), item(s, key)) else { return };
+    let format = match &m.source {
+        MediaSource::Embedded { filename, mime, .. } => mime.as_deref().and_then(reader_core::media::format_from_mime).or_else(|| filename.as_deref().and_then(reader_core::media::format_from_extension)),
+        MediaSource::LegacySound { .. } => reader_core::media::format_from_mime("audio/wav"),
+        _ => return,
+    };
+    let declared = match &m.source {
+        MediaSource::Embedded { filename, .. } => filename.clone().or_else(|| m.title.clone()),
+        _ => m.title.clone(),
+    };
+    let name = reader_core::media::safe_file_name(declared.as_deref(), format, t::media_file_name());
+    let ext = name.rsplit_once('.').map_or("bin", |(_, e)| e).to_string();
+    let options = rune::FileDialogOptions { title: t::media_save().trim_end_matches('…').trim_end().into(), file_name: Some(name), ..Default::default() }.filter(ext.to_uppercase(), &[ext.as_str()]);
+    let (back, rx) = std::sync::mpsc::channel();
+    s.media.saved = Some(rx);
+    s.media.save_failed = None;
+    let (source, temp) = (m.source.clone(), m.temp_file);
+    crate::files::ask_save(tx, options, move |_: &mut App, target, _tx| {
+        let _ = crate::background::spawn("save-media", move || {
+            let mut bytes = Vec::new();
+            let result = doc.write_media(&source, &mut bytes, doc.rights(), temp).map_err(|e| e.to_string()).and_then(|_| crate::files::write(&target, &bytes));
+            if let Err(e) = &result {
+                tracing::warn!("media: can't save {}: {e}", crate::files::name(&target));
+            }
+            let _ = back.send(result);
+            crate::ocr::wake();
+        });
+    });
+}
+
+/// A save that failed, where the status pills sit (DESIGN.md: errors).
+pub fn error_pill(s: &App, k: &Kit) -> Option<El> {
+    let why = s.media.save_failed.clone()?;
+    Some(crate::chrome::error_pill(
+        crate::chrome::Failed {
+            key: "media-save-error",
+            title: t::media_save_failed().to_string(),
+            about: None,
+            fix: None,
+            details: Some(crate::chrome::Details { why, shown: s.media.save_details, toggle: |s: &mut App| s.media.save_details = !s.media.save_details }),
+            close: |s: &mut App| s.media.save_failed = None,
+        },
+        k,
+    ))
+}
+
+// ---- Drawing ----------------------------------------------------------------
+
+/// "1:05", or "1:02:05" past an hour.
+fn clock(seconds: f64) -> String {
+    let s = if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 };
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+fn pill_key(key: MediaKey) -> String {
+    format!("media-pill-{}-{}", key.page, key.annot)
+}
+
+fn surface_key(key: MediaKey) -> String {
+    format!("media-surface-{}-{}", key.page, key.annot)
+}
+
+/// The keyboard follows a clip its pill started to where it plays (its pill goes): the picture
+/// on the page, the audio capsule, the panel or full screen. One Tab stop, wherever it is.
+fn follow_focus(s: &App, key: MediaKey, tx: &mut Tx) {
+    let Some(m) = item(s, key) else { return };
+    let to = match (rendition_of(&m).kind, &m.window, &m.source) {
+        // The question takes it (a dialog), or nothing plays.
+        (_, _, MediaSource::ExternalUrl { .. } | MediaSource::ExternalFile { .. } | MediaSource::Unsupported { .. }) => return,
+        (MediaKind::Audio, _, _) | (_, reader_core::media::MediaWindow::Hidden, _) => "media-capsule".to_string(),
+        (_, reader_core::media::MediaWindow::Floating { .. }, _) => "media-panel-card".to_string(),
+        (_, reader_core::media::MediaWindow::Fullscreen, _) => "media-full".to_string(),
+        _ => surface_key(key),
+    };
+    tx.focus_when_shown(to, false);
+}
+
+/// What a clip on a page shows now.
+enum State {
+    /// At rest (or stopped): the poster and its pill. `busy` once its player is late.
+    Idle { busy: bool },
+    /// Its picture in its rect.
+    Picture(rune::NativeSurface),
+    /// Live somewhere else (the audio capsule, the panel, full screen).
+    Elsewhere,
+}
+
+fn state(s: &App, key: MediaKey) -> State {
+    let host = &s.media.host;
+    match host.status(&key) {
+        Some(Status::Playing | Status::Paused | Status::Ended) => match (host.surface(&key), host.window(&key)) {
+            (Some(surface), Some(WindowMode::Inline)) => State::Picture(surface),
+            _ => State::Elsewhere,
+        },
+        Some(Status::Preparing) => State::Idle { busy: s.media.busy.is_some_and(|(k, _, shown)| k == key && shown) },
+        _ => State::Idle { busy: false },
+    }
+}
+
+/// Page `i`'s clips drawn into the page itself, at its zoom (`viewer::page`, focused pane, not
+/// the grid): a playing video's picture over its rect, and a card where the PDF has no poster.
+/// The page's flips, pinch and clipping carry them.
+pub fn page_content(s: &App, doc: &Document, i: usize, z: f32, size: (f32, f32), e: El) -> El {
+    if s.edit.cr.on || !doc.has_media_on_page(i) {
+        return e;
+    }
+    let paper = crate::chrome::kit(false);
+    let c = &paper.c;
+    let mut out = Vec::new();
+    for m in doc.media(i).iter().filter(|m| shown(m)) {
+        let key = key_of(doc, m);
+        let [x0, y0, x1, y1] = m.rect.map(|v| v * z);
+        let (w, h) = (x1 - x0, y1 - y0);
+        match state(s, key) {
+            State::Picture(surface) => {
+                // Rune paints an element's fill after its native surface: the black for the
+                // letterbox goes on the parent, the surface's own element stays transparent.
+                let fit = s.media.host.fit(&key).surface_fit();
+                let picture = el().absolute(0.0, 0.0).size(w, h).native_surface(&surface, fit).fill(Color::TRANSPARENT);
+                out.push(
+                    el().key(surface_key(key))
+                        .absolute(x0, y0)
+                        .size(w, h)
+                        .fill(Color::BLACK)
+                        .role("group")
+                        .label(named(m))
+                        .focusable(true)
+                        .focus_ring(2.0, 1.0, c.border_focus)
+                        .cursor(Cursor::Pointer)
+                        .on_focus_change(move |s: &mut App, on: bool, _tx: &mut Tx| focus(s, key, on))
+                        .on_press(move |s: &mut App| activate(s, key))
+                        .child(picture),
+                );
+            }
+            State::Idle { .. } if !m.poster && w >= 24.0 && h >= 24.0 => {
+                // No poster: a framed card of the rect the PDF gives, in paper colours. Its foot
+                // is the play capsule's (`layer`); what fits above it shows, the icon first.
+                let glyph = if is_sound(m) { &ic::OUTLINE_WAVE_AUDIO } else { &ic::OUTLINE_VIDEO };
+                let kind = if is_sound(m) { t::media_sound() } else { t::media_video() };
+                let room = h - CARD_FOOT - 8.0;
+                let mut card = col().key(format!("media-card-{}", m.index)).absolute(x0, y0).size(w, h).fill(Color::WHITE).border(1.0, c.border_base).radius(4.0).padding(8.0).pb(CARD_FOOT).gap(4.0).center().clip_soft(0.0).a11y_hidden();
+                if room >= 48.0 {
+                    card = card.child(text(kind.to_string()).font(paper.ty.small).color(c.text_faint));
+                }
+                if room >= 28.0 {
+                    card = card.child(icon(glyph, 24.0).color(c.icon_muted));
+                }
+                if room >= 76.0 && m.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                    card = card.child(text(title_of(m)).font(paper.ty.ui_medium).color(c.text_base).truncate_middle().max_w((w - 16.0).max(0.0)));
+                }
+                out.push(card);
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        return e;
+    }
+    e.child(el().key("media").absolute(0.0, 0.0).size(size.0, size.1).children(out))
+}
+
+/// Page `i`'s controls, at one size whatever the zoom (`viewer::pages`, over the page as notes'
+/// markers are): the play pill, the disc, the transport bar, and what a clip that won't play
+/// says. Pushed onto `out`; nothing on a page without media.
+pub fn layer(s: &App, v: &View, doc: &Document, i: usize, focused: bool, out: &mut Vec<El>) {
+    if !focused || s.edit.cr.on || !doc.has_media_on_page(i) {
+        return;
+    }
+    let page = v.layout.page_rect(i);
+    let (px, py) = (page.x0, page.y0 - v.origin_y);
+    let (pw, ph) = (page.width(), page.height());
+    let z = v.layout.zoom;
+    let flip = v.flip(i);
+    let paper = crate::chrome::kit(false);
+    let rtl = crate::i18n::direction() == Direction::Rtl;
+    // At one size whatever the zoom or pinch, held at `anchor` (page points, zoomed) and moving
+    // with the page's own spring while it flips, as notes' markers are.
+    let fixed = |e: El, mark: usize, origin: [f32; 2], anchor: [f32; 2]| {
+        let e = e.absolute(px + anchor[0] - origin[0], py + anchor[1] - origin[1]).origin(origin[0], origin[1]).live_scale(&v.unscale);
+        match flip {
+            Some(f) => e.live_offset(f.mark(MARK | mark, anchor).smooth(f.spring)),
+            None => e,
+        }
+    };
+    for m in doc.media(i).iter().filter(|m| shown(m)) {
+        let key = key_of(doc, m);
+        let [x0, y0, x1, y1] = m.rect.map(|v| v * z);
+        let w = x1 - x0;
+        let hovered = s.media.hover == Some(key);
+        match state(s, key) {
+            State::Idle { busy } => {
+                if !m.poster && w >= 24.0 && y1 - y0 >= 24.0 {
+                    // The card's play capsule, 12 up from its foot, centred.
+                    let pill = play_pill(m, key, CARD_PILL, true, busy, paper);
+                    let row_w = w.max(CARD_PILL);
+                    out.push(fixed(row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(CARD_PILL).justify_center().child(pill), m.index * 4, [row_w / 2.0, CARD_PILL], [(x0 + x1) / 2.0, y1 - 12.0]));
+                } else {
+                    // Outside the poster's bottom-leading corner, 4 pt off; above it when that
+                    // leaves the page; inside the corner, 6 pt in, when both do.
+                    let titled = w >= 200.0;
+                    let pill = play_pill(m, key, PILL, titled, busy, paper);
+                    let below = y1 + 4.0 + PILL <= ph;
+                    let above = y0 - 4.0 - PILL >= 0.0;
+                    let inside = !below && !above;
+                    let (lead, trail) = if inside { (x0 + 6.0, x1 - 6.0) } else { (x0, x1) };
+                    let row_w = (trail - lead).max(if titled { 200.0 } else { PILL }).min(pw.max(PILL));
+                    let (oy, ay) = if below { (0.0, y1 + 4.0) } else if above { (PILL, y0 - 4.0) } else { (PILL, y1 - 6.0) };
+                    let (ox, ax) = if rtl { (row_w, trail) } else { (0.0, lead) };
+                    let holder = row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(PILL).child(pill);
+                    let holder = if rtl { holder.justify_end() } else { holder.justify_start() };
+                    out.push(fixed(holder, m.index * 4, [ox, oy], [ax, ay]));
+                    if hovered && m.poster {
+                        // The pointer on the poster: the play disc centred over it, on the next
+                        // frame, no fade (DESIGN.md: hover lands the frame the pointer arrives).
+                        let disc = el()
+                            .key(format!("media-disc-{i}-{}", m.index))
+                            .size(DISC, DISC)
+                            .radius(DISC / 2.0)
+                            .center()
+                            .fill(paper.c.bg_accent)
+                            .cursor(Cursor::Pointer)
+                            .a11y_hidden()
+                            .on_press(move |s: &mut App| activate(s, key))
+                            .child(icon(&PLAY, 18.0).color(Color::WHITE));
+                        out.push(fixed(disc, m.index * 4 + 1, [DISC / 2.0, DISC / 2.0], [(x0 + x1) / 2.0, (y0 + y1) / 2.0]));
+                    }
+                }
+            }
+            State::Picture(_) => {
+                let paused = !s.media.host.is_playing(&key);
+                if paused || hovered || s.media.focused == Some(key) {
+                    // Along the video's foot, one inset in; under it when the video is too
+                    // narrow for a bar.
+                    let inside = w - 12.0 >= 200.0;
+                    let bw = if inside { w - 12.0 } else { w.max(240.0) };
+                    let bar = transport(s, key, bw, Mode::Inline, crate::chrome::kit(true)).key(format!("media-bar-{i}-{}", m.index));
+                    let anchor = if inside { [(x0 + x1) / 2.0, y1 - 6.0] } else { [(x0 + x1) / 2.0, y1 + 6.0 + BAR] };
+                    out.push(fixed(bar, m.index * 4 + 2, [bw / 2.0, BAR], anchor));
+                }
+            }
+            State::Elsewhere => {}
+        }
+        if let Some(card) = trouble(s, m, key, paper) {
+            let cw = w.clamp(240.0, 360.0);
+            out.push(fixed(card.w(cw), m.index * 4 + 3, [0.0, 0.0], [x0, y1 + 6.0]));
+        }
+    }
+}
+
+/// The play pill: a capsule `h` high, the play glyph in its own concentric capsule and, when
+/// `titled`, the clip's name cut in the middle. One Tab stop for the clip at rest.
+fn play_pill(m: &PageMedia, key: MediaKey, h: f32, titled: bool, busy: bool, k: &Kit) -> El {
+    let c = &k.c;
+    let inner = h - 2.0 * INSET;
+    let glyph = if busy {
+        el().size(inner, inner).center().child(rune_kit::Spinner::new().size(12.0).color(crate::chrome::progress(k, c.icon_muted)).build(k))
+    } else {
+        el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&PLAY, 10.0).color(Color::WHITE))
+    };
+    let title = title_of(m);
+    let words = t::media_play_named(&title);
+    let mut p = row()
+        .key(pill_key(key))
+        .h(h)
+        .padding(INSET)
+        .gap(6.0)
+        .center_y()
+        .radius(h / 2.0)
+        .fill(c.bg_base)
+        .hover_fill(c.pressed)
+        .border(1.0, c.border_base)
+        .role("button")
+        .label(words.clone())
+        .help(words)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, c.border_focus)
+        .cursor(Cursor::Pointer)
+        .on_focus_change(move |s: &mut App, on: bool, _tx: &mut Tx| focus(s, key, on))
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            activate(s, key);
+            follow_focus(s, key, tx);
+        })
+        .child(glyph);
+    if titled {
+        p = p.pr(10.0).child(text(title).font(k.ty.small_medium).color(c.text_base).truncate_middle().max_w(160.0).a11y_hidden());
+    }
+    k.elevate(p, &k.elevation.raised)
+}
+
+/// Where a transport bar is: the controls it can afford differ.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Inline,
+    Panel,
+    Full,
+}
+
+/// One of a bar's buttons: an icon in a concentric capsule `side` high, its tooltip and
+/// accessible name the action. A pointer control: the clip is the one Tab stop.
+fn button(key: String, glyph: &'static Icon, words: &str, side: f32, accent: bool, k: &Kit, then: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+    let c = &k.c;
+    let b = el().key(key).size(side, side).radius(side / 2.0).center().role("button").label(words.to_string()).help(words.to_string()).focusable(false).cursor(Cursor::Pointer).on_press_tx(then);
+    if accent { b.fill(c.bg_accent).child(icon(glyph, 12.0).color(Color::WHITE)) } else { b.hover_fill(c.pressed).child(icon(glyph, 14.0).color(c.icon_base)) }
+}
+
+/// A bar's button moved the clip (`floating`, `full`): the keyboard goes with it.
+fn moved(s: &mut App, key: MediaKey, tx: &mut Tx, change: fn(&mut App, MediaKey)) {
+    change(s, key);
+    focus_where(s, key, tx);
+}
+
+/// The play or pause button, or Play again at the end.
+fn play_button(s: &App, key: MediaKey, side: f32, k: &Kit) -> El {
+    let (glyph, words) = match s.media.host.status(&key) {
+        Some(Status::Playing) => (&PAUSE, t::media_pause()),
+        Some(Status::Ended) => (&ic::OUTLINE_ROTATE_CLOCKWISE, t::media_play_again()),
+        _ => (&PLAY, t::media_play()),
+    };
+    button(format!("media-pp-{}-{}", key.page, key.annot), glyph, words, side, true, k, move |s: &mut App, _| s.media.host.toggle_play(key))
+}
+
+/// The scrub: a knobless 4 pt track, its fill the position (a live value: the 10 Hz tick never
+/// lays the bar out). A drag moves the picture with the pointer (`seek_fast`), the release
+/// lands exactly (`seek`). Its time, to assistive technology, as words.
+fn scrub(s: &App, key: MediaKey, k: &Kit) -> El {
+    let c = &k.c;
+    let at = s.media.host.position(&key);
+    let length = s.media.host.duration(&key).filter(|d| d.is_finite() && *d > 0.0);
+    let said = t::media_time_said(clock(at), clock(length.unwrap_or(0.0)));
+    let fill = el().absolute(0.0, 0.0).live_rect(&s.media.fill(key)).radius(TRACK_H / 2.0).fill(c.bg_accent);
+    let track = el().h(TRACK_H).w_full().radius(TRACK_H / 2.0).fill(c.text_faint.alpha(0.35)).child(fill);
+    el().key(format!("media-scrub-{}-{}", key.page, key.annot))
+        .grow(1.0)
+        .min_w(48.0)
+        .h(24.0)
+        .center_y()
+        .dir(Direction::Ltr)
+        .role("slider")
+        .label(t::media_position())
+        .range_value(at, 0.0, length.unwrap_or(0.0))
+        .range_step(SEEK_STEP)
+        .a11y_value(said)
+        .focusable(false)
+        .cursor(Cursor::Pointer)
+        .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
+            let frac = s.media.host.duration(&key).filter(|d| *d > 0.0 && d.is_finite()).map_or(0.0, |d| s.media.host.position(&key) / d);
+            s.media.place(key, frac, Some(r[2]));
+            tx.live_only();
+        })
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+            let Some(length) = s.media.host.duration(&key).filter(|d| d.is_finite() && *d > 0.0) else { return };
+            let frac = if d.w > 0.0 { (d.x / d.w).clamp(0.0, 1.0) as f64 } else { 0.0 };
+            let to = frac * length;
+            s.media.place(key, frac, Some(d.w));
+            if d.phase == Phase::Up {
+                s.media.seeking = None;
+                s.media.host.seek(key, to);
+            } else {
+                s.media.seeking = Some((key, to));
+                s.media.host.seek_fast(key, to);
+                tx.live_only();
+            }
+        })
+        .child(track)
+}
+
+/// The time, "0:12 / 1:45", in tabular figures and always left to right (Arabic doesn't turn
+/// the two round); the scrub says it to assistive technology.
+fn time_label(s: &App, key: MediaKey, k: &Kit) -> El {
+    let at = s.media.host.position(&key);
+    let length = s.media.host.duration(&key).filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0);
+    text(t::media_time(clock(at), clock(length))).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).dir(Direction::Ltr).a11y_hidden()
+}
+
+fn mute_button(s: &App, key: MediaKey, side: f32, k: &Kit) -> El {
+    let muted = s.media.host.is_muted(&key);
+    let (glyph, words) = if muted { (&MUTED, t::media_unmute()) } else { (&SPEAKER, t::media_mute()) };
+    button(format!("media-mute-{}-{}", key.page, key.annot), glyph, words, side, false, k, move |s: &mut App, _| s.media.host.toggle_mute(key))
+}
+
+fn close_button(key: MediaKey, side: f32, k: &Kit) -> El {
+    button(format!("media-close-{}-{}", key.page, key.annot), &ic::XMARK_SMALL, t::media_close_player(), side, false, k, move |s: &mut App, tx: &mut Tx| close(s, key, Some(tx)))
+}
+
+/// The transport bar, `w` wide: a 32 pt capsule, its items 24 pt and concentric. A narrow bar
+/// leaves pop-out and full screen out, then mute; none is ever greyed.
+fn transport(s: &App, key: MediaKey, w: f32, mode: Mode, k: &Kit) -> El {
+    let c = &k.c;
+    let side = BAR - 2.0 * INSET;
+    let id = |what: &str| format!("media-{what}-{}-{}", key.page, key.annot);
+    let mut bar = row().w(w).h(BAR).padding(INSET).pr(INSET + 2.0).gap(6.0).center_y().radius(BAR / 2.0).fill(c.bg_base.alpha(0.92)).dir(Direction::Ltr).child(play_button(s, key, side, k)).child(scrub(s, key, k)).child(time_label(s, key, k));
+    if w >= BAR_MUTE || mode != Mode::Inline {
+        bar = bar.child(mute_button(s, key, side, k));
+    }
+    match mode {
+        Mode::Inline if w >= BAR_POP => {
+            bar = bar
+                .child(button(id("pop"), &POP_OUT, t::media_open_floating(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, floating)))
+                .child(button(id("full"), &ic::OUTLINE_MAXIMIZE, t::media_enter_full_screen(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
+        }
+        Mode::Panel => {
+            bar = bar
+                .child(button(id("back"), &PUT_BACK, t::media_put_back(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, floating)))
+                .child(button(id("full"), &ic::OUTLINE_MAXIMIZE, t::media_enter_full_screen(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
+        }
+        Mode::Full => {
+            bar = bar.child(button(id("full"), &LEAVE_FULL, t::media_leave_full_screen(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
+        }
+        Mode::Inline => {}
+    }
+    k.elevate(bar.child(close_button(key, side, k)), &k.elevation.floating)
+}
+
+/// What a clip that won't play says, under its rect, the poster left as it is (DESIGN.md:
+/// errors about an object go under it): what happened and what to do, the engine's words behind
+/// Details, Save media… when the document keeps the clip, and Close.
+fn trouble(s: &App, m: &PageMedia, key: MediaKey, k: &Kit) -> Option<El> {
+    let c = &k.c;
+    // Each clip's own state, so a second clip failing doesn't take the first one's card away.
+    let notice: Option<(Arc<str>, bool)> = match s.media.host.status(&key) {
+        Some(Status::Failed { message }) => Some((message, false)),
+        Some(Status::Unsupported { reason }) => Some((reason, true)),
+        _ => None,
+    };
+    let refused = s.media.refused == Some(key);
+    if notice.is_none() && !refused {
+        return None;
+    }
+    let flash = m.wrapper.as_deref().is_some_and(|w| w.to_ascii_lowercase().contains("flash")) || m.reason.as_deref().is_some_and(|r| r.contains("Flash") || r.contains("SWF"));
+    let (title, about) = match &m.source {
+        _ if refused => (t::media_refused(), None),
+        _ if flash => (t::media_flash(), Some(t::media_flash_about())),
+        MediaSource::ExternalFile { .. } => (t::media_file_outside(), Some(t::media_file_outside_about())),
+        MediaSource::Unsupported { .. } => (t::media_unsupported(), None),
+        _ if notice.as_ref().is_some_and(|(_, unsupported)| *unsupported) => (t::media_unsupported(), None),
+        _ if is_sound(m) => (t::media_cant_play_sound(), Some(t::media_cant_play_about())),
+        _ => (t::media_cant_play(), Some(t::media_cant_play_about())),
+    };
+    let keep = matches!(m.source, MediaSource::Embedded { .. } | MediaSource::LegacySound { .. }) && !flash;
+    let id = |what: &str| format!("media-{what}-{}-{}", key.page, key.annot);
+    let mut card = col().key(id("trouble")).padding(10.0).gap(6.0).radius(8.0).fill(c.bg_base).border(1.0, c.border_base).child(crate::chrome::inline_error(&id("trouble-words"), title.to_string(), k));
+    if let Some(about) = about {
+        card = card.child(text(about.to_string()).font(k.ty.small).color(c.text_muted).wrap().w_full());
+    }
+    let why = notice.map(|(message, _)| message.to_string()).filter(|m| !m.is_empty());
+    let open = s.media.details == Some(key);
+    if let Some(why) = why.as_ref().filter(|_| open) {
+        card = card.child(text(why.clone()).font(k.ty.small).color(c.text_faint).wrap_anywhere().w_full().key(id("why")));
+    }
+    let small = |b: rune_kit::Button| b.control_size(rune_kit::ControlSize::Small);
+    let mut actions = row().w_full().gap(4.0).center_y();
+    if keep {
+        actions = actions.child(small(rune_kit::Button::new(t::media_save()).variant(rune_kit::ButtonVariant::Ghost)).on_press_tx(move |s: &mut App, tx: &mut Tx| save(s, key, tx)).build(k).key(id("save")));
+    }
+    if why.is_some() {
+        let words = if open { t::open_hide_details() } else { t::open_details() };
+        actions = actions.child(
+            small(rune_kit::Button::new(words).variant(rune_kit::ButtonVariant::GhostMuted))
+                .expanded(open)
+                .on_press(move |s: &mut App| s.media.details = if s.media.details == Some(key) { None } else { Some(key) })
+                .build(k)
+                .key(id("details")),
+        );
+    }
+    actions = actions.child(el().grow(1.0)).child(small(rune_kit::Button::new(t::close()).variant(rune_kit::ButtonVariant::GhostMuted)).on_press(move |s: &mut App| dismiss(s, key)).build(k).key(id("dismiss")));
+    Some(k.elevate(card.child(actions), &k.elevation.raised))
+}
+
+/// The card closed: the clip is at rest again, its poster and pill as they were.
+fn dismiss(s: &mut App, key: MediaKey) {
+    if s.media.refused == Some(key) {
+        s.media.refused = None;
+    }
+    if s.media.details == Some(key) {
+        s.media.details = None;
+    }
+    s.media.host.close_clip(key);
+}
+
+// ---- The pane's and the window's -------------------------------------------
+
+/// The live clip the audio capsule shows: a sound, or a clip with no window of its own.
+fn sounding(s: &App) -> Option<MediaKey> {
+    let host = &s.media.host;
+    let live = |k: &MediaKey| matches!(host.status(k), Some(Status::Playing | Status::Paused | Status::Ended));
+    let pick = |k: &MediaKey| live(k) && host.clip(k).is_some() && (host.surface(k).is_none() || host.window(k) == Some(WindowMode::AudioBar));
+    s.media.picked.filter(pick).or_else(|| host.playback().keys().find(pick))
+}
+
+/// How far the status pills move up for the audio capsule (`viewer::pane`): its height and a gap.
+pub fn capsule_room(s: &App) -> f32 {
+    if sounding(s).is_some() { CAPSULE + 6.0 } else { 0.0 }
+}
+
+/// The audio capsule (`viewer::pane`), `foot` off the pane's bottom, centred: 44 pt, its items
+/// concentric, at most 420 pt wide, so the pages stay readable while a sound plays.
+pub fn capsule(s: &App, k: &Kit, foot: f32) -> Option<El> {
+    let key = sounding(s)?;
+    let c = &k.c;
+    let side = CAPSULE - 2.0 * INSET;
+    let title = item(s, key).map(|m| title_of(&m)).unwrap_or_else(|| t::media_sound().to_string());
+    let small = 24.0;
+    let bar = row()
+        .key("media-capsule")
+        .h(CAPSULE)
+        .max_w(CAPSULE_MAX_W)
+        .w_full()
+        .padding(INSET)
+        .pr(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(CAPSULE / 2.0)
+        .fill(c.bg_base)
+        .border(1.0, c.border_base)
+        .role("group")
+        .label(t::media_sound_named(&title))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, c.border_focus)
+        .on_focus_change(move |s: &mut App, on: bool, _tx: &mut Tx| focus(s, key, on))
+        .child(play_button(s, key, side, k))
+        .child(text(title).font(k.ty.ui_medium).color(c.text_base).truncate_middle().shrink().min_w(60.0).max_w(160.0).a11y_hidden())
+        .child(scrub(s, key, k).min_w(96.0))
+        .child(time_label(s, key, k))
+        .child(mute_button(s, key, small, k))
+        .child(close_button(key, small, k));
+    Some(row().key("media-bar").pin(Some(16.0), None, Some(16.0), Some(foot)).justify_center().child(k.elevate(bar, &k.elevation.floating)))
+}
+
+/// The floating panel (`viewer::pane`): the picture 320×180 over the pages' corner, dragged 1:1
+/// by its picture, its bar always there with Close.
+pub fn panel(s: &App, k: &Kit, foot: f32) -> Option<El> {
+    let host = &s.media.host;
+    let key = host.playback().keys().find(|k| host.window(k) == Some(WindowMode::Floating) && host.clip(k).is_some())?;
+    let surface = host.surface(&key)?;
+    let fit = host.fit(&key).surface_fit();
+    let title = item(s, key).map(|m| named(&m)).unwrap_or_default();
+    let h = host.natural_size(&key).filter(|(w, h)| *w > 0 && *h > 0).map_or(PANEL[1], |(w, h)| (PANEL[0] * h as f32 / w as f32).clamp(140.0, 240.0));
+    let picture = el()
+        .key("media-panel-picture")
+        .size(PANEL[0], h)
+        .fill(Color::BLACK)
+        .cursor(Cursor::Grab)
+        .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| {
+            let at = [s.media.panel_rest[0] + d.dx, s.media.panel_rest[1] + d.dy];
+            s.media.panel_at.snap(at);
+            if d.phase == Phase::Up {
+                s.media.panel_rest = at;
+            }
+            tx.live_only();
+        })
+        .child(el().absolute(0.0, 0.0).size(PANEL[0], h).native_surface(&surface, fit).fill(Color::TRANSPARENT));
+    let bar_w = PANEL[0] - 12.0;
+    let card = el()
+        .key("media-panel-card")
+        .size(PANEL[0], h)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .role("group")
+        .label(title)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .on_focus_change(move |s: &mut App, on: bool, _tx: &mut Tx| focus(s, key, on))
+        .child(picture)
+        .child(el().absolute(6.0, h - 6.0 - BAR).child(transport(s, key, bar_w, Mode::Panel, crate::chrome::kit(true))));
+    Some(el().key("media-panel").pin(None, None, Some(16.0), Some(foot)).live_offset(&s.media.panel_at).child(k.elevate(card, &k.elevation.overlay)))
+}
+
+/// Over the window (`main::view`): the remote-media question and full screen.
+pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    question(s, k, layer);
+    full_screen(s, layer);
+}
+
+/// Whether a dialog of the media's is open (`keymap::Layer::Dialog`).
+pub fn asking(s: &App) -> bool {
+    s.media.host.ask().is_some_and(|a| a.host.is_some())
+}
+
+/// A clip the document links to on the web: asked, with the host in full (punycode for a
+/// look-alike), before anything is opened; nothing is fetched by this app either way.
+fn question(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    use rune_kit::{Button, ButtonVariant, Dialog};
+    let Some(ask) = s.media.host.ask() else { return };
+    let Some(host) = ask.host.clone() else { return };
+    let key = ask.key;
+    let plain = ask.uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"));
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(move |s: &mut App| s.media.host.dismiss_prompt(key)).build(k).key("media-ask-cancel"))
+        .child(
+            Button::new(t::media_open_in_browser())
+                .on_press(move |s: &mut App| {
+                    if let Some(uri) = s.media.host.open_external(key) {
+                        crate::open_url::open(&uri, s.trace);
+                    }
+                })
+                .build(k)
+                .key("media-ask-open")
+                .default_button(),
+        );
+    let mut d = Dialog::new("media-ask", t::media_ask_title()).close_button(false).description(t::media_ask_body(&host)).width(420.0).fit().open(true).on_close(move |s: &mut App| s.media.host.dismiss_prompt(key));
+    if plain {
+        d = d.child(row().w_full().px(16.0).child(text(t::media_ask_unencrypted().to_string()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0)));
+    }
+    d.child(actions).build(k, layer);
+}
+
+/// Full screen: the picture over the whole window, black at 92%, 48 pt in, its bar under it;
+/// complete on the next frame, a dialog to assistive technology, Esc back (`escape`).
+fn full_screen(s: &App, layer: &mut Vec<El>) {
+    let host = &s.media.host;
+    let Some(key) = host.playback().keys().find(|k| host.window(k) == Some(WindowMode::Fullscreen) && host.clip(k).is_some()) else { return };
+    let Some(surface) = host.surface(&key) else { return };
+    let fit = host.fit(&key).surface_fit();
+    let k = crate::chrome::kit(true);
+    let title = item(s, key).map(|m| named(&m)).unwrap_or_default();
+    let picture = el().key("media-full-picture").grow(1.0).w_full().min_h(0.0).native_surface(&surface, fit).fill(Color::TRANSPARENT).on_press(move |s: &mut App| s.media.host.toggle_play(key));
+    let bar = row().w_full().justify_center().child(transport(s, key, 640.0, Mode::Full, k));
+    layer.push(
+        col()
+            .key("media-full")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(48.0)
+            .gap(12.0)
+            .fill(Color::BLACK.alpha(0.92))
+            .role("dialog")
+            .label(title)
+            .focusable(true)
+            .modal(false, move |s: &mut App| full(s, key))
+            .child(picture)
+            .child(bar),
+    );
+}

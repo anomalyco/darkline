@@ -25,21 +25,12 @@ pub enum ClipState {
     Loading,
     Ready,
     Playing,
+    /// Paused after playing. Rune's `Player` (macOS, Windows, the browser) reports that as
+    /// `Ready`; GStreamer and the in-memory clip say it, so the browser build never makes one.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Paused,
     Ended,
     Failed(String),
-}
-
-impl ClipState {
-    /// Whether the clip is over for good: a replay must seek and play it again, not resume it.
-    pub fn ended(&self) -> bool {
-        matches!(self, Self::Ended)
-    }
-
-    /// Whether the player is over: nothing more will happen without a new `Prepare`.
-    pub fn done(&self) -> bool {
-        matches!(self, Self::Ended | Self::Failed(_))
-    }
 }
 
 /// One decoder, as the playback machine and the window drive it.
@@ -121,7 +112,9 @@ pub struct ClipSource {
     pub stream: Arc<MediaStream>,
     /// [`TempFile::allows_temp_file`](reader_core::media::TempFile::allows_temp_file) for this
     /// clip (`/P /TF`, ISO 32000-2 Table 275): `false` means the bytes are decoded in memory or
-    /// the clip isn't played, never written to disk.
+    /// the clip isn't played, never written to disk. Only Rune's player spills (macOS and
+    /// Windows): GStreamer and the browser read the stream as it is.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     pub allow_temp: bool,
 }
 

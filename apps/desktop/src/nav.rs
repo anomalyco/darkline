@@ -253,8 +253,10 @@ pub fn on_button(s: &mut App, b: PointerButton, _tx: &mut Tx) -> bool {
 /// The pointer over the pages: the hand over a link (the view is built again only when that
 /// changes).
 pub fn hover(s: &mut App, p: PointerEvent, tx: &mut Tx) {
-    // An annotation under it takes the move cursor (a picked text box's edges the width's).
+    // An annotation under it takes the move cursor (a picked text box's edges the width's); a
+    // video or sound under it shows its play disc.
     let moved = !p.pressing && crate::edit::markup::hover(s, p.x, p.y);
+    let moved = (!p.pressing && crate::media::hover(s, p.x, p.y)) || moved;
     // An armed markup tool and Crop take the pointer for themselves: no link under it.
     let markup = crate::edit::markup::busy(s) || s.edit.cr.on;
     let Some(tab) = s.tab_mut() else { return };
@@ -299,6 +301,7 @@ pub fn follow(s: &mut App, x: f32, y: f32) -> bool {
         return false;
     }
     let Some(link) = s.tab_mut().and_then(|t| t.link_at(x, y)) else { return false };
+    let page = s.tab().filter(|t| t.view.layout.len() > 0).map_or(0, |t| t.view.layout.to_page(reader_core::Point::new(t.view.scroll[0] + x, t.view.scroll[1] + y)).0);
     match link.target {
         LinkTarget::Page { page, top } => {
             if s.trace {
@@ -307,9 +310,11 @@ pub fn follow(s: &mut App, x: f32, y: f32) -> bool {
             jump(s, |s| s.go_to_page(page, top));
         }
         LinkTarget::Uri(u) => crate::open_url::open(&u, s.trace),
-        // Media is activated by the media overlay (its own hit test), not by navigation; a
-        // GoTo3DView link has no viewport to drive until the 3D surface lands.
-        LinkTarget::Media(_) | LinkTarget::View3D { .. } => return false,
+        // A button or link carrying a rendition, movie, sound or RichMediaExecute action: the
+        // clip it names plays, pauses or stops (the click is the person's gesture).
+        LinkTarget::Media(action) => return crate::media::follow(s, page, &action),
+        // A GoTo3DView link has no viewport to drive until the 3D surface lands.
+        LinkTarget::View3D { .. } => return false,
     }
     true
 }

@@ -527,6 +527,8 @@ pub(crate) fn show(s: &mut App, i: usize) {
     let rows = tab.outline.len();
     s.edit.ol.selected = s.edit.ol.selected.filter(|i| *i < rows);
     s.edit.ol.renaming = s.edit.ol.renaming.filter(|i| *i < rows);
+    // The edit shows a new document: the old one's clips stop (their keys name it).
+    crate::media::replaced(&mut s.media, old.as_ref(), &doc);
     if let Some(old) = old {
         let (o, n) = (old.id(), doc.id());
         s.renderer.replace_doc(o, n, &pairs);
@@ -915,6 +917,7 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
     tab.damaged = None;
     let old = tab.doc.replace(doc.clone());
     crate::repair::check(tab);
+    crate::media::replaced(&mut s.media, old.as_ref(), &doc);
     if let Some(old) = old {
         let pairs: Vec<(usize, usize)> = (0..n).map(|p| (p, p)).collect();
         let (o, nid) = (old.id(), doc.id());

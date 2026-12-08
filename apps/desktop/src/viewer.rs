@@ -106,6 +106,12 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
     {
         e = e.child(crate::gpu::effect(id, i).key("gpu").absolute(0.0, 0.0).size(r.width(), r.height()));
     }
+    // A playing video's picture over its poster, and a card where the PDF has none: page
+    // content, so the page's flips and pinch carry them (only the focused pane draws them; a
+    // player's frames can show in one place at a time).
+    if focused && !grid {
+        e = crate::media::page_content(app, doc, i, z, (r.width(), r.height()), e);
+    }
     // Search hits, then the selection.
     for (n, h) in tab.search.hits_on(i).iter().enumerate() {
         let color = if tab.search.current == Some((i, n)) { ink().current } else { ink().hit };
@@ -228,9 +234,10 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
             if tab.view.selection.is_some_and(|sel| sel.is_empty()) {
                 tab.view.selection = None;
             }
-            // A click picks the annotation there (a highlight is pressed through to the text, so
-            // dragging on it selects), else follows a link.
-            if click && d.clicks <= 1 && (crate::edit::markup::click(s, p, [pt.x as f64, pt.y as f64]) || crate::nav::follow(s, d.x, d.y)) {
+            // A click on a video or sound plays it (before markup, which would pick its poster as
+            // an annotation); else it picks the annotation there (a highlight is pressed through
+            // to the text, so dragging on it selects), else follows a link.
+            if click && d.clicks <= 1 && (crate::media::click(s, p, [pt.x, pt.y]) || crate::edit::markup::click(s, p, [pt.x as f64, pt.y as f64]) || crate::nav::follow(s, d.x, d.y)) {
                 return;
             }
             offer_primary(s, tx);
@@ -363,10 +370,17 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // An agent's pill is the lowest, an overlay of its own (it leaves fading: `agents::view::pill`).
     let agent = crate::agents::view::pill(app, k, foot);
     let foot = if agent.is_some() { foot + crate::agents::view::H + 6.0 } else { foot };
+    // A sound playing: its capsule in the lane, the pills above it so none overlaps another;
+    // the floating panel in the pages' corner above them all.
+    let capsule = crate::media::capsule(app, k, foot);
+    let foot = foot + crate::media::capsule_room(app);
+    let panel = crate::media::panel(app, k, foot);
     // Under them, actions that failed, each in an error pill that stays until it's closed
     // (DESIGN.md: errors), then a scan's notice.
-    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::scan::notice(app, k)].into_iter().flatten().collect();
+    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::media::error_pill(app, k), crate::scan::notice(app, k)].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
+    over.extend(capsule);
+    over.extend(panel);
     // A notice about the document (repaired) under the top bar, as the phones' banner.
     over.extend(crate::repair::notice(app, k));
     over.extend(agent);
@@ -497,6 +511,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() { Cursor::Pointer } else { Cursor::Text },
         _ if app.panning.is_some() => Cursor::Grabbing,
         _ if v.nav.over_link.is_some() && app.space.is_none() && crate::edit::crop::cursor(app).is_none() => Cursor::Pointer,
+        _ if crate::media::hovering(app) && app.space.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
         _ => crate::edit::crop::cursor(app).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
     };
     body = body.cursor(cursor);
@@ -512,16 +527,22 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     // Pages coming into the view or leaving it pass under those that stay.
     let pages = v.with_flips(vis);
     let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
+    let mut media = Vec::new();
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
         world = world.child(page(app, tab, v, i, k, focused));
         // Notes, as markers of one size in every frame, whatever the zoom (the pages leave
-        // them out): over the page, not in it, so its scale doesn't stretch them.
+        // them out): over the page, not in it, so its scale doesn't stretch them. Media's
+        // controls the same, over every page (nothing for a page without media).
         if !l.arrange.grid()
             && !v.flip(i).is_some_and(|f| f.leaving)
             && let Some(doc) = &tab.doc
         {
             world = world.children(crate::edit::notes::layer(app, v, doc, i, k, focused));
+            crate::media::layer(app, v, doc, i, focused, &mut media);
         }
+    }
+    if !media.is_empty() {
+        world = world.child(el().key("media").absolute(0.0, 0.0).size(l.width, (l.height - v.origin_y).max(1.0)).children(media));
     }
     body = body.child(world);
     body

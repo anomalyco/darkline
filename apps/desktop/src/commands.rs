@@ -773,6 +773,15 @@ fn table() -> Vec<Command> {
         key(ImageViewer, msg::IMAGE_FIT, same("mod+0, 0"), crate::reading::images::fit).id_("image-fit"),
         key(ImageViewer, msg::IMAGE_SAVE, same("mod+s"), crate::reading::images::save).id_("image-save"),
         key(ImageViewer, msg::IMAGE_COPY, same("mod+c"), crate::reading::images::copy).id_("image-copy"),
+        // A video or sound playing, its keys while it has the keyboard (one Tab stop) or nothing
+        // does: Space plays or pauses, ← and → seek 5 s, M mutes, F fills the window; Esc is its
+        // layer's (`keymap::Layer::escape`). The pointer's controls are on its bar.
+        key(Media, msg::MEDIA_PLAY_OR_PAUSE, same("space"), crate::media::play_pause).when(crate::media::active).instead(&["next-screen-or-pan"]).listed().id_("media-play-pause"),
+        key(Media, msg::MEDIA_SEEK_BACK, same("left"), crate::media::seek_back).when(crate::media::active).instead(&["scroll-left", "grid-left"]).listed().id_("media-seek-back"),
+        key(Media, msg::MEDIA_SEEK_FORWARD, same("right"), crate::media::seek_forward).when(crate::media::active).instead(&["scroll-right", "grid-right"]).listed().id_("media-seek-forward"),
+        key(Media, msg::MEDIA_MUTE_OR_UNMUTE, same("m"), crate::media::toggle_mute).when(crate::media::active).listed().id_("media-mute"),
+        key(Media, msg::MEDIA_PLAY_FULL_SCREEN, same("f"), crate::media::toggle_full).when(crate::media::has_picture).listed().id_("media-full-screen"),
+        key(Media, msg::MEDIA_OPEN_FLOATING, Keys::NONE, crate::media::toggle_floating).when(crate::media::has_picture).listed().id_("media-floating"),
         key(Grid, msg::PAGE_ABOVE, same("up"), |s, _| crate::arrange::step(s, 0, -1)).instead(&["scroll-up"]).id_("grid-up"),
         key(Grid, msg::PAGE_BELOW, same("down"), |s, _| crate::arrange::step(s, 0, 1)).instead(&["scroll-down"]).id_("grid-down"),
         key(Grid, msg::PAGE_LEFT, same("left"), |s, _| crate::arrange::step(s, -1, 0)).instead(&["scroll-left"]).id_("grid-left"),

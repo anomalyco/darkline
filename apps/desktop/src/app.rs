@@ -177,6 +177,8 @@ pub struct App {
     /// The document and zoom the view's tiles are planned at, and since when (`tiles::sync` holds a
     /// page's new tiles back up to 150 ms of it).
     pub zoom_since: Option<(u64, u32, Instant)>,
+    /// The documents' videos and sounds: the playback machine's executor and its controls.
+    pub media: crate::media::Media,
 }
 
 /// How many recent files the empty window lists.
@@ -321,6 +323,7 @@ pub fn init() -> App {
         render_budget: RENDER_BUDGET,
         sharp_scale: None,
         zoom_since: None,
+        media: Default::default(),
         gpu: crate::gpu::Scenes::new(std::env::var_os(brand::env_var("TRACE")).is_some()),
         recent: Vec::new(),
         tool_ids: None,
@@ -494,6 +497,7 @@ pub fn setup(s: &mut App, waker: Waker) {
     crate::ocr::set_waker(waker.clone());
     crate::boot::set_waker(waker.clone());
     crate::updater::set_waker(waker.clone());
+    crate::media::setup(&mut s.media, waker.clone());
     crate::store::start();
     s.waker = Some(waker);
 }
@@ -573,6 +577,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::agents::poll(s, tx);
     changed |= crate::reading::poll(s, tx);
     changed |= crate::reading::images::poll(s, tx);
+    changed |= crate::media::poll(s, tx);
     #[cfg(windows)]
     {
         changed |= crate::ocr_models::news();
@@ -799,6 +804,8 @@ impl App {
                 }
                 let anchor: Vec<usize> = tab.view.restore.map(|r| r.page).into_iter().collect();
                 let sizes = Arc::new(doc.page_sizes_quick(&anchor).0);
+                // A document opened again in its tab (reloaded, repaired): the old one's clips stop.
+                crate::media::replaced(&mut self.media, tab.doc.as_ref(), &doc);
                 tab.doc = Some(doc);
                 // A document left in reading mode reopens in it (reading::poll, once it's shown).
                 tab.reading.resume = !tab.reading.on && self.reading_docs.contains(&tab.path);
@@ -923,6 +930,10 @@ impl App {
                 return;
             }
             let was = crate::split::shown(self);
+            // The tab going behind: its inline videos pause; a sound keeps playing.
+            if let Some(doc) = self.tabs.get(self.active).and_then(|t| t.doc.as_ref()).map(|d| d.id()) {
+                crate::media::hidden(&mut self.media, doc);
+            }
             self.active = i;
             crate::default_app::acted(self);
             if was {
@@ -954,6 +965,8 @@ impl App {
             self.recent.truncate(RECENT);
         }
         if let Some(doc) = &tab.doc {
+            // Its clips stop and their players go now, before the document does.
+            crate::media::closed(&mut self.media, doc.id());
             self.renderer.forget(doc.id());
             self.ocr.forget(doc.id());
             if let Some(gpu) = &self.gpu {

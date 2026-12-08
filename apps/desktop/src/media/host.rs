@@ -21,9 +21,10 @@
 //!   own timer.
 //!
 //! Nothing here performs a network request. A clip a document carries plays from its bytes; a
-//! clip on the web is never fetched (the consent dialog only names its host, so a later clip from
-//! the same host isn't asked about again). That is the policy stated plainly in the security
-//! model: document content never causes a request.
+//! clip on the web is never fetched: the consent dialog names its host, and "Open in browser"
+//! hands the link to the system's browser (a later clip from the same host goes there without
+//! asking again). That is the policy stated plainly in the security model: document content
+//! never causes a request.
 
 use super::backend::{ActiveClip, ClipBackend, ClipSource, ClipState, MediaFit};
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,17 +43,6 @@ pub struct Ask {
     pub uri: String,
     /// `open_url::display_host`'s punycode host, when the URI is one this app may ask about.
     pub host: Option<String>,
-}
-
-/// What a failed or refused clip says in its inline card. `key` is the clip it belongs to (the
-/// card sits under its rect); the words are the engine's own until the UI localizes what it can.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Notice {
-    pub key: MediaKey,
-    pub message: Arc<str>,
-    /// A clip this build doesn't play (a 3D model, a wrapper, the web) rather than one that
-    /// failed (a codec the system lacks, an output device that went away).
-    pub unsupported: bool,
 }
 
 /// One clip the host is driving: the machine's ticket (which fences stale answers) and the
@@ -83,11 +73,12 @@ pub struct MediaHost {
     /// The prompt a window shows, and the clips whose prompt it dismissed.
     ask: Option<Ask>,
     dismissed: HashSet<MediaKey>,
-    notice: Option<Notice>,
+    /// A remote clip the person agreed to open (now or earlier this session), for the window to
+    /// hand to the system's browser: never fetched here.
+    open: Option<String>,
     waker: Option<rune::Waker>,
     /// The earliest instant the machine asked to be woken at (`WakeAt`), in milliseconds.
     wake_at: Option<u64>,
-    revision: u64,
 }
 
 impl Default for MediaHost {
@@ -106,10 +97,9 @@ impl MediaHost {
             prepared: Arc::new(Mutex::new(Vec::new())),
             ask: None,
             dismissed: HashSet::new(),
-            notice: None,
+            open: None,
             waker: None,
             wake_at: None,
-            revision: 0,
         }
     }
 
@@ -159,10 +149,6 @@ impl MediaHost {
         self.playback.is_muted(key).unwrap_or(false)
     }
 
-    pub fn volume(&self, key: &MediaKey) -> f32 {
-        self.playback.volume(key).unwrap_or(1.0)
-    }
-
     /// The live player, for a view to draw its surface. `None` before `Opened`: the poster stays.
     pub fn clip(&self, key: &MediaKey) -> Option<&ActiveClip> {
         self.live.get(key).map(|live| &live.clip)
@@ -198,20 +184,10 @@ impl MediaHost {
         self.ask.as_ref()
     }
 
-    /// The last failure or refusal, for the clip's inline card.
-    pub fn notice(&self) -> Option<&Notice> {
-        self.notice.as_ref()
-    }
-
     /// The instant the machine wants to be woken at (an inline video's off-screen dwell), in
     /// milliseconds on the window's clock. The window arms one timer from it.
     pub fn next_wake(&self) -> Option<u64> {
         self.wake_at
-    }
-
-    /// Hosts a person accepted this session, for a diagnostics or settings view.
-    pub fn allowed_hosts(&self) -> &HashSet<String> {
-        &self.allowed_hosts
     }
 
     // ---- what the page and the person ask for --------------------------------
@@ -225,16 +201,13 @@ impl MediaHost {
     /// its host first if the clip is on the web.
     pub fn activate(&mut self, key: MediaKey) {
         self.dismissed.remove(&key);
-        if self.notice.as_ref().is_some_and(|n| n.key == key) {
-            self.notice = None;
-        }
         if let Some(Status::BlockedExternal { uri }) = self.playback.status(&key) {
             let host = crate::open_url::display_host(&uri);
-            // A host the person accepted this session is not asked about again; the machine
-            // still owns the per-clip consent bit.
+            // A host the person accepted this session is not asked about again: the clip goes
+            // to the browser as the first one from it did.
             if host.as_ref().is_some_and(|h| self.allowed_hosts.contains(h)) {
                 self.ask = None;
-                self.run(Event::ConfirmExternal { key });
+                self.open = Some(uri.to_string());
                 return;
             }
             self.ask = Some(Ask { key, uri: uri.to_string(), host });
@@ -269,16 +242,8 @@ impl MediaHost {
         }
     }
 
-    pub fn set_volume(&mut self, key: MediaKey, volume: f32) {
-        self.run(Event::SetVolume { key, volume });
-    }
-
     pub fn toggle_mute(&mut self, key: MediaKey) {
         self.run(Event::ToggleMute { key });
-    }
-
-    pub fn set_looping(&mut self, key: MediaKey, looping: bool) {
-        self.run(Event::SetLooping { key, looping });
     }
 
     pub fn set_window_mode(&mut self, key: MediaKey, window: WindowMode) {
@@ -290,21 +255,21 @@ impl MediaHost {
     pub fn close_clip(&mut self, key: MediaKey) {
         self.ask = None;
         self.dismissed.remove(&key);
-        if self.notice.as_ref().is_some_and(|n| n.key == key) {
-            self.notice = None;
-        }
         self.run(Event::Close { key });
     }
 
-    /// The person accepted the remote-media prompt: remember the host for this session and let
-    /// the machine prepare the clip.
-    pub fn confirm_external(&mut self, key: MediaKey) {
-        if let Some(ask) = self.ask.take()
-            && let Some(host) = ask.host
-        {
-            self.allowed_hosts.insert(host);
-        }
-        self.run(Event::ConfirmExternal { key });
+    /// The person accepted the remote-media prompt ("Open in browser"): the host is remembered
+    /// for this session and the URI handed back for the system's browser. The clip stays
+    /// blocked in the machine: this app never streams it.
+    pub fn open_external(&mut self, key: MediaKey) -> Option<String> {
+        let ask = self.ask.take().filter(|a| a.key == key)?;
+        self.allowed_hosts.insert(ask.host?);
+        Some(ask.uri)
+    }
+
+    /// A remote clip from a host accepted earlier this session, for the system's browser.
+    pub fn take_open(&mut self) -> Option<String> {
+        self.open.take()
     }
 
     /// The person closed the prompt: nothing is fetched, and it doesn't come back until the clip
@@ -430,7 +395,10 @@ impl MediaHost {
             return;
         }
         match prepared.result {
-            Ok(clip) => {
+            Ok(mut clip) => {
+                // Rune's video player starts muted; the machine's `Opened` only says so when the
+                // slot is muted, so the player takes the slot's own state here, before it plays.
+                clip.set_muted(self.is_muted(&prepared.key));
                 if let Some(waker) = &self.waker {
                     clip.set_waker(waker.clone());
                 }
@@ -472,16 +440,16 @@ impl MediaHost {
                 }
                 Effect::PromptExternalUrl { key, uri } => {
                     let host = crate::open_url::display_host(&uri);
-                    if !self.dismissed.contains(&key) {
+                    if host.as_ref().is_some_and(|h| self.allowed_hosts.contains(h)) {
+                        self.ask = None;
+                        self.open = Some(uri.to_string());
+                    } else if !self.dismissed.contains(&key) {
                         self.ask = Some(Ask { key, uri: uri.to_string(), host });
                     }
                 }
-                Effect::ShowUnsupported { key, reason } => {
-                    self.notice = Some(Notice { key, message: reason, unsupported: true });
-                }
-                Effect::ShowError { key, message } => {
-                    self.notice = Some(Notice { key, message, unsupported: false });
-                }
+                // The clip's own status says it (`Status::Unsupported`, `Status::Failed`), and its
+                // card reads it there: one card per clip, not the last one's alone.
+                Effect::ShowUnsupported { .. } | Effect::ShowError { .. } => {}
                 Effect::WakeAt { ms } => {
                     self.wake_at = Some(self.wake_at.map_or(ms, |at| at.min(ms)));
                 }

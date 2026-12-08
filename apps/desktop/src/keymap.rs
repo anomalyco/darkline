@@ -84,12 +84,14 @@ pub enum Scope {
     Selection,
     Tool,
     Reading,
+    /// A video or sound playing.
+    Media,
     Document,
     Global,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 9] = [Scope::Global, Scope::Document, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Field, Scope::Menu, Scope::Modal];
+    pub const ALL: [Scope; 10] = [Scope::Global, Scope::Document, Scope::Media, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Field, Scope::Menu, Scope::Modal];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -100,6 +102,7 @@ impl Scope {
             Scope::Selection => t::scope_selection(),
             Scope::Tool => t::scope_tool(),
             Scope::Reading => t::reading_mode(),
+            Scope::Media => t::scope_media(),
             Scope::Document => t::scope_document(),
             Scope::Global => t::scope_global(),
         }
@@ -141,6 +144,9 @@ pub enum Layer {
     Scan,
     ReadingNote,
     Reading,
+    /// A video or sound playing: its keys while focus is on it (one Tab stop) or nowhere, and
+    /// Esc wherever focus is while it has a window of its own.
+    Media,
     /// The page grid's arrows and Return, over the document's.
     Grid,
     Document,
@@ -150,11 +156,11 @@ pub enum Layer {
 /// The stack's order, top first. Pages selected and a text selection sit under the tools, so ⌫
 /// with a redaction tool takes back its mark rather than deleting the pages selected in the
 /// sidebar (the thumbnails with the keyboard on them come first).
-const ORDER: [Layer; 29] = {
+const ORDER: [Layer; 30] = {
     use Layer::*;
     [
         Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Customize, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Picked, Thumbnails, Outline, Crop, Sign, Markup, SplitChooser, Scan,
-        PagesSelected, TextSelection, ReadingNote, Reading, Grid, Document, Global,
+        PagesSelected, TextSelection, ReadingNote, Reading, Media, Grid, Document, Global,
     ]
 };
 
@@ -179,6 +185,7 @@ impl Layer {
             OutlinePreview | Picked | Thumbnails | Outline | PagesSelected | TextSelection => Scope::Selection,
             Crop | Sign | Markup | SplitChooser | Scan => Scope::Tool,
             ReadingNote | Reading => Scope::Reading,
+            Media => Scope::Media,
             Grid | Document => Scope::Document,
             Global => Scope::Global,
         }
@@ -205,6 +212,7 @@ impl Layer {
             // (a focused control keeps the menu key for its own menu).
             TextSelection => &["document"],
             Reading | ReadingNote => &["reading"],
+            Media => &crate::media::REGIONS,
             _ => &[],
         }
     }
@@ -247,6 +255,7 @@ impl Layer {
                     || s.recovery.result.is_some()
                     || s.about.open
                     || s.export.open.is_some()
+                    || crate::media::asking(s)
                     || crate::edit::dialog_open(s)
             }
             ShortcutList => crate::settings::on_shortcuts(s),
@@ -270,6 +279,7 @@ impl Layer {
             Scan => crate::scan::shown(s),
             ReadingNote => crate::reading::active(s) && tab.is_some_and(|t| t.reading.note.is_some()),
             Reading => crate::reading::active(s),
+            Media => crate::media::keys_open(s, tx),
             Grid => crate::arrange::grid(s),
             Document => tab.is_some_and(|t| t.doc.is_some()),
             Global => true,
@@ -330,9 +340,12 @@ impl Layer {
                 }
             }
             Reading => crate::nav::jump(s, crate::reading::to_page),
+            // Full screen goes back, then the panel goes back on the page, then the clip stops
+            // and its poster and focus come back; nothing of the media's open, Esc goes on.
+            Media if crate::media::escape(s, tx) => {}
             // With nothing else to close, Esc stops the agent at work (as ⌘. does).
             Global if crate::agents::working(s) => crate::agents::stop(s),
-            Recording | ShortcutList | Thumbnails | Outline | Grid | Document | Global => return Esc::Next,
+            Recording | ShortcutList | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,
         }
         Esc::Done
     }

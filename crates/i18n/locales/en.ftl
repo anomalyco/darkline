@@ -3163,6 +3163,89 @@ mobile-reduce-replace-button = Replace “{ $name }”
 mobile-reduce-size-mb = { $size } MB
 # Both apps, the Reduce file size sheet: a size in binary kilobytes (as the desktop's size-kb).
 mobile-reduce-size-kb = { $size } KB
+## Video and sound on the pages: the play pill, the transport bar, the audio capsule, full screen, the question before a clip on the web opens, and what a clip that won’t play says.
+
+# Settings ▸ Keyboard shortcuts: the group of keys that work while a video or sound on a page plays.
+scope-media = Video and sound
+# A video or sound on a page: its play button (its tooltip, and what the screen reader says).
+media-play = Play
+# A video or sound playing: its pause button.
+media-pause = Pause
+# The play button once a video or sound has played to its end.
+media-play-again = Play again
+# The play pill beside a video or sound on a page; $title is its name from the PDF (or the word for video or sound).
+media-play-named = Play { $title }
+# A video on a page that has no name of its own; also the kind on its card.
+media-video = Video
+# A sound on a page that has no name of its own; also the kind on its card.
+media-sound = Sound
+# What the screen reader calls a video on a page; $title is its name.
+media-video-named = Video: { $title }
+# What the screen reader calls a sound on a page; $title is its name.
+media-sound-named = Sound: { $title }
+# Turns a playing video’s or sound’s sound off.
+media-mute = Mute
+# Turns a playing video’s or sound’s sound back on.
+media-unmute = Unmute
+# The transport bar’s scrub (where the video or sound is), as the screen reader names it.
+media-position = Playback position
+# The transport bar’s time: where it is and how long it is ($time and $length like 0:12 and 1:45, left to right).
+media-time = { $time } / { $length }
+# What the screen reader says of the scrub: 0:12 of 1:45.
+media-time-said = { $time } of { $length }
+# Shows a playing video over the whole window.
+media-enter-full-screen = Enter full screen
+# Back from full screen to where the video was.
+media-leave-full-screen = Leave full screen
+# Moves a playing video off its page into a small panel over the pages; also the command.
+media-open-floating = Open in a floating window
+# Puts the video in the floating panel back on its page.
+media-put-back = Put back on the page
+# Stops a video or sound and closes its controls; the picture on the page comes back.
+media-close-player = Close the player
+# Under a video on a page that couldn’t be played.
+media-cant-play = Couldn’t play this video
+# Under a sound on a page that couldn’t be played.
+media-cant-play-sound = Couldn’t play this sound
+# Under media-cant-play and media-cant-play-sound: why.
+media-cant-play-about = This system has no player for this kind of file.
+# Under a video or sound this app doesn’t play (a kind it doesn’t know, a damaged clip).
+media-unsupported = This kind of media isn’t supported
+# Under a video made with Flash.
+media-flash = This video uses Flash, which isn’t supported
+# Under media-flash: what to do.
+media-flash-about = Flash stopped playing in 2020. Ask for a version of this file without it.
+# Under a video or sound that’s a separate file the document only names.
+media-file-outside = This media is stored outside the document
+# Under media-file-outside: why it isn’t played.
+media-file-outside-about = The document only names its file, and this app doesn’t open files a document names.
+# Under a video or sound whose web address this app refuses (a user name in it, or not a web link).
+media-refused = This media links somewhere this app won’t open
+# Saves a video or sound kept in the document as a file of its own.
+media-save = Save media…
+# An error pill: saving a video or sound as a file failed.
+media-save-failed = Couldn’t save the media
+# The suggested name of a saved video or sound that has none of its own (the extension is added): one lowercase word.
+media-file-name = media
+# A dialog asked before a video or sound the document links to on the web is opened in the browser.
+media-ask-title = Open remote media?
+# Under media-ask-title; $host is the web address’s host, in full (example.com).
+media-ask-body = This document links to media at { $host }.
+# Under media-ask-body when the address starts with http:// rather than https://.
+media-ask-unencrypted = The link isn’t encrypted: others on the network could see or change what it opens.
+# The dialog’s button that opens the link in the browser.
+media-open-in-browser = Open in browser
+# Command (Settings ▸ Keyboard shortcuts, the palette): plays or pauses the video or sound playing.
+media-play-or-pause = Play or pause
+# Command: 5 seconds back in the video or sound playing.
+media-seek-back = Seek back 5 seconds
+# Command: 5 seconds on in the video or sound playing.
+media-seek-forward = Seek forward 5 seconds
+# Command: turns the sound of the video or sound playing off, or back on.
+media-mute-or-unmute = Mute or unmute
+# Command: shows the video playing over the whole window, or back.
+media-play-full-screen = Play full screen
+
 # Both apps, a video or sound on a page: its play button, and TalkBack's and VoiceOver's name for the badge over it.
 mobile-media-play = Play
 # Both apps, a video or sound playing: its pause button.
