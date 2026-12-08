@@ -358,7 +358,8 @@ pub fn resolve(spec: &FileSpec, current_doc_dir: Option<&Path>) -> Resolution {
 /// handle positioned at the start. The caller still bounds the file's size and pages.
 pub fn verify_pdf_file(path: &Path) -> Result<std::fs::File, Refusal> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).map_err(|_| Refusal::Unreadable)?;
+    // Windows won't open a folder as a file at all; say what it is rather than "unreadable".
+    let mut file = std::fs::File::open(path).map_err(|_| if path.is_dir() { Refusal::Folder } else { Refusal::Unreadable })?;
     let meta = file.metadata().map_err(|_| Refusal::Unreadable)?;
     if !meta.is_file() {
         return Err(Refusal::Folder);
