@@ -64,6 +64,17 @@
 //!     external fun linksItems(links: Long): ByteBuffer        // ReaderLink
 //!     external fun linksStrings(links: Long): ByteBuffer
 //!     external fun linksFree(links: Long)
+//!     // Page transitions and presentation (src/presentation.rs): pagePresentation is a copy
+//!     // (PAGE_PRESENTATION bytes), and a plan is a handle sampled into a frame copy.
+//!     // resolveRemoteDest fills outPage/outTop (NaN: the page's top) and returns a status
+//!     external fun pagePresentation(doc: Long, page: Int): ByteArray?
+//!     external fun resolveRemoteDest(doc: Long, page: Int, top: Float, destName: String?, outPage: IntArray, outTop: FloatArray): Int
+//!     external fun transitionPlanNew(spec: ByteArray, reducedMotion: Boolean, fromPage: Int, toPage: Int, stageW: Float, stageH: Float, oldRect: FloatArray, newRect: FloatArray): Long
+//!     external fun transitionPlanDurationMs(plan: Long): Long
+//!     external fun transitionPlanHasMask(plan: Long): Boolean
+//!     external fun transitionPlanSample(plan: Long, t: Float): ByteArray?   // TRANSITION_FRAME
+//!     external fun transitionPlanApplyMaskDelta(plan: Long, dst: ByteBuffer, newPixels: ByteBuffer, width: Int, height: Int, prevT: Float, nextT: Float): Int
+//!     external fun transitionPlanFree(plan: Long)
 //!     // Layers (src/layers.rs): layersOpen fills state with [count, hasLayers, isDefault, generation]
 //!     external fun documentHasLayers(doc: Long): Boolean
 //!     external fun documentLayerGeneration(doc: Long): Long
@@ -233,6 +244,7 @@ use crate::*;
 
 mod layers;
 mod model3d;
+mod presentation;
 
 use jni_sys::{JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jbyteArray, jclass, jfloat, jfloatArray, jint, jintArray, jlong, jlongArray, jobject, jobjectArray, jstring};
 use std::cell::Cell;
@@ -2359,6 +2371,14 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"linksItems", c"(J)Ljava/nio/ByteBuffer;", links_items as *mut c_void),
             method(c"linksStrings", c"(J)Ljava/nio/ByteBuffer;", links_strings as *mut c_void),
             method(c"linksFree", c"(J)V", links_free as *mut c_void),
+            method(c"pagePresentation", c"(JI)[B", presentation::page_presentation as *mut c_void),
+            method(c"resolveRemoteDest", c"(JIFLjava/lang/String;[I[F)I", presentation::resolve_remote_dest as *mut c_void),
+            method(c"transitionPlanNew", c"([BZIIFF[F[F)J", presentation::transition_plan_new as *mut c_void),
+            method(c"transitionPlanDurationMs", c"(J)J", presentation::transition_plan_duration_ms as *mut c_void),
+            method(c"transitionPlanHasMask", c"(J)Z", presentation::transition_plan_has_mask as *mut c_void),
+            method(c"transitionPlanSample", c"(JF)[B", presentation::transition_plan_sample as *mut c_void),
+            method(c"transitionPlanApplyMaskDelta", c"(JLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;IIFF)I", presentation::transition_plan_apply_mask_delta as *mut c_void),
+            method(c"transitionPlanFree", c"(J)V", presentation::transition_plan_free as *mut c_void),
             method(c"documentHasLayers", c"(J)Z", layers::document_has_layers as *mut c_void),
             method(c"documentLayerGeneration", c"(J)J", layers::document_layer_generation as *mut c_void),
             method(c"layersOpen", c"(J[J)J", layers::layers_open as *mut c_void),

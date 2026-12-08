@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 42
+    const val ABI = 43
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -84,7 +84,7 @@ object Native {
      * [exactPages]; ask again with the flag from a worker.
      */
     external fun pageSizes(doc: Long, flags: Int, exactPages: IntArray?, sizes: FloatArray): Int
-    /** How the file asks to be laid out: READER_HINT_TWO_PAGES 1, COVER_ALONE 2, RIGHT_TO_LEFT 4. */
+    /** How the file asks to be laid out: READER_HINT_TWO_PAGES 1, COVER_ALONE 2, RIGHT_TO_LEFT 4, FULL_SCREEN 8. */
     external fun pageHints(doc: Long): Int
     external fun cancelNew(): Long
     external fun cancel(cancel: Long)
@@ -119,6 +119,72 @@ object Native {
     external fun linksStrings(links: Long): ByteBuffer
     external fun linksFree(links: Long)
 
+    // Page transitions and presentation (crates/ffi/src/presentation.rs): a page's /Trans and
+    // /Dur, a remote destination resolved against the target document, and a plan sampled per
+    // frame. pagePresentation is a copy (PAGE_PRESENTATION bytes), transitionPlanSample a
+    // TRANSITION_FRAME copy; a plan is a handle, freed with transitionPlanFree.
+    /** [pageHints]' full-screen bit (READER_HINT_FULL_SCREEN). */
+    const val HINT_FULL_SCREEN = 8
+    /** [linksItems]' kinds for a viewer command and a place in another file. */
+    const val LINK_NAMED = 4
+    const val LINK_GOTOR = 5
+    /** A named action's command ([Link.named]'s code). */
+    const val NAMED_CUSTOM = 0
+    const val NAMED_NEXT_PAGE = 1
+    const val NAMED_PREV_PAGE = 2
+    const val NAMED_FIRST_PAGE = 3
+    const val NAMED_LAST_PAGE = 4
+    const val NAMED_PRINT = 5
+    const val NAMED_GO_BACK = 6
+    const val NAMED_GO_FORWARD = 7
+    /** A GoToR link's flags ([Link.remote]). */
+    const val GOTOR_FLAG_BLOCKED = 1
+    const val GOTOR_FLAG_NEW_WINDOW = 2
+    const val GOTOR_FLAG_SAME_WINDOW = 4
+    const val GOTOR_FLAG_HAS_DEST_NAME = 8
+    /** A transition's styles (READER_TRANS_*). */
+    const val TRANS_REPLACE = 0
+    const val TRANS_SPLIT = 1
+    const val TRANS_BLINDS = 2
+    const val TRANS_BOX = 3
+    const val TRANS_WIPE = 4
+    const val TRANS_DISSOLVE = 5
+    const val TRANS_GLITTER = 6
+    const val TRANS_FLY = 7
+    const val TRANS_PUSH = 8
+    const val TRANS_COVER = 9
+    const val TRANS_UNCOVER = 10
+    const val TRANS_FADE = 11
+    /** A transition's /Dm and /M (READER_TRANS_DIM_*/MOTION_*). */
+    const val TRANS_DIM_H = 0
+    const val TRANS_DIM_V = 1
+    const val TRANS_MOTION_IN = 0
+    const val TRANS_MOTION_OUT = 1
+    /** A layer's reveal mask (READER_TRANS_MASK_*). */
+    const val TRANS_MASK_NONE = 0
+    const val TRANS_MASK_DISSOLVE = 1
+    const val TRANS_MASK_GLITTER = 2
+    const val TRANS_MASK_DIAGONAL_WIPE = 3
+    /** A layer's page (READER_LAYER_*). */
+    const val LAYER_OLD = 0
+    const val LAYER_NEW = 1
+    /** sizeof(ReaderPagePresentation), ReaderTransitionLayer, ReaderTransitionFrame. */
+    const val PAGE_PRESENTATION = 40
+    const val TRANSITION_LAYER = 304
+    const val TRANSITION_FRAME = 616
+    /** Page [page]'s /Trans and /Dur (PAGE_PRESENTATION bytes), or null ([lastStatus]). */
+    external fun pagePresentation(doc: Long, page: Int): ByteArray?
+    /** A GoToR destination against the document: the status, then [outPage] and [outTop] (NaN: the page's top). */
+    external fun resolveRemoteDest(doc: Long, page: Int, top: Float, destName: String?, outPage: IntArray, outTop: FloatArray): Int
+    /** A plan from a page's presentation bytes (PAGE_PRESENTATION); free it with [transitionPlanFree]. */
+    external fun transitionPlanNew(spec: ByteArray, reducedMotion: Boolean, fromPage: Int, toPage: Int, stageW: Float, stageH: Float, oldRect: FloatArray, newRect: FloatArray): Long
+    external fun transitionPlanDurationMs(plan: Long): Long
+    external fun transitionPlanHasMask(plan: Long): Boolean
+    /** The frame at progress [t] (TRANSITION_FRAME bytes), or null ([lastStatus]). */
+    external fun transitionPlanSample(plan: Long, t: Float): ByteArray?
+    /** Paint the cells a mask reveals in (prevT, nextT] from [newPixels] into [dst]: both direct RGBA8. */
+    external fun transitionPlanApplyMaskDelta(plan: Long, dst: ByteBuffer, newPixels: ByteBuffer, width: Int, height: Int, prevT: Float, nextT: Float): Int
+    external fun transitionPlanFree(plan: Long)
     // Layers (crates/ffi/src/layers.rs): the panel's rows and the state they were read with.
     /** [layersItems]' flags (READER_LAYER_FLAG_*). */
     const val LAYER_FLAG_LABEL = 1

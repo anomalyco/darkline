@@ -145,7 +145,7 @@ unsafe fn links_of(d: *const ReaderDocument, page: u32) -> Vec<(ReaderLink, Stri
 
 #[test]
 fn the_layer_records_are_the_layout_the_apps_read() {
-    assert_eq!(READER_ABI_VERSION, 42);
+    assert_eq!(READER_ABI_VERSION, 43);
     assert_eq!(std::mem::size_of::<ReaderLayerState>(), 16);
     assert_eq!(std::mem::align_of::<ReaderLayerState>(), 8);
     assert_eq!(std::mem::offset_of!(ReaderLayerState, count), 0);

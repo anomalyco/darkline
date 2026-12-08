@@ -203,28 +203,73 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
             val strings = bytes(Native.linksStrings(l))
             List(items.capacity() / LINK) { i ->
                 val b = i * LINK
-                val uriLen = items.getInt(b + 28)
-                val viewLen = items.getInt(b + 52)
                 val kind = items.getInt(b + 32)
+                val flags = items.getInt(b + 56)
                 // A layers link's action is JSON where a URI sits; its page is >= 0 only when
                 // the action chains to a /Next GoTo (otherwise -1 so tapping toggles layers in place).
-                val text = if (uriLen > 0) String(strings, items.getInt(b + 24), uriLen, Charsets.UTF_8) else null
+                fun text(offset: Int, len: Int) = if (len > 0) String(strings, items.getInt(b + offset), len, Charsets.UTF_8) else null
+                val uriText = text(24, items.getInt(b + 28))
+                val viewText = text(48, items.getInt(b + 52))
+                val hintText = text(60, items.getInt(b + 64))
+                val y = items.getFloat(b + 20)
                 Link(
                     items.getFloat(b), items.getFloat(b + 4), items.getFloat(b + 8), items.getFloat(b + 12),
                     items.getInt(b + 16),
-                    items.getFloat(b + 20).let { if (it.isNaN()) 0f else it },
-                    if (kind == Link.SET_OCG_STATE) null else text,
+                    if (y.isNaN()) 0f else y,
+                    // Only a URI link carries a URI; a layers action, a named command and another
+                    // file's name sit in their own fields so no tap opens them as a site.
+                    if (kind == Link.URI) uriText else null,
                     kind = kind,
                     annot = items.getInt(b + 36),
                     viewKind = items.getInt(b + 40),
                     viewIndex = items.getInt(b + 44),
-                    view = if (viewLen > 0) String(strings, items.getInt(b + 48), viewLen, Charsets.UTF_8) else null,
-                    ocgActionJson = if (kind == Link.SET_OCG_STATE) text else null,
+                    view = viewText,
+                    ocgActionJson = if (kind == Link.SET_OCG_STATE) uriText else null,
+                    named = if (kind == Link.NAMED) NamedAction(items.getInt(b + 40), viewText.orEmpty()) else null,
+                    remote = if (kind == Link.GOTOR) GoToRTarget(
+                        file = uriText.orEmpty(),
+                        hint = hintText.orEmpty(),
+                        blocked = flags and Native.GOTOR_FLAG_BLOCKED != 0,
+                        newWindow = flags and Native.GOTOR_FLAG_NEW_WINDOW != 0,
+                        destName = if (flags and Native.GOTOR_FLAG_HAS_DEST_NAME != 0) viewText else null,
+                        destPage = items.getInt(b + 16),
+                        destTop = y,
+                    ) else null,
                 )
             }
         } finally {
             Native.linksFree(l)
         }
+    }
+
+    /** Whether the catalog asks to open in presentation mode (`/PageMode /FullScreen`). */
+    val isFullScreen: Boolean get() = pageHints() and HINT_FULL_SCREEN != 0
+
+    /**
+     * [page]'s `/Trans` and `/Dur`, or null when the core can't read it. The transition plays on
+     * arrival; [PagePresentation.duration] is the `/Dur` hold in seconds (null: no auto-advance).
+     */
+    fun pagePresentation(page: Int): PagePresentation? = use(null) { h ->
+        val b = Native.pagePresentation(h, page) ?: return@use null
+        if (b.size < Native.PAGE_PRESENTATION) return@use null
+        val buf = ByteBuffer.wrap(b).order(ByteOrder.nativeOrder())
+        val transition = if (buf.getInt(0) != 0) PageTransition(
+            style = buf.getInt(4), duration = buf.getFloat(8), dimension = buf.getInt(12), motion = buf.getInt(16),
+            direction = buf.getInt(20), scale = buf.getFloat(24), opaque = buf.getInt(28) != 0,
+        ) else null
+        PagePresentation(transition, if (buf.getInt(32) != 0) buf.getFloat(36) else null)
+    }
+
+    /**
+     * Resolve a `/GoToR` destination against this (target) document: [destName] (null: none) is a
+     * named destination in it, else [page] (0-based) and [top] (NaN: the page's top) are used. Null
+     * when the destination names no page; [PagePlace.top] is NaN when it names none.
+     */
+    fun resolveRemoteDest(page: Int, top: Float = Float.NaN, destName: String? = null): PagePlace? = use(null) { h ->
+        val outPage = IntArray(1)
+        val outTop = FloatArray(1)
+        if (Native.resolveRemoteDest(h, page, top, destName?.takeIf { it.isNotEmpty() }, outPage, outTop) != OK) return@use null
+        PagePlace(outPage[0], outTop[0])
     }
 
     /**
@@ -472,7 +517,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         private const val SPAN = 28 // first, count, bbox, rtl
         private const val HIT = 20 // page, start, end, first_rect, rect_count
         private const val OUTLINE_ITEM = 32 // title_offset, title_len, page, top, depth, open, action_offset, action_len
-        private const val LINK = 56 // rect, page, top, uri_offset, uri_len, kind, annot, view_kind, view_index, view_offset, view_len
+        private const val LINK = 68 // rect, page, top, uri_offset, uri_len, kind, annot, view_kind, view_index, view_offset, view_len, flags, hint_offset, hint_len
 
         /** Loads the core's library (its JNI_OnLoad registers the natives): off the main thread, early, so the first open doesn't wait for it. */
         fun preload() {
@@ -529,6 +574,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         const val HINT_TWO_PAGES = 1
         const val HINT_COVER_ALONE = 2
         const val HINT_RIGHT_TO_LEFT = 4
+        const val HINT_FULL_SCREEN = 8
 
         /** A document handle the core made (an edit session's document as edited), or null for 0. */
         internal fun adopt(handle: Long): Document? = if (handle == 0L) null else opened(handle, 0)

@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 42
+#define READER_ABI_VERSION 43
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -112,6 +112,11 @@
  * on the right.
  */
 #define READER_HINT_RIGHT_TO_LEFT 4
+
+/**
+ * The catalog asks to open in presentation mode (`/PageMode /FullScreen`).
+ */
+#define READER_HINT_FULL_SCREEN 8
 
 /**
  * reader_page_sizes: read every page's size (a long document: from a worker), not the quick
@@ -179,6 +184,49 @@
 #define READER_LINK_GOTO_3D 2
 
 #define READER_LINK_SET_OCG_STATE 3
+
+/**
+ * A viewer command (`/S /Named`): `view_kind` is READER_NAMED_*, and its `/N` name is in the
+ * links' strings (the name a CUSTOM command carries).
+ */
+#define READER_LINK_NAMED 4
+
+/**
+ * A place in another file (`/S /GoToR`): the file's display name in `uri_offset`/`uri_len`, its
+ * relative hint in `hint_offset`/`hint_len`, READER_GOTOR_FLAG_* in `flags`, and the destination in
+ * `page`/`top` or (when it names one) in the links' strings for reader_resolve_remote_dest.
+ */
+#define READER_LINK_GOTOR 5
+
+/**
+ * A named action's command (a READER_LINK_NAMED link's `view_kind`).
+ */
+#define READER_NAMED_CUSTOM 0
+
+#define READER_NAMED_NEXT_PAGE 1
+
+#define READER_NAMED_PREV_PAGE 2
+
+#define READER_NAMED_FIRST_PAGE 3
+
+#define READER_NAMED_LAST_PAGE 4
+
+#define READER_NAMED_PRINT 5
+
+#define READER_NAMED_GO_BACK 6
+
+#define READER_NAMED_GO_FORWARD 7
+
+/**
+ * What a `GoToR` link's `flags` says.
+ */
+#define READER_GOTOR_FLAG_BLOCKED 1
+
+#define READER_GOTOR_FLAG_NEW_WINDOW 2
+
+#define READER_GOTOR_FLAG_SAME_WINDOW 4
+
+#define READER_GOTOR_FLAG_HAS_DEST_NAME 8
 
 /**
  * The view a `GoTo3DView` link selects (`ReaderLink.view_kind`): the action's `/V`, as
@@ -891,6 +939,74 @@
 #define READER_3D_AXIS_Z 2
 
 /**
+ * A `/Trans` split, blinds or box: horizontal lines or slats (`/Dm /H`, the default).
+ */
+#define READER_TRANS_DIM_H 0
+
+/**
+ * Vertical (`/Dm /V`).
+ */
+#define READER_TRANS_DIM_V 1
+
+/**
+ * Inward, from the edges (`/M /I`, the default).
+ */
+#define READER_TRANS_MOTION_IN 0
+
+/**
+ * Outward, from the centre (`/M /O`).
+ */
+#define READER_TRANS_MOTION_OUT 1
+
+/**
+ * No reveal mask (every style but Dissolve, Glitter and the 315° Wipe).
+ */
+#define READER_TRANS_MASK_NONE 0
+
+#define READER_TRANS_MASK_DISSOLVE 1
+
+#define READER_TRANS_MASK_GLITTER 2
+
+#define READER_TRANS_MASK_DIAGONAL_WIPE 3
+
+/**
+ * The layer draws the page being left.
+ */
+#define READER_LAYER_OLD 0
+
+/**
+ * The layer draws the page being arrived at.
+ */
+#define READER_LAYER_NEW 1
+
+/**
+ * `Replace` (`/R`): the default, a cut. `/D` is ignored.
+ */
+#define READER_TRANS_REPLACE 0
+
+#define READER_TRANS_SPLIT 1
+
+#define READER_TRANS_BLINDS 2
+
+#define READER_TRANS_BOX 3
+
+#define READER_TRANS_WIPE 4
+
+#define READER_TRANS_DISSOLVE 5
+
+#define READER_TRANS_GLITTER 6
+
+#define READER_TRANS_FLY 7
+
+#define READER_TRANS_PUSH 8
+
+#define READER_TRANS_COVER 9
+
+#define READER_TRANS_UNCOVER 10
+
+#define READER_TRANS_FADE 11
+
+/**
  * A page's colour mode: each page as it needs (colour where it has coloured ink, grey, or black
  * and white).
  */
@@ -1144,6 +1260,12 @@ typedef struct ReaderTextBlocks ReaderTextBlocks;
 typedef struct ReaderTextBox ReaderTextBox;
 
 /**
+ * A transition fixed for one page pair and stage. Opaque: immutable once made, sampled per
+ * frame, freed with reader_transition_plan_free.
+ */
+typedef struct ReaderTransitionPlan ReaderTransitionPlan;
+
+/**
  * What reading the file needed repairing: the kind (READER_REPAIR_*) and how much (objects found
  * by scanning, streams, object streams; 1 for a page tree found by searching the file, else 0).
  */
@@ -1267,6 +1389,9 @@ typedef struct ReaderNoteMarker {
  * A link: its area and what it targets (`kind`, READER_LINK_*), as the file gives it; callers
  * decide what they open. A 3D link names the annotation's page and place in `/Annots` and the
  * view to apply; its view name, for READER_LINK_3D_VIEW_NAME, is UTF-8 into the links' strings.
+ * A named link's command is in `view_kind` (READER_NAMED_*), its `/N` name in the strings; a
+ * `GoToR` link's file is in `uri_offset`/`uri_len`, its relative hint in `hint_offset`/`hint_len`,
+ * and its destination in `page`/`top` or, when it names one, in the strings.
  */
 typedef struct ReaderLink {
   struct ReaderRect rect;
@@ -1275,7 +1400,7 @@ typedef struct ReaderLink {
   uint32_t uri_offset;
   uint32_t uri_len;
   /**
-   * READER_LINK_GOTO, _URI, _GOTO_3D or _SET_OCG_STATE.
+   * READER_LINK_GOTO, _URI, _GOTO_3D, _SET_OCG_STATE, _NAMED or _GOTOR.
    */
   uint32_t kind;
   /**
@@ -1291,10 +1416,20 @@ typedef struct ReaderLink {
    */
   uint32_t view_index;
   /**
-   * A 3D target's view name, UTF-8 into the links' strings.
+   * A 3D target's view name, a named action's `/N` name, a `GoToR` destination's name or (with
+   * `READER_LINK_NAMED`) the command's name as the file writes it: UTF-8 into the links' strings.
    */
   uint32_t view_offset;
   uint32_t view_len;
+  /**
+   * READER_GOTOR_FLAG_* (0 for every other kind).
+   */
+  uint32_t flags;
+  /**
+   * A `GoToR` file's relative hint, UTF-8 into the links' strings (0 when it has none).
+   */
+  uint32_t hint_offset;
+  uint32_t hint_len;
 } ReaderLink;
 
 /**
@@ -2179,6 +2314,113 @@ typedef struct Reader3DRenderStats {
    */
   uint64_t hash;
 } Reader3DRenderStats;
+
+/**
+ * One page's `/Trans` and `/Dur`, as presentation plays them.
+ */
+typedef struct ReaderPagePresentation {
+  /**
+   * 1 when the page has a `/Trans` (0: a cut, and every other field is empty).
+   */
+  uint32_t has_transition;
+  /**
+   * READER_TRANS_*.
+   */
+  uint32_t style;
+  /**
+   * The effect's seconds: `/D` clamped to what may play, 0 for Replace.
+   */
+  float duration;
+  /**
+   * READER_TRANS_DIM_*.
+   */
+  uint32_t dimension;
+  /**
+   * READER_TRANS_MOTION_*.
+   */
+  uint32_t motion;
+  /**
+   * `/Di` in degrees (0, 90, 180, 270, 315), or -1 for `/None`.
+   */
+  int32_t direction;
+  /**
+   * `/SS`, Fly's start or end scale.
+   */
+  float scale;
+  /**
+   * 1 when `/B`, Fly's opaque patch, is set.
+   */
+  uint32_t opaque;
+  /**
+   * 1 when the page has a usable `/Dur` (a present 0 is a real hold).
+   */
+  uint32_t has_duration;
+  /**
+   * `/Dur`, seconds, capped at a day (0 when absent).
+   */
+  float page_duration;
+} ReaderPagePresentation;
+
+/**
+ * One page layer of a transition frame: which texture, where it goes, and how much of it shows.
+ */
+typedef struct ReaderTransitionLayer {
+  /**
+   * 1 when this layer is drawn (0: nothing there).
+   */
+  uint32_t present;
+  /**
+   * READER_LAYER_OLD or READER_LAYER_NEW.
+   */
+  uint32_t source;
+  /**
+   * Its rectangle in stage space (points, origin top-left, y down).
+   */
+  float x;
+  float y;
+  float w;
+  float h;
+  /**
+   * Stage points to translate it by.
+   */
+  float offset_x;
+  float offset_y;
+  /**
+   * Scale about the rectangle's centre.
+   */
+  float scale;
+  /**
+   * 0..=1; the new page fades in over the old one.
+   */
+  float opacity;
+  /**
+   * READER_TRANS_MASK_*.
+   */
+  uint32_t mask;
+  /**
+   * Clips in use, 0..=16; the rest of clips is zero.
+   */
+  uint32_t clip_count;
+  /**
+   * Stage-space clips, [16].
+   */
+  struct ReaderRect clips[16];
+} ReaderTransitionLayer;
+
+/**
+ * The frame at one progress: at most two layers, the new page over the old one.
+ */
+typedef struct ReaderTransitionFrame {
+  struct ReaderTransitionLayer layers[2];
+  /**
+   * `t`, clamped to 0..=1.
+   */
+  float progress;
+  /**
+   * 1 once the new page is the only one shown.
+   */
+  uint32_t done;
+} ReaderTransitionFrame;
 
 /**
  * A page of a scan.
@@ -4165,6 +4407,78 @@ enum ReaderStatus reader_3d_render_software(const struct Reader3DScene *scene,
                                             size_t capacity,
                                             const struct ReaderCancel *cancel,
                                             struct Reader3DRenderStats *out_stats);
+
+/**
+ * Page `page`'s `/Trans` and `/Dur` into `out_presentation`. A page without either leaves the
+ * record empty; a page past the end is READER_STATUS_PAGE_OUT_OF_RANGE.
+ */
+enum ReaderStatus reader_page_presentation(const struct ReaderDocument *document,
+                                           uint32_t page,
+                                           struct ReaderPagePresentation *out_presentation);
+
+/**
+ * Resolve a `/GoToR` destination against this (target) document: `dest_name` (null: none) is a
+ * named destination in it, else page `page` (0-based) and `top` (NaN: the page's top) are used.
+ * `out_page` (0-based) and `out_top` (NaN when the destination names none) say where to land;
+ * READER_STATUS_INVALID_ARGUMENT when the destination names no page it has.
+ */
+enum ReaderStatus reader_resolve_remote_dest(const struct ReaderDocument *document,
+                                             int32_t page,
+                                             float top,
+                                             const char *dest_name,
+                                             uint32_t *out_page,
+                                             float *out_top);
+
+/**
+ * A transition plan from a page's `spec` (its style), as `reduced_motion` (0 through `spec`)
+ * plays it, for the pair `from_page` to `to_page` (the mask's seed), on a `stage_w` x `stage_h`
+ * stage with the pages at `old_rect` and `new_rect` (stage space, points from the top-left).
+ * Free it with reader_transition_plan_free.
+ */
+enum ReaderStatus reader_transition_plan_new(const struct ReaderPagePresentation *spec,
+                                             uint32_t reduced_motion,
+                                             uint32_t from_page,
+                                             uint32_t to_page,
+                                             float stage_w,
+                                             float stage_h,
+                                             struct ReaderRect old_rect,
+                                             struct ReaderRect new_rect,
+                                             struct ReaderTransitionPlan **plan_out);
+
+/**
+ * How long the transition runs, milliseconds (0 for a cut).
+ */
+uint64_t reader_transition_plan_duration_ms(const struct ReaderTransitionPlan *plan);
+
+/**
+ * Whether the plan has a reveal mask (Dissolve, Glitter, the 315° Wipe): paint it with
+ * reader_transition_plan_apply_mask_delta, or upload the mask to a shader.
+ */
+uint32_t reader_transition_plan_has_mask(const struct ReaderTransitionPlan *plan);
+
+/**
+ * The frame at progress `t` (0..=1; NaN is 0) into `out`.
+ */
+enum ReaderStatus reader_transition_plan_sample(const struct ReaderTransitionPlan *plan,
+                                                float t,
+                                                struct ReaderTransitionFrame *frame_out);
+
+/**
+ * Copy the cells a mask reveals in `(prev_t, next_t]` from `new_rgba` into `dst_rgba` (both
+ * `width` x `height` RGBA8, `byte_len` bytes). A CPU fallback paints a dissolve at 120 fps with
+ * no per-frame allocation: the cost is the cells that changed, not the page. A plan without a
+ * mask changes nothing and says READER_STATUS_INVALID_ARGUMENT.
+ */
+enum ReaderStatus reader_transition_plan_apply_mask_delta(const struct ReaderTransitionPlan *plan,
+                                                          uint8_t *dst_rgba,
+                                                          const uint8_t *new_rgba,
+                                                          size_t byte_len,
+                                                          uint32_t width,
+                                                          uint32_t height,
+                                                          float prev_t,
+                                                          float next_t);
+
+void reader_transition_plan_free(struct ReaderTransitionPlan *plan);
 
 /**
  * Open the scan whose draft is the folder `dir` (UTF-8), made if it isn't there, its pages read

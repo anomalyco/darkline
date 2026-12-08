@@ -4,7 +4,7 @@ import os
 
 /// The C interface version this app reads (`READER_ABI_VERSION` in crates/ffi/src/lib.rs).
 enum Native {
-    static let ABI: UInt32 = 42
+    static let ABI: UInt32 = 43
 }
 
 /// The core's process-wide settings and caches.

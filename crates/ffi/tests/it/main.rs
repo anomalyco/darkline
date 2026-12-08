@@ -13,6 +13,7 @@ mod js;
 mod layers;
 mod media;
 mod model3d;
+mod presentation;
 mod stamps;
 
 use reader::*;

@@ -748,6 +748,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         case let .page(p, _): Strings.linkToPage(p + 1)
         case let .url(u): Strings.linkToSite(u.host() ?? u.absoluteString)
         case .model: Strings.scene3dOpen
+        case let .named(a): a.name
+        case let .remote(r): r.file
         }
     }
 

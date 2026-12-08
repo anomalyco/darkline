@@ -55,6 +55,151 @@ protocol PdfDocument: AnyObject, Sendable {
     /// Run a `SetOCGState` action written as JSON, as a link or an outline item carries it: whether
     /// any layer's visibility changed.
     func applySetOcgState(json: String) -> Bool
+    /// Whether the catalog asks to open in presentation mode (`/PageMode /FullScreen`).
+    var isFullScreen: Bool { get }
+    /// Page `page`'s `/Trans` and `/Dur` (nil when the core can't read it), and the remote
+    /// destination a `/GoToR` link names resolved against this document.
+    func pagePresentation(page: Int) -> PagePresentation?
+    func resolveRemoteDest(page: Int, top: CGFloat?, destName: String?) -> (page: Int, top: CGFloat?)?
+}
+
+/// A page's `/Trans`, normalized: its style (a `READER_TRANS_*` code), the effect's seconds (0
+/// for a cut), `/Dm`, `/M`, `/Di` in degrees (or -1 for `/None`), `/SS` and `/B`.
+struct PageTransition: Sendable, Equatable {
+    var style: UInt32
+    var duration: Float
+    var dimension: UInt32
+    var motion: UInt32
+    var direction: Int32
+    var scale: Float
+    var opaque: Bool
+}
+
+/// A page's `/Trans` and `/Dur` (seconds; nil: no auto-advance).
+struct PagePresentation: Sendable, Equatable {
+    var transition: PageTransition?
+    var duration: Float?
+}
+
+/// One page layer of a `TransitionFrame`: `source` is `READER_LAYER_OLD` or `_NEW`, `rect` and
+/// `clips` are stage space (points, origin top-left), and `mask` is a `READER_TRANS_MASK_*`.
+struct TransitionLayer: Sendable {
+    var present: Bool
+    var source: UInt32
+    var rect: CGRect
+    var offset: CGPoint
+    var scale: CGFloat
+    var opacity: CGFloat
+    var mask: UInt32
+    /// Clips in use (0..=16); `clips` keeps the record's 16.
+    var clipCount: Int
+    var clips: [CGRect]
+}
+
+/// The frame at one progress: the layers to paint in order (the new page over the old one) and
+/// whether the transition is over.
+struct TransitionFrame: Sendable {
+    var layers: [TransitionLayer]
+    var progress: Float
+    var done: Bool
+}
+
+/// A transition fixed for one page pair and stage: immutable once made, sampled per frame, and
+/// freed when it goes out of scope (`reader_transition_plan_free`).
+final class TransitionPlan: @unchecked Sendable {
+    private let plan: OpaquePointer
+    /// Milliseconds until the transition is done (0 for a cut).
+    let durationMs: UInt64
+    /// Whether it reveals through a mask (Dissolve, Glitter, the diagonal Wipe).
+    let hasMask: Bool
+
+    /// A plan from a page's `/Trans` (`reduceMotion`: the platform's Reduce Motion preference),
+    /// for the pair `fromPage` to `toPage` on a `stage` with the pages at `oldRect` and `newRect`.
+    init?(presentation: PagePresentation, reducedMotion: Bool, fromPage: Int, toPage: Int, stage: CGSize, oldRect: CGRect, newRect: CGRect) {
+        var spec = ReaderPagePresentation()
+        if let t = presentation.transition {
+            spec.has_transition = 1
+            spec.style = t.style
+            spec.duration = t.duration
+            spec.dimension = t.dimension
+            spec.motion = t.motion
+            spec.direction = t.direction
+            spec.scale = t.scale
+            spec.opaque = t.opaque ? 1 : 0
+        }
+        if let d = presentation.duration {
+            spec.has_duration = 1
+            spec.page_duration = d
+        }
+        let r = { (c: CGRect) in ReaderRect(x0: Float(c.minX), y0: Float(c.minY), x1: Float(c.maxX), y1: Float(c.maxY)) }
+        var p: OpaquePointer?
+        let status = reader_transition_plan_new(&spec, reducedMotion ? 1 : 0, UInt32(max(fromPage, 0)), UInt32(max(toPage, 0)),
+                                                Float(stage.width), Float(stage.height), r(oldRect), r(newRect), &p)
+        guard status == READER_STATUS_OK, let p else { return nil }
+        plan = p
+        durationMs = reader_transition_plan_duration_ms(p)
+        hasMask = reader_transition_plan_has_mask(p) != 0
+    }
+
+    deinit { reader_transition_plan_free(plan) }
+
+    /// The frame at progress `t` (0..=1), or nil when the core fails.
+    func sample(_ t: Float) -> TransitionFrame? {
+        var f = ReaderTransitionFrame()
+        guard reader_transition_plan_sample(plan, t, &f) == READER_STATUS_OK else { return nil }
+        return TransitionFrame(layers: [Self.layer(f.layers.0), Self.layer(f.layers.1)], progress: f.progress, done: f.done != 0)
+    }
+
+    /// Copy the cells the mask reveals in `(prevT, nextT]` from `newPixels` into `dst` (RGBA8,
+    /// `width` x `height`): the CPU fallback, cost proportional to the cells that changed.
+    func applyMaskDelta(dst: UnsafeMutablePointer<UInt8>, newPixels: UnsafePointer<UInt8>, width: Int, height: Int, prevT: Float, nextT: Float) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        return reader_transition_plan_apply_mask_delta(plan, dst, newPixels, width * height * 4, UInt32(width), UInt32(height), prevT, nextT) == READER_STATUS_OK
+    }
+
+    private static func layer(_ l: ReaderTransitionLayer) -> TransitionLayer {
+        var raw = l.clips
+        let rects: [ReaderRect] = withUnsafePointer(to: &raw) { p in
+            p.withMemoryRebound(to: ReaderRect.self, capacity: 16) { Array(UnsafeBufferPointer(start: $0, count: 16)) }
+        }
+        let clips = rects.map { CGRect(x: CGFloat($0.x0), y: CGFloat($0.y0), width: CGFloat($0.x1 - $0.x0), height: CGFloat($0.y1 - $0.y0)) }
+        return TransitionLayer(present: l.present != 0, source: l.source,
+                               rect: CGRect(x: CGFloat(l.x), y: CGFloat(l.y), width: CGFloat(l.w), height: CGFloat(l.h)),
+                               offset: CGPoint(x: CGFloat(l.offset_x), y: CGFloat(l.offset_y)),
+                               scale: CGFloat(l.scale), opacity: CGFloat(l.opacity), mask: l.mask, clipCount: Int(l.clip_count), clips: clips)
+    }
+}
+
+/// A viewer command (`/S /Named`): its `READER_NAMED_*` code and its `/N` name as the file writes it.
+struct NamedAction: Sendable, Equatable {
+    var code: UInt32
+    var name: String
+
+    /// The page it turns to from `current` in a document of `count` pages, or nil when it doesn't turn.
+    func targetPage(current: Int, count: Int) -> Int? {
+        switch code {
+        case UInt32(READER_NAMED_NEXT_PAGE): return current + 1 < count ? current + 1 : nil
+        case UInt32(READER_NAMED_PREV_PAGE): return current > 0 ? current - 1 : nil
+        case UInt32(READER_NAMED_FIRST_PAGE): return count > 0 && current > 0 ? 0 : nil
+        case UInt32(READER_NAMED_LAST_PAGE): return count > 0 && current < count - 1 ? count - 1 : nil
+        default: return nil
+        }
+    }
+}
+
+/// What a `/GoToR` link names: another file (`file`, its display name, and `hint`, a relative path
+/// for a sandboxed platform or "" for an absolute one), whether the name may be used at all
+/// (`blocked`: a URL, a device path, a name that isn't a PDF…, refused on the name alone), whether it
+/// opens in a new window, and the destination in it: `destName` (resolved with
+/// `resolveRemoteDest`) or `destPage` (0-based, nil when it names none) and `destTop`.
+struct RemoteDestination: Sendable, Equatable {
+    var file: String
+    var hint: String
+    var blocked: Bool
+    var newWindow: Bool
+    var destName: String?
+    var destPage: Int?
+    var destTop: CGFloat?
 }
 
 /// How a file asks its spreads to be paired: two pages side by side, the first alone (a book's
@@ -104,6 +249,11 @@ extension PdfDocument {
     func resetLayers() -> Bool { false }
     func applySetOcgState(json: String) -> Bool { false }
 
+    /// A document without a presentation (every implementation but the core's).
+    var isFullScreen: Bool { false }
+    func pagePresentation(page: Int) -> PagePresentation? { nil }
+    func resolveRemoteDest(page: Int, top: CGFloat?, destName: String?) -> (page: Int, top: CGFloat?)? { nil }
+
     func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel) -> RenderedImage? {
         render(page: page, scale: scale, rect: rect, cancel: cancel, annotations: true)
     }
@@ -116,6 +266,12 @@ enum Destination: Sendable, Equatable {
     /// A `GoTo3DView` link: the annotation at place `annot` of `page` and the view to apply
     /// (`kind` is READER_LINK_3D_VIEW_*, with `index` for INDEX or `name` for NAME).
     case model(page: Int, annot: Int, view: Model3DLink)
+    /// A viewer command (`/S /Named`): page navigation, Print, Back or Forward, or a name this
+    /// build doesn't do.
+    case named(NamedAction)
+    /// A place in another file (`/S /GoToR`): never opened by the core, and only by the reader
+    /// once its name is allowed and the destination resolved against the target document.
+    case remote(RemoteDestination)
 }
 
 /// The view a model link selects (a `GoTo3DView` action's `/V`).

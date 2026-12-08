@@ -249,7 +249,7 @@ fn fixture() -> Vec<u8> {
 
 #[test]
 fn the_abi_and_3d_record_layouts_are_what_the_apps_read() {
-    assert_eq!(reader_abi_version(), 42);
+    assert_eq!(reader_abi_version(), 43);
     assert_eq!(std::mem::size_of::<ReaderPageModel3D>(), 40);
     assert_eq!(std::mem::size_of::<Reader3DVertex>(), 36);
     assert_eq!(std::mem::size_of::<Reader3DDraw>(), 24);
@@ -260,7 +260,7 @@ fn the_abi_and_3d_record_layouts_are_what_the_apps_read() {
     assert_eq!(std::mem::size_of::<Reader3DLight>(), 32);
     assert_eq!(std::mem::size_of::<Reader3DCamera>(), 384);
     assert_eq!(std::mem::size_of::<Reader3DRenderStats>(), 32);
-    assert_eq!(std::mem::size_of::<ReaderLink>(), 56);
+    assert_eq!(std::mem::size_of::<ReaderLink>(), 68);
     // The offsets Kotlin reads at (Native.kt, Document.kt).
     assert_eq!(std::mem::offset_of!(ReaderPageModel3D, annot_index), 0);
     assert_eq!(std::mem::offset_of!(ReaderPageModel3D, format), 4);
@@ -309,6 +309,9 @@ fn the_abi_and_3d_record_layouts_are_what_the_apps_read() {
     assert_eq!(std::mem::offset_of!(ReaderLink, view_index), 44);
     assert_eq!(std::mem::offset_of!(ReaderLink, view_offset), 48);
     assert_eq!(std::mem::offset_of!(ReaderLink, view_len), 52);
+    assert_eq!(std::mem::offset_of!(ReaderLink, flags), 56);
+    assert_eq!(std::mem::offset_of!(ReaderLink, hint_offset), 60);
+    assert_eq!(std::mem::offset_of!(ReaderLink, hint_len), 64);
 }
 
 unsafe fn name(strings: *const u8, offset: u32, len: u32) -> String {

@@ -1183,6 +1183,17 @@ final class ReaderSession: Hashable, Identifiable {
         case let .model(p, annot, view):
             if readingText, let flow { flow.show(page: p, point: nil) } else { surface?.show(page: p, point: nil) }
             surface?.openModel(page: p, annot: annot, view: view)
+        // A viewer command: page navigation here, Print through the system's panel; anything else
+        // (Back, Forward, a name this build doesn't do) leaves the reader where it is.
+        case let .named(action):
+            if let page = action.targetPage(current: currentPage, count: document.pageCount) {
+                go(to: .page(page, nil))
+            } else if action.code == UInt32(READER_NAMED_PRINT) {
+                self.print()
+            }
+        // Another file: nothing opens on the tap itself; the link's own UI asks first (the name
+        // may be blocked, or outside the document's folder).
+        case .remote: break
         }
     }
 

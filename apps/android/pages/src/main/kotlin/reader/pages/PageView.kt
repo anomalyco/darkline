@@ -3283,7 +3283,7 @@ class PageView(context: Context) : View(context) {
                         // app's viewer opens the model at the view the link names.
                         if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
                         listener?.onGoTo3D(link)
-                    } else if (uri != null) listener?.onUri(uri) else if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
+                    } else if (uri != null) listener?.onUri(uri) else if (link.kind == Link.GOTO && link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
                     return true
                 }
                 // An annotation there selects it; else a signature field there is signed; else the tap

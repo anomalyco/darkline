@@ -20,11 +20,13 @@ mod layers;
 mod media;
 mod memory;
 mod model3d;
+mod presentation;
 mod scan;
 pub use edit::*;
 pub use layers::*;
 pub use media::*;
 pub use model3d::*;
+pub use presentation::*;
 pub use scan::*;
 
 use reader_core::{CancelToken, Document, ErrorKind, Granularity, OutlineItem, PixelRect, Point, Query, RenderRequest, SearchOptions, Selection, TextPos};
@@ -35,7 +37,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 42;
+pub const READER_ABI_VERSION: u32 = 43;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -66,6 +68,8 @@ pub const READER_HINT_COVER_ALONE: u32 = 2;
 /// Its pages are read right to left (`/ViewerPreferences /Direction /R2L`): a spread's first page
 /// on the right.
 pub const READER_HINT_RIGHT_TO_LEFT: u32 = 4;
+/// The catalog asks to open in presentation mode (`/PageMode /FullScreen`).
+pub const READER_HINT_FULL_SCREEN: u32 = 8;
 
 /// reader_page_sizes: read every page's size (a long document: from a worker), not the quick
 /// layout.
@@ -323,6 +327,44 @@ pub const READER_LINK_GOTO: u32 = 0;
 pub const READER_LINK_URI: u32 = 1;
 pub const READER_LINK_GOTO_3D: u32 = 2;
 pub const READER_LINK_SET_OCG_STATE: u32 = 3;
+/// A viewer command (`/S /Named`): `view_kind` is READER_NAMED_*, and its `/N` name is in the
+/// links' strings (the name a CUSTOM command carries).
+pub const READER_LINK_NAMED: u32 = 4;
+/// A place in another file (`/S /GoToR`): the file's display name in `uri_offset`/`uri_len`, its
+/// relative hint in `hint_offset`/`hint_len`, READER_GOTOR_FLAG_* in `flags`, and the destination in
+/// `page`/`top` or (when it names one) in the links' strings for reader_resolve_remote_dest.
+pub const READER_LINK_GOTOR: u32 = 5;
+
+/// A named action's command (a READER_LINK_NAMED link's `view_kind`).
+pub const READER_NAMED_CUSTOM: u32 = 0;
+pub const READER_NAMED_NEXT_PAGE: u32 = 1;
+pub const READER_NAMED_PREV_PAGE: u32 = 2;
+pub const READER_NAMED_FIRST_PAGE: u32 = 3;
+pub const READER_NAMED_LAST_PAGE: u32 = 4;
+pub const READER_NAMED_PRINT: u32 = 5;
+pub const READER_NAMED_GO_BACK: u32 = 6;
+pub const READER_NAMED_GO_FORWARD: u32 = 7;
+
+/// What a `GoToR` link's `flags` says.
+pub const READER_GOTOR_FLAG_BLOCKED: u32 = 1;
+pub const READER_GOTOR_FLAG_NEW_WINDOW: u32 = 2;
+pub const READER_GOTOR_FLAG_SAME_WINDOW: u32 = 4;
+pub const READER_GOTOR_FLAG_HAS_DEST_NAME: u32 = 8;
+
+/// A named action's READER_NAMED_* code; a name this build doesn't do is CUSTOM and stays in the
+/// links' strings.
+pub(crate) fn named_action_code(action: &reader_core::NamedAction) -> u32 {
+    match action {
+        reader_core::NamedAction::NextPage => READER_NAMED_NEXT_PAGE,
+        reader_core::NamedAction::PrevPage => READER_NAMED_PREV_PAGE,
+        reader_core::NamedAction::FirstPage => READER_NAMED_FIRST_PAGE,
+        reader_core::NamedAction::LastPage => READER_NAMED_LAST_PAGE,
+        reader_core::NamedAction::Print => READER_NAMED_PRINT,
+        reader_core::NamedAction::GoBack => READER_NAMED_GO_BACK,
+        reader_core::NamedAction::GoForward => READER_NAMED_GO_FORWARD,
+        reader_core::NamedAction::Custom(_) => READER_NAMED_CUSTOM,
+    }
+}
 
 /// The view a `GoTo3DView` link selects (`ReaderLink.view_kind`): the action's `/V`, as
 /// `reader_3d_set_view`'s `kind`.
@@ -337,6 +379,9 @@ pub const READER_LINK_3D_VIEW_NAME: u32 = 6;
 /// A link: its area and what it targets (`kind`, READER_LINK_*), as the file gives it; callers
 /// decide what they open. A 3D link names the annotation's page and place in `/Annots` and the
 /// view to apply; its view name, for READER_LINK_3D_VIEW_NAME, is UTF-8 into the links' strings.
+/// A named link's command is in `view_kind` (READER_NAMED_*), its `/N` name in the strings; a
+/// `GoToR` link's file is in `uri_offset`/`uri_len`, its relative hint in `hint_offset`/`hint_len`,
+/// and its destination in `page`/`top` or, when it names one, in the strings.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ReaderLink {
@@ -345,7 +390,7 @@ pub struct ReaderLink {
     pub top: f32,
     pub uri_offset: u32,
     pub uri_len: u32,
-    /// READER_LINK_GOTO, _URI, _GOTO_3D or _SET_OCG_STATE.
+    /// READER_LINK_GOTO, _URI, _GOTO_3D, _SET_OCG_STATE, _NAMED or _GOTOR.
     pub kind: u32,
     /// A 3D target's place in its page's `/Annots` (-1 when `/TA` didn't resolve).
     pub annot: i32,
@@ -353,13 +398,19 @@ pub struct ReaderLink {
     pub view_kind: u32,
     /// A 3D target's `/VA` index, for READER_LINK_3D_VIEW_INDEX.
     pub view_index: u32,
-    /// A 3D target's view name, UTF-8 into the links' strings.
+    /// A 3D target's view name, a named action's `/N` name, a `GoToR` destination's name or (with
+    /// `READER_LINK_NAMED`) the command's name as the file writes it: UTF-8 into the links' strings.
     pub view_offset: u32,
     pub view_len: u32,
+    /// READER_GOTOR_FLAG_* (0 for every other kind).
+    pub flags: u32,
+    /// A `GoToR` file's relative hint, UTF-8 into the links' strings (0 when it has none).
+    pub hint_offset: u32,
+    pub hint_len: u32,
 }
 
 // The layout is part of the interface: Kotlin reads these bytes at these offsets.
-const _: () = assert!(std::mem::size_of::<ReaderLink>() == 56);
+const _: () = assert!(std::mem::size_of::<ReaderLink>() == 68);
 const _: () = assert!(std::mem::align_of::<ReaderLink>() == 4);
 
 /// A page's text. Opaque.
@@ -677,7 +728,10 @@ pub unsafe extern "C" fn reader_page_hints(document: *const ReaderDocument) -> u
         let Ok(d) = (unsafe { doc(document) }) else { return 0 };
         let info = d.info();
         let two = matches!(info.page_layout.as_deref(), Some("TwoPageLeft" | "TwoPageRight" | "TwoColumnLeft" | "TwoColumnRight"));
-        (if two { READER_HINT_TWO_PAGES } else { 0 }) | if info.cover_alone() { READER_HINT_COVER_ALONE } else { 0 } | if info.right_to_left() { READER_HINT_RIGHT_TO_LEFT } else { 0 }
+        (if two { READER_HINT_TWO_PAGES } else { 0 })
+            | if info.cover_alone() { READER_HINT_COVER_ALONE } else { 0 }
+            | if info.right_to_left() { READER_HINT_RIGHT_TO_LEFT } else { 0 }
+            | if info.page_mode == Some(reader_core::PageMode::FullScreen) { READER_HINT_FULL_SCREEN } else { 0 }
     })
 }
 
@@ -1298,7 +1352,22 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
             .filter_map(|l| {
                 let [x0, y0, x1, y1] = l.rect;
                 let rect = ReaderRect { x0, y0, x1, y1 };
-                let mut link = ReaderLink { rect, page: -1, top: f32::NAN, uri_offset: 0, uri_len: 0, kind: READER_LINK_GOTO, annot: -1, view_kind: READER_LINK_3D_VIEW_DEFAULT, view_index: 0, view_offset: 0, view_len: 0 };
+                let mut link = ReaderLink {
+                    rect,
+                    page: -1,
+                    top: f32::NAN,
+                    uri_offset: 0,
+                    uri_len: 0,
+                    kind: READER_LINK_GOTO,
+                    annot: -1,
+                    view_kind: READER_LINK_3D_VIEW_DEFAULT,
+                    view_index: 0,
+                    view_offset: 0,
+                    view_len: 0,
+                    flags: 0,
+                    hint_offset: 0,
+                    hint_len: 0,
+                };
                 match &l.target {
                     reader_core::LinkTarget::Page { page, top } => {
                         link.page = *page as i32;
@@ -1349,9 +1418,66 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
                             link.top = top.unwrap_or(f32::NAN);
                         }
                     }
-                    // Media targets reach the apps through reader_page_media, not this struct; a
-                    // remote file or a named action has no place in the link ABI yet.
-                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::GoToR { .. } | reader_core::LinkTarget::Named(_) => return None,
+                    reader_core::LinkTarget::Named(action) => {
+                        // A viewer command: its READER_NAMED_* code in view_kind, its `/N` name in
+                        // the strings (the name a CUSTOM command carries).
+                        link.kind = READER_LINK_NAMED;
+                        link.view_kind = named_action_code(action);
+                        let name = action.as_pdf_name();
+                        link.view_offset = strings.len() as u32;
+                        link.view_len = name.len() as u32;
+                        strings.extend_from_slice(name.as_bytes());
+                    }
+                    reader_core::LinkTarget::GoToR { file, dest, new_window } => {
+                        // A file in another file: parsed here (never opened), so the app shows a
+                        // pill for a name it may use and a blocked one's reason without trying.
+                        link.kind = READER_LINK_GOTOR;
+                        match reader_core::gotor::parse(file) {
+                            Ok(rp) => {
+                                link.uri_offset = strings.len() as u32;
+                                link.uri_len = rp.display_name.len() as u32;
+                                strings.extend_from_slice(rp.display_name.as_bytes());
+                                link.hint_offset = strings.len() as u32;
+                                link.hint_len = rp.hint.len() as u32;
+                                strings.extend_from_slice(rp.hint.as_bytes());
+                            }
+                            Err(_) => {
+                                link.flags |= READER_GOTOR_FLAG_BLOCKED;
+                                let safe: String = file
+                                    .raw_display()
+                                    .chars()
+                                    .filter(|c| !c.is_control() && !matches!(*c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF))
+                                    .take(128)
+                                    .collect();
+                                link.uri_offset = strings.len() as u32;
+                                link.uri_len = safe.len() as u32;
+                                strings.extend_from_slice(safe.as_bytes());
+                            }
+                        }
+                        if let Some(new_window) = new_window {
+                            link.flags |= if *new_window { READER_GOTOR_FLAG_NEW_WINDOW } else { READER_GOTOR_FLAG_SAME_WINDOW };
+                        }
+                        match dest {
+                            Some(reader_core::RemoteDest::Explicit { page, top }) => {
+                                link.page = (*page).min(i32::MAX as usize) as i32;
+                                link.top = top.unwrap_or(f32::NAN);
+                            }
+                            Some(reader_core::RemoteDest::Named(name)) => {
+                                // A named destination resolves against the *target* document
+                                // (reader_resolve_remote_dest), never the one the link is in.
+                                link.flags |= READER_GOTOR_FLAG_HAS_DEST_NAME;
+                                link.view_offset = strings.len() as u32;
+                                link.view_len = name.len() as u32;
+                                strings.extend_from_slice(name.as_bytes());
+                            }
+                            None => {
+                                link.page = -1;
+                                link.top = f32::NAN;
+                            }
+                        }
+                    }
+                    // Media targets reach the apps through reader_page_media, not this struct.
+                    reader_core::LinkTarget::Media(_) => return None,
                 }
                 Some(link)
             })

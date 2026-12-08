@@ -213,6 +213,35 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
     /// group moves: the action is the document's own instruction).
     func applySetOcgState(json: String) -> Bool { json.withCString { reader_layers_apply_ocg_state(doc, $0, nil) } }
 
+    /// Whether the catalog asks to open in presentation mode (`/PageMode /FullScreen`).
+    var isFullScreen: Bool { reader_page_hints(doc) & UInt32(READER_HINT_FULL_SCREEN) != 0 }
+
+    /// Page `page`'s `/Trans` and `/Dur`; nil when the core fails (`lastError` says why).
+    func pagePresentation(page: Int) -> PagePresentation? {
+        var p = ReaderPagePresentation()
+        guard reader_page_presentation(doc, UInt32(page), &p) == READER_STATUS_OK else { return nil }
+        let transition: PageTransition? = p.has_transition != 0
+            ? PageTransition(style: p.style, duration: p.duration, dimension: p.dimension, motion: p.motion,
+                             direction: p.direction, scale: p.scale, opaque: p.opaque != 0)
+            : nil
+        return PagePresentation(transition: transition, duration: p.has_duration != 0 ? p.page_duration : nil)
+    }
+
+    /// A `/GoToR` destination resolved against this document: the page (0-based) and its top in
+    /// page points (nil when the destination names none), or nil when it names no page.
+    func resolveRemoteDest(page: Int, top: CGFloat?, destName: String?) -> (page: Int, top: CGFloat?)? {
+        var found: UInt32 = 0
+        var at: Float = .nan
+        let status: ReaderStatus
+        if let destName {
+            status = destName.withCString { reader_resolve_remote_dest(doc, Int32(page), Float(top ?? .nan), $0, &found, &at) }
+        } else {
+            status = reader_resolve_remote_dest(doc, Int32(page), Float(top ?? .nan), nil, &found, &at)
+        }
+        guard status == READER_STATUS_OK else { return nil }
+        return (Int(found), at.isNaN ? nil : CGFloat(at))
+    }
+
     func links(page: Int) -> [PageLink] {
         var l: OpaquePointer?
         guard reader_links_open(doc, UInt32(page), &l) == READER_STATUS_OK, let l else { return [] }
@@ -229,6 +258,24 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
                 let navigates = it.page >= 0
                 let target = navigates ? Int(it.page) : page
                 return PageLink(rect: rect, destination: .page(target, it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top))), ocgAction: json, ocgNavigates: navigates)
+            }
+            if it.kind == UInt32(READER_LINK_NAMED) {
+                let name = it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : ""
+                return PageLink(rect: rect, destination: .named(NamedAction(code: it.view_kind, name: name)))
+            }
+            if it.kind == UInt32(READER_LINK_GOTOR) {
+                // Another file's name as the document writes it, never resolved or opened here.
+                let file = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
+                let hint = it.hint_len > 0 ? Self.string(strings, Int(it.hint_offset), Int(it.hint_len)) : ""
+                let hasName = it.flags & UInt32(READER_GOTOR_FLAG_HAS_DEST_NAME) != 0
+                return PageLink(rect: rect, destination: .remote(RemoteDestination(
+                    file: file,
+                    hint: hint,
+                    blocked: it.flags & UInt32(READER_GOTOR_FLAG_BLOCKED) != 0,
+                    newWindow: it.flags & UInt32(READER_GOTOR_FLAG_NEW_WINDOW) != 0,
+                    destName: hasName ? (it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : "") : nil,
+                    destPage: it.page >= 0 ? Int(it.page) : nil,
+                    destTop: it.top.isNaN ? nil : CGFloat(it.top))))
             }
             if it.kind == UInt32(READER_LINK_GOTO_3D) {
                 guard it.page >= 0 else { return nil }

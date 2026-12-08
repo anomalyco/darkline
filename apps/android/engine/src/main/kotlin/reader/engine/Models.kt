@@ -23,10 +23,49 @@ data class OutlineItem(
     val ocgActionJson: String? = null,
 )
 
+/** A viewer command (`/S /Named`) a link or a bookmark asks for: its [code] (Native.NAMED_*) and its `/N` [name]. */
+@Immutable
+data class NamedAction(val code: Int, val name: String) {
+    /** The page it turns to from [current] in a document of [count] pages, or null when it doesn't turn. */
+    fun targetPage(current: Int, count: Int): Int? = when (code) {
+        Native.NAMED_NEXT_PAGE -> (current + 1).takeIf { it < count }
+        Native.NAMED_PREV_PAGE -> (current - 1).takeIf { it >= 0 }
+        Native.NAMED_FIRST_PAGE -> 0.takeIf { count > 0 && current > 0 }
+        Native.NAMED_LAST_PAGE -> (count - 1).takeIf { count > 0 && current < count - 1 }
+        else -> null
+    }
+}
+
+/**
+ * What a `/GoToR` link names: another file ([file], its display name, and [hint], a relative path
+ * for a sandboxed platform or "" for an absolute one), whether the name may be used at all
+ * ([blocked]: a URL, a device path, a name that isn't a PDF…, refused on the name alone), whether
+ * the file opens in a new window, and the destination in it: [destName] (a named destination,
+ * resolved with [Document.resolveRemoteDest]) or [destPage] (0-based; -1 when it names none) and
+ * [destTop] (page points, NaN when the destination names none).
+ */
+@Immutable
+data class GoToRTarget(
+    val file: String,
+    val hint: String,
+    val blocked: Boolean,
+    val newWindow: Boolean,
+    val destName: String?,
+    val destPage: Int,
+    val destTop: Float,
+)
+
+/** A page and a place on it (page points from the top-left); [top] is NaN when it names none. */
+@Immutable
+data class PagePlace(val page: Int, val top: Float) {
+    val topOrNull: Float? get() = if (top.isNaN()) null else top
+}
+
 /**
  * A link's area on its page (points from the top-left), and what it targets: a page in the
- * document, a URI, or a 3D view ([kind] [GOTO_3D], naming the annotation at [annot] of [page] and
- * the view to apply: [viewKind] MODEL_3D_VIEW_* with [viewIndex] or [view] its name).
+ * document, a URI, a 3D view ([kind] [GOTO_3D], naming the annotation at [annot] of [page] and
+ * the view to apply: [viewKind] MODEL_3D_VIEW_* with [viewIndex] or [view] its name), a viewer
+ * command ([kind] [NAMED], [named]) or a place in another file ([kind] [GOTOR], [remote]).
  */
 @Immutable
 data class Link(
@@ -48,6 +87,10 @@ data class Link(
      * when it switches layers in place without scrolling.
      */
     val ocgActionJson: String? = null,
+    /** A viewer command ([kind] [NAMED]): its code and its name as the file writes it. */
+    val named: NamedAction? = null,
+    /** Another file's place ([kind] [GOTOR]): its name, whether it may be used, and its destination. */
+    val remote: GoToRTarget? = null,
 ) {
     companion object {
         /** READER_LINK_GOTO: a page. */
@@ -58,8 +101,140 @@ data class Link(
         const val GOTO_3D = 2
         /** READER_LINK_SET_OCG_STATE: a SetOCGState action, [ocgActionJson]. */
         const val SET_OCG_STATE = 3
+        /** READER_LINK_NAMED: a viewer command, [named]. */
+        const val NAMED = 4
+        /** READER_LINK_GOTOR: a place in another file, [remote]. */
+        const val GOTOR = 5
     }
 }
+
+/** A page's `/Trans`, normalized: [style] (Native.TRANS_*), [duration] seconds (0 for Replace), [direction] `/Di` in degrees (-1 for `/None`). */
+@Immutable
+class PageTransition(
+    val style: Int,
+    val duration: Float,
+    val dimension: Int,
+    val motion: Int,
+    val direction: Int,
+    val scale: Float,
+    val opaque: Boolean,
+) {
+    /** `/Di /None`: a centre scale with no travel (only Fly reads it). */
+    val noDirection get() = direction < 0
+}
+
+/** A page's `/Trans` and `/Dur` (seconds; null: no auto-advance). */
+@Immutable
+class PagePresentation(val transition: PageTransition?, val duration: Float?)
+
+/**
+ * A transition fixed for one page pair and stage, as [Document.pagePresentation] gives it: its
+ * length, whether it reveals through a mask (Dissolve, Glitter, the diagonal Wipe), and the frame
+ * at one progress. It holds the core's plan: close it when the transition ends.
+ */
+class TransitionPlan private constructor(private var handle: Long) : Closeable {
+    /**
+     * A plan from a page's [presentation] (its `/Trans`), as `reducedMotion` plays it, for the pair
+     * [fromPage] to [toPage] on a [stageWidth] x [stageHeight] stage with the pages at [oldRect]
+     * and [newRect] (four floats each: left, top, right, bottom). Close it when the transition ends.
+     */
+    constructor(
+        presentation: PagePresentation,
+        reducedMotion: Boolean,
+        fromPage: Int,
+        toPage: Int,
+        stageWidth: Float,
+        stageHeight: Float,
+        oldRect: FloatArray,
+        newRect: FloatArray,
+    ) : this(Native.transitionPlanNew(spec(presentation), reducedMotion, fromPage, toPage, stageWidth, stageHeight, oldRect, newRect))
+
+    /** Whether the core made the plan (a failed [Native.transitionPlanNew]). */
+    val valid get() = handle != 0L
+    val durationMs: Long = if (handle == 0L) 0 else Native.transitionPlanDurationMs(handle)
+    val hasMask: Boolean = handle != 0L && Native.transitionPlanHasMask(handle)
+
+    /** The frame at progress [t] (0..=1), or null once closed (Native.lastStatus says why). */
+    fun sample(t: Float): TransitionFrame? = synchronized(this) {
+        if (handle == 0L) return null
+        val b = Native.transitionPlanSample(handle, t) ?: return null
+        if (b.size < Native.TRANSITION_FRAME) return null
+        val buf = ByteBuffer.wrap(b).order(ByteOrder.nativeOrder())
+        fun layer(o: Int) = TransitionLayer(
+            present = buf.getInt(o) != 0,
+            source = buf.getInt(o + 4),
+            left = buf.getFloat(o + 8),
+            top = buf.getFloat(o + 12),
+            width = buf.getFloat(o + 16),
+            height = buf.getFloat(o + 20),
+            offsetX = buf.getFloat(o + 24),
+            offsetY = buf.getFloat(o + 28),
+            scale = buf.getFloat(o + 32),
+            opacity = buf.getFloat(o + 36),
+            mask = buf.getInt(o + 40),
+            clips = FloatArray(16 * 4) { k ->
+                val clip = o + 48 + (k / 4) * 16
+                buf.getFloat(clip + (k % 4) * 4)
+            },
+        )
+        TransitionFrame(listOf(layer(0), layer(Native.TRANSITION_LAYER)), buf.getFloat(608), buf.getInt(612) != 0)
+    }
+
+    /** Paint the cells the mask reveals in (prevT, nextT] from [newPixels] into [dst]: both direct RGBA8, [width] x [height]. */
+    fun applyMaskDelta(dst: ByteBuffer, newPixels: ByteBuffer, width: Int, height: Int, prevT: Float, nextT: Float): Boolean = synchronized(this) {
+        handle != 0L && Native.transitionPlanApplyMaskDelta(handle, dst, newPixels, width, height, prevT, nextT) == 0
+    }
+
+    override fun close() = synchronized(this) {
+        if (handle != 0L) Native.transitionPlanFree(handle)
+        handle = 0L
+    }
+
+    private companion object {
+        /** A [PagePresentation] as the PAGE_PRESENTATION bytes reader_transition_plan_new reads. */
+        fun spec(p: PagePresentation): ByteArray {
+            val b = ByteBuffer.allocate(Native.PAGE_PRESENTATION).order(ByteOrder.nativeOrder())
+            p.transition?.let { t ->
+                b.putInt(0, 1)
+                b.putInt(4, t.style)
+                b.putFloat(8, t.duration)
+                b.putInt(12, t.dimension)
+                b.putInt(16, t.motion)
+                b.putInt(20, t.direction)
+                b.putFloat(24, t.scale)
+                b.putInt(28, if (t.opaque) 1 else 0)
+            }
+            p.duration?.let {
+                b.putInt(32, 1)
+                b.putFloat(36, it)
+            }
+            return b.array()
+        }
+    }
+}
+
+/** One page layer of a [TransitionFrame]: [source] is Native.LAYER_OLD or LAYER_NEW; [clips] are four floats each (left, top, right, bottom). */
+@Immutable
+class TransitionLayer(
+    val present: Boolean,
+    val source: Int,
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+    val scale: Float,
+    val opacity: Float,
+    val mask: Int,
+    val clips: FloatArray,
+) {
+    val clipCount get() = clips.size / 4
+}
+
+/** The frame at one progress: the layers to paint in order (the new page over the old one) and whether the transition is over. */
+@Immutable
+class TransitionFrame(val layers: List<TransitionLayer>, val progress: Float, val done: Boolean)
 
 /**
  * One row of the layers panel: a group to switch, or a heading from the file's /Order that only
