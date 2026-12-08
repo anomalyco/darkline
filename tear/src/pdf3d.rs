@@ -735,7 +735,7 @@ fn mutation(kind: u8, param: u32) -> (Vec<u8>, Expect) {
             (b, Expect::Either)
         }
         8 => {
-            let mut b = if param % 2 == 0 { u3d_cube() } else { prc_triangle() };
+            let mut b = if param.is_multiple_of(2) { u3d_cube() } else { prc_triangle() };
             if !b.is_empty() {
                 let at = (param as usize) % b.len();
                 b[at] ^= 1 << (param % 8);
@@ -902,14 +902,14 @@ struct SaveReply {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Reply {
-    View { snap: Snap, render: Option<RenderSnap>, error: String },
+    View { snap: Box<Snap>, render: Option<RenderSnap>, view: Option<usize>, error: String },
     Decode(DecodeReply),
     Save(SaveReply),
     Poster { non_white: u64, error: String },
     Ack { live: usize },
 }
 
-fn snap(viewer: &Viewer3D) -> Snap {
+fn snap(viewer: &Viewer3D, live: usize) -> Snap {
     let camera = viewer.camera();
     let scene = viewer.scene();
     let (w, h) = viewer.viewport();
@@ -942,7 +942,7 @@ fn snap(viewer: &Viewer3D) -> Snap {
         lighting: format!("{:?}", viewer.lighting()),
         visible,
         sections: viewer.cross_sections().len(),
-        live: reader_3d::live_scenes(),
+        live,
     }
 }
 
@@ -1024,6 +1024,8 @@ pub struct App {
     original_hash: u64,
     bug: bool,
     dir: std::path::PathBuf,
+    /// The process's live scenes when this trial opened: what earlier trials left is not ours.
+    live_baseline: usize,
 }
 
 fn with_bug(bug: bool, target: &GoTo3DViewTarget) -> GoTo3DViewTarget {
@@ -1040,6 +1042,27 @@ impl App {
             self.viewer = Some(common::ok("reopen", self.doc.open_viewer_3d(1, 0, &Limits::TEST, &CancelToken::new()))?);
         }
         Ok(self.viewer.as_mut().expect("just opened"))
+    }
+
+    /// The trial's own live scenes: the process's count without what earlier trials left.
+    fn live(&self) -> usize {
+        reader_3d::live_scenes().saturating_sub(self.live_baseline)
+    }
+
+    fn view_index(&self) -> Option<usize> {
+        self.viewer.as_ref().and_then(|v| v.current_view())
+    }
+
+    fn view_snap(&self) -> Snap {
+        snap(self.viewer.as_ref().expect("a viewer action left one open"), self.live())
+    }
+
+    fn reply_view(&self, render: Option<RenderSnap>) -> Reply {
+        Reply::View { snap: Box::new(self.view_snap()), view: self.view_index(), render, error: String::new() }
+    }
+
+    fn reply_view_error(&self, error: String) -> Reply {
+        Reply::View { snap: Box::new(self.view_snap()), view: self.view_index(), render: None, error }
     }
 }
 
@@ -1068,7 +1091,7 @@ fn target(index: u8) -> GoTo3DViewTarget {
 /// The phones' C interface over the same bytes: page query, decode, zero-copy getters, the
 /// document closed before the scene, state changes and a software frame, then a leak check. The
 /// document the app itself holds is untouched (a second open, as a second process would have).
-fn ffi_lifecycle(bytes: &[u8], dir: &std::path::Path) -> Result<(), Failure> {
+fn ffi_lifecycle(bytes: &[u8], dir: &std::path::Path, live_baseline: usize) -> Result<(), Failure> {
     use reader::{
         Reader3DCamera, Reader3DRenderStats, ReaderPageModel3D, ReaderStatus, READER_RENDER_BGRX,
         READER_RENDER_RGBX,
@@ -1127,15 +1150,15 @@ fn ffi_lifecycle(bytes: &[u8], dir: &std::path::Path) -> Result<(), Failure> {
         }
         reader::reader_3d_free(scene);
         let live = reader::reader_3d_live_scenes();
-        if live != 0 {
-            return Err(Failure::assert("ffi:scene-released", format!("{live} scenes alive after free")));
+        if live != live_baseline {
+            return Err(Failure::assert("ffi:scene-released", format!("{live} scenes alive after free, {live_baseline} before the trial")));
         }
     }
     let _ = std::fs::remove_file(&path);
     Ok(())
 }
 
-fn probe(bytes: &[u8], bug: bool, dir: &std::path::Path) -> Result<(), Failure> {
+fn probe(bytes: &[u8], bug: bool, dir: &std::path::Path, live_baseline: usize) -> Result<(), Failure> {
     let doc = common::ok("probe-open", Document::from_bytes(bytes.to_vec(), None))?;
     let info = doc.models_3d(1);
     if info.len() != 1 {
@@ -1156,7 +1179,7 @@ fn probe(bytes: &[u8], bug: bool, dir: &std::path::Path) -> Result<(), Failure> 
             return Err(Failure::assert("probe:view-box", format!("{:?}", info.view_box)));
         }
     }
-    ffi_lifecycle(bytes, dir)?;
+    ffi_lifecycle(bytes, dir, live_baseline)?;
     let mut viewer = common::ok("probe-viewer", doc.open_viewer_3d(1, 0, &Limits::TEST, &CancelToken::new()))?;
     if viewer.current_view() != Some(0) {
         return Err(Failure::assert("probe:default-view-applied", format!("{:?}", viewer.current_view())));
@@ -1170,7 +1193,7 @@ fn probe(bytes: &[u8], bug: bool, dir: &std::path::Path) -> Result<(), Failure> 
     if got != Some(2) {
         return Err(Failure::assert("probe:goto-previous-wraps", format!("previous gave {got:?}, wanted Some(2)")));
     }
-    if viewer.goto_3d_view(&GoTo3DViewTarget::Direct(Box::new(ViewSpec::new("direct")))) != None {
+    if viewer.goto_3d_view(&GoTo3DViewTarget::Direct(Box::new(ViewSpec::new("direct")))).is_some() {
         return Err(Failure::assert("probe:direct", "a direct view is not a /VA index"));
     }
     if viewer.goto_3d_view(&GoTo3DViewTarget::Next).is_some() || viewer.c2w() != initial {
@@ -1179,7 +1202,7 @@ fn probe(bytes: &[u8], bug: bool, dir: &std::path::Path) -> Result<(), Failure> 
     if viewer.goto_3d_view(&GoTo3DViewTarget::Name("top".into())) != Some(1) {
         return Err(Failure::assert("probe:name", "top did not resolve"));
     }
-    if viewer.goto_3d_view(&GoTo3DViewTarget::Name("missing".into())) != None {
+    if viewer.goto_3d_view(&GoTo3DViewTarget::Name("missing".into())).is_some() {
         return Err(Failure::assert("probe:missing-name", "a missing name applied a view"));
     }
     if viewer.goto_3d_view(&GoTo3DViewTarget::Index(1)) != Some(1) {
@@ -1210,101 +1233,113 @@ impl Host for ModelsHost {
 
     fn open(&self, ctx: &HostCtx) -> Result<App, Failure> {
         let dir = common::trial_dir(ctx, "pdf3d")?;
+        let live_baseline = reader_3d::live_scenes();
         let bytes = pdf_fixture();
-        probe(&bytes, ctx.bug.as_deref() == Some(BUG), &dir)?;
+        probe(&bytes, ctx.bug.as_deref() == Some(BUG), &dir, live_baseline)?;
         let doc = common::ok("open", Document::from_bytes(bytes.clone(), None))?;
         let viewer = common::ok("viewer", doc.open_viewer_3d(1, 0, &Limits::TEST, &CancelToken::new()))?;
         let original_hash = return_hash(&viewer);
-        Ok(App { bytes, doc, viewer: Some(viewer), original_hash, bug: ctx.bug.as_deref() == Some(BUG), dir })
+        Ok(App { bytes, doc, viewer: Some(viewer), original_hash, bug: ctx.bug.as_deref() == Some(BUG), dir, live_baseline })
     }
 
     fn act(&self, app: &mut App, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
         let bug = app.bug;
         match action.kind {
             0 => Ok(Reply::Decode(decode_report(action.a as u8, action.b as u32))),
-            1 | 2 | 3 | 4 | 5 | 6 | 7 => {
-                let viewer = app.viewer()?;
-                let result: Result<(), String> = match action.kind {
-                    1 => {
-                        viewer.orbit((action.a as f64).to_radians(), (action.b as f64).to_radians());
-                        Ok(())
-                    }
-                    2 => {
-                        viewer.pan(action.a as f64, action.b as f64);
-                        Ok(())
-                    }
-                    3 => {
-                        viewer.zoom(1.0 + action.a as f64 / 100.0);
-                        Ok(())
-                    }
-                    4 => {
-                        goto(viewer, target(action.a as u8), bug);
-                        Ok(())
-                    }
-                    5 => {
-                        viewer.reset();
-                        Ok(())
-                    }
-                    6 => {
-                        let modes = [RenderMode::Solid, RenderMode::SolidWireframe, RenderMode::Transparent, RenderMode::Wireframe, RenderMode::BoundingBox, RenderMode::Vertices, RenderMode::Illustration, RenderMode::SolidOutline, RenderMode::HiddenWireframe, RenderMode::ShadedWireframe];
-                        viewer.set_render_mode(modes[(action.a as usize) % modes.len()]);
-                        Ok(())
-                    }
-                    _ => {
-                        let schemes = [LightingScheme::Artwork, LightingScheme::None, LightingScheme::White, LightingScheme::Day, LightingScheme::Night, LightingScheme::Hard, LightingScheme::Cad, LightingScheme::Headlamp, LightingScheme::Cube];
-                        viewer.set_lighting(schemes[(action.a as usize) % schemes.len()]);
-                        Ok(())
-                    }
+            1..=7 => {
+                let result: Result<Option<RenderSnap>, String> = {
+                    let viewer = app.viewer()?;
+                    let step: Result<(), String> = match action.kind {
+                        1 => {
+                            viewer.orbit((action.a as f64).to_radians(), (action.b as f64).to_radians());
+                            Ok(())
+                        }
+                        2 => {
+                            viewer.pan(action.a as f64, action.b as f64);
+                            Ok(())
+                        }
+                        3 => {
+                            viewer.zoom(1.0 + action.a as f64 / 100.0);
+                            Ok(())
+                        }
+                        4 => {
+                            goto(viewer, target(action.a as u8), bug);
+                            Ok(())
+                        }
+                        5 => {
+                            viewer.reset();
+                            Ok(())
+                        }
+                        6 => {
+                            let modes = [RenderMode::Solid, RenderMode::SolidWireframe, RenderMode::Transparent, RenderMode::Wireframe, RenderMode::BoundingBox, RenderMode::Vertices, RenderMode::Illustration, RenderMode::SolidOutline, RenderMode::HiddenWireframe, RenderMode::ShadedWireframe];
+                            viewer.set_render_mode(modes[(action.a as usize) % modes.len()]);
+                            Ok(())
+                        }
+                        _ => {
+                            let schemes = [LightingScheme::Artwork, LightingScheme::None, LightingScheme::White, LightingScheme::Day, LightingScheme::Night, LightingScheme::Hard, LightingScheme::Cad, LightingScheme::Headlamp, LightingScheme::Cube];
+                            viewer.set_lighting(schemes[(action.a as usize) % schemes.len()]);
+                            Ok(())
+                        }
+                    };
+                    step.map(|()| if action.kind == 7 && action.b > 0 { render_snap(viewer, action.b as u32).ok() } else { None })
                 };
-                if let Err(e) = result {
-                    return Ok(Reply::View { snap: snap(viewer), render: None, error: e.to_string() });
+                match result {
+                    Ok(render) => Ok(app.reply_view(render)),
+                    Err(e) => Ok(app.reply_view_error(e)),
                 }
-                let render = if action.kind == 7 && action.b > 0 { render_snap(viewer, action.b as u32).ok() } else { None };
-                Ok(Reply::View { snap: snap(viewer), render, error: String::new() })
             }
             8 => {
-                let viewer = app.viewer()?;
-                let name = if action.a % 2 == 0 { "CubeNode" } else { "CubeRoot" };
-                if let Some(i) = viewer.node_index(name) {
-                    let visible = viewer.node_visible(i).unwrap_or(true);
-                    viewer.set_node_visible(i, !visible);
+                {
+                    let viewer = app.viewer()?;
+                    let name = if action.a % 2 == 0 { "CubeNode" } else { "CubeRoot" };
+                    if let Some(i) = viewer.node_index(name) {
+                        let visible = viewer.node_visible(i).unwrap_or(true);
+                        viewer.set_node_visible(i, !visible);
+                    }
                 }
-                Ok(Reply::View { snap: snap(viewer), render: None, error: String::new() })
+                Ok(app.reply_view(None))
             }
             9 => {
-                let viewer = app.viewer()?;
-                if action.a == 0 {
-                    viewer.set_cross_sections(Vec::new());
-                } else {
-                    let axis = [Vec3::X, Vec3::Y, Vec3::Z][(action.a as usize - 1) % 3];
-                    viewer.add_cross_section(CrossSection::new(Vec3::ZERO, axis));
+                {
+                    let viewer = app.viewer()?;
+                    if action.a == 0 {
+                        viewer.set_cross_sections(Vec::new());
+                    } else {
+                        let axis = [Vec3::X, Vec3::Y, Vec3::Z][(action.a as usize - 1) % 3];
+                        viewer.add_cross_section(CrossSection::new(Vec3::ZERO, axis));
+                    }
                 }
-                Ok(Reply::View { snap: snap(viewer), render: None, error: String::new() })
+                Ok(app.reply_view(None))
             }
             10 => {
-                let viewer = app.viewer()?;
-                viewer.set_viewport(action.a.max(1) as f64, action.b.max(1) as f64);
-                Ok(Reply::View { snap: snap(viewer), render: None, error: String::new() })
+                {
+                    let viewer = app.viewer()?;
+                    viewer.set_viewport(action.a.max(1) as f64, action.b.max(1) as f64);
+                }
+                Ok(app.reply_view(None))
             }
             11 => {
-                let viewer = app.viewer()?;
-                match render_snap(viewer, action.a.max(16) as u32) {
-                    Ok(r) => Ok(Reply::View { snap: snap(viewer), render: Some(r), error: String::new() }),
-                    Err(e) => Ok(Reply::View { snap: snap(viewer), render: None, error: e }),
+                let result = {
+                    let viewer = app.viewer()?;
+                    render_snap(viewer, action.a.max(16) as u32)
+                };
+                match result {
+                    Ok(r) => Ok(app.reply_view(Some(r))),
+                    Err(e) => Ok(app.reply_view_error(e)),
                 }
             }
             12 => Ok(Reply::Save(save_doc(&app.bytes, action.a as u8, app.original_hash))),
             13 => {
                 reader_core::trim_caches(true);
-                Ok(Reply::Ack { live: reader_3d::live_scenes() })
+                Ok(Reply::Ack { live: app.live() })
             }
             14 => {
                 app.viewer = None;
-                Ok(Reply::Ack { live: reader_3d::live_scenes() })
+                Ok(Reply::Ack { live: app.live() })
             }
             15 => {
                 app.viewer = Some(common::ok("reopen", app.doc.open_viewer_3d(1, 0, &Limits::TEST, &CancelToken::new()))?);
-                Ok(Reply::Ack { live: reader_3d::live_scenes() })
+                Ok(Reply::Ack { live: app.live() })
             }
             _ => {
                 let req = RenderRequest::page(1, action.a.max(1) as f32 / 300.0);
@@ -1316,7 +1351,8 @@ impl Host for ModelsHost {
     }
 
     fn observe(&self, app: &App, _ctx: &HostCtx) -> Option<Value> {
-        Some(json!({ "live": reader_3d::live_scenes(), "pages": app.doc.page_count() }))
+        let models: usize = (0..app.doc.page_count()).map(|p| app.doc.models_3d(p).len()).sum();
+        Some(json!({ "live": app.live(), "pages": app.doc.page_count(), "models": models }))
     }
 
     fn close(&self, app: App, _ctx: &HostCtx) {
@@ -1330,10 +1366,35 @@ fn return_hash(viewer: &Viewer3D) -> u64 {
     hash_scene(viewer.scene())
 }
 
+/// The fixture's /VA views.
+const VIEWS: usize = 3;
+
 #[derive(Serialize)]
 pub struct State {
     pages: usize,
     models: usize,
+    /// Live scenes this trial's viewer holds: one while it is open, none after a release.
+    scenes: usize,
+    /// The /VA view the viewer is on, when its last view came from /VA.
+    view: Option<usize>,
+}
+
+/// Where a GoTo3DView target leaves the viewer from the view it is on: None where its last view
+/// came from the default or a /3DD view, and unchanged where the target names nothing (a missing
+/// /VA name is not an error). The wrap arithmetic is the machine's own.
+fn stepped_view(current: Option<usize>, target: u8) -> Option<usize> {
+    match target {
+        0 => Some(0),
+        1 => VIEWS.checked_sub(1),
+        2 => current.map(|i| (i + 1) % VIEWS),
+        3 => current.map(|i| (i + VIEWS - 1) % VIEWS),
+        4 => None,
+        5 => Some(0),
+        6 => Some(2),
+        7 => Some(1),
+        8 => current,
+        _ => None,
+    }
 }
 
 pub struct Pdf3dTest;
@@ -1357,48 +1418,75 @@ impl Test for Pdf3dTest {
     }
 
     fn state(&self) -> State {
-        State { pages: 2, models: 1 }
+        State { pages: 2, models: 1, scenes: 1, view: Some(0) }
     }
 
     fn choices(&self, _w: &World<'_, State>) -> Vec<Choice<Action>> {
         fn act(kind: i32, a: GenDesc, b: GenDesc) -> GenDesc {
             g::object([("kind", g::constant(kind)), ("a", a), ("b", b)])
         }
-        let mut c = Vec::new();
-        c.push(Choice::generated("decode", act(0, g::int(0, 10), g::int(0, 40))).weight(8));
-        c.push(Choice::generated("orbit", act(1, g::int(-180, 180), g::int(-180, 180))).weight(4));
-        c.push(Choice::generated("pan", act(2, g::int(-40, 40), g::int(-40, 40))).weight(4));
-        c.push(Choice::generated("zoom", act(3, g::int(-40, 100), g::constant(0))).weight(4));
-        c.push(Choice::generated("goto", act(4, g::int(0, 9), g::constant(0))).weight(6));
-        c.push(Choice::generated("reset", act(5, g::constant(0), g::constant(0))).weight(3));
-        c.push(Choice::generated("render-mode", act(6, g::int(0, 9), g::constant(0))).weight(3));
-        c.push(Choice::generated("lighting", act(7, g::int(0, 8), g::constant(0))).weight(3));
-        c.push(Choice::generated("toggle-node", act(8, g::int(0, 1), g::constant(0))).weight(2));
-        c.push(Choice::generated("cross-section", act(9, g::int(0, 3), g::constant(0))).weight(2));
-        c.push(Choice::generated("resize", act(10, g::int(16, 256), g::int(16, 256))).weight(2));
-        c.push(Choice::generated("software-render", act(11, g::int(24, 96), g::constant(0))).weight(5));
-        c.push(Choice::generated("save", act(12, g::int(0, 2), g::constant(0))).weight(4));
-        c.push(Choice::generated("trim", act(13, g::constant(0), g::constant(0))).weight(2));
-        c.push(Choice::generated("release", act(14, g::constant(0), g::constant(0))).weight(1));
-        c.push(Choice::generated("reopen", act(15, g::constant(0), g::constant(0))).weight(2));
-        c.push(Choice::generated("page-render", act(16, g::int(75, 300), g::constant(0))).weight(3));
-        c
+        vec![
+            Choice::generated("decode", act(0, g::int(0, 10), g::int(0, 40))).weight(8),
+            Choice::generated("orbit", act(1, g::int(-180, 180), g::int(-180, 180))).weight(4),
+            Choice::generated("pan", act(2, g::int(-40, 40), g::int(-40, 40))).weight(4),
+            Choice::generated("zoom", act(3, g::int(-40, 100), g::constant(0))).weight(4),
+            Choice::generated("goto", act(4, g::int(0, 9), g::constant(0))).weight(6),
+            Choice::generated("reset", act(5, g::constant(0), g::constant(0))).weight(3),
+            Choice::generated("render-mode", act(6, g::int(0, 9), g::constant(0))).weight(3),
+            Choice::generated("lighting", act(7, g::int(0, 8), g::constant(0))).weight(3),
+            Choice::generated("toggle-node", act(8, g::int(0, 1), g::constant(0))).weight(2),
+            Choice::generated("cross-section", act(9, g::int(0, 3), g::constant(0))).weight(2),
+            Choice::generated("resize", act(10, g::int(16, 256), g::int(16, 256))).weight(2),
+            Choice::generated("software-render", act(11, g::int(24, 96), g::constant(0))).weight(5),
+            Choice::generated("save", act(12, g::int(0, 2), g::constant(0))).weight(4),
+            Choice::generated("trim", act(13, g::constant(0), g::constant(0))).weight(2),
+            Choice::generated("release", act(14, g::constant(0), g::constant(0))).weight(1),
+            Choice::generated("reopen", act(15, g::constant(0), g::constant(0))).weight(2),
+            Choice::generated("page-render", act(16, g::int(75, 300), g::constant(0))).weight(3),
+        ]
     }
 
     fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
+        let s = &mut *w.state;
+        match action.kind {
+            // Every viewer action opens the viewer if a release dropped it: a fresh one starts on
+            // the resolved default view, /VA 0.
+            1..=11 => {
+                if s.scenes == 0 {
+                    s.scenes = 1;
+                    s.view = Some(0);
+                }
+                match action.kind {
+                    4 => s.view = stepped_view(s.view, action.a as u8),
+                    5 => s.view = None,
+                    _ => {}
+                }
+            }
+            14 => {
+                s.scenes = 0;
+                s.view = Some(0);
+            }
+            15 => {
+                s.scenes = 1;
+                s.view = Some(0);
+            }
+            _ => {}
+        }
         w.send(HOST, action);
         Ok(())
     }
 
-    fn reply(&self, _w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+    fn reply(&self, w: &mut World<'_, State>, sent: &Sent, reply: Value) -> Result<(), Failure> {
         let a: Action = sent.decode()?;
         let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
         match (a.kind, reply) {
             (0, Reply::Decode(r)) => check_decode(a.a as u8, &r),
-            (_, Reply::View { snap, render, error }) => {
+            (_, Reply::View { snap, render, view, error }) => {
                 if !error.is_empty() {
                     return Err(Failure::assert("view-error", error));
                 }
+                expect_eq!("view-index", view, w.state.view);
+                expect_eq!("snapshot-view", snap.view, view);
                 check_snap(&snap)?;
                 if let Some(r) = render {
                     expect_eq!("render-hash-deterministic", r.hash, r.hash2);
@@ -1460,7 +1548,12 @@ impl Test for Pdf3dTest {
         }
     }
 
-    fn check(&self, _w: &World<'_, State>) -> Result<(), Failure> {
+    fn check(&self, w: &World<'_, State>) -> Result<(), Failure> {
+        let s = &*w.state;
+        let value = w.snapshot(HOST).ok_or_else(|| Failure::assert("pdf3d/snapshot", "the host has no snapshot"))?;
+        expect_eq!("pdf3d/pages", value.get("pages").and_then(Value::as_u64), Some(s.pages as u64));
+        expect_eq!("pdf3d/models", value.get("models").and_then(Value::as_u64), Some(s.models as u64));
+        expect_eq!("pdf3d/live-scenes", value.get("live").and_then(Value::as_u64), Some(s.scenes as u64));
         Ok(())
     }
 }
@@ -1542,7 +1635,7 @@ fn check_decode(kind: u8, r: &DecodeReply) -> Result<(), Failure> {
             }
             Ok(())
         }
-        2 | 3 | 4 | 5 | 6 if r.ok => Err(Failure::assert("decode-must-fail", format!("kind {kind} decoded"))),
+        2..=6 if r.ok => Err(Failure::assert("decode-must-fail", format!("kind {kind} decoded"))),
         _ => Ok(()),
     }
 }

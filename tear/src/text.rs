@@ -95,6 +95,8 @@ pub struct Session {
     doc: *mut ReaderDocument,
     edit: *mut ReaderEdit,
     dir: PathBuf,
+    /// The file the session's in-place saves write: moved to a copy once Save As makes one.
+    path: PathBuf,
     bug: bool,
     /// Calls so far, naming the copies saved.
     calls: usize,
@@ -104,8 +106,8 @@ pub struct Session {
 // locks a session for each call, as the phones call it from any thread.
 unsafe impl Send for Session {}
 
-fn c(s: &str) -> CString {
-    CString::new(s).unwrap()
+fn c(s: &str) -> Result<CString, Failure> {
+    CString::new(s).map_err(|e| Failure::assert("cstring", e.to_string()))
 }
 
 fn last_error() -> String {
@@ -218,11 +220,27 @@ fn shown(e: *const ReaderEdit) -> Result<Vec<Vec<String>>, Failure> {
     }
 }
 
+/// Each page's text of the document at `path`, as a reader opens it.
+fn read_path(path: &Path) -> Result<Vec<Vec<String>>, Failure> {
+    let shown = path.to_str().ok_or_else(|| Failure::assert("path", format!("{} isn't UTF-8", path.display())))?;
+    let p = c(shown)?;
+    let mut d = ptr::null_mut();
+    // SAFETY: a document of ours, closed once.
+    unsafe {
+        status("open-saved", reader_open_path(p.as_ptr(), ptr::null(), 0, &mut d))?;
+        let t = text_of(d);
+        reader_close(d);
+        t
+    }
+}
+
 fn open_file(path: &Path) -> Result<(*mut ReaderDocument, *mut ReaderEdit), Failure> {
+    let shown = path.to_str().ok_or_else(|| Failure::assert("path", format!("{} isn't UTF-8", path.display())))?;
+    let p = c(shown)?;
     let (mut d, mut e) = (ptr::null_mut(), ptr::null_mut());
     // SAFETY: out-pointers of ours.
     unsafe {
-        status("open", reader_open_path(c(path.to_str().unwrap()).as_ptr(), ptr::null(), 0, &mut d))?;
+        status("open", reader_open_path(p.as_ptr(), ptr::null(), 0, &mut d))?;
         if let Err(f) = status("edit-begin", reader_edit_begin(d, ptr::null(), 0, ptr::null(), ptr::null(), &mut e)) {
             reader_close(d);
             return Err(f);
@@ -325,7 +343,7 @@ fn untouched(was: &[Vec<String>], now: &[Vec<String>], para: bool, before: &Runs
 fn fits(e: *const ReaderEdit, page: usize, lines: &[ReaderRect], text: &str, runs: &[(String, [f32; 4])]) -> Result<(Option<bool>, bool), Failure> {
     let mut p = ptr::null_mut();
     let mut info = ReaderParagraphInfo::default();
-    let t = c(text);
+    let t = c(text)?;
     // SAFETY: a live session; `lines` holds its count; the paragraph is freed once.
     let low = unsafe {
         status("paragraph-open", reader_paragraph_open(e, page as u32, lines.as_ptr(), lines.len(), 0.0, &mut p))?;
@@ -431,7 +449,7 @@ fn set_paragraph(app: &mut Session, text: &str, runs: &Runs) -> Result<Para, Fai
     // Reading mode may tell the paragraph as two blocks: the edit sets the first one's.
     let from = norm(&block_text(app.edit, page, lines)?);
     let (fit, overflow) = fits(app.edit, page, lines, text, &runs[page])?;
-    let t = c(text);
+    let t = c(text)?;
     let (mut close, mut st) = (ReaderCloseUp::default(), ReaderEditState::default());
     // SAFETY: a live session; `lines` holds its count; out-records of ours.
     let r = unsafe { reader_edit_set_paragraph(app.edit, page as u32, lines.as_ptr(), lines.len(), t.as_ptr(), READER_GROW_PUSH, 0.0, &mut close, &mut st) };
@@ -456,7 +474,7 @@ impl Host for SessionHost {
         let file = dir.join("doc.pdf");
         common::ok("tmp", std::fs::write(&file, fixture()))?;
         let (doc, edit) = open_file(&file)?;
-        Ok(Session { doc, edit, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+        Ok(Session { doc, edit, dir, path: file, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, call: Call, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -476,7 +494,7 @@ impl Host for SessionHost {
             Call::SetText { page, line, text } => {
                 let Some(index) = run_on(app.edit, page, line)? else { return Ok(Reply::SetText { run: None, refused: 0 }) };
                 let typed = if app.bug && text.chars().count() > 3 { text[..text.char_indices().last().unwrap().0].to_string() } else { text.clone() };
-                let t = c(&typed);
+                let t = c(&typed)?;
                 let mut set = ReaderTextSetting::default();
                 // SAFETY: a live session; out-records of ours.
                 unsafe {
@@ -498,7 +516,7 @@ impl Host for SessionHost {
                 let (mut n, mut refused) = (0u32, 0usize);
                 let mut why = [ReaderRefusal::default(); 8];
                 let flags = if case { READER_SEARCH_CASE_SENSITIVE } else { 0 };
-                let (q, w) = (c(&query), c(&with));
+                let (q, w) = (c(&query)?, c(&with)?);
                 // SAFETY: a live session; out-records of ours, `why` holding 8.
                 let r = unsafe { reader_edit_replace(app.edit, q.as_ptr(), flags, -1, 0, 0, w.as_ptr(), &mut n, why.as_mut_ptr(), why.len(), &mut refused, &mut st) };
                 let kinds = why.iter().take(refused.min(8)).map(|r| (r.page, r.start, r.end, r.kind)).collect();
@@ -516,18 +534,14 @@ impl Host for SessionHost {
             }
             Call::SaveAs { reopen } => {
                 let out = app.dir.join(format!("copy-{}.pdf", app.calls));
-                let path = c(out.to_str().unwrap());
+                let shown = out.to_str().ok_or_else(|| Failure::assert("path", format!("{} isn't UTF-8", out.display())))?;
+                let path = c(shown)?;
                 let mut rep = ReaderSaveReport::default();
                 // SAFETY: a live session; out-records of ours.
                 status("save-as", unsafe { reader_edit_save_as(app.edit, path.as_ptr(), -1, ptr::null(), &mut rep, &mut st) })?;
-                let mut d = ptr::null_mut();
-                // SAFETY: a document of ours, closed once.
-                let read = unsafe {
-                    status("open-saved", reader_open_path(path.as_ptr(), ptr::null(), 0, &mut d))?;
-                    let t = text_of(d);
-                    reader_close(d);
-                    t?
-                };
+                let read = read_path(&out)?;
+                // Save As rebases the session on the copy: an in-place save now writes there.
+                app.path = out.clone();
                 if reopen {
                     let (doc, edit) = open_file(&out)?;
                     // SAFETY: ours, ended and closed once.
@@ -543,7 +557,8 @@ impl Host for SessionHost {
                 let mut rep = ReaderSaveReport::default();
                 // SAFETY: a live session opened from a path.
                 status("save", unsafe { reader_edit_save(app.edit, -1, &mut rep, &mut st) })?;
-                Reply::Done
+                // Read the file it wrote in place, as a reader would.
+                Reply::Saved(read_path(&app.path)?)
             }
         })
     }
@@ -773,7 +788,8 @@ impl Test for TextTest {
                 saved(s);
                 return Ok(());
             }
-            (Call::Save, _) => {
+            (Call::Save, Reply::Saved(read)) => {
+                expect_eq!("saved-in-place-reads-back", shaped(read), expected(&s.pages));
                 saved(s);
                 return Ok(());
             }

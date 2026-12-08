@@ -28,6 +28,14 @@ pub struct PageM {
     pub marks: usize,
 }
 
+/// A state undo comes back to: the pages and whether saving could still append an update.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Snap {
+    pub pages: Vec<PageM>,
+    /// A step removed data or changed the page list: the file can only be rewritten.
+    pub rewrite: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
     Rotate { page: usize, deg: i32 },
@@ -45,8 +53,10 @@ pub enum Action {
 #[derive(Default, Serialize)]
 pub struct State {
     pub pages: Vec<PageM>,
-    pub undo: Vec<Vec<PageM>>,
-    pub redo: Vec<Vec<PageM>>,
+    /// Whether the document as it stands can no longer be saved by appending an update.
+    pub rewrite: bool,
+    pub undo: Vec<Snap>,
+    pub redo: Vec<Snap>,
 }
 
 pub struct Session {
@@ -181,7 +191,7 @@ impl Host for SessionHost {
                 let out = app.dir.join(format!("copy-{}.pdf", app.calls));
                 let mode = if incremental { SaveMode::Incremental } else { SaveMode::Rewrite };
                 return match app.doc.save(&out, false, &SaveOptions { mode, ..Default::default() }) {
-                    Ok(r) => Ok(Reply::Saved { mode: format!("{:?}", r.mode), pages: pages_of(&open_file(&out)?)? }),
+                    Ok(r) => Ok(Reply::Saved { mode: r.mode, pages: pages_of(&open_file(&out)?)? }),
                     Err(e) => Ok(Reply::Refused(e.message)),
                 };
             }
@@ -240,7 +250,7 @@ impl Test for EditingTest {
     }
 
     fn state(&self) -> State {
-        State { pages: WIDTHS.iter().map(|&w| PageM { w, rot: 0, marks: 0 }).collect(), undo: vec![], redo: vec![] }
+        State { pages: WIDTHS.iter().map(|&w| PageM { w, rot: 0, marks: 0 }).collect(), rewrite: false, undo: vec![], redo: vec![] }
     }
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
@@ -276,31 +286,41 @@ impl Test for EditingTest {
     fn act(&self, w: &mut World<'_, State>, action: Action) -> Result<(), Failure> {
         let s = &mut *w.state;
         let before = s.pages.clone();
+        let before_rewrite = s.rewrite;
         let mut edited = true;
         match &action {
             Action::Rotate { page, deg } => s.pages[*page].rot = (s.pages[*page].rot + deg).rem_euclid(360),
             Action::Delete { page } => {
                 s.pages.remove(*page);
+                s.rewrite = true;
             }
             Action::Move { from, to } => {
                 let m = s.pages.remove(*from);
                 s.pages.insert(*to, m);
+                s.rewrite = true;
             }
             Action::Duplicate { page } => {
                 let m = s.pages[*page].clone();
                 s.pages.insert(page + 1, m);
+                s.rewrite = true;
             }
             Action::Highlight { page } => s.pages[*page].marks += 1,
-            Action::Unmark { page } => s.pages[*page].marks -= 1,
+            Action::Unmark { page } => {
+                s.pages[*page].marks -= 1;
+                // Deleting an annotation removes data: an appended update would keep it.
+                s.rewrite = true;
+            }
             Action::Undo => {
                 edited = false;
-                let prev = s.undo.pop().unwrap_or_default();
-                s.redo.push(std::mem::replace(&mut s.pages, prev));
+                let prev = s.undo.pop().ok_or_else(|| Failure::assert("undo-offered", "nothing to undo"))?;
+                let now = Snap { pages: std::mem::replace(&mut s.pages, prev.pages), rewrite: std::mem::replace(&mut s.rewrite, prev.rewrite) };
+                s.redo.push(now);
             }
             Action::Redo => {
                 edited = false;
-                let next = s.redo.pop().unwrap_or_default();
-                s.undo.push(std::mem::replace(&mut s.pages, next));
+                let next = s.redo.pop().ok_or_else(|| Failure::assert("redo-offered", "nothing to redo"))?;
+                let now = Snap { pages: std::mem::replace(&mut s.pages, next.pages), rewrite: std::mem::replace(&mut s.rewrite, next.rewrite) };
+                s.undo.push(now);
             }
             Action::SaveCopy { .. } => edited = false,
             // The journal keeps what undo can replay; redo doesn't survive a crash.
@@ -310,7 +330,7 @@ impl Test for EditingTest {
             }
         }
         if edited {
-            s.undo.push(before);
+            s.undo.push(Snap { pages: before, rewrite: before_rewrite });
             s.redo.clear();
         }
         w.send(HOST, action);
@@ -322,13 +342,25 @@ impl Test for EditingTest {
         let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
         match (sent.decode::<Action>()?, reply) {
             (Action::Unmark { page }, Reply::NoHighlight) => Err(Failure::assert("unmark-finds-highlight", format!("page {page} shows no highlight"))),
-            (Action::SaveCopy { .. }, Reply::Saved { pages, .. }) => {
+            (Action::SaveCopy { incremental }, Reply::Saved { mode, pages }) => {
+                expect_eq!("save-mode", mode, if incremental { "incremental" } else { "rewrite" });
+                if incremental {
+                    expect_eq!("append-allowed", s.rewrite, false);
+                }
                 expect_eq!("saved-copy-reads-back", pages, s.pages);
                 Ok(())
             }
-            // An incremental update the policy refuses is an answer, not a failure.
-            (Action::SaveCopy { incremental: true }, Reply::Refused(why)) if why.contains("can't append an update") => Ok(()),
+            // An incremental update the policy refuses is an answer, not a failure: only a step
+            // that removed data or changed the page list makes it impossible.
+            (Action::SaveCopy { incremental: true }, Reply::Refused(why)) if why.contains("can't append an update") => {
+                expect_eq!("append-refused", s.rewrite, true);
+                Ok(())
+            }
             (Action::SaveCopy { .. }, Reply::Refused(why)) => Err(Failure::assert("save", why)),
+            (Action::Crash, Reply::Replayed(n)) => {
+                expect_eq!("journal-replay-count", n, s.undo.len());
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -341,6 +373,7 @@ impl Test for EditingTest {
         let expected: Vec<usize> = s.pages.iter().map(|p| p.marks).collect();
         expect_eq!("live-highlights", shown.marks, expected);
         expect_eq!("written-document", shown.written, s.pages);
+        expect_eq!("history", shown.history, s.undo.len());
         expect_eq!("can-undo", shown.can_undo, !s.undo.is_empty());
         expect_eq!("can-redo", shown.can_redo, !s.redo.is_empty());
         Ok(())

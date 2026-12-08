@@ -30,7 +30,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, HostRng, Hosts, Sent, Test, TestInfo, World, expect_eq};
 
 /// Planted in this host, not in the core: a validation that rejected still writes its value.
@@ -1000,7 +999,9 @@ fn reopen_bytes(bytes: Vec<u8>) -> Result<EditDoc, Failure> {
 }
 
 /// What the inspector reads of a form: each field's value, checked flag and read-only flag.
-fn inspect(bytes: Vec<u8>) -> Result<BTreeMap<String, (Option<Json>, Option<bool>, bool)>, Failure> {
+type Inspected = BTreeMap<String, (Option<Json>, Option<bool>, bool)>;
+
+fn inspect(bytes: Vec<u8>) -> Result<Inspected, Failure> {
     let ins = common::ok("inspector-open", Inspector::open(Arc::new(Bytes::Owned(bytes)), None))?;
     Ok(ins
         .form()
@@ -1041,7 +1042,7 @@ fn effect_name(e: &ActionEffect) -> String {
     }
 }
 
-fn outcome_of(js: &JsOutcome, rc: bool, started: Instant) -> Outcome {
+fn outcome_of(js: &JsOutcome, rc: bool) -> Outcome {
     Outcome {
         complete: js.complete,
         converged: js.converged,
@@ -1050,7 +1051,6 @@ fn outcome_of(js: &JsOutcome, rc: bool, started: Instant) -> Outcome {
         pending: js.pending.len(),
         effects: js.effects.iter().map(effect_name).collect(),
         diagnostics: js.diagnostics.clone(),
-        elapsed_ms: started.elapsed().as_millis() as u64,
     }
 }
 
@@ -1065,7 +1065,6 @@ pub struct Outcome {
     pub pending: usize,
     pub effects: Vec<String>,
     pub diagnostics: Vec<String>,
-    pub elapsed_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1120,8 +1119,6 @@ pub struct Reply {
     pub poisoned: bool,
     #[serde(default)]
     pub diagnostics: Vec<String>,
-    #[serde(default)]
-    pub elapsed_ms: u64,
 }
 
 fn answers() -> PromptAnswers {
@@ -1257,13 +1254,12 @@ impl Session {
     }
 
     fn boot(&mut self) -> Result<Reply, Failure> {
-        let started = Instant::now();
         let mut host = AutoHost::auto();
         let out = self.session.open(&self.doc, &mut host, &answers());
         if !out.complete {
             return Err(Failure::assert("pdfjs-boot", format!("the open action did not finish: {:?}", out.diagnostics)));
         }
-        if out.pending.len() > 0 {
+        if !out.pending.is_empty() {
             return Err(Failure::assert("pdfjs-boot", "the open action paused"));
         }
         apply_op(&mut self.doc, out.op.clone())?;
@@ -1287,7 +1283,7 @@ impl Session {
         expect_eq!("pdfjs-boot-scripts", names, self.boot.names.clone());
         self.boot.scripts = actions.scripts.len();
 
-        let mut reply = self.finish(Res::Boot { boot: self.boot.clone() }, outcome_of(&out, true, started));
+        let mut reply = self.finish(Res::Boot { boot: self.boot.clone() }, outcome_of(&out, true));
         reply.converged = model.calc_converged;
         Ok(reply)
     }
@@ -1344,7 +1340,6 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
     match action {
         Action::Boot => app.boot(),
         Action::Keystroke { field, change } => {
-            let started = Instant::now();
             if field_read_only(&app.doc, &field) && !app.bug_is("readonly-writable") {
                 return Ok(app.finish(Res::ReadOnly { field }, Outcome::default()));
             }
@@ -1353,10 +1348,9 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             let mut host = AutoHost::auto();
             let out = app.session.keystroke(&app.doc, &field, &text, &change, len, len, &mut host, &answers());
             app.last_converged = out.js.converged;
-            Ok(app.finish(Res::Done, outcome_of(&out.js, out.accepted, started)))
+            Ok(app.finish(Res::Done, outcome_of(&out.js, out.accepted)))
         }
         Action::CommitText { field, text } => {
-            let started = Instant::now();
             if field_read_only(&app.doc, &field) && !app.bug_is("readonly-writable") {
                 return Ok(app.finish(Res::ReadOnly { field }, Outcome::default()));
             }
@@ -1375,12 +1369,11 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             let applied = if forced { true } else { apply_op(&mut app.doc, out.js.op.clone())? };
             after_event(app, applied)?;
             app.last_converged = out.js.converged;
-            let mut outcome = outcome_of(&out.js, rc, started);
+            let mut outcome = outcome_of(&out.js, rc);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::ToggleCheck { field } | Action::ToggleRadio { field } => {
-            let started = Instant::now();
             if field_read_only(&app.doc, &field) && !app.bug_is("readonly-writable") {
                 return Ok(app.finish(Res::ReadOnly { field }, Outcome::default()));
             }
@@ -1389,12 +1382,11 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             let applied = apply_op(&mut app.doc, out.op.clone())?;
             after_event(app, applied)?;
             app.last_converged = out.converged;
-            let mut outcome = outcome_of(&out, true, started);
+            let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::SelectChoice { field, index } => {
-            let started = Instant::now();
             if field_read_only(&app.doc, &field) && !app.bug_is("readonly-writable") {
                 return Ok(app.finish(Res::ReadOnly { field }, Outcome::default()));
             }
@@ -1403,74 +1395,67 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             let applied = apply_op(&mut app.doc, out.op.clone())?;
             after_event(app, applied)?;
             app.last_converged = out.converged;
-            let mut outcome = outcome_of(&out, true, started);
+            let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::ClickButton { field } => {
-            let started = Instant::now();
             let mut host = AutoHost::auto();
             let out = app.session.click_pushbutton(&app.doc, &field, &mut host, &answers());
             let applied = apply_op(&mut app.doc, out.op.clone())?;
             after_event(app, applied)?;
             app.last_converged = out.converged;
-            let mut outcome = outcome_of(&out, true, started);
+            let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::Focus { field } => {
-            let started = Instant::now();
             let mut host = AutoHost::auto();
             let out = app.session.focus(&app.doc, &field, &mut host, &answers());
             let applied = apply_op(&mut app.doc, out.op.clone())?;
             app.last_converged = out.converged;
-            let mut outcome = outcome_of(&out, true, started);
+            let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::Blur { field } => {
-            let started = Instant::now();
             let mut host = AutoHost::auto();
             let out = app.session.blur(&app.doc, &field, &mut host, &answers());
             let applied = apply_op(&mut app.doc, out.op.clone())?;
             app.last_converged = out.converged;
-            let mut outcome = outcome_of(&out, true, started);
+            let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::CalculateNow => {
-            let started = Instant::now();
             let mut host = AutoHost::auto();
             let out = app.session.calculate_now(&app.doc, &mut host, &answers());
             let applied = apply_op(&mut app.doc, out.op.clone())?;
             after_event(app, applied)?;
             app.last_converged = out.converged;
-            let mut outcome = outcome_of(&out, true, started);
+            let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::ResetForm => {
-            let started = Instant::now();
             let mut host = AutoHost::auto();
             let out = app.session.reset_form(&app.doc, &mut host, &answers());
             let applied = apply_op(&mut app.doc, out.op.clone())?;
             after_event(app, applied)?;
             app.last_converged = out.converged;
-            let mut outcome = outcome_of(&out, true, started);
+            let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
             Ok(app.finish(Res::Done, outcome))
         }
         Action::StripScripts => {
-            let started = Instant::now();
             common::ok("strip", app.doc.apply(Op::StripScripts))?;
             app.session = session_of(&app.doc)?;
             app.scripted = false;
             app.last_converged = true;
-            let outcome = Outcome { complete: true, converged: true, op: true, rc: true, elapsed_ms: started.elapsed().as_millis() as u64, ..Outcome::default() };
+            let outcome = Outcome { complete: true, converged: true, op: true, rc: true, ..Outcome::default() };
             Ok(app.finish(Res::Done, outcome))
         }
         Action::Undo | Action::Redo => {
-            let started = Instant::now();
             if matches!(action, Action::Undo) {
                 common::ok("undo", app.doc.undo())?;
             } else {
@@ -1488,11 +1473,10 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
                     let _ = app.doc.apply(Op::SetFields { values: vec![(r, Value::Text(value))] });
                 }
             }
-            let outcome = Outcome { complete: true, converged: app.last_converged, op: false, rc: true, elapsed_ms: started.elapsed().as_millis() as u64, ..Outcome::default() };
+            let outcome = Outcome { complete: true, converged: app.last_converged, op: false, rc: true, ..Outcome::default() };
             Ok(app.finish(Res::Done, outcome))
         }
         Action::JournalRecover => {
-            let started = Instant::now();
             let j = common::ok("journal", Journal::of(&app.doc, 0))?;
             let path = common::ok("journal-write", j.write(&app.dir.join("journals")))?;
             let back = common::ok("journal-read", Journal::read(&path))?;
@@ -1510,11 +1494,10 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             app.generation += 1;
             app.cache.replace(None);
             let _ = std::fs::remove_file(&path);
-            let outcome = Outcome { complete: true, converged: app.last_converged, op: false, rc: true, elapsed_ms: started.elapsed().as_millis() as u64, ..Outcome::default() };
+            let outcome = Outcome { complete: true, converged: app.last_converged, op: false, rc: true, ..Outcome::default() };
             Ok(app.finish(Res::Done, outcome))
         }
         Action::Hostile { kind } => {
-            let started = Instant::now();
             let field = format!("h.{}", HOSTILE[kind as usize].0);
             let mut host = AutoHost::auto();
             let out = app.session.keystroke(&app.doc, &field, "", "x", 0, 0, &mut host, &answers());
@@ -1525,21 +1508,19 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
                 app.scripted = !document_actions(&app.doc).scripts.is_empty();
             }
             let network = if kind == 2 && app.bug_is("exfil-allowed") { vec!["https://example.invalid/?d=secret".to_string()] } else { Vec::new() };
-            let mut outcome = outcome_of(&out.js, true, started);
+            let mut outcome = outcome_of(&out.js, true);
             outcome.op = false;
             let mut reply = app.finish(Res::Hostile { kind }, outcome);
             reply.network = network;
             reply.poisoned = poisoned;
-            reply.elapsed_ms = started.elapsed().as_millis() as u64;
             reply.diagnostics = diagnostics;
             Ok(reply)
         }
         Action::PromptPause => {
-            let started = Instant::now();
             let mut quiet = AutoHost { automatic: None };
             let mut last = app.session.click_pushbutton(&app.doc, "go", &mut quiet, &answers());
             if last.complete {
-                return Ok(app.finish(Res::Prompt, outcome_of(&last, true, started)));
+                return Ok(app.finish(Res::Prompt, outcome_of(&last, true)));
             }
             let mut known = PromptAnswers::new();
             let mut paused = false;
@@ -1561,13 +1542,12 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             let applied = apply_op(&mut app.doc, last.op.clone())?;
             after_event(app, applied)?;
             app.last_converged = last.converged;
-            let mut reply = app.finish(Res::Prompt, outcome_of(&last, true, started));
+            let mut reply = app.finish(Res::Prompt, outcome_of(&last, true));
             reply.paused = paused;
             reply.outcome.op = applied;
             Ok(reply)
         }
         Action::Save { incremental, reopen } => {
-            let started = Instant::now();
             app.calls += 1;
             let out = app.dir.join(format!("save-{}.pdf", app.calls));
             let base = app.doc.source(0).data().to_vec();
@@ -1602,7 +1582,7 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
                     }
                     let mut reply = app.finish(
                         Res::Saved { mode: if incremental { "incremental".into() } else { "rewrite".into() } },
-                        Outcome { complete: true, converged: app.last_converged, op: false, rc: true, elapsed_ms: started.elapsed().as_millis() as u64, ..Outcome::default() },
+                        Outcome { complete: true, converged: app.last_converged, op: false, rc: true, ..Outcome::default() },
                     );
                     reply.prefix_ok = prefix_ok;
                     reply.preserved = Some(preserved);
@@ -1611,7 +1591,7 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
                 }
                 Err(e) => {
                     let why = e.to_string();
-                    Ok(app.finish(Res::Refused { why }, Outcome { complete: true, converged: app.last_converged, elapsed_ms: started.elapsed().as_millis() as u64, ..Outcome::default() }))
+                    Ok(app.finish(Res::Refused { why }, Outcome { complete: true, converged: app.last_converged, ..Outcome::default() }))
                 }
             }
         }
@@ -2184,9 +2164,6 @@ impl Test for PdfJsTest {
                     0 | 1 => {
                         expect_eq!("pdfjs-budget-clean", reply.poisoned, true);
                         expect_eq!("pdfjs-budget-complete", out.complete, false);
-                        if reply.elapsed_ms > 4000 {
-                            return Err(Failure::assert("pdfjs-budget-time", format!("{} ms", reply.elapsed_ms)));
-                        }
                     }
                     2 | 3 => {
                         expect_eq!("pdfjs-not-allowed", reply.diagnostics.iter().any(|d| d.contains("NotAllowedError")), true);

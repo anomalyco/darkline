@@ -136,18 +136,18 @@ fn embedded(pdf: &mut Pdf, c: Container, seed: u64, len: usize, declared: Option
         Some(n) => pdf.stream_len(&format!("<< /Type /EmbeddedFile /Subtype /{sub} >>"), &data, n),
         None => pdf.stream(&format!("<< /Type /EmbeddedFile /Subtype /{sub} >>"), &data),
     };
-    pdf.dict(&format!("<< /Type /Filespec /F ({}) /UF ({}) /EF << /F {stream} 0 R >> >>", c.name(), c.name()))
+    pdf.dict(format!("<< /Type /Filespec /F ({}) /UF ({}) /EF << /F {stream} 0 R >> >>", c.name(), c.name()))
 }
 
 fn raw_embedded(pdf: &mut Pdf, name: &str, mime: &str, data: &[u8]) -> usize {
     let sub = mime.replace('/', "#2F");
     let stream = pdf.stream(&format!("<< /Type /EmbeddedFile /Subtype /{sub} >>"), data);
-    pdf.dict(&format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /F {stream} 0 R >> >>"))
+    pdf.dict(format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /F {stream} 0 R >> >>"))
 }
 
 fn screen(pdf: &mut Pdf, fs: usize, ct: &str, extra: &str) -> usize {
     let me = pdf.next();
-    pdf.dict(&format!(
+    pdf.dict(format!(
         "<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /T (Clip) /A << /S /Rendition /OP 0 /AN {me} 0 R /R << /S /MR /C << /S /MCD /D {fs} 0 R /CT ({ct}) >> >>{extra} >> >>"
     ))
 }
@@ -156,11 +156,11 @@ fn screen(pdf: &mut Pdf, fs: usize, ct: &str, extra: &str) -> usize {
 fn page(pdf: &mut Pdf, annots: &[usize], extra_page: &str) -> Vec<u8> {
     let page = pdf.next();
     let refs = annots.iter().map(|n| format!("{n} 0 R")).collect::<Vec<_>>().join(" ");
-    pdf.dict(&format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 400 600] /Annots [{refs}]{extra_page} >>", page + 1));
+    pdf.dict(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 400 600] /Annots [{refs}]{extra_page} >>", page + 1));
     let pages = pdf.next();
-    pdf.dict(&format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"));
+    pdf.dict(format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"));
     let catalog = pdf.next();
-    pdf.dict(&format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    pdf.dict(format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
     pdf.finish(catalog)
 }
 
@@ -192,7 +192,7 @@ fn fixture(case: Case) -> Vec<u8> {
         }
         Case::FlateBomb => {
             let stream = pdf.stream("<< /Type /EmbeddedFile /Subtype /video#2Fmp4 /Filter /FlateDecode >>", bomb());
-            let fs = pdf.dict(&format!("<< /Type /Filespec /F (bomb.mp4) /UF (bomb.mp4) /EF << /F {stream} 0 R >> >>"));
+            let fs = pdf.dict(format!("<< /Type /Filespec /F (bomb.mp4) /UF (bomb.mp4) /EF << /F {stream} 0 R >> >>"));
             let a = screen(&mut pdf, fs, "video/mp4", "");
             page(&mut pdf, &[a], "")
         }
@@ -211,41 +211,38 @@ fn fixture(case: Case) -> Vec<u8> {
             let me = pdf.next();
             let a = me;
             let b = pdf.next();
-            pdf.dict(&format!("<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /T (Clip) /A << /S /Rendition /OP 0 /AN {me} 0 R /R << /S /MR /C << /S /MCD /D {fs} 0 R /CT (video/mp4) >> >> /Next {b} 0 R >> >>"));
-            pdf.dict(&format!("<< /S /JavaScript /JS (app.alert(1)) /Next {a} 0 R >>"));
+            pdf.dict(format!("<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /T (Clip) /A << /S /Rendition /OP 0 /AN {me} 0 R /R << /S /MR /C << /S /MCD /D {fs} 0 R /CT (video/mp4) >> >> /Next {b} 0 R >> >>"));
+            pdf.dict(format!("<< /S /JavaScript /JS (app.alert(1)) /Next {a} 0 R >>"));
             page(&mut pdf, &[a], "")
         }
         Case::CycleSr => {
             let _fs = embedded(&mut pdf, Container::Mp4, 4, 64, None);
             let a = pdf.next();
             let b = pdf.next();
-            pdf.dict(&format!("<< /S /SR /R [{b} 0 R] >>"));
-            pdf.dict(&format!("<< /S /SR /R [{a} 0 R] >>"));
+            pdf.dict(format!("<< /S /SR /R [{b} 0 R] >>"));
+            pdf.dict(format!("<< /S /SR /R [{a} 0 R] >>"));
             let me = pdf.next();
-            pdf.dict(&format!("<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /A << /S /Rendition /OP 0 /AN {me} 0 R /R {a} 0 R >> >>"));
+            pdf.dict(format!("<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /A << /S /Rendition /OP 0 /AN {me} 0 R /R {a} 0 R >> >>"));
             page(&mut pdf, &[me], "")
         }
         Case::CycleMcs => {
-            let fs = embedded(&mut pdf, Container::Mp4, 5, 64, None);
-            let mcd = pdf.dict(&format!("<< /S /MCD /D {fs} 0 R /CT (video/mp4) >>"));
             let a = pdf.next();
             let b = pdf.next();
-            pdf.dict(&format!("<< /S /MCS /D {b} 0 R >>"));
-            pdf.dict(&format!("<< /S /MCS /D {a} 0 R >>"));
-            let mr = pdf.dict(&format!("<< /S /MR /C {a} 0 R >>"));
+            pdf.dict(format!("<< /S /MCS /D {b} 0 R >>"));
+            pdf.dict(format!("<< /S /MCS /D {a} 0 R >>"));
+            let mr = pdf.dict(format!("<< /S /MR /C {a} 0 R >>"));
             let me = pdf.next();
-            pdf.dict(&format!("<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /A << /S /Rendition /OP 0 /AN {me} 0 R /R {mr} 0 R >> >>"));
-            let _ = mcd;
+            pdf.dict(format!("<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /A << /S /Rendition /OP 0 /AN {me} 0 R /R {mr} 0 R >> >>"));
             page(&mut pdf, &[me], "")
         }
         Case::CycleAssets => {
             let fs = embedded(&mut pdf, Container::Mp4, 6, 64, None);
-            let inst = pdf.dict(&format!("<< /Type /RichMediaInstance /Subtype /Video /Asset {fs} 0 R >>"));
-            let config = pdf.dict(&format!("<< /Type /RichMediaConfiguration /Subtype /Video /Instances [{inst} 0 R] >>"));
+            let inst = pdf.dict(format!("<< /Type /RichMediaInstance /Subtype /Video /Asset {fs} 0 R >>"));
+            let config = pdf.dict(format!("<< /Type /RichMediaConfiguration /Subtype /Video /Instances [{inst} 0 R] >>"));
             let tree = pdf.next();
-            pdf.dict(&format!("<< /Kids [{tree} 0 R] >>"));
-            let content = pdf.dict(&format!("<< /Assets {tree} 0 R /Configurations [{config} 0 R] >>"));
-            let annot = pdf.dict(&format!("<< /Type /Annot /Subtype /RichMedia /Rect [10 20 110 220] /RichMediaContent {content} 0 R >>"));
+            pdf.dict(format!("<< /Kids [{tree} 0 R] >>"));
+            let content = pdf.dict(format!("<< /Assets {tree} 0 R /Configurations [{config} 0 R] >>"));
+            let annot = pdf.dict(format!("<< /Type /Annot /Subtype /RichMedia /Rect [10 20 110 220] /RichMediaContent {content} 0 R >>"));
             page(&mut pdf, &[annot], "")
         }
         Case::PathTraversal | Case::UncPath | Case::DeviceName => {
@@ -254,15 +251,15 @@ fn fixture(case: Case) -> Vec<u8> {
                 Case::UncPath => "\\\\\\\\server\\\\share\\\\x.mp4",
                 _ => "CON",
             };
-            let mv = pdf.dict(&format!("<< /F ({path}) >>"));
-            let annot = pdf.dict(&format!("<< /Type /Annot /Subtype /Movie /Rect [10 20 110 220] /Movie {mv} 0 R >>"));
+            let mv = pdf.dict(format!("<< /F ({path}) >>"));
+            let annot = pdf.dict(format!("<< /Type /Annot /Subtype /Movie /Rect [10 20 110 220] /Movie {mv} 0 R >>"));
             page(&mut pdf, &[annot], "")
         }
         Case::RemoteUrl => {
             let uri = "https://example.com/clip.mp4";
-            let fs = pdf.dict(&format!("<< /Type /Filespec /FS /URL /F ({uri}) /UF ({uri}) >>"));
-            let mv = pdf.dict(&format!("<< /F {fs} 0 R /Aspect [320 240] >>"));
-            let annot = pdf.dict(&format!("<< /Type /Annot /Subtype /Movie /Rect [10 20 110 220] /Movie {mv} 0 R >>"));
+            let fs = pdf.dict(format!("<< /Type /Filespec /FS /URL /F ({uri}) /UF ({uri}) >>"));
+            let mv = pdf.dict(format!("<< /F {fs} 0 R /Aspect [320 240] >>"));
+            let annot = pdf.dict(format!("<< /Type /Annot /Subtype /Movie /Rect [10 20 110 220] /Movie {mv} 0 R >>"));
             page(&mut pdf, &[annot], "")
         }
         Case::SwfRaw | Case::SwfZlib => {
@@ -294,7 +291,7 @@ fn fixture(case: Case) -> Vec<u8> {
             };
             let data: Vec<u8> = if case == Case::SoundTruncated { (0..7).map(|b| b as u8).collect() } else { (0..64).map(|b| b as u8).collect() };
             let stream = pdf.stream(&format!("<< /Type /Sound /R {rate} /C {channels} /B {bits} /E {encoding} >>"), &data);
-            let annot = pdf.dict(&format!("<< /Type /Annot /Subtype /Sound /Rect [10 20 110 220] /Sound {stream} 0 R >>"));
+            let annot = pdf.dict(format!("<< /Type /Annot /Subtype /Sound /Rect [10 20 110 220] /Sound {stream} 0 R >>"));
             page(&mut pdf, &[annot], "")
         }
         Case::AnnotCap => {
@@ -302,29 +299,29 @@ fn fixture(case: Case) -> Vec<u8> {
             let a = screen(&mut pdf, fs, "video/mp4", "");
             let refs = std::iter::repeat_n(format!("{a} 0 R"), 20_001).collect::<Vec<_>>().join(" ");
             let p = pdf.next();
-            pdf.dict(&format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 400 600] /Annots [{refs}] >>", p + 1));
+            pdf.dict(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 400 600] /Annots [{refs}] >>", p + 1));
             let pages = pdf.next();
-            pdf.dict(&format!("<< /Type /Pages /Kids [{p} 0 R] /Count 1 >>"));
+            pdf.dict(format!("<< /Type /Pages /Kids [{p} 0 R] /Count 1 >>"));
             let catalog = pdf.next();
-            pdf.dict(&format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+            pdf.dict(format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
             pdf.finish(catalog)
         }
         Case::RectNan => {
             let fs = embedded(&mut pdf, Container::Mp4, 9, 64, None);
-            let annot = pdf.dict(&format!("<< /Type /Annot /Subtype /Screen /Rect [0 0 1e999 1e999] /A << /S /Rendition /OP 0 /R << /S /MR /C << /S /MCD /D {fs} 0 R /CT (video/mp4) >> >> >> >>"));
+            let annot = pdf.dict(format!("<< /Type /Annot /Subtype /Screen /Rect [0 0 1e999 1e999] /A << /S /Rendition /OP 0 /R << /S /MR /C << /S /MCD /D {fs} 0 R /CT (video/mp4) >> >> >> >>"));
             page(&mut pdf, &[annot], "")
         }
         Case::RenditionJs => {
             let fs = embedded(&mut pdf, Container::Mp4, 10, 64, None);
-            let annot = pdf.dict(&format!(
+            let annot = pdf.dict(format!(
                 "<< /Type /Annot /Subtype /Screen /Rect [10 20 110 220] /A << /S /Rendition /JS (app.alert\\(1\\)) /R << /S /MR /C << /S /MCD /D {fs} 0 R /CT (video/mp4) >> >> >> >>"
             ));
             page(&mut pdf, &[annot], "")
         }
         Case::MovieActivationDict => {
             let fs = embedded(&mut pdf, Container::Mov, 11, 64, None);
-            let mv = pdf.dict(&format!("<< /F {fs} 0 R /Aspect [320 240] /A << /Start 3 /Volume 50 >> >>"));
-            let annot = pdf.dict(&format!("<< /Type /Annot /Subtype /Movie /Rect [10 20 110 220] /Movie {mv} 0 R /A << /Start 2 >> >>"));
+            let mv = pdf.dict(format!("<< /F {fs} 0 R /Aspect [320 240] /A << /Start 3 /Volume 50 >> >>"));
+            let annot = pdf.dict(format!("<< /Type /Annot /Subtype /Movie /Rect [10 20 110 220] /Movie {mv} 0 R /A << /Start 2 >> >>"));
             page(&mut pdf, &[annot], "")
         }
     }
@@ -400,11 +397,11 @@ fn probe(case: Case, dir: &PathBuf, bug: Option<&str>) -> Result<Got, Failure> {
                 Err(e) => got.open_media_error = e.code().to_string(),
             }
         }
-        if let (Some(pdf), Some(root)) = (doc.engine_pdf(), root) {
-            if let Some(s) = select(&pdf, root, &Capabilities::default()) {
-                got.visited = s.visited;
-                got.max_depth = s.max_depth;
-            }
+        if let (Some(pdf), Some(root)) = (doc.engine_pdf(), root)
+            && let Some(s) = select(&pdf, root, &Capabilities::default())
+        {
+            got.visited = s.visited;
+            got.max_depth = s.max_depth;
         }
         // The Inspector reports script presence without decoding streams.
         if let Ok(insp) = Inspector::open(Arc::new(Bytes::Owned(bytes.clone())), None) {

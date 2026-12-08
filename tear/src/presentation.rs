@@ -1,14 +1,13 @@
-//! Stage 1B-2 native tear suites for the navigation PR: the presentation session driven over a
-//! real deck read from PDF bytes, named-action dispatch over real link annotations, and `/GoToR`
-//! path/target resolution over a real fixture tree. No bridge, no adapter: every step is a call
-//! into `reader-core` or `reader-ops` in this process.
+//! The presentation session over a real /Trans and /Dur deck, named-action dispatch over real
+//! link annotations, and /GoToR path and target resolution over a real fixture tree. No bridge,
+//! no adapter: every step is a call into `reader-core` or `reader-ops` in this process.
 
 use crate::common;
 use reader_core::action::NamedAction;
 use reader_core::gotor::{self, FileSpec, Outside, RemoteDest, Resolution};
 use reader_core::outline::LinkTarget;
 use reader_core::presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};
-use reader_core::transition::{LayerPlan, PagePresentation, PageTransition, TransitionDirection, TransitionDimension, TransitionMotion, TransitionPlan, TransitionStyle};
+use reader_core::transition::{LayerPlan, PagePresentation, PageTransition, TransitionDirection, TransitionMotion, TransitionPlan, TransitionStyle};
 use reader_core::Document;
 use reader_ops::edit::{self, Op, Pick, SaveOptions};
 use reader_ops::Bytes;
@@ -339,7 +338,6 @@ fn deck_boot(doc: &Document, pages: &[PagePresentation]) -> PresentationBoot {
             if i == 4 && t.direction != TransitionDirection::Degrees(315) {
                 deck_ok = false;
             }
-            let _ = (TransitionDimension::Horizontal, TransitionDimension::Vertical);
         }
     }
     let mut reorder_ok = false;
@@ -407,8 +405,12 @@ pub struct DeckApp {
     dur_while_paused: bool,
 }
 
+/// The phase name, target page, waiting deadline, transition start and duration, and the
+/// auto-advance time.
+type PhaseParts = (String, Option<usize>, Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+
 impl DeckApp {
-    fn phase_parts(&self) -> (String, Option<usize>, Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
+    fn phase_parts(&self) -> PhaseParts {
         match self.p.phase() {
             PresentationPhase::Inactive => ("inactive".into(), None, None, None, None, None),
             PresentationPhase::WaitingReady { to, deadline_ms, .. } => ("waiting_ready".into(), Some(*to), Some(*deadline_ms), None, None, None),
@@ -725,12 +727,11 @@ impl Test for PresentationTest {
                 expect_eq!("presentation/no-wrap", got.current, before_page);
             }
             PresentationAction::PrevAtZero => {
-                expect_eq!("presentation/prev-boundary", got.current, 0);
-                expect_eq!("presentation/prev-boundary", got.target.unwrap_or(0), 0);
+                expect_eq!("presentation/prev-boundary", (got.current, got.target.unwrap_or(0)), (0, 0));
             }
             PresentationAction::NextAtLast => {
-                expect_eq!("presentation/next-boundary", got.current, got.page_count - 1);
-                expect_eq!("presentation/next-boundary", got.target.unwrap_or(got.page_count - 1), got.page_count - 1);
+                let last = got.page_count - 1;
+                expect_eq!("presentation/next-boundary", (got.current, got.target.unwrap_or(last)), (last, last));
             }
             PresentationAction::SampleTransition => {
                 let s = got.sample.as_ref().ok_or_else(|| Failure::assert("presentation/sample", "no sample"))?;
@@ -751,10 +752,8 @@ impl Test for PresentationTest {
                     w.state.paused_progress = got.progress;
                 }
             }
-            PresentationAction::AdvanceClock { .. } => {
-                if before_phase == "displaying" && before_paused && got.current != before_page {
-                    return Err(Failure::assert("presentation/dur-paused", format!("page {} -> {} while paused", before_page, got.current)));
-                }
+            PresentationAction::AdvanceClock { .. } if before_phase == "displaying" && before_paused && got.current != before_page => {
+                return Err(Failure::assert("presentation/dur-paused", format!("page {} -> {} while paused", before_page, got.current)));
             }
             _ => {}
         }
@@ -1256,15 +1255,40 @@ impl Test for NamedActionsTest {
                             } else {
                                 let page = got.pages.get(t).cloned().unwrap_or_default();
                                 if page.duration_ms > 0 {
-                                    expect_eq!("named-actions/target-transition", got.target, Some(t));
-                                    expect_eq!("named-actions/target-transition", got.transition_style.as_deref(), Some(page.style.as_str()));
-                                    expect_eq!("named-actions/target-transition", got.transition_duration_ms, Some(page.duration_ms));
+                                    expect_eq!(
+                                        "named-actions/target-transition",
+                                        (got.target, got.transition_style.as_deref(), got.transition_duration_ms),
+                                        (Some(t), Some(page.style.as_str()), Some(page.duration_ms))
+                                    );
                                 } else {
                                     expect_eq!("named-actions/target-page", got.current, t);
                                 }
                             }
                         }
                     }
+                }
+            }
+            NamedActionStep::Chain { link } => {
+                // The chain runs the first /Next of the link's own action.
+                let l = got.links.get(*link as usize).cloned().unwrap_or_default();
+                let target = l.next.first().map(|n| NamedAction::from_pdf_name(n)).and_then(|n| n.target_page(before, 5));
+                if let Some(t) = target {
+                    if got.before_phase == "transitioning" && got.before_target == Some(t) {
+                        expect_eq!("named-actions/chain-target", got.current, t);
+                    } else {
+                        let page = got.pages.get(t).cloned().unwrap_or_default();
+                        if page.duration_ms > 0 {
+                            expect_eq!(
+                                "named-actions/chain-target-transition",
+                                (got.target, got.transition_style.as_deref(), got.transition_duration_ms),
+                                (Some(t), Some(page.style.as_str()), Some(page.duration_ms))
+                            );
+                        } else {
+                            expect_eq!("named-actions/chain-target", got.current, t);
+                        }
+                    }
+                } else {
+                    expect_eq!("named-actions/chain-boundary", got.current, before);
                 }
             }
             _ => {}
@@ -1385,6 +1409,9 @@ fn cases() -> Vec<Case> {
         Case { label: "nested", spec: s("sub/nested.pdf"), dest: None, expect: Expect::Same },
         Case { label: "parent", spec: s("../outside/secret.pdf"), dest: None, expect: Expect::Outside(Outside::ParentEscape) },
         Case { label: "absolute", spec: s("/etc/passwd.pdf"), dest: None, expect: Expect::Outside(Outside::Absolute) },
+        // Only a symbolic link can escape its folder by name; Windows without the privilege
+        // makes a file there instead, which is not the case under test.
+        #[cfg(unix)]
         Case { label: "symlink", spec: s("escape_link.pdf"), dest: None, expect: Expect::Outside(Outside::Symlink) },
         Case { label: "missing", spec: s("missing.pdf"), dest: None, expect: Expect::NotFound },
         Case { label: "fake", spec: s("fake.pdf"), dest: None, expect: Expect::NotPdf },
@@ -1542,10 +1569,10 @@ impl Host for GoToRHost {
         std::fs::write(doc_dir.join("sub/nested.pdf"), &nested).map_err(|e| Failure::assert("gotor/fixture", e.to_string()))?;
         std::fs::write(outside.join("secret.pdf"), &secret).map_err(|e| Failure::assert("gotor/fixture", e.to_string()))?;
         std::fs::write(doc_dir.join("fake.pdf"), b"MZ\x90\x00not a pdf").map_err(|e| Failure::assert("gotor/fixture", e.to_string()))?;
+        // A symbolic link out of the document's folder; Windows without the privilege can't make
+        // one, so its fixture leaves the case out (see cases()).
         #[cfg(unix)]
         std::os::unix::fs::symlink("../outside/secret.pdf", doc_dir.join("escape_link.pdf")).map_err(|e| Failure::assert("gotor/fixture", e.to_string()))?;
-        #[cfg(not(unix))]
-        std::fs::write(doc_dir.join("escape_link.pdf"), &secret).map_err(|e| Failure::assert("gotor/fixture", e.to_string()))?;
 
         let list = cases();
         let source = common::ok("gotor/source", Document::from_bytes(source_pdf(&list), None))?;
@@ -1640,7 +1667,7 @@ fn report_ok(case: &GoToRCase, report: &GoToRReport) -> bool {
                 return false;
             }
             match case.label.as_str() {
-                "target-explicit-4" => report.landed == Some(4) && report.top.is_some_and(|t| t.is_finite() && t >= 0.0 && t <= 10_000.0),
+                "target-explicit-4" => report.landed == Some(4) && report.top.is_some_and(|t| t.is_finite() && (0.0..=10_000.0).contains(&t)),
                 "named-sec2" => report.landed == Some(4),
                 "named-legacy" => report.landed == Some(1),
                 _ => true,

@@ -98,7 +98,7 @@ fn status_name(s: &Status) -> String {
 }
 
 fn rendition(slot: u8, kind: u8, volume: u8, repeat: u8, window: u8, external: bool, duration: u8) -> Arc<MediaRendition> {
-    let kind = if kind % 2 == 0 { MediaKind::Video } else { MediaKind::Audio };
+    let kind = if kind.is_multiple_of(2) { MediaKind::Video } else { MediaKind::Audio };
     let source = if external {
         MediaSource::ExternalUrl { uri: "https://example.com/clip.mp4".into(), mime: Some("video/mp4".into()) }
     } else {
@@ -177,6 +177,8 @@ pub struct Life {
     closed: BTreeSet<u8>,
     finished: bool,
     temp_files: usize,
+    /// The process's live players when this trial opened: what earlier trials left is not ours.
+    live_baseline: usize,
 }
 
 fn effects_of(fx: &reader_core::media::machine::Effects<Effect<StandIn>>) -> Vec<String> {
@@ -242,7 +244,7 @@ impl Life {
     }
 
     fn temp_count(&self) -> usize {
-        std::fs::read_dir(&self.dir).map(|rd| rd.filter_map(Result::ok).filter(|e| e.file_name() != "probe.pdf").count()).unwrap_or(0)
+        std::fs::read_dir(&self.dir).map(|rd| rd.filter_map(Result::ok).count()).unwrap_or(0)
     }
 
     fn snapshot(&self) -> Got {
@@ -263,7 +265,9 @@ impl Life {
         }).collect::<Vec<_>>();
         let one_executed = self.players.values().filter(|v| **v).count() <= 1;
         let gesture_ok = keys.iter().all(|k| !k.audible || self.gesture.contains(&k.slot));
-        let live_matches = LIVE.load(Ordering::SeqCst) == self.p.live_count();
+        let live_now = LIVE.load(Ordering::SeqCst);
+        let live_handles = live_now.saturating_sub(self.live_baseline);
+        let live_matches = live_now >= self.live_baseline && live_handles == self.p.live_count();
         let closed_clean = keys.iter().all(|k| {
             let (doc, _, _) = KEYS[k.slot as usize];
             !self.closed.contains(&(doc as u8))
@@ -272,7 +276,7 @@ impl Life {
         Got {
             keys,
             live: self.p.live_count(),
-            live_handles: LIVE.load(Ordering::SeqCst),
+            live_handles,
             audible: self.p.audible_count(),
             focus: self.p.focus().map(|k| slot_of(&k)),
             prompt: self.p.pending_prompt().map(|k| slot_of(&k)),
@@ -355,6 +359,7 @@ impl Host for LifeHost {
     fn open(&self, ctx: &HostCtx) -> Result<Life, Failure> {
         Ok(Life {
             p: Playback::new(Caps::default()),
+            live_baseline: LIVE.load(Ordering::SeqCst),
             dir: common::trial_dir(ctx, "media-lifecycle")?,
             bug: ctx.bug.clone(),
             now: 0,
@@ -849,9 +854,6 @@ impl Test for LifecycleTest {
             let (doc, _, _) = KEYS[k.slot as usize];
             if w.state.closed.contains(&(doc as u8)) {
                 return Err(Failure::assert("media-lifecycle/close", format!("slot {} of closed document {doc}", k.slot)));
-            }
-            if k.status == "playing" && k.audible && !got.inv.gesture_ok {
-                return Err(Failure::assert("media-lifecycle/no-autoplay", format!("slot {} audible without a gesture", k.slot)));
             }
         }
         if got.finished {

@@ -87,6 +87,13 @@ function harness(bug: string | null): string {
 const SOURCES = ${JSON.stringify(sources).replace(/</g, "\\u003c")};
 const PATHS = ${JSON.stringify(PATHS)};
 const h = { workers: [], active: null, loads: [], caches: {} };
+// The load a worker's fetch belongs to, when one is being served: any fetch it makes then, whether
+// its handler answers with it or not, means the load went to the network.
+let loading = null;
+const netFetch = (input, init) => {
+  if (loading !== null) loading.network = true;
+  return fetch(input, init);
+};
 const store = new Map();
 const keyOf = (request) => String(request.url ?? request);
 const caches = {
@@ -119,8 +126,9 @@ function extendable(extra) {
   const waits = [];
   return Object.assign({ waitUntil: (p) => waits.push(p), done: () => Promise.all(waits) }, extra);
 }
-/** What the caches hold, read whole before anything else changes, so each look at the page
- *  sees the caches and the workers' states of one moment. */
+/** The caches as they are when an install or an activation finishes. Copied into the page's view
+ *  then, so a look at the page shows the caches and the workers' states as of that moment (a
+ *  cache doesn't change between them). */
 async function seeCaches() {
   const out = {};
   for (const key of await caches.keys()) {
@@ -152,7 +160,7 @@ h.install = (build) => {
     skipWaiting: () => { if (!w.told) w.early = true; return Promise.resolve(); },
     clients: { claim: async () => {} },
   };
-  new Function("self", "caches", SOURCES[build])(self, caches);
+  new Function("self", "caches", "fetch", SOURCES[build])(self, caches, netFetch);
   const event = extendable();
   w.on.install(event);
   event.done().then(
@@ -182,6 +190,8 @@ h.load = () => {
   const w = h.workers[h.active];
   const load = { by: w.id, build: w.build, got: null, network: false };
   h.loads.push(load);
+  loading = load;
+  const done = () => { if (loading === load) loading = null; };
   const asks = [
     { url: scope, method: "GET", mode: "navigate", toString() { return this.url; } },
     new Request(scope + "app.js?v=1"),
@@ -191,8 +201,8 @@ h.load = () => {
     let answer = null;
     w.on.fetch({ request, respondWith: (p) => { answer = p; } });
     if (answer === null) load.network = true;
-    return (answer ?? fetch(String(request.url))).then((r) => r.text());
-  })).then((texts) => { load.got = texts; }, () => { load.got = []; load.network = true; });
+    return (answer ?? netFetch(String(request.url))).then((r) => r.text());
+  })).then((texts) => { load.got = texts; done(); }, () => { load.got = []; load.network = true; done(); });
 };
 h.view = () => ({
   workers: h.workers.map(({ id, build, state, told, early, first }) => ({ id, build, state, told, early, first })),
@@ -282,7 +292,8 @@ export default test<Act, State, { page: typeof page }, ["site"]>({
       return;
     }
     const { call, part } = action.site;
-    const open = w.calls.find((c) => c.id === call)!;
+    const open = w.calls.find((c) => c.id === call);
+    if (open === undefined) throw new Error("the site has no request " + call + " to answer");
     const path = new URL(open.path, "http://site/").pathname.replace(/^\//, "") || "./";
     switch (part) {
       case "file":

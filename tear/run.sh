@@ -23,6 +23,6 @@ export CARGO_NET_GIT_FETCH_WITH_CLI=true
 rev=$(sed -n 's/^tear-host = .*rev = "\([0-9a-f]*\)".*/\1/p' tear/Cargo.toml)
 tear=$HOME/.cache/tear-cli-${rev:0:7}/bin/tear
 [ -x "$tear" ] || cargo install --locked --git ssh://git@github.com/anomalyco/tear --rev "$rev" --root "$HOME/.cache/tear-cli-${rev:0:7}" tear-cli
-cargo build --release -p reader-cli
-cargo build --release --manifest-path tear/Cargo.toml
+cargo build --release --locked -p reader-cli
+cargo build --release --locked --manifest-path tear/Cargo.toml
 exec "$tear" test --host "$CARGO_TARGET_DIR/release/reader-tear" --progress "$@"

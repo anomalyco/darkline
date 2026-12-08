@@ -59,7 +59,7 @@ impl Recipe {
     }
 
     fn channels(&self) -> u8 {
-        if self.channels % 2 == 0 { 1 } else { 2 }
+        if self.channels.is_multiple_of(2) { 1 } else { 2 }
     }
 
     fn rate(&self) -> u32 {
@@ -275,7 +275,7 @@ fn embedded(pdf: &mut Pdf, container: Container, seed: u64, len: usize) -> (usiz
     let good = pdf.stream(&format!("<< /Type /EmbeddedFile /Subtype /{sub} /Params << /Size {} >> >>", data.len()), &data);
     let fallback = pdf.stream(&format!("<< /Type /EmbeddedFile /Subtype /{sub} /Params << /Size {} >> >>", bad.len()), &bad);
     let name = container.name();
-    let fs = pdf.dict(&format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /UF {good} 0 R /F {fallback} 0 R >> >>"));
+    let fs = pdf.dict(format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /UF {good} 0 R /F {fallback} 0 R >> >>"));
     (fs, good, data)
 }
 
@@ -286,7 +286,7 @@ fn poster(pdf: &mut Pdf) -> usize {
 fn annot(pdf: &mut Pdf, recipe: &Recipe, body: String) -> usize {
     let flags = recipe.flags();
     let ap = if recipe.poster { let p = poster(pdf); format!(" /AP << /N {p} 0 R >>") } else { String::new() };
-    pdf.dict(&format!("<< /Type /Annot /Rect [{} {} {} {}] /F {flags}{ap}{body} >>", RECT[0], RECT[1], RECT[2], RECT[3]))
+    pdf.dict(format!("<< /Type /Annot /Rect [{} {} {} {}] /F {flags}{ap}{body} >>", RECT[0], RECT[1], RECT[2], RECT[3]))
 }
 
 fn build(recipe: &Recipe) -> (Vec<u8>, usize) {
@@ -306,7 +306,7 @@ fn build(recipe: &Recipe) -> (Vec<u8>, usize) {
         let (fs, _, _) = embedded(&mut pdf, c, recipe.seed, clip.len());
         let aspect = if recipe.audio_only { String::new() } else { " /Aspect [320 240]".into() };
         let post = if recipe.poster { let p = poster(&mut pdf); format!(" /Poster {p} 0 R") } else { String::new() };
-        let mv = pdf.dict(&format!("<< /F {fs} 0 R{aspect}{post} /Rotate -90 /A << /Volume 0.5 /ShowControls true /Mode /Repeat /Rate 2 >> >>"));
+        let mv = pdf.dict(format!("<< /F {fs} 0 R{aspect}{post} /Rotate -90 /A << /Volume 0.5 /ShowControls true /Mode /Repeat /Rate 2 >> >>"));
         vec![annot(&mut pdf, recipe, format!(" /Subtype /Movie /T (Movie clip) /Movie {mv} 0 R /A true"))]
     } else if recipe.mechanism == 0 {
         let (fs, _, _) = embedded(&mut pdf, c, recipe.seed, clip.len());
@@ -328,11 +328,10 @@ fn build(recipe: &Recipe) -> (Vec<u8>, usize) {
         vec![a]
     } else if recipe.mechanism == 1 {
         let (fs, _, _) = embedded(&mut pdf, c, recipe.seed, clip.len());
-        let inst = pdf.dict(&format!("<< /Type /RichMediaInstance /Subtype /Video /Asset {fs} 0 R >>"));
-        let config = pdf.dict(&format!("<< /Type /RichMediaConfiguration /Subtype /Video /Name (Main) /Instances [{inst} 0 R] >>"));
-        let content = pdf.dict(&format!("<< /Assets << /Names [({}) {fs} 0 R] >> /Configurations [{config} 0 R] >>", c.name()));
-        let settings = pdf.dict(&format!("<< /Type /RichMediaSettings /Activation << /Condition /XA /Configuration {config} 0 R >> /Deactivation << /Condition /XD >> >>"));
-        let _ = content;
+        let inst = pdf.dict(format!("<< /Type /RichMediaInstance /Subtype /Video /Asset {fs} 0 R >>"));
+        let config = pdf.dict(format!("<< /Type /RichMediaConfiguration /Subtype /Video /Name (Main) /Instances [{inst} 0 R] >>"));
+        let content = pdf.dict(format!("<< /Assets << /Names [({}) {fs} 0 R] >> /Configurations [{config} 0 R] >>", c.name()));
+        let settings = pdf.dict(format!("<< /Type /RichMediaSettings /Activation << /Condition /XA /Configuration {config} 0 R >> /Deactivation << /Condition /XD >> >>"));
         vec![annot(&mut pdf, recipe, format!(" /Subtype /RichMedia /T (Rich clip) /RichMediaContent {content} 0 R /RichMediaSettings {settings} 0 R"))]
     } else {
         let (fs, _, _) = embedded(&mut pdf, c, recipe.seed, clip.len());
@@ -345,31 +344,31 @@ fn build(recipe: &Recipe) -> (Vec<u8>, usize) {
                 2 => "VPlayer.swf",
                 _ => "VPlayer.swf",
             };
-            (pdf.dict(&format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /F {s} 0 R >> >>")), s)
+            (pdf.dict(format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /F {s} 0 R >> >>")), s)
         };
         let other = {
             let data = swf(false, recipe.seed ^ 0x77, 40);
             let s = pdf.stream("<< /Type /EmbeddedFile /Subtype /application#2Fx-shockwave-flash >>", &data);
-            pdf.dict(&format!("<< /Type /Filespec /F (other.swf) /UF (other.swf) /EF << /F {s} 0 R >> >>"))
+            pdf.dict(format!("<< /Type /Filespec /F (other.swf) /UF (other.swf) /EF << /F {s} 0 R >> >>"))
         };
         let source = if recipe.wrapper == 2 { "other.swf" } else { c.name() };
         let params = format!(" /Params << /Type /RichMediaParams /FlashVars (source={source}&autoPlay=true&loop=true) >>");
-        let inst = pdf.dict(&format!("<< /Type /RichMediaInstance /Subtype /Video /Asset {swf_fs} 0 R{params} >>"));
-        let config = pdf.dict(&format!("<< /Type /RichMediaConfiguration /Subtype /Video /Name (Main) /Instances [{inst} 0 R] >>"));
-        let content = pdf.dict(&format!(
+        let inst = pdf.dict(format!("<< /Type /RichMediaInstance /Subtype /Video /Asset {swf_fs} 0 R{params} >>"));
+        let config = pdf.dict(format!("<< /Type /RichMediaConfiguration /Subtype /Video /Name (Main) /Instances [{inst} 0 R] >>"));
+        let content = pdf.dict(format!(
             "<< /Assets << /Names [({}) {fs} 0 R (VPlayer.swf) {swf_fs} 0 R (other.swf) {other} 0 R] >> /Configurations [{config} 0 R] >>",
             c.name()
         ));
-        let settings = pdf.dict(&format!("<< /Type /RichMediaSettings /Activation << /Condition /XA /Configuration {config} 0 R >> >>"));
+        let settings = pdf.dict(format!("<< /Type /RichMediaSettings /Activation << /Condition /XA /Configuration {config} 0 R >> >>"));
         vec![annot(&mut pdf, recipe, format!(" /Subtype /RichMedia /T (Rich clip) /RichMediaContent {content} 0 R /RichMediaSettings {settings} 0 R"))]
     };
     let page = pdf.next();
     let refs: Vec<String> = annots.iter().flat_map(|a| if recipe.duplicate { vec![format!("{a} 0 R"), format!("{a} 0 R")] } else { vec![format!("{a} 0 R")] }).collect();
-    pdf.dict(&format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {} {}] /Rotate {} /Annots [{}] >>", page + 1, PAGE.0, PAGE.1, recipe.rotation as i32 * 90, refs.join(" ")));
+    pdf.dict(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {} {}] /Rotate {} /Annots [{}] >>", page + 1, PAGE.0, PAGE.1, recipe.rotation as i32 * 90, refs.join(" ")));
     let pages = pdf.next();
-    pdf.dict(&format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"));
+    pdf.dict(format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"));
     let root = pdf.next();
-    pdf.dict(&format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    pdf.dict(format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
     (pdf.finish(root), root)
 }
 
@@ -434,7 +433,7 @@ pub fn expected(recipe: &Recipe) -> Got {
             m.repeat = "forever".into();
             m.poster = recipe.poster;
             got.items.push(m);
-            embedded_expected(&mut got, recipe, c, kind);
+            embedded_expected(&mut got, recipe, kind);
         }
         0 => {
             let mut m = item("screen", kind, recipe, "Screen clip");
@@ -460,7 +459,7 @@ pub fn expected(recipe: &Recipe) -> Got {
             }
             got.items.push(m);
             if matches!(c.kind(), MediaKind::Video | MediaKind::Audio) {
-                embedded_expected(&mut got, recipe, c, kind);
+                embedded_expected(&mut got, recipe, kind);
             } else {
                 got.open_error = Some("unsupported".into());
             }
@@ -478,7 +477,7 @@ pub fn expected(recipe: &Recipe) -> Got {
             }
             got.items.push(m);
             if matches!(c.kind(), MediaKind::Video | MediaKind::Audio) {
-                embedded_expected(&mut got, recipe, c, kind);
+                embedded_expected(&mut got, recipe, kind);
             } else {
                 got.open_error = Some("unsupported".into());
             }
@@ -495,7 +494,7 @@ pub fn expected(recipe: &Recipe) -> Got {
                 m.playable = matches!(c.kind(), MediaKind::Video | MediaKind::Audio);
                 if m.playable {
                     got.items.push(m);
-                    embedded_expected(&mut got, recipe, c, kind);
+                    embedded_expected(&mut got, recipe, kind);
                 } else {
                     m.kind = "unsupported".into();
                     m.playable = false;
@@ -531,7 +530,7 @@ pub fn expected(recipe: &Recipe) -> Got {
     got
 }
 
-fn embedded_expected(got: &mut Got, recipe: &Recipe, c: Container, _kind: &str) {
+fn embedded_expected(got: &mut Got, recipe: &Recipe, _kind: &str) {
     let data = recipe.payload();
     got.zero_copy = true;
     got.span_len = data.len() as u64;
@@ -542,7 +541,6 @@ fn embedded_expected(got: &mut Got, recipe: &Recipe, c: Container, _kind: &str) 
     got.data_len = data.len();
     got.data_digest = fnv(&data);
     got.open_error = None;
-    let _ = c;
 }
 
 // ---- the sample oracle (ISO 32000-1 §13.3, G.711) ----
@@ -726,10 +724,8 @@ impl Host for ExtractHost {
                     m.native = true;
                 }
             }
-            Some("extract-ignores-ef-priority") => {
-                if got.items.first().is_some_and(|first| first.source == "embedded") {
-                    got.data_digest ^= 0x8000_0000;
-                }
+            Some("extract-ignores-ef-priority") if got.items.first().is_some_and(|first| first.source == "embedded") => {
+                got.data_digest ^= 0x8000_0000;
             }
             _ => {}
         }

@@ -12,5 +12,5 @@
 # The CLI and the browser host come from this folder's package.json, which pins them together.
 set -eu
 cd "$(dirname "$0")"
-[ -d node_modules ] || bun install --frozen-lockfile
+[ -d node_modules ] && [ ! bun.lock -nt node_modules ] || bun install --frozen-lockfile
 exec ./node_modules/.bin/tear test boot.system.ts sw.system.ts "$@"

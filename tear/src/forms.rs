@@ -58,14 +58,16 @@ fn renamed(key: &str, name: &str) -> String {
     format!("{name}@{}", key.split('@').nth(1).unwrap_or(""))
 }
 
-/// The on-state of a check box or radio button widget; the third button has no appearances, so
-/// it gets the default one.
+/// The on-state an authored check box or radio button widget names. The third size button has
+/// no /AP, so reader-ops gives it a unique state from its place in the group: Opt2 (see
+/// values_for, which takes the states the editor reports once a save or assembly may have changed
+/// them).
 fn on_of(key: &str) -> Option<&'static str> {
     match renamed(key, &family(field_of(key))).as_str() {
         "agree@20" => Some("Yes"),
         "size@20" => Some("S"),
         "size@60" => Some("M"),
-        "size@100" => Some("Yes"),
+        "size@100" => Some("Opt2"),
         _ => None,
     }
 }
@@ -472,15 +474,18 @@ fn set_pages(doc: &mut EditDoc, picks: Vec<Pick>, forms: bool) -> Result<(), Fai
     common::ok("set-pages", doc.apply(Op::SetPages { picks, options: AssembleOptions { forms, ..Default::default() } })).map(|_| ())
 }
 
-/// What a person can put in a field of this family.
-fn values_for(s: &State, name: &str) -> Vec<Value> {
+/// What a person can put in a field of this family. `states` are the on-states the editor reports
+/// for the field now; an AP-less radio's state is derived from its place in the group, so it can
+/// change when assembly drops a widget, and only the editor knows which it is.
+fn values_for(s: &State, name: &str, states: &BTreeMap<String, Vec<String>>) -> Vec<Value> {
     let some = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     match family(name).as_str() {
         "name" | "person.first" | "person.last" => TEXTS.iter().map(|t| Value::Text(t.to_string())).collect(),
         "agree" => vec![Value::On(Some("Yes".into())), Value::On(None)],
         "size" => {
-            let states: BTreeSet<&str> = s.srcs[0].widgets.iter().flatten().filter(|w| field_of(w) == name).filter_map(|w| on_of(w)).collect();
-            std::iter::once(Value::On(None)).chain(states.into_iter().map(|st| Value::On(Some(st.into())))).collect()
+            let live: Vec<String> = s.srcs[0].widgets.iter().flatten().filter(|w| field_of(w) == name).filter_map(|w| on_of(w)).map(str::to_string).collect();
+            let states = states.get(name).filter(|v| !v.is_empty()).cloned().unwrap_or(live);
+            std::iter::once(Value::On(None)).chain(states.into_iter().map(|st| Value::On(Some(st)))).collect()
         }
         "colour" => std::iter::once(Value::Choice(vec![])).chain(COLOURS.iter().map(|(e, _)| Value::Choice(vec![e.to_string()]))).collect(),
         "days" => vec![Value::Choice(vec![]), Value::Choice(some(&["Mon"])), Value::Choice(some(&["Tue", "Wed"])), Value::Choice(some(&DAYS))],
@@ -524,6 +529,8 @@ pub struct Shown {
     pub written_looks: Look,
     pub inspected: Inspected,
     pub appended: Result<(View, Look), String>,
+    /// Each check box and radio field's widget states, as the editor reads them.
+    pub states: BTreeMap<String, Vec<String>>,
     pub can_undo: bool,
     pub can_redo: bool,
 }
@@ -648,6 +655,11 @@ impl Host for SessionHost {
             let bytes = common::ok("to-bytes", app.doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, new_file: true, ..Default::default() }))?;
             let again = reopen_bytes(bytes.clone())?;
             let appended = app.doc.to_bytes(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() }).map_err(|e| e.to_string()).and_then(|b| reopen_bytes(b).map_err(|f| f.message)).map(|d| (view_of(&d), look(&d, "appended")));
+            let states = forms::fields(&app.doc)
+                .into_iter()
+                .filter(|f| matches!(f.kind, Kind::Check | Kind::Radio))
+                .map(|f| (f.name, f.widgets.iter().filter_map(|w| w.on.clone()).collect()))
+                .collect();
             Ok(Shown {
                 pages: app.doc.page_count(),
                 session: view_of(&app.doc),
@@ -656,6 +668,7 @@ impl Host for SessionHost {
                 written_looks: look(&again, "written"),
                 inspected: inspect(bytes)?,
                 appended,
+                states,
                 can_undo: app.doc.can_undo(),
                 can_redo: app.doc.can_redo(),
             })
@@ -700,10 +713,16 @@ impl Test for FormsTest {
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
         let s = &*w.state;
+        let states = w
+            .snapshot(HOST)
+            .and_then(|v| serde_json::from_value::<Result<Shown, String>>(v.clone()).ok())
+            .and_then(Result::ok)
+            .map(|s| s.states)
+            .unwrap_or_default();
         let mut c = Vec::new();
         for f in &s.srcs[0].fields {
             let weight = if family(f) == "size" { 2 } else { 1 };
-            for v in values_for(s, f) {
+            for v in values_for(s, f, &states) {
                 c.push(Choice::exact(Action::Fill { values: vec![(f.clone(), v)] }).weight(weight));
             }
         }
@@ -806,6 +825,7 @@ impl Test for FormsTest {
             }
             (Action::Insert { at, plain }, Reply::Inserted { added }) => {
                 let (model, widths) = if *plain { (SrcM { widgets: vec![vec![]], fields: vec![], values: BTreeMap::new() }, vec![PLAIN]) } else { (fixture_model(), WIDTHS.to_vec()) };
+                expect_eq!("insert-index", added, s.srcs.len());
                 s.srcs.push(model);
                 let new = widths.iter().enumerate().map(|(page, &w)| PageM { w, src: added, page });
                 s.cur.pages.splice(*at..*at, new);
@@ -824,6 +844,7 @@ impl Test for FormsTest {
                 expect_eq!("append-refused-iff-assembled", true, s.assembles());
             }
             (_, Reply::Refused(why)) => return Err(Failure::assert("save", why)),
+            (Action::Crash, Reply::Replayed(n)) => expect_eq!("journal-replay-count", n, s.undo.len()),
             _ => {}
         }
         Ok(())

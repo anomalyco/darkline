@@ -32,7 +32,7 @@ fn leaf_viable(id: u8, caps: u8) -> bool {
         3 => caps == 1,
         4 => caps == 0,
         5 => false,
-        6 | 7 | 8 => true,
+        6..=8 => true,
         9 => caps == 0,
         10 => false,
         11 | 12 => caps == 0,
@@ -88,18 +88,18 @@ fn mcs_layers(pdf: &mut Pdf, mcd: usize, id: u8) -> usize {
     match id % LEAVES as u8 {
         25 => {
             // A frame offset in `/MH` needs a demuxer: non-viable.
-            return pdf.dict(&format!("<< /S /MCS /D {mcd} 0 R /MH << /B << /S /F /F 1 >> >> >>"));
+            return pdf.dict(format!("<< /S /MCS /D {mcd} 0 R /MH << /B << /S /F /F 1 >> >> >>"));
         }
         26 => {
             // A frame offset in `/BE` is best effort, ignored.
-            return pdf.dict(&format!("<< /S /MCS /D {mcd} 0 R /BE << /B << /S /F /F 1 >> >> >>"));
+            return pdf.dict(format!("<< /S /MCS /D {mcd} 0 R /BE << /B << /S /F /F 1 >> >> >>"));
         }
         _ => {}
     }
-    let inner = pdf.dict(&format!(
+    let inner = pdf.dict(format!(
         "<< /S /MCS /D {mcd} 0 R /MH << /B << /S /T /T << /S /S /V 2 >> >> /E << /S /T /T << /S /S /V 5 >> >> >> >>"
     ));
-    pdf.dict(&format!(
+    pdf.dict(format!(
         "<< /S /MCS /D {inner} 0 R /MH << /B << /S /T /T << /S /S /V 1 >> >> /E << /S /T /T << /S /S /V 2 >> >> >> >>"
     ))
 }
@@ -109,16 +109,16 @@ fn media_rendition(pdf: &mut Pdf, id: u8, mcs: bool) -> usize {
     let data = payload(c, id as u64 + 1, 64);
     let sub = c.mime().replace('/', "#2F");
     let stream = pdf.stream(&format!("<< /Type /EmbeddedFile /Subtype /{sub} >>"), &data);
-    let fs = pdf.dict(&format!("<< /Type /Filespec /F ({}) /UF ({}) /EF << /F {stream} 0 R >> >>", c.name(), c.name()));
-    let mcd = pdf.dict(&format!("<< /S /MCD /D {fs} 0 R /CT ({}) >>", c.mime()));
+    let fs = pdf.dict(format!("<< /Type /Filespec /F ({}) /UF ({}) /EF << /F {stream} 0 R >> >>", c.name(), c.name()));
+    let mcd = pdf.dict(format!("<< /S /MCD /D {fs} 0 R /CT ({}) >>", c.mime()));
     let clip = if mcs || matches!(id % LEAVES as u8, 25 | 26) { mcs_layers(pdf, mcd, id) } else { mcd };
     let extra = leaf_extra(id);
-    pdf.dict(&format!("<< /S /MR /C {clip} 0 R /P << /V 50 >>{extra} >>"))
+    pdf.dict(format!("<< /S /MR /C {clip} 0 R /P << /V 50 >>{extra} >>"))
 }
 
 fn selector(pdf: &mut Pdf, children: &[usize]) -> usize {
     let refs = children.iter().map(|n| format!("{n} 0 R")).collect::<Vec<_>>().join(" ");
-    pdf.dict(&format!("<< /S /SR /R [{refs}] >>"))
+    pdf.dict(format!("<< /S /SR /R [{refs}] >>"))
 }
 
 /// The document and the root selector's object number.
@@ -127,20 +127,20 @@ fn build(recipe: &Recipe) -> (Vec<u8>, ObjId, usize) {
     let leaves: Vec<usize> = recipe.leaves.iter().map(|id| media_rendition(&mut pdf, *id, recipe.mcs)).collect();
     let root = match recipe.shape % 5 {
         0 => {
-            let count = leaves.len().min(3).max(1);
+            let count = leaves.len().clamp(1, 3);
             let children: Vec<usize> = leaves.iter().copied().take(count).collect();
             selector(&mut pdf, &children)
         }
         1 => selector(&mut pdf, &[]),
         2 => {
             let me = pdf.next();
-            pdf.dict(&format!("<< /S /SR /R [{me} 0 R] >>"))
+            pdf.dict(format!("<< /S /SR /R [{me} 0 R] >>"))
         }
         3 => {
             let a = pdf.next();
             let b = pdf.next();
-            pdf.dict(&format!("<< /S /SR /R [{b} 0 R] >>"));
-            pdf.dict(&format!("<< /S /SR /R [{a} 0 R] >>"));
+            pdf.dict(format!("<< /S /SR /R [{b} 0 R] >>"));
+            pdf.dict(format!("<< /S /SR /R [{a} 0 R] >>"));
             a
         }
         _ => {
@@ -152,11 +152,11 @@ fn build(recipe: &Recipe) -> (Vec<u8>, ObjId, usize) {
         }
     };
     let page = pdf.next();
-    pdf.dict(&format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 400 600] >>", page + 1));
+    pdf.dict(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 400 600] >>", page + 1));
     let pages = pdf.next();
-    pdf.dict(&format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"));
+    pdf.dict(format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"));
     let catalog = pdf.next();
-    pdf.dict(&format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    pdf.dict(format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
     (pdf.finish(catalog), ObjId::new(root as u32, 0), root)
 }
 
@@ -267,7 +267,10 @@ impl Host for RenditionHost {
         let (visited, max_depth) = (a.as_ref().map_or(0, |s| s.visited), a.as_ref().map_or(0, |s| s.max_depth));
         let mut got = Got { a: summarized(a.and_then(|s| s.rendition)), a2: summarized(a2.and_then(|s| s.rendition)), b: summarized(b.and_then(|s| s.rendition)), visited, max_depth };
         if ctx.bug.as_deref() == Some(BUG) && recipe.leaves.iter().any(|id| matches!(id % LEAVES as u8, 5 | 10 | 13 | 14 | 15 | 16 | 17 | 24 | 25)) {
-            let fake = Selected { kind: "video".into(), mime: "video/mp4".into(), start: Some(0), end: None, window: "inline".into() };
+            // The planted bug: a leaf the /MH rules must reject is taken anyway. The selection is
+            // made impossible to confuse with any real one, so it diverges whether the expected
+            // selection is a viable leaf or none at all.
+            let fake = Selected { kind: "unsupported".into(), mime: "other".into(), start: Some(-1), end: Some(-1), window: "hidden".into() };
             got.a = Some(fake.clone());
             got.b = Some(fake);
         }

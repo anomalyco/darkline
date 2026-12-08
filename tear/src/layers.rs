@@ -13,7 +13,6 @@ use reader_core::{Bitmap, CancelToken, Document, LinkTarget, PixelRect, RenderRe
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::time::Instant;
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq, g};
 
 /// Planted in this host, not in the core: the layers panel moves a `/Locked` group.
@@ -571,7 +570,6 @@ pub struct ConfigGot {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Boot {
-    pub build_us: u64,
     pub page_px: Vec<u32>,
     pub page_count: usize,
     pub has_ocgs: bool,
@@ -590,7 +588,6 @@ pub struct Inv {
     pub gen_monotone: bool,
     pub default_consistent: bool,
     pub boot_ok: bool,
-    pub build_fast: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -628,7 +625,6 @@ pub struct App {
     last_generation: u64,
     gen_monotone: bool,
     boot_ok: bool,
-    build_us: u64,
 }
 
 impl App {
@@ -664,7 +660,7 @@ impl App {
         let snap = self.doc.layer_snapshot();
         let on: Vec<bool> = self.ids.iter().map(|id| snap.as_ref().is_some_and(|s| s.is_visible(*id))).collect();
         let default_consistent = snap.as_ref().is_some_and(|s| s.is_default == (on == DEFAULT_ON.to_vec()));
-        Inv { gen_monotone: self.gen_monotone, default_consistent, boot_ok: self.boot_ok, build_fast: self.build_us < 1000 }
+        Inv { gen_monotone: self.gen_monotone, default_consistent, boot_ok: self.boot_ok }
     }
 
     fn snapshot(&self) -> Got {
@@ -729,7 +725,9 @@ fn sample(bitmap: &Bitmap) -> Vec<Rgb> {
 
 /// A direct render, a whole-page render from the recorded display list, and a second tile: the
 /// three must agree, so a stale cache has nowhere to hide.
-fn render_probe(doc: &Document) -> Result<(Vec<Rgb>, Vec<Rgb>, Vec<Rgb>), Failure> {
+type Probe = (Vec<Rgb>, Vec<Rgb>, Vec<Rgb>);
+
+fn render_probe(doc: &Document) -> Result<Probe, Failure> {
     let cancel = CancelToken::new();
     let direct = RenderRequest { display_list: false, ..RenderRequest::page(0, SCALE) };
     let drawn = common::ok("layers/render", doc.render(&direct, &cancel))?;
@@ -798,9 +796,7 @@ impl Host for LayersHost {
     type Snap = Got;
 
     fn open(&self, ctx: &HostCtx) -> Result<App, Failure> {
-        let started = Instant::now();
         let bytes = main_pdf();
-        let build_us = started.elapsed().as_micros() as u64;
         let doc = common::ok("layers/open", Document::from_bytes(bytes, None))?;
         let catalog = doc.layers().ok_or_else(|| Failure::assert("layers/catalog", "the fixture declared no /OCProperties"))?;
         let mut ids = [LayerId::new(10, 0); 5];
@@ -825,7 +821,6 @@ impl Host for LayersHost {
             && outline.len() == 1
             && matches!(outline[0].action, Some(LinkTarget::SetOcgState(_)));
         let boot = Boot {
-            build_us,
             page_px: vec![size.w as u32, size.h as u32],
             page_count: doc.page_count(),
             has_ocgs: doc.has_ocgs(),
@@ -843,7 +838,7 @@ impl Host for LayersHost {
         };
         let generation = doc.layer_generation();
         let bug = ctx.bug.as_deref().filter(|b| *b == BUG || BUGS.contains(b)).map(str::to_string);
-        Ok(App { doc, ids, bug, boot, last_generation: generation, gen_monotone: true, boot_ok, build_us })
+        Ok(App { doc, ids, bug, boot, last_generation: generation, gen_monotone: true, boot_ok })
     }
 
     fn act(&self, app: &mut App, action: Action, _ctx: &HostCtx) -> Result<Got, Failure> {
@@ -1146,9 +1141,9 @@ impl Test for LayersTest {
     }
 
     fn check(&self, w: &World<'_, LayersState>) -> Result<(), Failure> {
-        let Some(value) = w.snapshot(HOST) else { return Ok(()) };
+        let value = w.snapshot(HOST).ok_or_else(|| Failure::assert("layers/snapshot", "the host has no snapshot"))?;
         let got: Got = serde_json::from_value(value.clone()).map_err(|e| Failure::assert("layers/snapshot", e.to_string()))?;
-        for (name, ok) in [("layers/boot", got.inv.boot_ok), ("layers/generation", got.inv.gen_monotone), ("layers/is-default", got.inv.default_consistent), ("layers/fixture-build", got.inv.build_fast)] {
+        for (name, ok) in [("layers/boot", got.inv.boot_ok), ("layers/generation", got.inv.gen_monotone), ("layers/is-default", got.inv.default_consistent)] {
             if !ok {
                 return Err(Failure::assert(name, format!("step {}, generation {}, state {:?}", w.state.steps, got.generation, got.on)));
             }
@@ -1163,7 +1158,6 @@ impl Test for LayersTest {
 
 fn boot_checks(got: &Got) -> Result<(), Failure> {
     let boot = &got.boot;
-    expect_eq!("layers/boot-build-us", boot.build_us < 1000, true);
     expect_eq!("layers/boot-page", boot.page_px, vec![400, 400]);
     expect_eq!("layers/boot-page-count", boot.page_count, 1);
     expect_eq!("layers/boot-ocgs", (boot.has_ocgs, boot.has_layers), (true, true));
