@@ -367,7 +367,7 @@ fn decode_face(
     let style = face
         .line_attrs
         .first()
-        .and_then(|wire| (*wire != 0).then_some(*wire - 1));
+        .and_then(|wire| wire.checked_sub(1));
     let h = normals_present;
     let single = face.used & NORMAL_SINGLE != 0;
     let mut data = 0usize;

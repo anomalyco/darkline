@@ -474,7 +474,7 @@ fn read_texture(
     }
     budget.tick_op()?;
     Ok(TextureDef {
-        picture: (picture != 0).then_some((picture - 1) as usize),
+        picture: picture.checked_sub(1).map(|i| i as usize),
         dimension,
         wrap_s,
         wrap_v,
@@ -496,8 +496,8 @@ fn read_material(
         let _uv = reader.read_u32()?;
         return Ok(MatDef {
             textured: true,
-            base: (base != 0).then_some((base - 1) as usize),
-            texture: (texture != 0).then_some((texture - 1) as usize),
+            base: base.checked_sub(1).map(|i| i as usize),
+            texture: texture.checked_sub(1).map(|i| i as usize),
             ..MatDef::default()
         });
     }
@@ -741,7 +741,7 @@ pub(crate) fn read_graphics_named(
         let low = reader.read_u8()?;
         let high = reader.read_u8()?;
         let graphics = Graphics {
-            style: (style != 0).then_some(style - 1),
+            style: style.checked_sub(1),
             behavior: u16::from(low) | u16::from(high) << 8,
         };
         state.graphics = Some(graphics);

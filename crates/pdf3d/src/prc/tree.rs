@@ -169,7 +169,7 @@ pub fn parse(
     let _name = globals::read_base(&mut reader, &mut state, false, limits)?;
     let _next = reader.read_u32()?;
     let root = reader.read_u32()?;
-    let root = (root != 0).then_some(root - 1);
+    let root = root.checked_sub(1);
     skip_user_data(&mut reader)?;
     Ok(Tree {
         parts,
@@ -235,8 +235,8 @@ fn parse_ri(
     let (_name, style, _behavior, visible) = globals::read_graphics_named(reader, state, limits)?;
     let local_cs = reader.read_u32()?;
     let tess = reader.read_u32()?;
-    let local_cs = (local_cs != 0).then_some(local_cs - 1);
-    let tess = (tess != 0).then_some(tess - 1);
+    let local_cs = local_cs.checked_sub(1);
+    let tess = tess.checked_sub(1);
     let mut ri = Ri {
         tess,
         local_cs,
@@ -388,10 +388,10 @@ fn parse_product(
         name,
         style,
         visible,
-        part: (part != 0).then_some(part - 1),
-        prototype: (prototype != 0).then_some(prototype - 1),
+        part: part.checked_sub(1),
+        prototype: prototype.checked_sub(1),
         prototype_fs,
-        external: (external != 0).then_some(external - 1),
+        external: external.checked_sub(1),
         external_fs,
         sons,
         suppressed: behavior & 0x01 != 0,
