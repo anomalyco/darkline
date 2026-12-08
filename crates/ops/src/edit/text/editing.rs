@@ -142,14 +142,20 @@ impl Editing {
                 let kept = ends(s, text);
                 let mut sources = Sources::new(d, page, &l.cache, dict.clone(), word_gap(s), f, text, &text[kept.1..kept.3], search);
                 let segs = run_segs(d, f, &mut sources, s, text, kept)?;
-                let y = (s.line * Point::new(0.0, s.rise)).y;
-                let pen = Pen::of(s, s.start, y);
+                let origin = s.origin;
+                let pen = Pen::of(s, origin.x, origin.y);
                 let (mut glyphs, mut at) = (Vec::new(), Vec::new());
                 let end = place(&pen, &segs, f, &mut sources, scale, &l.hinting, &mut glyphs, &mut at)?;
-                let drawn: Vec<(char, f64, f64)> = at.into_iter().map(|(c, x)| (c, x, y)).collect();
-                let (carets, baselines) = carets(text, &drawn, (end, y));
+                let drawn: Vec<(char, f64, f64)> = at.into_iter().map(|(c, p)| (c, p.x, p.y)).collect();
+                let (carets, baselines) = carets(text, &drawn, (end.x, end.y));
                 let em = s.page_size;
-                let rect = [s.start.min(end), y - f.info.ascent * em, s.start.max(end), y - f.info.descent * em];
+                // Its box (page space): from the line's start to its end, an ascent above the
+                // baseline and a descent below it, along the line's own up (a page turned a quarter
+                // turn puts that to the right).
+                let (ux, uy) = (pen.dir.1, -pen.dir.0);
+                let corner = |p: Point, up: f64| Point::new(p.x + ux * up, p.y + uy * up);
+                let pts = [corner(origin, f.info.ascent * em), corner(end, f.info.ascent * em), corner(origin, f.info.descent * em), corner(end, f.info.descent * em)];
+                let rect = pts.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |r, p| [r[0].min(p.x), r[1].min(p.y), r[2].max(p.x), r[3].max(p.y)]);
                 Ok(Preview { glyphs, colors: Vec::new(), carets, baselines, rect, color: s.color, setting: sources.setting, overflow: false })
             }
         })

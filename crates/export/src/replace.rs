@@ -13,7 +13,7 @@
 use crate::{Pass, text_blocks};
 use reader_core::{CancelToken, Document, Result, TextPage};
 use reader_ops::edit::text::{self, Grow, Run, Setting};
-use reader_ops::edit::{EditDoc, Op, OpResult};
+use reader_ops::edit::{EditDoc, Op, OpResult, PageGeom};
 use std::collections::BTreeMap;
 
 /// The most matches one replace takes.
@@ -169,11 +169,17 @@ fn in_runs(d: &mut EditDoc, page: usize, list: &[Named], with: &str) -> Vec<Edit
         Ok(r) => r,
         Err(e) => return vec![(0, list.iter().map(|(i, _, _)| Refusal { index: *i, kind: Refused::Other, reason: e.to_string() }).collect(), None)],
     };
+    // The way the page's text runs: rightwards, or on a page turned a quarter or half turn, down,
+    // left or up it.
+    let dir = match d.page(page) {
+        Ok(r) => direction(PageGeom::of(d, r).rotate),
+        Err(_) => (1.0, 0.0),
+    };
     let mut edits: BTreeMap<usize, (String, Spans)> = Default::default();
     let mut refused = Vec::new();
     for (i, h, t) in list {
-        match run_of(&runs, &h.rects, t) {
-            Ok((run, _)) if t.chars().count() != with.chars().count() && followed(&runs, run) => {
+        match run_of(&runs, &h.rects, t, dir) {
+            Ok((run, _)) if t.chars().count() != with.chars().count() && followed(&runs, run, dir) => {
                 refused.push(Refusal { index: *i, kind: Refused::Layout, reason: "the text after it on its line is another run, which a different length would leave a gap before or run into; this line is edited a run at a time (content edit_text)".to_string() });
             }
             Ok((run, at)) => {
@@ -201,18 +207,40 @@ fn in_runs(d: &mut EditDoc, page: usize, list: &[Named], with: &str) -> Vec<Edit
     out
 }
 
-/// Whether another run follows `run` on its line, close enough to be the line's next words.
-fn followed(runs: &[Run], run: &Run) -> bool {
-    let r = run.rect;
+/// The way text runs on page `rotate`d this much: a unit vector in page space (rightwards, or
+/// down, leftwards or up the page a quarter or half turn puts it).
+fn direction(rotate: i32) -> (f64, f64) {
+    match rotate {
+        90 => (0.0, 1.0),
+        180 => (-1.0, 0.0),
+        270 => (0.0, -1.0),
+        _ => (1.0, 0.0),
+    }
+}
+
+/// How far along `dir` a page-space box reaches: its lowest and highest.
+fn span(r: &[f64; 4], dir: (f64, f64)) -> (f64, f64) {
+    let a = r[0] * dir.0 + r[1] * dir.1;
+    let b = r[2] * dir.0 + r[3] * dir.1;
+    (a.min(b), a.max(b))
+}
+
+/// Whether another run follows `run` along its line (in `dir`), close enough to be its next words.
+fn followed(runs: &[Run], run: &Run, dir: (f64, f64)) -> bool {
+    let perp = (-dir.1, dir.0);
+    let (_, hi) = span(&run.rect, dir);
+    let (rlo, rhi) = span(&run.rect, perp);
     runs.iter().any(|x| {
-        let v = x.rect[3].min(r[3]) - x.rect[1].max(r[1]);
-        x.index != run.index && !x.text.trim().is_empty() && v > 0.5 * (x.rect[3] - x.rect[1]).min(r[3] - r[1]) && x.rect[0] >= r[2] - 1.0 && x.rect[0] < r[2] + 3.0 * run.size.max(1.0)
+        let (lo, _) = span(&x.rect, dir);
+        let (xclo, xchi) = span(&x.rect, perp);
+        let v = xchi.min(rhi) - xclo.max(rlo);
+        x.index != run.index && !x.text.trim().is_empty() && v > 0.5 * (xchi - xclo).min(rhi - rlo) && lo >= hi - 1.0 && lo < hi + 3.0 * run.size.max(1.0)
     })
 }
 
 /// The run holding all of a match (its `rects`, its text `t`), and where `t` starts in its text;
 /// else why it can't be replaced there, with its kind.
-fn run_of<'a>(runs: &'a [Run], rects: &[[f64; 4]], t: &str) -> std::result::Result<(&'a Run, usize), (Refused, String)> {
+fn run_of<'a>(runs: &'a [Run], rects: &[[f64; 4]], t: &str, dir: (f64, f64)) -> std::result::Result<(&'a Run, usize), (Refused, String)> {
     let [r] = rects else { return Err((Refused::Lines, "it runs over more than one line".into())) };
     let on = |a: &[f64; 4]| {
         let v = a[3].min(r[3]) - a[1].max(r[1]);
@@ -230,11 +258,13 @@ fn run_of<'a>(runs: &'a [Run], rects: &[[f64; 4]], t: &str) -> std::result::Resu
     if let Some(why) = &run.blocked {
         return Err((Refused::Text, why.clone()));
     }
-    // Where in the run: the occurrence nearest the match's left edge, the run's glyphs taken as
-    // evenly spaced.
+    // Where in the run: the occurrence nearest the match's start, the run's glyphs taken as
+    // evenly spaced along its line (which runs down, left or up the page when it's turned).
     let chars = run.text.chars().count().max(1) as f64;
-    let x = |at: usize| run.rect[0] + (run.rect[2] - run.rect[0]) * run.text[..at].chars().count() as f64 / chars;
-    let at = run.text.match_indices(t).map(|(i, _)| i).min_by(|a, b| (x(*a) - r[0]).abs().total_cmp(&(x(*b) - r[0]).abs())).unwrap_or(0);
+    let (lo, hi) = span(&run.rect, dir);
+    let (start, _) = span(r, dir);
+    let x = |at: usize| lo + (hi - lo) * run.text[..at].chars().count() as f64 / chars;
+    let at = run.text.match_indices(t).map(|(i, _)| i).min_by(|a, b| (x(*a) - start).abs().total_cmp(&(x(*b) - start).abs())).unwrap_or(0);
     Ok((run, at))
 }
 

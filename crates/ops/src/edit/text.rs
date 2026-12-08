@@ -135,10 +135,10 @@ struct Show {
     /// Where it ends (x, page space), and the fill colour it's drawn in.
     end: f64,
     color: [f32; 3],
-    /// Where it starts (x, page space), the character, word and horizontal scaling it's set
-    /// with, its rise, and its line's matrix (text line space to page space) as its operator
-    /// finds them.
-    start: f64,
+    /// Where its first glyph is drawn from (page space, raised by its rise), the character, word
+    /// and horizontal scaling it's set with, its rise, and its line's matrix (text line space to
+    /// page space) as its operator finds them.
+    origin: Point,
     tc: f64,
     tw: f64,
     th: f64,
@@ -626,6 +626,7 @@ fn walk<'a>(d: &'a EditDoc, page: usize, cache: &FontCache<'a>, faces: &mut Hash
     let pid = d.page(page)?;
     let g = PageGeom::of(d, pid);
     let to_page = g.to_page();
+    let to_text = g.to_text();
     let pd = d.get_dict(pid).ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "page object missing"))?;
     let mut content = Vec::new();
     let parts: Vec<Obj> = match pd.get(b"Contents").map(|c| d.resolve(c)) {
@@ -724,7 +725,10 @@ fn walk<'a>(d: &'a EditDoc, page: usize, cache: &FontCache<'a>, faces: &mut Hash
                 }
                 let f = &faces[&fname];
                 let trm = |tm: Affine| gs.ctm * tm * Affine::new([gs.size * gs.th, 0.0, 0.0, gs.size, 0.0, gs.rise]);
-                let m = (to_page * trm(tm)).as_coeffs();
+                // Read in text space, before the page's `/Rotate`: a page turned a quarter or half
+                // turn leaves its text upright where it's set (it's the page that's turned), and
+                // still blocks text a producer turned or slanted itself.
+                let m = (to_text * trm(tm)).as_coeffs();
                 let mut blocked = None;
                 if f.type3 {
                     blocked = Some("Text in a Type 3 font (drawn glyph by glyph) can't be edited.".to_string());
@@ -737,7 +741,7 @@ fn walk<'a>(d: &'a EditDoc, page: usize, cache: &FontCache<'a>, faces: &mut Hash
                 }
                 let (mut pieces, mut pre, mut glyphs) = (Vec::new(), 0.0, Vec::new());
                 let x_at = |tm: Affine| (to_page * trm(tm) * Point::ZERO).x;
-                let start = x_at(tm);
+                let origin = to_page * trm(tm) * Point::ZERO;
                 let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
                 let mut grow = |t: Affine, w: f64| {
                     for (x, y) in [(0.0, f.info.descent), (w, f.info.descent), (0.0, f.info.ascent), (w, f.info.ascent)] {
@@ -791,7 +795,7 @@ fn walk<'a>(d: &'a EditDoc, page: usize, cache: &FontCache<'a>, faces: &mut Hash
                     bb = [0.0; 4];
                 }
                 let end = x_at(tm);
-                shows.push(Show { op: i, font: fname, size: gs.size, pieces, trailing: pre, rect: bb, page_size, blocked, glyphs, end, color: gs.fill, start, tc: gs.tc, tw: gs.tw, th: gs.th, rise: gs.rise, line: to_page * gs.ctm * tlm, fill_op: gs.fill_op.clone() });
+                shows.push(Show { op: i, font: fname, size: gs.size, pieces, trailing: pre, rect: bb, page_size, blocked, glyphs, end, color: gs.fill, origin, tc: gs.tc, tw: gs.tw, th: gs.th, rise: gs.rise, line: to_page * gs.ctm * tlm, fill_op: gs.fill_op.clone() });
             }
             _ => {}
         }
@@ -1068,11 +1072,14 @@ pub fn blocks(d: &EditDoc, page: usize, candidates: &[Vec<[f64; 4]>]) -> Result<
     let extents: Vec<Option<Extent>> = w.shows.iter().map(extent).collect();
     let mut taken = vec![false; w.shows.len()];
     let mut out = Vec::new();
+    // Its lines are read across the page as it's displayed, so on a page turned a quarter or half
+    // turn (its text runs down it, up it, or leftwards) paragraphs are edited a line at a time.
+    let turned = PageGeom::of(d, w.pid).rotate != 0;
     // Each block's lines' last characters.
     let mut tails: Vec<Vec<char>> = Vec::new();
     for lines in candidates {
         let mut bl: Vec<BlockLine> = Vec::new();
-        let mut why: Option<String> = None;
+        let mut why: Option<String> = turned.then(|| "The page is turned: its text is edited a line at a time.".into());
         for r in lines {
             let mut runs: Vec<usize> = (0..w.shows.len())
                 .filter(|&i| !taken[i])
@@ -1697,13 +1704,15 @@ fn program_outline_at(program: &[u8], gid: u32, m: Affine, scale: f64) -> Option
     }
 }
 
-/// Where a line's glyphs are drawn: from page x `x` on baseline `y`; `shape`, a glyph's matrix as
-/// the line's runs draw them (glyph space to page space, its size, scaling and slant) with no
-/// move; `along`, page space per text space unit along the line; and its font size, horizontal
-/// scaling, and character and word spacing.
+/// Where a line's glyphs are drawn: from page point (`x`, `y`) on its baseline, along `dir` (a
+/// unit vector: right on a page as it is, down on one turned a quarter turn); `shape`, a glyph's
+/// matrix as the line's runs draw them (glyph space to page space, its size, scaling and slant)
+/// with no move; `along`, page space per text space unit along the line; and its font size,
+/// horizontal scaling, and character and word spacing.
 struct Pen {
     x: f64,
     y: f64,
+    dir: (f64, f64),
     shape: Affine,
     along: f64,
     size: f64,
@@ -1713,24 +1722,29 @@ struct Pen {
 }
 
 impl Pen {
-    /// A pen drawing as run `s` does, from page x `x` on baseline `y`.
+    /// A pen drawing as run `s` does, from page point (`x`, `y`) on its baseline.
     fn of(s: &Show, x: f64, y: f64) -> Pen {
         let m = (s.line * Affine::new([s.size * s.th, 0.0, 0.0, s.size, 0.0, s.rise]) * Affine::scale(0.001)).as_coeffs();
         let c = s.line.as_coeffs();
-        Pen { x, y, shape: Affine::new([m[0], m[1], m[2], m[3], 0.0, 0.0]), along: (c[0] * c[0] + c[1] * c[1]).sqrt(), size: s.size, th: s.th, tc: s.tc, tw: s.tw }
+        let along = (c[0] * c[0] + c[1] * c[1]).sqrt().max(1e-9);
+        Pen { x, y, dir: (c[0] / along, c[1] / along), shape: Affine::new([m[0], m[1], m[2], m[3], 0.0, 0.0]), along, size: s.size, th: s.th, tc: s.tc, tw: s.tw }
+    }
+
+    /// Where text space `u` along the line is, in page space.
+    fn at(&self, u: f64) -> Point {
+        Point::new(self.x + u * self.along * self.dir.0, self.y + u * self.along * self.dir.1)
     }
 }
 
 /// Draws `segs` (what each segment is set in, its pieces) with `pen`, as a page's walk would read
 /// the operators [`Sources::emit`] writes for them, for a screen at `scale`: each glyph's outline
-/// onto `glyphs`, each character with where its glyph starts onto `at`; where it ends (page x).
+/// onto `glyphs`, each character with where its glyph starts onto `at`; where it ends (page space).
 #[allow(clippy::too_many_arguments)]
-fn place(pen: &Pen, segs: &[(Set, Vec<Piece>)], f: &Face, sources: &mut Sources, scale: f64, hinting: &hayro_font::HintingCache, glyphs: &mut Vec<kurbo::BezPath>, at: &mut Vec<(char, f64)>) -> Result<f64> {
+fn place(pen: &Pen, segs: &[(Set, Vec<Piece>)], f: &Face, sources: &mut Sources, scale: f64, hinting: &hayro_font::HintingCache, glyphs: &mut Vec<kurbo::BezPath>, at: &mut Vec<(char, Point)>) -> Result<Point> {
     let mut u = 0.0;
-    let x_of = |u: f64| pen.x + u * pen.along;
-    let spread = |at: &mut Vec<(char, f64)>, text: &str, from: f64, to: f64| {
+    let spread = |at: &mut Vec<(char, Point)>, text: &str, from: Point, to: Point| {
         let n = text.chars().count().max(1);
-        at.extend(text.chars().enumerate().map(|(i, c)| (c, from + (to - from) * i as f64 / n as f64)));
+        at.extend(text.chars().enumerate().map(|(i, c)| (c, Point::new(from.x + (to.x - from.x) * i as f64 / n as f64, from.y + (to.y - from.y) * i as f64 / n as f64))));
     };
     for (set, pieces) in segs {
         if *set == Set::Chain {
@@ -1738,27 +1752,30 @@ fn place(pen: &Pen, segs: &[(Set, Vec<Piece>)], f: &Face, sources: &mut Sources,
             let run: String = pieces.iter().map(|p| p.ch.as_str()).collect();
             let shaped = sources.setter.shaped(&run).map_err(|c| invalid(format!("“{c}” can't be set")))?;
             sources.note(&run);
-            let from = x_of(u);
+            let from = pen.at(u);
             for g in shaped {
-                let m = Affine::translate((x_of(u), pen.y)) * pen.shape * Affine::translate((g.dx, g.dy));
+                let here = pen.at(u);
+                let m = Affine::translate((here.x, here.y)) * pen.shape * Affine::translate((g.dx, g.dy));
                 if let Some(face) = sources.setter.face(g.face) {
                     glyphs.extend(program_outline_at(face.bytes(), g.gid as u32, m, scale).filter(|p| !p.elements().is_empty()));
                 }
                 u += (g.adv / 1000.0 * pen.size + pen.tc) * pen.th;
             }
-            spread(at, &run, from, x_of(u));
+            spread(at, &run, from, pen.at(u));
             continue;
         }
         for p in pieces {
             u -= p.pre / 1000.0 * pen.size * pen.th;
             match &p.kind {
                 Kind::Gap(v) => {
-                    spread(at, &p.ch, x_of(u), x_of(u));
+                    let here = pen.at(u);
+                    spread(at, &p.ch, here, here);
                     u -= v / 1000.0 * pen.size * pen.th;
                 }
                 Kind::Code(b) => {
                     let code = b.iter().fold(0u32, |a, &x| a << 8 | x as u32);
-                    let m = Affine::translate((x_of(u), pen.y)) * pen.shape;
+                    let here = pen.at(u);
+                    let m = Affine::translate((here.x, here.y)) * pen.shape;
                     let (info, path) = match set {
                         Set::Sibling(k) => {
                             let s = &sources.sibling_faces[*k];
@@ -1774,14 +1791,13 @@ fn place(pen: &Pen, segs: &[(Set, Vec<Piece>)], f: &Face, sources: &mut Sources,
                     };
                     // Word spacing applies to a one-byte font's code 32 only.
                     let space = if !info.two_byte && b.as_slice() == [32] { pen.tw } else { 0.0 };
-                    let from = x_of(u);
                     u += (w * pen.size + pen.tc + space) * pen.th;
-                    spread(at, &p.ch, from, x_of(u));
+                    spread(at, &p.ch, here, pen.at(u));
                 }
             }
         }
     }
-    Ok(x_of(u))
+    Ok(pen.at(u))
 }
 
 /// Carets before each character of `text` (and after its last) where `drawn` (characters, where

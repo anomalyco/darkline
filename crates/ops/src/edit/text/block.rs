@@ -1556,7 +1556,7 @@ fn emit(p: &Prep, w: &Walk, faces: &[Face], sources: &mut [Sources], lay: &Lay) 
         let mut ops = Vec::new();
         // Moved from where the operator would draw it: there and back, by its line's matrix.
         let origin = at.line * Point::ZERO;
-        let (dx, dy) = (l.x - if k < n { at.start } else { origin.x }, if k < n { 0.0 } else { l.baseline - origin.y });
+        let (dx, dy) = (l.x - if k < n { at.origin.x } else { origin.x }, if k < n { 0.0 } else { l.baseline - origin.y });
         let back = |dx: f64, dy: f64| -> Option<(f64, f64)> {
             let m = at.line.as_coeffs();
             let det = m[0] * m[3] - m[1] * m[2];
@@ -1644,12 +1644,13 @@ fn char_xs(p: &Prep, faces: &[Face], sources: &mut [Sources], l: &Line) -> Resul
     let hinting = hayro_font::HintingCache::new();
     let (mut glyphs, mut at) = (Vec::new(), Vec::new());
     for (st, segs) in by_style(&l.segs) {
-        pen.x = place(&pen, &segs, &faces[st], &mut sources[st], 0.0, &hinting, &mut glyphs, &mut at)?;
+        let to = place(&pen, &segs, &faces[st], &mut sources[st], 0.0, &hinting, &mut glyphs, &mut at)?;
+        (pen.x, pen.y) = (to.x, to.y);
     }
     if at.len() != l.text.chars().count() {
         return Err(invalid("Where an annotation's characters went can't be told."));
     }
-    Ok((0..at.len()).map(|i| [at[i].1, at.get(i + 1).map_or(pen.x, |n| n.1)]).collect())
+    Ok((0..at.len()).map(|i| [at[i].1.x, at.get(i + 1).map_or(pen.x, |n| n.1.x)]).collect())
 }
 
 /// Which characters of `old` an edit to `new` keeps, and where each went (a byte of each to a byte
@@ -1865,11 +1866,12 @@ pub(super) fn preview<'a>(p: &mut Prep, d: &'a EditDoc, page: usize, text: &str,
             for (st, segs) in by_style(&l.segs) {
                 let mut at = Vec::new();
                 let before = glyphs.len();
-                pen.x = place(&pen, &segs, &faces[st], &mut sources[st], scale, hinting, &mut glyphs, &mut at)?;
+                let to = place(&pen, &segs, &faces[st], &mut sources[st], scale, hinting, &mut glyphs, &mut at)?;
+                (pen.x, pen.y) = (to.x, to.y);
                 colors.resize(glyphs.len().max(before), p.shows[p.styles[st].show].color);
-                drawn.extend(at.into_iter().map(|(c, x)| (c, x, l.baseline)));
+                drawn.extend(at.into_iter().map(|(c, p)| (c, p.x, p.y)));
             }
-            end = (pen.x, l.baseline);
+            end = (pen.x, pen.y);
         } else {
             // A line as it was: its characters where they're drawn.
             for (piece, to, _) in line_pieces(&p.shows, &p.old[l.k].runs) {

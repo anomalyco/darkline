@@ -188,6 +188,14 @@ impl PageGeom {
         if self.rotate % 180 == 90 { (h, w) } else { (w, h) }
     }
 
+    /// PDF user space to text space: the page as its content is set, before `/Rotate`: origin at
+    /// the visible box's top-left, y down, the width and height it has in user space. Text set
+    /// upright runs left to right here however the page is displayed ([`to_page`]).
+    pub fn to_text(&self) -> Affine {
+        let v = self.visible();
+        Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, v[3] - v[1]]) * Affine::translate((-v[0], -v[1]))
+    }
+
     /// PDF user space to page space (the displayed page, origin top-left, y down), the same
     /// transform the reader uses.
     pub fn to_page(&self) -> Affine {

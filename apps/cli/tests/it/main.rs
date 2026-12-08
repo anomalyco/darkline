@@ -6,6 +6,7 @@ mod author_content;
 mod author_forms;
 mod cli;
 mod compress;
+mod edit;
 mod encrypted;
 mod flow;
 mod policy;

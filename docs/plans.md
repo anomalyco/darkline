@@ -6,7 +6,7 @@ do yet: one line each, and the features planned but deferred by the owner, their
 ## Next
 
 ### Editing page text: paragraphs that reflow
-- **Out until later:** text set top to bottom and right-to-left runs (refused with the reason), Arabic and Indic shaping (full fonts only), Form XObject text, links across columns and pages.
+- **Out until later:** text set top to bottom and right-to-left runs (refused with the reason), Arabic and Indic shaping (full fonts only), Form XObject text, links across columns and pages, paragraphs on a page stored turned (its text runs down, left or up the displayed page: edited a line at a time).
 
 ### Agents: find, patterns and acting on matches
 - **Out:** replace over two runs of a line, or a line whose next words are another run (refused with the reason: a line edited a run at a time would leave a gap); highlight and replace on the CLI's command line (its MCP server has them, and `redact --pattern`, `--id`); patterns beyond the six (national ids, postcodes) until one is asked for; web addresses without a scheme or www (file names look like them).
@@ -24,6 +24,7 @@ What we chose not to do yet, why, and what would bring it back: one line each. A
 whenever something is deferred on purpose, and remove it when it's done. Plans only: how
 something works is the code's to say.
 
+- **A caret, a selection and a click's character drawn along the line on a page stored turned**: a line the editor opens on a `/Rotate 90`, `180` or `270` page is drawn where it is and can be typed into, but the caret, the selection and the character a click lands on come from page-space x and baselines (`text::Preview`), so the desktop places them level where the line runs down or up the page. Deferred 2026-12-08. Back when: a preview's caret carries the line's direction, and the desktop and the phones place it so.
 - **Linux updates refreshing the launcher's icons and desktop entry**: an update replaces the app and the CLI (`src/updater/linux.rs`), not the icons `install.sh` copied. Deferred 2026-12-04. Back when: the icon or the desktop entry changes again (copy the tarball's `icons/` where `install.sh` put them).
 - **What changed, beside Restart to update**: Hex lists a dev build's changes from its published dev notes; the release notes here link to a private repository. Deferred 2026-12-04. Back when: the Release workflow publishes public notes.
 - **Page text: glyphs a whole one-byte font has but its text never used**: an edit uses a fully embedded font's other glyphs only for two-byte TrueType fonts (a new font object shares the program); a one-byte font's would need a code of its own and its encoding's `Differences`. Deferred 2026-12-01. Back when: edits fall back on such a font's characters in the corpus check.
