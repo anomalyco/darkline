@@ -218,6 +218,23 @@ object Native {
     /** [pageModels3D]'s flags (READER_3D_FLAG_*). */
     const val MODEL_3D_INTERACTIVE = 1
     const val MODEL_3D_HAS_POSTER = 2
+    /** Node flags (READER_3D_NODE_*). */
+    const val MODEL_3D_NODE_DRAWABLE = 1
+    const val MODEL_3D_NODE_ANIMATED = 2
+    /** Material flags (READER_3D_MATERIAL_*): its shader has lighting off. */
+    const val MODEL_3D_MATERIAL_UNLIT = 1
+    /** View flags (READER_3D_VIEW_FLAG_*). */
+    const val MODEL_3D_VIEW_FLAG_DEFAULT = 1
+    const val MODEL_3D_VIEW_FLAG_HAS_CAMERA = 2
+    const val MODEL_3D_VIEW_FLAG_ORTHOGRAPHIC = 4
+    const val MODEL_3D_VIEW_FLAG_NODE_OVERRIDES = 8
+    /** Texture flags (READER_3D_TEXTURE_*). */
+    const val MODEL_3D_TEXTURE_SRGB = 1
+    const val MODEL_3D_TEXTURE_HAS_ALPHA = 2
+    const val MODEL_3D_TEXTURE_UNDECODABLE = 4
+    /** Camera flags (READER_3D_CAMERA_*). */
+    const val MODEL_3D_CAMERA_ORTHOGRAPHIC = 1
+    const val MODEL_3D_CAMERA_MIRROR_X = 2
     /** Draw batch flags (READER_3D_DRAW_*). */
     const val MODEL_3D_DRAW_TRIANGLES = 1
     const val MODEL_3D_DRAW_LINES = 2

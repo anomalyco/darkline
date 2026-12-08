@@ -1,5 +1,6 @@
 package reader.engine
 
+import android.graphics.RectF
 import androidx.compose.runtime.Immutable
 import java.io.Closeable
 import reader.ffi.Native
@@ -109,6 +110,38 @@ class PageMedia(
     val hasVideo get() = flags and Native.MEDIA_HAS_VIDEO != 0
     /** The core can stream it ([Document.openMediaStream]). */
     val playable get() = flags and Native.MEDIA_PLAYABLE != 0
+}
+
+/**
+ * A page's 3D annotation (`/Subtype /3D`) as the core lists it: its place in the page's
+ * /Annots ([annotIndex], what [Document.openScene3D] takes), the payload's [format]
+ * ([Native.MODEL_3D_U3D] or [Native.MODEL_3D_PRC]; [Native.MODEL_3D_UNKNOWN] for one this
+ * build can't decode), the `/3DA` [activation] hints, whether the author intended interaction
+ * ([interactive]) and whether a poster exists ([hasPoster]), its `/VA` view count ([viewCount],
+ * 0 for the default view alone) and its rectangle in page points from the top-left ([rect], never
+ * modify it).
+ *
+ * Only dictionaries are read to build one: no stream is decoded, so listing a page's models is
+ * cheap and a page without 3D gives an empty list with nothing allocated.
+ */
+@Immutable
+class Model3DInfo(
+    val annotIndex: Int,
+    val format: Int,
+    val activation: Int,
+    val interactive: Boolean,
+    val hasPoster: Boolean,
+    val viewCount: Int,
+    val rect: RectF,
+) {
+    /** `/3DA /AIS /L`: live as soon as it's activated. */
+    val autoStart get() = activation and Native.MODEL_3D_ACTIVATE_AUTO_START != 0
+    /** `/3DA /TB`: the activation asked for a toolbar. */
+    val toolbar get() = activation and Native.MODEL_3D_ACTIVATE_TOOLBAR != 0
+    /** `/3DA /NP`: the activation asked for the model tree. */
+    val navigationPanel get() = activation and Native.MODEL_3D_ACTIVATE_NAVIGATION_PANEL != 0
+    /** `/3DA /A /PV`: activate when its page becomes visible. */
+    val activatesWithPage get() = activation and Native.MODEL_3D_ACTIVATE_PAGE_VISIBLE != 0
 }
 
 /**

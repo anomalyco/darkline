@@ -1,6 +1,7 @@
 package reader.engine
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -156,6 +157,41 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         } finally {
             Native.linksFree(l)
         }
+    }
+
+    /**
+     * [page]'s 3D annotations in /Annots order, from the page's dictionaries alone (nothing is
+     * decoded): empty without allocating records for the pages that have none. [Model3DInfo]
+     * carries each one's place for [openScene3D].
+     */
+    fun models3D(page: Int): List<Model3DInfo> = use(emptyList()) { h ->
+        val b = Native.pageModels3D(h, page) ?: return@use emptyList()
+        if (b.size < Native.MODEL_3D_RECORD) return@use emptyList()
+        val buf = ByteBuffer.wrap(b).order(ByteOrder.nativeOrder())
+        List(b.size / Native.MODEL_3D_RECORD) { i ->
+            val o = i * Native.MODEL_3D_RECORD
+            val flags = buf.getInt(o + 12)
+            Model3DInfo(
+                annotIndex = buf.getInt(o),
+                format = buf.getInt(o + 4),
+                activation = buf.getInt(o + 8),
+                interactive = flags and Native.MODEL_3D_INTERACTIVE != 0,
+                hasPoster = flags and Native.MODEL_3D_HAS_POSTER != 0,
+                viewCount = buf.getInt(o + 16),
+                rect = RectF(buf.getFloat(o + 24), buf.getFloat(o + 28), buf.getFloat(o + 32), buf.getFloat(o + 36)),
+            )
+        }
+    }
+
+    /**
+     * Decodes the 3D annotation at place [annotIndex] of [page] (as [models3D] lists it) into a
+     * [Scene3D] the viewport drives, or null when this build can't read it (Native.lastStatus()
+     * and lastError() on this thread right after say why: unsupported, over the mobile budget,
+     * malformed). Off the main thread; [cancel] stops it.
+     * Close the scene once its viewport is detached: it doesn't depend on this document.
+     */
+    fun openScene3D(page: Int, annotIndex: Int, cancel: Cancel? = null): Scene3D? = use(null) { h ->
+        Scene3D.open(Native.model3DOpen(h, page, annotIndex, cancel?.handle ?: 0L))
     }
 
     /**
