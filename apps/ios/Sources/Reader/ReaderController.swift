@@ -929,14 +929,22 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         if let (page, point) = pagePoint(g.location(in: scroll)), session.field(at: point, page: page) != nil { return }
         if session.typing != nil { return session.endTyping() }
         if selection.isActive { return selection.clear() }
-        // The annotation under the tap is picked, with no mode; else a link is followed, else the
-        // bars hide or show (not while drawing: the pill stays).
+        // A link under the tap is followed: annotations and links sit above the page's content, an
+        // added image included, so the link wins before either is picked. Else the annotation or
+        // image under it is picked, with no mode; else the bars hide or show (not while drawing:
+        // the pill stays).
         let at = g.location(in: scroll)
-        markup.tap(g.location(in: view)) { [weak self] in
-            guard let self, !self.session.drawing else { return }
-            guard let (page, point) = self.pagePoint(at) else { return self.tapped(nil) }
-            self.withLinks(page) { [weak self] links in
-                self?.tapped(links.first { $0.rect.insetBy(dx: -4, dy: -4).contains(point) })
+        let inView = g.location(in: view)
+        guard let (page, point) = pagePoint(at) else {
+            if !session.drawing { tapped(nil) }
+            return
+        }
+        withLinks(page) { [weak self] links in
+            guard let self else { return }
+            let link = links.first { $0.rect.insetBy(dx: -4, dy: -4).contains(point) }
+            self.markup.tap(inView, hasLink: link != nil) { [weak self] in
+                guard let self, !self.session.drawing else { return }
+                self.tapped(link)
             }
         }
     }

@@ -182,15 +182,15 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
 
     // MARK: Tapping
 
-    /// A tap on the pages: the annotation under it picked, else the image (not one that fills most
-    /// of the page: a scan's page or a background, where a tap shows and hides the bars); else
-    /// `otherwise` (a link, the bars).
-    func tap(_ inView: CGPoint, otherwise: @escaping @MainActor () -> Void) {
+    /// A tap on the pages: the annotation under it picked; else `otherwise` (a link, the bars),
+    /// or, when it is not on a link (`hasLink`), the image under it (not one that fills most of
+    /// the page: a scan's page or a background, where a tap shows and hides the bars).
+    func tap(_ inView: CGPoint, hasLink: Bool = false, otherwise: @escaping @MainActor () -> Void) {
         guard let (page, p) = host.pagePoint(nearest: inView), let editing = session.editing else { return otherwise() }
         let area = pageBounds(page).width * pageBounds(page).height
         editing.run({ e -> Pick? in
             if let id = e.hit(page: page, at: p), let a = e.annotations(page: page).first(where: { $0.id == id }) { return .annotation(a) }
-            if let i = e.image(page: page, at: p), i.rect.width * i.rect.height < area * Self.backdrop { return .image(i) }
+            if !hasLink, let i = e.image(page: page, at: p), i.rect.width * i.rect.height < area * Self.backdrop { return .image(i) }
             return nil
         }) { [weak self] r in
             guard let self else { return }
