@@ -269,8 +269,24 @@ fn offer_primary(s: &App, tx: &mut rune::Tx) {
 const COAST: f32 = 0.998;
 /// Under this speed, in points a second, a coast is over.
 const COAST_END: f32 = 30.0;
+/// Fastest coast a fling can start at, in points a second (matches Rune's own touch scroll cap:
+/// about 4,000 pt of travel at `COAST`), so a noisy burst never jumps the pages to an end.
+const MAX_SPEED: f32 = 8000.0;
 /// A finger that rested this long before it lifted put the pages down: no coast.
 const REST: Duration = Duration::from_millis(100);
+/// Rolling window over which release velocity is measured when the finger lifts.
+const WINDOW: Duration = Duration::from_millis(80);
+/// Minimum span between the window's oldest and newest sample, so coalesced or back-to-back
+/// batched moves never divide by a near-zero `dt`.
+const MIN_SPAN: f32 = 0.010;
+/// Moves closer than this belong to one coalesced batch (winit expands `getCoalescedEvents()`
+/// synchronously inside one callback, often within a single 0.1 ms browser timer tick).
+const MERGE_DT: Duration = Duration::from_millis(1);
+/// Minimum travel in points before an opposing move counts as a direction reversal rather than a
+/// slight roll as the finger lifts off the screen.
+const REVERSE_SLOP: f32 = 4.0;
+/// Inline capacity for recent `(time, position)` samples (about 200 ms at 120 Hz).
+const SAMPLES: usize = 24;
 
 /// A finger scrolling the pages, and the coast it leaves them on: the pages follow it both ways
 /// at once, and when it lifts while moving they go on at its speed and slow to a stop
@@ -280,71 +296,172 @@ const REST: Duration = Duration::from_millis(100);
 pub struct Finger {
     /// Where it is, in the pane's points; None once it has lifted.
     at: Option<[f32; 2]>,
-    /// When it last moved, or the coast last stepped.
+    /// When the coast last stepped.
     then: Instant,
-    /// Its speed in points a second, smoothed over its moves; then the coast's.
+    /// Recent `(time, position)` samples while the finger is down, newest last.
+    samples: [(Instant, [f32; 2]); SAMPLES],
+    len: u8,
+    /// Last significant scroll delta (`by`), to reset the window on a direction reversal.
+    dir: [f32; 2],
+    /// The coast's speed in points a second.
     speed: [f32; 2],
+    /// Sub-pixel travel carried between coast steps (`apply_scroll` snaps to whole device pixels).
+    rem: [f32; 2],
     /// It has moved the pages: lifting it ends a scroll, not a tap.
     scrolled: bool,
 }
 
 impl Finger {
     pub fn down(at: [f32; 2], now: Instant) -> Self {
-        Self { at: Some(at), then: now, speed: [0.0; 2], scrolled: false }
+        Self {
+            at: Some(at),
+            then: now,
+            samples: [(now, at); SAMPLES],
+            len: 1,
+            dir: [0.0; 2],
+            speed: [0.0; 2],
+            rem: [0.0; 2],
+            scrolled: false,
+        }
     }
 
     /// It moved to `to`: how far the pages scroll with it.
     pub fn moved(&mut self, to: [f32; 2], now: Instant) -> [f32; 2] {
         let Some(from) = self.at else { return [0.0; 2] };
         let by = [from[0] - to[0], from[1] - to[1]];
-        let dt = now.saturating_duration_since(self.then).as_secs_f32();
-        if dt > 0.0 {
-            // Moves arrive unevenly: half this one's speed, half what it had.
-            self.speed = [0.5 * (self.speed[0] + by[0] / dt), 0.5 * (self.speed[1] + by[1] / dt)];
+        self.at = Some(to);
+        if by != [0.0, 0.0] {
+            self.scrolled = true;
         }
-        (self.at, self.then, self.scrolled) = (Some(to), now, true);
+        self.record(to, by, now);
         by
+    }
+
+    fn record(&mut self, to: [f32; 2], by: [f32; 2], now: Instant) {
+        let last = self.samples[self.len as usize - 1];
+        if now < last.0 {
+            return;
+        }
+        if by[0].hypot(by[1]) >= REVERSE_SLOP {
+            if self.dir != [0.0, 0.0] && self.dir[0] * by[0] + self.dir[1] * by[1] < 0.0 {
+                self.samples[0] = last;
+                self.len = 1;
+            }
+            self.dir = by;
+        }
+        let n = self.len as usize;
+        if now.saturating_duration_since(self.samples[n - 1].0) < MERGE_DT {
+            self.samples[n - 1].1 = to;
+            return;
+        }
+        if n < SAMPLES {
+            self.samples[n] = (now, to);
+            self.len += 1;
+        } else {
+            self.samples.copy_within(1.., 0);
+            self.samples[SAMPLES - 1] = (now, to);
+        }
+    }
+
+    fn release_velocity(&self, now: Instant) -> [f32; 2] {
+        let n = self.len as usize;
+        if n < 2 {
+            return [0.0; 2];
+        }
+        let newest = self.samples[n - 1];
+        if now.saturating_duration_since(newest.0) > REST {
+            return [0.0; 2];
+        }
+        let mut oldest_idx = n - 1;
+        while oldest_idx > 0 && newest.0.saturating_duration_since(self.samples[oldest_idx - 1].0) <= WINDOW {
+            oldest_idx -= 1;
+        }
+        if oldest_idx == n - 1 {
+            // One slow interval between `WINDOW` and `REST` (a dropped frame right before lift).
+            if newest.0.saturating_duration_since(self.samples[n - 2].0) <= REST {
+                oldest_idx = n - 2;
+            } else {
+                return [0.0; 2];
+            }
+        }
+        let oldest = self.samples[oldest_idx];
+        let dt = newest.0.saturating_duration_since(oldest.0).as_secs_f32();
+        if dt < MIN_SPAN {
+            return [0.0; 2];
+        }
+        let v = [(oldest.1[0] - newest.1[0]) / dt, (oldest.1[1] - newest.1[1]) / dt];
+        let mag = v[0].hypot(v[1]);
+        if !mag.is_finite() || mag < COAST_END {
+            return [0.0; 2];
+        }
+        if mag > MAX_SPEED {
+            let k = MAX_SPEED / mag;
+            [v[0] * k, v[1] * k]
+        } else {
+            v
+        }
     }
 
     /// It lifted. True when the pages coast on.
     pub fn lifted(&mut self, now: Instant) -> bool {
-        if !self.scrolled || now.saturating_duration_since(self.then) > REST {
-            self.speed = [0.0; 2];
-        }
+        self.speed = if self.scrolled { self.release_velocity(now) } else { [0.0; 2] };
+        self.rem = [0.0; 2];
         (self.at, self.then) = (None, now);
         self.coasting()
     }
 
-    fn coasting(&self) -> bool {
+    pub fn coasting(&self) -> bool {
         self.at.is_none() && self.speed[0].hypot(self.speed[1]) >= COAST_END
     }
 
     /// The coast's step to `now`: how far the pages scroll, or None when they are at rest (or
-    /// the finger is still down).
+    /// the finger is still down). Returns `Some([0.0, 0.0])` if called again in the same clock
+    /// tick (e.g. a same-frame follow-up `poll` right after lift) without losing momentum.
     pub fn coast(&mut self, now: Instant) -> Option<[f32; 2]> {
         if !self.coasting() {
             return None;
         }
         // A frame that came late (a hidden tab) doesn't throw the pages.
         let dt = now.saturating_duration_since(self.then).as_secs_f32().min(0.1);
+        if dt == 0.0 {
+            return Some([0.0, 0.0]);
+        }
         self.then = now;
-        let by = [self.speed[0] * dt, self.speed[1] * dt];
+        let by = [self.rem[0] + self.speed[0] * dt, self.rem[1] + self.speed[1] * dt];
         let slower = COAST.powf(dt * 1000.0);
         self.speed = [self.speed[0] * slower, self.speed[1] * slower];
+        self.rem = [0.0; 2];
         Some(by)
+    }
+
+    /// Reconciles a coast step with what `pan` actually moved (snapped to whole device pixels,
+    /// clamped to `0..=max`): an axis at an end drops its speed; otherwise fractional rounding
+    /// stays for the next frame so short ticks (120 Hz or mid-frame wakes) never stop the coast.
+    pub fn after_pan(&mut self, asked: [f32; 2], moved: [f32; 2], at: [f32; 2], max: [f32; 2]) {
+        for a in 0..2 {
+            let hit_min = asked[a] < 0.0 && at[a] <= 0.0;
+            let hit_max = asked[a] > 0.0 && at[a] >= max[a];
+            if hit_min || hit_max {
+                self.speed[a] = 0.0;
+                self.rem[a] = 0.0;
+            } else {
+                self.rem[a] = asked[a] - moved[a];
+            }
+        }
     }
 }
 
 /// A finger on the pages (`Finger`). True when the phase was the scroll's; false for the lift of
 /// a tap, which is a click and the caller's: it picks what is there or follows a link.
 fn finger(s: &mut App, d: &Drag, tx: &mut rune::Tx) -> bool {
-    let now = Instant::now();
+    // Each touch event's arrival time before Rune batches moves to rAF, not when the handler ran.
+    let at = tx.input_time().unwrap_or_else(Instant::now);
     match d.phase {
         // Down, it stops pages that were coasting. It may be a tap yet.
-        Phase::Down => s.finger = Some(Finger::down([d.x, d.y], now)),
+        Phase::Down => s.finger = Some(Finger::down([d.x, d.y], at)),
         Phase::Move => {
             let Some(f) = &mut s.finger else { return true };
-            let by = f.moved([d.x, d.y], now);
+            let by = f.moved([d.x, d.y], at);
             if !s.pan(by[0], by[1]) {
                 tx.live_only();
             }
@@ -358,10 +475,12 @@ fn finger(s: &mut App, d: &Drag, tx: &mut rune::Tx) -> bool {
             if !f.scrolled {
                 return false;
             }
-            if f.lifted(now) {
+            if f.lifted(at) {
+                f.then = Instant::now();
                 s.finger = Some(f);
-                tx.wake_after(Duration::from_millis(1));
+                tx.wake_after(Duration::ZERO);
             }
+            tx.live_only();
         }
     }
     true
@@ -707,5 +826,81 @@ mod tests {
         let mut tap = Finger::down([10.0, 10.0], now);
         assert!(!tap.lifted(now + Duration::from_millis(80)));
         assert_eq!(tap.coast(now + Duration::from_millis(96)), None);
+    }
+
+    /// Coalesced moves inside a single 0.1 ms browser timer tick neither blow up the velocity to
+    /// jump straight to an end nor erase it; an extreme flick caps at `MAX_SPEED`, and a gesture
+    /// whose moves all land inside one tick does not coast.
+    #[test]
+    fn coalesced_moves_keep_true_velocity_and_cap_extremes() {
+        let start = Instant::now();
+        let mut f = Finger::down([100.0, 600.0], start);
+        // Six 16 ms frames, each delivering two coalesced samples 0.1 ms apart (~1500 pt/s total).
+        let mut y = 600.0;
+        for i in 1..=6u64 {
+            let frame = start + Duration::from_millis(i * 16);
+            y -= 12.0;
+            f.moved([100.0, y], frame);
+            y -= 12.0;
+            f.moved([100.0, y], frame + Duration::from_micros(100));
+        }
+        let lift = start + Duration::from_millis(98);
+        assert!(f.lifted(lift));
+        assert!((f.speed[1] - 1500.0).abs() < 15.0, "got {}", f.speed[1]);
+
+        // Unreasonably fast swipe is capped at MAX_SPEED.
+        let mut fast = Finger::down([100.0, 5000.0], start);
+        fast.moved([100.0, 4000.0], start + Duration::from_millis(16));
+        fast.moved([100.0, 2000.0], start + Duration::from_millis(32));
+        assert!(fast.lifted(start + Duration::from_millis(34)));
+        assert!((fast.speed[1] - MAX_SPEED).abs() < 0.01, "got {}", fast.speed[1]);
+
+        // All moves batched inside a single sub-ms burst: no coast.
+        let mut burst = Finger::down([100.0, 500.0], start);
+        burst.moved([100.0, 420.0], start + Duration::from_micros(100));
+        assert!(!burst.lifted(start + Duration::from_micros(200)));
+    }
+
+    /// A same-tick follow-up poll right after lift (`dt == 0`) or a short tick whose step snaps to
+    /// zero device pixels keeps coasting and carries the fraction; hitting an end stops it.
+    #[test]
+    fn same_tick_and_subpixel_steps_keep_coasting_until_end() {
+        let (mut f, _, lift) = flick(Duration::ZERO);
+        assert_eq!(f.coast(lift), Some([0.0, 0.0]));
+        assert!(f.coasting());
+
+        // Short 0.2 ms tick (~0.12 pt, snaps to 0 device px away from bounds): keeps remainder.
+        let tiny = f.coast(lift + Duration::from_micros(200)).unwrap();
+        assert!(tiny[1] > 0.0 && tiny[1] < 0.2, "{tiny:?}");
+        f.after_pan(tiny, [0.0, 0.0], [0.0, 200.0], [0.0, 1000.0]);
+        assert!(f.coasting());
+        assert!((f.rem[1] - tiny[1]).abs() < 1e-4);
+
+        // Reaching the bottom stops the vertical coast immediately.
+        let step = f.coast(lift + Duration::from_millis(16)).unwrap();
+        f.after_pan(step, [0.0, 1.0], [0.0, 1000.0], [0.0, 1000.0]);
+        assert!(!f.coasting());
+    }
+
+    /// Stationary moves before lift stop the coast, and reversing direction flings the new way.
+    #[test]
+    fn stationary_hold_stops_and_reversal_flings_final_direction() {
+        let start = Instant::now();
+        let mut held = Finger::down([100.0, 500.0], start);
+        held.moved([100.0, 400.0], start + Duration::from_millis(16));
+        for i in 2..=8u64 {
+            held.moved([100.0, 400.0], start + Duration::from_millis(i * 16));
+        }
+        assert!(!held.lifted(start + Duration::from_millis(130)));
+
+        let mut rev = Finger::down([100.0, 500.0], start);
+        for i in 1..=4u64 {
+            rev.moved([100.0, 500.0 - 20.0 * i as f32], start + Duration::from_millis(i * 16));
+        }
+        for i in 1..=3u64 {
+            rev.moved([100.0, 420.0 + 16.0 * i as f32], start + Duration::from_millis((4 + i) * 16));
+        }
+        assert!(rev.lifted(start + Duration::from_millis(114)));
+        assert!(rev.speed[1] < -900.0, "expected negative coast, got {}", rev.speed[1]);
     }
 }

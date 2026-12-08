@@ -460,12 +460,27 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     }
     // Pages a finger let go of coast on, until they stop or reach an end.
     if let Some(by) = s.finger.as_mut().and_then(|f| f.coast(rune::time::Instant::now())) {
-        let from = s.tab().map(|t| t.view.scroll);
-        changed |= s.pan(by[0], by[1]);
-        if s.tab().map(|t| t.view.scroll) == from {
-            s.finger = None;
+        if by != [0.0, 0.0] {
+            let from = s.tab().map(|t| t.view.scroll);
+            changed |= s.pan(by[0], by[1]);
+            if let (Some(from), Some(tab)) = (from, s.tab()) {
+                let scale = s.scale.max(1e-3);
+                let max = [
+                    ((tab.view.layout.width - s.viewport[0]).max(0.0) * scale).round() / scale,
+                    ((tab.view.layout.height - s.viewport[1]).max(0.0) * scale).round() / scale,
+                ];
+                let at = tab.view.scroll;
+                if let Some(f) = &mut s.finger {
+                    f.after_pan(by, [at[0] - from[0], at[1] - from[1]], at, max);
+                }
+            } else {
+                s.finger = None;
+            }
+        }
+        if s.finger.is_some_and(|f| f.coasting()) {
+            tx.wake_after(Duration::ZERO);
         } else {
-            tx.wake_after(Duration::from_millis(1));
+            s.finger = None;
         }
     }
     if let Some(tab) = s.tabs.get(s.active)
