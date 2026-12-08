@@ -40,6 +40,15 @@ pub fn kept(src: &super::Source) -> Result<Option<EncryptOptions>> {
     if !src.trailer.encrypted {
         return Ok(None);
     }
+    // A rewrite makes one encryption for the whole file: a document whose embedded files have a
+    // crypt filter of their own (/EFF, or a /CF filter that opens only /EFOpen) would come back
+    // with them under the document's filter, a silent downgrade. Refused, not written.
+    if let Some(what) = attachment_only(src) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!("the document's embedded files use their own encryption ({what}): rewriting it would replace that with the document's, so nothing was written"),
+        ));
+    }
     let pw = src.password().unwrap_or("").to_string();
     let open = src.opens_without_password();
     let user = if open { String::new() } else { pw.clone() };
@@ -66,6 +75,33 @@ pub fn kept(src: &super::Source) -> Result<Option<EncryptOptions>> {
         print_high_quality: on(11),
         encrypt_metadata: true,
     }))
+}
+
+/// The standard security handler's attachment-only encryption, if it has one: `/EFF` set to a
+/// filter other than `Identity` (the embedded files' crypt filter), or a `/CF` filter with
+/// `/AuthEvent /EFOpen` (it exists only to decrypt an embedded file when one is opened).
+/// A rewrite has one crypt filter for every stream, so it cannot reproduce this.
+fn attachment_only(src: &super::Source) -> Option<String> {
+    use hayro_interpret::hayro_syntax::object::{Dict as HDict, Name};
+    let id = crate::inspect::find_encrypt_ref(src.data())?;
+    let d = src.pdf.xref().get::<HDict<'_>>(id)?;
+    if let Some(eff) = d.get::<Name<'_>>(b"EFF")
+        && eff.as_str() != "Identity"
+    {
+        return Some(format!("/EFF /{}", eff.as_str()));
+    }
+    let cf = d.get::<HDict<'_>>(b"CF")?;
+    for (name, v) in cf.entries() {
+        let Some(filter) = (match v {
+            hayro_interpret::hayro_syntax::object::MaybeRef::Ref(r) => src.pdf.xref().get::<HDict<'_>>(r.into()),
+            hayro_interpret::hayro_syntax::object::MaybeRef::NotRef(hayro_interpret::hayro_syntax::object::Object::Dict(x)) => Some(x),
+            _ => None,
+        }) else { continue };
+        if filter.get::<Name<'_>>(b"AuthEvent").is_some_and(|n| n.as_str() == "EFOpen") {
+            return Some(format!("/CF /{} /AuthEvent /EFOpen", name.as_str()));
+        }
+    }
+    None
 }
 
 pub fn random(buf: &mut [u8]) -> Result<()> {

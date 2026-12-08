@@ -12,6 +12,7 @@ mod compress;
 mod edit;
 mod encrypted;
 mod flow;
+mod media;
 mod policy;
 mod scan;
 mod security;

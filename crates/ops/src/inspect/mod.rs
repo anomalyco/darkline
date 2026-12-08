@@ -9,10 +9,12 @@ mod files;
 mod forms;
 mod images;
 mod labels;
+pub mod media;
 mod resources;
 
 pub use annots::{Action, Annotation, Dest, Link, OutlineEntry};
 pub use files::Attachment;
+pub use media::{MAX_MEDIA, MediaClip, MediaItem, MediaReport, MoviePlay, PlayParams, SoundInfo};
 pub use forms::{Field, Form, Widget};
 pub use images::{ExtractMode, ImageInfo, ImagePlacement, PageImages, PixelData};
 pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
@@ -108,6 +110,9 @@ pub struct Summary {
     pub annotations: usize,
     /// Annotations by subtype (`Link`, `Widget`, `Highlight`...).
     pub annotation_types: BTreeMap<String, usize>,
+    /// Media annotations (`Screen`, `RichMedia`, `Movie`, `Sound`, `3D`), counted in the same
+    /// page scan: a video or a sound a reader may have to play.
+    pub media: usize,
     pub links: usize,
     pub form_fields: usize,
     /// The form is (also) an XFA form, which this tool doesn't fill or render.
@@ -305,8 +310,12 @@ impl Inspector {
             (annots.iter().map(|d| name(d, b"Subtype").unwrap_or_else(|| "Unknown".into())).collect::<Vec<_>>(), js)
         });
         js |= per.iter().any(|(_, j)| *j);
+        let mut media = 0;
         for t in per.into_iter().flat_map(|(t, _)| t) {
             annotations += 1;
+            if reader_core::media::is_media_subtype(&t) {
+                media += 1;
+            }
             *annotation_types.entry(t).or_insert(0) += 1;
         }
         let form = self.form_summary();
@@ -330,6 +339,7 @@ impl Inspector {
             links: annotation_types.get("Link").copied().unwrap_or(0),
             annotations,
             annotation_types,
+            media,
             form_fields: form.0,
             xfa: form.1,
             signatures: form.2,
@@ -465,6 +475,8 @@ pub(crate) fn quads_of(t: Affine, d: &Dict<'_>) -> Vec<Quad> {
 fn js_action(a: &Dict<'_>, depth: usize) -> bool {
     // A `/JS` entry is script whatever the action's `/S` says: a rendition action can carry
     // one (ISO 32000-2 Table 218), and the summary must not report such a file as script-free.
+    // A rendition action's /JS replaces its /OP (ISO 32000-1 12.6.4.13): presence is enough,
+    // and it's never run here.
     if name(a, b"S").as_deref() == Some("JavaScript") || a.contains_key(b"JS") {
         return true;
     }

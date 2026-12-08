@@ -339,6 +339,16 @@ fn check(doc: &EditDoc, written: Result<Document>) -> std::result::Result<(), Fa
     if doc.source(0).trailer.encrypted && !d.is_encrypted() {
         return Err(Failed::Write(Error::new(ErrorKind::Unsupported, "the copy wouldn't be encrypted as the document is")));
     }
+    // A video or a sound is an annotation and its stream: a copy that lost one, or changed its
+    // clip, is refused rather than handed to a person who would see a page missing its player.
+    // One /Annots walk each side; nothing is decoded.
+    if let Some(pdf) = d.engine_pdf() {
+        let after = Inspector::from_engine(pdf).media_digest();
+        let before = Inspector::open(doc.source(0).bytes.clone(), doc.source(0).password()).map_err(Failed::Write)?.media_digest();
+        if before != after {
+            return Err(Failed::Write(Error::new(ErrorKind::Unsupported, "the copy's media annotations differ from the document's")));
+        }
+    }
     Ok(())
 }
 

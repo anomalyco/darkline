@@ -1,5 +1,6 @@
 //! Annotations, links, destinations, actions and the outline.
 
+use super::media::{MediaClip, MoviePlay, SoundInfo, command_args, movie_activation, movie_action_target, rendition_clip, sound_action_info};
 use super::{Inspector, apply, date, dict_json, id_str, name, page_transform, quads_of, rect_of, text, user_rect};
 use crate::util::{r2, rect4};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
@@ -26,10 +27,10 @@ pub struct Dest {
     pub name: Option<String>,
 }
 
-/// What activating a link or outline entry does.
+/// What activating a link, outline entry or media annotation does.
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema)]
 pub struct Action {
-    /// `goto`, `uri`, `goto_remote`, `launch`, `named`, `javascript`, `submit_form`, `reset_form`, or the action's own name.
+    /// `goto`, `uri`, `goto_remote`, `launch`, `named`, `javascript`, `submit_form`, `reset_form`, `rendition`, `movie`, `sound`, `rich_media_execute`, `hide`, `goto_3d_view`, or the action's own name.
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
@@ -38,9 +39,40 @@ pub struct Action {
     /// The other file, for `goto_remote` and `launch`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    /// The named action (`NextPage`, `Print`...).
+    /// The named action (`NextPage`, `Print`...), or a Movie Action's `/Operation`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A rendition action's `/OP`: 0 play, 1 stop, 2 pause, 3 resume, 4 play or resume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub op: Option<i64>,
+    /// The annotation a media action addresses (`/AN`, `/TA`, `/Annotation`), as an object id,
+    /// or a movie's `/T` title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// A RichMediaExecute action's `/TI`: the instance it addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    /// A RichMediaExecute action's `/CMD /C`: the command's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// A RichMediaExecute action's `/CMD /A`: its arguments (data, never script).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Vec<String>>,
+    /// The rendition's clip: what playing it would open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<MediaClip>,
+    /// A Movie Annotation's activation dictionary (how it plays, not an action).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub movie: Option<MoviePlay>,
+    /// A Sound action's or annotation's samples and settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<SoundInfo>,
+    /// The action carries `/JS`: JavaScript a viewer would run. Reported, never run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub javascript: Option<bool>,
+    /// A rendition action's play and window parameters (`/P`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play: Option<super::media::PlayParams>,
 }
 
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
@@ -83,9 +115,12 @@ pub struct Annotation {
     pub rect: [f32; 4],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contents: Option<String>,
-    /// `/T`: the author, for markup annotations.
+    /// `/T`: the author, for markup annotations (a media annotation's `/T` is its title).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// `/T` of a media annotation, or a sound's `/Name`: what it is called.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,7 +174,7 @@ pub struct OutlineEntry {
     pub children: Vec<OutlineEntry>,
 }
 
-const FLAGS: [&str; 10] = ["invisible", "hidden", "print", "no_zoom", "no_rotate", "no_view", "read_only", "locked", "toggle_no_view", "locked_contents"];
+pub(crate) const FLAGS: [&str; 10] = ["invisible", "hidden", "print", "no_zoom", "no_rotate", "no_view", "read_only", "locked", "toggle_no_view", "locked_contents"];
 
 impl Inspector {
     pub(crate) fn named_dests(&self) -> &HashMap<Vec<u8>, Dest> {
@@ -257,22 +292,51 @@ impl Inspector {
         let o = self.catalog()?.get::<Object<'_>>(b"OpenAction")?;
         match o {
             // The action's own dictionary (an /S with its operands), not an annotation's.
-            Object::Dict(d) if d.contains_key(b"S") => self.action_from(&d),
+            Object::Dict(d) if d.contains_key(b"S") => self.action_dict(&d),
             Object::Dict(d) => self.action_of(&d),
             other => Some(Action { kind: "goto".into(), dest: self.dest_of(&other, 0), ..Default::default() }),
         }
     }
 
+    /// The action `/A` of `d` runs, decoded but never run. `/A` is polymorphic: an annotation's
+    /// owner decides whether it is an action at all, which is what [`Self::action_of_annot`]
+    /// settles first.
     pub(crate) fn action_of(&self, d: &Dict<'_>) -> Option<Action> {
         if let Some(o) = d.get::<Object<'_>>(b"Dest") {
             return Some(Action { kind: "goto".into(), dest: self.dest_of(&o, 0), ..Default::default() });
         }
         let a = d.get::<Dict<'_>>(b"A")?;
-        self.action_from(&a)
+        self.action_dict(&a)
     }
 
-    /// An action dictionary's own /S and operands.
-    fn action_from(&self, a: &Dict<'_>) -> Option<Action> {
+    /// An annotation's action, by its subtype: a Movie's `/A` is a Movie Activation dictionary
+    /// (Table 296) and a Sound's `/Sound` is the clip, so neither is ever read as an action.
+    pub(crate) fn action_of_annot(&self, d: &Dict<'_>, subtype: &str) -> Option<Action> {
+        match subtype {
+            "Movie" => {
+                let mv = d.get::<Dict<'_>>(b"Movie")?;
+                let activation = mv.get::<Dict<'_>>(b"A").map(|a| movie_activation(&a)).unwrap_or_default();
+                Some(Action {
+                    kind: "movie".into(),
+                    target: text(d, b"T"),
+                    movie: Some(activation),
+                    ..Default::default()
+                })
+            }
+            "Sound" => {
+                let sound = match d.get::<Object<'_>>(b"Sound")? {
+                    Object::Stream(s) => s.dict().clone(),
+                    Object::Dict(x) => x,
+                    _ => return None,
+                };
+                Some(Action { kind: "sound".into(), sound: Some(sound_action_info(d, &sound)), ..Default::default() })
+            }
+            _ => self.action_of(d),
+        }
+    }
+
+    /// An action dictionary's kind and fields (Tables 199-223).
+    fn action_dict(&self, a: &Dict<'_>) -> Option<Action> {
         let s = name(a, b"S").unwrap_or_default();
         let file = || match a.get::<Object<'_>>(b"F") {
             Some(Object::String(s)) => Some(crate::util::decode_text(&s)),
@@ -282,12 +346,14 @@ impl Inspector {
         Some(match s.as_str() {
             "GoTo" => Action { kind: "goto".into(), dest: a.get::<Object<'_>>(b"D").and_then(|o| self.dest_of(&o, 0)), ..Default::default() },
             "URI" => Action { kind: "uri".into(), uri: a.get::<hayro_interpret::hayro_syntax::object::String<'_>>(b"URI").map(|u| String::from_utf8_lossy(&u).trim().to_string()), ..Default::default() },
-            "GoToR" | "GoToE" => {
+            "GoToR" => {
+                // In another document, /D is a destination there: a page number or a name, never
+                // this document's page.
                 let dest = match a.get::<Object<'_>>(b"D") {
                     Some(Object::Array(arr)) => {
                         let mut it = arr.iter::<Object<'_>>();
                         let page = match it.next() {
-                            Some(Object::Number(n)) => Some(n.as_f64() as usize + 1),
+                            Some(Object::Number(n)) => Some(n.as_f64().max(0.0) as usize + 1),
                             _ => None,
                         };
                         Some(Dest { page, fit: "XYZ".into(), ..Default::default() })
@@ -298,15 +364,65 @@ impl Inspector {
                 };
                 Action { kind: "goto_remote".into(), file: file(), dest, ..Default::default() }
             }
+            "GoToE" => {
+                // An embedded file: /D is a destination inside it, reported as a named one.
+                let dest = match a.get::<Object<'_>>(b"D") {
+                    Some(Object::Name(n)) => Some(Dest { name: Some(String::from_utf8_lossy(&n).into_owned()), fit: "XYZ".into(), ..Default::default() }),
+                    Some(Object::String(n)) => Some(Dest { name: Some(crate::util::decode_text(&n)), fit: "XYZ".into(), ..Default::default() }),
+                    _ => None,
+                };
+                Action { kind: "goto_remote".into(), file: file(), dest, ..Default::default() }
+            }
             "Launch" => Action { kind: "launch".into(), file: file(), ..Default::default() },
             "Named" => Action { kind: "named".into(), name: name(a, b"N"), ..Default::default() },
-            "JavaScript" => Action { kind: "javascript".into(), ..Default::default() },
+            "JavaScript" => Action { kind: "javascript".into(), javascript: Some(true), ..Default::default() },
             "SubmitForm" => Action { kind: "submit_form".into(), uri: match a.get::<Object<'_>>(b"F") {
                 Some(Object::Dict(fs)) => text(&fs, b"F"),
                 Some(Object::String(s)) => Some(crate::util::decode_text(&s)),
                 _ => None,
             }, ..Default::default() },
             "ResetForm" => Action { kind: "reset_form".into(), ..Default::default() },
+            "Rendition" => {
+                let clip = rendition_clip(a).map(|(clip, _)| clip);
+                let play = a.get::<Dict<'_>>(b"P").map(|p| super::media::play_params(&p));
+                Action {
+                    kind: "rendition".into(),
+                    op: a.get::<i64>(b"OP"),
+                    target: super::media::ref_id(a, b"AN").map(id_str),
+                    clip,
+                    play,
+                    javascript: a.contains_key(b"JS").then_some(true),
+                    ..Default::default()
+                }
+            }
+            "Movie" => {
+                let (target, title) = movie_action_target(a);
+                Action { kind: "movie".into(), target: target.or(title), name: name(a, b"Operation"), ..Default::default() }
+            }
+            "Sound" => {
+                let sound = match a.get::<Object<'_>>(b"Sound") {
+                    Some(Object::Stream(s)) => s.dict().clone(),
+                    Some(Object::Dict(d)) => d,
+                    _ => Dict::empty(),
+                };
+                Action { kind: "sound".into(), sound: Some(sound_action_info(a, &sound)), ..Default::default() }
+            }
+            "RichMediaExecute" => {
+                let cmd = a.get::<Dict<'_>>(b"CMD");
+                Action {
+                    kind: "rich_media_execute".into(),
+                    target: super::media::ref_id(a, b"TA").map(id_str),
+                    instance: super::media::ref_id(a, b"TI").map(id_str),
+                    command: cmd.as_ref().and_then(|c| text(c, b"C")).or_else(|| cmd.as_ref().and_then(|c| name(c, b"C"))),
+                    arguments: cmd.as_ref().and_then(command_args),
+                    ..Default::default()
+                }
+            }
+            "Hide" => {
+                let target = a.get::<Array<'_>>(b"H").and_then(|h| h.raw_iter().find_map(|m| m.as_obj_ref())).map(|r| id_str(ObjectIdentifier::from(r)));
+                Action { kind: "hide".into(), target, ..Default::default() }
+            }
+            "GoTo3DView" => Action { kind: "goto_3d_view".into(), target: super::media::ref_id(a, b"TA").map(id_str), ..Default::default() },
             other => Action { kind: other.to_lowercase(), ..Default::default() },
         })
     }
@@ -333,7 +449,9 @@ impl Inspector {
                 opacity: d.get::<f64>(b"CA").map(r2),
                 rect: rect_of(&d, b"Rect").map(|r| rect4(user_rect(t, r))).unwrap_or_default(),
                 contents: text(&d, b"Contents"),
-                author: text(&d, b"T").filter(|_| subtype != "Widget"),
+                // A media annotation's /T is its title ("Intro"), not the author of a comment.
+                author: text(&d, b"T").filter(|_| subtype != "Widget" && !reader_core::media::is_media_subtype(&subtype)),
+                title: reader_core::media::is_media_subtype(&subtype).then(|| text(&d, b"T")).flatten(),
                 subject: text(&d, b"Subj"),
                 modified: date(&d, b"M"),
                 created: date(&d, b"CreationDate"),
@@ -344,7 +462,7 @@ impl Inspector {
                 flags: FLAGS.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0).map(|(_, n)| n.to_string()).collect(),
                 color,
                 quads: quads_of(t, &d).iter().map(|q| q.points.map(|p| [r2(p.x as f64), r2(p.y as f64)])).collect(),
-                action: if matches!(subtype.as_str(), "Link" | "Widget" | "Screen") { self.action_of(&d) } else { None },
+                action: if matches!(subtype.as_str(), "Link" | "Widget" | "Screen" | "Movie" | "Sound" | "RichMedia") { self.action_of_annot(&d, &subtype) } else { None },
                 field,
                 text: None,
                 appearance: d.get::<Dict<'_>>(b"AP").is_some_and(|ap| ap.contains_key(b"N")),

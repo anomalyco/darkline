@@ -71,6 +71,26 @@ pub struct RedactReport {
     /// asked, else listed so the caller can say so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<Hidden>,
+    /// Media annotations removed because they lay over an area (their clips go with them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_removed: Vec<RemovedMedia>,
+    /// Actions removed because the annotation they play (`/AN`, `/TA`) was removed.
+    #[serde(default)]
+    pub actions_removed: usize,
+}
+
+/// A media annotation a redaction took out.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+pub struct RemovedMedia {
+    /// The annotation's kind: `Screen`, `RichMedia`, `Movie`, `Sound` or `3D`.
+    pub kind: String,
+    pub page: usize,
+    /// The clip's file name, when its dictionary names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Its declared size, when the document declares one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 /// A place outside the pages that holds redacted text.
@@ -460,10 +480,16 @@ fn names_used(ops: &[Operation]) -> HashMap<&'static [u8], std::collections::Has
     used
 }
 
-/// `res` (resolved) for content `ops`, with `added` in and, in the pruned categories, only what
-/// `ops` names. Also what was dropped: category, name, value.
-fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added]) -> (Dict, Vec<Dropped>) {
-    let used = names_used(ops);
+/// `res` (resolved) for the rewritten content `ops`, with `added` in, in the pruned categories
+/// only what `ops` or `appearance` (the surviving annotations' appearance streams, which may
+/// inherit this dictionary) names. Also what was dropped: category, name, value.
+fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added], appearance: &[Operation]) -> (Dict, Vec<Dropped>) {
+    let mut used = names_used(ops);
+    if !appearance.is_empty() {
+        for (cat, names) in names_used(appearance) {
+            used.entry(cat).or_default().extend(names);
+        }
+    }
     let mut out = res.clone();
     let mut gone = Vec::new();
     for cat in PRUNED {
@@ -919,7 +945,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                                         let r = rewrite(d, body, &gres, gs.ctm * m, cx);
                                         cx.depth -= 1;
                                         if let Some((new_ops, sub)) = r {
-                                            let gres = prune_resources(d, &gres, &new_ops, &sub).0;
+                                            let gres = prune_resources(d, &gres, &new_ops, &sub, &[]).0;
                                             let mut nd = Dict::new();
                                             nd.set("Type", Obj::name(b"XObject"));
                                             nd.set("Subtype", Obj::name(b"Form"));
@@ -1024,7 +1050,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                         let r = rewrite(d, parse(&content), &gres, ctm, cx);
                         cx.depth -= 1;
                         if let Some((new_ops, sub)) = r {
-                            let gres = prune_resources(d, &gres, &new_ops, &sub).0;
+                            let gres = prune_resources(d, &gres, &new_ops, &sub, &[]).0;
                             let mut gd = g.dict.clone();
                             gd.remove(b"DecodeParms");
                             gd.set("Filter", Obj::name(b"FlateDecode"));
@@ -1063,7 +1089,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                         if let Some((new_ops, sub)) = r {
                             // A private copy (the form may be drawn elsewhere too), its resources
                             // only what it still draws: the originals it no longer names go.
-                            let fres = prune_resources(d, &fres, &new_ops, &sub).0;
+                            let fres = prune_resources(d, &fres, &new_ops, &sub, &[]).0;
                             let mut nd = s.dict.clone();
                             nd.remove(b"DecodeParms");
                             nd.set("Filter", Obj::name(b"FlateDecode"));
@@ -1139,7 +1165,7 @@ fn redact_cell(d: &mut EditDoc, res: &Dict, name: &[u8], base: Affine, areas: &[
     let terms = cx.terms;
     let mut sub = Ctx { rects: &rects, report: &mut *cx.report, fonts: HashMap::new(), depth: cx.depth + 1, terms, mcids: Vec::new(), to_page: Affine::IDENTITY, page_box: kurbo::Rect::ZERO, raster: Vec::new(), type3: HashMap::new() };
     let (ops, added) = rewrite(d, parse(&content), &pres, Affine::IDENTITY, &mut sub)?;
-    let pres = prune_resources(d, &pres, &ops, &added).0;
+    let pres = prune_resources(d, &pres, &ops, &added, &[]).0;
     let mut nd = p.dict.clone();
     nd.remove(b"DecodeParms");
     nd.set("Filter", Obj::name(b"FlateDecode"));
@@ -1239,6 +1265,281 @@ fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &RedactImage, areas: &[[f64; 4]]) 
     Some(d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&painted, 6).into()) }))))
 }
 
+/// What the surviving annotations draw through their appearance streams (N, then R and D as a
+/// fallback): a form XObject may inherit the page's resources, so the names it draws with stay
+/// when the page's are pruned.
+fn appearance_ops(d: &EditDoc, annots: &[Obj]) -> Vec<Operation> {
+    let mut out = Vec::new();
+    for a in annots.iter().take(1_000) {
+        let Some(ad) = d.resolve(a).as_dict().cloned() else { continue };
+        let Some(ap) = d.dget(&ad, b"AP").and_then(|o| o.as_dict().cloned()) else { continue };
+        for k in [b"N".as_slice(), b"R", b"D"] {
+            if let Some(v) = ap.get(k) {
+                appearance_stream(d, &d.resolve(v), &mut out, 0);
+            }
+        }
+        if out.len() > 100_000 {
+            break;
+        }
+    }
+    out
+}
+
+fn appearance_stream(d: &EditDoc, o: &Obj, out: &mut Vec<Operation>, depth: usize) {
+    if depth > 4 || out.len() > 100_000 {
+        return;
+    }
+    match o {
+        Obj::Stream(s) => {
+            if let Some(c) = d.stream_decoded(s) {
+                out.extend(parse(&c));
+            }
+        }
+        Obj::Dict(m) => {
+            for (_, v) in &m.0 {
+                appearance_stream(d, &d.resolve(v), out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The file name and declared size of a media annotation's clip, read from its dictionary alone.
+fn media_note(d: &EditDoc, ad: &Dict, subtype: String) -> (String, Option<String>, Option<u64>) {
+    let mut file = None;
+    let mut bytes = None;
+    let spec = |d: &EditDoc, o: &Obj| -> (Option<String>, Option<u64>) {
+        let x = d.resolve(o);
+        let Some(fs) = x.as_dict() else { return (None, None) };
+        let name = fs.get(b"UF").or_else(|| fs.get(b"F")).map(|v| d.resolve(v)).and_then(|v| if let Obj::Str(s) = v { Some(crate::util::decode_text(&s)) } else { None });
+        let size = d
+            .dget(fs, b"EF")
+            .and_then(|ef| ef.as_dict().cloned())
+            .and_then(|ef| ef.get(b"UF").or_else(|| ef.get(b"F")).cloned())
+            .and_then(|s| match d.resolve(&s) {
+                Obj::Stream(s) => Some(s),
+                _ => None,
+            })
+            .and_then(|s| {
+                d.dget(&s.dict, b"Params").and_then(|p| p.as_dict().cloned()).and_then(|p| d.dget(&p, b"Size")).and_then(|n| n.as_f64()).map(|n| n.max(0.0) as u64).or_else(|| d.dget(&s.dict, b"Length").and_then(|n| n.as_f64()).map(|n| n.max(0.0) as u64))
+            });
+        (name, size)
+    };
+    match subtype.as_str() {
+        "Movie" => {
+            if let Some(mv) = d.dget(ad, b"Movie").and_then(|m| m.as_dict().cloned())
+                && let Some(f) = mv.get(b"F")
+            {
+                let (n, b) = spec(d, f);
+                file = n;
+                bytes = b;
+            }
+        }
+        "Screen" => {
+            if let Some(a) = d.dget(ad, b"A").and_then(|a| a.as_dict().cloned())
+                && let Some(c) = rendition_clip_dict(d, &a)
+                && let Some(target) = d.dget(&c, b"D")
+            {
+                if let Some(dd) = d.resolve(&target).as_dict().cloned() {
+                    let (n, b) = spec(d, &Obj::Dict(dd));
+                    file = n;
+                    bytes = b;
+                }
+                if let Some(cname) = c.get(b"N").map(|v| d.resolve(v)).and_then(|v| if let Obj::Str(s) = v { Some(crate::util::decode_text(&s)) } else { None }) {
+                    file = file.or(Some(cname));
+                }
+            }
+        }
+        "RichMedia" => {
+            if let Some(rmc) = d.dget(ad, b"RichMediaContent").and_then(|o| o.as_dict().cloned())
+                && let Some(inst) = d.dget(&rmc, b"Configurations").and_then(|c| c.as_array().cloned()).and_then(|c| c.first().cloned()).and_then(|c| d.resolve(&c).as_dict().cloned()).and_then(|c| d.dget(&c, b"Instances")).and_then(|i| i.as_array().cloned()).and_then(|i| i.first().cloned()).and_then(|i| d.resolve(&i).as_dict().cloned())
+                && let Some(asset) = inst.get(b"Asset")
+            {
+                let (n, b) = spec(d, asset);
+                file = n;
+                bytes = b;
+            }
+        }
+        _ => {}
+    }
+    (subtype, file, bytes)
+}
+
+/// A rendition action's first clip dictionary (`/R /S /MR /C`).
+fn rendition_clip_dict(d: &EditDoc, a: &Dict) -> Option<Dict> {
+    let r = d.dget(a, b"R")?.as_dict().cloned()?;
+    match r.name(b"S") {
+        Some(b"MR") => d.dget(&r, b"C").and_then(|c| c.as_dict().cloned()),
+        _ => None,
+    }
+}
+
+/// The annotations `removed` plus their popup and reply family, out of every page's `/Annots`;
+/// how many entries that took.
+fn purge_annots(d: &mut EditDoc, removed: &mut std::collections::HashSet<Ref>) -> usize {
+    // A popup names its parent and a reply its /IRT target: add them until nothing new is found
+    // (a thread is shallow; the cap stops a crafted cycle).
+    for _ in 0..16 {
+        let mut added = false;
+        for i in 0..d.page_count() {
+            let Some(pid) = d.page(i).ok() else { continue };
+            let Some(list) = d.get_dict(pid).and_then(|pd| pd.get(b"Annots").map(|a| d.resolve(a))).and_then(|o| o.as_array().cloned()) else { continue };
+            for a in list.iter().filter_map(|a| a.as_ref()) {
+                let Some(ad) = d.get_dict(a) else { continue };
+                let mut link = None;
+                if removed.contains(&a) {
+                    link = ad.get(b"Popup").and_then(|o| o.as_ref());
+                } else if ad.name(b"Subtype") == Some(b"Popup") {
+                    link = ad.get(b"Parent").and_then(|o| o.as_ref());
+                } else {
+                    for k in [b"IRT".as_slice(), b"Popup"] {
+                        if ad.get(k).and_then(|o| o.as_ref()).is_some_and(|r| removed.contains(&r)) {
+                            link = Some(a);
+                        }
+                    }
+                }
+                if let Some(r) = link
+                    && removed.insert(r)
+                {
+                    added = true;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut n = 0;
+    for i in 0..d.page_count() {
+        let Some(pid) = d.page(i).ok() else { continue };
+        let Some(mut pd) = d.get_dict(pid) else { continue };
+        let Some(list) = pd.get(b"Annots").map(|a| d.resolve(a)).and_then(|o| o.as_array().cloned()) else { continue };
+        let keep: Vec<Obj> = list
+            .into_iter()
+            .filter(|a| {
+                let hit = a.as_ref().is_some_and(|r| removed.contains(&r));
+                if hit {
+                    n += 1;
+                }
+                !hit
+            })
+            .collect();
+        pd.set("Annots", Obj::Array(keep));
+        d.set(pid, Obj::Dict(pd));
+    }
+    n
+}
+
+/// Actions on pages and the catalog that name a removed annotation (`/AN`, `/TA`,
+/// `/Annotation`) go with it, counted; a page's or annotation's `/AA` loses just that trigger.
+fn sweep_actions(d: &mut EditDoc, removed: &std::collections::HashSet<Ref>) -> usize {
+    let ids: std::collections::HashSet<(u32, u16)> = removed.iter().map(|r| (r.num, r.gn)).collect();
+    let mut n = 0;
+    for i in 0..d.page_count() {
+        let Some(pid) = d.page(i).ok() else { continue };
+        let Some(pd) = d.get_dict(pid) else { continue };
+        let mut updates = Vec::new();
+        if let Some(list) = pd.get(b"Annots").map(|a| d.resolve(a)).and_then(|o| o.as_array().cloned()) {
+            for a in list.iter().filter_map(|a| a.as_ref()) {
+                let Some(mut ad) = d.get_dict(a) else { continue };
+                let mut changed = false;
+                if ad.get(b"A").is_some_and(|a| action_hits(d, a, &ids, 0)) {
+                    ad.remove(b"A");
+                    n += 1;
+                    changed = true;
+                }
+                if let Some(Obj::Dict(aa)) = ad.get(b"AA").map(|x| d.resolve(x)) {
+                    let (kept, k) = prune_aa(d, &aa, &ids);
+                    if k > 0 {
+                        ad.set("AA", Obj::Dict(kept));
+                        n += k;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    updates.push((a, Obj::Dict(ad)));
+                }
+            }
+        }
+        for (r, o) in updates {
+            d.set(r, o);
+        }
+        let mut pd = d.get_dict(pid).unwrap_or_default();
+        let mut changed = false;
+        if pd.get(b"OpenAction").is_some_and(|a| action_hits(d, a, &ids, 0)) {
+            pd.remove(b"OpenAction");
+            n += 1;
+            changed = true;
+        }
+        if let Some(Obj::Dict(aa)) = pd.get(b"AA").map(|x| d.resolve(x)) {
+            let (kept, k) = prune_aa(d, &aa, &ids);
+            if k > 0 {
+                pd.set("AA", Obj::Dict(kept));
+                n += k;
+                changed = true;
+            }
+        }
+        if changed {
+            d.set(pid, Obj::Dict(pd));
+        }
+    }
+    if let Some(root) = d.root()
+        && let Some(mut cat) = d.get_dict(root)
+    {
+        let mut changed = false;
+        if cat.get(b"OpenAction").is_some_and(|a| action_hits(d, a, &ids, 0)) {
+            cat.remove(b"OpenAction");
+            n += 1;
+            changed = true;
+        }
+        if let Some(Obj::Dict(aa)) = cat.get(b"AA").map(|x| d.resolve(x)) {
+            let (kept, k) = prune_aa(d, &aa, &ids);
+            if k > 0 {
+                cat.set("AA", Obj::Dict(kept));
+                n += k;
+                changed = true;
+            }
+        }
+        if changed {
+            d.set(root, Obj::Dict(cat));
+        }
+    }
+    n
+}
+
+fn prune_aa(d: &EditDoc, aa: &Dict, ids: &std::collections::HashSet<(u32, u16)>) -> (Dict, usize) {
+    let mut out = aa.clone();
+    let mut n = 0;
+    let keys: Vec<Vec<u8>> = aa.0.iter().map(|(k, _)| k.clone()).collect();
+    for k in keys {
+        if aa.get(&k).is_some_and(|a| action_hits(d, a, ids, 0)) {
+            out.remove(&k);
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+/// Whether an action names a removed annotation, directly or along its `/Next` chain.
+fn action_hits(d: &EditDoc, o: &Obj, ids: &std::collections::HashSet<(u32, u16)>, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let Some(a) = d.resolve(o).as_dict().cloned() else { return false };
+    for k in [b"AN".as_slice(), b"TA", b"Annotation"] {
+        if let Some(Obj::Ref(r)) = a.get(k)
+            && ids.contains(&(r.num, r.gn))
+        {
+            return true;
+        }
+    }
+    match a.get(b"Next") {
+        Some(Obj::Ref(_) | Obj::Dict(_)) => a.get(b"Next").is_some_and(|n| action_hits(d, n, ids, depth + 1)),
+        Some(Obj::Array(arr)) => arr.iter().any(|n| action_hits(d, n, ids, depth + 1)),
+        _ => false,
+    }
+}
+
 /// Redact `areas` (0-based page, page-space rectangles) with a `fill` colour box over each.
 /// `terms` is the text removed (what was under the areas, or the searches' matches): form values
 /// and alternate texts holding it go too; outline titles, metadata and annotations' text holding it
@@ -1246,9 +1547,14 @@ fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &RedactImage, areas: &[[f64; 4]]) 
 pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[RedactImage], fill: Option<[f64; 3]>, terms: &[String], remove_hidden: bool) -> Result<RedactReport> {
     let mut report = RedactReport::default();
     let terms: Vec<String> = terms.iter().map(|t| norm(t)).filter(|t| t.chars().filter(|c| !c.is_whitespace()).count() >= 3).collect();
+    // What holds the text outside the pages is read before the annotations that name it go.
+    report.hidden = hidden(d, &terms);
     // Widgets an area took (their fields' values go too) and, per page, the marked content that
     // lost something (its structure elements' alternate text goes).
     let mut gone: std::collections::HashSet<Ref> = std::collections::HashSet::new();
+    // Every annotation an area took, by object: a malformed file can list one on two pages, and
+    // the same video must not survive on the other page.
+    let mut removed: std::collections::HashSet<Ref> = std::collections::HashSet::new();
     let mut lost: HashMap<Ref, Vec<i64>> = HashMap::new();
     let mut contents: HashMap<Ref, Vec<u8>> = HashMap::new();
     let picks = d.picks();
@@ -1283,38 +1589,58 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
         // The pictures of what couldn't be cut, from the page as it still is in `d`.
         let patches = std::mem::take(&mut cx.raster);
         fill_rasters(d, *p, &patches, rects)?;
+        // Annotations touching an area go first: the resources of the ones that survive are
+        // still needed when the page's are pruned below.
+        let t = g.to_page();
+        let (w, h) = g.size();
+        let mut keep: Vec<Obj> = Vec::new();
+        if let Some(Obj::Array(list)) = pd.get(b"Annots").map(|a| d.resolve(a)) {
+            for a in list {
+                let Some(ad) = d.resolve(&a).as_dict().cloned() else { keep.push(a); continue };
+                let subtype = String::from_utf8_lossy(ad.name(b"Subtype").unwrap_or(b"")).into_owned();
+                let media = reader_core::media::is_media_subtype(&subtype);
+                let r = ad.get(b"Rect").cloned().and_then(|r| rect_of(d, &r));
+                let b = r.map(|r| {
+                    let pr = [(r[0], r[1]), (r[2], r[3])].map(|(x, y)| t * Point::new(x, y));
+                    [pr[0].x.min(pr[1].x), pr[0].y.min(pr[1].y), pr[0].x.max(pr[1].x), pr[0].y.max(pr[1].y)]
+                });
+                let touches = b.is_some_and(|b| rects.iter().any(|q| b[0] <= q[2] && b[2] >= q[0] && b[1] <= q[3] && b[3] >= q[1]));
+                // A media annotation with no area of its own (Rect [0 0 0 0], which writers use)
+                // still plays if a click lands on it: it goes when an area covers its point or
+                // the whole page.
+                let degenerate = b.is_none_or(|b| b[2] - b[0] <= 1e-6 || b[3] - b[1] <= 1e-6);
+                let point = media && degenerate && b.is_some_and(|b| rects.iter().any(|q| q[0] <= b[0] && b[0] <= q[2] && q[1] <= b[1] && b[1] <= q[3]));
+                let whole_page = media && degenerate && rects.iter().any(|q| q[0] <= 0.5 && q[1] <= 0.5 && q[2] >= w - 0.5 && q[3] >= h - 0.5);
+                if touches || point || whole_page {
+                    report.annotations_removed += 1;
+                    if media {
+                        let note = media_note(d, &ad, subtype);
+                        report.media_removed.push(RemovedMedia { kind: note.0, page: *p + 1, file: note.1, bytes: note.2 });
+                    }
+                    if let Obj::Ref(r) = a {
+                        removed.insert(r);
+                        if d.get_dict(r).is_some_and(|x| x.name(b"Subtype") == Some(b"Widget")) {
+                            gone.insert(r);
+                        }
+                    }
+                } else {
+                    keep.push(a);
+                }
+            }
+            pd.set("Annots", Obj::Array(keep.clone()));
+        }
+        // What the surviving annotations' appearances draw: a form may inherit the page's
+        // resources, so a name only they use must stay.
+        let appearance = appearance_ops(d, &keep);
         if let Some((ops, added)) = rewritten {
             let cid = new_stream(d, &encode(&ops));
             pd.set("Contents", cid);
             // The page's own resources: what its new content draws (the copies made for it in), and
             // nothing it no longer names; those leave shared dictionaries too when no page uses them.
-            let (own, gone) = prune_resources(d, &res, &ops, &added);
+            let (own, gone) = prune_resources(d, &res, &ops, &added, &appearance);
             pd.set("Resources", Obj::Dict(own));
             d.set(pid, Obj::Dict(pd.clone()));
             retire(d, pid, &gone, &mut contents);
-        }
-        // Annotations touching an area go.
-        if let Some(Obj::Array(list)) = pd.get(b"Annots").map(|a| d.resolve(a)) {
-            let t = g.to_page();
-            let keep: Vec<Obj> = list
-                .into_iter()
-                .filter(|a| {
-                    let Some(r) = d.resolve(a).as_dict().and_then(|x| x.get(b"Rect").cloned()).and_then(|r| rect_of(d, &r)) else { return true };
-                    let pr = [(r[0], r[1]), (r[2], r[3])].map(|(x, y)| t * Point::new(x, y));
-                    let b = [pr[0].x.min(pr[1].x), pr[0].y.min(pr[1].y), pr[0].x.max(pr[1].x), pr[0].y.max(pr[1].y)];
-                    let touches = rects.iter().any(|q| b[0] <= q[2] && b[2] >= q[0] && b[1] <= q[3] && b[3] >= q[1]);
-                    if touches {
-                        report.annotations_removed += 1;
-                        if let Obj::Ref(r) = a
-                            && d.get_dict(*r).is_some_and(|w| w.name(b"Subtype") == Some(b"Widget"))
-                        {
-                            gone.insert(*r);
-                        }
-                    }
-                    !touches
-                })
-                .collect();
-            pd.set("Annots", Obj::Array(keep));
         }
         if let Some([r, gg, b]) = fill {
             let mut s = format!("q {} {} {} rg\n", fmt(r), fmt(gg), fmt(b));
@@ -1327,6 +1653,12 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
         // The page's thumbnail is a picture of it as it was.
         pd.remove(b"Thumb");
         d.set(pid, Obj::Dict(pd));
+    }
+    // The removed annotations, their popups and their replies, out of every page (one object
+    // can be listed on two pages), then the actions that pointed at them.
+    if !removed.is_empty() {
+        report.annotations_removed += purge_annots(d, &mut removed);
+        report.actions_removed = sweep_actions(d, &removed);
     }
     // Image pixels (the image is changed wherever it is used).
     let all: Vec<[f64; 4]> = areas.iter().flat_map(|(_, r)| r.iter().copied()).collect();
@@ -1367,9 +1699,11 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
     }
     scrub_form(d, &gone, &terms, &mut report);
     scrub_structure(d, &lost, &terms, &mut report);
-    report.hidden = hidden(d, &terms);
-    if remove_hidden && !report.hidden.is_empty() {
-        remove_hidden_text(d, &terms, &report.hidden)?;
+    if remove_hidden {
+        if !report.hidden.is_empty() {
+            remove_hidden_text(d, &terms, &report.hidden)?;
+        }
+        remove_hidden_media(d, &terms)?;
         report.hidden.iter_mut().for_each(|h| h.removed = true);
     }
     Ok(report)
@@ -1548,17 +1882,178 @@ pub fn hidden(d: &EditDoc, terms: &[String]) -> Vec<Hidden> {
     {
         out.push(Hidden { place: "xmp".into(), name: "XMP".into(), removed: false });
     }
+    let (shared_specs, shared_streams) = shared_media(d);
     for (p, _, a) in annot_items(d) {
         if ANNOT_TEXT.iter().any(|k| annot_text(d, &a, k).is_some_and(|t| holds(&t, &terms))) {
             let kind = String::from_utf8_lossy(a.name(b"Subtype").unwrap_or(b"Annot")).into_owned();
             out.push(Hidden { place: "annotation".into(), name: format!("{kind} on page {}", p + 1), removed: false });
         }
+        // A clip's file name, title or /Alt names the person or the document as plainly as a
+        // note does, and the same bytes may sit in the attachment list, where removing the
+        // annotation leaves them.
+        let subtype = String::from_utf8_lossy(a.name(b"Subtype").unwrap_or(b"Annot")).into_owned();
+        if reader_core::media::is_media_subtype(&subtype) {
+            let (names, refs) = media_clip(d, &a);
+            let also = refs.iter().any(|r| shared_specs.contains(r) || shared_streams.contains(r));
+            let named = names.iter().find(|n| holds(n, &terms));
+            if named.is_some() || also {
+                let what = named.or_else(|| names.first()).cloned().unwrap_or_else(|| "a clip".into());
+                let tail = if also { " (also an attachment)" } else { "" };
+                out.push(Hidden { place: "media".into(), name: format!("{subtype} on page {}: {what}{tail}", p + 1), removed: false });
+            }
+        }
     }
     out
 }
 
-/// What an annotation says besides its look: the note, its author, its subject, its rich text.
-const ANNOT_TEXT: [&[u8]; 4] = [b"Contents", b"T", b"Subj", b"RC"];
+/// What an annotation says besides its look: the note, its author, its subject, its rich text,
+/// and the words another editor's redaction mark carries.
+const ANNOT_TEXT: [&[u8]; 5] = [b"Contents", b"T", b"Subj", b"RC", b"OverlayText"];
+
+/// The file specifications and streams of `/Names /EmbeddedFiles` and `/AF`.
+fn shared_media(d: &EditDoc) -> (std::collections::HashSet<Ref>, std::collections::HashSet<Ref>) {
+    let mut specs = std::collections::HashSet::new();
+    let mut streams = std::collections::HashSet::new();
+    for (_, v) in embedded_files(d) {
+        if let Some(r) = v.as_ref() {
+            specs.insert(r);
+        }
+        if let Some(ef) = d.dget(&d.resolve(&v).as_dict().cloned().unwrap_or_default(), b"EF").and_then(|e| e.as_dict().cloned()) {
+            for k in [b"UF".as_slice(), b"F", b"Unix", b"DOS", b"Mac"] {
+                if let Some(r) = ef.get(k).and_then(|s| s.as_ref()) {
+                    streams.insert(r);
+                }
+            }
+        }
+    }
+    if let Some(cat) = d.catalog()
+        && let Some(af) = d.dget(&cat, b"AF").and_then(|a| a.as_array().cloned())
+    {
+        specs.extend(af.iter().filter_map(|o| o.as_ref()));
+    }
+    (specs, streams)
+}
+
+/// Every `/Names /EmbeddedFiles` entry as (key, file specification), name trees walked.
+fn embedded_files(d: &EditDoc) -> Vec<(Vec<u8>, Obj)> {
+    let mut out = Vec::new();
+    let Some(cat) = d.catalog() else { return out };
+    let Some(tree) = d.dget(&cat, b"Names").and_then(|n| n.as_dict().cloned()).and_then(|n| n.get(b"EmbeddedFiles").cloned()) else { return out };
+    let mut stack = vec![(tree, 0)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((node, depth)) = stack.pop() {
+        if depth > 32 {
+            continue;
+        }
+        if let Some(r) = node.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
+        }
+        let Some(nd) = d.resolve(&node).as_dict().cloned() else { continue };
+        if let Some(arr) = nd.get(b"Names").and_then(|a| d.resolve(a).as_array().cloned()) {
+            for pair in arr.chunks(2) {
+                if let [k, v] = pair
+                    && let Some(key) = match d.resolve(k) {
+                        Obj::Str(s) => Some(crate::util::decode_text(&s)),
+                        _ => None,
+                    }
+                {
+                    out.push((key.into_bytes(), v.clone()));
+                }
+            }
+        }
+        if let Some(kids) = nd.get(b"Kids").and_then(|a| d.resolve(a).as_array().cloned()) {
+            stack.extend(kids.into_iter().rev().map(|k| (k, depth + 1)));
+        }
+    }
+    out
+}
+
+/// A media annotation's clip names (file, `/N`, `/Alt`) and references (its file specification
+/// and embedded stream), read from dictionaries alone.
+fn media_clip(d: &EditDoc, ad: &Dict) -> (Vec<String>, Vec<Ref>) {
+    let mut names = Vec::new();
+    let mut refs = Vec::new();
+    let subtype = ad.name(b"Subtype").unwrap_or(b"");
+    match subtype {
+        b"Movie" => {
+            if let Some(mv) = d.dget(ad, b"Movie").and_then(|m| m.as_dict().cloned())
+                && let Some(f) = mv.get(b"F")
+            {
+                spec_names(d, f, &mut names, &mut refs);
+            }
+        }
+        b"Screen" => {
+            if let Some(a) = d.dget(ad, b"A").and_then(|a| a.as_dict().cloned())
+                && let Some(c) = rendition_clip_dict(d, &a)
+            {
+                clip_names(d, &c, &mut names, &mut refs);
+            }
+        }
+        b"RichMedia" => {
+            if let Some(rmc) = d.dget(ad, b"RichMediaContent").and_then(|o| o.as_dict().cloned()) {
+                let first = d.dget(&rmc, b"Configurations").and_then(|c| c.as_array().cloned()).and_then(|c| c.first().cloned()).and_then(|c| d.resolve(&c).as_dict().cloned()).and_then(|c| d.dget(&c, b"Instances")).and_then(|i| i.as_array().cloned()).and_then(|i| i.first().cloned()).and_then(|i| d.resolve(&i).as_dict().cloned());
+                if let Some(inst) = first
+                    && let Some(asset) = inst.get(b"Asset")
+                {
+                    spec_names(d, asset, &mut names, &mut refs);
+                }
+            }
+        }
+        _ => {}
+    }
+    (names, refs)
+}
+
+/// A file specification's names and the references a shared clip may be known by.
+fn spec_names(d: &EditDoc, o: &Obj, names: &mut Vec<String>, refs: &mut Vec<Ref>) {
+    if let Some(r) = o.as_ref() {
+        refs.push(r);
+    }
+    let x = d.resolve(o);
+    let Some(fs) = x.as_dict() else { return };
+    for k in [b"UF".as_slice(), b"F"] {
+        if let Some(v) = fs.get(k)
+            && let Obj::Str(s) = d.resolve(v)
+        {
+            names.push(crate::util::decode_text(&s));
+        }
+    }
+    if let Some(ef) = d.dget(fs, b"EF").and_then(|e| e.as_dict().cloned()) {
+        for k in [b"UF".as_slice(), b"F", b"Unix", b"DOS", b"Mac"] {
+            if let Some(r) = ef.get(k).and_then(|s| s.as_ref()) {
+                refs.push(r);
+            }
+        }
+    }
+}
+
+/// A media clip dictionary's names and references.
+fn clip_names(d: &EditDoc, c: &Dict, names: &mut Vec<String>, refs: &mut Vec<Ref>) {
+    for k in [b"N".as_slice(), b"CT"] {
+        if let Some(Obj::Str(s)) = c.get(k).map(|v| d.resolve(v)) {
+            names.push(crate::util::decode_text(&s));
+        }
+    }
+    if let Some(alt) = c.get(b"Alt").and_then(|a| d.resolve(a).as_array().cloned()).and_then(|a| a.first().cloned())
+        && let Obj::Str(s) = d.resolve(&alt)
+    {
+        names.push(crate::util::decode_text(&s));
+    }
+    if let Some(data) = c.get(b"D") {
+        match d.resolve(data) {
+            Obj::Dict(_) => spec_names(d, data, names, refs),
+            Obj::Str(s) => names.push(crate::util::decode_text(&s)),
+            Obj::Stream(_) => {
+                if let Some(r) = data.as_ref() {
+                    refs.push(r);
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 fn annot_text(d: &EditDoc, a: &Dict, key: &[u8]) -> Option<String> {
     match a.get(key).map(|v| d.resolve(v)) {
@@ -1772,6 +2267,106 @@ pub fn text_under(doc: &reader_core::Document, areas: &[(usize, Vec<[f64; 4]>)])
         }
     }
     Ok(out)
+}
+
+/// Media annotations named by the text that went, and the attachment entries that are the same
+/// clips: taken out whole (a name can't be blotted safely), so `--remove-hidden` leaves neither.
+fn remove_hidden_media(d: &mut EditDoc, terms: &[String]) -> Result<()> {
+    let mut rm = std::collections::HashSet::new();
+    for (_, r, a) in annot_items(d) {
+        let subtype = a.name(b"Subtype").unwrap_or(b"");
+        if reader_core::media::is_media_subtype(&String::from_utf8_lossy(subtype)) {
+            let (names, _) = media_clip(d, &a);
+            if names.iter().any(|n| holds(n, terms)) {
+                rm.insert(r);
+            }
+        }
+    }
+    if !rm.is_empty() {
+        purge_annots(d, &mut rm);
+        sweep_actions(d, &rm);
+    }
+    let files = embedded_files(d);
+    let total = files.len();
+    let kept: Vec<(Vec<u8>, Obj)> = files.into_iter().filter(|(k, v)| {
+        let key = crate::util::decode_text(k);
+        if holds(&key, terms) {
+            return false;
+        }
+        let mut names = Vec::new();
+        let mut refs = Vec::new();
+        spec_names(d, v, &mut names, &mut refs);
+        !names.iter().any(|n| holds(n, terms))
+    }).collect();
+    if kept.len() != total {
+        set_embedded_files(d, &kept)?;
+    }
+    if let Some(root) = d.root()
+        && let Some(mut cat) = d.get_dict(root)
+        && let Some(af) = cat.get(b"AF").cloned().and_then(|a| d.resolve(&a).as_array().cloned())
+    {
+        let kept: Vec<Obj> = af.into_iter().filter(|v| {
+            let mut names = Vec::new();
+            let mut refs = Vec::new();
+            spec_names(d, v, &mut names, &mut refs);
+            !names.iter().any(|n| holds(n, terms))
+        }).collect();
+        cat.set("AF", Obj::Array(kept));
+        d.set(root, Obj::Dict(cat));
+    }
+    Ok(())
+}
+
+/// Rebuild `/Names /EmbeddedFiles` flat from `entries` (its other name trees stay).
+fn set_embedded_files(d: &mut EditDoc, entries: &[(Vec<u8>, Obj)]) -> Result<()> {
+    let Some(root) = d.root() else { return Ok(()) };
+    let Some(mut cat) = d.get_dict(root) else { return Ok(()) };
+    let Some(names_obj) = cat.get(b"Names").cloned() else { return Ok(()) };
+    let mut names = d.resolve(&names_obj).as_dict().cloned().unwrap_or_default();
+    let mut arr = Vec::new();
+    for (k, v) in entries {
+        arr.push(Obj::Str(k.clone()));
+        arr.push(v.clone());
+    }
+    let mut tree = Dict::new();
+    tree.set("Names", Obj::Array(arr));
+    match names.get(b"EmbeddedFiles").cloned() {
+        Some(Obj::Ref(r)) => d.set(r, Obj::Dict(tree)),
+        _ => {
+            names.set("EmbeddedFiles", Obj::Dict(tree));
+            match names_obj {
+                Obj::Ref(r) => d.set(r, Obj::Dict(names)),
+                _ => {
+                    cat.set("Names", Obj::Dict(names));
+                    d.set(root, Obj::Dict(cat));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Re-opening proof for redaction: media annotations left on a redacted page whose area touches
+/// theirs, or whose area covers a media annotation with no area of its own.
+pub fn leftover_media(doc: &reader_core::Document, areas: &[(usize, Vec<[f64; 4]>)]) -> Result<usize> {
+    let Some(pdf) = doc.engine_pdf() else { return Ok(0) };
+    let insp = crate::inspect::Inspector::from_engine(pdf);
+    let report = insp.media(&[])?;
+    let mut n = 0;
+    for it in &report.items {
+        if it.kind == "3d" {
+            continue;
+        }
+        let Some((_, rects)) = areas.iter().find(|(p, _)| p + 1 == it.page) else { continue };
+        let b = it.rect.map(|v| v as f64);
+        let touches = rects.iter().any(|r| b[0] <= r[2] && b[2] >= r[0] && b[1] <= r[3] && b[3] >= r[1]);
+        let degenerate = b[2] - b[0] <= 1e-6 || b[3] - b[1] <= 1e-6;
+        let point = degenerate && rects.iter().any(|r| r[0] <= b[0] && b[0] <= r[2] && r[1] <= b[1] && b[1] <= r[3]);
+        if touches || point {
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// Re-extraction: the characters of `doc` (the redacted document) whose centres fall in an area,

@@ -156,6 +156,8 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
     // Proof: no character of the result has its centre in an area, and the searches find nothing.
     let check = reader_core::Document::open_with_password(&tmp, user.as_deref().filter(|u| !u.is_empty())).map_err(Fail::from)?;
     let (leftover, left_text) = edit::redact::leftover(&check, &areas).map_err(Fail::from)?;
+    // A video or a sound that still plays from under an area is a redaction that didn't take.
+    let media_left = edit::redact::leftover_media(&check, &areas).map_err(Fail::from)?;
     let mut remaining = 0usize;
     let searched = if a.text.is_empty() && regexes.is_empty() && patterns.is_empty() { vec![] } else { parse_pages(&a.pages, check.page_count(), false)? };
     for p in searched {
@@ -171,9 +173,9 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
             remaining += re.find_iter(&s).filter(|m| !m.is_empty()).count();
         }
     }
-    let verified = leftover == 0 && remaining == 0;
+    let verified = leftover == 0 && remaining == 0 && media_left == 0;
     if !verified && !a.allow_incomplete {
-        return Err(Fail::new("redaction_incomplete", 6, format!("after redaction, {leftover} characters remain in the areas ({left_text:?}) and {remaining} matches remain; nothing was written")).hint("the text may be drawn in a way the redactor can't rewrite yet; --allow-incomplete writes the result anyway (boxes drawn), or rasterise those pages"));
+        return Err(Fail::new("redaction_incomplete", 6, format!("after redaction, {leftover} characters remain in the areas ({left_text:?}), {media_left} media annotation(s) still play there and {remaining} matches remain; nothing was written")).hint("the text may be drawn in a way the redactor can't rewrite yet; --allow-incomplete writes the result anyway (boxes drawn), or rasterise those pages"));
     }
     drop(check);
     if !a.write.dry_run {
@@ -195,7 +197,7 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
         "matches": matches,
         "areas": areas.iter().map(|(p, r)| serde_json::json!({"page": p + 1, "rects": r.iter().map(|x| x.map(|v| (v * 100.0).round() / 100.0)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         "removed": rep,
-        "verification": {"verified": verified, "characters_left_in_areas": leftover, "matches_left": remaining},
+        "verification": {"verified": verified, "characters_left_in_areas": leftover, "media_left_in_areas": media_left, "matches_left": remaining},
     });
     wr.warnings.push("redact is experimental: check the result before sharing it".into());
     if rep.regions_rasterised > 0 {
@@ -210,7 +212,7 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
         });
     }
     if !verified {
-        wr.warnings.push(format!("{leftover} characters remain in the areas and {remaining} matches remain"));
+        wr.warnings.push(format!("{leftover} characters remain in the areas, {media_left} media annotation(s) still play there, and {remaining} matches remain"));
     }
     report(wr, g.json)
 }

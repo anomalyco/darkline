@@ -62,6 +62,8 @@ pub enum Command {
     Form(cmd::form::FormArgs),
     /// Embedded files: list them, or extract them with --extract DIR.
     Attachments(cmd::inspect::AttachmentsArgs),
+    /// Media annotations (videos, sounds and rich media): page, kind, clip and size; extract them with --extract.
+    Media(cmd::media::MediaArgs),
     /// Fonts: name, type, embedding, encoding, ToUnicode, and the pages using each.
     Fonts(cmd::inspect::FontsArgs),
     /// Text runs per page, as edit-text changes them: text, box, font, size, and why a run can't be edited.
@@ -187,6 +189,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Forms(a) => cmd::inspect::forms(a, g),
         Command::Form(a) => cmd::form::form(a, g),
         Command::Attachments(a) => cmd::inspect::attachments(a, g),
+        Command::Media(a) => cmd::media::run(a, g),
         Command::Fonts(a) => cmd::inspect::fonts(a, g),
         Command::Runs(a) => cmd::inspect::runs(a, g),
         Command::Blocks(a) => cmd::inspect::blocks(a, g),

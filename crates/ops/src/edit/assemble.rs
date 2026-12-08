@@ -290,6 +290,8 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             out_of.insert(src_page, me);
         }
         let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        // Old annotation -> its copy on this page, for replies' /IRT.
+        let mut dup_copies: HashMap<Ref, Ref> = HashMap::new();
         let mut list = Vec::new();
         for a in annots {
             let Some(ad) = d.resolve(&a).as_dict().cloned() else { continue };
@@ -330,15 +332,40 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                 }
             } else {
                 // A duplicate page gets its own copies (an annotation belongs to one page);
-                // widgets stay with the first copy.
+                // widgets stay with the first copy, and so do popups (they exist for their
+                // parent's thread) and replies to an annotation the page doesn't carry.
                 if nd.name(b"Subtype") == Some(b"Widget") {
                     dup_widgets = true;
+                    continue;
+                }
+                if nd.name(b"Subtype") == Some(b"Popup") {
                     continue;
                 }
                 nd.remove(b"Popup");
                 nd.remove(b"Parent");
                 nd.set("P", me);
-                list.push(Obj::Ref(c.add(Obj::Dict(nd))));
+                // Two pages claiming one annotation name would confuse readers and links alike.
+                let (nm, _) = super::annots::stamp();
+                nd.set("NM", Obj::Str(nm.into_bytes()));
+                let new = c.add(Obj::Dict(nd));
+                if let Some(old) = a.as_ref() {
+                    dup_copies.insert(old, new);
+                }
+                list.push(Obj::Ref(new));
+            }
+        }
+        // A reply's /IRT follows its annotation's copy; one that names an annotation not copied
+        // here would point into the page it came from, so it goes.
+        for (_, new) in dup_copies.clone() {
+            let Some(Obj::Dict(mut nd)) = c.objs.get(&new).cloned() else { continue };
+            if let Some(Obj::Ref(t)) = nd.get(b"IRT") {
+                match dup_copies.get(t) {
+                    Some(r) => nd.set("IRT", Obj::Ref(*r)),
+                    None => {
+                        nd.remove(b"IRT");
+                    }
+                }
+                c.objs.insert(new, Obj::Dict(nd));
             }
         }
         if list.is_empty() {

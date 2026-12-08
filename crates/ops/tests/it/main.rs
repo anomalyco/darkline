@@ -8,6 +8,7 @@ mod files;
 mod forms;
 mod journal;
 mod limits;
+mod media;
 mod print;
 mod redact;
 mod redact_leaks;

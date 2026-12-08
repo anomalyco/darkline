@@ -41,15 +41,38 @@ pub(crate) fn copy(d: &mut EditDoc, source: usize, page: usize) -> usize {
     let mut pd = d.get_dict(from).unwrap_or_default();
     let me = d.add(Obj::Null);
     let mut own = Vec::new();
-    for a in d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default() {
+    let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    // Old annotation -> its copy, so a reply's /IRT follows its annotation instead of pointing
+    // into the page it came from (which may not be kept at all).
+    let mut copies: std::collections::HashMap<Ref, Ref> = std::collections::HashMap::new();
+    for a in annots {
         let Some(mut ad) = d.resolve(&a).as_dict().cloned() else { continue };
-        if is_widget(d, &a) {
+        if is_widget(d, &a) || ad.name(b"Subtype") == Some(b"Popup") {
             continue;
         }
         ad.remove(b"Popup");
         ad.remove(b"Parent");
         ad.set("P", me);
-        own.push(Obj::Ref(d.add(Obj::Dict(ad))));
+        // Its own name: two copies with one /NM confuse readers and link targets.
+        let (nm, _) = super::annots::stamp();
+        ad.set("NM", Obj::Str(nm.into_bytes()));
+        let new = d.add(Obj::Dict(ad));
+        if let Some(old) = a.as_ref() {
+            copies.insert(old, new);
+        }
+        own.push(Obj::Ref(new));
+    }
+    for (_, new) in copies.clone() {
+        let Some(mut nd) = d.get_dict(new) else { continue };
+        if let Some(Obj::Ref(t)) = nd.get(b"IRT") {
+            match copies.get(t) {
+                Some(r) => nd.set("IRT", Obj::Ref(*r)),
+                None => {
+                    nd.remove(b"IRT");
+                }
+            }
+            d.set(new, Obj::Dict(nd));
+        }
     }
     if own.is_empty() {
         pd.remove(b"Annots");
