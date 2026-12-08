@@ -1037,10 +1037,10 @@ final class ReaderSession: Hashable, Identifiable {
             if readingText, let flow { flow.show(page: p, point: point) } else { surface?.show(page: p, point: point) }
         // Checked again as it's opened (links are checked as they're read).
         case let .url(u): if LinkPolicy.allowed(u.absoluteString) { UIApplication.shared.open(u) }
-        // A model link turns to the page showing its model; the model view itself is the 3D
-        // viewer's (the mobile viewer's UI is a later change).
-        case let .model(p, _, _):
+        // A model link turns to the page showing its model, and opens the model at the link's view.
+        case let .model(p, annot, view):
             if readingText, let flow { flow.show(page: p, point: nil) } else { surface?.show(page: p, point: nil) }
+            surface?.openModel(page: p, annot: annot, view: view)
         }
     }
 

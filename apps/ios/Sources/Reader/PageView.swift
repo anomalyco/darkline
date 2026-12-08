@@ -66,6 +66,9 @@ final class PageView: UIView {
                 for m in markers { m.removeFromSuperview() }
                 markers = []
                 noteLayoutKey = nil
+                for b in modelBadges { b.removeFromSuperview() }
+                modelBadges = []
+                modelLayoutKey = nil
                 for o in overlays { o.layer.removeFromSuperlayer() }
                 overlays = []
                 previewLayer.contents = nil
@@ -140,6 +143,7 @@ final class PageView: UIView {
             // play) where they fall among the lines (top to bottom), by their place on the page.
             let s = max(scale, 0.01)
             var extra: [(y: CGFloat, x: CGFloat, element: Any)] = markers.map { ($0.frame.minY / s, $0.frame.minX / s, $0) }
+            extra += modelBadges.map { ($0.frame.minY / s, $0.frame.minX / s, $0) }
             if let h = mediaHostView {
                 for case let v as MediaAccessible in h.subviews { extra.append((v.pageRect.minY, v.pageRect.minX, v)) }
             }
@@ -212,9 +216,39 @@ final class PageView: UIView {
 
     func markerView(_ index: Int) -> NoteMarkerView? { markers.first { $0.index == index } }
 
-    /// A marker just outside the page takes its taps too, as do a clip's controls or its problem.
+    // MARK: 3D models
+
+    /// What its 3D pills were last laid out for (`Model3DDriver`): unchanged while scrolling.
+    struct ModelLayoutKey: Equatable {
+        let page: Int
+        let rev: Int
+        let scaleQ: Int
+        let zoomQ: Int
+    }
+
+    private var modelBadges: [Model3DBadge] = []
+    var modelLayoutKey: ModelLayoutKey?
+    var hasModelBadges: Bool { !modelBadges.isEmpty }
+
+    /// A pill for each model (its place in `/Annots`, its box in this view's points); made only for
+    /// a page that has models.
+    func setModelBadges(_ items: [(annotIndex: Int, rect: CGRect)], zoom: CGFloat, driver: Model3DDriver) {
+        if modelBadges.isEmpty, items.isEmpty { return }
+        while modelBadges.count > items.count { modelBadges.removeLast().removeFromSuperview() }
+        while modelBadges.count < items.count {
+            let b = Model3DBadge(frame: .zero)
+            addSubview(b)
+            modelBadges.append(b)
+        }
+        without {
+            for (b, m) in zip(modelBadges, items) { b.place(m.rect, annotIndex: m.annotIndex, zoom: zoom, driver: driver) }
+        }
+    }
+
+    /// A marker or a 3D pill just outside the page takes its taps too, as do a clip's controls or its problem.
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         super.point(inside: point, with: event) || markers.contains { $0.point(inside: convert(point, to: $0), with: event) }
+            || modelBadges.contains { $0.point(inside: convert(point, to: $0), with: event) }
             || (mediaHostView?.point(inside: convert(point, to: mediaHostView), with: event) ?? false)
     }
 

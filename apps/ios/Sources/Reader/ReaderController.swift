@@ -49,6 +49,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     lazy var textBox = TextBoxEditor(host: self)
     /// Pages' video and sound: their badges, the video playing, full screen.
     private(set) lazy var media = MediaDriver(host: self)
+    /// The pages' 3D models: their pills, and the viewer they open.
+    private(set) lazy var models = Model3DDriver(host: self)
     private var firstPixels = false
     private var firstSharp = false
     private var initialPage: Int?
@@ -548,6 +550,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         links = [:]
         linkOrder = []
         session.media.trim(keeping: shownPages)
+        models.trim(keeping: shownPages)
         Core.trim()
     }
 
@@ -729,7 +732,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         return switch l.destination {
         case let .page(p, _): Strings.linkToPage(p + 1)
         case let .url(u): Strings.linkToSite(u.host() ?? u.absoluteString)
-        case let .model(p, _, _): Strings.linkToPage(p + 1)
+        case .model: Strings.scene3dOpen
         }
     }
 
@@ -968,6 +971,15 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         withLinks(page) { [weak self] links in
             guard let self else { return }
             let link = links.first { $0.rect.insetBy(dx: -4, dy: -4).contains(point) }
+            // A 3D model's box opens the model (its pill does at once, with no wait for a second tap),
+            // as does a link to one: the editor's pick below lists /Link annotations too, so it would
+            // take the link's tap.
+            if self.session.tool == nil, self.markup.picked == nil {
+                if let link, case .model = link.destination { return self.tapped(link) }
+                if link == nil, let m = self.models.model(at: point, page: page) {
+                    return self.models.open(page: page, annotIndex: m.annotIndex, view: nil)
+                }
+            }
             self.markup.tap(inView, hasLink: link != nil) { [weak self] in
                 guard let self, !self.session.drawing else { return }
                 self.tapped(link)
@@ -999,6 +1011,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         if let t = touch.view, fieldEditor.owns(t) || textBox.owns(t) { return false }
         // A media badge, the video playing and its controls take their own taps (no bars toggled, no zoom).
         if let t = touch.view, media.owns(t) { return false }
+        // A 3D model's pill takes its own tap too.
+        if let t = touch.view, models.owns(t) { return false }
         let onField = fillable(at: touch.location(in: scroll)) != nil
         return g === fieldTap ? onField : !onField
     }
@@ -1090,9 +1104,14 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     func layoutNotes() {
         let z = max(scroll.zoomScale, 0.01), width = scroll.bounds.width
         for (i, v) in views where frames.indices.contains(i) {
+            models.layout(v, zoom: z)
             notes.layout(v, zoom: z, screen: fit * z, room: max(0, (width - frames[i].width * z) / 2))
         }
     }
+
+    /// A `GoTo3DView` link: model `annot` of page `page` opens at the link's view (the page turned to
+    /// it first, by the session).
+    func openModel(page: Int, annot: Int, view: Model3DLink) { models.open(page: page, annotIndex: annot, view: view) }
 
     /// Add note on the selection: a highlight carrying it, its bubble open (`NoteDriver`).
     func addNote(_ selection: TextSelection, then: @escaping @MainActor () -> Void) { notes.addNote(selection, then: then) }
