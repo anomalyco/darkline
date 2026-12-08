@@ -339,8 +339,6 @@ fn pill_text(u: &str) -> String {
 
 /// A remote (`/GoToR`) link's next step: the question about a file outside this document's
 /// folder, or the file picker for a name a platform without paths (the browser) can't resolve.
-// The dialogs that offer these read them from `App`; nothing in this build draws them yet.
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum PendingGoToR {
     ConfirmOutside {
@@ -617,7 +615,6 @@ fn replace_tab(s: &mut App, path: std::path::PathBuf, dest: Option<reader_core::
 }
 
 /// The question about an outside file was answered: this tab lets it open from now on.
-#[allow(dead_code)]
 pub fn confirm_gotor_outside(s: &mut App, tx: &mut Tx) {
     match s.pending_gotor.take() {
         Some(PendingGoToR::ConfirmOutside { source_tab_id, resolved, dest, new_window, .. }) => {
@@ -631,7 +628,6 @@ pub fn confirm_gotor_outside(s: &mut App, tx: &mut Tx) {
 }
 
 /// The file picker for a sandboxed remote name: the file chosen opens, its destination applied.
-#[allow(dead_code)]
 pub fn pick_gotor_sandboxed(s: &mut App, tx: &mut Tx) {
     let Some(pending) = s.pending_gotor.take() else { return };
     let PendingGoToR::PickSandboxed { file_name, dest, .. } = pending else {
@@ -659,20 +655,17 @@ pub fn pick_gotor_sandboxed(s: &mut App, tx: &mut Tx) {
 }
 
 /// The question or the picker was cancelled.
-#[allow(dead_code)]
 pub fn cancel_gotor(s: &mut App) {
     s.pending_gotor = None;
     s.pending_gotor_pick_dest = None;
 }
 
 /// The last remote link that couldn't be followed, in words, for the error pill.
-#[allow(dead_code)]
 pub fn gotor_notice(s: &App) -> Option<&str> {
     s.gotor_notice.as_deref()
 }
 
 /// Put the remote link's pill away.
-#[allow(dead_code)]
 pub fn dismiss_gotor_notice(s: &mut App) {
     s.gotor_notice = None;
 }

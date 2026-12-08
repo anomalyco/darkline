@@ -4,10 +4,6 @@
 //! background worker (a tightly bounded cache around the page on screen), folds the machine's
 //! effects onto Rune's window, and wakes exactly when something is due. It draws nothing:
 //! `present_view.rs` reads [`snapshot`] and draws it.
-//!
-//! The view that reads this backend's public surface is built next, so until it lands some of it
-//! has no caller in this build.
-#![allow(dead_code)]
 
 use crate::app::App;
 use reader_core::presentation::{PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};

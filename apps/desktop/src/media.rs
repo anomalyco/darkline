@@ -49,8 +49,8 @@ use rune_theme_opencode::icons as ic;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-static PLAY: Icon = Icon { name: "media-play", view: 16.0, body: r#"<path d="M5 3.25L12.75 8L5 12.75Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>"# };
-static PAUSE: Icon = Icon { name: "media-pause", view: 16.0, body: r#"<rect x="4" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/><rect x="9.5" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/>"# };
+pub(crate) static PLAY: Icon = Icon { name: "media-play", view: 16.0, body: r#"<path d="M5 3.25L12.75 8L5 12.75Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>"# };
+pub(crate) static PAUSE: Icon = Icon { name: "media-pause", view: 16.0, body: r#"<rect x="4" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/><rect x="9.5" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/>"# };
 static SPEAKER: Icon = Icon {
     name: "media-speaker",
     view: 16.0,

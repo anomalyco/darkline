@@ -60,8 +60,9 @@ pub mod ocr_models;
 pub mod outline;
 pub mod own_menu;
 pub mod palette;
-// Presenting: full screen, one page at a time (src/present.rs).
+// Presenting: full screen, one page at a time (src/present.rs), and how it's drawn.
 pub mod present;
+pub mod present_view;
 // The browser build's page: its service worker and launch queue (assets/web/pwa.js).
 #[cfg(target_arch = "wasm32")]
 pub mod pwa;
@@ -190,12 +191,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     arrange::layers(s, k, &mut layer);
     reading::view::layers(s, k, &mut layer);
     scan::layers(s, k, &mut layer);
+    // A presentation over the window, under the dialogs (a document link's question shows over it).
+    present_view::layer(s, cx, &mut layer);
     edit::redact::dialog(s, k, &mut layer);
     edit::dialogs(s, k, &mut layer);
     export::dialog(s, k, &mut layer);
     edit::closing_dialog(s, k, &mut layer);
     // A document script's alert or question, or a link or reset it asked for.
     js::dialogs(s, k, &mut layer);
+    // A document link's question: a file outside the folder, or the file to choose.
+    chrome::gotor_dialog(s, k, &mut layer);
     about::dialog(s, k, &mut layer);
     recovery::dialog(s, k, &mut layer);
     recovery::failed_dialog(s, k, &mut layer);

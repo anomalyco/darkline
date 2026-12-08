@@ -271,6 +271,7 @@ impl Layer {
                     || crate::media::asking(s)
                     || crate::edit::dialog_open(s)
                     || crate::js::dialog_open(s)
+                    || s.pending_gotor.is_some()
             }
             ShortcutList => crate::settings::on_shortcuts(s),
             Settings => s.settings.open,

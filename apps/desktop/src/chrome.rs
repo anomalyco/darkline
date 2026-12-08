@@ -903,6 +903,94 @@ pub fn top_notice(s: &App, p: El, k: &Kit) -> El {
     let top = if s.search_open { below_find(s) } else { INSET };
     row().key("top-notice").pin(Some(0.0), Some(top), Some(0.0), None).px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating))
 }
+
+/// The document asked to open full screen (`/PageMode /FullScreen`): a neutral notice under the
+/// top bar, as the repaired one, with the presentation it asked for and Close.
+pub fn fullscreen_notice(s: &App, k: &Kit) -> Option<El> {
+    if !crate::present::should_show_fullscreen_notice(s) {
+        return None;
+    }
+    let c = &k.c;
+    let p = row()
+        .key("fullscreen-notice")
+        .min_h(28.0)
+        .py(2.0)
+        .pl(12.0)
+        .pr(4.0)
+        .gap(6.0)
+        .radius(14.0)
+        .center()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.bg_base)
+        .child(text(t::fullscreen_notice()).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0))
+        .child(
+            Button::new(t::fullscreen_notice_action())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                    crate::present::dismiss_fullscreen_notice(s);
+                    crate::present::enter(s, tx);
+                })
+                .build(k)
+                .key("fullscreen-notice-action"),
+        )
+        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(crate::present::dismiss_fullscreen_notice).build(k).key("fullscreen-notice-close"));
+    Some(top_notice(s, p, k))
+}
+
+/// A document link (`/GoToR`) that couldn't be followed: its error pill, until it's closed or a
+/// link opens.
+pub fn gotor_pill(s: &App, k: &Kit) -> Option<El> {
+    let title = crate::nav::gotor_notice(s)?.to_string();
+    Some(error_pill(Failed { key: "gotor-error", title, about: None, fix: None, details: None, close: crate::nav::dismiss_gotor_notice }, k))
+}
+
+/// A document link's next step, asked in a dialog: open a file outside this document's folder,
+/// its path under the question cut in the middle; or, where files have no folders (the browser),
+/// choose the file it names.
+pub fn gotor_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    use crate::nav::PendingGoToR;
+    use reader_core::gotor::Outside;
+    let Some(pending) = &s.pending_gotor else { return };
+    let c = &k.c;
+    let (key, title, body, detail, go) = match pending {
+        PendingGoToR::ConfirmOutside { display_name, resolved, reason, .. } => {
+            let body = match reason {
+                Outside::ParentEscape => t::gotor_confirm_body_parent(display_name),
+                Outside::Absolute => t::gotor_confirm_body_absolute(display_name),
+                Outside::Symlink => t::gotor_confirm_body_symlink(display_name),
+            };
+            let path = text(resolved.display().to_string()).font(k.ty.small).color(c.text_muted).truncate_middle().grow(1.0).shrink().min_w(0.0).key("gotor-path");
+            let open = Button::new(t::gotor_confirm_open()).shortcut("↩").on_press_tx(crate::nav::confirm_gotor_outside).build(k).key("gotor-open").default_button();
+            ("gotor-confirm", t::gotor_confirm_title(display_name), body, path, open)
+        }
+        PendingGoToR::PickSandboxed { file_name, relative_hint, .. } => {
+            let name = if relative_hint.is_empty() { file_name } else { relative_hint };
+            let hint = text(t::gotor_sandboxed_body_hint(name)).font(k.ty.small).color(c.text_muted).wrap().grow(1.0).shrink().min_w(0.0).key("gotor-hint");
+            let pick = Button::new(t::gotor_sandboxed_pick()).shortcut("↩").on_press_tx(crate::nav::pick_gotor_sandboxed).build(k).key("gotor-pick").default_button();
+            ("gotor-find", t::gotor_sandboxed_title(file_name), t::gotor_sandboxed_body().to_string(), hint, pick)
+        }
+    };
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(crate::nav::cancel_gotor).build(k).key("gotor-cancel"))
+        .child(go);
+    rune_kit::Dialog::new(key, title)
+        .close_button(false)
+        .description(body)
+        .width(440.0)
+        .fit()
+        .open(true)
+        .on_close(crate::nav::cancel_gotor)
+        .child(row().w_full().px(16.0).child(detail))
+        .child(actions)
+        .build(k, layer);
+}
+
 /// Where a popover for something on the page goes when it is asked for beside it: there, while
 /// the pages' pane has room for its `wide` points on one side of the thing or the other (Rune
 /// flips it to the side with room); else under it, where Rune moves it along to stay in the
