@@ -155,6 +155,8 @@ struct ReaderScreen: View {
                 if let e = session.actionError {
                     ErrorPill(error: e) { session.actionError = nil }.frame(maxWidth: 640).id(e.id)
                 }
+                // A page's sound, playing on while the pages are read (bars hidden too).
+                if let clip = session.media.audio { AudioBar(media: session.media, clip: clip) }
                 if session.typing != nil {
                     FieldBar(session: session)
                 } else if let b = session.textBox, b.selected || b.problem != nil {
@@ -261,6 +263,19 @@ struct ReaderScreen: View {
             Button(Strings.cancel, role: .cancel) {}
         }
         .sheet(isPresented: $contentsShown) { ContentsSheet(session: session) }
+        // A page's media on the web: asked before the browser opens it (never fetched here).
+        .alert(Strings.mediaExternalTitle, isPresented: Binding(get: { session.media.remote != nil }, set: { if !$0 { session.media.remote = nil } }), presenting: session.media.remote) { _ in
+            Button(Strings.mediaExternalOpen) { session.media.openRemote() }
+            Button(Strings.cancel, role: .cancel) {}
+        } message: { r in
+            Text(Strings.mediaExternalBody(r.host))
+        }
+        // Save media…: its file, for the share sheet; gone with it.
+        .sheet(item: Binding(get: { session.media.shared }, set: { session.media.shared = $0 }), onDismiss: { session.media.sharedDone() }) { f in
+            ShareFile(url: f.url) { session.media.shared = nil }
+                .presentationDetents([.medium, .large])
+                .ignoresSafeArea()
+        }
         .photosPicker(isPresented: $session.imagePicking, selection: $photo, matching: .images)
         .onChange(of: photo) { _, item in
             guard let item else { return }

@@ -9,6 +9,8 @@ struct ReaderApp: App {
         Perf.appInit()
         Core.configure()
         ThemeColor.watch()
+        // Media files an earlier run wrote out, gone (off the main thread).
+        MediaCache.sweep()
     }
 
     @State private var pruned = false

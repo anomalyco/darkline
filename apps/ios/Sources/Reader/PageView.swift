@@ -60,7 +60,9 @@ final class PageView: UIView {
             self.frame = frame
             layer.shadowPath = UIBezierPath(rect: bounds).cgPath
             previewLayer.frame = bounds
+            mediaHostView?.frame = bounds
             if changed {
+                clearMedia()
                 for m in markers { m.removeFromSuperview() }
                 markers = []
                 noteLayoutKey = nil
@@ -97,6 +99,8 @@ final class PageView: UIView {
             self.frame = frame
             layer.shadowPath = UIBezierPath(rect: bounds).cgPath
             previewLayer.frame = bounds
+            mediaHostView?.frame = bounds
+            mediaLayoutKey = nil
             for l in tiles.values {
                 let f = l.frame
                 l.frame = CGRect(x: f.minX * k, y: f.minY * k, width: f.width * k, height: f.height * k)
@@ -132,18 +136,52 @@ final class PageView: UIView {
 
     override var accessibilityElements: [Any]? {
         get {
-            // Its notes' markers where they fall among the lines (top to bottom).
-            guard !markers.isEmpty else { return [heading] + reading }
-            var out: [Any] = [heading], pending = markers.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+            // Its notes' markers and its media (a play badge, the video's controls, what couldn't
+            // play) where they fall among the lines (top to bottom), by their place on the page.
+            let s = max(scale, 0.01)
+            var extra: [(y: CGFloat, x: CGFloat, element: Any)] = markers.map { ($0.frame.minY / s, $0.frame.minX / s, $0) }
+            if let h = mediaHostView {
+                for case let v as MediaAccessible in h.subviews { extra.append((v.pageRect.minY, v.pageRect.minX, v)) }
+            }
+            guard !extra.isEmpty else { return [heading] + reading }
+            extra.sort { ($0.y, $0.x) < ($1.y, $1.x) }
+            var out: [Any] = [heading], next = 0
             for e in reading {
-                while let m = pending.first, m.frame.minY / max(scale, 0.01) <= e.pageRect.minY {
-                    out.append(pending.removeFirst())
+                while next < extra.count, extra[next].y <= e.pageRect.minY {
+                    out.append(extra[next].element)
+                    next += 1
                 }
                 out.append(e)
             }
-            return out + pending
+            return out + extra[next...].map(\.element)
         }
         set {}
+    }
+
+    // MARK: Media
+
+    /// The page's media (`MediaDriver`), above the tiles (z 2) and below the fields, hits, markers
+    /// and the selection (z 9 and up): made for a page that has some, never for one that hasn't.
+    private(set) var mediaHostView: MediaHostView?
+    var hasMediaHost: Bool { mediaHostView != nil }
+    /// What its media were last laid out for.
+    var mediaLayoutKey: MediaDriver.LayoutKey?
+
+    var mediaHost: MediaHostView {
+        if let h = mediaHostView { return h }
+        let h = MediaHostView(frame: bounds)
+        h.layer.zPosition = 3
+        h.isAccessibilityElement = false
+        addSubview(h)
+        mediaHostView = h
+        return h
+    }
+
+    /// Its media gone (the view shows another page, or this one has none now).
+    func clearMedia() {
+        mediaLayoutKey = nil
+        guard let h = mediaHostView else { return }
+        for v in h.subviews { v.removeFromSuperview() }
     }
 
     // MARK: Notes
@@ -174,9 +212,10 @@ final class PageView: UIView {
 
     func markerView(_ index: Int) -> NoteMarkerView? { markers.first { $0.index == index } }
 
-    /// A marker just outside the page takes its taps too.
+    /// A marker just outside the page takes its taps too, as do a clip's controls or its problem.
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         super.point(inside: point, with: event) || markers.contains { $0.point(inside: convert(point, to: $0), with: event) }
+            || (mediaHostView?.point(inside: convert(point, to: mediaHostView), with: event) ?? false)
     }
 
     func setPreview(_ r: RenderedImage, rev: Int = 0) {

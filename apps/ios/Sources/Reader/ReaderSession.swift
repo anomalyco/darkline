@@ -382,6 +382,8 @@ final class ReaderSession: Hashable, Identifiable {
     private(set) var current: (result: Int, hit: Int)?
 
     @ObservationIgnored weak var surface: ReaderController?
+    /// The pages' video and sound playing (nothing made until a clip's Play).
+    let media: MediaPlayback
     @ObservationIgnored private var searchCancel: Cancel?
     /// Where the reader opened it: the page point under the top bar on the first page shown.
     let startOffset: Double?
@@ -402,9 +404,11 @@ final class ReaderSession: Hashable, Identifiable {
         self.onPosition = onPosition
         startOffset = offset
         self.onClose = onClose
+        media = MediaPlayback(entry: entry)
         readingText = remembersText()
         if readingText { flowStart = (currentPage, CGFloat(offset ?? 0)) }
         Self.live.setObject(self, forKey: entry as NSUUID)
+        media.document = { [weak self] in self?.pagesDocument }
         // In case the first page has nothing sharp to wait for.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.firstPageShown() }
     }
@@ -513,6 +517,8 @@ final class ReaderSession: Hashable, Identifiable {
 
     func close() {
         if Self.open(entry) === self { Self.live.removeObject(forKey: entry as NSUUID) }
+        // What plays stops, its player, stream and files gone, before the document's access ends.
+        media.teardown()
         endTyping()
         searchCancel?.cancel()
         store.shutdown()

@@ -47,6 +47,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     private lazy var textEditor = TextEditor(host: self)
     /// Text boxes typed where they sit.
     lazy var textBox = TextBoxEditor(host: self)
+    /// Pages' video and sound: their badges, the video playing, full screen.
+    private(set) lazy var media = MediaDriver(host: self)
     private var firstPixels = false
     private var firstSharp = false
     private var initialPage: Int?
@@ -125,6 +127,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         focus()
+        // Back from the full-screen player.
+        media.fullScreenEnded()
     }
 
     /// Fit page rather than fit width.
@@ -198,6 +202,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         textEditor.placeLeaving()
         markup.unpick()
         selection.reset(document: doc)
+        session.media.pagesMoved()
         store.purge { _ in false }
         for v in views.values { recycle(v) }
         views = [:]
@@ -324,6 +329,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         }
         let kept = store.sync(wants) { work($0) }
         if !kept.isEmpty { show(kept) }
+        media.scrolled(visible: vis)
         layoutNotes()
         trackPage(vis)
         if scroll.isDragging || scroll.isDecelerating, pages(meeting: vis).contains(where: { views[$0].map { !$0.hasPreview } ?? true }) {
@@ -527,6 +533,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     /// In the background only what's on screen stays (the system's snapshot shows it).
     @objc private func backgrounded() {
+        session.media.backgrounded()
         trim()
         // Once the trim (off the main thread) has let go.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Perf.memory("background") }
@@ -540,6 +547,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         textOrder = []
         links = [:]
         linkOrder = []
+        session.media.trim(keeping: shownPages)
         Core.trim()
     }
 
@@ -640,6 +648,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             markup.unpick()
         } else if selection.isActive {
             selection.clear()
+        } else if session.media.clip != nil {
+            session.media.stop()
         } else if session.searchShown {
             session.searchShown = false
         } else if session.readingText {
@@ -775,7 +785,20 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         let fields = session.fields(on: v.page) ?? []
         let typing = session.typing.flatMap { $0.page == v.page ? $0.field.rect : nil }
         v.setFields(fields.filter { $0.fillable && $0.kind != .signature }.map(\.rect), focused: typing)
+        media.layout(v)
     }
+
+    /// The page views made (on screen or about to be), for the media driver.
+    var pageViews: Dictionary<Int, PageView>.Values { views.values }
+
+    /// Page `page`'s frame in the content at zoom 1, if it's a page.
+    func pageFrame(_ page: Int) -> CGRect? { frames.indices.contains(page) ? frames[page] : nil }
+
+    /// Content points a page point at zoom 1.
+    var pageScale: CGFloat { fit }
+
+    /// The pages' zoom now.
+    var pageZoom: CGFloat { scroll.zoomScale }
 
     /// Page `page`'s fields were read (or changed): their tint and the one typed in.
     func fieldsChanged(_ page: Int) {
@@ -860,6 +883,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         zooming = true
         selection.hideMenu()
+        media.zoomBegan()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -869,6 +893,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         fieldEditor.zoomEnded()
         textBox.zoomEnded()
         textEditor.zoomEnded()
+        media.zoomEnded(scale)
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -963,6 +988,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         guard g is UITapGestureRecognizer, g.view === scroll else { return true }
         // A touch in the field typed in is its own (the cursor, a selection).
         if let t = touch.view, fieldEditor.owns(t) || textBox.owns(t) { return false }
+        // A media badge, the video playing and its controls take their own taps (no bars toggled, no zoom).
+        if let t = touch.view, media.owns(t) { return false }
         let onField = fillable(at: touch.location(in: scroll)) != nil
         return g === fieldTap ? onField : !onField
     }
