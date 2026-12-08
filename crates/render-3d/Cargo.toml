@@ -1,0 +1,21 @@
+[package]
+name = "reader-render-3d"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "wgpu renderer for reader-3d scenes: the ISO 32000 /RM modes, /LS lighting and /SA cuts."
+
+[lib]
+# No unit tests or doctests (rustdoc costs a second a crate in cargo test); tests/wgsl.rs
+# validates the shaders and the uniform layouts without a GPU.
+test = false
+doctest = false
+
+[dependencies]
+# The scene IR, its math and the viewer's draw list: no UI, no GPU.
+reader-3d = { path = "../pdf3d" }
+# The same wgpu the desktop app's UI framework uses, so a viewport shares its device and
+# encoder. Nothing here needs a feature beyond wgpu::Features::empty(): WebGL2 is the floor.
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }

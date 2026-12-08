@@ -4099,6 +4099,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-render-3d"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "reader-3d",
+ "wgpu",
+]
+
+[[package]]
 name = "reader-render-gpu"
 version = "0.1.0"
 dependencies = [
