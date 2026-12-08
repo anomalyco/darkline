@@ -55,6 +55,8 @@ import reader.engine.PageNote
 import reader.engine.EditState
 import reader.engine.EngineException
 import reader.engine.Field
+import reader.engine.GoToRTarget
+import reader.engine.PagePlace
 import reader.engine.LayerSnapshot
 import reader.engine.LayerToggleResult
 import reader.engine.NeedsPassword
@@ -181,6 +183,92 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _model3D.value = null
     }
 
+    // Where link jumps came from, for a document's Back and Forward commands (/Named GoBack and
+    // GoForward): a page and the points down it, the newest last. A jump pushed clears Forward.
+    private val back = ArrayDeque<PagePlace>()
+    private val forward = ArrayDeque<PagePlace>()
+
+    /** A link is about to turn the reading away from [page], [offset] points down it. */
+    fun pushHistory(page: Int, offset: Float) {
+        back.addLast(PagePlace(page, offset))
+        if (back.size > HISTORY) back.removeFirst()
+        forward.clear()
+    }
+
+    /** Where Back goes from [page], [offset] (kept for Forward), or null when there's nowhere. */
+    fun historyBack(page: Int, offset: Float): PagePlace? {
+        val to = back.removeLastOrNull() ?: return null
+        forward.addLast(PagePlace(page, offset))
+        return to
+    }
+
+    /** Where Forward goes from [page], [offset] (kept for Back), or null when there's nowhere. */
+    fun historyForward(page: Int, offset: Float): PagePlace? {
+        val to = forward.removeLastOrNull() ?: return null
+        back.addLast(PagePlace(page, offset))
+        return to
+    }
+
+    /** A link to another file tapped: refused on its name alone, or the file asked for ([picking] while the picker shows). */
+    sealed interface Remote {
+        data class Blocked(val name: String) : Remote
+        data class Pick(val target: GoToRTarget, val picking: Boolean = false) : Remote
+    }
+
+    private val _remote = MutableStateFlow<Remote?>(null)
+    val remote: StateFlow<Remote?> = _remote
+    // The place in the file picked for a /GoToR link, resolved once that file opens.
+    private var pendingRemote: GoToRTarget? = null
+    private val _jump = MutableStateFlow<PagePlace?>(null)
+    /** A place to show at once in the document showing (a /GoToR link's file picked was this one). */
+    val jump: StateFlow<PagePlace?> = _jump
+
+    fun followRemote(target: GoToRTarget) {
+        _remote.value = if (target.blocked) Remote.Blocked(target.file) else Remote.Pick(target)
+    }
+
+    /** The picker shows: the question goes, the place it's for stays. */
+    fun pickingRemote() {
+        (_remote.value as? Remote.Pick)?.let { _remote.value = it.copy(picking = true) }
+    }
+
+    fun dismissRemote() {
+        _remote.value = null
+    }
+
+    /** The file picked for a /GoToR link: opened, then shown at the place the link names. */
+    fun openRemote(picked: Uri) {
+        val target = (_remote.value as? Remote.Pick)?.target ?: return
+        _remote.value = null
+        if (picked == uri) {
+            // The document showing: nothing reopens, the place is resolved against it.
+            val d = doc ?: return
+            viewModelScope.launch(Dispatchers.IO) {
+                val place = d.resolveRemoteDest(target.destPage, target.destTop, target.destName) ?: return@launch
+                withContext(Dispatchers.Main) { _jump.value = place }
+            }
+            return
+        }
+        pendingRemote = target
+        restart(picked)
+    }
+
+    fun jumped() {
+        _jump.value = null
+    }
+
+    private val _offerPresent = MutableStateFlow(false)
+    /** The document asks to open full screen (/PageMode /FullScreen): its notice offers Present until it's closed. */
+    val offerPresent: StateFlow<Boolean> = _offerPresent
+
+    /** The notice closed: not offered again for this document. */
+    fun dismissPresentOffer() {
+        _offerPresent.value = false
+        val u = uri ?: return
+        viewModelScope.launch(Dispatchers.IO) { settings.edit { putBoolean(presentKey(u), true) } }
+    }
+
+    private fun presentKey(u: Uri) = PRESENT_CLOSED + u.toString().hashCode()
     private var name: String? = null
     private var tries = 0
 
@@ -219,16 +307,25 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     val previewWidth = min(480, min(metrics.widthPixels, metrics.heightPixels) / 3)
                     val p = Pages(d, previewWidth, tileBudget())
                     pages = p
-                    startPage = (last?.page ?: 0).coerceIn(0, d.pageCount - 1)
+                    // A /GoToR link's file opens at the place the link names (a named destination in
+                    // it, or a page and a top), not where it was read last.
+                    val remote = pendingRemote?.let { t -> d.resolveRemoteDest(t.destPage, t.destTop, t.destName) }
+                    pendingRemote = null
+                    startPage = (remote?.page ?: last?.page ?: 0).coerceIn(0, d.pageCount - 1)
                     page = startPage
                     // The exact spot, not just the page: points down the page where reading stopped.
-                    offset = if (last != null && last.page == startPage) last.offset else 0f
+                    offset = when {
+                        remote != null -> max(0f, remote.topOrNull ?: 0f)
+                        last != null && last.page == startPage -> last.offset
+                        else -> 0f
+                    }
                     firstTiles(p, startPage, offset)
                     p
                 }
                 val d = p.doc
                 val name = named.await()
                 encrypted = password != null
+                _offerPresent.value = d.isFullScreen && !settings.getBoolean(presentKey(uri), false)
                 _state.value = State.Ready(name, p)
                 beginEditing(d, uri, password)
                 // Cheap (nothing is built): only a document with layers reads its rows, after it shows.
@@ -681,6 +778,12 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _export.value = null
         _exported.value = null
         _added.value = null
+        // Back and Forward, a link's question and the full-screen offer were the old document's.
+        back.clear()
+        forward.clear()
+        _remote.value = null
+        _jump.value = null
+        _offerPresent.value = false
         // The session ends after any change it's making (its own thread); unsaved edits stay journaled.
         oldEdit?.let(::endEdit)
         // The workers stop before the document closes, off the main thread.
@@ -2214,6 +2317,12 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         const val STATUS_INVALID = 3 // READER_STATUS_INVALID_PDF
         const val STATUS_TRUNCATED = 12 // READER_STATUS_TRUNCATED
         const val FIT_PAGE = "fit_page"
+
+        /** A full-screen document's notice closed (the key's prefix; the document's URI hashed after it). */
+        const val PRESENT_CLOSED = "present-closed-"
+
+        /** Link jumps Back remembers. */
+        const val HISTORY = 64
         const val STORAGE = "com.android.externalstorage.documents"
 
         /** The downloads list's documents provider. */

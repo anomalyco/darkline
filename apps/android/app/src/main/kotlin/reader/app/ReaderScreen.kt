@@ -96,6 +96,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -175,7 +176,9 @@ import reader.app.ui.rememberOpenSheet
 import reader.engine.Annot
 import reader.engine.Edit
 import reader.engine.Field
+import reader.engine.GoToRTarget
 import reader.engine.Link
+import reader.engine.NamedAction
 import reader.engine.OutlineItem
 import reader.engine.PageMedia
 import reader.engine.PageNote
@@ -218,7 +221,7 @@ private fun barHeight(): Dp {
 }
 
 @Composable
-fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys) {
+fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys) {
     val state by model.state.collectAsStateWithLifecycle()
     val t = LocalTokens.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
@@ -234,7 +237,7 @@ fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, on
                     pick.launch(arrayOf("application/pdf"))
                 }, onRetry = model::retry)
                 // A new document (a share into the open reader) is a new reading: its own page view and state.
-                is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onShare, window, keys) }
+                is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onOpenRemote, onShare, window, keys) }
             }
         }
     }
@@ -291,7 +294,7 @@ private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnothe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onShare: () -> Unit, window: Window, keys: Keys) {
+private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys) {
     val t = LocalTokens.current
     val density = LocalDensity.current
     val context = LocalContext.current
@@ -588,6 +591,34 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             }
         }
     }
+    // View ▸ Present (and a full-screen document's notice): the pages full screen from the page being read. The words typed
+    // go in first; reading mode and a tool give way to the pages.
+    var presenting by rememberSaveable { mutableStateOf(false) }
+    val offerPresent by model.offerPresent.collectAsStateWithLifecycle()
+    val present: () -> Unit = {
+        commitFilling(false)
+        toPages()
+        mode = ON_NONE
+        model.deselect()
+        presenting = true
+    }
+    // A viewer command link: a page turned from the one being read (never past the ends), the jump kept for Back; Back and
+    // Forward through those jumps; Print as the menu's (not a password-protected file's); a command this build doesn't
+    // know, nothing.
+    val command: (NamedAction) -> Unit = { a ->
+        val v = view
+        val (p, o) = v?.position() ?: (pageState.intValue to 0f)
+        when (a.code) {
+            Native.NAMED_PRINT -> if (!model.encrypted) print()
+            Native.NAMED_GO_BACK -> model.historyBack(p, o)?.let { to -> v?.goTo(to.page, to.top) }
+            Native.NAMED_GO_FORWARD -> model.historyForward(p, o)?.let { to -> v?.goTo(to.page, to.top) }
+            else -> a.targetPage(pageState.intValue, pages.doc.pageCount)?.let { to ->
+                model.pushHistory(p, o)
+                v?.goTo(to)
+            }
+        }
+    }
+    val commandNow by rememberUpdatedState(command)
     // What the scripts ask of the screen: a page shown, a field typed in, the print dialog.
     SideEffect {
         scripts.onGoTo = { p, top ->
@@ -737,10 +768,26 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val chooseFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
         if (u == null) picks.gap = -1 else insertFile(u, fileAfter, null)
     }
-    // The one error pill: the latest failed action's, then Extract's copy that couldn't be saved (Try again asks where
-    // again), then pages a file couldn't give (Details: the engine's reason, and Try again, a file picked again for the
-    // same gap), then a save that failed (the file as it was, the changes kept).
-    val shownFailure = failure ?: extractFailed?.let { (list, file) ->
+    // A link to another file: refused on its name (the error pill, nothing offered to open it), or the file asked for in
+    // the system's picker; once it opens, it shows at the place the link names (the model's). This document picked again,
+    // it shows that place at once, the jump kept for Back.
+    val remote by model.remote.collectAsStateWithLifecycle()
+    val pickRemote = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u == null) model.dismissRemote() else onOpenRemote(u) }
+    val jump by model.jump.collectAsStateWithLifecycle()
+    LaunchedEffect(jump) {
+        val to = jump ?: return@LaunchedEffect
+        model.jumped()
+        val v = view ?: return@LaunchedEffect
+        val (p, o) = v.position()
+        model.pushHistory(p, o)
+        v.goTo(to.page, max(0f, to.topOrNull ?: 0f))
+    }
+    // The one error pill: the latest failed action's, then a link's file that can't be opened, then Extract's copy that
+    // couldn't be saved (Try again asks where again), then pages a file couldn't give (Details: the engine's reason, and Try
+    // again, a file picked again for the same gap), then a save that failed (the file as it was, the changes kept).
+    val shownFailure = failure ?: (remote as? ReaderModel.Remote.Blocked)?.let { b ->
+        Failure(stringResource(R.string.gotor_blocked, b.name), null, onClose = model::dismissRemote) {}
+    } ?: extractFailed?.let { (list, file) ->
         Failure(stringResource(R.string.save_failed, file), stringResource(R.string.try_again), onClose = { extractFailed = null }) {
             extractFailed = null
             extracting = list to file
@@ -806,9 +853,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     )
 
     val controller = remember(window) { WindowCompat.getInsetsController(window, window.decorView) }
-    DisposableEffect(chrome, playback.fullscreen) {
+    DisposableEffect(chrome, playback.fullscreen, presenting) {
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (chrome && !playback.fullscreen) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (chrome && !playback.fullscreen && !presenting) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {}
     }
 
@@ -1143,6 +1190,13 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
                                 // A layers link: its layers switch, the pages drawn again where they are.
                                 override fun onSetOcgState(action: String) = model.applySetOcgState(action)
+
+                                // A page link turns the page (PageView's); where it was is kept for a document's Back.
+                                override fun onLinkJump(page: Int, offset: Float) = model.pushHistory(page, offset)
+
+                                override fun onNamed(action: NamedAction) = commandNow(action)
+
+                                override fun onRemote(target: GoToRTarget) = model.followRemote(target)
                             }
                             nextPageLabel = resources.getString(R.string.next_page)
                             previousPageLabel = resources.getString(R.string.previous_page)
@@ -1322,7 +1376,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 model3D?.let { o -> Model3DViewer(pages.doc, o, setTrim = { model.trim3D = it }, onClose = model::close3D) }
                 // While reading, the bars in the reading theme.
                 val scriptsNotice = scripts.notice
-                if (chrome || searching || recoverable > 0 || repaired || scriptsNotice != null) ReadingChrome(reading, window) {
+                if (chrome || searching || recoverable > 0 || repaired || scriptsNotice != null || offerPresent) ReadingChrome(reading, window) {
                     Column(Modifier.fillMaxWidth().background(LocalTokens.current.bgBase)) {
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
                         // The top bar stays while searching, as on iOS: the field floats under it, the steps over the bottom.
@@ -1385,6 +1439,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (edits?.canRedo == true) MenuRow(R.drawable.ic_m_redo, stringResource(R.string.redo), onClick = act { model.redo() })
                                 if (tablet) MenuRow(R.drawable.ic_m_article, stringResource(R.string.reading_mode), checked = reading.on, onClick = act(toggleReading))
                                 MenuRow(R.drawable.ic_m_go_to_page, stringResource(R.string.go_to_page), onClick = act { goTo = true })
+                                MenuRow(R.drawable.ic_r_fullscreen, stringResource(R.string.present), onClick = act(present))
                                 // A wide window has no dock: what its Add has (Note and Text box are in the row). Not
                                 // while reading: they're the page view's.
                                 if (toolRow && !reading.on) {
@@ -1427,6 +1482,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         }
                         if (repaired) {
                             RepairedBanner(onClose = model::closeRepaired)
+                            HorizontalDivider(color = t.border, thickness = 1.dp)
+                        }
+                        if (offerPresent) {
+                            PresentBanner(onPresent = present, onClose = model::dismissPresentOffer)
                             HorizontalDivider(color = t.border, thickness = 1.dp)
                         }
                         if (scriptsNotice != null) {
@@ -1620,6 +1679,14 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         contentDescription = settledLabel
     })
 
+    // Presenting: over the reader, the whole window; leaving shows the page it reached.
+    if (presenting) {
+        Presentation(model, pages, pageState.intValue, keys, window, onPrint = print.takeIf { !model.encrypted }, onUri = onUri) { p ->
+            presenting = false
+            view?.goTo(p)
+        }
+    }
+
     // A match stepped to clear of the field above and the pills (and keyboard) below.
     val fieldBottom = top + with(density) { (8.dp + PILL_ITEM + PILL_INSET * 2 + 8.dp).roundToPx() }
     val pillsTop = max(ime, bottom) + searchPills + with(density) { 16.dp.roundToPx() }
@@ -1757,6 +1824,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // A script's alert or question, and a link or a reset it asked for, confirmed first.
     scripts.prompt?.let { q -> key(q) { ScriptDialog(scripts, q) } }
     scripts.ask?.let { a -> ScriptConfirm(a, onConfirm = { scripts.confirm(onUri) }, onCancel = { scripts.ask = null }) }
+    (remote as? ReaderModel.Remote.Pick)?.takeIf { !it.picking }?.let { r ->
+        RemoteFileDialog(r.target.file, onPick = {
+            model.pickingRemote()
+            pickRemote.launch(arrayOf("application/pdf"))
+        }, onDismiss = model::dismissRemote)
+    }
     signing?.let { at ->
         SignSheet(signatures, onPlace = { sig ->
             signing = null

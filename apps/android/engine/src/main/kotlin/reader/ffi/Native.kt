@@ -155,7 +155,7 @@ object Native {
     const val TRANS_COVER = 9
     const val TRANS_UNCOVER = 10
     const val TRANS_FADE = 11
-    /** A transition's /Dm and /M (READER_TRANS_DIM_*/MOTION_*). */
+    /** A transition's /Dm and /M (READER_TRANS_DIM_* and READER_TRANS_MOTION_*). */
     const val TRANS_DIM_H = 0
     const val TRANS_DIM_V = 1
     const val TRANS_MOTION_IN = 0

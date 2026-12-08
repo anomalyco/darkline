@@ -69,6 +69,8 @@ import reader.engine.Edit
 import reader.engine.TextBoxSet
 import reader.engine.Field
 import reader.engine.Link
+import reader.engine.NamedAction
+import reader.engine.GoToRTarget
 import reader.engine.Paragraph
 import reader.engine.ParagraphPreview
 import reader.engine.TextBlock
@@ -148,6 +150,12 @@ class PageView(context: Context) : View(context) {
         fun onGoTo3D(link: Link) {}
         /** A layers link tapped ([Link.SET_OCG_STATE]): the app switches the layers its [action] (JSON) names; the view turns to its page only when the action goes on to one. */
         fun onSetOcgState(action: String) {}
+        /** A link to a page tapped: where the view was ([page], points down it) before it turns there, for the reader's Back. */
+        fun onLinkJump(page: Int, offset: Float) {}
+        /** A viewer command link tapped ([Link.NAMED]): the app turns the page, goes back or forward, or prints. */
+        fun onNamed(action: NamedAction) {}
+        /** A link to another file tapped ([Link.GOTOR]): the app says it can't be opened, or asks for the file first. */
+        fun onRemote(target: GoToRTarget) {}
         /**
          * A text box typed in place was kept: [id] 0 a new one; its [text] set in [rect] (its
          * top-left and the width it wraps at; one that [grows] is as wide as its text), [size]
@@ -3283,7 +3291,17 @@ class PageView(context: Context) : View(context) {
                         // app's viewer opens the model at the view the link names.
                         if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
                         listener?.onGoTo3D(link)
-                    } else if (uri != null) listener?.onUri(uri) else if (link.kind == Link.GOTO && link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
+                    } else if (link.kind == Link.NAMED) {
+                        link.named?.let { listener?.onNamed(it) }
+                    } else if (link.kind == Link.GOTOR) {
+                        link.remote?.let { listener?.onRemote(it) }
+                    } else if (uri != null) {
+                        listener?.onUri(uri)
+                    } else if (link.kind == Link.GOTO && link.page >= 0) {
+                        val (from, down) = position()
+                        listener?.onLinkJump(from, down)
+                        goTo(link.page, max(0f, link.y - 24 / fit))
+                    }
                     return true
                 }
                 // An annotation there selects it; else a signature field there is signed; else the tap

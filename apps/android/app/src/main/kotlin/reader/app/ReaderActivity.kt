@@ -52,6 +52,7 @@ class ReaderActivity : ComponentActivity() {
                     onSharp = ::fullyDrawn,
                     onUri = ::openLink,
                     onOpen = { open(it) },
+                    onOpenRemote = ::openRemote,
                     onShare = ::share,
                     window = window,
                     keys = keys,
@@ -130,6 +131,16 @@ class ReaderActivity : ComponentActivity() {
         keepAccess(contentResolver, uri)
         startActivity(Intent(this, ReaderActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         finish()
+    }
+
+    /**
+     * The file picked for a link to another file: kept across restarts (as a pick is), and read in this reader, which shows it
+     * at the place the link names. The intent says the new document, so the reader made again opens it.
+     */
+    private fun openRemote(uri: Uri) {
+        keepAccess(contentResolver, uri)
+        setIntent(Intent(this, ReaderActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        model.openRemote(uri)
     }
 
     private fun share() {

@@ -3,6 +3,8 @@ package reader.engine
 import android.graphics.RectF
 import androidx.compose.runtime.Immutable
 import java.io.Closeable
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import reader.ffi.Native
 
 /** A page's shown size in points. */
@@ -172,6 +174,7 @@ class TransitionPlan private constructor(private var handle: Long) : Closeable {
             scale = buf.getFloat(o + 32),
             opacity = buf.getFloat(o + 36),
             mask = buf.getInt(o + 40),
+            clipCount = buf.getInt(o + 44).coerceIn(0, 16),
             clips = FloatArray(16 * 4) { k ->
                 val clip = o + 48 + (k / 4) * 16
                 buf.getFloat(clip + (k % 4) * 4)
@@ -227,10 +230,10 @@ class TransitionLayer(
     val scale: Float,
     val opacity: Float,
     val mask: Int,
+    /** The clips in use, 0..=16 (0: the layer isn't clipped); [clips] past them are zero. */
+    val clipCount: Int,
     val clips: FloatArray,
-) {
-    val clipCount get() = clips.size / 4
-}
+)
 
 /** The frame at one progress: the layers to paint in order (the new page over the old one) and whether the transition is over. */
 @Immutable
