@@ -25,6 +25,7 @@ pub mod headless;
 pub mod limits;
 pub mod session;
 pub mod shadow;
+pub mod web_providers;
 
 mod bundle;
 mod dispatch;
@@ -35,11 +36,11 @@ pub use session::{JsOutcome, JsSession, KeystrokeOutcome, PromptAnswers};
 
 use std::sync::OnceLock;
 
-use psychoscript::{CompiledModule, Limits, Runtime};
+use psychoscript::{CompiledModule, Runtime};
 
 /// The Psychoscript revision this crate is pinned to (`Cargo.toml`). A precompiled prelude is
 /// valid only for the build that made it.
-pub const ENGINE_REV: &str = "89d52cdab09778d2ebe0b30e9bd7a4711a9288d4";
+pub const ENGINE_REV: &str = "7546b41504e3c8aa296af1f5d19b081a5fa6bd10";
 
 /// The prelude, concatenated in one module: the shims, the constants, colour, `util`, the `AF*`
 /// library and the document model (which ends with the module's `return` of its exports).
@@ -62,11 +63,15 @@ const PRELUDE_SOURCE: &str = concat!(
 pub fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
-        Runtime::make().limits(Limits {
-            // Compiling the prelude and a document's module needs the full source allowance.
-            max_source_bytes: Some(limits::MAX_SOURCE_BYTES),
-            ..Limits::default()
-        })
+        let rt = Runtime::make().limits(limits::runtime());
+        // The browser has no time zone crate and no ICU: its own `Date` and `Intl` are the host's
+        // clock and locale data, so `toLocale*String` and `localeCompare` read the user's zone and
+        // locale from the page.
+        #[cfg(target_arch = "wasm32")]
+        let rt = rt
+            .clock(web_providers::WebClock)
+            .locale(web_providers::WebLocale);
+        rt
     })
 }
 
@@ -75,8 +80,22 @@ pub fn runtime() -> &'static Runtime {
 pub fn prelude_module() -> Option<&'static CompiledModule> {
     static PRELUDE: OnceLock<Option<CompiledModule>> = OnceLock::new();
     PRELUDE
-        .get_or_init(|| runtime().compile_module(PRELUDE_SOURCE, "pdf-prelude").ok())
+        .get_or_init(|| match runtime().compile_module(PRELUDE_SOURCE, "pdf-prelude") {
+            Ok(module) => Some(module),
+            Err(diagnostic) => {
+                let _ = PRELUDE_ERROR.set(diagnostic.message_lossy());
+                None
+            }
+        })
         .as_ref()
+}
+
+static PRELUDE_ERROR: OnceLock<String> = OnceLock::new();
+
+/// Why `prelude_module` is `None`: this build's engine refused the prelude. A document with
+/// scripts reports it as a diagnostic instead of running nothing and saying nothing.
+pub fn prelude_error() -> Option<&'static str> {
+    PRELUDE_ERROR.get().map(String::as_str)
 }
 
 /// Whether the engine in this build compiles and decodes its own bytecode: the path a precompiled

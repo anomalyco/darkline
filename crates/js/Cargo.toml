@@ -18,8 +18,9 @@ reader-ops = { path = "../ops", default-features = false }
 serde_json = "1"
 # The engine is linked here and nowhere else, so the core and ops crates (and the tools that only
 # read or edit PDFs) never carry a VM. default-features = false drops the ICU locale data and
-# serde_json/preserve_order (which would turn indexmap on in every crate of the workspace).
-psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "89d52cdab09778d2ebe0b30e9bd7a4711a9288d4", default-features = false }
+# serde_json/preserve_order (which would turn indexmap on in every crate of the workspace); the
+# browser build supplies the locale data instead, from the page's own `Intl` (web_providers.rs).
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "7546b41504e3c8aa296af1f5d19b081a5fa6bd10", default-features = false }
 # Compatibility transforms for legacy PDF scripts (compat.rs): a parser, not a VM. These exact
 # versions are the ones Psychoscript already pulls in, so no new crate version enters Cargo.lock.
 oxc_allocator = "0.159"
@@ -29,3 +30,10 @@ oxc_parser = "0.159"
 oxc_span = "0.159"
 # ScopeFlags is the type the parser's and visitor's scope callbacks take.
 oxc_syntax = "0.159"
+
+# The browser's clock and locale data: the page's `Date` and `Intl`, which know the user's time
+# zone and the browser's own locale data, rather than std's (none on wasm32) or ICU4X's many
+# megabytes. js-sys and wasm-bindgen are the page's already (apps/desktop).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"

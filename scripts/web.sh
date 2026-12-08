@@ -36,6 +36,12 @@ build+=(--no-html)
 # takes the slower link for the smaller module. Measured on Linux with wasm-opt -Oz:
 # thin LTO 22,301,521 bytes, fat 20,808,929 (1.4 MiB less, about 80 s more).
 $dev || export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-fat}
+# Psychoscript budgets the native stack a compile may use at 16 KiB a nesting level in a build with
+# debug assertions, and 1 KiB without, against 512 KiB; a wasm32 build has no thread to compile on.
+# The PDF prelude's bound is 66 levels, so a `--dev` wasm build (assertions on) would refuse it and
+# every document script would say so. No assertions for this profile (release's setting); the dev
+# build stays unoptimized, which is what makes it fast.
+$dev && export CARGO_PROFILE_WEB_DEV_DEBUG_ASSERTIONS=false
 "${build[@]}" "${args[@]}"
 if $opt; then
   # The pinned binaryen (scripts/install-binaryen.sh), not whatever wasm-opt is on PATH: an older

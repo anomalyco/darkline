@@ -3709,8 +3709,8 @@ dependencies = [
 
 [[package]]
 name = "psychoscript"
-version = "0.2.1"
-source = "git+https://github.com/anomalyco/psychoscript?rev=89d52cdab09778d2ebe0b30e9bd7a4711a9288d4#89d52cdab09778d2ebe0b30e9bd7a4711a9288d4"
+version = "0.4.0"
+source = "git+https://github.com/anomalyco/psychoscript?rev=7546b41504e3c8aa296af1f5d19b081a5fa6bd10#7546b41504e3c8aa296af1f5d19b081a5fa6bd10"
 dependencies = [
  "icu_locale_core",
  "idna_adapter",
@@ -4039,6 +4039,7 @@ dependencies = [
 name = "reader-js"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -4049,6 +4050,7 @@ dependencies = [
  "reader-core",
  "reader-ops",
  "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

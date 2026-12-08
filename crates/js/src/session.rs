@@ -23,7 +23,6 @@ use reader_ops::edit::forms::{self, Kind, Value};
 
 use crate::bundle::{self, Bundle, Trigger};
 use crate::dispatch::{self, HostInfo, Spec, Target};
-use crate::limits;
 use crate::shadow::Shadow;
 
 /// The answers a caller already has. A prompt's id is stable across replays of one event.
@@ -752,7 +751,7 @@ impl JsSession {
         let Some(live) = self.live.as_mut() else {
             return Vec::new();
         };
-        let result = live.enter_with(&limits::event(), |ctx| {
+        let result = live.enter(|ctx| {
             let Ok(list) = ctx.get_global("__timers") else {
                 return Vec::new();
             };
@@ -882,9 +881,8 @@ impl JsSession {
                 st.goto_name = None;
             }
             let state = Rc::clone(&self.state);
-            let limits = limits::event();
             let live = self.live.as_mut().expect("ensured above");
-            let result = live.enter_with(&limits, |ctx| {
+            let result = live.enter(|ctx| {
                 let mut rt = Rt { ctx, state: &state };
                 if rt.state.borrow().handlers_root.is_none() {
                     dispatch::start_document(rt.ctx, rt.state)?;
@@ -902,7 +900,6 @@ impl JsSession {
                         DiagnosticKind::TimeoutExceeded
                             | DiagnosticKind::SliceExceeded
                             | DiagnosticKind::MemoryLimitExceeded
-                            | DiagnosticKind::StepExceeded
                     );
                     state
                         .borrow_mut()
@@ -997,14 +994,18 @@ impl JsSession {
             return Ok(());
         }
         let runtime = crate::runtime();
-        let prelude = crate::prelude_module()
-            .ok_or_else(|| "the JavaScript prelude did not compile for this build".to_string())?;
+        let prelude = crate::prelude_module().ok_or_else(|| {
+            crate::prelude_error().map_or_else(
+                || "the JavaScript prelude did not compile for this build".to_string(),
+                |error| format!("the JavaScript prelude did not compile for this build: {error}"),
+            )
+        })?;
         let mut live = runtime
             .live_session("0", &ProgramOptions::new())
             .map_err(|d| d.message_lossy())?;
         let state = Rc::clone(&self.state);
         let info = host_info(doc);
-        let result = live.enter_with(&limits::open(), |ctx| {
+        let result = live.enter(|ctx| {
             dispatch::install(ctx, &state, info)?;
             let exports = ctx
                 .eval_compiled(prelude)
@@ -1052,7 +1053,7 @@ impl JsSession {
             .map_err(|d| d.message_lossy())?;
         let state = Rc::clone(&self.state);
         let live = self.live.as_mut().ok_or("the VM is not running")?;
-        let result = live.enter_with(&limits::open(), |ctx| {
+        let result = live.enter(|ctx| {
             let function = ctx
                 .eval_compiled(&module)
                 .map_err(|thrown| ctx.format_val(thrown))?;

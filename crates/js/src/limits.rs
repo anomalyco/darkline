@@ -3,10 +3,15 @@
 //! Generous on purpose: a real form's calculate/format chain must never be cut short. The engine
 //! confines scripts structurally (no JIT, no file system, no network, no ambient authority), so
 //! these are guards against runaway work, not a substitute for the sandbox. Every value here is
-//! explicit on every call: a limit is never left to the engine's own defaults, which are tuned for
-//! a general-purpose embedder.
+//! explicit: a limit is never left to the engine's own defaults, which are tuned for a
+//! general-purpose embedder.
 //!
-//! A fatal limit (timeout, step or memory) poisons the document's session; an ordinary JavaScript
+//! The engine takes one set of limits per runtime (Psychoscript 0.4's `Runtime::limits`), not one
+//! per entry, so opening a document and its interactive events share them: the opening budget is
+//! the wider one (a real `/OpenAction` may do a good deal of setup, and the prelude is evaluated
+//! under it), while the slice keeps any single stretch of an event's work short.
+//!
+//! A fatal limit (timeout, slice or memory) poisons the document's session; an ordinary JavaScript
 //! exception does not, and is caught at the dispatch boundary.
 
 use psychoscript::{Clock, Limits};
@@ -25,17 +30,11 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// The deepest a value may nest where it crosses the host boundary.
 pub const MAX_VALUE_DEPTH: usize = 64;
 
-/// A UI event: a keystroke, a format, one calculation pass.
-pub const EVENT_TIMEOUT_MS: u64 = 500;
+/// One entry: a keystroke, a format, one calculation pass, or a document's opening scripts (every
+/// `/Names/JavaScript` entry and the `/OpenAction`, which may do a good deal of setup).
+pub const TIMEOUT_MS: u64 = 2_000;
 /// The longest a script may compute without yielding to the host.
-pub const EVENT_SLICE_MS: u64 = 250;
-/// The work an interactive event may do, counted in loop back-edges, calls and jobs.
-pub const EVENT_STEPS: u64 = 5_000_000;
-
-/// Opening a document runs every `/Names/JavaScript` entry and the `/OpenAction`: a real document
-/// may do a good deal of setup, and this is still bounded.
-pub const OPEN_TIMEOUT_MS: u64 = 2_000;
-pub const OPEN_STEPS: u64 = 20_000_000;
+pub const SLICE_MS: u64 = 250;
 
 /// A `/CO` cascade recomputes until it reaches a fixed point, at most this many passes. A form
 /// whose calculations depend on each other in a cycle stops here with `converged: false` rather
@@ -49,26 +48,16 @@ pub const MIN_TIMER_MS: u64 = 50;
 /// An action's `/Next` chain is followed at most this deep (ISO 32000-1 lets it be an array).
 pub const MAX_CHAIN: usize = 16;
 
-/// The limits of an interactive event (a keystroke, a validate, a focus, a click).
-pub fn event() -> Limits {
+/// The runtime's limits: every entry a document runs under, opening and interactive alike.
+pub fn runtime() -> Limits {
     Limits {
-        timeout_ms: Some(EVENT_TIMEOUT_MS),
-        slice_ms: Some(EVENT_SLICE_MS),
+        timeout_ms: Some(TIMEOUT_MS),
+        slice_ms: Some(SLICE_MS),
         max_heap_bytes: Some(MAX_HEAP_BYTES),
         max_source_bytes: Some(MAX_SOURCE_BYTES),
         max_output_bytes: Some(MAX_OUTPUT_BYTES),
         max_value_depth: Some(MAX_VALUE_DEPTH),
-        max_steps: Some(EVENT_STEPS),
         // Wall time on every target, including `wasm32` where there is no thread CPU clock.
         clock: Clock::Wall,
-    }
-}
-
-/// The limits of opening a document.
-pub fn open() -> Limits {
-    Limits {
-        timeout_ms: Some(OPEN_TIMEOUT_MS),
-        max_steps: Some(OPEN_STEPS),
-        ..event()
     }
 }
