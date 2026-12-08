@@ -577,7 +577,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::agents::poll(s, tx);
     changed |= crate::reading::poll(s, tx);
     changed |= crate::reading::images::poll(s, tx);
+<<<<<<< HEAD
     changed |= crate::media::poll(s, tx);
+=======
+    // A 3D model that finished decoding: its viewport shows it this frame.
+    changed |= crate::scene3d::poll(s);
+>>>>>>> 4ee691c (Compositor and 3D viewport plumbing for the desktop and the browser)
     #[cfg(windows)]
     {
         changed |= crate::ocr_models::news();
@@ -694,6 +699,7 @@ impl App {
         !self.renderer.busy()
             && !self.ocr.busy()
             && self.gpu.as_ref().is_none_or(|g| g.idle())
+            && self.tabs.iter().all(|t| t.scene3d.is_idle())
             && !self.landed.load(Ordering::Acquire)
     }
 

@@ -44,7 +44,11 @@ fn clip_cover(p: vec2<f32>) -> f32 {
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dim = vec2<i32>(textureDimensions(src));
-    let xy = clamp(vec2<i32>(floor(pos.xy + u.dst.zw)), vec2<i32>(0), dim - 1);
+    // A copy is 1:1 (the source is the rect's size, and dim / size is 1), and a target
+    // capped under the rect's size stretches instead: a 3D viewport past the device's
+    // largest texture can be drawn smaller and upscaled rather than cut short.
+    let size = max(u.rect.zw - u.rect.xy, vec2<f32>(1.0));
+    let xy = clamp(vec2<i32>(floor((pos.xy + u.dst.zw) * vec2<f32>(dim) / size)), vec2<i32>(0), dim - 1);
     let c = textureLoad(src, xy, 0);
     let rgb = select(c.rgb, to_linear(c.rgb), u.flags.x > 0.5);
     let a = c.a * clip_cover(pos.xy);

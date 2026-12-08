@@ -685,6 +685,9 @@ mod imp {
         /// verdict from them waiting for the frame that switches.
         frames: gate::Frames,
         slow: bool,
+        /// The last frame painted pages. The window's compositor (`crate::compositor`) reports
+        /// whether anything of its own drew at all: an idle window is Rune's default frame.
+        drew: bool,
     }
 
     /// The renderer and presenter a background thread is compiling.
@@ -822,8 +825,11 @@ mod imp {
         }
     }
 
-    impl rune::Compositor<App> for Compositor {
-        fn render(&mut self, f: &mut rune::Frame<'_, App>) {
+    impl Compositor {
+        /// One frame: the GPU pages where the engine is on, and whatever the rest of the frame
+        /// paints (3D viewports, `crate::compositor`), in the same pass.
+        pub fn render_frame(&mut self, f: &mut rune::Frame<'_, App>, overlays: &mut dyn crate::compositor::Overlays) {
+            self.drew = false;
             let now = rune::time::now();
             if let Some((v, gpu, tiles)) = self.frames.begin(now).filter(|_| gate::ENABLED) {
                 if self.trace {
@@ -844,7 +850,7 @@ mod imp {
                         eprintln!("trace: {:>7.1} ms gpu: slower than CPU tiles on this GPU before; CPU tiles", crate::app::process_ms());
                     }
                     FAILED.store(true, Ordering::Relaxed);
-                    f.draw_ui();
+                    crate::compositor::draw_ui(f, overlays);
                     return;
                 }
                 let trace = self.trace;
@@ -927,7 +933,7 @@ mod imp {
                 }
             }
             let Some(eng) = self.eng.as_mut() else {
-                f.draw_ui();
+                crate::compositor::draw_ui(f, overlays);
                 return;
             };
             // The page slots in this frame, with their scenes.
@@ -947,7 +953,7 @@ mod imp {
                 }
             }
             if sites.is_empty() {
-                f.draw_ui();
+                crate::compositor::draw_ui(f, overlays);
                 return;
             }
             let (w, h) = (f.size.0.max(1), f.size.1.max(1));
@@ -962,7 +968,7 @@ mod imp {
                 eng.failed(f.rt.state.gpu.as_ref(), &sites, "a frame didn't finish in time");
                 eng.unchecked = false;
                 eng.drawn.clear();
-                f.draw_ui();
+                crate::compositor::draw_ui(f, overlays);
                 return;
             }
             // A render that ran out of GPU memory draws again with more.
@@ -1021,7 +1027,7 @@ mod imp {
                         eng.failed(f.rt.state.gpu.as_ref(), &sites, &e.to_string());
                         eng.unchecked = false;
                         eng.drawn.clear();
-                        f.draw_ui();
+                        crate::compositor::draw_ui(f, overlays);
                         return;
                     }
                 }
@@ -1097,7 +1103,7 @@ mod imp {
                 if let Some(w) = &f.rt.state.waker {
                     w();
                 }
-                f.draw_ui();
+                crate::compositor::draw_ui(f, overlays);
                 return;
             }
             // Each page cut to its slot's rounded clip (the panel's corners, `chrome::frame`);
@@ -1115,34 +1121,39 @@ mod imp {
             let origin = shift.map_or([0.0, 0.0], |d| [-d[0], -d[1]]);
             eng.presenter.prepare(&eng.gpu.device, &eng.gpu.queue, view, &rects, (w, h), origin, !f.srgb_blend());
             let index: HashMap<u32, usize> = sites.iter().enumerate().map(|(n, (i, _, _, _))| (*i, n)).collect();
+            // The rest of the frame (a 3D viewport) renders into this frame's encoder before
+            // Rune's pass opens: a second pass cannot nest inside it.
+            let extra = overlays.prepare(f);
             let clear = f.rt.clear_color();
             f.ui.set_fade_stops(f.rt.fade_stops());
             f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
             // The pages show what they showed last frame (the target wasn't drawn again, nor moved):
-            // Rune redraws only what else changed, the agent's grid say, not the whole window.
-            if !rendered && shift.is_none() {
+            // Rune redraws only what else changed, the agent's grid say, not the whole window. A 3D
+            // viewport drawn anew this frame is a change too.
+            if !rendered && shift.is_none() && extra.is_none_or(|e| !e.fresh) {
                 f.effects_unchanged();
             }
             let device = &eng.gpu.device;
             let presenter = &mut eng.presenter;
+            self.drew = true;
             f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-                // Inside an isolated layer the pass has another origin; pages aren't drawn in one.
-                if site.in_layer {
+                if let Some(&n) = index.get(&site.index) {
+                    // Inside an isolated layer the pass has another origin; pages aren't drawn in
+                    // one, but a 3D viewport is (it subtracts the origin itself).
+                    if !site.in_layer {
+                        presenter.draw(device, pass, site.format, n);
+                    }
                     return;
                 }
-                if let Some(&n) = index.get(&site.index) {
-                    presenter.draw(device, pass, site.format, n);
-                }
+                overlays.draw(device, &eng.gpu.queue, pass, site);
             });
         }
 
-        /// Everything it paints goes through `draw_with`, and the presenter keeps inside the
-        /// scissor Rune sets: a frame whose pages are as they were redraws only what changed.
-        fn partial_frames(&self) -> bool {
-            true
+        pub fn drew(&self) -> bool {
+            self.drew
         }
 
-        fn release_gpu(&mut self) {
+        pub fn release_gpu(&mut self) {
             // The device was lost (Rune makes a new one). Draw on the new one; a second loss
             // turns the GPU path off for the session.
             self.eng = None;
@@ -1155,7 +1166,7 @@ mod imp {
             }
         }
 
-        fn animating(&self) -> bool {
+        pub fn animating(&self) -> bool {
             // Keep frames coming while a frame's report or the work buffers' release is due. Not
             // for a window's background compile: its end wakes the window (`landed_waker`), which
             // otherwise drew every frame of it at the display's rate with nothing changing (12-16 s

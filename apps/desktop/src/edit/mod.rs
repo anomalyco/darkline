@@ -505,6 +505,9 @@ pub(crate) fn show(s: &mut App, i: usize) {
     ed.keys = keys;
     tab.edit.fields = edit::forms::fields(&ed.doc);
     let old = tab.doc.replace(doc.clone());
+    // Another document: its annotations may have moved, so the 3D viewport and the page's model
+    // cache are for a file that is no longer on screen.
+    tab.scene3d.on_doc_change();
     let old_sizes = tab.view.layout.sizes.clone();
     let sizes = Arc::new(doc.page_sizes());
     // Pages the edit changed in place (an annotation added): their old pixels stay up, marked
@@ -916,6 +919,7 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
     // The file written reads without repairs (or, saved over a damaged one, is checked again).
     tab.damaged = None;
     let old = tab.doc.replace(doc.clone());
+    tab.scene3d.on_doc_change();
     crate::repair::check(tab);
     crate::media::replaced(&mut s.media, old.as_ref(), &doc);
     if let Some(old) = old {
