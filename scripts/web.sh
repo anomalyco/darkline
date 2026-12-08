@@ -7,6 +7,15 @@
 #   scripts/web.sh --opt           # smallest wasm: what the site deploys
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# Calling the toolchain's own cargo directly skips rustup's proxy, so keep rustup's shims ahead
+# of any system/Homebrew rustc and pin RUSTUP_TOOLCHAIN from rust-toolchain.toml for every cargo
+# and rustc invocation (including web-build.sh, brand.sh, sccache, and host/registry crates built
+# outside the repo where rust-toolchain.toml can't reach).
+cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+[[ -x "$cargo_bin/cargo" ]] && export PATH="$cargo_bin:$PATH"
+if [[ -z ${RUSTUP_TOOLCHAIN:-} ]] && toolchain=$(rustup show active-toolchain 2>/dev/null); then
+  export RUSTUP_TOOLCHAIN=${toolchain%% *}
+fi
 cargo=${CARGO:-$(rustup which cargo 2>/dev/null || command -v cargo)}
 manifest=$("$cargo" metadata --format-version 1 | python3 -c 'import json,sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "rune"))')
 rune=$(dirname "$(dirname "$(dirname "$manifest")")")
