@@ -183,7 +183,7 @@ fn other(s: &App, scale: f32) -> Option<Other> {
     let (tab, v) = crate::split::other_view(s)?;
     let doc = tab.doc.clone()?;
     let (l, [vw, vh]) = (&v.layout, v.viewport);
-    if vw <= 0.0 || l.len() == 0 {
+    if vw <= 0.0 || l.is_empty() {
         return None;
     }
     let (id, grid) = (doc.id(), l.arrange.grid());
@@ -355,7 +355,7 @@ pub fn sync(s: &mut App) -> bool {
     let blocks = s.snapshot_blocks();
     let Some(tab) = s.tabs.get_mut(s.active) else { return false };
     let Some(doc) = tab.doc.clone() else { return false };
-    if vw <= 0.0 || tab.view.layout.len() == 0 {
+    if vw <= 0.0 || tab.view.layout.is_empty() {
         return false;
     }
     let id = doc.id();

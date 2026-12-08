@@ -132,7 +132,7 @@ fn commit(s: &mut App, items: Vec<Entry>, select: Option<usize>) {
 fn view(s: &App) -> Option<(usize, f32)> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
-    if l.len() == 0 {
+    if l.is_empty() {
         return None;
     }
     // `Tab::go_to` puts a top 24 points under the window's top.

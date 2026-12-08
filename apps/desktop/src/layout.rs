@@ -145,6 +145,10 @@ impl Layout {
         self.tops.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.tops.is_empty()
+    }
+
     pub fn page_rect(&self, i: usize) -> Rect {
         let s = self.sizes[i];
         Rect::from_xywh(self.lefts[i], self.tops[i], s.w * self.zoom, s.h * self.zoom)

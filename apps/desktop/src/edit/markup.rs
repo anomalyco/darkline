@@ -579,7 +579,7 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
 /// False leaves it to the text selection (the text marks, and a press off anything movable).
 pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
     let Some(tab) = s.tab() else { return false };
-    if tab.doc.is_none() || tab.view.layout.len() == 0 || tab.view.pinch != 1.0 || tab.view.layout.arrange.grid() {
+    if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.pinch != 1.0 || tab.view.layout.arrange.grid() {
         return false;
     }
     // The editor opens for a tool, or a press on an annotation (found in the shown document's
@@ -1047,7 +1047,7 @@ fn current_color(s: &App) -> usize {
 /// which has its own) is picked and its menu opens at `at`. False when there's none.
 pub fn context_menu(s: &mut App, x: f32, y: f32, at: crate::own_menu::At) -> bool {
     let Some(tab) = s.tab() else { return false };
-    if tab.doc.is_none() || tab.view.layout.len() == 0 || tab.view.layout.arrange.grid() || s.edit.mk.tool != Tool::Select {
+    if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.layout.arrange.grid() || s.edit.mk.tool != Tool::Select {
         return false;
     }
     let (page, p) = tab.view.layout.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
@@ -1080,17 +1080,17 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
         let label = if m.contents.is_some() || matches!(m.shape, Shape::Note(_)) { t::markup_edit_text() } else { t::add_note() };
         rows = rows.item(Item::new("words", label).icon(&super::text_edit::ICON)).group();
     }
-    rows = rows.item(Item::new("colours", t::colour()).swatch(color(now, light)).sub(swatches));
+    rows = rows.item(Item::new("colours", t::colour()).swatch(color(now, light)).submenu(swatches));
     if matches!(m.shape, Shape::Square(_)) {
         let now = current_fill(s);
         // None's swatch is an empty ring (White's is filled), so the words line up.
         let none = Row::Item(Item::new("fill-none", t::markup_fill_none()).swatch(Color::TRANSPARENT).checked(now.is_none()));
         let fills = std::iter::once(none).chain((0..FILLS).map(|i| Row::Item(Item::new(format!("fill-{i}"), fill_name(i)).swatch(fill(i)).checked(now == Some(i))))).collect();
-        rows = rows.item(Item::new("fills", t::markup_fill()).swatch(now.map_or(Color::TRANSPARENT, fill)).sub(fills));
+        rows = rows.item(Item::new("fills", t::markup_fill()).swatch(now.map_or(Color::TRANSPARENT, fill)).submenu(fills));
     }
     if let Some(size) = text_box {
         let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked(*v == size))).collect();
-        rows = rows.item(Item::new("sizes", t::markup_text_size()).sub(presets));
+        rows = rows.item(Item::new("sizes", t::markup_text_size()).submenu(presets));
     }
     let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger()).done();
     crate::own_menu::open(s, t::colour(), rows, at, |s, picked, _| match picked {
@@ -1125,8 +1125,8 @@ pub fn typing_menu(s: &mut App, at: crate::own_menu::At) {
     let swatches = COLORS.iter().enumerate().map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, false)).checked(i == now))).collect();
     let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked((*v - size).abs() < 0.01))).collect();
     let rows = Rows::new()
-        .item(Item::new("colours", t::colour()).swatch(color(now, false)).sub(swatches))
-        .item(Item::new("sizes", t::markup_text_size()).sub(presets))
+        .item(Item::new("colours", t::colour()).swatch(color(now, false)).submenu(swatches))
+        .item(Item::new("sizes", t::markup_text_size()).submenu(presets))
         .group()
         .item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).danger())
         .done();

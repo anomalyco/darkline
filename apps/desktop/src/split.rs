@@ -97,7 +97,7 @@ pub struct Pos {
 
 /// The position of a view with this layout and scroll.
 pub fn pos(l: &Layout, scroll: [f32; 2], viewport: [f32; 2]) -> Option<Pos> {
-    if l.len() == 0 {
+    if l.is_empty() {
         return None;
     }
     let (x, y) = (scroll[0] + viewport[0] * 0.5, scroll[1] + viewport[1] * 0.5);
@@ -733,7 +733,7 @@ fn follow_moved(s: &mut App) -> bool {
     let Some(lead) = s.tab().and_then(|t| pos(&t.view.layout, t.view.scroll, s.viewport)) else { return false };
     let scale = s.scale;
     let Some(v) = other_view_mut(s) else { return false };
-    if v.layout.len() == 0 {
+    if v.layout.is_empty() {
         return false;
     }
     let vp = v.viewport;
@@ -762,7 +762,7 @@ pub fn zoomed(s: &mut App, factor: f32) {
     }
     let scale = s.scale;
     if let Some(v) = other_view_mut(s)
-        && v.layout.len() > 0
+        && !v.layout.is_empty()
     {
         let vp = v.viewport;
         v.fit = crate::tab::Fit::None;
@@ -1075,7 +1075,7 @@ fn header(s: &App, k: &Kit, side: usize, alone: bool) -> El {
         );
     }
     if let Some((_, v)) = shown
-        && v.layout.len() > 0
+        && !v.layout.is_empty()
     {
         if side == sp.focus && s.goto_open {
             e = e.child(crate::chrome::goto_field(s, k, format!("pane-page-{side}")));

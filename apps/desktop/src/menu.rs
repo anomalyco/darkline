@@ -238,7 +238,7 @@ fn recent(s: &App, c: &Command) -> Item {
         let (name, dir) = name_and_folder(path);
         rows.item(Item::new(format!("recent-{i}"), name).icon(&ic::FILE_DOCUMENT).description(dir))
     });
-    Item::new(c.id(), c.title()).sub(files.done())
+    Item::new(c.id(), c.title()).submenu(files.done())
 }
 
 /// Off macOS, the menu bar's menus as submenus of `rows`, without what ≡ has on its own.
@@ -261,14 +261,14 @@ fn menus(s: &App, rows: Rows, item_of: &dyn Fn(usize, &Command) -> Item) -> Rows
                         k += 1;
                     }
                     let inner = inner.done();
-                    sub = sub.item_if(!inner.is_empty(), Item::new(format!("sub-{i}"), title.text()).sub(inner));
+                    sub = sub.item_if(!inner.is_empty(), Item::new(format!("sub-{i}"), title.text()).submenu(inner));
                     continue;
                 }
             }
             k += 1;
         }
         let sub = sub.done();
-        menu.item_if(!sub.is_empty(), Item::new(*name, menu_name(name)).sub(sub))
+        menu.item_if(!sub.is_empty(), Item::new(*name, menu_name(name)).submenu(sub))
     })
 }
 

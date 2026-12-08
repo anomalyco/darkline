@@ -1,0 +1,1646 @@
+//! The desktop app, driven as a window is: the real reader_desktop App through Rune's headless
+//! Runtime. Every trial builds four self-contained PDFs (a book with outlines, links and a named
+//! destination, a scripted form, a layered drawing and a presentation deck with a 3D annotation),
+//! opens them in tabs and takes seeded, shrinkable sequences of the things a person does: tabs,
+//! zoom, scroll, page moves and Back/Forward, the sidebar's panels and the notes, the layers, the
+//! forms (typing, validation, calculation, undo and redo, a script's alert), keys, and closing a
+//! tab with unsaved changes.
+//!
+//! The App is not Send: a Runtime is not. Each trial's Runtime lives on a thread of its own, and
+//! the host talks to it over a channel, so the tests see a live window and the app sees its own
+//! thread. Everything checked here is read from the app after each step: no bridge, no mock.
+//!
+//! --plant-bug moves a layer's state without telling the view (state, links and render work are
+//! left as they were); the checks that pass clean runs must fail.
+
+use crate::common;
+use reader_core::layers::FlatLayerKind;
+use reader_core::Document;
+use reader_desktop::app::App;
+use reader_desktop::edit::{self, Closing, Panel};
+use reader_desktop::rune::{Env, Key, KeyEvent, Mods, Runtime};
+use reader_desktop::tab::Fit;
+use reader_desktop::{js, layers as layers_ui, nav};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
+
+/// Planted in this host, not in the app: a layer moves without the view being told.
+const BUG: &str = "desktop-ui-layer-invalidation";
+const HOST: &str = "desktop-ui";
+/// Steps after the first two opens. Small on purpose: 1000 runs stay inside a few minutes.
+const MAX_STEPS: usize = 20;
+/// The window the app opens at (src/lib.rs's WINDOW).
+const WINDOW: (f32, f32) = (1180.0, 860.0);
+const FRAME: f64 = 1.0 / 60.0;
+
+const MULTI: u8 = 0;
+const FORMS: u8 = 1;
+const LAYERS: u8 = 2;
+const DECK: u8 = 3;
+const NAMES: [&str; 4] = ["multi.pdf", "forms_js.pdf", "layers.pdf", "deck.pdf"];
+const PAGES: [usize; 4] = [5, 2, 1, 3];
+/// The shortest page of each fixture, in points: page moves can only bring a page to the top
+/// when every page is taller than the view.
+const SHORTEST: [f32; 4] = [300.0, 700.0, 500.0, 800.0];
+
+fn name(f: u8) -> &'static str { NAMES[f as usize] }
+fn pages(f: u8) -> usize { PAGES[f as usize] }
+
+// ---- The fixtures ------------------------------------------------------------------------------
+
+/// A PDF assembled from raw object bodies, with its cross-reference table.
+struct Pdf {
+    objs: Vec<Vec<u8>>,
+}
+
+impl Pdf {
+    fn new() -> Pdf {
+        Pdf { objs: Vec::new() }
+    }
+    /// Put a body at object number at (1-based), filling any gaps with null.
+    fn set(&mut self, at: usize, body: impl Into<Vec<u8>>) {
+        while self.objs.len() < at {
+            self.objs.push(b"null".to_vec());
+        }
+        self.objs[at - 1] = body.into();
+    }
+    fn str(&mut self, at: usize, body: impl Into<String>) {
+        self.set(at, body.into().into_bytes());
+    }
+    fn finish(self) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::with_capacity(self.objs.len());
+        for (i, body) in self.objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let x = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", self.objs.len() + 1).as_bytes());
+        for o in offs {
+            out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", self.objs.len() + 1).as_bytes());
+        out
+    }
+}
+
+fn stream(body: &str, extra: &str) -> String {
+    format!("<< {extra} /Length {} >>\nstream\n{body}\nendstream", body.len())
+}
+
+fn page(w: f64, h: f64, font: usize, contents: usize, annots: &[usize]) -> String {
+    let a = if annots.is_empty() { String::new() } else { format!(" /Annots [{}]", annots.iter().map(|r| format!("{r} 0 R")).collect::<Vec<_>>().join(" ")) };
+    format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 {font} 0 R >> >> /Contents {contents} 0 R{a} >>")
+}
+
+fn page_text(words: &str) -> String {
+    format!("0.95 0.96 0.98 rg 0 0 600 800 re f\n0.2 0.3 0.5 rg\nBT /F1 28 Tf 40 700 Td ({words}) Tj ET\n0.8 0.2 0.2 rg 40 80 120 30 re f\n")
+}
+
+fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn action(code: &str) -> String {
+    format!("<< /S /JavaScript /JS ({}) >>", esc(code))
+}
+
+/// Five pages of different sizes, real outlines, an internal GoTo, a named action and a GoToR
+/// link to this same file.
+fn multi_pdf() -> Vec<u8> {
+    let mut p = Pdf::new();
+    p.str(1, "<< /Type /Catalog /Pages 2 0 R /Outlines 14 0 R /Names << /Dests 18 0 R >> /PageMode /UseOutlines >>");
+    p.str(2, "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 >>");
+    let sizes = [(400.0, 500.0), (500.0, 400.0), (350.0, 550.0), (300.0, 300.0), (600.0, 800.0)];
+    for (i, (w, h)) in sizes.iter().enumerate() {
+        let annots: &[usize] = if i == 0 { &[19, 20, 21] } else { &[] };
+        p.str(3 + i, page(*w, *h, 13, 8 + i, annots));
+    }
+    for i in 0..5 {
+        p.str(8 + i, stream(&page_text(&format!("Cover page {}", i + 1)), ""));
+    }
+    p.str(13, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    p.str(14, "<< /Type /Outlines /First 15 0 R /Last 17 0 R /Count 3 >>");
+    p.str(15, "<< /Title (Intro) /Parent 14 0 R /Dest [3 0 R /Fit] /Next 16 0 R >>");
+    p.str(16, "<< /Title (Middle) /Parent 14 0 R /Dest [5 0 R /Fit] /Prev 15 0 R /Next 17 0 R >>");
+    p.str(17, "<< /Title (End) /Parent 14 0 R /Dest [7 0 R /Fit] /Prev 16 0 R >>");
+    p.str(18, "<< /Names [(intro) [3 0 R /Fit] (mid) [5 0 R /XYZ 0 400 0]] >>");
+    // The first page's links: another page in this file, a named action, and the same file by
+    // name (a GoToR: the app opens or goes to it, never silently).
+    p.str(19, "<< /Type /Annot /Subtype /Link /Rect [60 380 320 430] /Border [0 0 0] /Dest [6 0 R /Fit] >>");
+    p.str(20, "<< /Type /Annot /Subtype /Link /Rect [60 320 320 370] /Border [0 0 0] /A << /S /Named /N /NextPage >> >>");
+    p.str(21, "<< /Type /Annot /Subtype /Link /Rect [60 260 320 310] /Border [0 0 0] /A << /S /GoToR /F (multi.pdf) /D [7 0 R /Fit] >> >>");
+    p.finish()
+}
+
+/// A scripted form: qty is validated to 0..100 and total calculates from it; agree is a check
+/// box; Go is a push button whose script opens a dialog.
+fn forms_pdf() -> Vec<u8> {
+    let mut p = Pdf::new();
+    p.str(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 9 0 R 10 0 R 11 0 R 14 0 R] /CO [11 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> /NeedAppearances false >> >>");
+    p.str(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    p.str(3, page(600.0, 700.0, 7, 5, &[8, 9, 10, 11, 14]));
+    p.str(4, page(600.0, 700.0, 7, 6, &[]));
+    p.str(5, stream(&page_text("Order form"), ""));
+    p.str(6, stream("0.1 0.1 0.1 rg BT /Helv 11 Tf 40 600 Td (Quantity) Tj ET", ""));
+    p.str(7, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    let validate = action("AFRange_Validate(true, 0, true, 100);");
+    p.str(8, format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (qty) /V (2) /Rect [40 560 260 594] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) /AA << /V {validate} >> >>"));
+    p.str(9, "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Off /Rect [40 505 62 527] /P 3 0 R /F 4 /AS /Off /AP << /N << /Yes 12 0 R /Off 13 0 R >> >> >>");
+    let alert = action("app.alert(\"Form\", \"Hello from the form\", 2);");
+    p.str(10, format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [40 445 180 478] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) /MK << /CA (Go) >> /AA << /U {alert} >> >>"));
+    let calc = action("event.value = Number(this.getField(\"qty\").value) * 2;");
+    p.str(11, format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (total) /V (4) /Rect [40 620 260 654] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) /AA << /C {calc} >> >>"));
+    let ask = action("app.response(\"Continue?\", \"Form\", \"yes\", false);");
+    p.str(14, format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (ask) /Rect [200 445 340 478] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) /MK << /CA (Ask) >> /AA << /U {ask} >> >>"));
+    p.str(12, stream("0 g 2 2 18 18 re f", "/Type /XObject /Subtype /Form /BBox [0 0 22 22]"));
+    p.str(13, stream("", "/Type /XObject /Subtype /Form /BBox [0 0 22 22]"));
+    p.finish()
+}
+
+/// One sheet of five optional-content groups: Alpha on, Beta off, Locked locked, Round and
+/// Square a radio pair.
+fn layers_pdf() -> Vec<u8> {
+    let mut p = Pdf::new();
+    p.str(1, "<< /Type /Catalog /Pages 2 0 R /OCProperties 20 0 R >>");
+    p.str(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    p.str(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 500] /Resources << /Font << /F1 12 0 R >> /Properties << /A 10 0 R /B 11 0 R /C 12 0 R /D 13 0 R /E 14 0 R >> >> /Contents 5 0 R /Annots [41 0 R] >>");
+    let mut c = String::from("0.98 0.98 0.98 rg 0 0 500 500 re f\n");
+    for (tag, color, x) in [("A", "0.85 0.2 0.2", 20), ("B", "0.2 0.7 0.25", 110), ("C", "0.2 0.3 0.85", 200), ("D", "0.9 0.75 0.1", 290), ("E", "0.55 0.2 0.7", 380)] {
+        c.push_str(&format!("/OC /{tag} BDC {color} rg {x} 340 80 120 re f EMC\n"));
+        c.push_str(&format!("0.1 0.1 0.1 rg BT /F1 16 Tf {x} 300 Td ({tag}) Tj ET\n"));
+    }
+    p.str(5, stream(&c, ""));
+    p.str(12, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    for (i, n) in ["Alpha", "Beta", "Locked", "Round", "Square"].iter().enumerate() {
+        p.str(10 + i, format!("<< /Type /OCG /Name ({n}) >>"));
+    }
+    p.str(20, "<< /OCGs [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R] /D << /BaseState /ON /OFF [11 0 R] /Locked [12 0 R] /RBGroups [[13 0 R 14 0 R]] /Order [ (Layers) [10 0 R [11 0 R] 12 0 R] (Group) [13 0 R 14 0 R] ] /ListMode /AllPages >> >>");
+    // A real link over the whole sheet: the host moves the pointer onto it to have the page's
+    // links read, so a layer change can be checked to throw them away.
+    p.str(41, "<< /Type /Annot /Subtype /Link /Rect [0 0 500 500] /Border [0 0 0] /A << /S /GoTo /D [3 0 R /Fit] >> >>");
+    p.finish()
+}
+
+/// Three pages with transitions and durations; the second carries a 3D annotation.
+fn deck_pdf() -> Vec<u8> {
+    let mut p = Pdf::new();
+    p.str(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    p.str(2, "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>");
+    for i in 0..3 {
+        let trans = match i {
+            0 => " /Trans << /S /Fade /D 0.5 >> /Dur 2",
+            1 => " /Trans << /S /Wipe /D 0.3 /Di 90 >> /Dur 3",
+            _ => " /Trans << /S /Push /D 0.4 /Di 180 >> /Dur 1",
+        };
+        let annots = if i == 1 { " /Annots [10 0 R]" } else { "" };
+        p.str(3 + i, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 9 0 R >> >> /Contents {} 0 R{annots}{trans} >>", 6 + i));
+    }
+    for i in 0..3 {
+        p.str(6 + i, stream(&page_text(&format!("Slide {}", i + 1)), ""));
+    }
+    p.str(9, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    p.str(10, "<< /Type /Annot /Subtype /3D /Rect [100 300 400 600] /P 4 0 R /F 4 /3DD 11 0 R /3DV 0 >>");
+    p.str(11, "<< /Type /3D /Subtype /U3D /Length 0 >>\nstream\n\nendstream");
+    p.finish()
+}
+
+fn write_fixtures(dir: &Path) -> Result<(), Failure> {
+    let all = [(MULTI, multi_pdf()), (FORMS, forms_pdf()), (LAYERS, layers_pdf()), (DECK, deck_pdf())];
+    for (f, bytes) in all {
+        let p = dir.join(name(f));
+        std::fs::write(&p, bytes).map_err(|e| Failure::assert("fixture", format!("{}: {e}", p.display())))?;
+    }
+    Ok(())
+}
+
+// ---- The snapshots the host reads from the app ------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Snap {
+    pub tabs: Vec<TabSnap>,
+    pub viewport: [f32; 2],
+    pub active: usize,
+    pub sidebar: bool,
+    pub panel: String,
+    pub notes: bool,
+    pub closing: Option<String>,
+    pub script: Option<String>,
+    /// The focused form field of the tab in view (tab id, field, widget).
+    pub form_focus: Option<[u64; 3]>,
+    /// The focused form field whatever tab it names (a tab switched or closed under it).
+    pub form_focus_raw: Option<[u64; 3]>,
+    pub form_error: Option<String>,
+    pub popup: bool,
+    pub ui: Option<Ui>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TabSnap {
+    pub id: u64,
+    pub path: String,
+    pub pages: usize,
+    pub current: usize,
+    pub zoom: f32,
+    pub fit: String,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub fields: Vec<FieldSnap>,
+    pub layers: Option<LayerSnap>,
+    pub links_cached: usize,
+    pub outline: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FieldSnap {
+    pub name: String,
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LayerSnap {
+    pub generation: u64,
+    pub is_default: bool,
+    pub rows: Vec<RowSnap>,
+    pub rb: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RowSnap {
+    pub depth: usize,
+    pub label: String,
+    pub id: Option<String>,
+    pub on: bool,
+    pub locked: bool,
+    pub radio: bool,
+    pub default_on: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ui {
+    pub find: Vec<String>,
+    pub a11y: Vec<String>,
+}
+
+fn panel_name(p: Panel) -> String {
+    match p {
+        Panel::Pages => "pages",
+        Panel::Outline => "outline",
+        Panel::Changes => "changes",
+        Panel::Layers => "layers",
+    }
+    .to_string()
+}
+
+fn closing_name(c: Closing) -> String {
+    match c {
+        Closing::Tab(id) => format!("tab:{id}"),
+        Closing::Window => "window".to_string(),
+        Closing::Quit => "quit".to_string(),
+    }
+}
+
+fn kind_name(k: &reader_ops::edit::forms::Kind) -> String {
+    use reader_ops::edit::forms::Kind;
+    match k {
+        Kind::Text { .. } => "text",
+        Kind::Check => "check",
+        Kind::Radio => "radio",
+        Kind::Combo { .. } => "combo",
+        Kind::List { .. } => "list",
+        Kind::PushButton => "button",
+        Kind::Signature => "signature",
+        Kind::Unknown => "unknown",
+    }
+    .to_string()
+}
+
+fn value_text(v: &reader_ops::edit::forms::Value) -> String {
+    use reader_ops::edit::forms::Value;
+    match v {
+        Value::Text(t) => t.clone(),
+        Value::On(Some(s)) => s.clone(),
+        Value::On(None) => String::new(),
+        Value::Choice(c) => c.join(","),
+    }
+}
+
+fn layer_snap(doc: &Document) -> Option<LayerSnap> {
+    let snap = doc.layer_snapshot()?;
+    let groups = &snap.catalog.groups;
+    let at: BTreeMap<String, usize> = groups.iter().enumerate().map(|(i, g)| (g.id.to_string(), i)).collect();
+    let rows = snap
+        .flatten()
+        .into_iter()
+        .map(|r| match r.kind {
+            FlatLayerKind::Label(label) => RowSnap { depth: r.depth, label, ..RowSnap::default() },
+            FlatLayerKind::Group(id) => {
+                let g = &groups[at[&id.to_string()]];
+                RowSnap { depth: r.depth, label: g.name.clone(), id: Some(id.to_string()), on: snap.is_visible(id), locked: g.locked, radio: !g.radio_groups.is_empty(), default_on: g.default_visible }
+            }
+        })
+        .collect();
+    let rb = snap.catalog.rb_groups.iter().map(|g| g.iter().map(|id| id.to_string()).collect()).collect();
+    Some(LayerSnap { generation: snap.generation, is_default: snap.is_default, rows, rb })
+}
+
+fn tab_snap(s: &App, t: &reader_desktop::tab::Tab) -> TabSnap {
+    let pages = t.doc.as_ref().map_or(0, |d| d.page_count());
+    let current = if t.view.layout.is_empty() { 0 } else { t.view.current_page(s.viewport) };
+    let (can_undo, can_redo) = t.edit.editor.as_ref().map_or((false, false), |e| (e.doc.can_undo(), e.doc.can_redo()));
+    TabSnap {
+        id: t.id,
+        path: t.path.to_string_lossy().into_owned(),
+        pages,
+        current,
+        zoom: t.view.zoom(),
+        fit: t.view.fit.as_str().to_string(),
+        dirty: t.edit.dirty(),
+        can_undo,
+        can_redo,
+        fields: t.edit.fields.iter().map(|f| FieldSnap { name: f.name.clone(), kind: kind_name(&f.kind), value: value_text(&f.value) }).collect(),
+        layers: t.doc.as_ref().and_then(layer_snap),
+        links_cached: t.view.nav.links_cached(),
+        outline: t.outline.len(),
+    }
+}
+
+fn snap(rt: &Runtime<App>) -> Snap {
+    let s = &rt.state;
+    Snap {
+        tabs: s.tabs.iter().map(|t| tab_snap(s, t)).collect(),
+        viewport: s.viewport,
+        active: s.active,
+        sidebar: s.sidebar,
+        panel: panel_name(s.edit.panel),
+        notes: s.edit.nt.open,
+        closing: s.edit.closing.map(closing_name),
+        script: js::waiting(s).map(str::to_string),
+        form_focus: s.edit.fm.focus.filter(|f| s.tabs.get(s.active).is_some_and(|t| t.id == f.0)).map(|f| [f.0, f.1 as u64, f.2 as u64]),
+        form_focus_raw: s.edit.fm.focus.map(|f| [f.0, f.1 as u64, f.2 as u64]),
+        form_error: s.tab().and_then(|t| t.js.error.as_ref()).map(|e| format!("{}: {}", e.field, e.words)),
+        popup: s.popup.is_some() || s.own_menu.is_some() || s.custom.menu.is_some(),
+        ui: None,
+    }
+}
+
+const UI_KEYS: [&str; 15] = ["tabs", "toolbar", "document", "thumbs", "outline", "layers", "notes", "notes-head", "l0", "l1", "l2", "l3", "l4", "app-menu", "layers-reset"];
+
+fn collect_keys(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(Value::String(k)) = map.get("key") {
+                out.push(k.clone());
+            }
+            for (_, x) in map {
+                collect_keys(x, out);
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                collect_keys(x, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ui(rt: &Runtime<App>) -> Ui {
+    let find = UI_KEYS.iter().filter(|k| rt.find(k).is_some()).map(|k| k.to_string()).collect();
+    let mut a11y = Vec::new();
+    collect_keys(&rt.accessibility_json(), &mut a11y);
+    a11y.sort();
+    a11y.dedup();
+    Ui { find, a11y }
+}
+
+// ---- The app on its own thread -----------------------------------------------------------------
+
+type Rt = Runtime<App>;
+type Job = Box<dyn FnOnce(&mut Rt) -> Result<Snap, String> + Send>;
+
+enum Cmd {
+    Run(Job, Sender<Result<Snap, String>>),
+    Close(Sender<()>),
+}
+
+/// A live app: its Runtime on a thread of its own (a Runtime is not Send), reached by channel.
+pub struct Desktop {
+    tx: Sender<Cmd>,
+    join: Option<std::thread::JoinHandle<()>>,
+    dir: PathBuf,
+}
+
+impl Desktop {
+    fn start(dir: PathBuf) -> Result<Desktop, Failure> {
+        let (tx, rx) = channel();
+        let (ready, built) = channel();
+        let owner_dir = dir.clone();
+        let join = std::thread::Builder::new()
+            .name("desktop-ui".into())
+            .spawn(move || owner(owner_dir, rx, ready))
+            .map_err(|e| Failure::assert("desktop-ui/thread", e.to_string()))?;
+        built.recv().map_err(|_| Failure::assert("desktop-ui/open", "the app's thread stopped while starting"))??;
+        Ok(Desktop { tx, join: Some(join), dir })
+    }
+
+    fn run<F>(&self, f: F) -> Result<Snap, String>
+    where
+        F: FnOnce(&mut Rt) -> Result<Snap, String> + Send + 'static,
+    {
+        let (out, reply) = channel();
+        self.tx.send(Cmd::Run(Box::new(f), out)).map_err(|_| "the app's thread is gone".to_string())?;
+        reply.recv().map_err(|_| "the app's thread stopped".to_string())?
+    }
+
+    fn close(&mut self) {
+        if let Some(join) = self.join.take() {
+            let (out, ack) = channel();
+            let _ = self.tx.send(Cmd::Close(out));
+            let _ = ack.recv();
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "a panic in the app".to_string()
+    }
+}
+
+fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
+    // Rune's folders (config, data, cache, state, logs) under this trial's own root, and pages on
+    // the CPU. Both are read by the app while it starts, on this thread.
+    // SAFETY: tear runs one trial at a time in this process, and this thread is it.
+    unsafe {
+        std::env::set_var("RUNE_DIRS_ROOT", dir.join("dirs"));
+        std::env::set_var("READER_GPU", "0");
+    }
+    reader_desktop::init_headless_process();
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let app = reader_desktop::build_headless_app(WINDOW);
+        let mut rt = app.headless_runtime(WINDOW, Env::new(false, 1.0));
+        rt.frame(FRAME);
+        rt
+    }));
+    let mut rt = match built {
+        Ok(rt) => rt,
+        Err(payload) => {
+            let _ = ready.send(Err(Failure::assert("desktop-ui/start", panic_text(payload))));
+            return;
+        }
+    };
+    if ready.send(Ok(())).is_err() {
+        return;
+    }
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            Cmd::Run(job, out) => {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut rt))).unwrap_or_else(|p| Err(panic_text(p)));
+                let _ = out.send(result);
+            }
+            Cmd::Close(out) => {
+                drop(rt);
+                let _ = out.send(());
+                return;
+            }
+        }
+    }
+}
+
+// ---- Actions ----------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Open { fixture: u8 },
+    Activate { index: u8 },
+    ClickTab { index: u8 },
+    Close { index: u8 },
+    Closing { dont_save: bool },
+    Zoom { up: bool },
+    Fit { page: bool },
+    Wheel { dy: f32 },
+    Scroll { dy: f32 },
+    GoTo { page: u8 },
+    /// Next, previous, first, last: the document's keys.
+    Page { which: u8 },
+    /// A jump through nav (a link or an outline entry): where the view was is kept for Back.
+    Jump { page: u8 },
+    /// A click on one of multi.pdf's first page real links: 0 the internal /GoTo to page 4,
+    /// 1 the /Named /NextPage, 2 the /GoToR to this same file.
+    ClickLink { kind: u8 },
+    Back,
+    Forward,
+    Sidebar,
+    Panel { panel: u8 },
+    Notes,
+    Layer { row: u8 },
+    LayersReset,
+    Field { name: String },
+    Type { text: String },
+    Commit,
+    Check,
+    Undo,
+    Redo,
+    Trigger,
+    Ask,
+    ScriptOk,
+    ScriptCancel,
+    Ui,
+    Escape,
+}
+
+fn settle(rt: &mut Rt) {
+    // App methods called straight on the state (a tab opened, a panel shown, a fit) don't go
+    // through a Rune handler, so the runtime hasn't seen the change: tell it before the frame.
+    rt.invalidate();
+    for _ in 0..3 {
+        rt.frame(FRAME);
+    }
+}
+
+fn key(rt: &mut Rt, k: Key, mods: Mods) {
+    rt.key(KeyEvent { key: k, mods });
+    rt.frame(FRAME);
+}
+
+/// The platform's primary shortcut modifier (⌘ on macOS, Ctrl elsewhere): the same chords
+/// apps/desktop/src/commands.rs offers, so these keys are the app's on every platform.
+fn primary_mod() -> Mods {
+    #[cfg(target_os = "macos")]
+    {
+        Mods { cmd: true, ..Mods::default() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Mods { ctrl: true, ..Mods::default() }
+    }
+}
+
+fn mod_key(rt: &mut Rt, ch: char) {
+    key(rt, Key::Text(ch.to_string()), primary_mod());
+}
+
+fn field_index(app: &App, name: &str) -> Option<usize> {
+    app.tab()?.edit.fields.iter().position(|f| f.name == name)
+}
+
+/// The view point at the middle of multi.pdf's first page link of `kind` (0 /GoTo, 1 /Named,
+/// 2 /GoToR), with the page laid out and scrolled to the top as the click leaves it.
+fn link_point(rt: &Rt, kind: u8) -> Result<(f32, f32), String> {
+    let tab = rt.state.tab().ok_or("no tab")?;
+    let doc = tab.doc.clone().ok_or("no document")?;
+    let wanted = |t: &reader_core::LinkTarget| match kind {
+        0 => matches!(t, reader_core::LinkTarget::Page { .. }),
+        1 => matches!(t, reader_core::LinkTarget::Named(_)),
+        _ => matches!(t, reader_core::LinkTarget::GoToR { .. }),
+    };
+    let r = doc.links(0).into_iter().find(|l| wanted(&l.target)).ok_or("the first page has no such link")?.rect;
+    let (cx, cy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let l = &tab.view.layout;
+    if l.is_empty() {
+        return Err("the first page is not laid out".into());
+    }
+    let p = l.to_view(0, reader_core::Point::new(cx, cy));
+    Ok((p.x - tab.view.scroll[0], p.y - tab.view.scroll[1]))
+}
+
+/// Move the pointer over the sheet's link, so the page's links are read and cached: a layer
+/// change must throw them away.
+fn prime_links(rt: &mut Rt) -> Result<usize, String> {
+    let (x, y) = rt.find("page-0").ok_or("the sheet's page is not presented")?;
+    // A wheel's short hover hold is for a view still coasting; this one is at rest.
+    if let Some(t) = rt.state.tab_mut() {
+        t.view.wheel_at = None;
+    }
+    rt.pointer_move(x, y);
+    rt.frame(FRAME);
+    Ok(rt.state.tab().map_or(0, |t| t.view.nav.links_cached()))
+}
+
+fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<Snap, String> {
+    match action {
+        Action::Open { fixture } => {
+            rt.state.open_path(dir.join(name(*fixture)));
+            settle(rt);
+        }
+        Action::Activate { index } => {
+            rt.state.activate(*index as usize);
+            settle(rt);
+        }
+        Action::ClickTab { index } => {
+            let id = rt.state.tabs.get(*index as usize).ok_or("no such tab")?.id;
+            rt.try_click(&format!("t-{id}")).map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::Close { index } => {
+            rt.state.close_tab(*index as usize);
+            settle(rt);
+        }
+        Action::Closing { dont_save } => {
+            let key = if *dont_save { "dont-save" } else { "cancel" };
+            rt.try_click(key).map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::Zoom { up } => {
+            mod_key(rt, if *up { '+' } else { '-' });
+            settle(rt);
+        }
+        Action::Fit { page } => {
+            rt.state.fit(if *page { Fit::Page } else { Fit::Width });
+            settle(rt);
+        }
+        Action::Wheel { dy } => {
+            rt.wheel(600.0, 430.0, *dy);
+            rt.wheel_ended();
+            settle(rt);
+        }
+        Action::Scroll { dy } => {
+            rt.state.scroll_by(0.0, *dy);
+            settle(rt);
+        }
+        Action::GoTo { page } => {
+            rt.state.go_to_page(*page as usize, None);
+            settle(rt);
+        }
+        Action::Page { which } => {
+            // The document's page keys differ by platform (commands.rs): alt+up and alt+down
+            // with Home and End on macOS, Ctrl+Page Up and Down with Ctrl+Home and End elsewhere.
+            #[cfg(target_os = "macos")]
+            match *which {
+                0 => key(rt, Key::Down, Mods { alt: true, ..Mods::default() }),
+                1 => key(rt, Key::Up, Mods { alt: true, ..Mods::default() }),
+                2 => key(rt, Key::Home, Mods::default()),
+                _ => key(rt, Key::End, Mods::default()),
+            }
+            #[cfg(not(target_os = "macos"))]
+            match *which {
+                0 => key(rt, Key::PageDown, primary_mod()),
+                1 => key(rt, Key::PageUp, primary_mod()),
+                2 => key(rt, Key::Home, primary_mod()),
+                _ => key(rt, Key::End, primary_mod()),
+            }
+            settle(rt);
+        }
+        Action::Jump { page } => {
+            let page = *page as usize;
+            nav::jump(&mut rt.state, |s| s.go_to_page(page, None));
+            settle(rt);
+        }
+        Action::ClickLink { kind } => {
+            rt.state.fit(Fit::Width);
+            rt.state.go_to_page(0, None);
+            settle(rt);
+            let (x, y) = link_point(rt, *kind)?;
+            let followed = nav::follow(&mut rt.state, x, y);
+            if *kind == 0 && !followed {
+                return Err("the /GoTo link was not followed".into());
+            }
+            settle(rt);
+        }
+        Action::Back => {
+            nav::back(&mut rt.state);
+            settle(rt);
+        }
+        Action::Forward => {
+            nav::forward(&mut rt.state);
+            settle(rt);
+        }
+        Action::Sidebar => {
+            // Its key: the same toggle the toolbar's button and View menu use (cmd+alt+1 on
+            // macOS, F4 on Windows, F9 elsewhere).
+            #[cfg(target_os = "macos")]
+            key(rt, Key::Text("1".into()), Mods { cmd: true, alt: true, ..Mods::default() });
+            #[cfg(windows)]
+            key(rt, Key::Function(4), Mods::default());
+            #[cfg(all(unix, not(target_os = "macos")))]
+            key(rt, Key::Function(9), Mods::default());
+            settle(rt);
+        }
+        Action::Panel { panel } => {
+            let p = match panel {
+                0 => Panel::Pages,
+                1 => Panel::Outline,
+                _ => Panel::Layers,
+            };
+            edit::show_panel(&mut rt.state, p);
+            settle(rt);
+        }
+        Action::Notes => {
+            edit::notes::toggle(&mut rt.state);
+            settle(rt);
+        }
+        Action::Layer { row } => {
+            let row = *row as usize;
+            // The link the layer change must invalidate is only on screen at the sheet's top
+            // left; bring it back before reading it.
+            rt.state.fit(Fit::Width);
+            rt.state.go_to_page(0, None);
+            settle(rt);
+            if prime_links(rt)? == 0 {
+                return Err("the sheet's link was not read from the pointer".into());
+            }
+            if bug == Some(BUG) {
+                // The planted fault: the document's state moves, the view is never told.
+                let tab = rt.state.tab().ok_or("no tab")?;
+                let doc = tab.doc.clone().ok_or("no document")?;
+                let id = match tab.layers_ui.rows.get(row).map(|r| &r.kind) {
+                    Some(FlatLayerKind::Group(id)) => *id,
+                    _ => return Err("the row is not a group".into()),
+                };
+                let visible = doc.layer_snapshot().is_some_and(|s| s.is_visible(id));
+                let _ = doc.set_layer_visible(id, !visible);
+            } else {
+                layers_ui::toggle(&mut rt.state, row);
+            }
+            settle(rt);
+        }
+        Action::LayersReset => {
+            rt.state.fit(Fit::Width);
+            rt.state.go_to_page(0, None);
+            settle(rt);
+            if prime_links(rt)? == 0 {
+                return Err("the sheet's link was not read from the pointer".into());
+            }
+            layers_ui::reset(&mut rt.state);
+            settle(rt);
+        }
+        Action::Field { name } => {
+            // The fields are on the form's first page, laid out to fit the window: bring both
+            // back before clicking one.
+            rt.state.fit(Fit::Width);
+            rt.state.go_to_page(0, None);
+            settle(rt);
+            let fi = field_index(&rt.state, name).ok_or("no such field")?;
+            rt.try_click(&format!("form-{fi}-0")).map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::Type { text } => {
+            for ch in text.chars() {
+                rt.key(KeyEvent { key: Key::Text(ch.to_string()), mods: Mods::default() });
+            }
+            settle(rt);
+        }
+        Action::Commit => {
+            let _ = edit::forms::commit(&mut rt.state);
+            settle(rt);
+        }
+        Action::Check => {
+            rt.state.fit(Fit::Width);
+            rt.state.go_to_page(0, None);
+            settle(rt);
+            let fi = field_index(&rt.state, "agree").ok_or("no agree field")?;
+            rt.try_click(&format!("form-{fi}-0")).map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::Undo => {
+            mod_key(rt, 'z');
+            settle(rt);
+        }
+        Action::Redo => {
+            // mod+shift+z on macOS; off it a second chord to Ctrl+Y (commands.rs offers both).
+            let mut m = primary_mod();
+            m.shift = true;
+            key(rt, Key::Text("z".into()), m);
+            settle(rt);
+        }
+        Action::Trigger => {
+            rt.state.fit(Fit::Width);
+            rt.state.go_to_page(0, None);
+            settle(rt);
+            let fi = field_index(&rt.state, "go").ok_or("no go button")?;
+            rt.try_click(&format!("form-{fi}-0")).map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::Ask => {
+            rt.state.fit(Fit::Width);
+            rt.state.go_to_page(0, None);
+            settle(rt);
+            let fi = field_index(&rt.state, "ask").ok_or("no ask button")?;
+            rt.try_click(&format!("form-{fi}-0")).map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::ScriptOk => {
+            rt.try_click("script-ok").map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::ScriptCancel => {
+            rt.try_click("script-cancel").map_err(|e| e.to_string())?;
+            settle(rt);
+        }
+        Action::Ui => {
+            rt.frame(FRAME);
+        }
+        Action::Escape => {
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            settle(rt);
+        }
+    }
+    let mut out = snap(rt);
+    if matches!(action, Action::Ui) {
+        out.ui = Some(ui(rt));
+    }
+    Ok(out)
+}
+
+// ---- The reference model ----------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Model {
+    pub booted: bool,
+    pub next_id: u64,
+    pub tabs: Vec<TabM>,
+    pub active: usize,
+    pub sidebar: bool,
+    pub panel: String,
+    pub notes: bool,
+    pub closing: Option<String>,
+    pub script: Option<String>,
+    /// Script dialogs this trial opened: the app pauses a script that asks more than three times
+    /// in five seconds, and a trial is far shorter than that.
+    pub script_count: u8,
+    pub form_focus: Option<[u64; 3]>,
+    pub error: bool,
+    pub values: BTreeMap<String, String>,
+    pub undo: Vec<BTreeMap<String, String>>,
+    pub redo: Vec<BTreeMap<String, String>>,
+    pub typing: String,
+    pub fresh: bool,
+    pub layers: Option<LayerM>,
+    pub link_expect: Option<usize>,
+    pub page_expect: Option<usize>,
+    pub zoom_dir: i8,
+    pub fit_expect: Option<String>,
+    pub steps: u32,
+    pub last: Snap,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TabM {
+    pub id: u64,
+    pub path: String,
+    pub pages: usize,
+    pub back: Vec<usize>,
+    pub forward: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LayerM {
+    pub generation: u64,
+    pub is_default: bool,
+    pub rows: Vec<RowSnap>,
+    pub rb: Vec<Vec<String>>,
+}
+
+impl LayerM {
+    fn from(s: &LayerSnap) -> LayerM {
+        LayerM { generation: s.generation, is_default: s.is_default, rows: s.rows.clone(), rb: s.rb.clone() }
+    }
+
+    fn rb_of(&self, id: &str) -> Option<&Vec<String>> {
+        self.rb.iter().find(|g| g.iter().any(|x| x == id))
+    }
+
+    /// The state after turning row r's eye: on or off, with a radio group's siblings off as it
+    /// comes on; a locked row and a heading don't move.
+    fn toggle(&mut self, r: usize) -> bool {
+        let Some(row) = self.rows.get(r).cloned() else { return false };
+        let (Some(id), false) = (row.id.clone(), row.locked) else { return false };
+        let on = !row.on;
+        let group = self.rb_of(&id).cloned();
+        for x in &mut self.rows {
+            if x.id.as_deref() == Some(id.as_str()) {
+                x.on = on;
+            } else if on && let (Some(other), Some(group)) = (x.id.clone(), &group) && group.contains(&other) {
+                x.on = false;
+            }
+        }
+        self.generation += 1;
+        self.is_default = self.rows.iter().filter(|r| r.id.is_some()).all(|r| r.on == r.default_on);
+        true
+    }
+
+    fn reset(&mut self) -> bool {
+        if self.is_default {
+            return false;
+        }
+        for r in &mut self.rows {
+            r.on = r.default_on;
+        }
+        self.generation += 1;
+        self.is_default = true;
+        true
+    }
+}
+
+fn fixture_of(path: &str) -> Option<u8> {
+    (0..4).find(|&f| path.ends_with(name(f)))
+}
+
+fn form_values(s: &TabSnap) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for f in &s.fields {
+        if f.kind == "text" || f.kind == "check" || f.kind == "radio" {
+            out.insert(f.name.clone(), f.value.clone());
+        }
+    }
+    out
+}
+
+fn same_number(a: &str, b: &str) -> bool {
+    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+        (Ok(x), Ok(y)) => (x - y).abs() < 1e-9,
+        _ => a == b,
+    }
+}
+
+fn same_values(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> bool {
+    a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same_number(v, w) || v == w))
+}
+
+impl Model {
+    fn active_tab(&self) -> Option<&TabM> {
+        self.tabs.get(self.active)
+    }
+
+    fn active_fixture(&self) -> Option<u8> {
+        self.active_tab().and_then(|t| fixture_of(&t.path))
+    }
+
+    fn current_page(&self) -> usize {
+        self.last.tabs.get(self.active).map_or(0, |t| t.current)
+    }
+
+    fn forms_dirty(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    fn record(&mut self, next: BTreeMap<String, String>) {
+        self.undo.push(std::mem::replace(&mut self.values, next));
+        self.redo.clear();
+    }
+
+    fn undo(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.values, prev));
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.values, next));
+        }
+    }
+}
+
+// ---- The test ---------------------------------------------------------------------------------
+
+pub struct DesktopUi;
+
+fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
+    m.page_expect = None;
+    m.zoom_dir = 0;
+    m.fit_expect = None;
+    m.link_expect = None;
+    match a {
+        Action::Open { fixture } => {
+            let f = *fixture;
+            if f > DECK {
+                return Err(Failure::assert("open", "no such fixture"));
+            }
+            if let Some(i) = m.tabs.iter().position(|t| t.path.ends_with(name(f))) {
+                m.active = i;
+                return Ok(());
+            }
+            let id = m.next_id;
+            m.next_id += 1;
+            m.tabs.push(TabM { id, path: name(f).to_string(), pages: pages(f), ..TabM::default() });
+            m.active = m.tabs.len() - 1;
+            if f == FORMS && m.values.is_empty() {
+                m.values.insert("qty".into(), "2".into());
+                m.values.insert("agree".into(), String::new());
+                m.values.insert("total".into(), "4".into());
+            }
+        }
+        Action::Activate { index } | Action::ClickTab { index } => m.active = *index as usize,
+        Action::Close { index } => {
+            let i = *index as usize;
+            if i >= m.tabs.len() {
+                return Err(Failure::assert("close", "no such tab"));
+            }
+            let dirty = fixture_of(&m.tabs[i].path) == Some(FORMS) && m.forms_dirty();
+            if dirty {
+                m.closing = Some(format!("tab:{}", m.tabs[i].id));
+                m.active = i;
+                // The question takes focus: the field leaves, and its edit goes with it.
+                m.form_focus = None;
+                m.error = false;
+                m.typing.clear();
+            } else {
+                remove_tab(m, i);
+            }
+        }
+        Action::Closing { dont_save } => {
+            let Some(c) = m.closing.take() else { return Err(Failure::assert("closing", "no question is open")) };
+            if *dont_save {
+                let id: u64 = c.strip_prefix("tab:").and_then(|s| s.parse().ok()).ok_or_else(|| Failure::assert("closing", "not a tab's question"))?;
+                let i = m.tabs.iter().position(|t| t.id == id).ok_or_else(|| Failure::assert("closing", "no such tab"))?;
+                remove_tab(m, i);
+            }
+        }
+        Action::Sidebar => m.sidebar = !m.sidebar,
+        Action::Panel { panel } => {
+            m.sidebar = true;
+            m.panel = match *panel {
+                0 => "pages",
+                1 => "outline",
+                _ => "layers",
+            }
+            .into();
+        }
+        Action::Notes => m.notes = !m.notes,
+        Action::Layer { row } => {
+            let row = *row as usize;
+            let Some(l) = m.layers.as_mut() else { return Err(Failure::assert("layer", "no layers read")) };
+            let changed = l.toggle(row);
+            // The host lays the sheet's top left out and reads its one link first.
+            m.link_expect = Some(if changed { 0 } else { 1 });
+            m.fit_expect = Some("width".into());
+            m.page_expect = Some(0);
+        }
+        Action::LayersReset => {
+            let Some(l) = m.layers.as_mut() else { return Err(Failure::assert("layers", "no layers read")) };
+            let changed = l.reset();
+            m.link_expect = Some(if changed { 0 } else { 1 });
+            m.fit_expect = Some("width".into());
+            m.page_expect = Some(0);
+        }
+        Action::Field { name } => {
+            let id = m.active_tab().ok_or_else(|| Failure::assert("field", "no tab"))?.id;
+            let fi = m.last.tabs.get(m.active).and_then(|t| t.fields.iter().position(|f| &f.name == name)).ok_or_else(|| Failure::assert("field", "no such field"))?;
+            m.form_focus = Some([id, fi as u64, 0]);
+            m.typing = m.values.get(name).cloned().unwrap_or_default();
+            m.fresh = true;
+            m.error = false;
+            m.page_expect = Some(0);
+            m.fit_expect = Some("width".into());
+        }
+        Action::Type { text } => {
+            if m.form_focus.is_none() {
+                return Err(Failure::assert("type", "no field is focused"));
+            }
+            if m.fresh {
+                m.typing = text.clone();
+                m.fresh = false;
+            } else {
+                m.typing.push_str(text);
+            }
+        }
+        Action::Commit => {
+            if m.form_focus.is_none() {
+                return Err(Failure::assert("commit", "no field is focused"));
+            }
+            let n: f64 = m.typing.trim().parse().unwrap_or(f64::NAN);
+            if n.is_finite() && (0.0..=100.0).contains(&n) {
+                if m.values.get("qty").cloned().unwrap_or_default() != m.typing {
+                    let mut next = m.values.clone();
+                    next.insert("qty".into(), m.typing.clone());
+                    next.insert("total".into(), format!("{}", n * 2.0));
+                    m.record(next);
+                }
+                m.error = false;
+            } else {
+                m.error = true;
+            }
+        }
+        Action::Check => {
+            let id = m.active_tab().ok_or_else(|| Failure::assert("check", "no tab"))?.id;
+            let fi = m.last.tabs.get(m.active).and_then(|t| t.fields.iter().position(|f| f.name == "agree")).ok_or_else(|| Failure::assert("check", "no agree field"))?;
+            let mut next = m.values.clone();
+            let on = next.get("agree").map(|v| v == "Yes").unwrap_or(false);
+            next.insert("agree".into(), if on { String::new() } else { "Yes".into() });
+            m.record(next);
+            m.form_focus = Some([id, fi as u64, 0]);
+            m.error = false;
+            m.page_expect = Some(0);
+            m.fit_expect = Some("width".into());
+        }
+        Action::Undo => m.undo(),
+        Action::Redo => m.redo(),
+        Action::Trigger => {
+            m.script_count += 1;
+            m.script = Some("alert".into());
+            m.page_expect = Some(0);
+            m.fit_expect = Some("width".into());
+        }
+        Action::Ask => {
+            m.script_count += 1;
+            m.script = Some("response".into());
+            m.page_expect = Some(0);
+            m.fit_expect = Some("width".into());
+        }
+        Action::ScriptOk | Action::ScriptCancel => m.script = None,
+        Action::Escape => {
+            if m.closing.is_some() {
+                m.closing = None;
+            } else if m.script.is_some() {
+                m.script = None;
+            } else if m.form_focus.take().is_some() {
+                m.error = false;
+                m.typing.clear();
+            }
+        }
+        Action::GoTo { page } => {
+            let p = *page as usize;
+            let n = m.active_tab().map_or(0, |t| t.pages);
+            if p >= n {
+                return Err(Failure::assert("goto", "no such page"));
+            }
+            m.page_expect = Some(p);
+        }
+        Action::Page { which } => {
+            let n = m.active_tab().map_or(0, |t| t.pages);
+            let now = m.current_page();
+            let p = match *which {
+                0 => (now + 1).min(n.saturating_sub(1)),
+                1 => now.saturating_sub(1),
+                2 => 0,
+                _ => n.saturating_sub(1),
+            };
+            m.page_expect = Some(p);
+        }
+        Action::Jump { page } => {
+            let p = *page as usize;
+            if p >= m.active_tab().map_or(0, |t| t.pages) {
+                return Err(Failure::assert("jump", "no such page"));
+            }
+            let now = m.current_page();
+            let t = m.tabs.get_mut(m.active).ok_or_else(|| Failure::assert("jump", "no tab"))?;
+            // nav::jump keeps a place only when the view moved.
+            if p != now {
+                t.back.push(now);
+                t.forward.clear();
+            }
+            m.page_expect = Some(p);
+        }
+        Action::ClickLink { kind } => {
+            if m.active_fixture() != Some(MULTI) {
+                return Err(Failure::assert("link", "only multi.pdf carries these links"));
+            }
+            m.fit_expect = Some("width".into());
+            match kind {
+                0 => {
+                    // The click fits the page's width and puts page 0 at the top before the
+                    // link: the /GoTo leaves that place for Back.
+                    let t = m.tabs.get_mut(m.active).ok_or_else(|| Failure::assert("link", "no tab"))?;
+                    t.back.push(0);
+                    t.forward.clear();
+                    m.page_expect = Some(3);
+                }
+                // A /Named action and a /GoToR are read but not yet acted on: the page stays.
+                _ => m.page_expect = Some(0),
+            }
+        }
+        Action::Back => {
+            let now = m.current_page();
+            let t = m.tabs.get_mut(m.active).ok_or_else(|| Failure::assert("back", "no tab"))?;
+            let Some(p) = t.back.pop() else { return Err(Failure::assert("back", "no place to go back to")) };
+            t.forward.push(now);
+            m.page_expect = Some(p);
+        }
+        Action::Forward => {
+            let now = m.current_page();
+            let t = m.tabs.get_mut(m.active).ok_or_else(|| Failure::assert("forward", "no tab"))?;
+            let Some(p) = t.forward.pop() else { return Err(Failure::assert("forward", "no place to go forward to")) };
+            t.back.push(now);
+            m.page_expect = Some(p);
+        }
+        Action::Zoom { up } => m.zoom_dir = if *up { 1 } else { -1 },
+        Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
+        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui => {}
+    }
+    // The Layers panel is only for a document with layers: the app gives it up for Pages when
+    // another tab is in view (layers::poll).
+    if m.panel == "layers" && m.active_fixture() != Some(LAYERS) {
+        m.panel = "pages".into();
+    }
+    Ok(())
+}
+
+fn remove_tab(m: &mut Model, i: usize) {
+    let forms = fixture_of(&m.tabs[i].path) == Some(FORMS);
+    m.tabs.remove(i);
+    if m.active >= m.tabs.len() {
+        m.active = m.tabs.len().saturating_sub(1);
+    } else if i < m.active {
+        m.active -= 1;
+    }
+    if forms {
+        m.values.clear();
+        m.undo.clear();
+        m.redo.clear();
+        m.form_focus = None;
+        m.error = false;
+        m.typing.clear();
+    }
+    if m.tabs.iter().all(|t| fixture_of(&t.path) != Some(LAYERS)) {
+        m.layers = None;
+    }
+}
+
+fn tab_of<'a>(_m: &Model, s: &'a Snap, f: u8) -> Option<&'a TabSnap> {
+    s.tabs.iter().find(|t| fixture_of(&t.path) == Some(f))
+}
+
+fn unfold(v: &[String]) -> String {
+    v.join(", ")
+}
+
+fn fail(name: &str, msg: impl std::fmt::Display) -> Failure {
+    Failure::assert(name, msg.to_string())
+}
+
+fn verify_state(m: &Model, s: &Snap) -> Result<(), Failure> {
+    if m.tabs.is_empty() {
+        if s.active != 0 {
+            return Err(fail("state/active", format!("active {} with no tabs", s.active)));
+        }
+    } else if s.active >= s.tabs.len() {
+        return Err(fail("state/active", format!("active {} of {}", s.active, s.tabs.len())));
+    }
+    if s.tabs.len() != m.tabs.len() {
+        return Err(fail("state/tabs", format!("{} tabs, the model has {}", s.tabs.len(), m.tabs.len())));
+    }
+    for (got, want) in s.tabs.iter().zip(&m.tabs) {
+        if got.id != want.id || !got.path.ends_with(&want.path) {
+            return Err(fail("state/tabs", format!("{}, the model has {} {}", got.path, want.id, want.path)));
+        }
+        if got.pages != want.pages {
+            return Err(fail("state/pages", format!("{} has {} pages, the model {}", want.path, got.pages, want.pages)));
+        }
+        if got.pages == 0 {
+            return Err(fail("state/pages", format!("{} opened with no pages", want.path)));
+        }
+        if got.current >= got.pages {
+            return Err(fail("state/page", format!("{} at page {} of {}", want.path, got.current, got.pages)));
+        }
+        if !got.zoom.is_finite() || got.zoom <= 0.0 {
+            return Err(fail("state/zoom", format!("{} zoom {}", want.path, got.zoom)));
+        }
+        let dirty = want.path.ends_with(name(FORMS)) && m.forms_dirty();
+        if got.dirty != dirty {
+            return Err(fail("state/dirty", format!("{} dirty {}, the model says {dirty}", want.path, got.dirty)));
+        }
+    }
+    if m.active != s.active {
+        return Err(fail("state/active", format!("active {}, the model {}", s.active, m.active)));
+    }
+    if s.sidebar != m.sidebar || s.panel != m.panel || s.notes != m.notes {
+        return Err(fail("state/panels", format!("sidebar {} {} notes {}, the model {} {} {}", s.sidebar, s.panel, s.notes, m.sidebar, m.panel, m.notes)));
+    }
+    if s.closing != m.closing {
+        return Err(fail("state/closing", format!("{:?}, the model {:?}", s.closing, m.closing)));
+    }
+    if s.script != m.script {
+        return Err(fail("state/script", format!("{:?}, the model {:?}", s.script, m.script)));
+    }
+    if s.form_focus != m.form_focus {
+        return Err(fail("state/focus", format!("{:?}, the model {:?}", s.form_focus, m.form_focus)));
+    }
+    if let Some([id, _, _]) = s.form_focus_raw
+        && !s.tabs.iter().any(|t| t.id == id)
+    {
+        return Err(fail("state/focus", format!("focus left on tab {id}, which is not open")));
+    }
+    if s.form_error.is_some() != m.error {
+        return Err(fail("state/form-error", format!("{:?}, the model says {}", s.form_error, m.error)));
+    }
+    if let Some(t) = tab_of(m, s, FORMS) {
+        let got = form_values(t);
+        if !same_values(&got, &m.values) {
+            return Err(fail("state/values", format!("{:?}, the model {:?}", got, m.values)));
+        }
+        if t.can_undo != !m.undo.is_empty() || t.can_redo != !m.redo.is_empty() {
+            return Err(fail("state/history", format!("undo {} redo {}, the model {} {}", t.can_undo, t.can_redo, !m.undo.is_empty(), !m.redo.is_empty())));
+        }
+    }
+    if let Some(l) = &m.layers
+        && let Some(t) = tab_of(m, s, LAYERS)
+        && let Some(got) = &t.layers
+        && (got.generation != l.generation || got.is_default != l.is_default || got.rows != l.rows)
+    {
+        return Err(fail("state/layers", format!("generation {} default {} rows [{}], the model {} {} [{}]", got.generation, got.is_default, got.rows.iter().map(|r| format!("{}={}", r.label, r.on)).collect::<Vec<_>>().join(" "), l.generation, l.is_default, l.rows.iter().map(|r| format!("{}={}", r.label, r.on)).collect::<Vec<_>>().join(" "))));
+    }
+    Ok(())
+}
+
+fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
+    verify_state(m, s)?;
+    if let Some(p) = m.page_expect
+        && s.tabs.get(s.active).map(|t| t.current) != Some(p)
+    {
+        return Err(fail("page", format!("page {:?}, the model expected {p}", s.tabs.get(s.active).map(|t| t.current))));
+    }
+    if m.zoom_dir != 0 {
+        let (now, before) = (s.tabs.get(s.active).map(|t| t.zoom), m.last.tabs.get(m.active).map(|t| t.zoom));
+        if let (Some(now), Some(before)) = (now, before)
+            && (m.zoom_dir > 0 && now <= before || m.zoom_dir < 0 && now >= before)
+        {
+            return Err(fail("zoom", format!("{now} from {before}, the model expected {:+}", m.zoom_dir)));
+        }
+    }
+    if let Some(f) = &m.fit_expect
+        && s.tabs.get(s.active).map(|t| t.fit.as_str()) != Some(f.as_str())
+    {
+        return Err(fail("fit", format!("{:?}, the model expected {f}", s.tabs.get(s.active).map(|t| t.fit.clone()))));
+    }
+    if let Some(n) = m.link_expect
+        && s.tabs.get(s.active).map(|t| t.links_cached) != Some(n)
+    {
+        return Err(fail("layers/links", format!("{:?} links cached, the model expected {n}: a layer change must reread them", s.tabs.get(s.active).map(|t| t.links_cached))));
+    }
+    if let (Action::Ui, Some(ui)) = (a, &s.ui) {
+        let has = |k: &str| ui.find.iter().any(|x| x == k) && ui.a11y.iter().any(|x| x == k);
+        for k in ["tabs", "toolbar", "document"] {
+            if !has(k) {
+                return Err(fail("ui", format!("{k:?} missing from the tree: find [{}], a11y [{}]", unfold(&ui.find), unfold(&ui.a11y))));
+            }
+        }
+        let panel_key = match m.panel.as_str() {
+            "outline" => "outline",
+            "layers" => "layers",
+            _ => "thumbs",
+        };
+        if m.sidebar != has(panel_key) {
+            return Err(fail("ui/sidebar", format!("{panel_key:?} present {}, the model sidebar {}", has(panel_key), m.sidebar)));
+        }
+        if has("notes-head") != m.notes {
+            return Err(fail("ui/notes", format!("notes panel {}, the model {}", has("notes-head"), m.notes)));
+        }
+        if m.sidebar && m.panel == "layers" && !has("l0") {
+            return Err(fail("ui/layers", format!("the first layer row is missing: find [{}]", unfold(&ui.find))));
+        }
+    }
+    m.page_expect = None;
+    m.zoom_dir = 0;
+    m.fit_expect = None;
+    m.link_expect = None;
+    Ok(())
+}
+
+impl Test for DesktopUi {
+    type State = Model;
+    type Action = Action;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "desktop-ui".into(),
+            description: Some("The desktop app through Rune's headless runtime: tabs, zoom, scroll, page moves and Back, sidebar panels and notes, layers with their links and generation, scripted forms with validation, calculation, undo/redo and an alert, keys, and closing tabs with unsaved changes".into()),
+            max_steps: Some(MAX_STEPS as u32),
+            bug: Some(BUG.into()),
+            ..Default::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST, DesktopHost)
+    }
+
+    fn state(&self) -> Model {
+        // The app opens on the Pages panel, sidebar closed, its first tab numbered 1.
+        Model { panel: "pages".into(), next_id: 1, ..Model::default() }
+    }
+
+    fn choices(&self, w: &World<'_, Model>) -> Vec<Choice<Action>> {
+        let m: &Model = w.state;
+        use Action::*;
+        if !m.booted {
+            return vec![Choice::exact(Open { fixture: (w.seed % 4) as u8 })];
+        }
+        if m.closing.is_some() {
+            return vec![Choice::exact(Closing { dont_save: true }).weight(2), Choice::exact(Closing { dont_save: false }).weight(1)];
+        }
+        if let Some(kind) = &m.script {
+            return if kind == "alert" {
+                vec![Choice::exact(ScriptOk)]
+            } else {
+                vec![Choice::exact(ScriptOk).weight(2), Choice::exact(ScriptCancel)]
+            };
+        }
+        if m.tabs.len() < 2 {
+            let first = m.active_tab().and_then(|t| fixture_of(&t.path)).unwrap_or(0);
+            let second = ((w.seed / 4 + 1) % 4) as u8;
+            let second = if second == first { (second + 1) % 4 } else { second };
+            return vec![Choice::exact(Open { fixture: second })];
+        }
+        let active = m.active_fixture();
+        let mut c = Vec::new();
+        // Opening a file that's already open brings its tab forward; it must not open a second.
+        if let Some(f) = active {
+            c.push(Choice::exact(Open { fixture: f }).weight(2));
+        }
+        // A field is being filled: type and commit, or leave it.
+        if let Some(f) = m.form_focus {
+            let field = m.last.tabs.get(m.active).and_then(|t| t.fields.get(f[1] as usize));
+            let text = field.is_some_and(|f| f.kind == "text");
+            if text {
+                for t in ["7", "42", "150", "0"] {
+                    c.push(Choice::exact(Type { text: t.into() }).weight(3));
+                }
+                c.push(Choice::exact(Commit).weight(8));
+            } else {
+                c.push(Choice::exact(Check).weight(6));
+            }
+            c.push(Choice::exact(Escape).weight(5));
+            // Closing a tab while a field has the keys: its value is unchanged, so it closes clean.
+            if m.typing == m.values.get("qty").cloned().unwrap_or_default() {
+                c.push(Choice::exact(Close { index: m.active as u8 }).weight(3));
+            }
+            return c;
+        }
+        // Tabs.
+        if m.tabs.len() < 4 {
+            for f in 0..4u8 {
+                if m.tabs.iter().all(|t| fixture_of(&t.path) != Some(f)) {
+                    c.push(Choice::exact(Open { fixture: f }).weight(4));
+                }
+            }
+        }
+        if m.tabs.len() > 1 {
+            let other = (m.active + 1) % m.tabs.len();
+            c.push(Choice::exact(Activate { index: other as u8 }).weight(5));
+            c.push(Choice::exact(ClickTab { index: other as u8 }).weight(3));
+            // With unsaved form changes in a tab behind, come back to it.
+            if m.forms_dirty()
+                && let Some(i) = m.tabs.iter().position(|t| fixture_of(&t.path) == Some(FORMS))
+                && i != m.active
+            {
+                c.push(Choice::exact(Activate { index: i as u8 }).weight(8));
+            }
+        }
+        let closing_now = active == Some(FORMS) && m.forms_dirty();
+        c.push(Choice::exact(Close { index: m.active as u8 }).weight(if closing_now { 12 } else { 2 }));
+        // The window's parts.
+        c.push(Choice::exact(Sidebar).weight(3));
+        c.push(Choice::exact(Panel { panel: 0 }).weight(3));
+        c.push(Choice::exact(Panel { panel: 1 }).weight(3));
+        c.push(Choice::exact(Notes).weight(3));
+        c.push(Choice::exact(Ui).weight(5));
+        if active == Some(LAYERS) {
+            c.push(Choice::exact(Panel { panel: 2 }).weight(5));
+            let rows = m.layers.as_ref().map(|l| l.rows.as_slice()).unwrap_or(&[]);
+            for (i, row) in rows.iter().enumerate() {
+                if row.id.is_some() {
+                    c.push(Choice::exact(Layer { row: i as u8 }).weight(if row.locked { 3 } else { 8 }));
+                }
+            }
+            c.push(Choice::exact(LayersReset).weight(4));
+        }
+        if let Some(t) = m.last.tabs.get(m.active) {
+            let n = t.pages.max(1);
+            if t.zoom < 8.0 {
+                c.push(Choice::exact(Zoom { up: true }).weight(3));
+            }
+            // Out at fit page lands back on fit page: only ask when a step can go down.
+            if t.zoom > 0.3 && t.fit != "page" {
+                c.push(Choice::exact(Zoom { up: false }).weight(3));
+            }
+            c.push(Choice::exact(Fit { page: false }).weight(2));
+            c.push(Choice::exact(Fit { page: true }).weight(2));
+            c.push(Choice::exact(Wheel { dy: -180.0 }).weight(3));
+            c.push(Choice::exact(Wheel { dy: 180.0 }).weight(3));
+            c.push(Choice::exact(Scroll { dy: 240.0 }).weight(2));
+            c.push(Choice::exact(Scroll { dy: -240.0 }).weight(2));
+            let target = ((w.seed.wrapping_add(m.steps as u64)) % n as u64) as u8;
+            // Pages shorter than the view can't be scrolled to the top one by one: Fit Page, or
+            // a narrow column of small pages, shows several at once and Go to Page stays put.
+            let movable = active.is_some_and(|f| t.zoom * SHORTEST[f as usize] > m.last.viewport[1]);
+            if t.fit != "page" && movable {
+                c.push(Choice::exact(GoTo { page: target }).weight(4));
+                for which in 0..4u8 {
+                    c.push(Choice::exact(Page { which }).weight(3));
+                }
+                c.push(Choice::exact(Jump { page: target }).weight(3));
+                // multi.pdf's first page: an internal /GoTo, a /Named action and a /GoToR.
+                // Clicking reads each, and the /GoTo is a page move Back can return from.
+                if active == Some(MULTI) {
+                    for kind in 0..3u8 {
+                        c.push(Choice::exact(ClickLink { kind }).weight(3));
+                    }
+                }
+            }
+            if m.tabs.get(m.active).is_some_and(|t| !t.back.is_empty()) {
+                c.push(Choice::exact(Back).weight(4));
+            }
+            if m.tabs.get(m.active).is_some_and(|t| !t.forward.is_empty()) {
+                c.push(Choice::exact(Forward).weight(3));
+            }
+        }
+        // The form.
+        if active == Some(FORMS) {
+            if m.last.tabs.get(m.active).is_some_and(|t| !t.fields.is_empty()) {
+                c.push(Choice::exact(Field { name: "qty".into() }).weight(6));
+                c.push(Choice::exact(Check).weight(4));
+                if m.script_count < 3 {
+                    c.push(Choice::exact(Trigger).weight(4));
+                    c.push(Choice::exact(Ask).weight(3));
+                }
+            }
+            if !m.undo.is_empty() {
+                c.push(Choice::exact(Undo).weight(10));
+            }
+            if !m.redo.is_empty() {
+                c.push(Choice::exact(Redo).weight(10));
+            }
+        }
+        c
+    }
+
+    fn act(&self, w: &mut World<'_, Model>, action: Action) -> Result<(), Failure> {
+        w.state.steps = w.state.steps.wrapping_add(1);
+        predict(w.state, &action)?;
+        w.send(HOST, action);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, Model>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let a: Action = sent.decode()?;
+        let s: Snap = serde_json::from_value(reply).map_err(|e| fail("reply", e))?;
+        // The first sight of a document's own data seeds the model.
+        if let Some(l) = tab_of(w.state, &s, LAYERS).and_then(|t| t.layers.as_ref())
+            && w.state.layers.is_none()
+        {
+            w.state.layers = Some(LayerM::from(l));
+        }
+        verify(w.state, &a, &s)?;
+        w.state.booted = true;
+        w.state.last = s;
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, Model>) -> Result<(), Failure> {
+        let live = w.snapshot(HOST).ok_or_else(|| fail("check", "the app has no snapshot"))?;
+        let s: Snap = serde_json::from_value(live.clone()).map_err(|e| fail("check", e))?;
+        verify_state(w.state, &s)?;
+        Ok(())
+    }
+}
+
+// ---- The host ---------------------------------------------------------------------------------
+
+pub struct DesktopHost;
+
+impl Host for DesktopHost {
+    type App = Desktop;
+    type Action = Action;
+    type Reply = Snap;
+    type Snap = Snap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Desktop, Failure> {
+        let dir = common::trial_dir(ctx, "desktop-ui")?;
+        write_fixtures(&dir)?;
+        Desktop::start(dir)
+    }
+
+    fn act(&self, app: &mut Desktop, action: Action, ctx: &HostCtx) -> Result<Snap, Failure> {
+        let bug = ctx.bug.as_deref().filter(|b| *b == BUG).map(str::to_string);
+        let dir = app.dir.clone();
+        app.run(move |rt| apply(rt, &action, bug.as_deref(), &dir)).map_err(|e| Failure::assert("desktop-ui", e))
+    }
+
+    fn observe(&self, app: &Desktop, _ctx: &HostCtx) -> Option<Snap> {
+        app.run(|rt| Ok(snap(rt))).ok()
+    }
+}
+
+pub fn tests() -> Vec<Box<dyn ErasedTest>> {
+    vec![Box::new(DesktopUi)]
+}

@@ -264,7 +264,7 @@ fn hit(doc: &Document, page: usize, pt: [f32; 2]) -> Option<MediaKey> {
 fn at_view_point(tab: &Tab, x: f32, y: f32) -> Option<MediaKey> {
     let doc = tab.doc.as_ref()?;
     let l = &tab.view.layout;
-    if l.len() == 0 || tab.view.pinch != 1.0 || l.arrange.grid() || tab.reading.shows() {
+    if l.is_empty() || tab.view.pinch != 1.0 || l.arrange.grid() || tab.reading.shows() {
         return None;
     }
     let (page, pt) = l.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));

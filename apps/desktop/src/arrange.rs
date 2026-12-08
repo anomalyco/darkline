@@ -38,7 +38,7 @@ pub fn grid(s: &App) -> bool {
 /// One per row comes back to the zoom the grid left (or fits the width), two fits the spread.
 pub fn set(s: &mut App, n: u8) {
     let Some(tab) = s.tab_mut() else { return };
-    if tab.view.layout.arrange.per_row == n || tab.view.layout.len() == 0 {
+    if tab.view.layout.arrange.per_row == n || tab.view.layout.is_empty() {
         return;
     }
     let (zoom, fit) = match (n, tab.view.back) {
@@ -57,7 +57,7 @@ pub fn set(s: &mut App, n: u8) {
 fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: Option<usize>) {
     let (viewport, scale) = (s.viewport, s.scale);
     let Some(tab) = s.tab_mut() else { return };
-    if tab.view.layout.len() == 0 {
+    if tab.view.layout.is_empty() {
         return;
     }
     let from = tab.view.layout.arrange;

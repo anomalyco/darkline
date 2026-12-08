@@ -519,7 +519,7 @@ pub fn hint(s: &App) -> Option<String> {
 /// menu opened at `at`. False when there's none there.
 pub fn context_menu(s: &mut App, x: f32, y: f32, at: At) -> bool {
     let Some(tab) = s.tab() else { return false };
-    if tab.doc.is_none() || tab.view.layout.len() == 0 || tab.view.layout.arrange.grid() {
+    if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.layout.arrange.grid() {
         return false;
     }
     let (page, p) = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));

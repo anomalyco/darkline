@@ -784,6 +784,23 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)))
 }
 
+/// What the active tab's script is waiting for (the dialog it opened), for tests and any
+/// reader that reports it: \"alert\", \"response\", \"link\" or \"reset\".
+pub fn waiting(s: &App) -> Option<&'static str> {
+    let tab = s.tab()?;
+    if let Some(p) = &tab.js.pending {
+        return Some(match p.prompt {
+            HostPrompt::Alert { .. } => "alert",
+            HostPrompt::Response { .. } => "response",
+        });
+    }
+    match tab.js.ask {
+        Some(Ask::Link(_)) => Some("link"),
+        Some(Ask::Reset { .. }) => Some("reset"),
+        None => None,
+    }
+}
+
 /// A script's dialog or a confirmation is open over the active tab (Esc goes to it).
 pub fn dialog_open(s: &App) -> bool {
     s.tab().is_some_and(|t| t.js.pending.is_some() || t.js.ask.is_some())

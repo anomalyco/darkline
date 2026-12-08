@@ -60,7 +60,7 @@ impl Item {
         self.description = Some(d.into());
         self
     }
-    pub fn sub(mut self, rows: Vec<Row>) -> Self {
+    pub fn submenu(mut self, rows: Vec<Row>) -> Self {
         self.sub = rows;
         self
     }

@@ -6,6 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 # The product name lives in src/brand.rs (and the CLI's [[bin]] name); see AGENTS.md.
+# The app as a library too: its state, view and Rune wiring, so tear's native host drives the
+# real App through Rune's headless runtime.
+[lib]
+name = "reader_desktop"
+path = "src/lib.rs"
+
 [[bin]]
 name = "reader-desktop"
 path = "src/main.rs"

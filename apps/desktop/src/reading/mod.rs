@@ -279,7 +279,7 @@ fn top_place(s: &App) -> Option<Spot> {
 fn spot_at(s: &App, down: f32) -> Option<Spot> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
-    if l.len() == 0 {
+    if l.is_empty() {
         return None;
     }
     let y = tab.view.scroll[1] + down;
@@ -503,7 +503,7 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
     copy::poll(s, tx);
     // A document left in reading mode, opened again: into it once its tab is shown and laid out.
-    if s.tab().is_some_and(|t| t.reading.resume && t.doc.is_some() && t.view.layout.len() > 0) {
+    if s.tab().is_some_and(|t| t.reading.resume && t.doc.is_some() && !t.view.layout.is_empty()) {
         if let Some(t) = s.tab_mut() {
             t.reading.resume = false;
         }

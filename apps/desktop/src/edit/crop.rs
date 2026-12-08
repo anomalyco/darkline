@@ -347,7 +347,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag) -> bool {
         return false;
     }
     let Some(tab) = s.tab() else { return false };
-    if tab.view.layout.len() == 0 || tab.view.pinch != 1.0 {
+    if tab.view.layout.is_empty() || tab.view.pinch != 1.0 {
         return true;
     }
     let zoom = tab.view.layout.zoom as f64;

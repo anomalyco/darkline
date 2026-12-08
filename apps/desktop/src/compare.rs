@@ -192,7 +192,7 @@ pub fn across(from: &[f32], to: &[f32], x: f32) -> f32 {
 /// A view's centre (or any content y) as a place in its document, and back.
 fn view_g(m: &Map, side: usize, v: &View, y: f32) -> f32 {
     let l = &v.layout;
-    if l.len() == 0 {
+    if l.is_empty() {
         return 0.0;
     }
     let p = l.page_at(y).min(l.len() - 1);
@@ -627,7 +627,7 @@ fn put(s: &mut App, side: usize, g: f32, fx: Option<f32>) -> bool {
     let focused = s.split.as_ref().is_some_and(|sp| sp.focus == side);
     let app_vp = s.viewport;
     let Some(v) = side_view_mut(s, side) else { return false };
-    if v.layout.len() == 0 {
+    if v.layout.is_empty() {
         return false;
     }
     let vp = if focused { app_vp } else { v.viewport };
@@ -997,7 +997,7 @@ fn raster(c: &Compare, m: &Map, key: RasterKey, scale: f32, dark: bool, k: &Kit)
 /// The viewport box: the new pane's visible stretch on the strip.
 fn place_box_in(c: &Compare, m: &Map, v: &View, h: f32) {
     let total = m.total(1);
-    if total <= 0.0 || v.layout.len() == 0 {
+    if total <= 0.0 || v.layout.is_empty() {
         return;
     }
     let y0 = view_g(m, 1, v, v.scroll[1]) / total * h;

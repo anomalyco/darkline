@@ -120,13 +120,19 @@ impl Nav {
         self.links.clear();
         self.over_link = None;
     }
+
+    /// How many pages' links are cached: a layer change clears them, a view that never read
+    /// any has none.
+    pub fn links_cached(&self) -> usize {
+        self.links.len()
+    }
 }
 
 impl Tab {
     /// The view now.
     pub fn spot(&self) -> Option<Spot> {
         let l = &self.view.layout;
-        if l.len() == 0 {
+        if l.is_empty() {
             return None;
         }
         let page = l.page_at(self.view.scroll[1]);
@@ -135,7 +141,7 @@ impl Tab {
 
     /// Back to view `to`: its zoom (a fit worked out again for the window now), then where it was.
     fn show(&mut self, to: Spot, viewport: [f32; 2], scale: f32) {
-        if self.view.layout.len() == 0 {
+        if self.view.layout.is_empty() {
             return;
         }
         let page = to.page.min(self.view.layout.len() - 1);
@@ -176,7 +182,7 @@ impl Tab {
 
     /// The link at view point (x, y), if any.
     fn link_at(&mut self, x: f32, y: f32) -> Option<PageLink> {
-        if self.view.layout.len() == 0 || self.view.pinch != 1.0 {
+        if self.view.layout.is_empty() || self.view.pinch != 1.0 {
             return None;
         }
         let (page, pt) = self.view.layout.to_page(reader_core::Point::new(self.view.scroll[0] + x, self.view.scroll[1] + y));
@@ -312,7 +318,7 @@ pub fn follow(s: &mut App, x: f32, y: f32) -> bool {
         return false;
     }
     let Some(link) = s.tab_mut().and_then(|t| t.link_at(x, y)) else { return false };
-    let page = s.tab().filter(|t| t.view.layout.len() > 0).map_or(0, |t| t.view.layout.to_page(reader_core::Point::new(t.view.scroll[0] + x, t.view.scroll[1] + y)).0);
+    let page = s.tab().filter(|t| !t.view.layout.is_empty()).map_or(0, |t| t.view.layout.to_page(reader_core::Point::new(t.view.scroll[0] + x, t.view.scroll[1] + y)).0);
     let mut handled = false;
     for target in std::iter::once(&link.target).chain(link.next.iter()) {
         handled |= follow_target(s, page, target);

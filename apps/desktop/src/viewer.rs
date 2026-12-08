@@ -205,7 +205,7 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
-    if tab.view.layout.len() == 0 || tab.view.pinch != 1.0 {
+    if tab.view.layout.is_empty() || tab.view.pinch != 1.0 {
         return;
     }
     let (p, pt) = hit(tab, d.x, d.y);

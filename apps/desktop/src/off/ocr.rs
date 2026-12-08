@@ -7,7 +7,6 @@ use reader_core::{CancelToken, Document};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(dead_code, reason = "the viewer matches on them; nothing here recognises a page to make one")]
 pub enum State {
     Queued,
     Running,

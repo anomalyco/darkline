@@ -617,7 +617,7 @@ pub fn frame(s: &mut App, tx: &mut Tx) -> bool {
     }
     let v = &tab.view;
     // Reading mode and the page grid show no models: as good as every page out of view.
-    let vis = if tab.reading.shows() || v.layout.arrange.grid() || v.layout.len() == 0 { 0..0 } else { v.layout.range(v.scroll[1] - 1.0, v.scroll[1] + height / v.pinch.min(1.0) + 1.0) };
+    let vis = if tab.reading.shows() || v.layout.arrange.grid() || v.layout.is_empty() { 0..0 } else { v.layout.range(v.scroll[1] - 1.0, v.scroll[1] + height / v.pinch.min(1.0) + 1.0) };
     let mut changed = false;
     if tab.scene3d.active.is_some() {
         on_page_leave(tab, vis.clone());

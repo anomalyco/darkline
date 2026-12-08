@@ -469,6 +469,12 @@ impl Tab {
     }
 }
 
+impl Default for View {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl View {
     pub fn new() -> Self {
         Self {
@@ -533,7 +539,7 @@ impl View {
     /// at the top of the view where it is (most long documents have one page size, so nothing
     /// moves but the scroll bar).
     pub fn set_sizes(&mut self, sizes: std::sync::Arc<Vec<Size>>, viewport: [f32; 2], scale: f32) {
-        if sizes.len() != self.layout.len() && self.layout.len() != 0 {
+        if sizes.len() != self.layout.len() && !self.layout.is_empty() {
             // The tree had fewer pages than its count promised: start from the top.
             let width = self.layout.width;
             self.layout = Layout::arranged(sizes, self.layout.zoom.max(MIN_ZOOM), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
@@ -556,8 +562,8 @@ impl View {
     /// page's change, or an annotation, moves nothing.
     pub fn relay(&mut self, sizes: std::sync::Arc<Vec<Size>>, moved: impl Fn(usize) -> usize, viewport: [f32; 2], scale: f32) {
         let l = &self.layout;
-        let top = if l.len() > 0 { l.page_at(self.scroll[1]) } else { 0 };
-        let frac = if l.len() > 0 { (self.scroll[1] - l.tops[top]) / (l.sizes[top].h * l.zoom + GAP) } else { 0.0 };
+        let top = if !l.is_empty() { l.page_at(self.scroll[1]) } else { 0 };
+        let frac = if !l.is_empty() { (self.scroll[1] - l.tops[top]) / (l.sizes[top].h * l.zoom + GAP) } else { 0.0 };
         let focus = self.current_page(viewport);
         let (a, zoom, width, was) = (l.arrange, l.zoom, l.width, row_size(&l.sizes, l.arrange, focus));
         let (top, focus) = (moved(top), moved(focus));
@@ -776,7 +782,7 @@ impl View {
     /// Re-lay out at `zoom`, keeping the content point under `anchor` (view points) still.
     pub fn zoom_to(&mut self, zoom: f32, anchor: [f32; 2], viewport: [f32; 2], scale: f32) {
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        if self.layout.len() == 0 {
+        if self.layout.is_empty() {
             return;
         }
         let w = Point::new(self.scroll[0] + anchor[0], self.scroll[1] + anchor[1]);
@@ -791,7 +797,7 @@ impl View {
     /// current page while it's on screen.
     pub fn current_page(&self, viewport: [f32; 2]) -> usize {
         let l = &self.layout;
-        if l.len() == 0 {
+        if l.is_empty() {
             return 0;
         }
         if let Some(c) = self.current.filter(|c| *c < l.len() && l.arrange.grid() && l.range(self.scroll[1], self.scroll[1] + viewport[1]).contains(c)) {
@@ -841,7 +847,7 @@ impl View {
     /// scales).
     #[allow(clippy::too_many_arguments)]
     pub fn rearrange(&mut self, a: Arrange, zoom: f32, anchor: [f32; 2], page: Option<usize>, scroll: Option<[f32; 2]>, centre: bool, viewport: [f32; 2], scale: f32) {
-        if self.layout.len() == 0 {
+        if self.layout.is_empty() {
             return;
         }
         let now = Instant::now();

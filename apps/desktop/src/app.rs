@@ -233,6 +233,18 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
 }
 
 pub fn init() -> App {
+    init_with(rune::is_headless())
+}
+
+/// A headless app: no window's session or arguments are read, and work that waits for a shown
+/// page doesn't. Set before anything reads it, so the open path is headless from the first tab.
+pub fn init_headless() -> App {
+    init_with(true)
+}
+
+/// The app, told whether this process runs headless. The flag must be known before the session
+/// is restored and before a tab's open starts (start_open opens on this thread when headless).
+pub fn init_with(headless: bool) -> App {
     crate::launch::mark("app.init");
     let boot = crate::boot::get();
     let (opened_tx, opened_rx) = match boot.and_then(|b| b.rx.lock().unwrap().take().map(|rx| (b.tx.clone(), rx))) {
@@ -259,7 +271,6 @@ pub fn init() -> App {
             }
         })
         .expect("spawn text prefetch");
-    let headless = rune::is_headless();
     reader_core::set_display_list_budget(DISPLAY_LIST_BUDGET);
     // Text edits look for characters in the document's other subsets of a font: what was found
     // is kept with the OCR cache, by file.
@@ -869,7 +880,7 @@ impl App {
     fn place_second(tab: &mut Tab, viewport: [f32; 2], scale: f32) {
         let Some(v) = tab.second.as_mut() else { return };
         v.viewport = viewport;
-        if viewport[0] <= 0.0 || v.layout.len() == 0 {
+        if viewport[0] <= 0.0 || v.layout.is_empty() {
             return;
         }
         std::mem::swap(&mut tab.view, v);
@@ -1068,7 +1079,7 @@ impl App {
             let viewport = if v.viewport[0] > 0.0 { v.viewport } else { self.viewport };
             let (page, page_offset) = if v.layout.arrange.grid() {
                 (v.current_page(viewport), 0.0)
-            } else if v.layout.len() > 0 {
+            } else if !v.layout.is_empty() {
                 let p = v.layout.page_at(v.scroll[1] + GAP);
                 let h = v.layout.sizes[p].h * v.layout.zoom + GAP;
                 (p, ((v.scroll[1] - (v.layout.tops[p] - GAP)) / h).clamp(0.0, 1.0))
@@ -1242,7 +1253,7 @@ impl App {
     pub fn pinch(&mut self, delta: f32, p: [f32; 2]) {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return };
-        if tab.view.layout.len() == 0 {
+        if tab.view.layout.is_empty() {
             return;
         }
         let z = tab.view.layout.zoom;
