@@ -24,7 +24,15 @@
    (reader_media_stream_free).
 
    Coordinates: page space is points (1/72 inch) from the displayed page's top-left, y down, the
-   page's rotation applied. A render's pixels are page space times scale. */
+   page's rotation applied. A render's pixels are page space times scale.
+
+   3D: reader_page_models_3d lists a page's /Subtype /3D annotations (dictionaries only);
+   reader_3d_open decodes one into a Reader3DScene. The geometry getters point at the scene's
+   immutable arena: they stay valid until reader_3d_free, may be read from any thread meanwhile,
+   and are destroyed by that call (GPU buffers that alias them first). A scene does not borrow the
+   document, so reader_close may come before reader_3d_free, which is the tab-close order. State
+   changes (orbit, pan, zoom, views, lighting, cross-section, node visibility) and the camera
+   snapshot are serialised by the scene's own lock. Colour is linear, matrices column-major. */
 
 
 #ifndef READER_H
@@ -40,7 +48,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 38
+#define READER_ABI_VERSION 39
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -148,6 +156,36 @@
 #define READER_TRIM_ALL 2
 
 /**
+ * What a link's target is (`ReaderLink.kind`).
+ *
+ * A page in this document: `page` 0-based and `top` (NaN when it names none). A URI: `page` -1
+ * and `uri_len` > 0. A `GoTo3DView` action: a 3D annotation and the view it selects.
+ */
+#define READER_LINK_GOTO 0
+
+#define READER_LINK_URI 1
+
+#define READER_LINK_GOTO_3D 2
+
+/**
+ * The view a `GoTo3DView` link selects (`ReaderLink.view_kind`): the action's `/V`, as
+ * `reader_3d_set_view`'s `kind`.
+ */
+#define READER_LINK_3D_VIEW_DEFAULT 0
+
+#define READER_LINK_3D_VIEW_FIRST 1
+
+#define READER_LINK_3D_VIEW_LAST 2
+
+#define READER_LINK_3D_VIEW_NEXT 3
+
+#define READER_LINK_3D_VIEW_PREV 4
+
+#define READER_LINK_3D_VIEW_INDEX 5
+
+#define READER_LINK_3D_VIEW_NAME 6
+
+/**
  * Repair kinds: the cross-reference table rebuilt by scanning the file; streams whose length was
  * wrong; the page tree's counts wrong; object streams that couldn't be read (their objects
  * missing); the file's end missing (later changes may be missing).
@@ -244,6 +282,12 @@
  * is its words, for a screen reader.
  */
 #define READER_MARKUP_STAMP 10
+
+/**
+ * A 3D annotation (`/Subtype /3D`): listed by `reader_page_media`; never editable. Appended so
+ * the existing kinds' numbers don't move.
+ */
+#define READER_MARKUP_3D 11
 
 /**
  * What can be done to an annotation (`ReaderAnnot::abilities`): move it, resize it (its
@@ -477,6 +521,246 @@
 #define READER_MEDIA_STREAM_SPILLED 2
 
 /**
+ * The annotation's `/3DD /Subtype` is missing or unrecognised: list it, never decode it.
+ */
+#define READER_3D_UNKNOWN 0
+
+/**
+ * ECMA-363 U3D.
+ */
+#define READER_3D_U3D 1
+
+/**
+ * ISO 14739-1 PRC.
+ */
+#define READER_3D_PRC 2
+
+/**
+ * `/3DA /AIS /L`: live as soon as it is activated.
+ */
+#define READER_3D_ACTIVATE_AUTO_START 1
+
+/**
+ * `/3DA /TB`: show the toolbar.
+ */
+#define READER_3D_ACTIVATE_TOOLBAR 2
+
+/**
+ * `/3DA /NP`: show the model-tree panel.
+ */
+#define READER_3D_ACTIVATE_NAVIGATION_PANEL 4
+
+/**
+ * `/3DA /A /PV`: activate when its page becomes visible.
+ */
+#define READER_3D_ACTIVATE_PAGE_VISIBLE 8
+
+/**
+ * `/3DI`: the author intended orbit/pan/zoom (not a security boundary).
+ */
+#define READER_3D_FLAG_INTERACTIVE 1
+
+/**
+ * A usable `/AP /N` poster exists: draw it before the model is ready.
+ */
+#define READER_3D_FLAG_HAS_POSTER 2
+
+/**
+ * A draw batch indexes `reader_3d_indices`.
+ */
+#define READER_3D_DRAW_TRIANGLES 1
+
+/**
+ * A draw batch indexes `reader_3d_lines`.
+ */
+#define READER_3D_DRAW_LINES 2
+
+/**
+ * A draw batch indexes `reader_3d_points`.
+ */
+#define READER_3D_DRAW_POINTS 4
+
+/**
+ * The scene has a wireframe edge list (`reader_3d_edges`).
+ */
+#define READER_3D_DRAW_EDGES 8
+
+/**
+ * The scene has a boundary/crease edge list (`reader_3d_creases`).
+ */
+#define READER_3D_DRAW_CREASES 16
+
+/**
+ * The node has geometry to draw.
+ */
+#define READER_3D_NODE_DRAWABLE 1
+
+/**
+ * The artwork carries animation for it (ignored: no playback in this version).
+ */
+#define READER_3D_NODE_ANIMATED 2
+
+/**
+ * The material's shader has lighting disabled: draw its base colour.
+ */
+#define READER_3D_MATERIAL_UNLIT 1
+
+/**
+ * The view is the annotation's resolved default (`/3DV`, else `/DV`, else the first).
+ */
+#define READER_3D_VIEW_FLAG_DEFAULT 1
+
+/**
+ * The view names a camera (`/C2W`); without one it shows the artwork's camera.
+ */
+#define READER_3D_VIEW_FLAG_HAS_CAMERA 2
+
+/**
+ * `/P` is orthographic.
+ */
+#define READER_3D_VIEW_FLAG_ORTHOGRAPHIC 4
+
+/**
+ * `/NA` overrides nodes.
+ */
+#define READER_3D_VIEW_FLAG_NODE_OVERRIDES 8
+
+/**
+ * The texture's pixels are sRGB.
+ */
+#define READER_3D_TEXTURE_SRGB 1
+
+/**
+ * The image carries an alpha channel.
+ */
+#define READER_3D_TEXTURE_HAS_ALPHA 2
+
+/**
+ * No codec here reads the encoded bytes: the material draws its base colour.
+ */
+#define READER_3D_TEXTURE_UNDECODABLE 4
+
+/**
+ * The camera's `/P` is orthographic.
+ */
+#define READER_3D_CAMERA_ORTHOGRAPHIC 1
+
+/**
+ * The file's camera frame is mirrored: the projection negates x.
+ */
+#define READER_3D_CAMERA_MIRROR_X 2
+
+/**
+ * `reader_3d_set_view`'s `kind`: the annotation's default view.
+ */
+#define READER_3D_VIEW_DEFAULT 0
+
+/**
+ * `/VA`'s first entry.
+ */
+#define READER_3D_VIEW_FIRST 1
+
+/**
+ * `/VA`'s last entry.
+ */
+#define READER_3D_VIEW_LAST 2
+
+/**
+ * The next `/VA` entry, wrapping.
+ */
+#define READER_3D_VIEW_NEXT 3
+
+/**
+ * The previous `/VA` entry, wrapping.
+ */
+#define READER_3D_VIEW_PREV 4
+
+/**
+ * A 0-based `/VA` index, in `index`.
+ */
+#define READER_3D_VIEW_INDEX 5
+
+/**
+ * A name matching `/IN` (then `/XN`), in `name`.
+ */
+#define READER_3D_VIEW_NAME 6
+
+/**
+ * Render modes, ISO 32000 Table 379 in declaration order (`/RM /Subtype`).
+ */
+#define READER_3D_MODE_SOLID 0
+
+#define READER_3D_MODE_SOLID_WIREFRAME 1
+
+#define READER_3D_MODE_TRANSPARENT 2
+
+#define READER_3D_MODE_TRANSPARENT_WIREFRAME 3
+
+#define READER_3D_MODE_BOUNDING_BOX 4
+
+#define READER_3D_MODE_TRANSPARENT_BOUNDING_BOX 5
+
+#define READER_3D_MODE_TRANSPARENT_BOUNDING_BOX_OUTLINE 6
+
+#define READER_3D_MODE_WIREFRAME 7
+
+#define READER_3D_MODE_SHADED_WIREFRAME 8
+
+#define READER_3D_MODE_HIDDEN_WIREFRAME 9
+
+#define READER_3D_MODE_VERTICES 10
+
+#define READER_3D_MODE_SHADED_VERTICES 11
+
+#define READER_3D_MODE_ILLUSTRATION 12
+
+#define READER_3D_MODE_SOLID_OUTLINE 13
+
+#define READER_3D_MODE_SHADED_ILLUSTRATION 14
+
+/**
+ * Lighting schemes, ISO 32000 Table 379 in declaration order (`/LS /Subtype`).
+ */
+#define READER_3D_LIGHT_ARTWORK 0
+
+#define READER_3D_LIGHT_NONE 1
+
+#define READER_3D_LIGHT_WHITE 2
+
+#define READER_3D_LIGHT_DAY 3
+
+#define READER_3D_LIGHT_NIGHT 4
+
+#define READER_3D_LIGHT_HARD 5
+
+#define READER_3D_LIGHT_PRIMARY 6
+
+#define READER_3D_LIGHT_BLUE 7
+
+#define READER_3D_LIGHT_RED 8
+
+#define READER_3D_LIGHT_CUBE 9
+
+#define READER_3D_LIGHT_CAD 10
+
+#define READER_3D_LIGHT_HEADLAMP 11
+
+/**
+ * A cross-section plane perpendicular to X (keeps `x <= position`).
+ */
+#define READER_3D_AXIS_X 0
+
+/**
+ * Perpendicular to Y.
+ */
+#define READER_3D_AXIS_Y 1
+
+/**
+ * Perpendicular to Z.
+ */
+#define READER_3D_AXIS_Z 2
+
+/**
  * A page's colour mode: each page as it needs (colour where it has coloured ink, grey, or black
  * and white).
  */
@@ -565,7 +849,17 @@ typedef enum ReaderStatus {
    * The file is a PDF cut short, and none of its pages are in the part that's there.
    */
   READER_STATUS_TRUNCATED = 12,
+  /**
+   * A count or byte budget was exceeded (a 3D model past its limits; reader_last_error names it).
+   */
+  READER_STATUS_LIMIT = 13,
 } ReaderStatus;
+
+/**
+ * One decoded model. Opaque: every pointer a getter hands out stays valid until
+ * `reader_3d_free`, and the scene outlives the `ReaderDocument` it was opened from.
+ */
+typedef struct Reader3DScene Reader3DScene;
 
 /**
  * A page's annotations. Opaque.
@@ -794,8 +1088,9 @@ typedef struct ReaderNoteMarker {
 } ReaderNoteMarker;
 
 /**
- * A link: its area, and a page (0-based, with `top` or NaN) or a URI (`page` -1, `uri_len` > 0)
- * as the file gives it; callers decide what they open.
+ * A link: its area and what it targets (`kind`, READER_LINK_*), as the file gives it; callers
+ * decide what they open. A 3D link names the annotation's page and place in `/Annots` and the
+ * view to apply; its view name, for READER_LINK_3D_VIEW_NAME, is UTF-8 into the links' strings.
  */
 typedef struct ReaderLink {
   struct ReaderRect rect;
@@ -803,6 +1098,27 @@ typedef struct ReaderLink {
   float top;
   uint32_t uri_offset;
   uint32_t uri_len;
+  /**
+   * READER_LINK_GOTO, _URI or _GOTO_3D.
+   */
+  uint32_t kind;
+  /**
+   * A 3D target's place in its page's `/Annots` (-1 when `/TA` didn't resolve).
+   */
+  int32_t annot;
+  /**
+   * A 3D target's view: READER_LINK_3D_VIEW_*.
+   */
+  uint32_t view_kind;
+  /**
+   * A 3D target's `/VA` index, for READER_LINK_3D_VIEW_INDEX.
+   */
+  uint32_t view_index;
+  /**
+   * A 3D target's view name, UTF-8 into the links' strings.
+   */
+  uint32_t view_offset;
+  uint32_t view_len;
 } ReaderLink;
 
 /**
@@ -1296,6 +1612,335 @@ typedef struct ReaderMedia {
   uint32_t uri_offset;
   uint32_t uri_len;
 } ReaderMedia;
+
+/**
+ * One 3D annotation on a page: its place, what it is, and its page area. Fixed at 40 bytes;
+ * no pointers and no `bool`, so Kotlin can read it at fixed offsets.
+ */
+typedef struct ReaderPageModel3D {
+  /**
+   * Its place in the page's `/Annots` (as `reader_document_annots` and the editor count).
+   */
+  uint32_t annot_index;
+  /**
+   * READER_3D_UNKNOWN, _U3D or _PRC.
+   */
+  uint32_t format;
+  /**
+   * READER_3D_ACTIVATE_* bits (`/3DA` hints, never policy).
+   */
+  uint32_t activation;
+  /**
+   * READER_3D_FLAG_* bits.
+   */
+  uint32_t flags;
+  /**
+   * `/VA` entries, plus 1 for an inline `/3DV` view; 0 means the default view only.
+   */
+  uint32_t view_count;
+  /**
+   * 0.
+   */
+  uint32_t reserved;
+  /**
+   * Page space, rotation applied.
+   */
+  struct ReaderRect rect;
+} ReaderPageModel3D;
+
+/**
+ * One vertex, byte-for-byte `reader_3d::Vertex3D` (36 bytes, no padding): the getter points
+ * straight at the scene's buffer, so a Metal `newBufferWithBytesNoCopy` or a GLES
+ * `glBufferData` takes the decoded geometry with no copy in between.
+ */
+typedef struct Reader3DVertex {
+  /**
+   * Object-space position.
+   */
+  float position[3];
+  /**
+   * Unit normal.
+   */
+  float normal[3];
+  /**
+   * Texture coordinate; (0,0) is the first texel row in memory.
+   */
+  float uv[2];
+  /**
+   * Straight sRGB RGBA.
+   */
+  uint8_t color[4];
+} Reader3DVertex;
+
+/**
+ * A drawable range in one of the index buffers.
+ */
+typedef struct Reader3DDraw {
+  /**
+   * First index in the buffer its topology flag names.
+   */
+  uint32_t first_index;
+  /**
+   * Number of indices.
+   */
+  uint32_t index_count;
+  /**
+   * Index into the materials; `u32::MAX` for none.
+   */
+  uint32_t material;
+  /**
+   * Index into the nodes.
+   */
+  uint32_t node;
+  /**
+   * READER_3D_DRAW_TRIANGLES, _LINES or _POINTS.
+   */
+  uint32_t flags;
+  /**
+   * 0.
+   */
+  uint32_t reserved;
+} Reader3DDraw;
+
+/**
+ * A surface material. Colours are linear, 0..1.
+ */
+typedef struct Reader3DMaterial {
+  /**
+   * RGB ambient.
+   */
+  float ambient[3];
+  /**
+   * RGBA diffuse (alpha included).
+   */
+  float diffuse[4];
+  /**
+   * RGB specular.
+   */
+  float specular[3];
+  /**
+   * RGB emissive.
+   */
+  float emissive[3];
+  /**
+   * Phong exponent.
+   */
+  float shininess;
+  /**
+   * Alpha, 0..1.
+   */
+  float opacity;
+  /**
+   * Index into the textures; `u32::MAX` for none.
+   */
+  uint32_t texture;
+  /**
+   * READER_3D_MATERIAL_* bits.
+   */
+  uint32_t flags;
+  /**
+   * UTF-8 name into `reader_3d_strings`.
+   */
+  uint32_t name_offset;
+  uint32_t name_len;
+} Reader3DMaterial;
+
+/**
+ * One node instance of the scene graph (depth first, `parent < index`).
+ */
+typedef struct Reader3DNode {
+  /**
+   * UTF-8 name into `reader_3d_strings`.
+   */
+  uint32_t name_offset;
+  uint32_t name_len;
+  /**
+   * Parent node index, or -1 for a root.
+   */
+  int32_t parent;
+  /**
+   * Authored visibility, before overrides (1 shown, 0 hidden).
+   */
+  uint32_t visible;
+  /**
+   * Authored opacity, 0..1.
+   */
+  float opacity;
+  /**
+   * Column-major node-to-scene transform.
+   */
+  float world[16];
+  /**
+   * Column-major inverse-transpose of `world`'s 3x3, for normals.
+   */
+  float normal_matrix[9];
+  /**
+   * READER_3D_NODE_* bits.
+   */
+  uint32_t flags;
+} Reader3DNode;
+
+/**
+ * One `/VA` view (`reader_3d_views`).
+ */
+typedef struct Reader3DView {
+  /**
+   * UTF-8 name into `reader_3d_strings`.
+   */
+  uint32_t name_offset;
+  uint32_t name_len;
+  /**
+   * READER_3D_VIEW_FLAG_* bits.
+   */
+  uint32_t flags;
+  /**
+   * 0.
+   */
+  uint32_t reserved;
+} Reader3DView;
+
+/**
+ * One encoded texture (`reader_3d_textures`): decode it with `reader_3d_texture_decode`.
+ */
+typedef struct Reader3DTexture {
+  /**
+   * UTF-8 name into `reader_3d_strings`.
+   */
+  uint32_t name_offset;
+  uint32_t name_len;
+  /**
+   * Declared width (the encoded header is authoritative once decoded).
+   */
+  uint32_t width;
+  /**
+   * Declared height.
+   */
+  uint32_t height;
+  /**
+   * READER_3D_TEXTURE_* bits.
+   */
+  uint32_t flags;
+  /**
+   * Encoded bytes the scene holds for the decode.
+   */
+  uint32_t source_len;
+} Reader3DTexture;
+
+/**
+ * One distant light for a shader (`Reader3DCamera.lights`).
+ */
+typedef struct Reader3DLight {
+  /**
+   * `xyz` travel direction, `w` unused.
+   */
+  float direction[4];
+  /**
+   * `rgb` colour, `w` unused.
+   */
+  float color[4];
+} Reader3DLight;
+
+/**
+ * Everything the GPU needs for one frame, in the same space and order the desktop and web
+ * renderers use: column-major matrices, linear colours, the resolved lights, the background and
+ * the cross-section planes. `projection * view * node.world * position` is the clip-space
+ * vertex, so a shader takes `node.world` and these matrices with no camera math of its own.
+ * Metal takes them as `simd_float4x4`; GLES passes them with `GL_FALSE`. Fixed at 384 bytes.
+ */
+typedef struct Reader3DCamera {
+  /**
+   * World-to-camera (column-major, translation included): pairs with `Reader3DNode.world`,
+   * which is in scene space.
+   */
+  float view[16];
+  /**
+   * Camera-to-clip (column-major).
+   */
+  float projection[16];
+  /**
+   * Eye in scene space.
+   */
+  float eye[3];
+  /**
+   * 0.
+   */
+  float pad0;
+  /**
+   * Orbit pivot in scene space.
+   */
+  float target[3];
+  /**
+   * 0.
+   */
+  float pad1;
+  /**
+   * Ambient RGB, alpha unused.
+   */
+  float ambient[4];
+  /**
+   * Background RGBA (alpha 0 only for `/3DA /Transparent` posters).
+   */
+  float background[4];
+  /**
+   * Up to four resolved lights (the first of the viewer's eight).
+   */
+  struct Reader3DLight lights[4];
+  /**
+   * Up to two clip planes, `[nx, ny, nz, d]`.
+   */
+  float clip_planes[2][4];
+  /**
+   * Near plane.
+   */
+  float near_plane;
+  /**
+   * Far plane.
+   */
+  float far_plane;
+  /**
+   * READER_3D_MODE_*.
+   */
+  uint32_t render_mode;
+  /**
+   * READER_3D_LIGHT_*.
+   */
+  uint32_t lighting;
+  /**
+   * Valid entries in `lights` (at most 4).
+   */
+  uint32_t light_count;
+  /**
+   * Valid entries in `clip_planes` (at most 2).
+   */
+  uint32_t clip_count;
+  /**
+   * READER_3D_CAMERA_* bits.
+   */
+  uint32_t flags;
+  /**
+   * The applied `/VA` index, or `u32::MAX` when the camera was changed since.
+   */
+  uint32_t active_view;
+} Reader3DCamera;
+
+/**
+ * What a software render covered, for logs and hash checks.
+ */
+typedef struct Reader3DRenderStats {
+  uint32_t width;
+  uint32_t height;
+  uint32_t covered_pixels;
+  uint32_t dropped_triangles;
+  uint32_t non_finite_depth;
+  /**
+   * 0.
+   */
+  uint32_t reserved;
+  /**
+   * FNV-1a over the written bytes: the same scene renders the same hash on every platform.
+   */
+  uint64_t hash;
+} Reader3DRenderStats;
 
 /**
  * A page of a scan.
@@ -2957,6 +3602,214 @@ enum ReaderStatus reader_media_write_fd(const struct ReaderDocument *document,
  * silently between the core, Kotlin and Swift.
  */
 uint32_t reader_media_record_size(void);
+
+/**
+ * Page `page`'s 3D annotations, in `/Annots` order. Count-then-fill, as
+ * `reader_document_annots`: `out_list` null (or 0 capacity) gives the count; a short array is
+ * filled up to `capacity`; the total is returned. Dictionaries only: no stream is decoded, and a
+ * page with no 3D allocates nothing.
+ */
+size_t reader_page_models_3d(const struct ReaderDocument *document,
+                             uint32_t page,
+                             struct ReaderPageModel3D *out_list,
+                             size_t capacity);
+
+/**
+ * Decode the 3D annotation at place `annot_index` of page `page` (as `reader_page_models_3d`
+ * lists it) into a scene, opening on the annotation's resolved default view. Off the main thread;
+ * `cancel` may be null. A model past its budget is READER_STATUS_LIMIT; malformed bytes
+ * READER_STATUS_INVALID_PDF; a feature this decoder leaves out READER_STATUS_UNSUPPORTED.
+ */
+enum ReaderStatus reader_3d_open(const struct ReaderDocument *document,
+                                 uint32_t page,
+                                 uint32_t annot_index,
+                                 const struct ReaderCancel *cancel,
+                                 struct Reader3DScene **out_scene);
+
+/**
+ * Free a scene (null does nothing). Every pointer it handed out is invalid afterwards, and any
+ * GPU buffer that aliases its arena must be destroyed first: call this after the last command
+ * buffer that read it has completed. The document may already be closed.
+ */
+void reader_3d_free(struct Reader3DScene *scene);
+
+/**
+ * Scenes currently alive in this process: 0 when every scene opened has been freed (a leak
+ * guard for tests and the apps).
+ */
+size_t reader_3d_live_scenes(void);
+
+/**
+ * The scene's vertices (36-byte READER_3D_VERTEX records), valid until `reader_3d_free`. The
+ * pointer is the decoded arena itself: no copy is made here.
+ */
+const struct Reader3DVertex *reader_3d_vertices(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Triangle indices.
+ */
+const uint32_t *reader_3d_indices(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Deduplicated triangle edges (wireframe): two indices per edge. Built on the first call, then
+ * kept; may take a pass over every triangle for a large model.
+ */
+const uint32_t *reader_3d_edges(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Boundary and crease edges (dihedral at least 30 degrees): two indices per edge, built with the
+ * edges.
+ */
+const uint32_t *reader_3d_creases(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Line indices.
+ */
+const uint32_t *reader_3d_lines(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Point indices.
+ */
+const uint32_t *reader_3d_points(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Draw batches (24-byte READER_3D_DRAW records).
+ */
+const struct Reader3DDraw *reader_3d_draws(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Materials (80-byte READER_3D_MATERIAL records).
+ */
+const struct Reader3DMaterial *reader_3d_materials(const struct Reader3DScene *scene,
+                                                   size_t *count);
+
+/**
+ * Nodes (124-byte READER_3D_NODE records).
+ */
+const struct Reader3DNode *reader_3d_nodes(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Views (16-byte READER_3D_VIEW records).
+ */
+const struct Reader3DView *reader_3d_views(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * Textures (24-byte READER_3D_TEXTURE records).
+ */
+const struct Reader3DTexture *reader_3d_textures(const struct Reader3DScene *scene, size_t *count);
+
+/**
+ * The UTF-8 bytes every record's name offset is into, valid until `reader_3d_free`.
+ */
+const uint8_t *reader_3d_strings(const struct Reader3DScene *scene, size_t *len);
+
+/**
+ * Decode texture `index` to straight RGBA8, once, giving its width, height and total byte count
+ * in `out_w`, `out_h` and `out_needed`. With `out_rgba` null (or `capacity` 0) it only reports
+ * the size; otherwise at least `needed` bytes must be writable there. The decoded pixels are
+ * kept for the scene's life (a GL context loss re-uploads without re-decoding).
+ */
+enum ReaderStatus reader_3d_texture_decode(const struct Reader3DScene *scene,
+                                           uint32_t tex_index,
+                                           uint32_t *out_w,
+                                           uint32_t *out_h,
+                                           uint8_t *out_rgba,
+                                           size_t capacity,
+                                           size_t *out_needed);
+
+/**
+ * Set the viewport size in pixels (the camera's aspect and pan scale).
+ */
+enum ReaderStatus reader_3d_resize(struct Reader3DScene *scene, uint32_t width, uint32_t height);
+
+/**
+ * Orbit by yaw and pitch in degrees (a drag's full height is about 180).
+ */
+enum ReaderStatus reader_3d_orbit(struct Reader3DScene *scene, float dyaw_deg, float dpitch_deg);
+
+/**
+ * Pan by pixels at the pivot's depth.
+ */
+enum ReaderStatus reader_3d_pan(struct Reader3DScene *scene, float dx_px, float dy_px);
+
+/**
+ * Dolly by a multiplicative factor (greater than 1 moves closer).
+ */
+enum ReaderStatus reader_3d_zoom(struct Reader3DScene *scene, float factor);
+
+/**
+ * Restore the default view, authored node state, solid rendering and no cross-section.
+ */
+enum ReaderStatus reader_3d_reset(struct Reader3DScene *scene);
+
+/**
+ * Apply a view: `kind` READER_3D_VIEW_*; `index` for INDEX; `name`/`name_len` UTF-8 for NAME
+ * (null with 0 for none). An index past `/VA` or a name that resolves to nothing is
+ * READER_STATUS_INVALID_ARGUMENT; FIRST/LAST/NEXT/PREV with no views is a no-op.
+ */
+enum ReaderStatus reader_3d_set_view(struct Reader3DScene *scene,
+                                     uint32_t kind,
+                                     uint32_t index,
+                                     const uint8_t *name,
+                                     size_t name_len);
+
+/**
+ * Replace the render mode (READER_3D_MODE_*).
+ */
+enum ReaderStatus reader_3d_set_render_mode(struct Reader3DScene *scene, uint32_t mode);
+
+/**
+ * Replace the lighting scheme (READER_3D_LIGHT_*); ARTWORK uses the payload's own lights.
+ */
+enum ReaderStatus reader_3d_set_lighting(struct Reader3DScene *scene, uint32_t scheme);
+
+/**
+ * Show or hide a node (`visible` 0 hides); its children inherit it.
+ */
+enum ReaderStatus reader_3d_set_node_visible(struct Reader3DScene *scene,
+                                             uint32_t node_index,
+                                             uint32_t visible);
+
+/**
+ * Set one cross-section plane perpendicular to `axis` (READER_3D_AXIS_X/Y/Z; any negative value
+ * turns cross-sections off) at `position_0_1` along the scene's bounds. The side past the plane
+ * is removed, so 0 keeps almost nothing and 1 the whole model. This version has no section caps
+ * (the cut is hollow).
+ */
+enum ReaderStatus reader_3d_set_cross_section(struct Reader3DScene *scene,
+                                              int32_t axis,
+                                              float position_0_1);
+
+/**
+ * The frame's camera, lights, background and clip planes (a 384-byte READER_3D_CAMERA record).
+ */
+enum ReaderStatus reader_3d_camera(const struct Reader3DScene *scene,
+                                   struct Reader3DCamera *out_cam);
+
+/**
+ * The effective visibility of every node, as `ceil(nodes / 32)` `u32` words (bit `i % 32` of
+ * word `i / 32` is node `i`; 1 shown, also when every ancestor is). A short `out_vis_flags` is
+ * filled up to `len` words; the required word count is returned either way.
+ */
+size_t reader_3d_node_visibility(const struct Reader3DScene *scene,
+                                 uint32_t *out_vis_flags,
+                                 size_t len);
+
+/**
+ * Rasterise the current frame in software into `pixels` (rows `stride` bytes apart, `capacity`
+ * bytes in all), as the poster fallback and GPU-off path: RGBA8 by default, or
+ * READER_RENDER_RGBX / READER_RENDER_BGRX (opaque, background-filled). Off the main thread;
+ * `cancel` may be null; `out_stats` may be null.
+ */
+enum ReaderStatus reader_3d_render_software(const struct Reader3DScene *scene,
+                                            uint32_t width,
+                                            uint32_t height,
+                                            uint32_t flags,
+                                            uint8_t *pixels,
+                                            size_t stride,
+                                            size_t capacity,
+                                            const struct ReaderCancel *cancel,
+                                            struct Reader3DRenderStats *out_stats);
 
 /**
  * Open the scan whose draft is the folder `dir` (UTF-8), made if it isn't there, its pages read

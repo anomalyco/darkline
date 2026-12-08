@@ -1,6 +1,7 @@
 //! One small C interface over reader-core for the mobile apps: open, page sizes, tiles rendered
 //! into the caller's buffer, thumbnails, a page's text with its glyph boxes, search, outline,
-//! links, a page's media listed and streamed by byte range, a selection across pages, memory budget and trim. Coarse calls (a whole page's text, all the hits in a range of pages), so the crossing
+//! links, a page's media listed and streamed by byte range, a 3D model decoded into GPU-ready
+//! arenas, a selection across pages, memory budget and trim. Coarse calls (a whole page's text, all the hits in a range of pages), so the crossing
 //! costs nothing next to the work; opaque handles, plain `#[repr(C)]` records, explicit frees,
 //! a status code and a message per failure, and no panic across the boundary. The header
 //! (`include/reader.h`, cbindgen) carries the thread and memory rules.
@@ -17,9 +18,11 @@ mod edit;
 mod jni;
 mod media;
 mod memory;
+mod model3d;
 mod scan;
 pub use edit::*;
 pub use media::*;
+pub use model3d::*;
 pub use scan::*;
 
 use reader_core::{CancelToken, Document, ErrorKind, Granularity, OutlineItem, PixelRect, Point, Query, RenderRequest, SearchOptions, Selection, TextPos};
@@ -30,7 +33,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 38;
+pub const READER_ABI_VERSION: u32 = 39;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -101,6 +104,8 @@ pub enum ReaderStatus {
     PasswordWrong = 11,
     /// The file is a PDF cut short, and none of its pages are in the part that's there.
     Truncated = 12,
+    /// A count or byte budget was exceeded (a 3D model past its limits; reader_last_error names it).
+    Limit = 13,
 }
 
 /// Selection granularities: a caret between characters, a word, a line.
@@ -296,8 +301,27 @@ pub struct ReaderOutlineItem {
     pub open: u32,
 }
 
-/// A link: its area, and a page (0-based, with `top` or NaN) or a URI (`page` -1, `uri_len` > 0)
-/// as the file gives it; callers decide what they open.
+/// What a link's target is (`ReaderLink.kind`).
+///
+/// A page in this document: `page` 0-based and `top` (NaN when it names none). A URI: `page` -1
+/// and `uri_len` > 0. A `GoTo3DView` action: a 3D annotation and the view it selects.
+pub const READER_LINK_GOTO: u32 = 0;
+pub const READER_LINK_URI: u32 = 1;
+pub const READER_LINK_GOTO_3D: u32 = 2;
+
+/// The view a `GoTo3DView` link selects (`ReaderLink.view_kind`): the action's `/V`, as
+/// `reader_3d_set_view`'s `kind`.
+pub const READER_LINK_3D_VIEW_DEFAULT: u32 = 0;
+pub const READER_LINK_3D_VIEW_FIRST: u32 = 1;
+pub const READER_LINK_3D_VIEW_LAST: u32 = 2;
+pub const READER_LINK_3D_VIEW_NEXT: u32 = 3;
+pub const READER_LINK_3D_VIEW_PREV: u32 = 4;
+pub const READER_LINK_3D_VIEW_INDEX: u32 = 5;
+pub const READER_LINK_3D_VIEW_NAME: u32 = 6;
+
+/// A link: its area and what it targets (`kind`, READER_LINK_*), as the file gives it; callers
+/// decide what they open. A 3D link names the annotation's page and place in `/Annots` and the
+/// view to apply; its view name, for READER_LINK_3D_VIEW_NAME, is UTF-8 into the links' strings.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ReaderLink {
@@ -306,7 +330,22 @@ pub struct ReaderLink {
     pub top: f32,
     pub uri_offset: u32,
     pub uri_len: u32,
+    /// READER_LINK_GOTO, _URI or _GOTO_3D.
+    pub kind: u32,
+    /// A 3D target's place in its page's `/Annots` (-1 when `/TA` didn't resolve).
+    pub annot: i32,
+    /// A 3D target's view: READER_LINK_3D_VIEW_*.
+    pub view_kind: u32,
+    /// A 3D target's `/VA` index, for READER_LINK_3D_VIEW_INDEX.
+    pub view_index: u32,
+    /// A 3D target's view name, UTF-8 into the links' strings.
+    pub view_offset: u32,
+    pub view_len: u32,
 }
+
+// The layout is part of the interface: Kotlin reads these bytes at these offsets.
+const _: () = assert!(std::mem::size_of::<ReaderLink>() == 56);
+const _: () = assert!(std::mem::align_of::<ReaderLink>() == 4);
 
 /// A page's text. Opaque.
 pub struct ReaderText {
@@ -375,6 +414,8 @@ const _: fn() = || {
     shared::<ReaderDocument>();
     shared::<ReaderText>();
     shared::<ReaderMediaStream>();
+    // A scene's geometry is immutable; state and camera reads are serialised by its own mutex.
+    shared::<Reader3DScene>();
 };
 
 thread_local! {
@@ -394,9 +435,10 @@ impl From<reader_core::Error> for Fail {
             ErrorKind::InvalidArgument => ReaderStatus::InvalidArgument,
             ErrorKind::Cancelled => ReaderStatus::Cancelled,
             ErrorKind::Render => ReaderStatus::RenderFailed,
-            // This ABI has no ReaderStatus::Limit (a later change adds it): a 3D model past
-            // its budget is reported as unsupported, the decoder's message saying which limit.
-            ErrorKind::Unsupported | ErrorKind::Limit => ReaderStatus::Unsupported,
+            ErrorKind::Unsupported => ReaderStatus::Unsupported,
+            // The decoder's message says which limit, so the app can tell a huge model from a
+            // broken one.
+            ErrorKind::Limit => ReaderStatus::Limit,
         };
         Fail(s, e.message)
     }
@@ -696,7 +738,7 @@ fn token(cancel: *const ReaderCancel) -> CancelToken {
 
 /// The pixel format a render writes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     /// Premultiplied RGBA, transparent past the page.
     Rgba,
     /// Opaque, white past the page.
@@ -704,7 +746,7 @@ enum Format {
     Bgrx,
 }
 
-fn format(flags: u32) -> Result<Format, Fail> {
+pub(crate) fn format(flags: u32) -> Result<Format, Fail> {
     match (flags & READER_RENDER_RGBX != 0, flags & READER_RENDER_BGRX != 0) {
         (false, false) => Ok(Format::Rgba),
         (true, false) => Ok(Format::Rgbx),
@@ -777,7 +819,7 @@ fn solid(px: &[u8], w: u32, h: u32, stride: usize) -> bool {
 }
 
 /// The caller's buffer as a slice, checked to hold `h` rows of `w` pixels at `stride` bytes.
-unsafe fn buffer<'a>(pixels: *mut u8, stride: usize, capacity: usize, w: u32, h: u32) -> Result<&'a mut [u8], Fail> {
+pub(crate) unsafe fn buffer<'a>(pixels: *mut u8, stride: usize, capacity: usize, w: u32, h: u32) -> Result<&'a mut [u8], Fail> {
     if pixels.is_null() || w == 0 || h == 0 {
         return Err(bad("no pixels to draw into"));
     }
@@ -1131,6 +1173,9 @@ fn page_annot(a: &reader_core::outline::PageAnnot) -> ReaderPageAnnot {
         "Square" | "Circle" | "Polygon" | "PolyLine" | "Caret" => READER_MARKUP_SQUARE,
         "Line" => READER_MARKUP_ARROW,
         "FreeText" => READER_MARKUP_TEXT_BOX,
+        // Media subtypes (a 3D model among them) are listed by reader_page_media, so this is
+        // what a 3D annotation's place classifies as if it ever reaches this list.
+        "3D" => READER_MARKUP_3D,
         _ => READER_MARKUP_OTHER,
     };
     let [x0, y0, x1, y1] = a.rect;
@@ -1228,17 +1273,48 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
             .filter_map(|l| {
                 let [x0, y0, x1, y1] = l.rect;
                 let rect = ReaderRect { x0, y0, x1, y1 };
+                let mut link = ReaderLink { rect, page: -1, top: f32::NAN, uri_offset: 0, uri_len: 0, kind: READER_LINK_GOTO, annot: -1, view_kind: READER_LINK_3D_VIEW_DEFAULT, view_index: 0, view_offset: 0, view_len: 0 };
                 match &l.target {
-                    reader_core::LinkTarget::Page { page, top } => Some(ReaderLink { rect, page: *page as i32, top: top.unwrap_or(f32::NAN), uri_offset: 0, uri_len: 0 }),
-                    reader_core::LinkTarget::Uri(u) => {
-                        let off = strings.len() as u32;
-                        strings.extend_from_slice(u.as_bytes());
-                        Some(ReaderLink { rect, page: -1, top: f32::NAN, uri_offset: off, uri_len: u.len() as u32 })
+                    reader_core::LinkTarget::Page { page, top } => {
+                        link.page = *page as i32;
+                        link.top = top.unwrap_or(f32::NAN);
                     }
-                    // Media and 3D targets reach the apps through later calls, not this link
-                    // struct (its layout is unchanged).
-                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::View3D { .. } => None,
+                    reader_core::LinkTarget::Uri(u) => {
+                        link.kind = READER_LINK_URI;
+                        link.uri_offset = strings.len() as u32;
+                        link.uri_len = u.len() as u32;
+                        strings.extend_from_slice(u.as_bytes());
+                    }
+                    reader_core::LinkTarget::View3D { page, annot, view } => {
+                        use reader_core::reader_3d::GoTo3DViewTarget as V;
+                        link.kind = READER_LINK_GOTO_3D;
+                        link.page = page.map_or(-1, |p| p as i32);
+                        link.annot = annot.map_or(-1, |a| a.min(i32::MAX as u32) as i32);
+                        link.view_kind = match view {
+                            V::Default => READER_LINK_3D_VIEW_DEFAULT,
+                            V::First => READER_LINK_3D_VIEW_FIRST,
+                            V::Last => READER_LINK_3D_VIEW_LAST,
+                            V::Next => READER_LINK_3D_VIEW_NEXT,
+                            V::Prev => READER_LINK_3D_VIEW_PREV,
+                            V::Index(i) => {
+                                link.view_index = (*i).min(u32::MAX as usize) as u32;
+                                READER_LINK_3D_VIEW_INDEX
+                            }
+                            V::Name(name) => {
+                                link.view_offset = strings.len() as u32;
+                                link.view_len = name.len() as u32;
+                                strings.extend_from_slice(name.as_bytes());
+                                READER_LINK_3D_VIEW_NAME
+                            }
+                            // The action's own inline view dictionary: the annotation's default
+                            // is the closest the mobile interface carries (see docs/plans.md).
+                            V::Direct(_) => READER_LINK_3D_VIEW_DEFAULT,
+                        };
+                    }
+                    // Media targets reach the apps through reader_page_media, not this struct.
+                    reader_core::LinkTarget::Media(_) => return None,
                 }
+                Some(link)
             })
             .collect();
         unsafe { out(links, Box::into_raw(Box::new(ReaderLinks { links: items, strings }))) }

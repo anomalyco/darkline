@@ -12,9 +12,35 @@ data class PageSize(val width: Float, val height: Float)
 @Immutable
 data class OutlineItem(val title: String, val page: Int, val top: Float, val children: List<OutlineItem>)
 
-/** A link's area on its page (points from the top-left), and a page in the document or a URI. */
+/**
+ * A link's area on its page (points from the top-left), and what it targets: a page in the
+ * document, a URI, or a 3D view ([kind] [GOTO_3D], naming the annotation at [annot] of [page] and
+ * the view to apply: [viewKind] MODEL_3D_VIEW_* with [viewIndex] or [view] its name).
+ */
 @Immutable
-data class Link(val left: Float, val top: Float, val right: Float, val bottom: Float, val page: Int, val y: Float, val uri: String?)
+data class Link(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val page: Int,
+    val y: Float,
+    val uri: String?,
+    val kind: Int = GOTO,
+    val annot: Int = -1,
+    val viewKind: Int = 0,
+    val viewIndex: Int = 0,
+    val view: String? = null,
+) {
+    companion object {
+        /** READER_LINK_GOTO: a page. */
+        const val GOTO = 0
+        /** READER_LINK_URI: [uri]. */
+        const val URI = 1
+        /** READER_LINK_GOTO_3D: a GoTo3DView action. */
+        const val GOTO_3D = 2
+    }
+}
 
 /**
  * A page's characters in reading order: each one's box ([boxes], four floats: left, top, right,

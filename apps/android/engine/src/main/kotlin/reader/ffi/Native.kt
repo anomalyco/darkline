@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 38
+    const val ABI = 39
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -202,6 +202,134 @@ object Native {
     external fun mediaWriteFd(doc: Long, page: Int, index: Int, fd: Int, cancel: Long, out: LongArray): Int
     /** sizeof(ReaderMedia): 72, the one layout assumption the app makes. */
     external fun mediaRecordSize(): Int
+
+    // 3D models (crates/ffi/src/model3d.rs): a page's /Subtype /3D annotations and a decoded
+    // scene. Geometry buffers are direct ByteBuffers over the scene's arena (read-only by
+    // contract, no FFI copy) and stay valid until model3DFree; records are the header's layout.
+    /** [pageModels3D]'s formats (READER_3D_UNKNOWN, READER_3D_U3D, READER_3D_PRC). */
+    const val MODEL_3D_UNKNOWN = 0
+    const val MODEL_3D_U3D = 1
+    const val MODEL_3D_PRC = 2
+    /** [pageModels3D]'s activation bits (READER_3D_ACTIVATE_*). */
+    const val MODEL_3D_ACTIVATE_AUTO_START = 1
+    const val MODEL_3D_ACTIVATE_TOOLBAR = 2
+    const val MODEL_3D_ACTIVATE_NAVIGATION_PANEL = 4
+    const val MODEL_3D_ACTIVATE_PAGE_VISIBLE = 8
+    /** [pageModels3D]'s flags (READER_3D_FLAG_*). */
+    const val MODEL_3D_INTERACTIVE = 1
+    const val MODEL_3D_HAS_POSTER = 2
+    /** Draw batch flags (READER_3D_DRAW_*). */
+    const val MODEL_3D_DRAW_TRIANGLES = 1
+    const val MODEL_3D_DRAW_LINES = 2
+    const val MODEL_3D_DRAW_POINTS = 4
+    const val MODEL_3D_DRAW_EDGES = 8
+    const val MODEL_3D_DRAW_CREASES = 16
+    /** [model3DSetView]'s kinds (READER_3D_VIEW_*). */
+    const val MODEL_3D_VIEW_DEFAULT = 0
+    const val MODEL_3D_VIEW_FIRST = 1
+    const val MODEL_3D_VIEW_LAST = 2
+    const val MODEL_3D_VIEW_NEXT = 3
+    const val MODEL_3D_VIEW_PREV = 4
+    const val MODEL_3D_VIEW_INDEX = 5
+    const val MODEL_3D_VIEW_NAME = 6
+    /** [model3DRenderMode]'s modes (READER_3D_MODE_*). */
+    const val MODEL_3D_MODE_SOLID = 0
+    const val MODEL_3D_MODE_SOLID_WIREFRAME = 1
+    const val MODEL_3D_MODE_TRANSPARENT = 2
+    const val MODEL_3D_MODE_TRANSPARENT_WIREFRAME = 3
+    const val MODEL_3D_MODE_BOUNDING_BOX = 4
+    const val MODEL_3D_MODE_TRANSPARENT_BOUNDING_BOX = 5
+    const val MODEL_3D_MODE_TRANSPARENT_BOUNDING_BOX_OUTLINE = 6
+    const val MODEL_3D_MODE_WIREFRAME = 7
+    const val MODEL_3D_MODE_SHADED_WIREFRAME = 8
+    const val MODEL_3D_MODE_HIDDEN_WIREFRAME = 9
+    const val MODEL_3D_MODE_VERTICES = 10
+    const val MODEL_3D_MODE_SHADED_VERTICES = 11
+    const val MODEL_3D_MODE_ILLUSTRATION = 12
+    const val MODEL_3D_MODE_SOLID_OUTLINE = 13
+    const val MODEL_3D_MODE_SHADED_ILLUSTRATION = 14
+    /** [model3DLighting]'s schemes (READER_3D_LIGHT_*). */
+    const val MODEL_3D_LIGHT_ARTWORK = 0
+    const val MODEL_3D_LIGHT_NONE = 1
+    const val MODEL_3D_LIGHT_WHITE = 2
+    const val MODEL_3D_LIGHT_DAY = 3
+    const val MODEL_3D_LIGHT_NIGHT = 4
+    const val MODEL_3D_LIGHT_HARD = 5
+    const val MODEL_3D_LIGHT_PRIMARY = 6
+    const val MODEL_3D_LIGHT_BLUE = 7
+    const val MODEL_3D_LIGHT_RED = 8
+    const val MODEL_3D_LIGHT_CUBE = 9
+    const val MODEL_3D_LIGHT_CAD = 10
+    const val MODEL_3D_LIGHT_HEADLAMP = 11
+    /** [model3DCrossSection]'s axes (READER_3D_AXIS_*); -1 turns it off. */
+    const val MODEL_3D_AXIS_X = 0
+    const val MODEL_3D_AXIS_Y = 1
+    const val MODEL_3D_AXIS_Z = 2
+    /** Record sizes: sizeof(ReaderPageModel3D), Reader3DVertex, ... . */
+    const val MODEL_3D_RECORD = 40
+    const val MODEL_3D_VERTEX = 36
+    const val MODEL_3D_DRAW = 24
+    const val MODEL_3D_MATERIAL = 76
+    const val MODEL_3D_NODE = 124
+    const val MODEL_3D_VIEW = 16
+    const val MODEL_3D_TEXTURE = 24
+    const val MODEL_3D_CAMERA = 384
+    /** Page [page]'s 3D annotations (MODEL_3D_RECORD records): a copy the app owns; null on failure. */
+    external fun pageModels3D(doc: Long, page: Int): ByteArray?
+    /** Decodes a 3D annotation into a scene (0: [lastStatus]); off the main thread. */
+    external fun model3DOpen(doc: Long, page: Int, annot: Int, cancel: Long): Long
+    external fun model3DFree(scene: Long)
+    /** Scenes alive in the process: 0 when every one opened has been freed. */
+    external fun model3DLiveScenes(): Int
+    /** MODEL_3D_VERTEX records, over the arena (zero-copy); valid until [model3DFree]. */
+    external fun model3DVertices(scene: Long): ByteBuffer
+    external fun model3DIndices(scene: Long): ByteBuffer
+    /** Deduplicated wireframe edges (built on the first call). */
+    external fun model3DEdges(scene: Long): ByteBuffer
+    /** Boundary and crease edges (built with [model3DEdges]). */
+    external fun model3DCreases(scene: Long): ByteBuffer
+    external fun model3DLines(scene: Long): ByteBuffer
+    external fun model3DPoints(scene: Long): ByteBuffer
+    /** MODEL_3D_DRAW records. */
+    external fun model3DDraws(scene: Long): ByteBuffer
+    /** MODEL_3D_MATERIAL records. */
+    external fun model3DMaterials(scene: Long): ByteBuffer
+    /** MODEL_3D_NODE records. */
+    external fun model3DNodes(scene: Long): ByteBuffer
+    /** MODEL_3D_VIEW records. */
+    external fun model3DViews(scene: Long): ByteBuffer
+    /** MODEL_3D_TEXTURE records. */
+    external fun model3DTextures(scene: Long): ByteBuffer
+    /** The UTF-8 bytes the records' name offsets are into. */
+    external fun model3DStrings(scene: Long): ByteBuffer
+    /**
+     * Decodes texture [index]: [out] gets [width, height, needed bytes]. With [rgba] null it only
+     * reports the size; with a direct buffer of at least the needed bytes it copies the pixels in.
+     */
+    external fun model3DTextureDecode(scene: Long, index: Int, out: IntArray, rgba: ByteBuffer?): Int
+    external fun model3DResize(scene: Long, width: Int, height: Int): Int
+    /** Yaw and pitch in degrees. */
+    external fun model3DOrbit(scene: Long, dyaw: Float, dpitch: Float): Int
+    external fun model3DPan(scene: Long, dx: Float, dy: Float): Int
+    /** Greater than 1 moves closer. */
+    external fun model3DZoom(scene: Long, factor: Float): Int
+    external fun model3DReset(scene: Long): Int
+    /** [kind] MODEL_3D_VIEW_*; [index] for INDEX, [name] (an /IN or /XN match) for NAME. */
+    external fun model3DSetView(scene: Long, kind: Int, index: Int, name: String?): Int
+    external fun model3DRenderMode(scene: Long, mode: Int): Int
+    external fun model3DLighting(scene: Long, scheme: Int): Int
+    external fun model3DNodeVisible(scene: Long, node: Int, visible: Boolean): Int
+    /** [axis] MODEL_3D_AXIS_X/Y/Z, -1 off; [position] 0..1 along the scene's bounds. */
+    external fun model3DCrossSection(scene: Long, axis: Int, position: Float): Int
+    /** MODEL_3D_CAMERA bytes written into the caller's 384-byte direct buffer. */
+    external fun model3DCamera(scene: Long, out: ByteBuffer): Int
+    /** ceil(nodes / 32) u32 visibility words (bit i is node i), a copy the app owns. */
+    external fun model3DNodeVisibility(scene: Long): ByteArray?
+    /**
+     * The software rasteriser: [flags] READER_RENDER_RGBX 2 / BGRX 4 (0: RGBA) into [pixels];
+     * [stats] gets [width, height, covered, dropped, non-finite depth, hash].
+     */
+    external fun model3DRenderSoftware(scene: Long, width: Int, height: Int, flags: Int, pixels: ByteBuffer, stride: Int, cancel: Long, stats: LongArray): Int
 
     // Editing (crates/ffi/src/edit.rs): a session per document. A change returns its status; then
     // editState fills [revision, pageCount, pagesMoved, canUndo, canRedo, unsaved, journaled], and

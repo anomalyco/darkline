@@ -3126,6 +3126,8 @@ class PageView(context: Context) : View(context) {
                 val link = pages?.linksNow(page)?.firstOrNull { px >= it.left && px <= it.right && py >= it.top && py <= it.bottom }
                 if (link != null) {
                     val uri = link.uri
+                    // A model link (Link.GOTO_3D) turns to the page showing its annotation; the
+                    // view it selects is applied by the 3D viewer (a later change).
                     if (uri != null) listener?.onUri(uri) else if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
                     return true
                 }

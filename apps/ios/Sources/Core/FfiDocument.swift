@@ -168,6 +168,11 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         return (0..<n).compactMap { i in
             let it = items[i]
             let rect = Self.rect(it.rect)
+            if it.kind == UInt32(READER_LINK_GOTO_3D) {
+                guard it.page >= 0 else { return nil }
+                let name = it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : nil
+                return PageLink(rect: rect, destination: .model(page: Int(it.page), annot: Int(it.annot), view: Model3DLink(kind: it.view_kind, index: Int(it.view_index), name: name)))
+            }
             if it.page >= 0 { return PageLink(rect: rect, destination: .page(Int(it.page), it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top)))) }
             // A link this app doesn't open isn't one: a tap on it is a tap on the page.
             let uri = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""

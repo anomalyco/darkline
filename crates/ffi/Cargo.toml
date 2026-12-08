@@ -21,6 +21,8 @@ jni = ["dep:jni-sys"]
 reader-core = { path = "../core" }
 # Editing (src/edit.rs): the desktop's operations, journal and saves.
 reader-ops = { path = "../ops" }
+# 3D scenes, the viewer and the software rasteriser (src/model3d.rs).
+reader-3d = { path = "../pdf3d" }
 # A text box's glyphs placed, and a paragraph's preview drawn, in the app's pixels
 # (edit/text_box.rs, edit/paragraph.rs): the version reader-ops uses.
 kurbo = "0.13"

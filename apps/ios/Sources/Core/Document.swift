@@ -79,6 +79,16 @@ enum Destination: Sendable, Equatable {
     /// A page, and the point at its top (page points) when the link names one.
     case page(Int, CGPoint?)
     case url(URL)
+    /// A `GoTo3DView` link: the annotation at place `annot` of `page` and the view to apply
+    /// (`kind` is READER_LINK_3D_VIEW_*, with `index` for INDEX or `name` for NAME).
+    case model(page: Int, annot: Int, view: Model3DLink)
+}
+
+/// The view a model link selects (a `GoTo3DView` action's `/V`).
+struct Model3DLink: Sendable, Equatable {
+    var kind: UInt32
+    var index: Int
+    var name: String?
 }
 
 /// The links this app opens, the desktop's rule (apps/desktop/src/open_url.rs; the security

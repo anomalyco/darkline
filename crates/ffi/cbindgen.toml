@@ -30,7 +30,15 @@ header = """
    (reader_media_stream_free).
 
    Coordinates: page space is points (1/72 inch) from the displayed page's top-left, y down, the
-   page's rotation applied. A render's pixels are page space times scale. */
+   page's rotation applied. A render's pixels are page space times scale.
+
+   3D: reader_page_models_3d lists a page's /Subtype /3D annotations (dictionaries only);
+   reader_3d_open decodes one into a Reader3DScene. The geometry getters point at the scene's
+   immutable arena: they stay valid until reader_3d_free, may be read from any thread meanwhile,
+   and are destroyed by that call (GPU buffers that alias them first). A scene does not borrow the
+   document, so reader_close may come before reader_3d_free, which is the tab-close order. State
+   changes (orbit, pan, zoom, views, lighting, cross-section, node visibility) and the camera
+   snapshot are serialised by the scene's own lock. Colour is linear, matrices column-major. */
 """
 
 [export]

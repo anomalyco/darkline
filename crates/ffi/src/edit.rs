@@ -59,6 +59,9 @@ pub const READER_MARKUP_SIGNATURE: u32 = 9;
 /// A stamp placed here (reader_edit_place_stamp): moved, resized, turned and deleted; its text
 /// is its words, for a screen reader.
 pub const READER_MARKUP_STAMP: u32 = 10;
+/// A 3D annotation (`/Subtype /3D`): listed by `reader_page_media`; never editable. Appended so
+/// the existing kinds' numbers don't move.
+pub const READER_MARKUP_3D: u32 = 11;
 
 /// What can be done to an annotation (`ReaderAnnot::abilities`): move it, resize it (its
 /// rectangle stretched to another), restyle it (colour, opacity, width, a note's or text box's

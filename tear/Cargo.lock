@@ -1773,6 +1773,7 @@ version = "0.1.0"
 dependencies = [
  "kurbo",
  "png",
+ "reader-3d",
  "reader-core",
  "reader-export",
  "reader-ops",

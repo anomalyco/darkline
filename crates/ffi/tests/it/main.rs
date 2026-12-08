@@ -10,6 +10,7 @@
 mod edit;
 mod header;
 mod media;
+mod model3d;
 mod stamps;
 
 use reader::*;

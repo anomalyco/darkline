@@ -1065,7 +1065,77 @@ fn target(index: u8) -> GoTo3DViewTarget {
     }
 }
 
-fn probe(bytes: &[u8], bug: bool) -> Result<(), Failure> {
+/// The phones' C interface over the same bytes: page query, decode, zero-copy getters, the
+/// document closed before the scene, state changes and a software frame, then a leak check. The
+/// document the app itself holds is untouched (a second open, as a second process would have).
+fn ffi_lifecycle(bytes: &[u8], dir: &std::path::Path) -> Result<(), Failure> {
+    use reader::{
+        Reader3DCamera, Reader3DRenderStats, ReaderPageModel3D, ReaderStatus, READER_RENDER_BGRX,
+        READER_RENDER_RGBX,
+    };
+    use std::ffi::CString;
+    use std::ptr;
+
+    let path = dir.join("ffi-lifecycle.pdf");
+    std::fs::write(&path, bytes).map_err(|e| Failure::assert("ffi:write", e.to_string()))?;
+    let text = path.to_str().ok_or_else(|| Failure::assert("ffi:path", "not UTF-8"))?;
+    let c = CString::new(text).map_err(|_| Failure::assert("ffi:path", "NUL in the path"))?;
+    unsafe {
+        let mut doc = ptr::null_mut();
+        let s = reader::reader_open_path(c.as_ptr(), ptr::null(), 0, &mut doc);
+        if s != ReaderStatus::Ok || doc.is_null() {
+            return Err(Failure::assert("ffi:open", format!("{s:?}")));
+        }
+        let mut models = [ReaderPageModel3D::default(); 1];
+        let n = reader::reader_page_models_3d(doc, 1, models.as_mut_ptr(), models.len());
+        expect_eq!("ffi:models", n, 1);
+        let mut scene = ptr::null_mut();
+        let s = reader::reader_3d_open(doc, 1, 0, ptr::null(), &mut scene);
+        if s != ReaderStatus::Ok || scene.is_null() {
+            let why = std::ffi::CStr::from_ptr(reader::reader_last_error()).to_string_lossy().into_owned();
+            return Err(Failure::assert("ffi:open-scene", format!("{s:?}: {why}")));
+        }
+        // The app's tab-close order: the document can go first; the scene keeps working.
+        reader::reader_close(doc);
+        fn filled(what: &'static str, ptr: *const u8, n: usize) -> Result<(), Failure> {
+            if ptr.is_null() || n == 0 { Err(Failure::assert(what, format!("empty ({n} items)"))) } else { Ok(()) }
+        }
+        let (mut nv, mut ni, mut nd, mut nm, mut nn, mut nw, mut ns) = (0usize, 0, 0, 0, 0, 0, 0);
+        filled("ffi:vertices", reader::reader_3d_vertices(scene, &mut nv).cast(), nv)?;
+        filled("ffi:indices", reader::reader_3d_indices(scene, &mut ni).cast(), ni)?;
+        filled("ffi:draws", reader::reader_3d_draws(scene, &mut nd).cast(), nd)?;
+        filled("ffi:materials", reader::reader_3d_materials(scene, &mut nm).cast(), nm)?;
+        filled("ffi:nodes", reader::reader_3d_nodes(scene, &mut nn).cast(), nn)?;
+        filled("ffi:views", reader::reader_3d_views(scene, &mut nw).cast(), nw)?;
+        filled("ffi:strings", reader::reader_3d_strings(scene, &mut ns), ns)?;
+        let mut cam = Reader3DCamera::default();
+        if reader::reader_3d_camera(scene, &mut cam) != ReaderStatus::Ok || cam.projection.iter().any(|v| !v.is_finite()) {
+            return Err(Failure::assert("ffi:camera", "no finite projection"));
+        }
+        if reader::reader_3d_orbit(scene, 12.0, -8.0) != ReaderStatus::Ok
+            || reader::reader_3d_set_view(scene, 0, 0, ptr::null(), 0) != ReaderStatus::Ok
+        {
+            return Err(Failure::assert("ffi:state", "orbit or view failed"));
+        }
+        let mut pixels = vec![0u8; 32 * 32 * 4];
+        for flags in [0, READER_RENDER_RGBX, READER_RENDER_BGRX] {
+            let mut stats = Reader3DRenderStats::default();
+            let s = reader::reader_3d_render_software(scene, 32, 32, flags, pixels.as_mut_ptr(), 128, pixels.len(), ptr::null(), &mut stats);
+            if s != ReaderStatus::Ok || stats.non_finite_depth != 0 || stats.hash == 0 {
+                return Err(Failure::assert("ffi:render", format!("flags {flags}: {s:?}")));
+            }
+        }
+        reader::reader_3d_free(scene);
+        let live = reader::reader_3d_live_scenes();
+        if live != 0 {
+            return Err(Failure::assert("ffi:scene-released", format!("{live} scenes alive after free")));
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}
+
+fn probe(bytes: &[u8], bug: bool, dir: &std::path::Path) -> Result<(), Failure> {
     let doc = common::ok("probe-open", Document::from_bytes(bytes.to_vec(), None))?;
     let info = doc.models_3d(1);
     if info.len() != 1 {
@@ -1086,6 +1156,7 @@ fn probe(bytes: &[u8], bug: bool) -> Result<(), Failure> {
             return Err(Failure::assert("probe:view-box", format!("{:?}", info.view_box)));
         }
     }
+    ffi_lifecycle(bytes, dir)?;
     let mut viewer = common::ok("probe-viewer", doc.open_viewer_3d(1, 0, &Limits::TEST, &CancelToken::new()))?;
     if viewer.current_view() != Some(0) {
         return Err(Failure::assert("probe:default-view-applied", format!("{:?}", viewer.current_view())));
@@ -1140,7 +1211,7 @@ impl Host for ModelsHost {
     fn open(&self, ctx: &HostCtx) -> Result<App, Failure> {
         let dir = common::trial_dir(ctx, "pdf3d")?;
         let bytes = pdf_fixture();
-        probe(&bytes, ctx.bug.as_deref() == Some(BUG))?;
+        probe(&bytes, ctx.bug.as_deref() == Some(BUG), &dir)?;
         let doc = common::ok("open", Document::from_bytes(bytes.clone(), None))?;
         let viewer = common::ok("viewer", doc.open_viewer_3d(1, 0, &Limits::TEST, &CancelToken::new()))?;
         let original_hash = return_hash(&viewer);

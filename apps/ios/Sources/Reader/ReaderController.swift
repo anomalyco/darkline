@@ -729,6 +729,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         return switch l.destination {
         case let .page(p, _): Strings.linkToPage(p + 1)
         case let .url(u): Strings.linkToSite(u.host() ?? u.absoluteString)
+        case let .model(p, _, _): Strings.linkToPage(p + 1)
         }
     }
 

@@ -141,10 +141,16 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
             List(items.capacity() / LINK) { i ->
                 val b = i * LINK
                 val uriLen = items.getInt(b + 28)
+                val viewLen = items.getInt(b + 52)
                 Link(
                     items.getFloat(b), items.getFloat(b + 4), items.getFloat(b + 8), items.getFloat(b + 12),
                     items.getInt(b + 16), items.getFloat(b + 20).let { if (it.isNaN()) 0f else it },
                     if (uriLen > 0) String(strings, items.getInt(b + 24), uriLen, Charsets.UTF_8) else null,
+                    kind = items.getInt(b + 32),
+                    annot = items.getInt(b + 36),
+                    viewKind = items.getInt(b + 40),
+                    viewIndex = items.getInt(b + 44),
+                    view = if (viewLen > 0) String(strings, items.getInt(b + 48), viewLen, Charsets.UTF_8) else null,
                 )
             }
         } finally {
@@ -359,7 +365,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         private const val SPAN = 28 // first, count, bbox, rtl
         private const val HIT = 20 // page, start, end, first_rect, rect_count
         private const val OUTLINE_ITEM = 24 // title_offset, title_len, page, top, depth, open
-        private const val LINK = 32 // rect, page, top, uri_offset, uri_len
+        private const val LINK = 56 // rect, page, top, uri_offset, uri_len, kind, annot, view_kind, view_index, view_offset, view_len
 
         /** Loads the core's library (its JNI_OnLoad registers the natives): off the main thread, early, so the first open doesn't wait for it. */
         fun preload() {

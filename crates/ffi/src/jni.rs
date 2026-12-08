@@ -80,6 +80,39 @@
 //!     // out gets [bytes written]; the caller closes its own fd
 //!     external fun mediaWriteFd(doc: Long, page: Int, index: Int, fd: Int, cancel: Long, out: LongArray): Int
 //!     external fun mediaRecordSize(): Int   // sizeof(ReaderMedia), 72
+//!     // 3D models (src/model3d.rs): pageModels3D is a copy; every model3D* buffer is a direct
+//!     // ByteBuffer over the scene's arena, valid until model3DFree (jni/model3d.rs)
+//!     external fun pageModels3D(doc: Long, page: Int): ByteArray?
+//!     external fun model3DOpen(doc: Long, page: Int, annot: Int, cancel: Long): Long
+//!     external fun model3DFree(scene: Long)
+//!     external fun model3DLiveScenes(): Int
+//!     external fun model3DVertices(scene: Long): ByteBuffer
+//!     external fun model3DIndices(scene: Long): ByteBuffer
+//!     external fun model3DEdges(scene: Long): ByteBuffer
+//!     external fun model3DCreases(scene: Long): ByteBuffer
+//!     external fun model3DLines(scene: Long): ByteBuffer
+//!     external fun model3DPoints(scene: Long): ByteBuffer
+//!     external fun model3DDraws(scene: Long): ByteBuffer
+//!     external fun model3DMaterials(scene: Long): ByteBuffer
+//!     external fun model3DNodes(scene: Long): ByteBuffer
+//!     external fun model3DViews(scene: Long): ByteBuffer
+//!     external fun model3DTextures(scene: Long): ByteBuffer
+//!     external fun model3DStrings(scene: Long): ByteBuffer
+//!     external fun model3DTextureDecode(scene: Long, index: Int, out: IntArray, rgba: ByteBuffer?): Int
+//!     external fun model3DResize(scene: Long, width: Int, height: Int): Int
+//!     external fun model3DOrbit(scene: Long, dyaw: Float, dpitch: Float): Int
+//!     external fun model3DPan(scene: Long, dx: Float, dy: Float): Int
+//!     external fun model3DZoom(scene: Long, factor: Float): Int
+//!     external fun model3DReset(scene: Long): Int
+//!     external fun model3DSetView(scene: Long, kind: Int, index: Int, name: String?): Int
+//!     external fun model3DRenderMode(scene: Long, mode: Int): Int
+//!     external fun model3DLighting(scene: Long, scheme: Int): Int
+//!     external fun model3DNodeVisible(scene: Long, node: Int, visible: Boolean): Int
+//!     external fun model3DCrossSection(scene: Long, axis: Int, position: Float): Int
+//!     external fun model3DCamera(scene: Long, out: ByteBuffer): Int
+//!     external fun model3DNodeVisibility(scene: Long): ByteArray?
+//!     external fun model3DRenderSoftware(scene: Long, width: Int, height: Int, flags: Int,
+//!                                       pixels: ByteBuffer, stride: Int, cancel: Long, stats: LongArray): Int
 //!     external fun setMemoryBudget(bytes: Long)
 //!     external fun trim(level: Int)   // READER_TRIM_MODERATE 1, READER_TRIM_ALL 2
 //!     external fun selectionNew(doc: Long): Long
@@ -179,6 +212,9 @@
 //! nanoseconds are nothing next to its work.
 
 use crate::*;
+
+mod model3d;
+
 use jni_sys::{JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jbyteArray, jclass, jfloat, jfloatArray, jint, jintArray, jlong, jlongArray, jobject, jobjectArray, jstring};
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -2292,6 +2328,36 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"mediaStreamFree", c"(J)V", media_stream_free as *mut c_void),
             method(c"mediaWriteFd", c"(JIIIJ[J)I", media_write_fd as *mut c_void),
             method(c"mediaRecordSize", c"()I", media_record_size as *mut c_void),
+            method(c"pageModels3D", c"(JI)[B", model3d::page_models_3d as *mut c_void),
+            method(c"model3DOpen", c"(JIIJ)J", model3d::model3d_open as *mut c_void),
+            method(c"model3DFree", c"(J)V", model3d::model3d_free as *mut c_void),
+            method(c"model3DLiveScenes", c"()I", model3d::model3d_live_scenes as *mut c_void),
+            method(c"model3DVertices", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_vertices as *mut c_void),
+            method(c"model3DIndices", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_indices as *mut c_void),
+            method(c"model3DEdges", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_edges as *mut c_void),
+            method(c"model3DCreases", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_creases as *mut c_void),
+            method(c"model3DLines", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_lines as *mut c_void),
+            method(c"model3DPoints", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_points as *mut c_void),
+            method(c"model3DDraws", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_draws as *mut c_void),
+            method(c"model3DMaterials", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_materials as *mut c_void),
+            method(c"model3DNodes", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_nodes as *mut c_void),
+            method(c"model3DViews", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_views as *mut c_void),
+            method(c"model3DTextures", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_textures as *mut c_void),
+            method(c"model3DStrings", c"(J)Ljava/nio/ByteBuffer;", model3d::model3d_strings as *mut c_void),
+            method(c"model3DTextureDecode", c"(JI[ILjava/nio/ByteBuffer;)I", model3d::model3d_texture_decode as *mut c_void),
+            method(c"model3DResize", c"(JII)I", model3d::model3d_resize as *mut c_void),
+            method(c"model3DOrbit", c"(JFF)I", model3d::model3d_orbit as *mut c_void),
+            method(c"model3DPan", c"(JFF)I", model3d::model3d_pan as *mut c_void),
+            method(c"model3DZoom", c"(JF)I", model3d::model3d_zoom as *mut c_void),
+            method(c"model3DReset", c"(J)I", model3d::model3d_reset as *mut c_void),
+            method(c"model3DSetView", c"(JIILjava/lang/String;)I", model3d::model3d_set_view as *mut c_void),
+            method(c"model3DRenderMode", c"(JI)I", model3d::model3d_set_render_mode as *mut c_void),
+            method(c"model3DLighting", c"(JI)I", model3d::model3d_set_lighting as *mut c_void),
+            method(c"model3DNodeVisible", c"(JIZ)I", model3d::model3d_node_visible as *mut c_void),
+            method(c"model3DCrossSection", c"(JIF)I", model3d::model3d_cross_section as *mut c_void),
+            method(c"model3DCamera", c"(JLjava/nio/ByteBuffer;)I", model3d::model3d_camera as *mut c_void),
+            method(c"model3DNodeVisibility", c"(J)[B", model3d::model3d_node_visibility as *mut c_void),
+            method(c"model3DRenderSoftware", c"(JIIILjava/nio/ByteBuffer;IJ[J)I", model3d::model3d_render_software as *mut c_void),
             method(c"editBegin", c"(J[BLjava/lang/String;Ljava/lang/String;)J", edit_begin as *mut c_void),
             method(c"editEnd", c"(J)V", edit_end as *mut c_void),
             method(c"editRecoverable", c"(J)I", edit_recoverable as *mut c_void),
