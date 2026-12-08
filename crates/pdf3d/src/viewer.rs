@@ -661,7 +661,12 @@ impl Viewer3D {
         uniforms.near = near as f32;
         uniforms.far = far as f32;
         let resolved = if self.resolved.from_artwork {
-            artwork_lights(&self.scene)
+            let art = artwork_lights(&self.scene);
+            if art.lights.is_empty() && art.ambient == Vec3::ZERO {
+                LightingScheme::Cad.resolve().for_camera(&self.camera)
+            } else {
+                art
+            }
         } else {
             self.resolved.for_camera(&self.camera)
         };

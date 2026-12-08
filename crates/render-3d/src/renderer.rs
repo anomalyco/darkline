@@ -605,9 +605,16 @@ impl Renderer3D {
 
         let mut current: Option<Pipeline> = None;
         let mut current_texture: Option<Option<u32>> = None;
+        let mut bound_box = false;
         for command in &commands {
             if command.count == 0 {
                 continue;
+            }
+            let wants_box = matches!(command.source, Source::BoxEdges | Source::BoxFaces);
+            if wants_box != bound_box {
+                let vb = if wants_box { &scene.box_vertices } else { &scene.vertices };
+                pass.set_vertex_buffer(0, vb.slice(..));
+                bound_box = wants_box;
             }
             if current != Some(command.pipeline) {
                 pass.set_pipeline(self.pipeline(command.pipeline));

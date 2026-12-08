@@ -433,6 +433,11 @@ impl Backend for HayroBackend {
         if self.check(page).is_err() || !(scale.is_finite() && scale > 0.0 && scale <= 64.0) {
             return None;
         }
+        // Pages with posterless 3D models draw their cached 3D default view through the CPU
+        // raster path (composite_posters); returning None here keeps GPU pages from hiding them.
+        if opts.annotations && !self.posterless(page).is_empty() {
+            return None;
+        }
         raster::page_list(self, page, scale, opts).map(|list| crate::display::PageList { list, scale })
     }
 
