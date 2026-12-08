@@ -980,6 +980,11 @@ impl Run<'_> {
                             return Ok(json!({"annotations": out, "more": "list fewer pages at a time"}));
                         }
                         let mut v = json!({"page": p + 1, "id": ref_id(a.annot), "kind": a.subtype, "rect": round4(a.rect), "editable": a.markup.is_some()});
+                        if a.subtype == "3D"
+                            && let Some(model) = self.d.model_meta(p, a.annot)
+                        {
+                            v["model"] = serde_json::to_value(&model).unwrap_or_default();
+                        }
                         if let Some(m) = &a.markup {
                             v["color"] = json!(hex(m.color));
                             v["opacity"] = json!(m.opacity);

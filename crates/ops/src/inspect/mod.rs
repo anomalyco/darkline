@@ -10,9 +10,12 @@ mod forms;
 mod images;
 mod labels;
 pub mod media;
+mod models;
 mod resources;
 
-pub use annots::{Action, Annotation, Dest, Link, OutlineEntry};
+pub use annots::{Action, Annotation, Dest, Link, OutlineEntry, ViewName};
+#[allow(unused_imports)]
+pub use models::{error_code, Activation, ModelMeta, ModelReport, SceneStats, Units, ViewSummary};
 pub use files::Attachment;
 pub use media::{MAX_MEDIA, MediaClip, MediaItem, MediaReport, MoviePlay, PlayParams, SoundInfo};
 pub use forms::{Field, Form, Widget};
@@ -113,6 +116,9 @@ pub struct Summary {
     /// Media annotations (`Screen`, `RichMedia`, `Movie`, `Sound`, `3D`), counted in the same
     /// page scan: a video or a sound a reader may have to play.
     pub media: usize,
+    /// Annotations with `/Subtype /3D` (one 3D model each; `models` describes them).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub models_3d: usize,
     pub links: usize,
     pub form_fields: usize,
     /// The form is (also) an XFA form, which this tool doesn't fill or render.
@@ -327,6 +333,7 @@ impl Inspector {
             }
             *annotation_types.entry(t).or_insert(0) += 1;
         }
+        let models_3d = annotation_types.get("3D").copied().unwrap_or(0);
         let form = self.form_summary();
         Summary {
             file_size: data.len() as u64,
@@ -349,6 +356,7 @@ impl Inspector {
             annotations,
             annotation_types,
             media,
+            models_3d,
             form_fields: form.0,
             xfa: form.1,
             signatures: form.2,
@@ -426,6 +434,10 @@ impl Inspector {
         }
         false
     }
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
 }
 
 /// `f` for pages `0..n` on all cores, results in page order.

@@ -72,6 +72,9 @@ pub enum Command {
     Blocks(cmd::inspect::BlocksArgs),
     /// Images with placement boxes and effective DPI; --extract DIR saves them (original encoding or PNG).
     Images(cmd::images::ImagesArgs),
+    /// 3D models (annotations with /Subtype /3D): format, place, rect, views and activation; --decode adds meshes, vertices, triangles, nodes, materials, textures and bounds.
+    #[command(visible_alias = "3d")]
+    Models(cmd::models::ModelsArgs),
     /// Optional content groups (layers): name, default visibility, lock, print and export state, order, pages.
     Layers(cmd::inspect::LayersArgs),
     /// Named destinations: name, target page, fit and top.
@@ -194,6 +197,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Runs(a) => cmd::inspect::runs(a, g),
         Command::Blocks(a) => cmd::inspect::blocks(a, g),
         Command::Images(a) => cmd::images::run(a, g),
+        Command::Models(a) => cmd::models::run(a, g),
         Command::Layers(a) => cmd::inspect::layers(a, g),
         Command::Destinations(a) => cmd::inspect::destinations(a, g),
         Command::Labels(a) => cmd::inspect::labels(a, g),

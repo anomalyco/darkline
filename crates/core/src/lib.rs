@@ -23,6 +23,7 @@ mod hayro;
 pub mod notes;
 pub mod ocr;
 pub mod outline;
+pub mod pdf3d;
 pub mod pages;
 pub mod par;
 pub mod patterns;
@@ -39,6 +40,8 @@ pub mod tiles;
 
 pub use action::{ActionChain, ActionOwner, ActionTrigger, DocumentAction, HideTarget, JsProbe, NamedAction, OcgStateChange};
 pub use backend::{Backend, DocInfo, FontInfo, Overlay, PageContent, Rasterizer, RawGlyph, Repair, StructHeading};
+// The 3D scene types, for callers that drive a viewer themselves (`pdf3d::Viewer3D`).
+pub use reader_3d;
 pub use document::{Document, OcrParams, PageAnalysis, PageKind};
 pub use error::{Error, ErrorKind, Result};
 pub use hayro::raster::{display_list_usage, fill_paths, fill_paths_each, set_display_list_budget, trim_caches, trim_thread_caches};

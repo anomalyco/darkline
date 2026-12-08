@@ -187,12 +187,13 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap
         // RichMediaExecute behind a skipped script): a media target when it isn't navigation.
         let owner = a.obj_id().map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
         let media = crate::media::rendition::activation(pdf, &a, owner, &crate::media::rendition::Capabilities::default());
-        // A URI (or a destination) is what the reader shows; a media action that rides after it
-        // is reported only when the link has no navigation target of its own.
-        let target = match (uri, media, destination(&ctx, &a)) {
-            (Some(u), _, _) => LinkTarget::Uri(u),
-            (None, Some(action), _) => LinkTarget::Media(Box::new(action)),
-            (None, None, Some((Some(page), top))) => LinkTarget::Page { page, top },
+        // A URI (or a 3D view, or a destination) is what the reader shows; a media action that
+        // rides after it is reported only when the link has no navigation target of its own.
+        let target = match (uri, go_to_3d_view(&ctx, &a), media, destination(&ctx, &a)) {
+            (Some(u), _, _, _) => LinkTarget::Uri(u),
+            (None, Some(view), _, _) => view,
+            (None, None, Some(action), _) => LinkTarget::Media(Box::new(action)),
+            (None, None, None, Some((Some(page), top))) => LinkTarget::Page { page, top },
             _ => continue,
         };
         let Some(r) = a.get::<Array<'_>>(b"Rect").map(|r| r.iter::<f64>().collect::<Vec<_>>()).filter(|r| r.len() == 4) else { continue };
@@ -202,6 +203,63 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap
         out.push(PageLink { rect, target });
     }
     out
+}
+
+/// A `GoTo3DView` action on annotation `annot`: `/TA` resolved to its page and place in
+/// `/Annots`, `/V` to the view it selects. Never executed; the target must be a 3D annotation.
+fn go_to_3d_view(ctx: &Ctx<'_>, annot: &Dict<'_>) -> Option<LinkTarget> {
+    use reader_3d::GoTo3DViewTarget;
+    let action = annot.get::<Dict<'_>>(b"A")?;
+    if action.get::<Name<'_>>(b"S").is_none_or(|s| s.as_str() != "GoTo3DView") {
+        return None;
+    }
+    let ta_ref = match action.get_raw::<Object<'_>>(b"TA") {
+        Some(MaybeRef::Ref(r)) => Some(r),
+        _ => None,
+    };
+    let ta = action.get::<Dict<'_>>(b"TA")?;
+    if ta.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "3D") {
+        return None;
+    }
+    // The annotation's page comes from its /P; its place from the page's own /Annots, so a
+    // viewer finds it exactly as annotation indices are reported elsewhere.
+    let page = match ta.get_raw::<Object<'_>>(b"P") {
+        Some(MaybeRef::Ref(r)) => ctx.page_of(r),
+        _ => None,
+    };
+    let target = ta.obj_id().map(ObjRef::from).or(ta_ref);
+    let annot_index = page
+        .and_then(|p| ctx.pdf.pages().get(p))
+        .and_then(|p| p.raw().get::<Array<'_>>(b"Annots"))
+        .and_then(|list| {
+            list.raw_iter().position(|m| match m {
+                MaybeRef::Ref(r) => Some(r) == target,
+                MaybeRef::NotRef(Object::Dict(d)) => target.is_some() && d.obj_id().map(ObjRef::from) == target,
+                _ => false,
+            })
+        })
+        .map(|i| i as u32);
+    let view = match action.get::<Object<'_>>(b"V")? {
+        Object::Number(n) => {
+            let v = n.as_f64();
+            if !v.is_finite() || v < 0.0 || v.fract() != 0.0 {
+                return None;
+            }
+            GoTo3DViewTarget::Index(v as usize)
+        }
+        Object::String(s) => GoTo3DViewTarget::Name(decode_text_string(s.as_bytes())),
+        Object::Name(n) => match n.as_str() {
+            "F" => GoTo3DViewTarget::First,
+            "L" => GoTo3DViewTarget::Last,
+            "N" => GoTo3DViewTarget::Next,
+            "P" => GoTo3DViewTarget::Prev,
+            "D" => GoTo3DViewTarget::Default,
+            _ => return None,
+        },
+        Object::Dict(d) => GoTo3DViewTarget::Direct(Box::new(super::pdf3d::read_view(ctx.pdf, &d, 0))),
+        _ => return None,
+    };
+    Some(LinkTarget::View3D { page, annot: annot_index, view })
 }
 
 fn children(ctx: &mut Ctx<'_>, parent: &Dict<'_>, depth: usize) -> Vec<OutlineItem> {

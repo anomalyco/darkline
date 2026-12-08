@@ -680,7 +680,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
             let link = match l.target {
                 LinkTarget::Uri(u) => Link::Uri(u),
                 LinkTarget::Page { page, top } => Link::Page(page, top),
-                LinkTarget::Media(_) => return None,
+                LinkTarget::Media(_) | LinkTarget::View3D { .. } => return None,
             };
             Some((r, link))
         })

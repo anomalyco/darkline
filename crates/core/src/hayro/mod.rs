@@ -4,6 +4,7 @@
 //! SSIM 0.954-0.997 against PDFium at 2x on our corpus pages.
 
 pub(crate) mod media;
+pub(crate) mod pdf3d;
 mod outline;
 pub(crate) mod raster;
 pub(crate) mod render;
@@ -56,6 +57,9 @@ pub struct HayroBackend {
     /// What the catalog says about scripts, read when it opens: the fast path that keeps a
     /// scriptless document from ever reaching a script engine (`Backend::js_probe`).
     js_probe: JsProbe,
+    /// Posterless 3D annotations by page: one `/Annots` read, none at all for a page without 3D
+    /// after its first render.
+    posterless: std::sync::Mutex<std::collections::HashMap<usize, Arc<[crate::pdf3d::Model3DInfo]>>>,
 }
 
 fn page_dims(p: &hayro_interpret::hayro_syntax::page::Page<'_>) -> Size {
@@ -113,7 +117,7 @@ impl HayroBackend {
         let count = pages.len();
         let js_probe = probe(&pdf);
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings: settings(), count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new(), js_probe })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings: settings(), count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: OnceLock::new(), js_probe, posterless: Default::default() })
     }
 
     fn check(&self, page: usize) -> Result<()> {
@@ -159,6 +163,23 @@ fn has_encrypt_key(data: &[u8]) -> bool {
 impl HayroBackend {
     fn page_refs(&self) -> Arc<std::collections::HashMap<hayro_interpret::hayro_syntax::object::ObjRef, usize>> {
         self.page_refs.get_or_init(|| Arc::new(outline::page_refs(&self.pdf))).clone()
+    }
+
+    /// The page's posterless `/Subtype /3D` annotations: one `/Annots` read, then kept. A page
+    /// without 3D costs that read once, on its first render.
+    pub(crate) fn posterless(&self, page: usize) -> Arc<[crate::pdf3d::Model3DInfo]> {
+        if let Some(list) = self.posterless.lock().unwrap_or_else(|e| e.into_inner()).get(&page) {
+            return list.clone();
+        }
+        let list: Arc<[crate::pdf3d::Model3DInfo]> = if self.check(page).is_ok() { pdf3d::posterless(&self.pdf, page).into() } else { Arc::new([]) };
+        let mut map = self.posterless.lock().unwrap_or_else(|e| e.into_inner());
+        // Only pages that reached here are in the map: it is the pages drawn so far, and a page
+        // with 3D annotates itself. Bound it for a document scrolled through end to end.
+        if map.len() >= 256 && !map.contains_key(&page) {
+            map.retain(|_, v| v.iter().any(|m| !m.has_poster));
+        }
+        map.insert(page, list.clone());
+        list
     }
 }
 
@@ -238,6 +259,8 @@ impl Drop for HayroBackend {
     fn drop(&mut self) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
         raster::forget_lists(self.id);
+        pdf3d::forget_scenes(self.id);
+        pdf3d::forget_posters(self.id);
     }
 }
 
@@ -336,6 +359,18 @@ impl Backend for HayroBackend {
             return Vec::new();
         }
         crate::error::contained(ErrorKind::InvalidPdf, "reading the page's media", || Ok(media::read(&self.pdf, page))).unwrap_or_default()
+    }
+
+    fn models_3d(&self, page: usize) -> Vec<crate::pdf3d::Model3DInfo> {
+        if self.check(page).is_err() {
+            return Vec::new();
+        }
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page's 3D annotations", || Ok(pdf3d::models(&self.pdf, page))).unwrap_or_default()
+    }
+
+    fn decode_model_3d(&self, page: usize, index: usize, limits: &reader_3d::Limits, cancel: &crate::render::CancelToken) -> Result<(std::sync::Arc<reader_3d::Scene>, crate::pdf3d::Model3DInfo)> {
+        self.check(page)?;
+        pdf3d::decode_scene(self.id, &self.pdf, page, index, limits, cancel)
     }
 
     fn permissions(&self) -> Option<u32> {

@@ -1,7 +1,7 @@
 //! Annotations, links, destinations, actions and the outline.
 
 use super::media::{MediaClip, MoviePlay, SoundInfo, command_args, movie_activation, movie_action_target, rendition_clip, sound_action_info};
-use super::{Inspector, apply, date, dict_json, id_str, name, page_transform, quads_of, rect_of, text, user_rect};
+use super::{Inspector, ModelMeta, apply, date, dict_json, id_str, name, page_transform, quads_of, rect_of, text, user_rect};
 use crate::util::{r2, rect4};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
 use serde::Serialize;
@@ -73,6 +73,34 @@ pub struct Action {
     /// A rendition action's play and window parameters (`/P`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play: Option<super::media::PlayParams>,
+    /// `goto_3d_view`: the annotation it drives (`/TA`), by object id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annot: Option<String>,
+    /// `goto_3d_view`: the view `/V` selects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewName>,
+}
+
+/// A `GoTo3DView` action's `/V` (Table 220).
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewName {
+    /// A text string matching a view's `/IN`, else `/XN`.
+    Name(String),
+    /// A 0-based index into the stream's `/VA`.
+    Index(usize),
+    /// `/F`: the first view.
+    First,
+    /// `/L`: the last view.
+    Last,
+    /// `/N`: the next view (or the default, after a view not from `/VA`).
+    Next,
+    /// `/P`: the previous view (same default rule as `Next`).
+    Previous,
+    /// `/D`: the annotation's default view.
+    Default,
+    /// A view dictionary written in the action itself (not added to `/VA`).
+    Inline,
 }
 
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
@@ -153,6 +181,10 @@ pub struct Annotation {
     pub text: Option<String>,
     /// Has an appearance stream (how it is drawn).
     pub appearance: bool,
+    /// A 3D model's metadata (`/Subtype /3D`): format, stream, views, default view and
+    /// activation. Decoded counts only with `annotations --decode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelMeta>,
     /// The annotation dictionary itself: names as `"/Name"`, references as `{"ref": "12 0"}`.
     pub raw: serde_json::Value,
 }
@@ -425,7 +457,27 @@ impl Inspector {
                 let target = a.get::<Array<'_>>(b"H").and_then(|h| h.raw_iter().find_map(|m| m.as_obj_ref())).map(|r| id_str(ObjectIdentifier::from(r)));
                 Action { kind: "hide".into(), target, ..Default::default() }
             }
-            "GoTo3DView" => Action { kind: "goto_3d_view".into(), target: super::media::ref_id(a, b"TA").map(id_str), ..Default::default() },
+            "GoTo3DView" => {
+                let annot = super::media::ref_id(a, b"TA").map(id_str);
+                let view = match a.get::<Object<'_>>(b"V") {
+                    Some(Object::Number(n)) => {
+                        let v = n.as_f64();
+                        (v.is_finite() && v >= 0.0 && v.fract() == 0.0).then_some(ViewName::Index(v as usize))
+                    }
+                    Some(Object::String(s)) => Some(ViewName::Name(crate::util::decode_text(&s))),
+                    Some(Object::Name(n)) => match n.as_str() {
+                        "F" => Some(ViewName::First),
+                        "L" => Some(ViewName::Last),
+                        "N" => Some(ViewName::Next),
+                        "P" => Some(ViewName::Previous),
+                        "D" => Some(ViewName::Default),
+                        _ => None,
+                    },
+                    Some(Object::Dict(_)) => Some(ViewName::Inline),
+                    _ => None,
+                };
+                Action { kind: "goto_3d_view".into(), target: annot.clone(), annot, view, ..Default::default() }
+            }
             other => Action { kind: other.to_lowercase(), ..Default::default() },
         })
     }
@@ -437,6 +489,9 @@ impl Inspector {
         let t = page_transform(p);
         let mut out = Vec::new();
         let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Ok(out) };
+        // One metadata pass for the page's models, only when it lists a 3D annotation.
+        let has_3d = annots.iter::<Dict<'_>>().any(|a| name(&a, b"Subtype").as_deref() == Some("3D"));
+        let models = if has_3d { self.models_3d(page, false).unwrap_or_default() } else { Vec::new() };
         for (index, m) in annots.raw_iter().enumerate() {
             let id = m.as_obj_ref().map(ObjectIdentifier::from);
             let Some(Object::Dict(d)) = self.get(m) else { continue };
@@ -466,10 +521,11 @@ impl Inspector {
                 flags: FLAGS.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0).map(|(_, n)| n.to_string()).collect(),
                 color,
                 quads: quads_of(t, &d).iter().map(|q| q.points.map(|p| [r2(p.x as f64), r2(p.y as f64)])).collect(),
-                action: if matches!(subtype.as_str(), "Link" | "Widget" | "Screen" | "Movie" | "Sound" | "RichMedia") { self.action_of_annot(&d, &subtype) } else { None },
+                action: if matches!(subtype.as_str(), "Link" | "Widget" | "Screen" | "Movie" | "Sound" | "RichMedia" | "3D") { self.action_of_annot(&d, &subtype) } else { None },
                 field,
                 text: None,
                 appearance: d.get::<Dict<'_>>(b"AP").is_some_and(|ap| ap.contains_key(b"N")),
+                model: models.iter().find(|x| x.index == index).map(|x| x.model.clone()),
                 raw: dict_json(&d, 0),
                 subtype,
             });

@@ -549,6 +549,29 @@ impl Viewer3D {
         self.nodes.get(node as usize).map(|n| n.effective_visible)
     }
 
+    /// A node by its file name (the key `/NA /N` matches), first if names repeat.
+    pub fn node_index(&self, name: &str) -> Option<u32> {
+        self.by_name.get(name).and_then(|v| v.first().copied())
+    }
+
+    /// Show or hide a node; its children inherit it. A UI's eye toggle.
+    pub fn set_node_visible(&mut self, node: u32, visible: bool) {
+        if let Some(state) = self.nodes.get_mut(node as usize) {
+            state.visible = Some(visible);
+            self.recompute_worlds();
+        }
+    }
+
+    /// A node's opacity, 0..1; its children inherit it. A UI's opacity slider.
+    pub fn set_node_opacity(&mut self, node: u32, opacity: f32) {
+        if let Some(state) = self.nodes.get_mut(node as usize)
+            && opacity.is_finite()
+        {
+            state.opacity = Some(opacity.clamp(0.0, 1.0));
+            self.recompute_worlds();
+        }
+    }
+
     /// The world matrix of a node.
     pub fn node_world(&self, node: u32) -> Option<Mat4> {
         self.nodes.get(node as usize).map(|n| n.world)

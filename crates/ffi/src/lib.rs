@@ -394,7 +394,9 @@ impl From<reader_core::Error> for Fail {
             ErrorKind::InvalidArgument => ReaderStatus::InvalidArgument,
             ErrorKind::Cancelled => ReaderStatus::Cancelled,
             ErrorKind::Render => ReaderStatus::RenderFailed,
-            ErrorKind::Unsupported => ReaderStatus::Unsupported,
+            // This ABI has no ReaderStatus::Limit (a later change adds it): a 3D model past
+            // its budget is reported as unsupported, the decoder's message saying which limit.
+            ErrorKind::Unsupported | ErrorKind::Limit => ReaderStatus::Unsupported,
         };
         Fail(s, e.message)
     }
@@ -1233,8 +1235,9 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
                         strings.extend_from_slice(u.as_bytes());
                         Some(ReaderLink { rect, page: -1, top: f32::NAN, uri_offset: off, uri_len: u.len() as u32 })
                     }
-                    // Media targets reach the apps through the media calls of ABI 38 (PR 6).
-                    reader_core::LinkTarget::Media(_) => None,
+                    // Media and 3D targets reach the apps through later calls, not this link
+                    // struct (its layout is unchanged).
+                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::View3D { .. } => None,
                 }
             })
             .collect();

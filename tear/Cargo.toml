@@ -13,6 +13,8 @@ description = "tear tests of the shared core: sequences of real calls, checked s
 
 [dependencies]
 reader-core = { path = "../crates/core" }
+# The 3D scene, viewer and software rasteriser the pdf3d suite drives.
+reader-3d = { path = "../crates/pdf3d" }
 # The phones' C interface (its library is `reader`).
 reader-ffi = { path = "../crates/ffi" }
 reader-js = { path = "../crates/js" }

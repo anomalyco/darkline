@@ -37,6 +37,7 @@ pub const META: &[CmdMeta] = &[
     m("runs", "inspect", false, false, &["runs"]),
     m("blocks", "inspect", false, false, &["blocks"]),
     m("images", "inspect", true, false, &["images"]),
+    m("models", "inspect", false, false, &["models"]),
     m("layers", "inspect", false, false, &["layers"]),
     m("destinations", "inspect", false, false, &["destinations"]),
     m("labels", "inspect", false, false, &["labels"]),
@@ -122,6 +123,7 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "labels" => schema_for!(cmd::inspect::LabelsDoc),
         "images" => schema_for!(cmd::images::ImagesDoc),
         "media" => schema_for!(cmd::media::MediaDoc),
+        "models" => schema_for!(cmd::models::ModelsDoc),
         "text" => schema_for!(cmd::text::PageText),
         "words" => schema_for!(cmd::text::PageWords),
         "export" => schema_for!(cmd::export::ExportDoc),
@@ -157,7 +159,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "outline", "links", "annotations", "forms", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
+    "info", "outline", "links", "annotations", "forms", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
     "textdiff", "write", "repair", "metadata", "bookmarks", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
 ];
 

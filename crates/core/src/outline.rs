@@ -90,6 +90,18 @@ pub enum LinkTarget {
     /// A media action on a link (a rendition, RichMediaExecute, movie or sound action): data,
     /// never executed by the core.
     Media(Box<crate::media::MediaAction>),
+    /// A `GoTo3DView` action: the 3D annotation it drives (its page and place in `/Annots` when
+    /// the target resolves) and the view it selects. Never executed by the core; a viewer applies
+    /// [`reader_3d::Viewer3D::goto_3d_view`] with `view`.
+    View3D {
+        /// The target annotation's page (0-based), when `/TA` resolves to one in this document.
+        page: Option<usize>,
+        /// The target annotation's place in its page's `/Annots`, when it resolves.
+        annot: Option<u32>,
+        /// `/V`: a name (`F`, `L`, `N`, `P`, `D`), a 0-based `/VA` index, a text string matching
+        /// `/IN` or `/XN`, or an inline view dictionary.
+        view: reader_3d::GoTo3DViewTarget,
+    },
 }
 
 impl OutlineItem {

@@ -357,6 +357,24 @@ impl Document {
         crate::outline::PageAnnot::under(&self.annots(page), pt).cloned()
     }
 
+    /// The page's 3D annotations (`/Subtype /3D`), in `/Annots` order. Dictionaries only: a
+    /// page without 3D is empty and no artwork stream is decoded.
+    pub fn models_3d(&self, page: usize) -> Vec<crate::pdf3d::Model3DInfo> {
+        if page < self.page_count() { self.inner.backend.models_3d(page) } else { Vec::new() }
+    }
+
+    /// Decode one 3D annotation (see [`Document::models_3d`]). The scene is shared: the same
+    /// model decoded again while alive is an `Arc` clone, and a `Weak` cache on the document
+    /// lets `trim_caches(true)` release it.
+    pub fn decode_model_3d(&self, page: usize, index: usize, limits: &reader_3d::Limits, cancel: &CancelToken) -> Result<(Arc<reader_3d::Scene>, crate::pdf3d::Model3DInfo)> {
+        crate::error::contained(ErrorKind::Unsupported, "decoding a 3D model", || self.inner.backend.decode_model_3d(page, index, limits, cancel))
+    }
+
+    /// A viewer on a 3D annotation, opening on its resolved `/3DV` (or the stream's default).
+    pub fn open_viewer_3d(&self, page: usize, index: usize, limits: &reader_3d::Limits, cancel: &CancelToken) -> Result<reader_3d::Viewer3D> {
+        self.decode_model_3d(page, index, limits, cancel).map(|(scene, info)| crate::pdf3d::viewer_for(scene, &info))
+    }
+
     /// Whether page `page` has annotations other than links, form fields and popups: something a
     /// click could pick. Cheap: it reads the page's annotation list, no more.
     pub fn has_markup(&self, page: usize) -> bool {

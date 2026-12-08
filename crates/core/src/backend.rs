@@ -228,6 +228,21 @@ pub trait Backend: Send + Sync {
     fn media(&self, _page: usize) -> Vec<crate::media::PageMedia> {
         Vec::new()
     }
+    /// The page's `/Subtype /3D` annotations, in `/Annots` order. Dictionaries only: no stream
+    /// decoded. One `/Annots` read; a page without 3D is empty.
+    fn models_3d(&self, _page: usize) -> Vec<crate::pdf3d::Model3DInfo> {
+        Vec::new()
+    }
+    /// Decode the 3D annotation at `index` on `page`, bounded by `limits`, cancellable at
+    /// `cancel`. The scene is cached weakly on the document (cleared by `trim_cache(true)`).
+    fn decode_model_3d(&self, _page: usize, _index: usize, _limits: &reader_3d::Limits, _cancel: &CancelToken) -> Result<(std::sync::Arc<reader_3d::Scene>, crate::pdf3d::Model3DInfo)> {
+        Err(Error::new(ErrorKind::Unsupported, "the engine has no 3D models"))
+    }
+    /// A viewer on `page`'s annotation at `index`, opening on its resolved default view.
+    fn open_viewer_3d(&self, page: usize, index: usize, limits: &reader_3d::Limits, cancel: &CancelToken) -> Result<reader_3d::Viewer3D> {
+        let (scene, info) = self.decode_model_3d(page, index, limits, cancel)?;
+        Ok(crate::pdf3d::viewer_for(scene, &info))
+    }
     /// The standard security handler's permissions integer (`/P`), `None` when unencrypted.
     fn permissions(&self) -> Option<u32> {
         None

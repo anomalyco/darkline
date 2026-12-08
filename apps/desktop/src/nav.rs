@@ -307,8 +307,9 @@ pub fn follow(s: &mut App, x: f32, y: f32) -> bool {
             jump(s, |s| s.go_to_page(page, top));
         }
         LinkTarget::Uri(u) => crate::open_url::open(&u, s.trace),
-        // Media is activated by the media overlay (its own hit test), not by navigation.
-        LinkTarget::Media(_) => return false,
+        // Media is activated by the media overlay (its own hit test), not by navigation; a
+        // GoTo3DView link has no viewport to drive until the 3D surface lands.
+        LinkTarget::Media(_) | LinkTarget::View3D { .. } => return false,
     }
     true
 }

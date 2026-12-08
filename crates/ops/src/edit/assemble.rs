@@ -125,6 +125,15 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// The annotation a `GoTo3DView` action drives (`/TA`), when it is an indirect reference.
+fn goto_3d_target(d: &Dict) -> Option<Ref> {
+    let a = d.get(b"A")?.as_dict()?;
+    if a.name(b"S") != Some(b"GoTo3DView") {
+        return None;
+    }
+    a.get(b"TA")?.as_ref()
+}
+
 struct OItem {
     title: Obj,
     target: Option<(Vec<u8>, Obj)>,
@@ -290,8 +299,19 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             out_of.insert(src_page, me);
         }
         let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
-        // Old annotation -> its copy on this page, for replies' /IRT.
+        // A duplicate page copies its annotations to new objects; replies' /IRT and GoTo3DView /TA
+        // references on those copies follow them. Widgets stay with the first copy.
         let mut dup_copies: HashMap<Ref, Ref> = HashMap::new();
+        let mut copies: HashMap<Ref, Ref> = HashMap::new();
+        if !first {
+            for a in &annots {
+                let Some(r) = a.as_ref() else { continue };
+                let skip = d.resolve(a).as_dict().is_some_and(|x| matches!(x.name(b"Subtype"), Some(b"Widget" | b"Popup")));
+                if !skip {
+                    copies.insert(r, c.add(Obj::Null));
+                }
+            }
+        }
         let mut list = Vec::new();
         for a in annots {
             let Some(ad) = d.resolve(&a).as_dict().cloned() else { continue };
@@ -302,13 +322,38 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                 if t.as_ref().is_none_or(|(tp, _)| !c.srcs[p.source].kept.contains(tp)) {
                     if let Some(r) = a.as_ref() {
                         drop.insert(r);
+                        // Its copy on a duplicated page is never referenced either.
+                        if let Some(new) = copies.remove(&r) {
+                            c.objs.remove(&new);
+                        }
                     }
                     continue;
                 }
             }
-            // Named destinations become explicit, so they survive without the names tree.
             let mut nd = ad.clone();
             let mut changed = false;
+            // A GoTo3DView whose /TA annotation is gone would dangle: leave its annotation out,
+            // as a link into a removed page is left out. On a duplicated page, the copy's /TA
+            // follows the copy of the annotation it drives.
+            if let Some(ta) = goto_3d_target(&ad) {
+                if drop.contains(&ta) {
+                    if let Some(r) = a.as_ref() {
+                        drop.insert(r);
+                        if let Some(new) = copies.remove(&r) {
+                            c.objs.remove(&new);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(&new) = copies.get(&ta)
+                    && let Some(mut act) = d.dget(&ad, b"A").and_then(|x| x.as_dict().cloned())
+                {
+                    act.set("TA", Obj::Ref(new));
+                    nd.set("A", Obj::Dict(act));
+                    changed = true;
+                }
+            }
+            // Named destinations become explicit, so they survive without the names tree.
             if let Some(Some((_, e))) = target {
                 if nd.has(b"Dest") {
                     nd.set("Dest", Obj::Array(e));
@@ -347,7 +392,13 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                 // Two pages claiming one annotation name would confuse readers and links alike.
                 let (nm, _) = super::annots::stamp();
                 nd.set("NM", Obj::Str(nm.into_bytes()));
-                let new = c.add(Obj::Dict(nd));
+                let new = match a.as_ref().and_then(|r| copies.get(&r)).copied() {
+                    Some(r) => {
+                        c.objs.insert(r, Obj::Dict(nd));
+                        r
+                    }
+                    None => c.add(Obj::Dict(nd)),
+                };
                 if let Some(old) = a.as_ref() {
                     dup_copies.insert(old, new);
                 }

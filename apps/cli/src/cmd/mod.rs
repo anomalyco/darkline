@@ -10,6 +10,7 @@ pub mod form;
 pub mod images;
 pub mod info;
 pub mod media;
+pub mod models;
 pub mod inspect;
 pub mod ocr;
 pub mod outline;

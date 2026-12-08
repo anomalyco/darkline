@@ -168,6 +168,9 @@ pub struct AnnotationsArgs {
     /// Leave out widgets (form fields; `forms` reports them better) and popups.
     #[arg(long)]
     pub markup_only: bool,
+    /// Decode 3D models to report their meshes, vertices, triangles and bounds (slow on big ones).
+    #[arg(long)]
+    pub decode: bool,
 }
 
 /// `reader.annotations/1`
@@ -188,6 +191,16 @@ pub fn annotations(a: &AnnotationsArgs, g: &Global) -> Result<(), Fail> {
             v.retain(|x| a.types.is_empty() || a.types.iter().any(|t| t.eq_ignore_ascii_case(&x.subtype)));
             if a.markup_only {
                 v.retain(|x| !matches!(x.subtype.as_str(), "Widget" | "Popup" | "Link"));
+            }
+            if a.decode && v.iter().any(|x| x.subtype == "3D") {
+                let decoded = insp.models_3d(p, true).unwrap_or_default();
+                for x in &mut v {
+                    if x.subtype == "3D"
+                        && let Some(report) = decoded.iter().find(|m| m.index == x.index)
+                    {
+                        x.model = Some(report.model.clone());
+                    }
+                }
             }
             for x in &mut v {
                 if matches!(x.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly") {
@@ -218,7 +231,13 @@ pub fn annotations(a: &AnnotationsArgs, g: &Global) -> Result<(), Fail> {
         for x in &all {
             let what = x.text.as_deref().or(x.contents.as_deref()).or(x.field.as_deref()).unwrap_or("");
             let who = x.author.as_deref().map(|a| format!(" ({a})")).unwrap_or_default();
-            line(format!("page {} {:<10} [{:.0} {:.0} {:.0} {:.0}]{who} {what}", x.page, x.subtype, x.rect[0], x.rect[1], x.rect[2], x.rect[3]))?;
+            let model = x.model.as_ref().map_or(String::new(), |m| {
+                let format = m.format.as_deref().unwrap_or("unknown");
+                let default = m.default_view.as_deref().map(|v| format!(", {v:?}")).unwrap_or_default();
+                let scene = m.scene.as_ref().map(|s| format!(", {} triangles", s.triangles)).unwrap_or_default();
+                format!(" [3D {format}, {} views{default}{scene}]", m.view_count)
+            });
+            line(format!("page {} {:<10} [{:.0} {:.0} {:.0} {:.0}]{who} {what}{model}", x.page, x.subtype, x.rect[0], x.rect[1], x.rect[2], x.rect[3]))?;
         }
         Ok(())
     })

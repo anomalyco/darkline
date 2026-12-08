@@ -201,8 +201,9 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     }
     if let Some(s) = &info.structure {
         line(format!("size:      {} bytes, {} objects{}{}", s.file_size, s.objects, if s.linearized { ", linearized" } else { "" }, if s.tagged { ", tagged" } else { "" }))?;
+        let models = if s.models_3d > 0 { format!(", {} 3D models", s.models_3d) } else { String::new() };
         line(format!(
-            "contents:  {} fonts, {} images, {} annotations ({} links), {} form fields{}, {} attachments, {} layers",
+            "contents:  {} fonts, {} images, {} annotations ({} links), {} form fields{}, {} attachments, {} layers{models}",
             s.fonts,
             s.images,
             s.annotations,

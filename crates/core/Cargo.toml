@@ -51,6 +51,9 @@ regex = "1"
 # Compare: the patience diff of lines and words (src/compare).
 similar = "2"
 serde = { version = "1", features = ["derive"], optional = true }
+# 3D annotations: U3D/PRC scene decoding, the viewer state machine and the
+# software poster rasteriser (crates/pdf3d).
+reader-3d = { path = "../pdf3d" }
 reader-ocr = { path = "../ocr", optional = true }
 blake3 = { version = "1", default-features = false, features = ["std", "pure"], optional = true }
 serde_json = { version = "1", optional = true }

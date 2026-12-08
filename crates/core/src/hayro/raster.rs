@@ -176,6 +176,10 @@ pub fn trim_caches(all: bool) {
         }
     }
     super::render::trim_all_replayed_glyphs();
+    if all {
+        super::pdf3d::trim_scenes();
+        super::pdf3d::trim_posters(true);
+    }
     evict(None, if all { 0 } else { LIST_BUDGET.load(Ordering::Relaxed) / 4 });
     crate::text_index::release_memory();
 }
@@ -607,7 +611,8 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
             if cancel.is_cancelled() {
                 return Err(Error::cancelled());
             }
-            let data = finish(ctx, w, h, req.background, dest.take());
+            let mut data = finish(ctx, w, h, req.background, dest.take());
+            super::pdf3d::composite_posters(b, req, region, &mut data, page_to_pixel, cancel)?;
             return Ok(Bitmap { width: region.w, height: region.h, data, page_to_pixel, truncated: false, provisional });
         }
     }
@@ -647,6 +652,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     if guard.cancelled.get() || cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
-    let data = finish(ctx, w, h, req.background, dest.take());
+    let mut data = finish(ctx, w, h, req.background, dest.take());
+    super::pdf3d::composite_posters(b, req, region, &mut data, page_to_pixel, cancel)?;
     Ok(Bitmap { width: region.w, height: region.h, data, page_to_pixel, truncated: guard.exceeded.get(), provisional: false })
 }

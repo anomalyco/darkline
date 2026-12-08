@@ -3913,6 +3913,7 @@ dependencies = [
  "memchr",
  "memmap2",
  "pic-scale",
+ "reader-3d",
  "reader-ocr",
  "reader-ops",
  "regex",

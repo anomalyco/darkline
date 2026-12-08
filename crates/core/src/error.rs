@@ -22,6 +22,8 @@ pub enum ErrorKind {
     Render,
     /// The engine cannot do this.
     Unsupported,
+    /// A count, byte or operation budget was exceeded (a 3D model past its limits).
+    Limit,
 }
 
 impl ErrorKind {
@@ -36,6 +38,7 @@ impl ErrorKind {
             ErrorKind::Cancelled => "cancelled",
             ErrorKind::Render => "render_failed",
             ErrorKind::Unsupported => "unsupported",
+            ErrorKind::Limit => "limit",
         }
     }
 }
