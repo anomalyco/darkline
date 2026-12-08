@@ -352,7 +352,11 @@ final class ReaderSession: Hashable, Identifiable {
     private(set) var url: URL
     private(set) var name: String
     let opened: ContinuousClock.Instant
-    var currentPage: Int
+    var currentPage: Int {
+        didSet { if currentPage != oldValue { scripts.pageChanged(currentPage) } }
+    }
+    /// The document's scripts (its PDF JavaScript): nothing made or run for a document without them.
+    @ObservationIgnored private(set) lazy var scripts = DocumentScripts(session: self)
     var chromeHidden = false
     var outline: [OutlineItem] = []
 
@@ -426,6 +430,7 @@ final class ReaderSession: Hashable, Identifiable {
         findFolderName()
         checkRecovery()
         repaired = ((document as? FfiDocument)?.repairs ?? 0) > 0
+        scripts.firstPageIn(document)
         let doc = document
         DispatchQueue.global(qos: .utility).async {
             let o = doc.outline()
@@ -479,13 +484,36 @@ final class ReaderSession: Hashable, Identifiable {
     /// The system's print panel for the document's own file (its bytes as they are: nothing
     /// redrawn or re-encoded).
     func print() {
+        // A scripted document: what's typed goes in, its Will Print scripts run, and the job is
+        // its print copy (form values drawn, no form or scripts left), then Did Print.
+        guard scripts.runs, let editing else { return present(print: url) }
+        endTyping()
+        scripts.willPrint { [weak self] in
+            guard let self else { return }
+            let spool = URL.temporaryDirectory.appending(path: "print-\(UUID().uuidString)").appending(path: "\(self.name).pdf")
+            editing.run({ e in
+                try FileManager.default.createDirectory(at: spool.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try e.printCopy(to: spool)
+            }) { [weak self] r in
+                guard let self else { return }
+                if case let .failure(e) = r { DebugLog.write("print copy failed, printing the file: \(e)") }
+                let ok = (try? r.get()) != nil
+                self.present(print: ok ? spool : self.url) { [weak self] in
+                    if ok { try? FileManager.default.removeItem(at: spool.deletingLastPathComponent()) }
+                    self?.scripts.didPrint()
+                }
+            }
+        }
+    }
+
+    private func present(print file: URL, closed: (@MainActor () -> Void)? = nil) {
         let info = UIPrintInfo(dictionary: nil)
         info.jobName = name
         info.outputType = .general
         let p = UIPrintInteractionController.shared
         p.printInfo = info
-        p.printingItem = url
-        p.present(animated: true)
+        p.printingItem = file
+        p.present(animated: true) { _, _, _ in MainActor.assumeIsolated { closed?() } }
     }
 
     /// Opens Files at the document's folder (the file's own path would open the file in Files).
@@ -519,7 +547,12 @@ final class ReaderSession: Hashable, Identifiable {
         if Self.open(entry) === self { Self.live.removeObject(forKey: entry as NSUUID) }
         // What plays stops, its player, stream and files gone, before the document's access ends.
         media.teardown()
+        let typed = typing.map { $0.text != $0.field.value } ?? false
         endTyping()
+        // The scripts' Will Save (only when there's something to save) and Will Close, on the edits'
+        // queue ahead of the save on leaving.
+        if editState.unsaved || typed { scripts.willSave() }
+        scripts.closing()
         searchCancel?.cancel()
         store.shutdown()
         settle()
@@ -586,6 +619,12 @@ final class ReaderSession: Hashable, Identifiable {
         editState = c.state
         surface?.redraw(c.dirty)
         NotificationCenter.default.post(name: .pagesRedrawn, object: self, userInfo: ["pages": pages])
+    }
+
+    /// What a document's scripts changed (one step to undo, already made): shown as an edit is.
+    func showScripted(_ c: DocumentEdit.Change) {
+        closeUp = nil
+        show(c)
     }
 
     /// Pages were added, removed or moved: the edited document is the one read and drawn from now;
@@ -816,6 +855,7 @@ final class ReaderSession: Hashable, Identifiable {
             if case let .success(f) = r {
                 self.fieldsByPage[page] = f
                 self.fieldsRead += 1
+                self.scripts.read(f)
                 if let t = self.typing, t.page == page, let n = f.first(where: { $0.widget == t.field.widget }) { t.field = n }
                 self.surface?.fieldsChanged(page)
             }
@@ -823,24 +863,38 @@ final class ReaderSession: Hashable, Identifiable {
     }
 
     /// The field a tap at `p` (page points) of `page` lands on: the widget containing it, a little
-    /// slack around small ones (check boxes).
+    /// slack around small ones (check boxes). Hidden and not-shown widgets take none; a push button
+    /// takes one while the document's scripts run.
     func field(at p: CGPoint, page: Int) -> DocumentEdit.Field? {
-        fieldsByPage[page]?.last { $0.kind != .other && $0.rect.insetBy(dx: min(0, $0.rect.width - 24) / 2, dy: min(0, $0.rect.height - 24) / 2).contains(p) }
+        let buttons = scripts.runs
+        return fieldsByPage[page]?.last { f in
+            f.shown && (f.kind != .other || buttons && f.pushButton) && f.rect.insetBy(dx: min(0, f.rect.width - 24) / 2, dy: min(0, f.rect.height - 24) / 2).contains(p)
+        }
+    }
+
+    /// Whether a tap on `f` does something: a fillable field, or a push button while scripts run.
+    func takesTap(_ f: DocumentEdit.Field) -> Bool {
+        f.fillable || f.pushButton && !f.readOnly && f.shown && scripts.runs
     }
 
     /// A field tapped: a check box toggles, a radio button turns on, a text field opens the input
-    /// bar, a choice its options, a signature field the signatures. Read-only fields ignore taps.
+    /// bar, a choice its options, a signature field the signatures, a push button runs its action
+    /// (through the document's scripts, which take the check boxes and choices too while they run).
+    /// Read-only fields ignore taps.
     func activate(_ f: DocumentEdit.Field, page: Int) {
-        guard f.fillable else { return }
-        if certification > 0, f.kind != .signature { certifiedNotice = true }
+        guard takesTap(f) else { return }
+        if certification > 0, f.kind != .signature, f.kind != .other { certifiedNotice = true }
         switch f.kind {
         case .checkbox:
             let w = f.widget, on = !f.checked
-            edit { try $0.setBool(widget: w, on) }
+            if !scripts.toggle(f) { edit { try $0.setBool(widget: w, on) } }
         case .radio:
             guard !f.checked else { return }
             let w = f.widget
-            edit { try $0.setBool(widget: w, true) }
+            // The widget's own on-state, then the calculations that read the group.
+            edit({ try $0.setBool(widget: w, true) }) { [weak self] r in
+                if case .success = r { self?.scripts.calculate() }
+            }
         case .text:
             focus(f, page: page)
         case .choice:
@@ -850,21 +904,31 @@ final class ReaderSession: Hashable, Identifiable {
             endTyping()
             signing = SignTarget(page: page, rect: f.rect)
         case .other:
-            break
+            commitTyping(key: 1) { [weak self] in
+                self?.endTyping()
+                self?.scripts.click(f)
+            }
         }
     }
 
     /// Types in text field `f` where it is on the page (its text view over it, kept in view); the
-    /// field typed in before is sent. The fields of the pages around are read, for previous and next.
-    func focus(_ f: DocumentEdit.Field, page: Int) {
+    /// field typed in before is sent (through its scripts first, `key` 1 a tap away or 3 the next
+    /// field: refused, it stays). The fields of the pages around are read, for previous and next.
+    func focus(_ f: DocumentEdit.Field, page: Int, key: Int = 1) {
         if let t = typing, t.page == page, t.field.widget == f.widget { return }
+        if let old = typing, scripts.runs, old.text != old.field.value {
+            return commitTyping(key: key) { [weak self] in self?.focus(f, page: page, key: key) }
+        }
         let old = typing, entry = FieldEntry(page: page, field: f)
         typing = entry
         surface?.beginTyping(entry)
         if let old {
             send(old)
+            scripts.blurred(old.field)
             if old.page != page { surface?.fieldsChanged(old.page) }
         }
+        scripts.clearError()
+        scripts.focused(f)
         surface?.fieldsChanged(page)
         let n = document.pageCount
         for p in n <= 64 ? 0..<n : max(page - 2, 0)..<min(page + 3, n) { loadFields(p) }
@@ -876,15 +940,69 @@ final class ReaderSession: Hashable, Identifiable {
         typing = nil
         surface?.endTyping()
         send(t)
+        scripts.blurred(t.field)
+        scripts.clearError()
         surface?.fieldsChanged(t.page)
     }
 
-    /// The text typed into `entry`'s field goes in, if it changed (a step to undo); its text view
-    /// stays until the page shows it.
+    /// Done, Return, the next field or a push button: what's typed goes through the document's
+    /// scripts first while they run (`key` 0 none, 1 a tap away, 2 Return, 3 the next field).
+    /// Refused, the editor stays with what was typed and the reason under the field; `then` goes on
+    /// once it's taken (at once without scripts, or with nothing changed).
+    func commitTyping(key: Int, then: @escaping @MainActor () -> Void) {
+        guard let t = typing, scripts.runs, t.text != t.field.value else { return then() }
+        let text = t.text
+        scripts.commit(t.field, text: text, key: key) { [weak self] taken in
+            guard let self, self.typing === t else { return }
+            switch taken {
+            case false?:
+                break
+            case true?:
+                // In the document already: what's sent on leaving is nothing new.
+                if t.text == text {
+                    t.field.value = text
+                    t.sent = self.revision(of: t.page)
+                }
+                then()
+            case nil:
+                then()
+            }
+        }
+    }
+
+    /// The field's error's Cancel: its text put back as it was, the editor closed.
+    func cancelTyping() {
+        guard let t = typing else { return }
+        surface?.revertTyping()
+        t.text = t.field.value
+        endTyping()
+    }
+
+    /// A script's SetFocus: types in the text field of that name, among the pages read.
+    func focus(named name: String) {
+        for p in fieldsByPage.keys.sorted() {
+            if let f = fieldsByPage[p]?.first(where: { $0.name == name && $0.kind == .text && $0.fillable }) { return focus(f, page: p) }
+        }
+    }
+
+    /// The text typed into `entry`'s field goes in, if it changed (a step to undo; through the
+    /// document's scripts while they run, which may refuse it: the field keeps what it had); its text
+    /// view stays until the page shows it.
     private func send(_ entry: FieldEntry) {
-        guard entry.text != entry.field.value else { return surface?.fieldSent(entry, revision: nil) ?? () }
+        guard entry.text != entry.field.value else { return surface?.fieldSent(entry, revision: entry.sent) ?? () }
         let field = entry.field.field, text = entry.text, page = entry.page
         entry.field.value = text
+        if scripts.runs {
+            return scripts.commit(entry.field, text: text, key: 1) { [weak self] taken in
+                guard let self else { return }
+                if let taken { return self.surface?.fieldSent(entry, revision: taken ? self.revision(of: page) : nil) ?? () }
+                self.write(entry, field: field, text: text, page: page)
+            }
+        }
+        write(entry, field: field, text: text, page: page)
+    }
+
+    private func write(_ entry: FieldEntry, field: UInt64, text: String, page: Int) {
         edit({ try $0.setText(field: field, text) }) { [weak self] r in
             guard let self else { return }
             if case .success = r { self.surface?.fieldSent(entry, revision: self.revision(of: page)) } else { self.surface?.fieldSent(entry, revision: nil) }
@@ -915,13 +1033,15 @@ final class ReaderSession: Hashable, Identifiable {
     func choose(_ indices: [Int]) {
         guard let c = choosing else { return }
         let field = c.field.field
-        edit { try $0.setChoice(field: field, indices) }
+        if !scripts.choose(c.field, indices) { edit { try $0.setChoice(field: field, indices) } }
     }
 
     func chooseText(_ text: String) {
         guard let c = choosing else { return }
         let field = c.field.field
-        edit { try $0.setText(field: field, text) }
+        scripts.commit(c.field, text: text, key: 0) { [weak self] taken in
+            if taken == nil { self?.edit { try $0.setText(field: field, text) } }
+        }
     }
 
     /// A scan's pages into the document at `at`, one step to undo; the reader then at the first, the
@@ -948,9 +1068,13 @@ final class ReaderSession: Hashable, Identifiable {
 
     func undo() {
         added = nil
+        scripts.clearError()
         edit { try $0.undo() }
     }
-    func redo() { edit { try $0.redo() } }
+    func redo() {
+        scripts.clearError()
+        edit { try $0.redo() }
+    }
 
     /// The bar's Undo: undoes, or says there's nothing to undo.
     func undoOrSay() {
@@ -969,13 +1093,16 @@ final class ReaderSession: Hashable, Identifiable {
     /// The journaled edits back, unsaved, each a step to undo.
     func restoreRecovered() {
         recoverable = 0
-        edit({ try $0.recover() }, answering: true)
+        edit({ try $0.recover() }, answering: true) { [weak self] _ in self?.scriptsAfterOffer() }
     }
 
     func discardRecovered() {
         recoverable = 0
-        edit({ try $0.discard() }, answering: true)
+        edit({ try $0.discard() }, answering: true) { [weak self] _ in self?.scriptsAfterOffer() }
     }
+
+    /// The offer answered: the document's open scripts, which waited for it.
+    private func scriptsAfterOffer() { scripts.pageChanged(currentPage) }
 
     /// Saves the edits into the file where it is (the app going to the background): given the time
     /// the system allows it.
@@ -985,12 +1112,14 @@ final class ReaderSession: Hashable, Identifiable {
         endTyping()
         guard let editing, editState.unsaved || typed else { return }
         let task = BackgroundTask()
+        scripts.willSave()
         editing.run({ try editing.save($0) }) { [weak self] r in
             switch r {
             case let .success(s):
                 self?.editState = s
                 if s.keptText { self?.keptText = true }
                 self?.saved()
+                self?.scripts.didSave()
             case .failure: self?.saveFailure = SaveFailure(readOnly: editing.readOnly)
             }
             task.end()
@@ -1292,6 +1421,8 @@ final class FieldEntry: Identifiable {
     let page: Int
     var field: DocumentEdit.Field
     var text: String
+    /// Its text went in through the document's scripts already, shown from this page revision.
+    var sent: Int?
 
     init(page: Int, field: DocumentEdit.Field) {
         self.page = page

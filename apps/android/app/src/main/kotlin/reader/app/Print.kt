@@ -15,9 +15,13 @@ import kotlin.concurrent.thread
 
 /**
  * Prints the original PDF as it is: the print system's preview and spooler read its bytes, which
- * [open] gives (copied on a thread of its own), so nothing is drawn or re-encoded here.
+ * [open] gives (copied on a thread of its own), so nothing is drawn or re-encoded here. A scripted
+ * document's are its print copy (no form, actions or scripts left: ReaderModel.printCopy), and
+ * [finished] hears the print dialog close (its Did Print scripts).
  */
-class PdfPrint(private val name: String, private val pages: Int, private val open: () -> InputStream) : PrintDocumentAdapter() {
+class PdfPrint(private val name: String, private val pages: Int, private val open: () -> InputStream, private val finished: () -> Unit = {}) : PrintDocumentAdapter() {
+    override fun onFinish() = finished()
+
     private val main = Handler(Looper.getMainLooper())
 
     override fun onLayout(old: PrintAttributes?, new: PrintAttributes, cancel: CancellationSignal, callback: LayoutResultCallback, extras: Bundle?) {

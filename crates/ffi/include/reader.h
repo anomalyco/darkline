@@ -48,7 +48,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 40
+#define READER_ABI_VERSION 41
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -3245,6 +3245,15 @@ enum ReaderStatus reader_edit_add_signature_image(struct ReaderEdit *edit,
                                                   struct ReaderEditState *state);
 
 /**
+ * The print job of the document as edited, written to `path` (UTF-8): every page, form values
+ * drawn and annotations flattened by their Print flag, with no form, actions or JavaScript left in
+ * it (reader-ops' print-ready PDF), so whatever spools it can't run a document's scripts or redraw
+ * its fields. A scripted document prints this after its Will Print scripts ran; any other prints
+ * its own file. READER_STATUS_UNSUPPORTED when the document doesn't allow printing.
+ */
+enum ReaderStatus reader_edit_print_copy(const struct ReaderEdit *edit, const char *path);
+
+/**
  * What the document's catalog says about scripts (`READER_JS_*` bits): cheap (a few dictionary
  * lookups, no VM, no page scan), and zero for a document without scripts. 0 without a document.
  */
@@ -3275,7 +3284,12 @@ uint32_t reader_js_state(const struct ReaderEdit *edit);
  * waits), `pending` (each with `id`, and an alert's icon, title and message or a response's
  * question, default and password), `effects` (goto, open_uri, beep, print, reset_form,
  * submit_form, focus, set_ocg_state, field_error, log, launch), `converged`, `diagnostics`,
- * `dirty_pages`, and for a keystroke or a commit `accepted`, `text`, `sel_start`, `sel_end`.
+ * `dirty_pages`, `timers` (each armed timer's `id` and when it's due, `at` in epoch ms, earliest
+ * first: fire it as a `timer` event), and for a keystroke or a commit `accepted`, `text`,
+ * `sel_start`, `sel_end`. Kinds besides the page's, the document's and a field's own: `toggle` (a
+ * check box or radio group, by `name`), `choose` (a choice's `picked` option indices), `reset`
+ * (`fields` back to their defaults, every one but them with `exclude`, all with none) and `timer`
+ * (`id`).
  * A complete run's field changes are applied as one undo step before it returns. A paused run
  * changes nothing: answer it, then call again with the same event. The JSON is UTF-8, valid on
  * this thread until its next reader_js_fire; null on failure (reader_last_error).

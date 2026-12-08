@@ -81,6 +81,8 @@ private struct PaneSection: View {
     // Missing means on, but Play sounds (Feedback's).
     @AppStorage(Feedback.soundsKey) private var sounds = false
     @AppStorage(Feedback.pageAddedSoundKey) private var pageAddedSound = true
+    @AppStorage(DocumentScripts.beepKey) private var scriptBeeps = true
+    @AppStorage(DocumentScripts.key) private var scripts = true
     @AppStorage(Feedback.hapticsKey) private var haptics = true
     @AppStorage(DebugLog.key) private var debugLogs = false
     @State private var nothingLogged = false
@@ -96,6 +98,12 @@ private struct PaneSection: View {
                     Text(Strings.appearanceDark).tag(2)
                 }
                 ThemeColorRow()
+                Toggle(isOn: $scripts) {
+                    Text(Strings.scriptsSetting)
+                    Text(Strings.scriptsSettingAbout)
+                }
+                .controlTint()
+                .accessibilityIdentifier("scripts-switch")
                 // iOS keeps the app's language on its page in the system's Settings.
                 Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -136,6 +144,11 @@ private struct PaneSection: View {
                     Toggle(isOn: $pageAddedSound) {
                         Text(Strings.soundPageAdded)
                         Text(Strings.soundPageAddedAbout)
+                    }
+                    .controlTint()
+                    Toggle(isOn: $scriptBeeps) {
+                        Text(Strings.soundsBeep)
+                        Text(Strings.soundsBeepAbout)
                     }
                     .controlTint()
                 }

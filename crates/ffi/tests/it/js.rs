@@ -393,3 +393,33 @@ fn field_flags_say_which_scripts_a_widget_carries() {
         reader_close(d);
     }
 }
+
+#[test]
+fn a_reset_puts_a_field_back_and_the_print_copy_keeps_no_scripts() {
+    let fixture = Fixture::new("reset", &invoice());
+    unsafe {
+        let d = fixture.open();
+        let e = edit(d);
+        assert_eq!(reader_js_begin(e, true), 0);
+        let typed = fire(e, r#"{"schema":"reader.js_event/1","kind":"keystroke","name":"qty","value":"5","commit":true}"#, None);
+        assert!(complete(&typed), "{typed}");
+        let filled = field(e, "qty").0;
+        // A ResetForm's reset of one field (the phones fire it once it's confirmed): one step, the
+        // totals worked out again, and the armed timers listed (none).
+        let reset = fire(e, r#"{"schema":"reader.js_event/1","kind":"reset","fields":["qty"]}"#, None);
+        assert!(complete(&reset), "{reset}");
+        assert_ne!(field(e, "qty").0, filled, "{reset}");
+        assert_eq!(reset["timers"], Value::Array(Vec::new()), "{reset}");
+
+        // What a scripted document prints: a PDF with no form, actions or scripts left in it.
+        let out = fixture.dir.join("print.pdf");
+        let path = CString::new(out.to_str().unwrap()).unwrap();
+        assert_eq!(reader_edit_print_copy(e, path.as_ptr()), ReaderStatus::Ok);
+        let mut printed = ptr::null_mut();
+        assert_eq!(reader_open_path(path.as_ptr(), ptr::null(), 0, &mut printed), ReaderStatus::Ok);
+        assert_eq!(reader_document_javascript(printed), 0);
+        reader_close(printed);
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}

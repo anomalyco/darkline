@@ -337,6 +337,9 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
     /** Whether reading the file has needed repairing so far (a damaged file, read repaired in memory; the file is untouched). Cheap. */
     fun repaired(): Boolean = use(false) { h -> (Native.repairs(h)?.size ?: 0) > 0 }
 
+    /** What the catalog says about scripts (READER_JS_* bits): a few dictionary lookups, no VM; 0 for a document without any. */
+    fun scriptHints(): Int = use(0) { h -> Native.documentJavascript(h) }
+
     /** [hit]'s text with up to [around] characters of its page's text each side (one text read). */
     fun snippet(hit: SearchHit, around: Int): Snippet? = use(null) { h ->
         val t = Native.textOpen(h, hit.page)

@@ -32,6 +32,8 @@ object Prefs {
     const val APPEARANCE = "appearance"
     const val THEME_COLOR = "theme_color"
     const val DEBUG_LOGS = "debug_logs"
+    /** Settings ▸ General ▸ Run document scripts: on unless switched off (the desktop's and iOS's key). */
+    const val SCRIPTS = "scripts"
     /** Home's line offering to open PDFs from other apps, closed by the person. */
     const val DEFAULT_OFFER_CLOSED = "default_offer_closed"
 

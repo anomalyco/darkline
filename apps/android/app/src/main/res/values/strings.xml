@@ -1163,4 +1163,54 @@
     <string name="media_external_open">Open in browser</string>
     <!-- Both apps, the error pill: the page's video or sound is a file the document only names, not one it keeps. -->
     <string name="media_external_file">This media is stored outside the document</string>
+    <!-- Both apps, Settings ▸ General, a switch: whether documents’ scripts (PDF JavaScript in forms) run. -->
+    <string name="scripts_setting">Run document scripts</string>
+    <!-- Both apps, under that switch. -->
+    <string name="scripts_setting_about">Forms can check what’s typed, work out totals and ask questions. Scripts run confined: they can’t reach your files, and a print or a link asks you first.</string>
+    <!-- Both apps, Settings ▸ Sounds, a switch shown while sounds are on: a beep when a document’s script asks for one (app.beep). -->
+    <string name="sounds_beep">Script beeps</string>
+    <!-- Both apps, under that switch. -->
+    <string name="sounds_beep_about">The system’s alert sound when a document’s script asks for a beep.</string>
+    <!-- Both apps, neutral notice under the top bar: the document has scripts and the setting is off. -->
+    <string name="scripts_off_notice">This document has scripts, and document scripts are off, so some of its fields may not respond.</string>
+    <!-- Both apps, neutral notice under the top bar: the document’s scripts were stopped (Stop scripts, or paused). -->
+    <string name="scripts_stopped_notice">This document’s scripts are stopped, so some of its fields may not respond.</string>
+    <!-- Both apps, neutral notice under the top bar: a script ran too long or used too much memory, so the document’s scripts ended. -->
+    <string name="scripts_failed_notice">This document’s scripts stopped: one ran too long or used too much memory.</string>
+    <!-- Both apps, the notices’ button: run this document’s scripts. -->
+    <string name="scripts_turn_on">Turn on</string>
+    <!-- Both apps, a script’s dialog (app.alert, app.response): the line under its title saying where it comes from. -->
+    <string name="script_from">From this document’s scripts</string>
+    <!-- Both apps, a script’s dialog: the button that goes on (OK, or Yes). -->
+    <string name="script_continue">Continue</string>
+    <!-- Both apps, a script’s yes-or-no dialog: the button that doesn’t (No). -->
+    <string name="script_dont_continue">Don’t continue</string>
+    <!-- Both apps, a script’s dialog, at its foot: stop this document’s scripts until they’re turned on again. -->
+    <string name="scripts_stop">Stop scripts</string>
+    <!-- Both apps, a script’s question (app.response): the answer field’s label. -->
+    <string name="script_answer">Your answer</string>
+    <!-- Both apps, neutral pill that stays: a document’s scripts opened dialogs too fast, so they were paused. -->
+    <string name="scripts_paused">This document opened too many dialogs, so its scripts are paused.</string>
+    <!-- Both apps, that pill’s button: run them again. -->
+    <string name="scripts_resume">Resume</string>
+    <!-- Both apps, confirmation dialog’s title: a document’s script asked to open a link; $host is its address. -->
+    <string name="script_link_title">Open %1$s?</string>
+    <!-- Both apps, under that title; $link is the link as it will open. -->
+    <string name="script_link_about">This document’s scripts want to open %1$s.</string>
+    <!-- Both apps, that dialog’s button: opens the link. -->
+    <string name="script_open_link">Open link</string>
+    <!-- Both apps, neutral pill: a script asked to open something that isn’t a web or email link. -->
+    <string name="script_link_refused">This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened.</string>
+    <!-- Both apps, confirmation dialog’s title: a document’s script asked to reset the form. -->
+    <string name="script_reset_title">Clear the form’s fields?</string>
+    <!-- Both apps, under that title. -->
+    <string name="script_reset_about">This document’s scripts asked to clear what’s filled in. You can undo it.</string>
+    <!-- Both apps, that dialog’s button. -->
+    <string name="script_reset">Clear fields</string>
+    <!-- Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name. -->
+    <string name="script_submit_refused">This document’s scripts tried to send the form to %1$s. %2$s doesn’t send forms, so nothing was sent.</string>
+    <!-- Both apps, neutral pill: a script asked to open another file or app (a Launch action). -->
+    <string name="script_launch_refused">This document’s scripts tried to open another file or app. It wasn’t opened.</string>
+    <!-- Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was. -->
+    <string name="field_invalid">This field doesn’t take what was typed. Change it, or tap Cancel to put it back.</string>
 </resources>

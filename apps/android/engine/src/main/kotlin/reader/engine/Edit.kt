@@ -64,9 +64,17 @@ class Field(
     val editable get() = flags and Edit.FIELD_EDITABLE != 0
     val multiSelect get() = flags and Edit.FIELD_MULTI_SELECT != 0
     val comb get() = flags and Edit.FIELD_COMB != 0
+    /** A push button (kind OTHER): a tap runs its action, through the document's scripts. */
+    val pushButton get() = flags and Edit.FIELD_PUSHBUTTON != 0
+    /** Drawn on screen: neither Hidden nor NoView. A widget that isn't takes no taps and no stepping to it. */
+    val shown get() = flags and (Edit.FIELD_HIDDEN or Edit.FIELD_NO_VIEW) == 0
+    /** Its typing goes through a keystroke script (`/AA /K`). */
+    val keystrokeScript get() = flags and Edit.FIELD_JS_KEYSTROKE != 0
+    /** It has an action or a script of its own: the document has scripts to run. */
+    val scripted get() = flags and (Edit.FIELD_HAS_ACTION or Edit.FIELD_JS_KEYSTROKE or Edit.FIELD_JS_VALIDATE or Edit.FIELD_JS_CALCULATE or Edit.FIELD_JS_FORMAT) != 0
 
-    /** Filled by a tap: not read-only, and not a push button. */
-    val fillable get() = !readOnly && kind != Edit.FIELD_OTHER
+    /** Filled by a tap: not read-only, not a push button, and shown. */
+    val fillable get() = !readOnly && kind != Edit.FIELD_OTHER && shown
 
     /** What people call it: its label, else its name. */
     val title get() = label.ifEmpty { name }
@@ -457,6 +465,31 @@ class Edit private constructor(private var handle: Long) : Closeable {
     var status = 0
         private set
 
+    // ---- Document scripts (crates/ffi/src/edit/js.rs): a callback-free JSON wire ----
+
+    /** Gives the session its document's scripts ([on]; the VM made on the first event) or takes them away: READER_STATUS_*. */
+    fun scriptsBegin(on: Boolean): Int = Native.jsBegin(handle, on)
+
+    /** The document's `/AA /WC` if its scripts run, then its VM goes. */
+    fun scriptsEnd() = Native.jsEnd(handle)
+
+    /** READER_JS_* bits for the session now ([JS_POISONED]...). */
+    fun scriptState(): Int = Native.jsState(handle)
+
+    /**
+     * Runs one event (reader.js_event/1 JSON) with the answers given so far (reader.js_answers/1, null for none): its
+     * reader.js/1 JSON (null: the core refused it, Native.lastError says why), and what it changed (one step to undo,
+     * made before this returns), null when it changed nothing.
+     */
+    fun fire(event: String, answers: String?): Pair<String?, Change?> {
+        val before = state().revision
+        val json = Native.jsFire(handle, event, answers)?.toString(Charsets.UTF_8)
+        return json to if (json != null && state().revision != before) change(0) else null
+    }
+
+    /** The print job of the document as edited, with no form, actions or scripts left, written to [path]: READER_STATUS_*. */
+    fun printCopy(path: String): Int = Native.editPrintCopy(handle, path)
+
     /** How many digital signatures the document has (0: not signed); a reduced copy is a rewrite, so it has none. */
     fun signatures(): Int = Native.editSignatures(handle)
 
@@ -506,6 +539,21 @@ class Edit private constructor(private var handle: Long) : Closeable {
         const val FIELD_COMBO = 16
         const val FIELD_EDITABLE = 32
         const val FIELD_MULTI_SELECT = 64
+        const val FIELD_PUSHBUTTON = 1 shl 7
+        const val FIELD_HAS_ACTION = 1 shl 8
+        const val FIELD_JS_KEYSTROKE = 1 shl 9
+        const val FIELD_JS_VALIDATE = 1 shl 10
+        const val FIELD_JS_CALCULATE = 1 shl 11
+        const val FIELD_JS_FORMAT = 1 shl 12
+        const val FIELD_REQUIRED = 1 shl 13
+        const val FIELD_HIDDEN = 1 shl 14
+        const val FIELD_NO_VIEW = 1 shl 15
+        const val FIELD_NO_PRINT = 1 shl 16
+
+        // READER_JS_*: the catalog's script bits that mean the document carries scripts (reader-core's has_any_js_hint:
+        // named scripts, a script as the open action, the document's own actions), and the session's state.
+        const val JS_CATALOG = 1 or (1 shl 2) or (1 shl 3)
+        const val JS_POISONED = 1 shl 2
 
         // READER_ANNOT_*.
         const val MOVABLE = 1

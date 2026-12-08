@@ -67,21 +67,26 @@ internal fun fieldText(f: Field) = TextFieldValue(f.value, TextRange(f.value.len
  * The bar over the keyboard while text field [field] is typed in: Previous field and Next field
  * when there's one that way, and Done. The words are typed on the page; only a field turned on the
  * page ([value] not null) is typed here instead: its words, at most its maxLen characters, hidden
- * for a password, several lines for a multiline field.
+ * for a password, several lines for a multiline field. While the field's scripts refuse what's
+ * typed ([error]: said under the field on the page, under this one here), Cancel ([onCancel]) puts
+ * it back as it was.
  */
 @Composable
-internal fun FieldBar(field: Field, value: TextFieldValue?, onValue: (TextFieldValue) -> Unit, hasPrev: Boolean, hasNext: Boolean, onPrev: () -> Unit, onNext: () -> Unit, onDone: () -> Unit, modifier: Modifier) {
+internal fun FieldBar(field: Field, value: TextFieldValue?, onValue: (TextFieldValue) -> Unit, hasPrev: Boolean, hasNext: Boolean, onPrev: () -> Unit, onNext: () -> Unit, onDone: () -> Unit, error: String? = null, onCancel: (() -> Unit)? = null, modifier: Modifier) {
     val t = LocalTokens.current
     Surface(modifier.fillMaxWidth(), color = t.bgBase) {
         Column {
             HorizontalDivider(color = t.border, thickness = 1.dp)
             Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (value != null) TurnedField(field, value, onValue, hasNext, onNext, onDone, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
+                if (value != null) TurnedField(field, value, onValue, hasNext, onNext, onDone, error, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
                 if (hasPrev) {
                     IconButton(onClick = onPrev, modifier = Modifier.size(48.dp)) { Icon(painterResource(R.drawable.ic_chevron_up), stringResource(R.string.previous_field), Modifier.size(20.dp), tint = t.icon) }
                 }
                 if (hasNext) {
                     IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) { Icon(painterResource(R.drawable.ic_chevron_down), stringResource(R.string.next_field), Modifier.size(20.dp), tint = t.icon) }
+                }
+                if (onCancel != null) {
+                    TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel), color = t.text) }
                 }
                 TextButton(onClick = onDone, modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.done), color = t.text) }
             }
@@ -91,7 +96,7 @@ internal fun FieldBar(field: Field, value: TextFieldValue?, onValue: (TextFieldV
 
 /** A field turned on the page (its text sideways or upside down there) is typed in the bar. */
 @Composable
-private fun TurnedField(field: Field, value: TextFieldValue, onValue: (TextFieldValue) -> Unit, hasNext: Boolean, onNext: () -> Unit, onDone: () -> Unit, modifier: Modifier) {
+private fun TurnedField(field: Field, value: TextFieldValue, onValue: (TextFieldValue) -> Unit, hasNext: Boolean, onNext: () -> Unit, onDone: () -> Unit, error: String?, modifier: Modifier) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(field.widget) { focus.requestFocus() }
     OutlinedTextField(
@@ -102,6 +107,8 @@ private fun TurnedField(field: Field, value: TextFieldValue, onValue: (TextField
         },
         modifier = modifier.focusRequester(focus),
         label = { Text(field.title, maxLines = 1) },
+        isError = error != null,
+        supportingText = error?.let { { FieldError(it) } },
         singleLine = !field.multiline,
         minLines = if (field.multiline) 2 else 1,
         maxLines = if (field.multiline) 4 else 1,

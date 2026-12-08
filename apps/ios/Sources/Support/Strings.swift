@@ -1429,4 +1429,60 @@ enum Strings {
     static var mediaExternalOpen: String { NSLocalizedString("mobile-media-external-open", comment: "") }
     /// Both apps, the error pill: the page's video or sound is a file the document only names, not one it keeps.
     static var mediaExternalFile: String { NSLocalizedString("mobile-media-external-file", comment: "") }
+    /// Both apps, Settings ▸ General, a switch: whether documents’ scripts (PDF JavaScript in forms) run.
+    static var scriptsSetting: String { NSLocalizedString("mobile-scripts-setting", comment: "") }
+    /// Both apps, under that switch.
+    static var scriptsSettingAbout: String { NSLocalizedString("mobile-scripts-setting-about", comment: "") }
+    /// Both apps, Settings ▸ Sounds, a switch shown while sounds are on: a beep when a document’s script asks for one (app.beep).
+    static var soundsBeep: String { NSLocalizedString("mobile-sounds-beep", comment: "") }
+    /// Both apps, under that switch.
+    static var soundsBeepAbout: String { NSLocalizedString("mobile-sounds-beep-about", comment: "") }
+    /// Both apps, neutral notice under the top bar: the document has scripts and the setting is off.
+    static var scriptsOffNotice: String { NSLocalizedString("mobile-scripts-off-notice", comment: "") }
+    /// Both apps, neutral notice under the top bar: the document’s scripts were stopped (Stop scripts, or paused).
+    static var scriptsStoppedNotice: String { NSLocalizedString("mobile-scripts-stopped-notice", comment: "") }
+    /// Both apps, neutral notice under the top bar: a script ran too long or used too much memory, so the document’s scripts ended.
+    static var scriptsFailedNotice: String { NSLocalizedString("mobile-scripts-failed-notice", comment: "") }
+    /// Both apps, the notices’ button: run this document’s scripts.
+    static var scriptsTurnOn: String { NSLocalizedString("mobile-scripts-turn-on", comment: "") }
+    /// Both apps, a script’s dialog (app.alert, app.response): the line under its title saying where it comes from.
+    static var scriptFrom: String { NSLocalizedString("mobile-script-from", comment: "") }
+    /// Both apps, a script’s dialog: the button that goes on (OK, or Yes).
+    static var scriptContinue: String { NSLocalizedString("mobile-script-continue", comment: "") }
+    /// Both apps, a script’s yes-or-no dialog: the button that doesn’t (No).
+    static var scriptDontContinue: String { NSLocalizedString("mobile-script-dont-continue", comment: "") }
+    /// Both apps, a script’s dialog, at its foot: stop this document’s scripts until they’re turned on again.
+    static var scriptsStop: String { NSLocalizedString("mobile-scripts-stop", comment: "") }
+    /// Both apps, a script’s question (app.response): the answer field’s label.
+    static var scriptAnswer: String { NSLocalizedString("mobile-script-answer", comment: "") }
+    /// Both apps, neutral pill that stays: a document’s scripts opened dialogs too fast, so they were paused.
+    static var scriptsPaused: String { NSLocalizedString("mobile-scripts-paused", comment: "") }
+    /// Both apps, that pill’s button: run them again.
+    static var scriptsResume: String { NSLocalizedString("mobile-scripts-resume", comment: "") }
+    /// Both apps, confirmation dialog’s title: a document’s script asked to open a link; $host is its address.
+    static func scriptLinkTitle(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-script-link-title", comment: ""), locale: locale, host)
+    }
+    /// Both apps, under that title; $link is the link as it will open.
+    static func scriptLinkAbout(_ link: String) -> String {
+        String(format: NSLocalizedString("mobile-script-link-about", comment: ""), locale: locale, link)
+    }
+    /// Both apps, that dialog’s button: opens the link.
+    static var scriptOpenLink: String { NSLocalizedString("mobile-script-open-link", comment: "") }
+    /// Both apps, neutral pill: a script asked to open something that isn’t a web or email link.
+    static var scriptLinkRefused: String { NSLocalizedString("mobile-script-link-refused", comment: "") }
+    /// Both apps, confirmation dialog’s title: a document’s script asked to reset the form.
+    static var scriptResetTitle: String { NSLocalizedString("mobile-script-reset-title", comment: "") }
+    /// Both apps, under that title.
+    static var scriptResetAbout: String { NSLocalizedString("mobile-script-reset-about", comment: "") }
+    /// Both apps, that dialog’s button.
+    static var scriptReset: String { NSLocalizedString("mobile-script-reset", comment: "") }
+    /// Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
+    static func scriptSubmitRefused(_ host: String, _ app: String) -> String {
+        String(format: NSLocalizedString("mobile-script-submit-refused", comment: ""), locale: locale, host, app)
+    }
+    /// Both apps, neutral pill: a script asked to open another file or app (a Launch action).
+    static var scriptLaunchRefused: String { NSLocalizedString("mobile-script-launch-refused", comment: "") }
+    /// Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
+    static var fieldInvalid: String { NSLocalizedString("mobile-field-invalid", comment: "") }
 }

@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The bar over the keyboard while a field is typed in on the page: the previous and next fields,
-/// and Done (the text is typed in the field itself, FieldEditor).
+/// and Done (the text is typed in the field itself, FieldEditor); while the field's scripts refuse
+/// what's typed, Cancel too, which puts it back as it was.
 struct FieldBar: View {
     let session: ReaderSession
 
@@ -9,11 +10,19 @@ struct FieldBar: View {
         // More fields read: previous and next may show.
         let _ = session.fieldsRead
         let previous = session.neighbour(-1), next = session.neighbour(1)
+        let refused = session.typing.flatMap { session.scripts.error(for: $0.field.name) } != nil
         HStack(spacing: 2) {
             step(Strings.previousField, "chevron.up", previous)
             step(Strings.nextField, "chevron.down", next)
             Spacer(minLength: 0)
-            Button(Strings.done) { session.endTyping() }
+            if refused {
+                Button(Strings.cancel) { session.cancelTyping() }
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("field-cancel")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .padding(.horizontal, 10)
+            }
+            Button(Strings.done) { session.commitTyping(key: 0) { session.endTyping() } }
                 .fontWeight(.semibold)
                 // Legible on the glass over white paper in dark mode too (the accent is near-white there).
                 .foregroundStyle(.primary)
@@ -28,7 +37,7 @@ struct FieldBar: View {
 
     /// The previous or next field; hidden (not greyed) when there's none, keeping its place.
     private func step(_ label: String, _ symbol: String, _ to: (page: Int, field: DocumentEdit.Field)?) -> some View {
-        Button { if let to { session.focus(to.field, page: to.page) } } label: {
+        Button { if let to { session.focus(to.field, page: to.page, key: 3) } } label: {
             Image(systemName: symbol).frame(width: 44, height: 44).contentShape(.rect)
         }
         .foregroundStyle(.primary)
@@ -65,6 +74,9 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         var shown: CGFloat = 0
         /// The page's revision that shows what was sent (a field left).
         var until: Int?
+        /// What its scripts refused, under the field: the warning circle and the words, in the
+        /// danger colour (DESIGN.md: errors), on the base surface so they read over the page.
+        var error: UIView?
 
         init(entry: FieldEntry, input: UIView & UITextInput) {
             self.entry = entry
@@ -99,7 +111,10 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         drawBare(e)
         old?.input.unmarkText()
         e.input.becomeFirstResponder()
-        if let old { retire(old) }
+        if let old {
+            showError(nil, on: old)
+            retire(old)
+        }
         bringIntoView()
     }
 
@@ -109,7 +124,71 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         live = nil
         e.input.unmarkText()
         e.input.resignFirstResponder()
+        showError(nil, on: e)
         retire(e)
+    }
+
+    /// The field typed in put back as it was (its error's Cancel), before it ends.
+    func revert() {
+        guard let e = live else { return }
+        e.input.unmarkText()
+        let old = e.entry.field.value
+        if let t = e.input as? UITextField { t.text = old } else { (e.input as? UITextView)?.text = old }
+        e.entry.text = old
+    }
+
+    /// The scripts' error for the field typed in, shown or gone.
+    func errorChanged() {
+        guard let e = live else { return }
+        showError(session.scripts.error(for: e.entry.field.name), on: e)
+    }
+
+    /// `words` under the field (nil: none), its outline in the danger colour while they show; the
+    /// editor stays open with what was typed.
+    private func showError(_ words: String?, on e: Editor) {
+        e.error?.removeFromSuperview()
+        e.error = nil
+        e.box.layer.borderWidth = 0
+        guard let words else { return }
+        let danger = UIColor(resource: .danger)
+        e.box.layer.borderColor = danger.cgColor
+        e.box.layer.borderWidth = 2
+        let icon = UIImageView(image: UIImage(systemName: "exclamationmark.circle"))
+        icon.tintColor = danger
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+        let label = UILabel()
+        label.text = words
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = danger
+        label.numberOfLines = 0
+        let row = UIStackView(arrangedSubviews: [icon, label])
+        row.spacing = 6
+        row.alignment = .firstBaseline
+        row.isLayoutMarginsRelativeArrangement = true
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 10)
+        let card = UIView()
+        card.backgroundColor = UIColor(resource: .bgBase)
+        card.layer.cornerRadius = 8
+        card.isUserInteractionEnabled = false
+        card.isAccessibilityElement = true
+        card.accessibilityLabel = words
+        card.addSubview(row)
+        e.error = card
+        host.addOverPages(card)
+        placeError(e)
+        UIAccessibility.post(notification: .announcement, argument: words)
+    }
+
+    /// The error under the field's box as it shows on screen, at least 240 points wide, in the view.
+    private func placeError(_ e: Editor) {
+        guard let card = e.error, let row = card.subviews.first else { return }
+        let r = host.rectInScroll(e.entry.field.rect, page: e.entry.page)
+        let width = max(r.width, 240)
+        let size = row.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        card.frame = CGRect(x: r.minX, y: r.maxY + 4, width: width, height: size.height)
+        row.frame = card.bounds
     }
 
     /// `entry`'s text was sent, the page's revision `revision` showing it (nil: nothing was, or
@@ -137,7 +216,10 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
 
     /// Over their fields, as the pages scroll and zoom.
     func place() {
-        if let live { place(live) }
+        if let live {
+            place(live)
+            placeError(live)
+        }
         for e in leaving { place(e) }
     }
 
@@ -344,15 +426,29 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
 
     @objc private func changed() {
         guard let e = live else { return }
+        let before = e.entry.text
         take(e)
         place(e)
+        guard e.entry.text != before else { return }
+        // Changed: its error goes; its keystroke script sees the change (a refused one goes back).
+        session.scripts.clearError()
+        let entry = e.entry, now = e.entry.text
+        session.scripts.keystroke(entry.field, before: before, now: now) { [weak self] shown in
+            guard let self, let e = self.live, e.entry === entry, entry.text == now, e.input.markedTextRange == nil else { return }
+            if let t = e.input as? UITextField { t.text = shown } else { (e.input as? UITextView)?.text = shown }
+            entry.text = shown
+            self.place(e)
+        }
     }
 
     func textViewDidChange(_ textView: UITextView) { changed() }
 
-    /// Return: the next field, or (the last) done.
+    /// Return: the next field, or (the last) done, once its scripts take what's typed.
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        if let n = session.neighbour(1) { session.focus(n.field, page: n.page) } else { session.endTyping() }
+        let session = self.session
+        session.commitTyping(key: 2) {
+            if let n = session.neighbour(1) { session.focus(n.field, page: n.page, key: 2) } else { session.endTyping() }
+        }
         return false
     }
 }

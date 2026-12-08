@@ -101,11 +101,28 @@ final class DocumentEdit: @unchecked Sendable {
         let colour: [Float]
         let align: Int
         let rotation: Int
+        /// READER_FIELD_* flags past the ones above: a push button, hidden or not shown, its actions
+        /// and scripts.
+        var flags: UInt32 = 0
 
         var id: UInt64 { widget }
 
+        private func has(_ f: Int32) -> Bool { flags & UInt32(f) != 0 }
+
+        /// A push button (kind other): a tap runs its action, through the document's scripts.
+        var pushButton: Bool { has(READER_FIELD_PUSHBUTTON) }
+        /// Drawn on screen: neither Hidden nor NoView. A widget that isn't takes no taps and no
+        /// stepping to it.
+        var shown: Bool { !has(READER_FIELD_HIDDEN) && !has(READER_FIELD_NO_VIEW) }
+        /// Its typing goes through a keystroke script (`/AA /K`).
+        var keystrokeScript: Bool { has(READER_FIELD_JS_KEYSTROKE) }
+        /// It has an action or a script of its own: the document has scripts to run.
+        var scripted: Bool {
+            flags & UInt32(READER_FIELD_HAS_ACTION | READER_FIELD_JS_KEYSTROKE | READER_FIELD_JS_VALIDATE | READER_FIELD_JS_CALCULATE | READER_FIELD_JS_FORMAT) != 0
+        }
+
         /// Something a tap does something with.
-        var fillable: Bool { !readOnly && kind != .other }
+        var fillable: Bool { !readOnly && kind != .other && shown }
     }
 
     struct Failure: Error {
@@ -286,7 +303,8 @@ final class DocumentEdit: @unchecked Sendable {
                          maxLength: Int(it.max_len), checked: it.checked != 0,
                          rect: CGRect(x: CGFloat(it.rect.x0), y: CGFloat(it.rect.y0), width: CGFloat(it.rect.x1 - it.rect.x0), height: CGFloat(it.rect.y1 - it.rect.y0)),
                          name: name, label: label.isEmpty ? name : label, value: str(it.value_offset, it.value_len), options: options,
-                         fontSize: CGFloat(it.font_size), colour: [it.color.0, it.color.1, it.color.2], align: Int(it.align), rotation: Int(it.turn))
+                         fontSize: CGFloat(it.font_size), colour: [it.color.0, it.color.1, it.color.2], align: Int(it.align), rotation: Int(it.turn),
+                         flags: it.flags)
         }
     }
 
@@ -307,6 +325,44 @@ final class DocumentEdit: @unchecked Sendable {
     func setChoice(field: UInt64, _ indices: [Int]) throws -> Change {
         let ix = indices.map { UInt32($0) }
         return try change { s in reader_edit_set_field_choice(handle, field, ix, ix.count, &s) }
+    }
+
+    // MARK: Scripts
+
+    /// Gives the session its document's scripts (`on`), the VM made on the first event, or takes
+    /// them away (READER_STATUS_* as a Failure when it can't).
+    func beginScripts(_ on: Bool) throws {
+        let status = reader_js_begin(handle, on)
+        guard status == Int32(READER_STATUS_OK.rawValue) else { throw Failure(status: ReaderStatus(UInt32(bitPattern: status)), detail: FfiDocument.lastError) }
+    }
+
+    /// The document's `/AA /WC` if its scripts run, then its VM goes.
+    func endScripts() { reader_js_end(handle) }
+
+    /// READER_JS_* bits for the session now (active, enabled, poisoned, read-only, timers).
+    var scriptState: UInt32 { reader_js_state(handle) }
+
+    /// Runs `event` with the answers given so far: its outcome, and what it changed (one step to
+    /// undo, applied before this returns), nil when it changed nothing. A run paused on a question
+    /// changes nothing.
+    func fire(_ event: ScriptEvent, answers: [UInt32: ScriptAnswer]) throws -> (ScriptOutcome, Change?) {
+        let before = state.revision
+        let answered = ScriptAnswer.json(answers)
+        let json: UnsafeMutablePointer<CChar>? = event.json.withCString { e in
+            if let answered { answered.withCString { reader_js_fire(handle, e, $0) } } else { reader_js_fire(handle, e, nil) }
+        }
+        guard let json else { throw Failure(status: READER_STATUS_INVALID_ARGUMENT, detail: FfiDocument.lastError) }
+        // Valid until this thread's next fire: decoded at once.
+        let outcome = try JSONDecoder().decode(ScriptOutcome.self, from: Data(bytes: json, count: strlen(json)))
+        guard state.revision != before else { return (outcome, nil) }
+        return (outcome, try change { s in reader_edit_state(handle, &s) })
+    }
+
+    /// The print job of the document as edited, without its form, actions or scripts, to `url`:
+    /// what a scripted document prints.
+    func printCopy(to url: URL) throws {
+        let status = url.withUnsafeFileSystemRepresentation { reader_edit_print_copy(handle, $0) }
+        guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
     }
 
     // MARK: Text

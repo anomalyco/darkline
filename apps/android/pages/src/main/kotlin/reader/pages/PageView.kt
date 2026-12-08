@@ -13,6 +13,10 @@ import android.view.ViewGroup
 import android.view.Gravity
 import android.text.InputType
 import android.text.InputFilter
+import android.text.Editable
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextWatcher
 import android.graphics.Typeface
 import android.animation.ValueAnimator
 import android.animation.AnimatorListenerAdapter
@@ -130,6 +134,8 @@ class PageView(context: Context) : View(context) {
         /** The keyboard's Next on the field typed in ([step] 1), or its Done. */
         fun onFieldStep(step: Int) {}
         fun onFieldDone() {}
+        /** Typing in [field] turned [before] into [now] (not while something's being composed): its keystroke script's turn. */
+        fun onFieldTyped(field: Field, before: String, now: String) {}
         /** A note's marker tapped (or clicked with TalkBack): its note, and the marker's place in the view, for the bubble. */
         fun onNoteMarker(note: PageNote, anchor: RectF) {}
         /** A sticky note's marker dragged by [dx], [dy] page points and let go. */
@@ -752,6 +758,7 @@ class PageView(context: Context) : View(context) {
         if (dim > 0f) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
         drawAnnotFrame(canvas)
         drawHandles(canvas)
+        drawFieldError(canvas)
         placeEditor()
         placeBoxEditor()
         if (complete && !pinching) {
@@ -2400,6 +2407,12 @@ class PageView(context: Context) : View(context) {
         return if (i < 0) null else order.getOrNull(i + step)
     }
 
+    /** The text field named [name] (a script's SetFocus), among the pages read; null when it's on none of them. */
+    fun fieldNamed(name: String): Field? {
+        fieldsByPage.forEach { _, list -> list.firstOrNull { it.name == name && it.fillable && it.kind == Edit.FIELD_TEXT }?.let { return it } }
+        return null
+    }
+
     /** The visible pages' fields not yet asked for: asked (from onDraw: the app answers later). */
     private fun askFields() {
         if (!forms) return
@@ -2410,13 +2423,17 @@ class PageView(context: Context) : View(context) {
         }
     }
 
-    /** The fillable field under a page point, the topmost; a signature field only when [signature]. */
+    /** Push buttons take taps: while the document's scripts run (their action is a script's to run). */
+    var pushButtons = false
+
+    /** The fillable field under a page point, the topmost; a signature field only when [signature]. Hidden and not-shown widgets take none. */
     private fun fieldAt(page: Int, x: Float, y: Float, signature: Boolean): Field? {
         if (!forms || tool != TOOL_NONE) return null
         val list = fieldsByPage.get(page) ?: return null
         for (i in list.indices.reversed()) {
             val f = list[i]
-            if (!f.fillable || (f.kind == Edit.FIELD_SIGNATURE) != signature) continue
+            val takes = f.fillable || pushButtons && f.pushButton && !f.readOnly && f.shown
+            if (!takes || (f.kind == Edit.FIELD_SIGNATURE) != signature) continue
             if (x >= f.rect[0] && x <= f.rect[2] && y >= f.rect[1] && y <= f.rect[3]) return f
         }
         return null
@@ -2500,6 +2517,8 @@ class PageView(context: Context) : View(context) {
     val fieldEditor: EditText by lazy { makeEditor() }
 
     private var editing: Field? = null
+    // The editor's text set here, not typed: no keystroke script hears it.
+    private var quietText = false
     private var editScale = 1f // the scale the editor is laid out at
     private var editShown = false
     private var rebasing = false
@@ -2532,6 +2551,99 @@ class PageView(context: Context) : View(context) {
             }
             true
         }
+        addTextChangedListener(object : TextWatcher {
+            private var before = ""
+
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                val composing = (s as? Editable)?.let { BaseInputConnection.getComposingSpanStart(it) } ?: -1
+                if (composing < 0) before = s?.toString().orEmpty()
+            }
+
+            override fun onTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+
+            override fun afterTextChanged(s: Editable?) {
+                val f = editing ?: return
+                if (quietText || s == null || BaseInputConnection.getComposingSpanStart(s) >= 0) return
+                val now = s.toString()
+                if (now != before) listener?.onFieldTyped(f, before, now)
+                before = now
+            }
+        })
+    }
+
+    /** What's typed in the field now (null: none is), without ending it. */
+    fun editingText(): String? = editing?.let { fieldEditor.text?.toString().orEmpty() }
+
+    /** The field's keystroke script left [text] where [expected] was typed: shown instead (unless more was typed since). */
+    fun putEditingText(f: Field, expected: String, text: String) {
+        val e = fieldEditor
+        if (editing?.widget != f.widget || e.text?.toString() != expected) return
+        quietText = true
+        e.setText(text)
+        e.setSelection(e.length())
+        quietText = false
+    }
+
+    /** The field typed in put back as it was (its error's Cancel), before it ends. */
+    fun revertEditing() {
+        val f = editing ?: return
+        quietText = true
+        fieldEditor.setText(f.value)
+        quietText = false
+    }
+
+    /**
+     * What the field typed in's scripts refused, said under it until it's changed or put back: its outline and the words
+     * in the danger colour after the warning circle ([errorIcon]), on [errorBackground] so they read over the page.
+     */
+    var fieldError: String? = null
+        @Suppress("DEPRECATION") // announceForAccessibility: drawn on the canvas, the words have no view of their own to be a live region.
+        set(v) {
+            if (field == v) return
+            field = v
+            if (v != null) announceForAccessibility(v)
+            invalidate()
+        }
+    var errorIcon: Drawable? = null
+    var errorBackground = Color.WHITE
+    private val errorText = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val errorFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val errorRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val errorBox = RectF()
+
+    private fun drawFieldError(canvas: Canvas) {
+        val words = fieldError ?: return
+        val f = editing ?: return
+        if (f.page !in sizes.indices) return
+        val left = pageLeft(f.page)
+        val top = pageTop(f.page)
+        rf.set(left + f.rect[0] * scale, top + f.rect[1] * scale, left + f.rect[2] * scale, top + f.rect[3] * scale)
+        errorRing.color = dangerColor
+        errorRing.strokeWidth = 2 * density
+        canvas.drawRect(rf, errorRing)
+        val pad = 8 * density
+        val icon = 16 * density
+        val gap = 6 * density
+        val w = max(rf.width(), 240 * density).coerceAtMost(width - 2 * margin)
+        errorText.color = dangerColor
+        errorText.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
+        val layout = StaticLayout.Builder.obtain(words, 0, words.length, errorText, max(1, (w - 2 * pad - icon - gap).roundToInt())).build()
+        val x = rf.left.coerceIn(margin, max(margin, width - margin - w))
+        val y = rf.bottom + 4 * density
+        errorBox.set(x, y, x + w, y + layout.height + 2 * pad)
+        errorFill.color = errorBackground
+        canvas.drawRoundRect(errorBox, 8 * density, 8 * density, errorFill)
+        errorIcon?.let { d ->
+            // On the first line's middle.
+            val cy = y + pad + layout.getLineBaseline(0) - errorText.textSize * 0.35f
+            d.setBounds(x.roundToInt() + pad.roundToInt(), (cy - icon / 2).roundToInt(), (x + pad + icon).roundToInt(), (cy + icon / 2).roundToInt())
+            d.setTint(dangerColor)
+            d.draw(canvas)
+        }
+        canvas.save()
+        canvas.translate(x + pad + icon + gap, y + pad)
+        layout.draw(canvas)
+        canvas.restore()
     }
 
     /** The size [f]'s text is drawn at, in points: its /DA's, else as its appearance fits it to the box. */
@@ -2574,7 +2686,9 @@ class PageView(context: Context) : View(context) {
             setTextColor(f.color)
             highlightColor = (ringPaint.color and 0xFFFFFF) or (0x55 shl 24)
             fontFeatureSettings = if (f.comb) "tnum" else null
+            quietText = true
             setText(f.value)
+            quietText = false
             setSelection(length())
             alpha = if (editShown) 1f else 0f
             visibility = VISIBLE
@@ -2599,6 +2713,7 @@ class PageView(context: Context) : View(context) {
         val f = editing ?: return null
         val e = fieldEditor
         editing = null
+        fieldError = null
         e.text?.let { BaseInputConnection.removeComposingSpans(it) }
         val text = e.text?.toString().orEmpty()
         val changed = text != f.value

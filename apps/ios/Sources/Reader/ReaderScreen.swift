@@ -155,6 +155,8 @@ struct ReaderScreen: View {
                 if let e = session.actionError {
                     ErrorPill(error: e) { session.actionError = nil }.frame(maxWidth: 640).id(e.id)
                 }
+                // The document's scripts paused, or a request of theirs refused (it stays till closed).
+                ScriptsPill.Slot(scripts: session.scripts)
                 // A page's sound, playing on while the pages are read (bars hidden too).
                 if let clip = session.media.audio { AudioBar(media: session.media, clip: clip) }
                 if session.typing != nil {
@@ -194,6 +196,7 @@ struct ReaderScreen: View {
             Text(Strings.textSavedSignedAbout)
         }
         .sheet(item: $session.choosing) { ChoiceSheet(entry: $0, session: session) }
+        .modifier(ScriptsLayer(scripts: session.scripts))
         .sheet(item: $session.signing) { _ in SignSheet(session: session) }
         .sheet(item: $session.stamping) { StampSheet(entry: $0, session: session) }
         .sheet(isPresented: $session.stampsOpen) { StampsSheet(session: session) }
@@ -210,6 +213,7 @@ struct ReaderScreen: View {
                 if session.searchShown, !session.chromeHidden { SearchPanel(session: session).frame(maxWidth: 560) }
                 if session.recoverable > 0 { RecoveryBanner(session: session) }
                 else if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
+                if !session.chromeHidden { ScriptsNotice.Slot(scripts: session.scripts) }
                 if session.certifiedNotice, session.certification > 0, !session.chromeHidden { CertifiedPill(level: session.certification) }
                 if let h = session.hint, !session.chromeHidden { HintPill(text: h, time: session.hintTime, hold: session.holdHint) }
             }

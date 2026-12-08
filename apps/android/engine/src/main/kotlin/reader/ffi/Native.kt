@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 40
+    const val ABI = 41
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -455,6 +455,8 @@ object Native {
     external fun jsState(edit: Long): Int
     /** reader.js/1 JSON for one reader.js_event/1 event with reader.js_answers/1 answers; null on failure. */
     external fun jsFire(edit: Long, event: String, answers: String?): ByteArray?
+    /** A scripted document's print job (no form, actions or scripts left) written to path. */
+    external fun editPrintCopy(edit: Long, path: String): Int
 
     // Camera scanning (crates/ffi/src/scan.rs). A scan is a session over its draft folder (every
     // photo synced before the call returns). Corners: TL, TR, BR, BL, x then y, normalised to the

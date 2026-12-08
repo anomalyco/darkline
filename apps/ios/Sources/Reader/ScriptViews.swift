@@ -1,0 +1,250 @@
+import SwiftUI
+
+// What a document's scripts show (DocumentScripts): the neutral notice under the top bar while they
+// don't run, the pill where the status pills sit (paused, or a request refused), a script's alert or
+// question, and the confirmations for a link or a reset it asked for.
+
+/// A document with scripts whose scripts don't run (off in Settings, stopped, or ended): neutral,
+/// under the top bar as the repaired notice is, with Turn on (for this document) and Close.
+struct ScriptsNotice: View {
+    /// The notice while there's one to show (a view of its own: the reader's body stays quick to type-check).
+    struct Slot: View {
+        let scripts: DocumentScripts
+
+        var body: some View {
+            if let words = scripts.notice { ScriptsNotice(scripts: scripts, words: words) }
+        }
+    }
+
+    let scripts: DocumentScripts
+    let words: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(words)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            // Side by side, or one above the other where they don't fit (a large text size).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    buttons(stacked: false)
+                }
+                VStack(spacing: 8) { buttons(stacked: true) }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: 520)
+        .surface(in: .rect(cornerRadius: 24))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("scripts-notice")
+    }
+
+    @ViewBuilder private func buttons(stacked: Bool) -> some View {
+        Button { scripts.dismissed = true } label: {
+            Text(Strings.close).lineLimit(stacked ? nil : 1).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30)
+        }
+        .buttonStyle(.glass)
+        .accessibilityIdentifier("scripts-notice-close")
+        Button { scripts.turnOn() } label: {
+            Text(Strings.scriptsTurnOn).lineLimit(stacked ? nil : 1).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30).onPrimaryInk()
+        }
+        .buttonStyle(.glassProminent)
+        .primaryTint()
+        .accessibilityIdentifier("scripts-turn-on")
+    }
+}
+
+/// Where the status pills sit, neutral and staying until it's closed: the document's scripts paused
+/// for asking too often (with Resume), or a request they made that was refused.
+struct ScriptsPill: View {
+    /// The pill while there's one to show.
+    struct Slot: View {
+        let scripts: DocumentScripts
+
+        var body: some View {
+            if let words = scripts.pill { ScriptsPill(scripts: scripts, words: words).frame(maxWidth: 640) }
+        }
+    }
+
+    let scripts: DocumentScripts
+    let words: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(words)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 14)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if scripts.paused {
+                Button(Strings.scriptsResume) { scripts.turnOn() }
+                    .fontWeight(.semibold)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(.primary)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("scripts-resume")
+            }
+            Button { scripts.closePill() } label: {
+                Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .foregroundStyle(.primary)
+            .accessibilityLabel(Strings.close)
+            .accessibilityIdentifier("scripts-pill-close")
+        }
+        .font(.subheadline)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(4)
+        .surface(in: .rect(cornerRadius: 26))
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("scripts-pill")
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: words) }
+    }
+}
+
+/// A script's alert or question (app.alert, app.response): its title with "From this document's
+/// scripts" under it, muted; the message; an answer field for a question (masked when the script
+/// asks for a password: the owner's call); sentence-case verbs as the script's buttons ask; and Stop
+/// scripts at its foot. No × beside Cancel. It shows complete on the next frame, over the reader
+/// dimmed (DESIGN.md: Motion); answering replays the script's event with the answer.
+struct ScriptDialog: View {
+    @Bindable var scripts: DocumentScripts
+    let prompt: DocumentScripts.Prompt
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.32).ignoresSafeArea().accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(prompt.title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(Strings.scriptFrom).font(.footnote).foregroundStyle(.secondary)
+                }
+                // A long message scrolls; a short one is as tall as its words.
+                ViewThatFits(in: .vertical) {
+                    message
+                    ScrollView { message }
+                }
+                .frame(maxHeight: 280)
+                if prompt.response { field }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        buttons(stacked: false)
+                    }
+                    VStack(spacing: 8) { buttons(stacked: true) }
+                }
+                Divider()
+                Button(Strings.scriptsStop) { scripts.stop() }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("scripts-stop")
+            }
+            .padding(20)
+            .frame(maxWidth: 420)
+            .background(Color(.bgBase), in: .rect(cornerRadius: 24))
+            .padding(24)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityIdentifier("script-dialog")
+        }
+        .onAppear { if prompt.response { focused = true } }
+    }
+
+    private var message: some View {
+        Text(prompt.message)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("script-message")
+    }
+
+    @ViewBuilder private var field: some View {
+        Group {
+            if prompt.question.password == true {
+                SecureField(Strings.scriptAnswer, text: $scripts.typed)
+            } else {
+                TextField(Strings.scriptAnswer, text: $scripts.typed)
+            }
+        }
+        .focused($focused)
+        .submitLabel(.done)
+        .onSubmit { scripts.answer(.text(scripts.typed)) }
+        .frame(minHeight: 44)
+        .padding(.horizontal, 12)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+        .accessibilityIdentifier("script-answer")
+    }
+
+    /// The script's buttons (its nType): one that closes; Cancel or Don't continue, then Continue.
+    @ViewBuilder private func buttons(stacked: Bool) -> some View {
+        if prompt.response {
+            secondary(Strings.cancel, id: "script-cancel", stacked) { scripts.answer(.button(1)) }
+            primary(Strings.scriptContinue, stacked) { scripts.answer(.text(scripts.typed)) }
+        } else {
+            switch prompt.question.buttons ?? 0 {
+            case 0:
+                primary(Strings.close, stacked) { scripts.answer(.button(0)) }
+            case 1:
+                secondary(Strings.cancel, id: "script-cancel", stacked) { scripts.answer(.button(1)) }
+                primary(Strings.scriptContinue, stacked) { scripts.answer(.button(0)) }
+            default:
+                secondary(Strings.scriptDontContinue, id: "script-no", stacked) { scripts.answer(.button(1)) }
+                primary(Strings.scriptContinue, stacked) { scripts.answer(.button(0)) }
+            }
+        }
+    }
+
+    private func primary(_ title: String, _ stacked: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30).onPrimaryInk()
+        }
+        .buttonStyle(.glassProminent)
+        .primaryTint()
+        .accessibilityIdentifier("script-ok")
+    }
+
+    private func secondary(_ title: String, id: String, _ stacked: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30)
+        }
+        .buttonStyle(.glass)
+        .accessibilityIdentifier(id)
+    }
+}
+
+/// Over the reader: a script's dialog, and a link or a reset it asked for, confirmed first (the real
+/// question with the thing's name, Cancel, and the verb; no × beside Cancel).
+struct ScriptsLayer: ViewModifier {
+    let scripts: DocumentScripts
+
+    func body(content: Content) -> some View {
+        let shown = Binding(get: { scripts.ask != nil }, set: { if !$0 { scripts.ask = nil } })
+        return content
+            .overlay { if let p = scripts.prompt { ScriptDialog(scripts: scripts, prompt: p).id(p.id) } }
+            .alert(scriptAskTitle(scripts.ask), isPresented: shown, presenting: scripts.ask) { a in
+                switch a {
+                case .link: Button(Strings.scriptOpenLink) { scripts.confirm() }
+                case .reset: Button(Strings.scriptReset, role: .destructive) { scripts.confirm() }
+                }
+                Button(Strings.cancel, role: .cancel) { scripts.ask = nil }
+            } message: { a in
+                switch a {
+                case let .link(uri): Text(Strings.scriptLinkAbout(uri.count > 300 ? String(uri.prefix(300)) + "…" : uri))
+                case .reset: Text(Strings.scriptResetAbout)
+                }
+            }
+    }
+
+    private func scriptAskTitle(_ a: DocumentScripts.Ask?) -> String {
+        switch a {
+        case let .link(uri): Strings.scriptLinkTitle(DocumentScripts.host(uri))
+        case .reset: Strings.scriptResetTitle
+        case nil: ""
+        }
+    }
+}

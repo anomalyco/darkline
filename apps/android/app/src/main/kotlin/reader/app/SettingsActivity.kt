@@ -127,6 +127,8 @@ private data class Values(
     val signatures: List<Signature>,
     val sounds: Boolean,
     val soundPageAdded: Boolean,
+    val soundBeep: Boolean,
+    val scripts: Boolean,
     val haptics: Boolean,
     val cacheBytes: Long,
     val debugLogs: Boolean,
@@ -151,6 +153,9 @@ private fun read(context: Context): Values {
         // A key that isn't set is on, but Play sounds (Feedback).
         sounds = feedback.getBoolean(Feedback.SOUNDS, false),
         soundPageAdded = feedback.getBoolean(Feedback.SOUND_PAGE_ADDED, true),
+        soundBeep = feedback.getBoolean(Feedback.SOUND_BEEP, true),
+        // Documents' scripts run unless switched off (the desktop's and iOS's default).
+        scripts = app.getBoolean(Prefs.SCRIPTS, true),
         haptics = feedback.getBoolean(Feedback.HAPTICS, true),
         cacheBytes = cacheSize(context),
         debugLogs = app.getBoolean(Prefs.DEBUG_LOGS, false),
@@ -269,6 +274,9 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
                 if (Build.VERSION.SDK_INT < 31) (context as? ComponentActivity)?.recreate()
             }
             ThemeColorRow()
+            SwitchRow(stringResource(R.string.scripts_setting), stringResource(R.string.scripts_setting_about), v.scripts) { on ->
+                change(v.copy(scripts = on)) { c -> Prefs.prefs(c, Prefs.APP).edit { putBoolean(Prefs.SCRIPTS, on) } }
+            }
             // The app's language is the system's per-app setting (Android 13 and up, from locales_config).
             if (Build.VERSION.SDK_INT >= 33) {
                 ValueRow(stringResource(R.string.language), v.language) {
@@ -300,6 +308,9 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
             if (v.sounds) {
                 SwitchRow(stringResource(R.string.sound_page_added), stringResource(R.string.sound_page_added_about), v.soundPageAdded) { on ->
                     change(v.copy(soundPageAdded = on)) { c -> Prefs.prefs(c, Feedback.PREFS).edit { putBoolean(Feedback.SOUND_PAGE_ADDED, on) } }
+                }
+                SwitchRow(stringResource(R.string.sounds_beep), stringResource(R.string.sounds_beep_about), v.soundBeep) { on ->
+                    change(v.copy(soundBeep = on)) { c -> Prefs.prefs(c, Feedback.PREFS).edit { putBoolean(Feedback.SOUND_BEEP, on) } }
                 }
             }
             SwitchRow(stringResource(R.string.haptics), stringResource(R.string.haptics_about), v.haptics) { on -> change(v.copy(haptics = on)) { c -> Prefs.prefs(c, Feedback.PREFS).edit { putBoolean(Feedback.HAPTICS, on) } } }

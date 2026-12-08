@@ -6,7 +6,10 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.SoundPool
+import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.HapticFeedbackConstants
@@ -31,6 +34,8 @@ object Feedback {
     const val SOUNDS = "sounds"
     const val SOUND_PAGE_ADDED = "sound-page-added"
     const val HAPTICS = "haptics"
+    /** Settings ▸ Sounds ▸ Script beeps: a document's `app.beep`, only while Play sounds is on. */
+    const val SOUND_BEEP = "sound-beep"
 
     @Volatile private var pool: SoundPool? = null
     @Volatile private var pageAdded = 0
@@ -92,6 +97,25 @@ object Feedback {
         last = now
         Log.i(TAG, "sound page added: " + if (p.play(pageAdded, 1f, 1f, 0, 0, 1f) != 0) "played" else "didn't play")
     }
+
+    /**
+     * A document's script asked for a beep (`app.beep`): the system's short beep on the notification stream, only with
+     * Play sounds and Script beeps on, the app in front with the ringer on and Do Not Disturb off, a second apart at most.
+     */
+    fun beep(context: Context) {
+        if (!on(context, SOUNDS, unset = false) || !on(context, SOUND_BEEP)) return skipped("script beep switched off")
+        if (!quiet(context)) return skipped("in the background, silent or vibrate, or Do Not Disturb")
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBeep < GAP_MS) return skipped("under a second since the last script beep")
+        lastBeep = now
+        val tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60) }.getOrNull() ?: return skipped("no tone generator")
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+        // Released once it's played (a generator holds a native audio track).
+        Handler(Looper.getMainLooper()).postDelayed({ tone.release() }, 300)
+        Log.i(TAG, "script beep played")
+    }
+
+    private var lastBeep = 0L
 
     private fun skipped(why: String) {
         Log.i(TAG, "sound skipped: $why")

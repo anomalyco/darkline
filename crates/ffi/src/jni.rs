@@ -204,6 +204,7 @@
 //!     external fun jsEnd(edit: Long)
 //!     external fun jsState(edit: Long): Int
 //!     external fun jsFire(edit: Long, event: String, answers: String?): ByteArray?
+//!     external fun editPrintCopy(edit: Long, path: String): Int
 //!     // camera scanning: scan*, editInsertScan, detector*, ocr* (Native.kt)
 //!     // content: editTextRuns, runs*, editSetText, editReplace, editTextBlocks, textBlocks*,
 //!     // paragraph*, editSetParagraph, editCloseUp, editPageImages, editImageAt,
@@ -1444,6 +1445,13 @@ extern "system" fn js_fire(env: *mut JNIEnv, _: jclass, e: jlong, event: jstring
     })
 }
 
+extern "system" fn edit_print_copy(env: *mut JNIEnv, _: jclass, e: jlong, path: jstring) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        let p = opt_c(env, path);
+        status(reader_edit_print_copy(ed(e), opt_ptr(&p)))
+    })
+}
+
 // ---- Camera scanning (src/scan.rs) ----
 
 fn sc(s: jlong) -> *mut ReaderScan {
@@ -2460,6 +2468,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"jsEnd", c"(J)V", js_end as *mut c_void),
             method(c"jsState", c"(J)I", js_state as *mut c_void),
             method(c"jsFire", c"(JLjava/lang/String;Ljava/lang/String;)[B", js_fire as *mut c_void),
+            method(c"editPrintCopy", c"(JLjava/lang/String;)I", edit_print_copy as *mut c_void),
             method(c"scanOpen", c"(Ljava/lang/String;)J", scan_open as *mut c_void),
             method(c"scanClose", c"(J)V", scan_close as *mut c_void),
             method(c"scanDiscard", c"(J)I", scan_discard as *mut c_void),

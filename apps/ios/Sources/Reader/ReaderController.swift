@@ -813,6 +813,10 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     func beginTyping(_ entry: FieldEntry) { fieldEditor.begin(entry) }
     func endTyping() { fieldEditor.end() }
     func fieldSent(_ entry: FieldEntry, revision: Int?) { fieldEditor.sent(entry, revision: revision) }
+    /// The field typed in put back as it was (its error's Cancel).
+    func revertTyping() { fieldEditor.revert() }
+    /// A field's scripts refused what was typed, or that error went: said under the field.
+    func fieldErrorChanged() { fieldEditor.errorChanged() }
 
     /// A view over the pages, in the scroll view: right above them (the scroll view keeps views of
     /// its own above).
@@ -989,7 +993,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     /// The fillable field under `p` (in the scroll view), outside markup mode.
     private func fillable(at p: CGPoint) -> (page: Int, point: CGPoint, field: DocumentEdit.Field)? {
-        guard session.tool == nil, let (page, point) = pagePoint(p), let f = session.field(at: point, page: page), f.fillable else { return nil }
+        guard session.tool == nil, let (page, point) = pagePoint(p), let f = session.field(at: point, page: page), session.takesTap(f) else { return nil }
         return (page, point, f)
     }
 

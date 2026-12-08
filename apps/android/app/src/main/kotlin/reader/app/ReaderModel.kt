@@ -18,6 +18,9 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import androidx.core.graphics.createBitmap
@@ -582,6 +585,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         searchJob?.cancel()
         val oldPages = pages
         val oldDoc = doc
+        scripts.closing()
+        scripts = DocumentScripts(this)
         pages = null
         val oldEdit = edit
         edit = null
@@ -698,6 +703,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        scripts.closing()
         playback.close()
         searchJob?.cancel()
         exportCancel?.cancel()
@@ -774,6 +780,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             val n = e.recoverable()
             val s = e.state()
             val cert = e.certified()
+            // The catalog's word on scripts: a few dictionary lookups, no VM.
+            val hints = d.scriptHints()
             val current = withContext(Dispatchers.Main) {
                 // Another document opened meanwhile: this session ends unused.
                 if (uri != key || pages?.doc !== d) return@withContext false
@@ -785,6 +793,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 }
                 _certified.value = cert
                 _edits.value = s
+                scripts.begun(hints)
                 true
             }
             if (!current) e.close()
@@ -1263,13 +1272,26 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         return floatArrayOf(x, y, x + w, y + h)
     }
 
-    fun undo() = change({ it.undo() }) { _annot.value = null }
+    fun undo() {
+        scripts.clearError()
+        change({ it.undo() }) { _annot.value = null }
+    }
 
-    fun redo() = change({ it.redo() }) { _annot.value = null }
+    fun redo() {
+        scripts.clearError()
+        change({ it.redo() }) { _annot.value = null }
+    }
 
-    fun recover() = change({ it.recover() }, answer = true) { _recoverable.value = 0 }
+    // Answered, the offer lets the document's open scripts run (they waited for it).
+    fun recover() = change({ it.recover() }, answer = true) {
+        _recoverable.value = 0
+        scripts.pageChanged(page)
+    }
 
-    fun discard() = change({ it.discard() }, answer = true) { _recoverable.value = 0 }
+    fun discard() = change({ it.discard() }, answer = true) {
+        _recoverable.value = 0
+        scripts.pageChanged(page)
+    }
 
     /**
      * Saves into the file where it is (a "rw" descriptor, closed once the core has synced it); a file
@@ -1279,6 +1301,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     fun save(quiet: Boolean = false, done: (Boolean) -> Unit = {}) {
         val e = edit ?: return
         val u = uri ?: return
+        // The document's Will Save scripts, their change in this save (on the session's thread ahead of it).
+        scripts.willSave()
         editScope.launch {
             val app = getApplication<Application>()
             val pfd = runCatching { app.contentResolver.openFileDescriptor(u, "rw") }.getOrNull()
@@ -1305,6 +1329,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     if (r.second) _keptText.value = true
                     _saveError.value = null
                     savedScans()
+                    scripts.didSave()
                 } else if (!quiet) {
                     _saveError.value = error
                 }
@@ -1867,18 +1892,79 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         if (page !in 0 until p.doc.pageCount) return
         viewModelScope.launch(editor) {
             val list = runCatching { e.formFields(page) }.getOrDefault(emptyList())
-            withContext(Dispatchers.Main) { if (edit === e) onFields?.invoke(page, list) }
+            withContext(Dispatchers.Main) {
+                if (edit === e) {
+                    onFields?.invoke(page, list)
+                    scripts.read(list)
+                }
+            }
         }
     }
 
     /** A check box turned over, a radio button on: read as it is now (taps faster than the redraw count from there). */
-    fun toggleField(f: Field) = change({ e ->
+    fun toggleField(f: Field, done: (Change?) -> Unit = {}) = change({ e ->
         val now = e.formFields(f.page).firstOrNull { it.widget == f.widget } ?: f
         when {
             f.kind == Edit.FIELD_RADIO && now.checked -> null
             else -> e.setFieldBool(f.widget, f.kind == Edit.FIELD_RADIO || !now.checked)
         }
-    })
+    }, done = done)
+
+    /** A text field's words put in: through the document's scripts while they run (which may refuse them), else as typed. */
+    fun commitFieldText(f: Field, text: String) {
+        scripts.commit(f, text, 1) { taken -> if (taken == null) setFieldText(f, text) }
+    }
+
+    // ---- Document scripts (Scripts.kt) ----
+
+    /** The document's scripts (its PDF JavaScript): nothing made or run for a document without them. */
+    var scripts by mutableStateOf(DocumentScripts(this))
+        private set
+
+    /** Whether a script may change the document now: a session, and no unsaved edits of last time on offer ([change]'s rule). */
+    internal fun scriptsMayChange() = edit != null && _recoverable.value == 0
+
+    /** Runs [f] on the session's thread, in order with every change and save; [done] on the main thread (null: no session, it failed, or the document changed meanwhile). */
+    internal fun <T> onSession(f: (Edit) -> T, done: (T?) -> Unit) {
+        val e = edit ?: return done(null)
+        viewModelScope.launch(editor) {
+            val r = runCatching { f(e) }.onFailure { Log.w(TAG, "scripts: ${it.message}") }.getOrNull()
+            withContext(Dispatchers.Main) { done(if (edit === e) r else null) }
+        }
+    }
+
+    /** What the scripts changed (one step to undo, made already): [edited], the document as edited now, drawn as a change's is. */
+    internal fun showScripted(c: Change, edited: Document?) {
+        _edits.value = c.state
+        val p = pages
+        if (edited != null && p != null) {
+            p.swap(edited, c.dirty)
+            onChanged?.invoke()
+        } else {
+            edited?.close()
+        }
+    }
+
+    /** The document's Will Close scripts, then its VM gone: ahead of the session's end on its thread (the screen may be going). */
+    internal fun endScripts() {
+        val e = edit ?: return
+        editScope.launch { runCatching { e.scriptsEnd() } }
+    }
+
+    /** The name a script's dialog goes by when it gives none. */
+    internal fun title(): String = name ?: getApplication<Application>().getString(R.string.document)
+
+    /** A scripted document's print job, written to the cache (no form, actions or scripts left): [done] hears the file, or null. */
+    fun printCopy(done: (File?) -> Unit) {
+        val e = edit ?: return done(null)
+        viewModelScope.launch(editor) {
+            val dir = File(getApplication<Application>().cacheDir, "print").apply { mkdirs() }
+            val file = File(dir, "${java.util.UUID.randomUUID()}.pdf")
+            val ok = runCatching { e.printCopy(file.path) == 0 }.getOrDefault(false)
+            if (!ok) file.delete()
+            withContext(Dispatchers.Main) { done(file.takeIf { ok }) }
+        }
+    }
 
     fun setFieldText(f: Field, text: String) = change({ it.setFieldText(f.id, text) })
 

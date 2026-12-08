@@ -88,6 +88,13 @@ struct JsEvent {
     sel_end: usize,
     commit: bool,
     commit_key: i64,
+    /// A choice's options picked (`choose`), by index.
+    picked: Vec<usize>,
+    /// A reset's fields (`reset`; none: every field), or every field but them (`exclude`).
+    fields: Vec<String>,
+    exclude: bool,
+    /// A timer's id (`timer`), from `reader.js/1`'s `timers`.
+    timer: u32,
 }
 
 /// A text event's result, as `reader.js/1` gives it.
@@ -132,6 +139,10 @@ fn parse_event(s: &str) -> Result<JsEvent, Fail> {
         sel_end: number(v.get("sel_end"), 0) as usize,
         commit: v.get("commit").and_then(Value::as_bool).or_else(|| v.get("will_commit").and_then(Value::as_bool)).unwrap_or(false),
         commit_key: number(v.get("commit_key"), 0) as i64,
+        picked: v.get("picked").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|i| i as usize).collect()).unwrap_or_default(),
+        fields: v.get("fields").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        exclude: v.get("exclude").and_then(Value::as_bool).unwrap_or(false),
+        timer: number(v.get("id"), 0) as u32,
     })
 }
 
@@ -194,6 +205,10 @@ fn run_event(js: &mut JsSession, doc: &EditDoc, event: &JsEvent, answers: &Promp
         "validate" => return keystroke(js.commit_text(doc, &name_of(doc, event)?, &event.value, event.commit_key, host, answers)),
         "calculate" => js.calculate_now(doc, host, answers),
         "click" => js.click_pushbutton(doc, &name_of(doc, event)?, host, answers),
+        "toggle" => js.toggle_button(doc, &name_of(doc, event)?, host, answers),
+        "choose" => js.select_choice(doc, &name_of(doc, event)?, &event.picked, host, answers),
+        "reset" => js.reset_fields(doc, &event.fields, event.exclude, host, answers),
+        "timer" => js.fire_timer(event.timer, doc, host, answers),
         "focus" => js.focus(doc, &name_of(doc, event)?, host, answers),
         "blur" => js.blur(doc, &name_of(doc, event)?, host, answers),
         "mouse_enter" => js.mouse_enter(doc, &name_of(doc, event)?, host, answers),
@@ -261,7 +276,7 @@ fn effect_json(effect: &ActionEffect) -> Value {
 
 /// `reader.js/1`: the run's outcome, the prompts still waiting, the effects, and (for a text
 /// event) the text and selection to show.
-fn outcome_json(outcome: &JsOutcome, key: Option<&Key>, dirty: &[ReaderDirty]) -> Result<Vec<u8>, Fail> {
+fn outcome_json(outcome: &JsOutcome, key: Option<&Key>, dirty: &[ReaderDirty], timers: &[(u32, i64)]) -> Result<Vec<u8>, Fail> {
     let mut o = Map::new();
     o.insert("schema".into(), json!("reader.js/1"));
     o.insert("complete".into(), json!(outcome.complete));
@@ -273,6 +288,7 @@ fn outcome_json(outcome: &JsOutcome, key: Option<&Key>, dirty: &[ReaderDirty]) -
     pages.sort_unstable();
     pages.dedup();
     o.insert("dirty_pages".into(), json!(pages));
+    o.insert("timers".into(), Value::Array(timers.iter().map(|(id, at)| json!({"id": id, "at": at})).collect()));
     if let Some(k) = key {
         o.insert("accepted".into(), json!(k.accepted));
         o.insert("text".into(), json!(k.text));
@@ -294,21 +310,37 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
                 s.js = Some(JsSession::new(&s.doc)?);
             }
             let title = s.file_stem();
-            let (mut outcome, key) = {
+            let (mut outcome, key, timers) = {
                 let Session { doc, js, .. } = &mut *s;
                 // SAFETY: made just above.
                 let js = js.as_mut().expect("a JavaScript session");
                 let mut host = JsHost { pages: doc.page_count(), title };
-                run_event(js, doc, &event, &answers, &mut host)?
+                let (outcome, key) = run_event(js, doc, &event, &answers, &mut host)?;
+                (outcome, key, js.pending_timers())
             };
             let mut dirty = Vec::new();
             if outcome.complete && let Some(op) = outcome.op.take() {
                 s.apply(vec![op])?;
                 dirty = s.dirty.clone();
             }
-            outcome_json(&outcome, key.as_ref(), &dirty)
+            outcome_json(&outcome, key.as_ref(), &dirty, &timers)
         })
     }
+}
+
+/// The print job of the document as edited, written to `path` (UTF-8): every page, form values
+/// drawn and annotations flattened by their Print flag, with no form, actions or JavaScript left in
+/// it (reader-ops' print-ready PDF), so whatever spools it can't run a document's scripts or redraw
+/// its fields. A scripted document prints this after its Will Print scripts ran; any other prints
+/// its own file. READER_STATUS_UNSUPPORTED when the document doesn't allow printing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_print_copy(edit: *const ReaderEdit, path: *const c_char) -> ReaderStatus {
+    call(|| unsafe {
+        let path = PathBuf::from(text_arg(path, "the path")?.ok_or_else(|| bad("no path"))?);
+        let doc = session(edit, std::ptr::null_mut(), |s| Ok(s.doc.clone()))?;
+        reader_ops::print::print_document(&doc, &reader_ops::print::PrintOptions::all(doc.page_count()), &path)?;
+        Ok(())
+    })
 }
 
 /// What the document's catalog says about scripts (`READER_JS_*` bits): cheap (a few dictionary
@@ -388,7 +420,12 @@ pub unsafe extern "C" fn reader_js_state(edit: *const ReaderEdit) -> u32 {
 /// waits), `pending` (each with `id`, and an alert's icon, title and message or a response's
 /// question, default and password), `effects` (goto, open_uri, beep, print, reset_form,
 /// submit_form, focus, set_ocg_state, field_error, log, launch), `converged`, `diagnostics`,
-/// `dirty_pages`, and for a keystroke or a commit `accepted`, `text`, `sel_start`, `sel_end`.
+/// `dirty_pages`, `timers` (each armed timer's `id` and when it's due, `at` in epoch ms, earliest
+/// first: fire it as a `timer` event), and for a keystroke or a commit `accepted`, `text`,
+/// `sel_start`, `sel_end`. Kinds besides the page's, the document's and a field's own: `toggle` (a
+/// check box or radio group, by `name`), `choose` (a choice's `picked` option indices), `reset`
+/// (`fields` back to their defaults, every one but them with `exclude`, all with none) and `timer`
+/// (`id`).
 /// A complete run's field changes are applied as one undo step before it returns. A paused run
 /// changes nothing: answer it, then call again with the same event. The JSON is UTF-8, valid on
 /// this thread until its next reader_js_fire; null on failure (reader_last_error).

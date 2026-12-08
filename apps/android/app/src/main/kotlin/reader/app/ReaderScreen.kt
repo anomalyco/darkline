@@ -83,6 +83,7 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -387,24 +388,58 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     var signing by remember { mutableStateOf<SignAt?>(null) }
     // An annotation picked (a signature just placed among them): the field is done with.
     LaunchedEffect(annot) { if (annot != null && filling == null) focus = null }
+    // The document's scripts (Scripts.kt): nothing runs for a document without them.
+    val scripts = model.scripts
+    // Back in front: Settings may have switched them on or off.
+    LifecycleResumeEffect(scripts) {
+        scripts.refresh()
+        onPauseOrDispose {}
+    }
+    // Words the field's scripts took already (Done, Next, a tap elsewhere): not put in a second time.
+    var scriptTook by remember { mutableStateOf<Pair<Long, String>?>(null) }
     // The words typed go in (if they changed) on Done, Next or Previous, a tap elsewhere, Back or
-    // leaving; [keep] the keyboard when another field is typed in next.
+    // leaving, through the document's scripts while they run; [keep] the keyboard when another field
+    // is typed in next.
     val commitFilling: (Boolean) -> Unit = { keep ->
         filling?.let { f ->
             val text = if (f.turn == 0) view?.finishEditing(keep) else fillText.text.takeIf { it != f.value }
-            if (text != null) model.setFieldText(f, text)
+            val took = scriptTook
+            if (text != null && !(took != null && took.first == f.widget && took.second == text)) model.commitFieldText(f, text)
+            scripts.blurred(f)
         }
+        scriptTook = null
+        scripts.clearError()
         filling = null
     }
-    val fill: (Field) -> Unit = { f ->
+    // Done, Next, Previous, Return or a tap elsewhere: while the document's scripts run, what's typed goes through them
+    // first ([key]: 0 none, 1 a tap away, 2 Return, 3 the next field); refused, the editor stays with what was typed and
+    // the reason under the field, and [then] waits for it to be fixed.
+    val tryCommit: (Int, () -> Unit) -> Unit = { key, then ->
+        val f = filling
+        val typed = f?.let { if (it.turn == 0) view?.editingText() else fillText.text }
+        if (f == null || typed == null || typed == f.value || !scripts.runs) {
+            then()
+        } else {
+            scripts.commit(f, typed, key) { taken ->
+                if (filling?.widget == f.widget) {
+                    if (taken == true) scriptTook = f.widget to typed
+                    if (taken != false) then()
+                }
+            }
+        }
+    }
+    val fillNow: (Field) -> Unit = { f ->
         commitFilling(f.kind == Edit.FIELD_TEXT && f.turn == 0)
         model.deselect()
         focus = f
         when (f.kind) {
-            Edit.FIELD_CHECKBOX, Edit.FIELD_RADIO -> model.toggleField(f)
+            // A check box through its scripts while they run; a radio button's own on-state, then the calculations.
+            Edit.FIELD_CHECKBOX -> if (!scripts.toggle(f)) model.toggleField(f)
+            Edit.FIELD_RADIO -> model.toggleField(f) { c -> if (c?.ok == true) scripts.calculate() }
             Edit.FIELD_TEXT -> {
                 filling = f
                 if (f.turn == 0) view?.editField(f, hasNext = view?.nearField(f, 1) != null) else fillText = fieldText(f)
+                scripts.focused(f)
                 // The next page's fields too: Next goes on to them.
                 model.loadFields(f.page + 1)
             }
@@ -413,8 +448,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 model.loadSignatures()
                 signing = SignAt(f.page, f.rect, null)
             }
+            // A push button (it takes taps only while the scripts run): its action.
+            else -> if (f.pushButton) scripts.click(f)
         }
     }
+    val fill: (Field) -> Unit = { f -> if (filling != null && filling?.widget != f.widget) tryCommit(1) { fillNow(f) } else fillNow(f) }
     var searching by rememberSaveable { mutableStateOf(false) }
     // The replace row under the search field (its chevron, Ctrl+Shift+F), for the session, and the text matches become.
     var replaceShown by rememberSaveable { mutableStateOf(false) }
@@ -530,6 +568,42 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         editTextAt(page, first[0] + 1, (first[1] + first[3]) / 2)
     }
     val count = pages.doc.pageCount
+    // Print: the original file. A scripted document's words being typed go in first, then its Will Print scripts, and
+    // the job is its print copy (form values drawn, no form or scripts left: nothing downstream runs or redraws them),
+    // then Did Print as the print dialog closes.
+    val print: () -> Unit = {
+        val pm = context.getSystemService(PrintManager::class.java)
+        if (!scripts.runs) {
+            pm.print(name, PdfPrint(name, count, model::original), null)
+        } else {
+            commitFilling(false)
+            scripts.willPrint {
+                model.printCopy { file ->
+                    if (file == null) pm.print(name, PdfPrint(name, count, model::original), null)
+                    else pm.print(name, PdfPrint(name, count, { file.inputStream() }) {
+                        file.delete()
+                        scripts.didPrint()
+                    }, null)
+                }
+            }
+        }
+    }
+    // What the scripts ask of the screen: a page shown, a field typed in, the print dialog.
+    SideEffect {
+        scripts.onGoTo = { p, top ->
+            if (reading.on) reading.set(false)
+            view?.goTo(p, top ?: 0f)
+        }
+        scripts.onFocusField = { n -> view?.fieldNamed(n)?.let(fill) }
+        scripts.onPrint = print
+    }
+    DisposableEffect(scripts) {
+        onDispose {
+            scripts.onGoTo = null
+            scripts.onFocusField = null
+            scripts.onPrint = null
+        }
+    }
 
     // Where the window is: a phone, a wide window (840 dp and up, and 480 dp tall: the contents beside
     // the pages; a phone on its side keeps the phone's layout, its title not squeezed by the tool row),
@@ -932,6 +1006,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 override fun onPage(page: Int) {
                                     model.page = page
                                     setPage(page)
+                                    scripts.pageChanged(page)
                                 }
 
                                 private fun setPage(p: Int) {
@@ -940,7 +1015,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
                                 override fun onTap() {
                                     // Typing in a field: a tap on the page puts its words in and lets it go.
-                                    if (filling != null) return commitFilling(false)
+                                    if (filling != null) return tryCommit(1) { commitFilling(false) }
                                     focus = null
                                     chrome = !chrome
                                 }
@@ -950,10 +1025,15 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 override fun onFieldTap(field: Field) = fill(field)
 
                                 override fun onFieldStep(step: Int) {
-                                    filling?.let { f -> view?.nearField(f, step)?.let(fill) }
+                                    filling?.let { f -> tryCommit(2) { view?.nearField(f, step)?.let(fillNow) } }
                                 }
 
-                                override fun onFieldDone() = commitFilling(false)
+                                override fun onFieldDone() = tryCommit(2) { commitFilling(false) }
+
+                                override fun onFieldTyped(field: Field, before: String, now: String) {
+                                    scripts.clearError()
+                                    scripts.keystroke(field, before, now) { shown -> view?.putEditingText(field, now, shown) }
+                                }
 
                                 override fun onUri(uri: String) = onUri(uri)
 
@@ -1139,6 +1219,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.selectedAnnot = annot
                         v.selectedStampName = annot?.takeIf { it.turnable }?.let { frame.context.getString(R.string.stamps_named, it.text.orEmpty().replace(" · ", ", ")) }
                         v.forms = edits != null
+                        v.pushButtons = scripts.runs
+                        v.fieldError = filling?.takeIf { it.turn == 0 }?.let { scripts.error(it.name) }
+                        v.errorBackground = t.bgBase.toArgb()
+                        if (v.errorIcon == null) v.errorIcon = ContextCompat.getDrawable(frame.context, R.drawable.ic_r_error)?.mutate()
                         v.setFieldColor(t.accent.toArgb())
                         // Read here, a state AndroidView's update observes: a new colour tints them at once.
                         v.handleTint = t.accent.toArgb()
@@ -1216,6 +1300,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         onPage = {
                             model.page = it
                             pageState.intValue = it
+                            scripts.pageChanged(it)
                         },
                         onShowPage = showPage,
                         onUri = onUri,
@@ -1233,7 +1318,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 val model3D by model.model3D.collectAsStateWithLifecycle()
                 model3D?.let { o -> Model3DViewer(pages.doc, o, setTrim = { model.trim3D = it }, onClose = model::close3D) }
                 // While reading, the bars in the reading theme.
-                if (chrome || searching || recoverable > 0 || repaired) ReadingChrome(reading, window) {
+                val scriptsNotice = scripts.notice
+                if (chrome || searching || recoverable > 0 || repaired || scriptsNotice != null) ReadingChrome(reading, window) {
                     Column(Modifier.fillMaxWidth().background(LocalTokens.current.bgBase)) {
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
                         // The top bar stays while searching, as on iOS: the field floats under it, the steps over the bottom.
@@ -1312,11 +1398,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (edits != null) MenuRow(R.drawable.ic_m_reduce, stringResource(R.string.reduce_file_size), onClick = act { model.askReduce() })
                                 MenuDivider()
                                 MenuRow(R.drawable.ic_m_share, stringResource(R.string.share), onClick = act { onShare() })
-                                // The original file goes to the printer; a password-protected one can't be previewed there.
+                                // The original file goes to the printer (a scripted document's print copy); a password-protected one
+                                // can't be previewed there.
                                 if (!model.encrypted) {
                                     MenuRow(R.drawable.ic_m_print, stringResource(R.string.print)) {
                                         close()
-                                        context.getSystemService(PrintManager::class.java).print(name, PdfPrint(name, count, model::original), null)
+                                        print()
                                     }
                                 }
                                 // How the pages look: the page view's (reading has its own, in Aa).
@@ -1339,6 +1426,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             RepairedBanner(onClose = model::closeRepaired)
                             HorizontalDivider(color = t.border, thickness = 1.dp)
                         }
+                        if (scriptsNotice != null) {
+                            ScriptsBanner(stringResource(scriptsNotice), onTurnOn = scripts::turnOn, onClose = { scripts.dismissed = true })
+                            HorizontalDivider(color = t.border, thickness = 1.dp)
+                        }
                     }
                 }
                 // Over the bottom: above the bar typed in (the field scrolled clear of both), else above the bars there.
@@ -1354,11 +1445,25 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 val pe = para
                 when {
                     f != null -> Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)), contentAlignment = Alignment.BottomCenter) {
-                        val move: (Int) -> Unit = { step -> view?.nearField(f, step)?.let(fill) }
+                        val move: (Int) -> Unit = { step -> tryCommit(3) { view?.nearField(f, step)?.let(fillNow) } }
+                        val error = scripts.error(f.name)
                         FieldBar(
-                            f, if (f.turn == 0) null else fillText, onValue = { fillText = it },
+                            f, if (f.turn == 0) null else fillText, onValue = { v ->
+                                val before = fillText.text
+                                fillText = v
+                                if (v.text != before) {
+                                    scripts.clearError()
+                                    scripts.keystroke(f, before, v.text) { shown -> if (fillText.text == v.text) fillText = TextFieldValue(shown, TextRange(shown.length)) }
+                                }
+                            },
                             hasPrev = view?.nearField(f, -1) != null, hasNext = view?.nearField(f, 1) != null,
-                            onPrev = { move(-1) }, onNext = { move(1) }, onDone = { commitFilling(false) },
+                            onPrev = { move(-1) }, onNext = { move(1) }, onDone = { tryCommit(0) { commitFilling(false) } },
+                            error = error,
+                            // The field's scripts refused what's typed: put back as it was, and the field let go.
+                            onCancel = if (error == null) null else ({
+                                if (f.turn == 0) view?.revertEditing() else fillText = fieldText(f)
+                                commitFilling(false)
+                            }),
                             modifier = Modifier.onSizeChanged { fieldBar = it.height },
                         )
                     }
@@ -1470,11 +1575,14 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 // screen), a sound's pill.
                 val failing = shownFailure != null && !(contents && !showPane) && f == null && pe == null && !boxTyping && !searching
                 val clip = playback.clip?.takeIf { f == null && pe == null && !boxTyping && !searching }
-                if (failing || clip != null) {
+                // The document's scripts paused, or a request of theirs refused: where the status pills sit, till it's closed.
+                val scriptsPill = scripts.pillText()?.takeIf { f == null && pe == null && !boxTyping && !searching }
+                if (failing || clip != null || scriptsPill != null) {
                     val at = if (playback.fullscreen) Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 16.dp) else above.padding(bottom = 56.dp + dockGap)
                     Box(Modifier.fillMaxSize().then(at).padding(start = 16.dp, end = 16.dp), contentAlignment = Alignment.BottomCenter) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (failing && shownFailure != null) ErrorPill(shownFailure.text, shownFailure.fix, shownFailure.onFix, shownFailure.onClose)
+                            if (scriptsPill != null) ScriptsPill(scriptsPill, resume = scripts.paused, onResume = scripts::turnOn, onClose = scripts::closePill)
                             if (clip != null) {
                                 if (clip.video) TransportBar(playback, onFullscreen = { setFullscreen(!playback.fullscreen) }, onClose = playback::close)
                                 else AudioPill(playback, onClose = playback::close)
@@ -1637,12 +1745,15 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     choosing?.let { f ->
         ChoiceSheet(f, onChoose = { i ->
             choosing = null
-            model.setFieldChoice(f, i)
+            if (!scripts.choose(f, i)) model.setFieldChoice(f, i)
         }, onText = { text ->
             choosing = null
-            if (text != f.value) model.setFieldText(f, text)
+            if (text != f.value) model.commitFieldText(f, text)
         }, onDismiss = { choosing = null })
     }
+    // A script's alert or question, and a link or a reset it asked for, confirmed first.
+    scripts.prompt?.let { q -> key(q) { ScriptDialog(scripts, q) } }
+    scripts.ask?.let { a -> ScriptConfirm(a, onConfirm = { scripts.confirm(onUri) }, onCancel = { scripts.ask = null }) }
     signing?.let { at ->
         SignSheet(signatures, onPlace = { sig ->
             signing = null

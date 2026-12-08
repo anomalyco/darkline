@@ -3531,3 +3531,56 @@ mobile-media-external-body = This document links to media at { $host }.
 mobile-media-external-open = Open in browser
 # Both apps, the error pill: the page's video or sound is a file the document only names, not one it keeps.
 mobile-media-external-file = This media is stored outside the document
+
+## Both apps: document scripts (PDF JavaScript in forms).
+
+# Both apps, Settings ▸ General, a switch: whether documents’ scripts (PDF JavaScript in forms) run.
+mobile-scripts-setting = Run document scripts
+# Both apps, under that switch.
+mobile-scripts-setting-about = Forms can check what’s typed, work out totals and ask questions. Scripts run confined: they can’t reach your files, and a print or a link asks you first.
+# Both apps, Settings ▸ Sounds, a switch shown while sounds are on: a beep when a document’s script asks for one (app.beep).
+mobile-sounds-beep = Script beeps
+# Both apps, under that switch.
+mobile-sounds-beep-about = The system’s alert sound when a document’s script asks for a beep.
+# Both apps, neutral notice under the top bar: the document has scripts and the setting is off.
+mobile-scripts-off-notice = This document has scripts, and document scripts are off, so some of its fields may not respond.
+# Both apps, neutral notice under the top bar: the document’s scripts were stopped (Stop scripts, or paused).
+mobile-scripts-stopped-notice = This document’s scripts are stopped, so some of its fields may not respond.
+# Both apps, neutral notice under the top bar: a script ran too long or used too much memory, so the document’s scripts ended.
+mobile-scripts-failed-notice = This document’s scripts stopped: one ran too long or used too much memory.
+# Both apps, the notices’ button: run this document’s scripts.
+mobile-scripts-turn-on = Turn on
+# Both apps, a script’s dialog (app.alert, app.response): the line under its title saying where it comes from.
+mobile-script-from = From this document’s scripts
+# Both apps, a script’s dialog: the button that goes on (OK, or Yes).
+mobile-script-continue = Continue
+# Both apps, a script’s yes-or-no dialog: the button that doesn’t (No).
+mobile-script-dont-continue = Don’t continue
+# Both apps, a script’s dialog, at its foot: stop this document’s scripts until they’re turned on again.
+mobile-scripts-stop = Stop scripts
+# Both apps, a script’s question (app.response): the answer field’s label.
+mobile-script-answer = Your answer
+# Both apps, neutral pill that stays: a document’s scripts opened dialogs too fast, so they were paused.
+mobile-scripts-paused = This document opened too many dialogs, so its scripts are paused.
+# Both apps, that pill’s button: run them again.
+mobile-scripts-resume = Resume
+# Both apps, confirmation dialog’s title: a document’s script asked to open a link; $host is its address.
+mobile-script-link-title = Open { $host }?
+# Both apps, under that title; $link is the link as it will open.
+mobile-script-link-about = This document’s scripts want to open { $link }.
+# Both apps, that dialog’s button: opens the link.
+mobile-script-open-link = Open link
+# Both apps, neutral pill: a script asked to open something that isn’t a web or email link.
+mobile-script-link-refused = This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened.
+# Both apps, confirmation dialog’s title: a document’s script asked to reset the form.
+mobile-script-reset-title = Clear the form’s fields?
+# Both apps, under that title.
+mobile-script-reset-about = This document’s scripts asked to clear what’s filled in. You can undo it.
+# Both apps, that dialog’s button.
+mobile-script-reset = Clear fields
+# Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
+mobile-script-submit-refused = This document’s scripts tried to send the form to { $host }. { $app } doesn’t send forms, so nothing was sent.
+# Both apps, neutral pill: a script asked to open another file or app (a Launch action).
+mobile-script-launch-refused = This document’s scripts tried to open another file or app. It wasn’t opened.
+# Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
+mobile-field-invalid = This field doesn’t take what was typed. Change it, or tap Cancel to put it back.
