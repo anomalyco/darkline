@@ -698,8 +698,8 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             match *which {
                 0 => key(rt, Key::Down, Mods { alt: true, ..Mods::default() }),
                 1 => key(rt, Key::Up, Mods { alt: true, ..Mods::default() }),
-                2 => key(rt, Key::Home, Mods::default()),
-                _ => key(rt, Key::End, Mods::default()),
+                2 => key(rt, Key::Up, primary_mod()),
+                _ => key(rt, Key::Down, primary_mod()),
             }
             #[cfg(not(target_os = "macos"))]
             match *which {
