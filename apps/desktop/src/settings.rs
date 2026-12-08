@@ -188,6 +188,7 @@ pub fn step_shortcut(s: &mut App, tx: &mut Tx, forward: bool) {
 
 fn go(s: &mut App, id: &'static str, tx: &mut Tx) {
     s.settings.page = Some(id);
+    s.mark_dirty();
     // Agents shows OpenCode as it is now (it may have been updated or restarted meanwhile).
     #[cfg(feature = "agents")]
     if id == crate::agents::SETTINGS.id {

@@ -400,7 +400,7 @@ pub fn init() -> App {
     crate::launch::release();
     let args: Vec<PathBuf> = crate::boot::file_args(rune::extra_args()).into_iter().map(PathBuf::from).collect();
     // Restore the last session (headless runs only open what they are given).
-    let restored = if app.use_session() { app.dirs.as_ref().and_then(|d| session::load(d.state())) } else { None };
+    let restored = if app.use_session() { app.dirs.as_ref().and_then(|d| session::load(d.state())).or_else(session::load_web) } else { None };
     if let Some(sess) = restored {
         app.sidebar = sess.sidebar;
         app.recent = sess.recent.clone();
@@ -525,6 +525,7 @@ pub fn setup(s: &mut App, waker: Waker) {
     crate::ocr::set_waker(waker.clone());
     crate::boot::set_waker(waker.clone());
     crate::updater::set_waker(waker.clone());
+    crate::store::start();
     s.waker = Some(waker);
 }
 
@@ -550,6 +551,15 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.polled = true;
         crate::launch::mark("app.poll.first");
         mark(s, "first poll");
+    }
+    if crate::store::take_config_changed() {
+        reload_config(s);
+        changed = true;
+    }
+    if crate::store::take_blobs_ready() {
+        crate::edit::sign::sync_store(s);
+        crate::edit::stamping::sync_store(s);
+        changed = true;
     }
     // Let deferred work go once the first page is up (or after a second and a half, whatever
     // happened to it).
@@ -1033,6 +1043,10 @@ impl App {
         }
         if self.headless && self.use_session() {
             self.save_session(true);
+            return;
+        }
+        if self.dirs.is_none() {
+            session::save_web_ui(self.sidebar, self.sync_two, self.settings.page_id());
             return;
         }
         if self.session_dirty.is_none() {

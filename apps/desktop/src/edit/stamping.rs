@@ -20,7 +20,6 @@ use reader_core::Point;
 use rune::{Cursor, Drag, El, FileDialogOptions, Icon, Key, KeyEvent, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Popover, SegmentedControl, Slider, TextArea, TextInput};
 use rune_theme_opencode::icons as ic;
-use std::path::PathBuf;
 use rune::time::Instant;
 use std::time::Duration;
 
@@ -104,6 +103,8 @@ struct Turn {
 pub struct State {
     /// The library, read on first use.
     lib: Option<Library>,
+    /// Store generation when `lib` was last loaded (refreshes when browser IndexedDB arrives).
+    loaded_gen: u64,
     /// The popover's cells, standard then the person's own, and what they were drawn for (the
     /// language, the day, the name): drawn again when that changes.
     cells: Option<(Vec<Cell>, String)>,
@@ -128,20 +129,36 @@ pub struct State {
 
 // ---- The library ----
 
-fn dir(s: &App) -> Option<PathBuf> {
-    s.dirs.as_ref().map(|d| d.data().join("stamps"))
+/// Refreshes the loaded library when asynchronous browser storage finishes preloading.
+pub fn sync_store(s: &mut App) {
+    let rev = crate::store::blobs_generation();
+    if s.edit.sp.lib.is_some() && s.edit.sp.loaded_gen != rev {
+        let prev_name = s.edit.sp.lib.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+        if let Some(l) = crate::store::stamps_open(s.dirs.as_ref()) {
+            if s.edit.sp.name.text == prev_name {
+                s.edit.sp.name = TextEdit::new(&l.name);
+            }
+            s.edit.sp.lib = Some(l);
+            s.edit.sp.loaded_gen = rev;
+            s.edit.sp.cells = None;
+            if s.edit.sp.menu_open {
+                refresh_cells(s);
+            }
+        }
+    }
 }
 
 fn lib(s: &mut App) -> Option<&mut Library> {
-    if s.edit.sp.lib.is_none() {
-        // Without `fs` (the browser, which gives the app no folder) the library lasts the page.
-        let l = match dir(s) {
-            Some(d) => Library::open(&d),
-            None if !cfg!(feature = "fs") => Library::in_memory(),
-            None => return None,
-        };
-        s.edit.sp.name = TextEdit::new(&l.name);
+    let rev = crate::store::blobs_generation();
+    if s.edit.sp.lib.is_none() || s.edit.sp.loaded_gen != rev {
+        let prev_name = s.edit.sp.lib.as_ref().map(|l| l.name.clone());
+        let l = crate::store::stamps_open(s.dirs.as_ref())?;
+        if prev_name.as_deref().is_none_or(|p| s.edit.sp.name.text == p) {
+            s.edit.sp.name = TextEdit::new(&l.name);
+        }
+        s.edit.sp.loaded_gen = rev;
         s.edit.sp.lib = Some(l);
+        s.edit.sp.cells = None;
     }
     s.edit.sp.lib.as_mut()
 }

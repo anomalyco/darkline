@@ -95,6 +95,10 @@ pub mod view {
     use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Toast};
     use rune_theme_opencode::icons;
 
+    /// The machine's state (`config::state`): the version whose toast was closed (same key as
+    /// desktop's `updater/view.rs`).
+    const DISMISSED: &str = "updates-dismissed";
+
     /// The window's part of the page's update.
     #[derive(Default)]
     pub struct Updates {
@@ -104,10 +108,20 @@ pub mod view {
         reload: bool,
         /// Check for updates was picked: the toast follows that check until it's closed.
         asked: bool,
-        /// The version whose toast was closed: no dot or toast for it this visit.
-        dismissed: Option<String>,
+        /// The version whose toast was closed, read lazily from `config::state()`.
+        dismissed: Option<Option<String>>,
         /// What the page was told last: whether leaving it loses work (its `beforeunload`).
         dirty: bool,
+    }
+
+    impl Updates {
+        fn load_dismissed(&mut self) -> Option<&str> {
+            self.dismissed.get_or_insert_with(|| crate::config::state().get(DISMISSED)).as_deref()
+        }
+
+        fn dismissed(&self) -> Option<&str> {
+            self.dismissed.as_ref().and_then(|d| d.as_deref())
+        }
     }
 
     /// After the first page is up (`app::poll`): the service worker, which the first time
@@ -123,12 +137,14 @@ pub mod view {
     /// The page's news, what leaving it would lose, and the reload Update now is waiting to do.
     pub fn poll(s: &mut App, _: &mut Tx) -> bool {
         let changed = super::refresh();
-        let dirty = any_unsaved(s) || crate::files::writing();
+        s.updates.load_dismissed();
+        let writing = crate::files::writing() || crate::store::writing();
+        let dirty = any_unsaved(s) || writing;
         if dirty != s.updates.dirty {
             s.updates.dirty = dirty;
             pwa::call("setDirty", &[dirty.into()]);
         }
-        if s.updates.reload && !crate::files::writing() {
+        if s.updates.reload && !writing {
             // The page reloads; if it can't now (a newer build began downloading meanwhile), Update
             // now is there again once that one is ready.
             s.updates.reload = false;
@@ -193,7 +209,7 @@ pub mod view {
 
     fn badged(s: &App) -> bool {
         let status = status();
-        offered(&status).is_some_and(|v| s.updates.dismissed.as_deref() != Some(v))
+        offered(&status).is_some_and(|v| s.updates.dismissed() != Some(v))
     }
 
     /// `button` with the dot at its top end while there's a new build (`badged`), as the desktop's.
@@ -237,11 +253,14 @@ pub mod view {
         let close = |s: &mut App| {
             s.updates.asked = false;
             if let Some(v) = offered(&super::status()) {
-                s.updates.dismissed = Some(v.to_owned());
+                s.updates.dismissed = Some(Some(v.to_owned()));
+                if let Err(e) = crate::config::state().set(DISMISSED, v) {
+                    tracing::warn!("can't keep the dismissed update: {e:?}");
+                }
             }
         };
         let base = |title: String| Toast::new("update-toast", title).on_close(close);
-        let new = |v: &Option<String>| s.updates.asked || s.updates.dismissed.as_deref() != Some(v.as_deref().unwrap_or(""));
+        let new = |v: &Option<String>| s.updates.asked || s.updates.dismissed() != Some(v.as_deref().unwrap_or(""));
         let toast = match &status {
             Status::Available(v) if new(v) => {
                 let toast = base(t::updates_ready_title(NAME)).lead(mark(k, &icons::DOWNLOAD));

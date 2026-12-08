@@ -896,11 +896,42 @@ struct ListFile {
     stamps: Vec<Saved>,
 }
 
-/// The stamps one has made, and the name standard stamps carry, kept in `dir` (one per device):
-/// `stamps.json`, and each image stamp's pixels as `<id>.png` beside it.
+/// Where a stamp library keeps its named blobs (`stamps.json` and `<id>.png`).
+/// Implemented by a folder on disk (`Library::open`) and by browser storage (`Library::open_with`).
+pub trait Store {
+    fn read(&self, name: &str) -> Option<Vec<u8>>;
+    /// Writes every `(name, bytes)` pair in order (`stamps.json` last on `add` so a crash never
+    /// leaves a dangling reference) and removes every name in `remove`. A transactional backend
+    /// applies the whole batch atomically.
+    fn commit(&self, writes: &[(&str, &[u8])], remove: &[&str]) -> Result<()>;
+}
+
+struct DiskStore(PathBuf);
+
+impl Store for DiskStore {
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.0.join(name)).ok()
+    }
+
+    fn commit(&self, writes: &[(&str, &[u8])], remove: &[&str]) -> Result<()> {
+        if !writes.is_empty() {
+            make_dir(&self.0)?;
+            for (name, bytes) in writes {
+                write_private(&self.0.join(name), bytes)?;
+            }
+        }
+        for name in remove {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        Ok(())
+    }
+}
+
+/// The stamps one has made, and the name standard stamps carry, kept in a [`Store`] (one per
+/// device): `stamps.json`, and each image stamp's pixels as `<id>.png` beside it.
 pub struct Library {
     /// Where it's kept; nowhere for one that lasts as long as it's open (`in_memory`).
-    dir: Option<PathBuf>,
+    store: Option<Box<dyn Store>>,
     pub name: String,
     pub stamps: Vec<Saved>,
 }
@@ -928,11 +959,17 @@ const MAX_PNG: usize = 8 << 20;
 impl Library {
     /// The library in `dir` (made if it's not there; an unreadable list reads as empty).
     pub fn open(dir: &Path) -> Library {
-        let list: ListFile = std::fs::read(dir.join("stamps.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Self::open_with(Box::new(DiskStore(dir.to_path_buf())))
+    }
+
+    /// The library backed by `store` (an unreadable list reads as empty, and any image whose PNG
+    /// is missing, oversized or corrupt is skipped).
+    pub fn open_with(store: Box<dyn Store>) -> Library {
+        let list: ListFile = store.read("stamps.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut stamps: Vec<Saved> = list.stamps.into_iter().take(MAX_STAMPS).filter(|s| valid_id(&s.id)).collect();
         stamps.retain_mut(|s| match &mut s.design {
-            Design::Image { png, .. } => match std::fs::read(dir.join(format!("{}.png", s.id))) {
-                Ok(b) if b.len() <= MAX_PNG && sign::decode_png(&b).is_ok() => {
+            Design::Image { png, .. } => match store.read(&format!("{}.png", s.id)) {
+                Some(b) if b.len() <= MAX_PNG && sign::decode_png(&b).is_ok() => {
                     *png = b;
                     true
                 }
@@ -940,20 +977,26 @@ impl Library {
             },
             _ => true,
         });
-        Library { dir: Some(dir.to_path_buf()), name: list.name, stamps }
+        Library { store: Some(store), name: list.name, stamps }
     }
 
-    /// An empty library kept nowhere, for a host with no folder to keep one in (a browser).
+    /// An empty library kept nowhere, for a host with no folder to keep one in.
     pub fn in_memory() -> Library {
-        Library { dir: None, name: String::new(), stamps: Vec::new() }
+        Library { store: None, name: String::new(), stamps: Vec::new() }
     }
 
-    fn save(&self) -> Result<()> {
-        let Some(dir) = &self.dir else { return Ok(()) };
-        make_dir(dir)?;
+    fn list_json(&self) -> Result<Vec<u8>> {
         let list = ListFile { name: self.name.clone(), stamps: self.stamps.clone() };
-        let json = serde_json::to_vec_pretty(&list).map_err(|e| invalid(e.to_string()))?;
-        write_private(&dir.join("stamps.json"), &json)
+        serde_json::to_vec_pretty(&list).map_err(|e| invalid(e.to_string()))
+    }
+
+    fn commit(&self, extra_write: Option<(&str, &[u8])>, remove: &[&str]) -> Result<()> {
+        let Some(store) = &self.store else { return Ok(()) };
+        let json = self.list_json()?;
+        match extra_write {
+            Some(pair) => store.commit(&[pair, ("stamps.json", &json)], remove),
+            None => store.commit(&[("stamps.json", &json)], remove),
+        }
     }
 
     /// Keep `design` as `label`; its id.
@@ -966,18 +1009,22 @@ impl Library {
         {
             return Err(invalid("a stamp needs some words"));
         }
-        let id = super::annots::stamp().0;
         if let Design::Image { png, .. } = &design {
             sign::decode_png(png)?;
-            if let Some(dir) = &self.dir {
-                make_dir(dir)?;
-                write_private(&dir.join(format!("{id}.png")), png)?;
-            }
         }
+        let id = super::annots::stamp().0;
         let label = label.trim();
         let label = if label.is_empty() { default_label(&design) } else { label.to_string() };
         self.stamps.push(Saved { id: id.clone(), label, design });
-        self.save()?;
+        let png_name = format!("{id}.png");
+        let saved = match &self.stamps.last().unwrap().design {
+            Design::Image { png, .. } => self.commit(Some((&png_name, png)), &[]),
+            _ => self.commit(None, &[]),
+        };
+        if let Err(e) = saved {
+            self.stamps.pop();
+            return Err(e);
+        }
         Ok(id)
     }
 
@@ -987,17 +1034,14 @@ impl Library {
         if self.stamps.len() == n {
             return Err(invalid("no such stamp"));
         }
-        if valid_id(id)
-            && let Some(dir) = &self.dir
-        {
-            let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
-        }
-        self.save()
+        let png_name = format!("{id}.png");
+        let remove = if valid_id(id) { &[png_name.as_str()][..] } else { &[] };
+        self.commit(None, remove)
     }
 
     pub fn set_name(&mut self, name: &str) -> Result<()> {
         self.name = name.trim().chars().take(120).collect();
-        self.save()
+        self.commit(None, &[])
     }
 
     pub fn get(&self, id: &str) -> Option<&Saved> {

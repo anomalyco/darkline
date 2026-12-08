@@ -2913,6 +2913,9 @@ settings-file-export-title = Export settings
 settings-file-import-failed = { $file } doesn’t read ({ $why }), so nothing was imported.
 settings-file-export-failed = Can’t export the settings: { $why }
 settings-file-no-folder = This computer has no folder for settings.
+# Toast title and note under Settings ▸ General ▸ Settings file when browser storage is full or disabled.
+settings-storage-unavailable = Settings won’t be kept
+settings-storage-unavailable-about = Browser storage is full or turned off. Changes stay until you close this tab; export settings to keep a copy.
 # $file is the settings file's name (settings.toml), $why where and why it doesn't read.
 settings-file-broken = { $file } doesn’t read ({ $why }). Until it’s fixed, the defaults apply and changes aren’t saved.
 # $version is the number the file states.

@@ -124,7 +124,8 @@ fn settings_file(s: &App, k: &Kit) -> El {
         // A path reads left to right in every language (right to left its "~/" landed at the end).
         about = about.child(text(shown(&p)).font(k.ty.small).color(k.c.text_muted).wrap().selectable(true).selection_copy(copied).selection_copy_html(|_| None).w_full().dir(rune::Direction::Ltr));
     }
-    for p in s.settings.file_note.iter().cloned().chain(crate::config::problems()).chain(crate::keymap::problems()) {
+    let storage_note = crate::store::unavailable().then(|| t::settings_storage_unavailable_about().to_string());
+    for p in storage_note.into_iter().chain(s.settings.file_note.iter().cloned()).chain(crate::config::problems()).chain(crate::keymap::problems()) {
         about = about.child(text(p).font(k.ty.small).color(k.c.danger.fg).wrap().w_full());
     }
     super::setting_with(k, "settings-file", t::settings_file(), Some(about), Some(buttons))

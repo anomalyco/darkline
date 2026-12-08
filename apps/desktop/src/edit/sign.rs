@@ -8,14 +8,13 @@ use reader_i18n::{Msg, msg, t};
 use super::markup::Tool;
 use crate::app::App;
 use reader_ops::edit::annots;
-use reader_ops::edit::sign::{self as engine, Ink, Signature};
+use reader_ops::edit::sign::{self as engine, Signature};
 use reader_ops::edit::{Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, FileDialogOptions, Icon, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, TextInput};
 use rune_theme_opencode::icons as ic;
-use std::path::{Path, PathBuf};
 
 /// Dancing Script (SIL Open Font License 1.1, assets/DancingScript-OFL.txt): typed signatures'
 /// outlines. Only the outlines go into a document, never the font.
@@ -73,6 +72,8 @@ struct Grab {
 pub struct State {
     /// The saved signatures, read on first use.
     library: Option<Vec<Saved>>,
+    /// Store generation when `library` was last loaded (refreshes when browser IndexedDB arrives).
+    loaded_gen: u64,
     pub menu_open: bool,
     /// The signature the next click on a page puts down.
     pub placing: Option<usize>,
@@ -105,50 +106,43 @@ fn fit(t: &Thumb, max: [f32; 2]) -> [f32; 2] {
 
 // ---- The library ----
 
-fn dir(s: &App) -> Option<PathBuf> {
-    s.dirs.as_ref().map(|d| d.data().join("signatures"))
-}
-
 /// The person's saved signatures, by id (an agent's `sign` with one of them).
 #[cfg(feature = "agents")]
 pub(crate) fn saved(s: &App) -> Vec<(String, Signature)> {
-    dir(s).map(|d| load(&d)).unwrap_or_default()
+    crate::store::signatures_load(s.dirs.as_ref())
 }
 
-fn load(dir: &Path) -> Vec<(String, Signature)> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
-    let mut ids: Vec<String> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
-        .collect();
-    ids.sort();
-    ids.into_iter()
-        .filter_map(|id| {
-            let mut sig: Signature = serde_json::from_slice(&std::fs::read(dir.join(format!("{id}.json"))).ok()?).ok()?;
-            if let Ink::Image { png } = &mut sig.ink {
-                *png = std::fs::read(dir.join(format!("{id}.png"))).ok()?;
-            }
-            Some((id, sig))
-        })
-        .collect()
+/// Refreshes the loaded library when asynchronous browser storage finishes preloading.
+pub fn sync_store(s: &mut App) {
+    let rev = crate::store::blobs_generation();
+    if s.edit.sg.library.is_some() && s.edit.sg.loaded_gen != rev {
+        s.edit.sg.library = None;
+        if s.edit.sg.menu_open {
+            library(s);
+        }
+    }
 }
 
 fn library(s: &mut App) -> &mut Vec<Saved> {
-    if s.edit.sg.library.is_none() {
+    let rev = crate::store::blobs_generation();
+    if s.edit.sg.library.is_none() || s.edit.sg.loaded_gen != rev {
         let scale = s.scale.max(1.0);
         let t0 = rune::time::now();
-        let list: Vec<Saved> = dir(s).map(|d| load(&d)).unwrap_or_default().into_iter().map(|(id, sig)| Saved { thumb: thumb(&sig, 36.0, scale), id, sig }).collect();
+        let list: Vec<Saved> = crate::store::signatures_load(s.dirs.as_ref())
+            .into_iter()
+            .map(|(id, sig)| Saved { thumb: thumb(&sig, 36.0, scale), id, sig })
+            .collect();
         if s.trace {
             eprintln!("trace: {} saved signatures read in {:.1} ms", list.len(), t0.elapsed().as_secs_f32() * 1000.0);
         }
+        s.edit.sg.loaded_gen = rev;
         s.edit.sg.library = Some(list);
     }
     s.edit.sg.library.get_or_insert_with(Vec::new)
 }
 
-/// Keep the dialog's signature: its description and (for an image) its pixels, in a folder
-/// only this user can read.
+/// Keep the dialog's signature: its description and (for an image) its pixels, in the app's
+/// signature store (a private folder on desktop, IndexedDB in the browser).
 fn save(s: &mut App) {
     // Nothing to save yet: say what's missing, under the pad, rather than grey the button.
     if let Some(c) = s.edit.sg.create.as_ref()
@@ -163,47 +157,37 @@ fn save(s: &mut App) {
         return;
     }
     let Some(sig) = s.edit.sg.create.as_ref().and_then(|c| current(c, &s.edit.sg.text)) else { return };
-    let dir = dir(s);
-    // Without `fs` (the browser, which gives the app no folder) the library lasts the page.
-    if dir.is_none() && cfg!(feature = "fs") {
+    if s.dirs.is_none() && cfg!(feature = "fs") {
         set_error(s, t::sign_no_folder().into());
         return;
     }
     let id = format!("{:016x}", rune::time::system_now().duration_since(rune::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
-    let written = (|| -> std::io::Result<()> {
-        let Some(dir) = &dir else { return Ok(()) };
-        std::fs::create_dir_all(dir)?;
-        #[cfg(unix)]
-        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        if let Ink::Image { png } = &sig.ink {
-            std::fs::write(dir.join(format!("{id}.png")), png)?;
-        }
-        // The description last: a signature is there once it is.
-        std::fs::write(dir.join(format!("{id}.json")), serde_json::to_vec(&sig).unwrap_or_default())
-    })();
-    if let Err(e) = written {
+    if let Err(e) = crate::store::signature_save(s.dirs.as_ref(), &id, &sig) {
         set_error(s, t::sign_cant_keep(e));
         return;
     }
     let scale = s.scale.max(1.0);
     let lib = library(s);
-    lib.push(Saved { thumb: thumb(&sig, 36.0, scale), id, sig });
-    let n = lib.len() - 1;
-    s.edit.sg.create = None;
-    start_placing(s, n);
+    if let Some(pos) = lib.iter().position(|sv| sv.id == id) {
+        lib[pos] = Saved { thumb: thumb(&sig, 36.0, scale), id, sig };
+        s.edit.sg.create = None;
+        start_placing(s, pos);
+    } else {
+        lib.push(Saved { thumb: thumb(&sig, 36.0, scale), id, sig });
+        let n = lib.len() - 1;
+        s.edit.sg.create = None;
+        start_placing(s, n);
+    }
 }
 
 fn remove(s: &mut App, i: usize) {
-    let dir = dir(s);
+    let dirs = s.dirs.clone();
     let lib = library(s);
     if i >= lib.len() {
         return;
     }
     let gone = lib.remove(i);
-    if let Some(dir) = dir {
-        let _ = std::fs::remove_file(dir.join(format!("{}.json", gone.id)));
-        let _ = std::fs::remove_file(dir.join(format!("{}.png", gone.id)));
-    }
+    crate::store::signature_remove(dirs.as_ref(), &gone.id);
     s.edit.sg.placing = None;
     if library(s).is_empty() {
         s.edit.sg.menu_open = false;

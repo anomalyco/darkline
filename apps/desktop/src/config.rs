@@ -28,9 +28,8 @@
 //! ```
 
 use reader_i18n::t;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
-use std::time::SystemTime;
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 pub const FILE: &str = "settings.toml";
@@ -41,6 +40,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("version", Kind::Integer),
     ("language", Kind::Text),
     ("theme-color", Kind::Text),
+    ("show-notes", Kind::Switch),
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),
@@ -69,17 +69,13 @@ struct Config {
     doc: DocumentMut,
     /// Why the file doesn't read, when it doesn't: nothing is written over it.
     broken: Option<String>,
-    /// The file's modified time when it was read or written, to tell when it changed on disk.
-    modified: Option<SystemTime>,
+    /// Change stamp when read or written (file mtime on desktop; stored text in the browser).
+    stamp: Option<crate::store::Stamp>,
 }
 
 /// Where the file is (or will be), when the platform has a config folder.
 pub fn path() -> Option<PathBuf> {
-    crate::app::app_dirs().map(|d| d.config().join(FILE))
-}
-
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    crate::store::config_path()
 }
 
 /// The document, or where and why it doesn't read ("line 3: unclosed table, expected `]`").
@@ -92,26 +88,41 @@ fn parse(text: &str) -> Result<DocumentMut, String> {
 
 fn read() -> Config {
     let t0 = rune::time::now();
-    let Some(path) = path() else { return Config { doc: DocumentMut::new(), broken: None, modified: None } };
-    let (doc, broken) = match std::fs::read_to_string(&path) {
-        Ok(text) => match parse(&text) {
-            Ok(doc) => (doc, None),
+    let (doc, broken) = match crate::store::config_read() {
+        crate::store::ConfigRead::Ok(text) => match parse(&text) {
+            Ok(doc) => {
+                // On the web there is no file editor to repair a bad version field: fall back to
+                // defaults and clear the entry so subsequent changes persist cleanly.
+                let bad_version = !crate::store::CONFIG_KEEP_BROKEN && item(&doc, "version").is_some_and(|v| v.as_integer() != Some(VERSION));
+                if bad_version {
+                    tracing::warn!("stored settings version isn't {VERSION}, using defaults");
+                    crate::store::config_clear_corrupt();
+                    (DocumentMut::new(), None)
+                } else {
+                    (doc, None)
+                }
+            }
             Err(why) => {
-                tracing::warn!("{} doesn't read, using the defaults until it's fixed: {why}", path.display());
-                (DocumentMut::new(), Some(why))
+                if crate::store::CONFIG_KEEP_BROKEN {
+                    if let Some(path) = path() {
+                        tracing::warn!("{} doesn't read, using the defaults until it's fixed: {why}", path.display());
+                    }
+                    (DocumentMut::new(), Some(why))
+                } else {
+                    tracing::warn!("stored settings don't read, using defaults: {why}");
+                    crate::store::config_clear_corrupt();
+                    (DocumentMut::new(), None)
+                }
             }
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (DocumentMut::new(), None),
-        Err(e) => {
-            tracing::warn!("can't read {}: {e}", path.display());
-            (DocumentMut::new(), Some(e.to_string()))
-        }
+        crate::store::ConfigRead::Missing => (DocumentMut::new(), None),
+        crate::store::ConfigRead::Err(why) => (DocumentMut::new(), crate::store::CONFIG_KEEP_BROKEN.then_some(why)),
     };
     // Read before the log starts (the language is picked first): the time goes to stderr.
     if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {
         eprintln!("trace: {FILE} read in {} µs", t0.elapsed().as_micros());
     }
-    Config { doc, broken, modified: modified(&path) }
+    Config { doc, broken, stamp: crate::store::config_stamp() }
 }
 
 fn config() -> &'static RwLock<Config> {
@@ -212,51 +223,35 @@ fn save(c: &mut Config) {
         tracing::warn!("not saving {FILE}: it doesn't read ({why})");
         return;
     }
-    let Some(path) = path() else { return };
-    match write(&path, c.doc.to_string().as_bytes()) {
-        Ok(()) => c.modified = modified(&path),
-        Err(e) => tracing::warn!("can't save {}: {e}", path.display()),
+    if let Some(stamp) = crate::store::config_save(&c.doc.to_string()) {
+        c.stamp = Some(stamp);
+    } else if !crate::store::CONFIG_KEEP_BROKEN {
+        c.stamp = crate::store::config_stamp();
     }
 }
 
-/// `bytes` to `path` through a temporary file beside it and a rename.
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
-}
-
-/// The window came back: the file again if it changed on disk since it was read or written.
-/// True when it did, for the app to apply what's in it.
+/// The window came back (or another tab wrote storage): the settings again if they changed since
+/// they were read or written. True when they did, for the app to apply what's in them.
 pub fn reload() -> bool {
-    let Some(path) = path() else { return false };
-    let now = modified(&path);
-    if with(|c| c.modified == now) {
+    let now = crate::store::config_stamp();
+    if with(|c| c.stamp == now) {
         return false;
     }
     let fresh = read();
     *config().write().unwrap_or_else(|e| e.into_inner()) = fresh;
-    tracing::info!("{} changed on disk, read again", path.display());
+    if let Some(path) = path() {
+        tracing::info!("{} changed on disk, read again", path.display());
+    } else {
+        tracing::info!("stored settings changed, read again");
+    }
     true
 }
 
 /// The file `from` in place of this one, if it reads (why not, else). The app applies it next.
 pub fn import(text: &str) -> Result<(), String> {
     let doc = parse(text)?;
-    // Without `fs` (the browser, which gives the app no folder) the settings last the page.
-    let modified = match path() {
-        Some(path) => {
-            write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
-            modified(&path)
-        }
-        None if !cfg!(feature = "fs") => None,
-        None => return Err(t::settings_file_no_folder().to_string()),
-    };
-    *config().write().unwrap_or_else(|e| e.into_inner()) = Config { doc, broken: None, modified };
+    let stamp = crate::store::config_import(text)?;
+    *config().write().unwrap_or_else(|e| e.into_inner()) = Config { doc, broken: None, stamp };
     Ok(())
 }
 
@@ -275,9 +270,7 @@ pub fn ensure() -> Option<PathBuf> {
     let path = path()?;
     if !path.exists() && with(|c| c.broken.is_none()) {
         let text = with(contents);
-        if let Err(e) = write(&path, text.as_bytes()) {
-            tracing::warn!("can't write {}: {e}", path.display());
-        }
+        let _ = crate::store::config_save(&text);
     }
     Some(path)
 }
@@ -335,11 +328,9 @@ fn visit(t: &Table, prefix: &str, f: &mut impl FnMut(String, &Item)) {
     }
 }
 
-/// The machine's own state, kept apart from the settings: `state.json` in the state folder
-/// (offers shown, the debug logs switch, scanners), in memory where there's no such folder.
-pub fn state() -> rune::prefs::Prefs {
-    match crate::app::app_dirs() {
-        Some(d) => rune::prefs::Prefs::at(d.state().join("state.json")),
-        None => rune::prefs::Prefs::memory(),
-    }
+/// The machine's own state, kept apart from the settings: `state.json` in the state folder on
+/// desktop (offers shown, the debug logs switch, scanners), or `state:v1` in `localStorage` in
+/// the browser.
+pub fn state() -> crate::store::State {
+    crate::store::state()
 }

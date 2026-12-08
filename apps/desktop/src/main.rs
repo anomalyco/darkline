@@ -81,6 +81,7 @@ mod settings;
 #[cfg(feature = "agents")]
 mod sounds;
 mod split;
+mod store;
 #[cfg(feature = "updates")]
 mod updater;
 // The browser's: a new build of the page, through its service worker.
@@ -170,6 +171,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     layer.extend(edit::text_edit::toast(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(agents::view::offer(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(updater::view::toast(s, k, cx.layout_with("root", |r| r[2])));
+    layer.extend(store::toast(s, k, cx.layout_with("root", |r| r[2])));
     // The toolbar's menus (and the palette, later, over them).
     tools::layers(s, k, &mut layer);
     edit::pages::layers(s, k, &mut layer);

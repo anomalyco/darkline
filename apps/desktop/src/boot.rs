@@ -97,7 +97,7 @@ pub fn file_args(extra: &[String]) -> Vec<&str> {
 pub fn start(session_on: bool) {
     let args: Vec<PathBuf> = file_args(rune::extra_args()).into_iter().map(|a| std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a))).collect();
     let sess: Option<Session> = if session_on {
-        crate::app::app_dirs().and_then(|d| session::load(d.state()))
+        crate::app::app_dirs().and_then(|d| session::load(d.state())).or_else(session::load_web)
     } else {
         None
     };

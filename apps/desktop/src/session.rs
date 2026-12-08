@@ -123,6 +123,56 @@ pub fn save_or_log(state_dir: &Path, s: &Session) {
     }
 }
 
+/// Browser-only UI flags from the session (`sidebar`, `sync_two`, `settings_page`). Never stores
+/// documents, file paths, recent files, tabs, outline folds or reading-mode document lists.
+#[cfg(target_arch = "wasm32")]
+static LAST_WEB_UI: std::sync::Mutex<Option<(bool, bool, String)>> = std::sync::Mutex::new(None);
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_web() -> Option<Session> {
+    let st = crate::config::state();
+    let sidebar = st.get::<bool>("sidebar").unwrap_or(false);
+    let sync_two = st.get::<bool>("sync_two").unwrap_or(false);
+    let settings_page = st.get::<String>("settings_page").unwrap_or_default();
+    *LAST_WEB_UI.lock().unwrap_or_else(|e| e.into_inner()) = Some((sidebar, sync_two, settings_page.clone()));
+    if !sidebar && !sync_two && settings_page.is_empty() {
+        return None;
+    }
+    Some(Session { version: VERSION, sidebar, sync_two, settings_page, ..Default::default() })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_web() -> Option<Session> {
+    None
+}
+
+/// Persists only the three non-document UI flags in the browser when one of them actually changed,
+/// so scrolling or zooming a document never touches `localStorage`.
+#[cfg(target_arch = "wasm32")]
+pub fn save_web_ui(sidebar: bool, sync_two: bool, settings_page: String) {
+    let next = (sidebar, sync_two, settings_page);
+    let prev = {
+        let mut last = LAST_WEB_UI.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(&next) {
+            return;
+        }
+        last.replace(next.clone())
+    };
+    let mut st = crate::config::state();
+    if prev.as_ref().is_none_or(|p| p.0 != next.0) {
+        let _ = st.set("sidebar", &next.0);
+    }
+    if prev.as_ref().is_none_or(|p| p.1 != next.1) {
+        let _ = st.set("sync_two", &next.1);
+    }
+    if prev.as_ref().is_none_or(|p| p.2 != next.2) {
+        let _ = st.set("settings_page", &next.2);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_web_ui(_sidebar: bool, _sync_two: bool, _settings_page: String) {}
+
 // Its one test plants a Unix symlink.
 #[cfg(all(test, unix))]
 mod layout_tests {
