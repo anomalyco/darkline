@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "PDF JavaScript: document scripts on a confined engine, behind a UI-free boundary."
 
+[lib]
+# No doctests: rustdoc costs a second a crate in cargo test.
+doctest = false
+
 [dependencies]
 reader-core = { path = "../core" }
 reader-ops = { path = "../ops" }
@@ -13,3 +17,12 @@ reader-ops = { path = "../ops" }
 # read or edit PDFs) never carry a VM. default-features = false drops the ICU locale data and
 # serde_json/preserve_order (which would turn indexmap on in every crate of the workspace).
 psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "89d52cdab09778d2ebe0b30e9bd7a4711a9288d4", default-features = false }
+# Compatibility transforms for legacy PDF scripts (compat.rs): a parser, not a VM. These exact
+# versions are the ones Psychoscript already pulls in, so no new crate version enters Cargo.lock.
+oxc_allocator = "0.159"
+oxc_ast = "0.159"
+oxc_ast_visit = "0.159"
+oxc_parser = "0.159"
+oxc_span = "0.159"
+# ScopeFlags is the type the parser's and visitor's scope callbacks take.
+oxc_syntax = "0.159"

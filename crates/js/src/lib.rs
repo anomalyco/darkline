@@ -2,23 +2,85 @@
 //!
 //! Psychoscript is linked here and nowhere else: `reader-core` and `reader-ops` stay without an
 //! engine, so a document with no scripts pays no VM, no prelude and no heap.
+//!
+//! The crate has four layers:
+//!
+//! - [`compat`]: compile-time transforms for the sloppy, ES3-era JavaScript real forms carry
+//!   (undeclared assignments, boxed primitives, HTML comment lines). Nothing else knows they ran.
+//! - `prelude`: the document model a script expects (`doc`, `Field`, `app`, `util`, `color`, the
+//!   `AF*` library), written in JavaScript and compiled once per process.
+//! - `bundle`: one deduplicated module per document, holding `/Names/JavaScript` and every
+//!   distinct handler, compiled once on first use.
+//! - [`JsSession`]: one confined VM per document, the form shadow state, the event pipeline and
+//!   the `/CO` cascade. It never mutates the document; it returns at most one `Op::UpdateForm`.
+//!
+//! Nothing here opens a window, shows a dialog or reaches the network: prompts go to the host as
+//! data and effects leave as values.
 
 #![forbid(unsafe_code)]
 
+pub mod compat;
+pub mod limits;
+pub mod session;
+pub mod shadow;
+
+mod bundle;
+mod dispatch;
+
+pub use session::{JsOutcome, JsSession, KeystrokeOutcome, PromptAnswers};
+
 use std::sync::OnceLock;
 
-use psychoscript::{CompiledModule, Runtime};
+use psychoscript::{CompiledModule, Limits, Runtime};
 
 /// The Psychoscript revision this crate is pinned to (`Cargo.toml`). A precompiled prelude is
 /// valid only for the build that made it.
 pub const ENGINE_REV: &str = "89d52cdab09778d2ebe0b30e9bd7a4711a9288d4";
+
+/// The prelude, concatenated in one module: the shims, the constants, colour, `util`, the `AF*`
+/// library and the document model (which ends with the module's `return` of its exports).
+const PRELUDE_SOURCE: &str = concat!(
+    include_str!("../prelude/compat.js"),
+    "\n",
+    include_str!("../prelude/constants.js"),
+    "\n",
+    include_str!("../prelude/color.js"),
+    "\n",
+    include_str!("../prelude/util.js"),
+    "\n",
+    include_str!("../prelude/aform.js"),
+    "\n",
+    include_str!("../prelude/dom.js"),
+);
+
+/// The engine, one per process. A `Runtime` is immutable and shareable; each document gets its
+/// own `LiveSession` from it.
+pub fn runtime() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        Runtime::make().limits(Limits {
+            // Compiling the prelude and a document's module needs the full source allowance.
+            max_source_bytes: Some(limits::MAX_SOURCE_BYTES),
+            ..Limits::default()
+        })
+    })
+}
+
+/// The prelude, compiled once per process. `None` only if this build's engine rejects it, which a
+/// test would catch; a document with scripts then reports a diagnostic instead of running.
+pub fn prelude_module() -> Option<&'static CompiledModule> {
+    static PRELUDE: OnceLock<Option<CompiledModule>> = OnceLock::new();
+    PRELUDE
+        .get_or_init(|| runtime().compile_module(PRELUDE_SOURCE, "pdf-prelude").ok())
+        .as_ref()
+}
 
 /// Whether the engine in this build compiles and decodes its own bytecode: the path a precompiled
 /// prelude takes at startup.
 pub fn engine_ready() -> bool {
     static READY: OnceLock<bool> = OnceLock::new();
     *READY.get_or_init(|| {
-        let Ok(module) = Runtime::make().compile_module("0;", "engine-check") else {
+        let Ok(module) = runtime().compile_module("0;", "engine-check") else {
             return false;
         };
         CompiledModule::from_bytes(&module.to_bytes()).is_ok()

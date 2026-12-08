@@ -1,0 +1,743 @@
+//! End-to-end script events, through the same `EditDoc` the editor uses.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use reader_js::{JsSession, KeystrokeOutcome, PromptAnswers};
+use reader_ops::Bytes;
+use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, PromptAnswer};
+use reader_ops::edit::EditDoc;
+use reader_ops::edit::forms::{self, ColorSpec, Value};
+use reader_ops::edit::{self, Op, SaveOptions};
+
+// ---------- fixtures ----------
+
+fn esc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\r' => {}
+            '\n' => out.push('\n'),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn action(code: &str) -> String {
+    format!("<< /S /JavaScript /JS ({}) >>", esc(code))
+}
+
+fn pdf(objects: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f\r\n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn open(bytes: Vec<u8>) -> EditDoc {
+    edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap()
+}
+
+/// An invoice form: qty and price typed by the user, subtotal multiplied without a `var`, total as
+/// `AFSimple_Calculate("SUM", …)` formatted as dollars. `/CO` lists subtotal then total.
+fn invoice() -> Vec<u8> {
+    let objects = vec![
+        // 1 catalog
+        r#"<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 14 0 R >> /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /CO [7 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 10 0 R >> >> >> >>"#.to_string(),
+        // 2 pages
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        // 3 page
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R 9 0 R] >>"#.to_string(),
+        // 4 contents
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        // 5 qty
+        format!(
+            "<< /FT /Tx /T (qty) /V (2) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) /AA << /K {} /F {} >> >>",
+            action(r#"event.rc = /^[0-9]*$/.test(event.change);"#),
+            action(r#"AFNumber_Format(2, 0, 0, 0, "", false);"#)
+        ),
+        // 6 price
+        format!(
+            "<< /FT /Tx /T (price) /V (12.345) /Type /Annot /Subtype /Widget /Rect [20 670 120 690] /P 3 0 R /DA (/Helv 10 Tf 0 g) /AA << /K {} /F {} >> >>",
+            action(r#"event.rc = /^[0-9.]*$/.test(event.change);"#),
+            action(r#"AFNumber_Format(2, 0, 0, 0, "", false);"#)
+        ),
+        // 7 subtotal
+        format!("<< /FT /Tx /T (subtotal) /V (0) /AA << /C {} >> >>", action(r#"subtotal = num("qty") * num("price"); event.value = subtotal;"#)),
+        // 8 tax
+        r#"<< /FT /Tx /T (tax) /V (0) >>"#.to_string(),
+        // 9 total
+        format!(
+            "<< /FT /Tx /T (total) /V (0) /Type /Annot /Subtype /Widget /Rect [20 600 220 620] /P 3 0 R /DA (/Helv 10 Tf 0 g) /AA << /C {} /F {} >> >>",
+            action(r#"AFSimple_Calculate("SUM", ["subtotal", "tax"]);"#),
+            action(r#"AFNumber_Format(2, 0, 2, 0, "$", true);"#)
+        ),
+        // 10 Helvetica
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+        // 11 document helper
+        action(r#"function num(name) { var f = getField(name); var n = f ? f.value : 0; return parseFloat(n) || 0; }"#),
+        // 12 open action (none: the test drives the events)
+        r#"null"#.to_string(),
+        // 13 unused
+        r#"null"#.to_string(),
+        // 14 name tree
+        r#"<< /Names [(init) 11 0 R] >>"#.to_string(),
+    ];
+    pdf(&objects)
+}
+
+/// `/DocMDP /P = 1`: certified, no changes allowed at all.
+fn certified_read_only() -> Vec<u8> {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP << /Type /Sig /Filter /Adobe.PPKLite /Contents <00> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 /V /1.2 >> >>] >> >> /Names << /JavaScript 11 0 R >> /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        // 5 target field written by the script
+        r#"<< /FT /Tx /T (target) /V (before) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.to_string(),
+        // 6 user field whose calculate writes target
+        format!("<< /FT /Tx /T (user) /V () /AA << /C {} >> >>", action(r#"this.getField("target").value = "after"; event.value = "after";"#)),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+        r#"null"#.to_string(),
+        r#"null"#.to_string(),
+        r#"null"#.to_string(),
+        // 11 name tree (empty)
+        r#"<< /Names [] >>"#.to_string(),
+    ];
+    pdf(&objects)
+}
+
+fn field_value(doc: &EditDoc, name: &str) -> Value {
+    forms::fields(doc)
+        .into_iter()
+        .find(|f| f.name == name)
+        .map(|f| f.value)
+        .unwrap()
+}
+
+fn text_value(doc: &EditDoc, name: &str) -> String {
+    match field_value(doc, name) {
+        Value::Text(text) => text,
+        other => panic!("{name} is not a text field: {other:?}"),
+    }
+}
+
+// ---------- a headless host ----------
+
+#[derive(Default)]
+struct Host {
+    /// Answers the caller already has, by prompt id.
+    answers: BTreeMap<u32, PromptAnswer>,
+    /// When set, every prompt is answered with this (a synchronous host).
+    automatic: Option<PromptAnswer>,
+    seen: Vec<(u32, HostPrompt)>,
+    effects: Vec<ActionEffect>,
+}
+
+impl ActionHost for Host {
+    fn doc_view(&self) -> DocViewState {
+        DocViewState {
+            page: 0,
+            num_pages: 1,
+            zoom: 1.0,
+            title: "invoice.pdf".into(),
+        }
+    }
+
+    fn resolve_prompt(&mut self, id: u32, prompt: &HostPrompt) -> Option<PromptAnswer> {
+        self.seen.push((id, prompt.clone()));
+        self.answers
+            .get(&id)
+            .cloned()
+            .or_else(|| self.automatic.clone())
+    }
+
+    fn emit(&mut self, effect: ActionEffect) {
+        self.effects.push(effect);
+    }
+
+    fn now_epoch_ms(&mut self) -> i64 {
+        1_700_000_000_000
+    }
+
+    fn random_f64(&mut self) -> f64 {
+        0.25
+    }
+}
+
+fn answers() -> PromptAnswers {
+    PromptAnswers::new()
+}
+
+#[test]
+fn the_prelude_compiles_for_this_build() {
+    assert!(reader_js::prelude_module().is_some());
+}
+
+// ---------- invoice ----------
+
+#[test]
+fn an_invoice_calculates_and_formats() {
+    let doc = open(invoice());
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let opened = session.open(&doc, &mut host, &answers());
+    assert!(opened.complete, "{:?}", opened.diagnostics);
+
+    // Type 100 into qty and commit: subtotal = 100 * 12.345, total = subtotal + tax.
+    let typed = session.commit_text(&doc, "qty", "100", 2, &mut host, &answers());
+    assert!(typed.accepted, "{:?}", typed.js.diagnostics);
+    let op = typed.js.op.expect("a calculation writes fields");
+    let Op::UpdateForm { changes, .. } = &op else {
+        panic!("expected UpdateForm, got {op:?}")
+    };
+    let total = changes
+        .iter()
+        .find(|c| c.formatted.as_ref().and_then(|f| f.as_deref()) == Some("$1,234.50"))
+        .expect("the total is formatted");
+    assert_eq!(total.value, Some(Value::Text("1234.5".into())));
+
+    let mut doc = doc;
+    doc.apply(op).unwrap();
+    assert_eq!(
+        text_value(&doc, "subtotal"),
+        "1234.5",
+        "the raw /V stays unformatted"
+    );
+    assert_eq!(text_value(&doc, "total"), "1234.5");
+
+    // The appearance draws the formatted text; /V keeps the number.
+    let total = forms::fields(&doc)
+        .into_iter()
+        .find(|f| f.name == "total")
+        .unwrap();
+    let widget = total.widgets.first().unwrap();
+    let dict = doc.get_dict(widget.annot).unwrap();
+    let ap = doc.dget(&dict, b"AP").unwrap();
+    let normal = doc.dget(ap.as_dict().unwrap(), b"N").unwrap();
+    let stream = match doc.resolve(&normal) {
+        reader_ops::pdf::Obj::Stream(stream) => stream,
+        reader_ops::pdf::Obj::Ref(r) => match doc.get(r).unwrap() {
+            reader_ops::pdf::Obj::Stream(stream) => stream,
+            _ => panic!("no appearance stream"),
+        },
+        _ => panic!("no appearance stream"),
+    };
+    let content = String::from_utf8_lossy(&doc.stream_decoded(&stream).unwrap()).to_string();
+    assert!(content.contains("$1,234.50"), "{content}");
+
+    // Incremental save round-trips both.
+    let saved = doc.to_bytes(&SaveOptions::default()).unwrap();
+    let again = open(saved);
+    assert_eq!(text_value(&again, "total"), "1234.5");
+    assert_eq!(text_value(&again, "qty"), "100");
+}
+
+#[test]
+fn one_undo_reverts_the_user_edit_and_every_calculation() {
+    let mut doc = open(invoice());
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    assert!(session.open(&doc, &mut host, &answers()).complete);
+    let history = doc.history().len();
+
+    let typed = session.commit_text(&doc, "qty", "100", 2, &mut host, &answers());
+    assert!(typed.accepted);
+    doc.apply(typed.js.op.expect("a change")).unwrap();
+    assert_eq!(doc.history().len(), history + 1, "one atomic edit");
+    assert_eq!(text_value(&doc, "total"), "1234.5");
+
+    doc.undo().unwrap();
+    assert_eq!(text_value(&doc, "qty"), "2");
+    assert_eq!(text_value(&doc, "total"), "0");
+
+    // The session resyncs from the document without re-running /OpenAction or losing its scripts.
+    let typed = session.commit_text(&doc, "qty", "4", 2, &mut host, &answers());
+    assert!(typed.accepted, "{:?}", typed.js.diagnostics);
+    assert_eq!(
+        typed
+            .js
+            .op
+            .as_ref()
+            .and_then(|op| match op {
+                Op::UpdateForm { changes, .. } => changes.iter().find(|c| c.field.num
+                    == forms::fields(&doc)
+                        .iter()
+                        .find(|f| f.name == "total")
+                        .unwrap()
+                        .field
+                        .num),
+                _ => None,
+            })
+            .and_then(|c| c.value.clone()),
+        Some(Value::Text("49.38".into()))
+    );
+}
+
+#[test]
+fn a_negative_total_turns_red() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /CO [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (amount) /V (-5) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R >>"#.to_string(),
+        format!(
+            "<< /FT /Tx /T (signed) /V (0) /Type /Annot /Subtype /Widget /Rect [20 670 220 690] /P 3 0 R /DA (/Helv 10 Tf 0 g) /AA << /C {} /F {} >> >>",
+            action(r#"event.value = this.getField("amount").value;"#),
+            action(r#"AFNumber_Format(2, 0, 1, 0, "", false);"#)
+        ),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    let op = outcome.op.expect("a calculation");
+    let Op::UpdateForm { changes, .. } = op else {
+        panic!()
+    };
+    let signed = changes
+        .iter()
+        .find(|c| c.text_color.is_some())
+        .expect("the colour changed");
+    assert_eq!(signed.text_color, Some(Some(ColorSpec::Rgb(1.0, 0.0, 0.0))));
+    assert_eq!(signed.formatted.as_ref().unwrap().as_deref(), Some("-5.00"));
+}
+
+// ---------- validation ----------
+
+#[test]
+fn a_rejected_validation_rolls_back_and_reports() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!(
+            "<< /FT /Tx /T (amount) /V (10) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) /AA << /V {} >> >>",
+            action(r#"AFRange_Validate(true, 0, true, 100);"#)
+        ),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host {
+        automatic: Some(PromptAnswer::Ok),
+        ..Host::default()
+    };
+    assert!(session.open(&doc, &mut host, &answers()).complete);
+
+    let typed = session.commit_text(&doc, "amount", "500", 2, &mut host, &answers());
+    assert!(!typed.accepted, "the range rejects 500");
+    assert!(
+        typed.js.op.is_none(),
+        "a rejected commit writes nothing: {:?}",
+        typed.js.op
+    );
+    assert!(
+        typed
+            .js
+            .effects
+            .iter()
+            .any(|e| matches!(e, ActionEffect::FieldError { field, .. } if field == "amount")),
+        "{:?}",
+        typed.js.effects
+    );
+}
+
+// ---------- names, /OpenAction and /CO ----------
+
+#[test]
+fn names_helpers_open_action_and_the_calculation_order() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 10 0 R >> /OpenAction 12 0 R /AcroForm << /Fields [5 0 R 6 0 R] /CO [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (base) /V (21) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R >>"#.to_string(),
+        format!("<< /FT /Tx /T (result) /V (0) /Type /Annot /Subtype /Widget /Rect [20 670 220 690] /P 3 0 R /AA << /C {} >> >>", action(r#"event.value = doubled("base");"#)),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+        r#"null"#.to_string(),
+        r#"null"#.to_string(),
+        r#"<< /Names [(helpers) 11 0 R] >>"#.to_string(),
+        action(r#"function doubled(name) { return getField(name).value * 2; }"#),
+        action(r#"this.getField("base").value = "50"; this.calculateNow();"#),
+    ];
+    let mut doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let opened = session.open(&doc, &mut host, &answers());
+    assert!(opened.complete, "{:?}", opened.diagnostics);
+    assert!(opened.converged);
+    let op = opened.op.expect("the open action sets base and calculates");
+    doc.apply(op).unwrap();
+    assert_eq!(text_value(&doc, "base"), "50");
+    assert_eq!(
+        text_value(&doc, "result"),
+        "100",
+        "{:?}",
+        session.diagnostics()
+    );
+}
+
+#[test]
+fn a_named_destination_becomes_a_go_to_effect() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /OpenAction 6 0 R /Dests << /end [4 0 R /Fit] >> >>"#
+            .to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"#.to_string(),
+        "<< /Length 0 >>
+stream
+
+endstream"
+            .to_string(),
+        action(r#"this.gotoNamedDest("end");"#),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.open(&doc, &mut host, &answers());
+    assert!(outcome.complete, "{:?}", outcome.diagnostics);
+    assert!(
+        outcome
+            .effects
+            .iter()
+            .any(|e| matches!(e, ActionEffect::GoTo { page: 1, .. })),
+        "{:?}",
+        outcome.effects
+    );
+}
+
+#[test]
+fn a_calculation_cycle_stops_without_hanging() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /CO [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!("<< /FT /Tx /T (a) /V (0) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /AA << /C {} >> >>", action(r#"event.value = Number(this.getField("b").value) + 1;"#)),
+        format!("<< /FT /Tx /T (b) /V (0) /Type /Annot /Subtype /Widget /Rect [20 670 120 690] /P 3 0 R /AA << /C {} >> >>", action(r#"event.value = Number(this.getField("a").value) + 1;"#)),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let started = std::time::Instant::now();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    assert!(outcome.complete);
+    assert!(!outcome.converged, "a cycle never reaches a fixed point");
+    assert!(
+        started.elapsed().as_secs() < 3,
+        "it stops instead of spinning"
+    );
+}
+
+// ---------- prompts ----------
+
+#[test]
+fn an_alert_pauses_and_replays_deterministically() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /CO [5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!(
+            "<< /FT /Tx /T (note) /V (0) /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /AA << /C {} >> >>",
+            action(r#"var r = Math.random(); app.alert("check " + r); event.value = String(r);"#)
+        ),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let first = session.calculate_now(&doc, &mut host, &answers());
+    assert!(!first.complete);
+    assert!(first.op.is_none(), "a paused event writes nothing");
+    assert_eq!(first.pending.len(), 1);
+    assert!(matches!(first.pending[0].1, HostPrompt::Alert { .. }));
+
+    // Replay with the answer: the same seed, so the same random value and the same alert.
+    let mut answers = PromptAnswers::new();
+    answers.insert(first.pending[0].0, PromptAnswer::Ok);
+    let second = session.calculate_now(&doc, &mut host, &answers);
+    assert!(second.complete, "{:?}", second.diagnostics);
+    let Op::UpdateForm { changes, .. } = second.op.expect("a value") else {
+        panic!()
+    };
+    let value = changes
+        .iter()
+        .find(|c| c.value.is_some())
+        .and_then(|c| c.value.clone())
+        .unwrap();
+    let Value::Text(text) = value else { panic!() };
+
+    // Determinism: the same event asks the same question, with the same random value.
+    let third = session.calculate_now(&doc, &mut host, &answers);
+    assert!(third.complete, "{:?}", third.diagnostics);
+    let last = host.seen.last().expect("the alert was asked again");
+    match &last.1 {
+        HostPrompt::Alert { message, .. } => {
+            assert!(message.contains(&text), "{message} vs {text}")
+        }
+        other => panic!("expected an alert, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_password_question_pauses_with_its_flag() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /CO [5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!(
+            "<< /FT /Tx /T (secret) /V () /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /AA << /C {} >> >>",
+            action(r#"event.value = app.response("Password?", "Sign", "", true);"#)
+        ),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let first = session.calculate_now(&doc, &mut host, &answers());
+    assert!(!first.complete);
+    match &first.pending[0].1 {
+        HostPrompt::Response { password, .. } => assert!(*password, "the mask survives"),
+        other => panic!("expected a response, got {other:?}"),
+    }
+    let mut answers = PromptAnswers::new();
+    answers.insert(first.pending[0].0, PromptAnswer::Text("swordfish".into()));
+    let second = session.calculate_now(&doc, &mut host, &answers);
+    assert!(second.complete, "{:?}", second.diagnostics);
+    let Op::UpdateForm { changes, .. } = second.op.unwrap() else {
+        panic!()
+    };
+    assert_eq!(changes[0].value, Some(Value::Text("swordfish".into())));
+}
+
+// ---------- certification ----------
+
+#[test]
+fn a_certified_document_is_read_only() {
+    let doc = open(certified_read_only());
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    assert!(
+        outcome.op.is_none(),
+        "nothing may be written: {:?}",
+        outcome.op
+    );
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("NotAllowedError")),
+        "{:?}",
+        outcome.diagnostics
+    );
+    assert_eq!(text_value(&doc, "target"), "before");
+
+    let typed = session.commit_text(&doc, "user", "x", 2, &mut host, &answers());
+    assert!(!typed.accepted);
+    assert!(typed.js.op.is_none());
+}
+
+// ---------- hostile scripts ----------
+
+fn single_field(script: &str) -> Vec<u8> {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /CO [5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!("<< /FT /Tx /T (f) /V () /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /AA << /C {} >> >>", action(script)),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ];
+    pdf(&objects)
+}
+
+#[test]
+fn an_infinite_loop_is_stopped_and_poisons_the_session() {
+    let doc = open(single_field("while (true) {}"));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let started = std::time::Instant::now();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    assert!(started.elapsed().as_secs() < 5);
+    assert!(!outcome.complete);
+    assert!(session.is_poisoned());
+}
+
+#[test]
+fn a_memory_bomb_is_stopped() {
+    let doc = open(single_field(
+        r#"var a = []; while (true) { a.push("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"); }"#,
+    ));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    assert!(!outcome.complete);
+    assert!(session.is_poisoned());
+}
+
+#[test]
+fn blocked_sinks_throw_and_leave_the_session_healthy() {
+    let doc = open(single_field(
+        r#"this.saveAs("/tmp/leak.pdf"); event.value = "unreachable";"#,
+    ));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    assert!(outcome.complete, "an ordinary exception does not poison");
+    assert!(outcome.op.is_none(), "no value was written");
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("NotAllowedError")),
+        "{:?}",
+        outcome.diagnostics
+    );
+    assert!(!session.is_poisoned());
+
+    let again = session.calculate_now(&doc, &mut host, &answers());
+    assert!(again.complete, "the session still works");
+    assert!(
+        session
+            .diagnostics()
+            .iter()
+            .any(|d| d.contains("NotAllowedError"))
+    );
+}
+
+#[test]
+fn a_malformed_script_does_not_take_the_others_with_it() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 9 0 R] /CO [5 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 9 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!("<< /FT /Tx /T (broken) /V () /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /AA << /C {} >> >>", action("this is not javascript at all (")),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+        r#"null"#.to_string(),
+        r#"null"#.to_string(),
+        format!("<< /FT /Tx /T (works) /V (0) /Type /Annot /Subtype /Widget /Rect [20 670 220 690] /P 3 0 R /AA << /C {} >> >>", action(r#"event.value = 7;"#)),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    assert!(outcome.complete);
+    let Op::UpdateForm { changes, .. } = outcome.op.expect("the valid script ran") else {
+        panic!()
+    };
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.value == Some(Value::Text("7".into()))),
+        "{changes:?} {:?} {:?}",
+        outcome.diagnostics,
+        session.diagnostics()
+    );
+    assert!(
+        session
+            .diagnostics()
+            .iter()
+            .any(|d| d.contains("SyntaxError")),
+        "the bad one is reported: {:?}",
+        session.diagnostics()
+    );
+}
+
+// ---------- compatibility transforms ----------
+
+#[test]
+fn compat_rewrites_what_a_legacy_script_wrote() {
+    let prepared = reader_js::compat::prepare_script(
+        "<!-- a browser hint\ntotal = a + b;\nvar s = new String(x);\n-->",
+    );
+    assert!(prepared.contains("var total;"), "{prepared}");
+    assert!(!prepared.contains("new String"), "{prepared}");
+    assert!(!prepared.contains("<!--"), "{prepared}");
+    // A script the parser rejects comes back as written, so the engine reports its own error.
+    let broken = "this is not javascript (";
+    assert_eq!(reader_js::compat::prepare_script(broken), broken);
+}
+
+#[test]
+fn legacy_javascript_runs_inside_the_engine() {
+    let script = r#"<!-- legacy wrapper
+total = 2 + 3;
+var year = (new Date(2020, 0, 2)).getYear();
+"abc".replace(/a(b)c/, "x");
+var captured = RegExp.$1;
+event.value = new String(total + ":" + year + ":" + captured);
+-->"#;
+    let doc = open(single_field(script));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = outcome.op.expect("the script ran") else {
+        panic!()
+    };
+    assert_eq!(changes[0].value, Some(Value::Text("5:120:b".into())));
+}
+
+#[test]
+fn util_formats_numbers_dates_and_masks() {
+    let script = r#"event.value = util.printf("%,0.2f", 1234.5) + "|" + util.printf("%,1.2f", 1234.5) + "|" + util.printf("%,2.2f", 1234.5) + "|" + util.printf("%,4.2f", 1234.5) + "|" + util.printd("yyyy-mm-dd", new Date(2020, 0, 2)) + "|" + util.printx("999-99-9999", "123456789") + "|" + util.printf("%05d", 42);"#;
+    let doc = open(single_field(script));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = outcome.op.expect("the script ran") else {
+        panic!()
+    };
+    assert_eq!(
+        changes[0].value,
+        Some(Value::Text(
+            "1,234.50|1234.50|1.234,50|1'234.50|2020-01-02|123-45-6789|00042".into()
+        ))
+    );
+}
+
+#[test]
+fn a_keystroke_merges_and_rejects() {
+    let doc = open(invoice());
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    assert!(session.open(&doc, &mut host, &answers()).complete);
+    let accepted: KeystrokeOutcome =
+        session.keystroke(&doc, "qty", "1", "2", 1, 1, &mut host, &answers());
+    assert!(accepted.accepted);
+    assert_eq!(accepted.text, "12");
+    assert_eq!(accepted.sel_start, 2);
+    let rejected = session.keystroke(&doc, "qty", "12", "x", 2, 2, &mut host, &answers());
+    assert!(!rejected.accepted);
+    assert_eq!(rejected.text, "12");
+}
