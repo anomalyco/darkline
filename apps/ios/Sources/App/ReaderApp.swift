@@ -80,7 +80,9 @@ struct WindowRoot: View {
     var body: some View {
         NavigationStack {
             HomeView(library: library, pdfs: pdfs, window: window)
-                .navigationDestination(item: $window.session) { ReaderScreen(session: $0) }
+                // One screen a session: a document opened in its place (a document link's file, a
+                // copy reopened) gets its own pages, and the one it replaces closes.
+                .navigationDestination(item: $window.session) { ReaderScreen(session: $0).id($0) }
                 // A document that can't be opened: in its place, as one that opens would be.
                 .navigationDestination(item: $window.failure) { f in CantOpenView(failure: f) { window.open(url: $0) } }
         }

@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 /// The page surface: a UIKit scroll view whose content holds the pages, laid out from their sizes
 /// before any pixel exists (`PageLayout`: one column, or a spread where the view is wide enough).
@@ -54,6 +55,10 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     private var firstPixels = false
     private var firstSharp = false
     private var initialPage: Int?
+    /// The picker's delegate while a document link's file is being chosen.
+    private var remotePicker: RemotePicker?
+    /// A presentation being made ready (its first page rendering): another isn't started.
+    private var presenting = false
 
 
     init(session: ReaderSession) {
@@ -636,6 +641,67 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         scroll.zoom(to: CGRect(x: vis.midX - w / 2, y: vis.midY - h / 2, width: w, height: h), animated: true)
     }
 
+    // MARK: Presentation
+
+    /// Presentation from the page in view, over everything, once its first page is drawn (the
+    /// pages stay as they are meanwhile); back at the page it reached.
+    func startPresentation() {
+        guard !presenting, presentedViewController == nil, let window = view.window else { return }
+        presenting = true
+        let start = session.readingText ? session.flow?.pagePlace()?.page ?? session.currentPage : presentationStart
+        PresentationController.prepare(session: session, page: start, window: window, onExit: { [weak self] page, then in
+            guard let self else { return }
+            self.session.land(on: page)
+            self.focus()
+            then?()
+        }, then: { [weak self] c in
+            guard let self else { return }
+            self.presenting = false
+            guard self.view.window != nil, self.presentedViewController == nil else { return }
+            self.present(c, animated: false)
+        })
+    }
+
+    /// The page read: the one at the line under the top bar, or the next once less than half of it
+    /// is left below that line (the page counter's page is the one nearest the middle).
+    private var presentationStart: Int {
+        guard let a = readingAnchor() else { return session.currentPage }
+        let height = frames[a.page].height / fit
+        return a.y > height / 2 && a.page + 1 < frames.count ? a.page + 1 : a.page
+    }
+
+    // MARK: Links to other documents
+
+    /// A document link's file, on a platform that reaches only what the person picks: the question
+    /// naming it, and its answer, the picker (at the document's folder), the file chosen opened at
+    /// the link's destination.
+    func askRemote(_ target: RemoteDestination) {
+        var top: UIViewController = self
+        while let p = top.presentedViewController { top = p }
+        let a = UIAlertController(title: Strings.gotorSandboxedTitle(target.fileName), message: Strings.gotorSandboxedBody, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: Strings.cancel, style: .cancel))
+        let pick = UIAlertAction(title: Strings.gotorSandboxedPick, style: .default) { [weak self] _ in self?.pickRemote(target) }
+        a.addAction(pick)
+        a.preferredAction = pick
+        top.present(a, animated: true)
+    }
+
+    private func pickRemote(_ target: RemoteDestination) {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf])
+        picker.allowsMultipleSelection = false
+        picker.directoryURL = session.url.deletingLastPathComponent()
+        let delegate = RemotePicker { [weak self] url in
+            guard let self else { return }
+            self.remotePicker = nil
+            if let url { self.session.onOpenRemote?(url, target) }
+        }
+        remotePicker = delegate
+        picker.delegate = delegate
+        var top: UIViewController = self
+        while let p = top.presentedViewController { top = p }
+        top.present(picker, animated: true)
+    }
+
     // MARK: Keys
 
     override var keyCommands: [UIKeyCommand]? {
@@ -992,11 +1058,11 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         withLinks(page) { [weak self] links in
             guard let self else { return }
             let link = links.first { $0.rect.insetBy(dx: -4, dy: -4).contains(point) }
-            // A 3D model's box opens the model (its pill does at once, with no wait for a second tap),
-            // as does a link to one: the editor's pick below lists /Link annotations too, so it would
-            // take the link's tap.
+            // A link is followed and a 3D model's box opens the model (its pill does at once, with no
+            // wait for a second tap): the editor's pick below lists /Link annotations too, so it
+            // would take the link's tap.
             if self.session.tool == nil, self.markup.picked == nil {
-                if let link, case .model = link.destination { return self.tapped(link) }
+                if let link { return self.tapped(link) }
                 if link == nil, let m = self.models.model(at: point, page: page) {
                     return self.models.open(page: page, annotIndex: m.annotIndex, view: nil)
                 }
@@ -1165,4 +1231,15 @@ final class PageScrollView: UIScrollView {
     override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
         onAccessibilityScroll?(direction) ?? false
     }
+}
+
+/// The document picker's answer for a document link: the file chosen, or nil when cancelled.
+@MainActor
+private final class RemotePicker: NSObject, UIDocumentPickerDelegate {
+    let done: (URL?) -> Void
+
+    init(_ done: @escaping (URL?) -> Void) { self.done = done }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { done(urls.first) }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done(nil) }
 }

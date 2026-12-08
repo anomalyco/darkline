@@ -441,6 +441,7 @@ final class ReaderSession: Hashable, Identifiable {
         findFolderName()
         checkRecovery()
         repaired = ((document as? FfiDocument)?.repairs ?? 0) > 0
+        presentOffered = document.isFullScreen
         scripts.firstPageIn(document)
         let doc = document
         DispatchQueue.global(qos: .utility).async {
@@ -1175,7 +1176,9 @@ final class ReaderSession: Hashable, Identifiable {
 
     func go(to d: Destination) {
         switch d {
+        // A jump: Back (a link's, a page command's) returns from it.
         case let .page(p, point):
+            if p != currentPage { history.push(currentPage) }
             if readingText, let flow { flow.show(page: p, point: point) } else { surface?.show(page: p, point: point) }
         // Checked again as it's opened (links are checked as they're read).
         case let .url(u): if LinkPolicy.allowed(u.absoluteString) { UIApplication.shared.open(u) }
@@ -1183,18 +1186,64 @@ final class ReaderSession: Hashable, Identifiable {
         case let .model(p, annot, view):
             if readingText, let flow { flow.show(page: p, point: nil) } else { surface?.show(page: p, point: nil) }
             surface?.openModel(page: p, annot: annot, view: view)
-        // A viewer command: page navigation here, Print through the system's panel; anything else
-        // (Back, Forward, a name this build doesn't do) leaves the reader where it is.
+        // A viewer command: the page after, before, first or last (none past the ends, nothing
+        // wraps; a jump Back returns from), Back and Forward through the jumps, Print through the
+        // system's panel; a name this build doesn't do leaves the reader where it is.
         case let .named(action):
             if let page = action.targetPage(current: currentPage, count: document.pageCount) {
                 go(to: .page(page, nil))
-            } else if action.code == UInt32(READER_NAMED_PRINT) {
-                self.print()
+            } else {
+                switch action.code {
+                case UInt32(READER_NAMED_GO_BACK): goBack()
+                case UInt32(READER_NAMED_GO_FORWARD): goForward()
+                case UInt32(READER_NAMED_PRINT): self.print()
+                default: break
+                }
             }
-        // Another file: nothing opens on the tap itself; the link's own UI asks first (the name
-        // may be blocked, or outside the document's folder).
-        case .remote: break
+        // Another file: nothing opens on the tap itself. A name refused on sight says so in the
+        // error pill (never offered to open); any other is found by the person, in the picker,
+        // after a question naming it (the app can't reach beside the document on its own).
+        case let .remote(target):
+            if target.blocked {
+                fail(Strings.gotorBlocked(target.fileName), about: nil)
+            } else {
+                surface?.askRemote(target)
+            }
         }
+    }
+
+    // MARK: History and presentation
+
+    /// The pages jumped from (links, page commands, Go to page), for Back and Forward.
+    @ObservationIgnored var history = PageHistory()
+    /// The file a document link names, chosen in the picker: opened in the window at its destination.
+    @ObservationIgnored var onOpenRemote: ((URL, RemoteDestination) -> Void)?
+    /// The document asks to open as a presentation: the notice offering Present shows (Close puts it
+    /// away for this time).
+    var presentOffered = false
+    /// A presentation has been shown for this document (its notice is for the first).
+    @ObservationIgnored var presentedBefore = false
+
+    func goBack() {
+        if let p = history.back(from: currentPage) { land(on: p) }
+    }
+
+    func goForward() {
+        if let p = history.forward(from: currentPage) { land(on: p) }
+    }
+
+    /// The reader at page `page`'s top, not a jump (Back, Forward, the page a presentation reached).
+    func land(on page: Int) {
+        guard page >= 0, page < document.pageCount else { return }
+        if readingText, let flow { flow.show(page: page, point: nil) } else { surface?.show(page: page, point: nil) }
+    }
+
+    /// Presentation, from the page in view.
+    func present() {
+        presentOffered = false
+        endTyping()
+        endTools()
+        surface?.startPresentation()
     }
 
     /// A link tapped: a layers link switches its layers, and goes to its page only when it chains
@@ -1603,5 +1652,40 @@ final class BackgroundTask {
         guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
+    }
+}
+/// The pages jumped from and back from, for Back and Forward (the newest last), as many as are kept.
+struct PageHistory {
+    private var behind: [Int] = []
+    private var ahead: [Int] = []
+    private static let kept = 64
+
+    /// A jump from page `from`: Forward's pages go.
+    mutating func push(_ from: Int) {
+        if behind.last != from { behind.append(from) }
+        if behind.count > Self.kept { behind.removeFirst() }
+        ahead.removeAll()
+    }
+
+    /// The page Back goes to from `current` (which Forward then returns to), or nil at the start.
+    mutating func back(from current: Int) -> Int? {
+        guard let p = behind.popLast() else { return nil }
+        ahead.append(current)
+        return p
+    }
+
+    /// The page Forward goes to from `current`, or nil when nothing was gone back from.
+    mutating func forward(from current: Int) -> Int? {
+        guard let p = ahead.popLast() else { return nil }
+        behind.append(current)
+        return p
+    }
+}
+
+extension RemoteDestination {
+    /// The file's name as the link writes it, without its folders.
+    var fileName: String {
+        let name = file.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        return name.isEmpty ? (hint.split(separator: "/").last.map(String.init) ?? file) : name
     }
 }

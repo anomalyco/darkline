@@ -213,6 +213,8 @@ struct ReaderScreen: View {
                 if session.searchShown, !session.chromeHidden { SearchPanel(session: session).frame(maxWidth: 560) }
                 if session.recoverable > 0 { RecoveryBanner(session: session) }
                 else if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
+                // A document that asks to open as a presentation: Present offered, for this time.
+                if session.presentOffered, !session.chromeHidden, !session.searchShown { PresentNotice(session: session) }
                 if !session.chromeHidden { ScriptsNotice.Slot(scripts: session.scripts) }
                 if session.certifiedNotice, session.certification > 0, !session.chromeHidden { CertifiedPill(level: session.certification) }
                 if let h = session.hint, !session.chromeHidden { HintPill(text: h, time: session.hintTime, hold: session.holdHint) }
@@ -347,6 +349,9 @@ struct ReaderScreen: View {
                 Section { Button(Strings.redo, systemImage: "arrow.uturn.forward") { session.redo() } }
             }
             Section {
+                // The document full screen, a page at a time, from the page in view.
+                Button(Strings.present, systemImage: "play.rectangle") { session.present() }
+                    .accessibilityIdentifier("present")
                 Button(Strings.goToPage, systemImage: "arrow.turn.down.right") { session.goToShown = true }
                 if session.readingText {
                     Button(Strings.contents, systemImage: "list.bullet") { contentsShown = true }

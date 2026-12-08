@@ -97,6 +97,14 @@ final class WindowModel {
         attempt(a, password: nil)
     }
 
+    /// Opens the file a document link names (`remote`), chosen in the picker, straight at the
+    /// link's destination resolved in it (its named destination, or its page and top).
+    func open(url: URL, remote: RemoteDestination) {
+        let a = Attempt(url: url, name: url.deletingPathExtension().lastPathComponent, page: remote.destPage ?? 0, offset: remote.destTop.map(Double.init),
+                        animated: false, scoped: url.startAccessingSecurityScopedResource(), started: .now, remote: remote)
+        attempt(a, password: nil)
+    }
+
     /// Tries the password typed in `p`; the prompt stays, saying so, until one opens the document.
     func submit(_ p: PasswordPrompt) {
         guard !p.trying else { return }
@@ -133,25 +141,34 @@ final class WindowModel {
         let size = viewSize == .zero ? screen?.bounds.size ?? .zero : viewSize
         let view = CGSize(width: size.width - sidebarWidth, height: size.height), scale = viewSize == .zero ? screen?.scale ?? displayScale : displayScale
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { () throws -> (PdfDocument, TileStore) in
+            let result = Result { () throws -> (PdfDocument, TileStore, Int, Double?) in
                 let doc = try Documents.open(url: a.url, password: password, start: start)
+                // A document link's file opens at its destination, resolved in it (a name it
+                // doesn't have, or a page past its end: its first page).
+                var start = start, offset = offset
+                if let r = a.remote {
+                    let land = doc.resolveRemoteDest(page: r.destPage ?? 0, top: r.destTop, destName: r.destName)
+                    start = land?.page ?? 0
+                    offset = land?.top.map(Double.init)
+                }
+                start = min(max(start, 0), doc.pageCount - 1)
                 let store = TileStore(budget: min(Int(ProcessInfo.processInfo.physicalMemory / 48), 128 << 20), workers: 3, name: "tiles")
-                Tiles.firstScreen(store, doc, sizes: doc.pageSizes, start: min(start, doc.pageCount - 1), view: view, screenScale: scale)
-                return (doc, store)
+                Tiles.firstScreen(store, doc, sizes: doc.pageSizes, start: start, view: view, screenScale: scale)
+                return (doc, store, start, offset)
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(a, token, start, offset, password.map { Array($0.utf8) }, result) }
+                MainActor.assumeIsolated { self.finish(a, token, password.map { Array($0.utf8) }, result) }
             }
         }
     }
 
-    private func finish(_ a: Attempt, _ token: Int, _ start: Int, _ offset: Double?, _ password: [UInt8]?, _ result: Result<(PdfDocument, TileStore), Error>) {
+    private func finish(_ a: Attempt, _ token: Int, _ password: [UInt8]?, _ result: Result<(PdfDocument, TileStore, Int, Double?), Error>) {
         if pendingOpen == token {
             pendingOpen = nil
             opening = nil
         }
         switch result {
-        case let .success((doc, store)):
+        case let .success((doc, store, start, offset)):
             prompt = nil
             let id = library.remember(url: a.url, name: a.name, pages: doc.pageCount, page: start)
             library.shown(id, locked: password != nil, document: doc, scale: displayScale)
@@ -160,6 +177,7 @@ final class WindowModel {
                                   onPosition: library.positionRecorder(id),
                                   onClose: { if scoped { url.stopAccessingSecurityScopedResource() } })
             s.onReopen = { [weak self] url in self?.open(url: url, page: 0, animated: false) }
+            s.onOpenRemote = { [weak self] url, remote in self?.open(url: url, remote: remote) }
             s.onLeftUnsaved = { [weak self] s in self?.leftUnsaved = s }
             s.onRenamed = { [weak self] url, name in self?.library.renamed(id, url: url, name: name) }
             s.onKeptText = { [weak self] in self?.keptText = true }
@@ -395,6 +413,8 @@ struct Attempt {
     /// The app holds the file's security scope until the document is closed (or not opened).
     let scoped: Bool
     let started: ContinuousClock.Instant
+    /// A document link's destination, resolved in the file once it's open.
+    var remote: RemoteDestination? = nil
 }
 
 /// The password prompt's state: what's typed, whether a try is running, and what's wrong.
