@@ -29,6 +29,17 @@ pub struct Shown {
     pub lent: Option<Arc<Tile>>,
 }
 
+/// Decodes a solid tile's sRGB RGBA8 bytes (`Tile::solid`) into Rune's linear sRGB `Color`,
+/// matching the sRGB-to-linear decode Rune performs when sampling adjacent `Pixels` tiles.
+pub fn solid_color(solid: Option<[u8; 4]>) -> Color {
+    solid.map_or(Color::WHITE, |[r, g, b, a]| Color {
+        r: rune::color::srgb_decode(r as f32 / 255.0),
+        g: rune::color::srgb_decode(g as f32 / 255.0),
+        b: rune::color::srgb_decode(b as f32 / 255.0),
+        a: a as f32 / 255.0,
+    })
+}
+
 /// Preview scale for a page: about 640 pixels on its long side, whatever the zoom, so one
 /// preview serves every zoom and a long scroll stays cheap.
 pub fn preview_scale(w: f32, h: f32) -> f32 {
@@ -232,7 +243,7 @@ fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, sho
             (Arc::new(own), Some(data))
         };
         let lent = moved.is_some().then(|| t.clone());
-        let solid = t.solid.map_or(Color::WHITE, |[r, g, b, a]| Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 });
+        let solid = solid_color(t.solid);
         if t.solid.is_some() {
             tiles.insert(*k, Shown { px: None, solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
             changed = true;
@@ -750,5 +761,76 @@ pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
         current: v.current_page(viewport),
         // The grid has no tiles: only its rows rebuild the view.
         cell: if l.arrange.grid() { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tinted_page_pdf() -> Vec<u8> {
+        // One 600x600 pt page filled with warm cream (244, 242, 230) and a black square in the
+        // top-left corner, so at scale 2.0 (1200x1200 px) tile (0, 0) holds pixels while tile
+        // (1, 1) is solid cream.
+        let stream = b"0.95686 0.94902 0.90196 rg 0 0 600 600 re f 0 0 0 rg 10 550 40 40 re f";
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push_obj(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        push_obj(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+        push_obj(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 4 0 R >> endobj\n");
+        let obj4 = format!("4 0 obj << /Length {} >> stream\n", stream.len());
+        let mut o4 = obj4.into_bytes();
+        o4.extend_from_slice(stream);
+        o4.extend_from_slice(b"\nendstream endobj\n");
+        push_obj(&o4);
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        pdf
+    }
+
+    /// Solid-colour tiles on a tinted page must encode back to the same sRGB bytes as adjacent
+    /// bitmap tiles instead of double-applying sRGB gamma and showing up as pale rectangles.
+    #[test]
+    fn solid_tiles_match_adjacent_pixel_tiles_in_srgb() {
+        let doc = Document::from_bytes(tinted_page_pdf(), None).expect("open tinted pdf");
+        let renderer = PageRenderer::new(1, 16 << 20);
+        let scale = 2.0;
+        let pixel_key = TileKey::tile(doc.id(), 0, scale, 0, 0);
+        let solid_key = TileKey::tile(doc.id(), 0, scale, 1, 1);
+        renderer.want(vec![
+            TileJob { doc: doc.clone(), key: pixel_key },
+            TileJob { doc: doc.clone(), key: solid_key },
+        ]);
+        assert!(renderer.wait_idle(Duration::from_secs(5)));
+
+        let mut shown = HashMap::new();
+        let show: HashSet<TileKey> = [pixel_key, solid_key].into_iter().collect();
+        let mut budget = usize::MAX;
+        let mut more = false;
+        assert!(show_landed(&mut shown, &renderer, &show, &|_| true, &mut budget, &mut more, false));
+
+        let px_tile = shown.remove(&pixel_key).expect("pixel tile");
+        let px = px_tile.px.expect("corner tile with ink is a bitmap");
+        let data = px.replace(0, 0, Vec::new());
+        // Bottom-right pixel of tile (0, 0) is untouched background cream.
+        let bg = &data[data.len() - 4..];
+
+        let solid_tile = shown.remove(&solid_key).expect("solid tile");
+        assert!(solid_tile.px.is_none(), "uniform cream tile should use solid fill");
+        let encoded = [
+            (rune::color::srgb_encode(solid_tile.solid.r) * 255.0).round() as u8,
+            (rune::color::srgb_encode(solid_tile.solid.g) * 255.0).round() as u8,
+            (rune::color::srgb_encode(solid_tile.solid.b) * 255.0).round() as u8,
+            (solid_tile.solid.a * 255.0).round() as u8,
+        ];
+        assert_eq!(encoded, bg, "solid tile colour must match adjacent bitmap tile's sRGB paper");
     }
 }

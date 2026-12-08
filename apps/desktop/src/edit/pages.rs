@@ -122,7 +122,7 @@ pub fn sync(s: &mut App, doc: &Document) -> bool {
             continue;
         }
         let Some(t) = s.renderer.get(&k) else { continue };
-        let solid = t.solid.map_or(Color::WHITE, |[r, g, b, a]| Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 });
+        let solid = crate::tiles::solid_color(t.solid);
         let px = t.solid.is_none().then(|| {
             let px = Pixels::new();
             px.set(t.bitmap.width, t.bitmap.height, t.bitmap.data.clone());
