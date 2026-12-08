@@ -7,6 +7,9 @@ import android.os.Looper
 import android.os.Process
 import android.os.Trace
 import android.util.LruCache
+import android.util.SparseArray
+import android.util.SparseBooleanArray
+import android.util.SparseLongArray
 import androidx.core.graphics.createBitmap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
@@ -24,6 +27,7 @@ import reader.engine.Dirty
 import reader.engine.Document
 import reader.engine.Link
 import reader.engine.NoteMarker
+import reader.engine.PageMedia
 import reader.engine.PageNote
 import reader.engine.PageSize
 import reader.engine.SearchHit
@@ -362,6 +366,38 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
             loadingLinks.remove(page)
         }
         return null
+    }
+
+    // A page's media (Document.media: dictionaries only, nothing decoded) as last read, kept on the
+    // main thread, which alone reads and writes these. Most pages have none: the core's flag call
+    // answers that without building records, and such a page keeps the one empty list, so asking
+    // for it on every frame allocates nothing.
+    private val media = SparseArray<List<PageMedia>>()
+    private val mediaRead = SparseLongArray()
+    private val mediaLoading = SparseBooleanArray()
+
+    /**
+     * [page]'s media as last read (null: not yet), on the main thread. When it's unread or of an
+     * older document (a change since), it loads on the data thread and [landed] runs on the main
+     * thread once it's in; the old list shows meanwhile.
+     */
+    fun mediaNow(page: Int, landed: () -> Unit): List<PageMedia>? {
+        val have = media.get(page)
+        if ((have == null || mediaRead.get(page, -1L) != generation) && !mediaLoading.get(page) && !data.isShutdown) {
+            mediaLoading.put(page, true)
+            val g = generation
+            data.execute {
+                val d = doc
+                val list = runCatching { if (d.mediaFlags(page) == 0) emptyList() else d.media(page) }.getOrDefault(emptyList())
+                main.post {
+                    mediaLoading.delete(page)
+                    media.put(page, list)
+                    mediaRead.put(page, g)
+                    landed()
+                }
+            }
+        }
+        return have
     }
 
     /** Memory pressure (ComponentCallbacks2): keep what's on screen when running low, nothing tile-sized when hidden. */

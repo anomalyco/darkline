@@ -21,6 +21,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
@@ -67,9 +68,11 @@ import reader.engine.Paragraph
 import reader.engine.ParagraphPreview
 import reader.engine.TextBlock
 import java.nio.ByteBuffer
+import reader.engine.PageMedia
 import reader.engine.PageNote
 import reader.engine.TextSelection
 import reader.engine.SearchHit
+import reader.ffi.Native
 
 /**
  * The pages, in a column. Their boxes come from their sizes before any pixels (nothing moves as
@@ -132,6 +135,8 @@ class PageView(context: Context) : View(context) {
         fun onNoteMoved(note: PageNote, dx: Float, dy: Float) {}
         /** The selected annotation tapped (let go where it was pressed) at page point [x], [y]: a text box is typed in again. */
         fun onAnnotTap(annot: Annot, x: Float, y: Float) {}
+        /** A clip's badge tapped (or TalkBack's button for it): the app plays it, or says why it can't. */
+        fun onMediaTap(page: Int, media: PageMedia) {}
         /**
          * A text box typed in place was kept: [id] 0 a new one; its [text] set in [rect] (its
          * top-left and the width it wraps at; one that [grows] is as wide as its text), [size]
@@ -549,7 +554,8 @@ class PageView(context: Context) : View(context) {
      * off the main thread, the node updated when it lands). The view itself scrolls a page at a time.
      */
     private val a11y = object : ExploreByTouchHelper(this) {
-        // A page's id is its index; its notes' markers', NOTE_ID plus page and place (after the page).
+        // A page's id is its index; its notes' markers', NOTE_ID plus page and place (after the page);
+        // its clips' badges, MEDIA_ID plus page and place in the page's media list.
         override fun getVirtualViewAt(x: Float, y: Float): Int {
             // The selected stamp, where a finger exploring the page touches it.
             val s = selectedAnnot
@@ -558,6 +564,7 @@ class PageView(context: Context) : View(context) {
                 val top = pageTop(s.page)
                 if (x in left + s.rect[0] * scale..left + s.rect[2] * scale && y in top + s.rect[1] * scale..top + s.rect[3] * scale) return STAMP_ID
             }
+            mediaAt(x, y)?.let { (page, m) -> pages?.mediaNow(page, onMedia)?.indexOf(m)?.takeIf { it in 0 until MEDIA_A_PAGE }?.let { return MEDIA_ID + page * MEDIA_A_PAGE + it } }
             noteAt(x, y)?.let { d -> drawnNotes[d.note.page]?.indexOf(d)?.let { return NOTE_ID + d.note.page * NOTES_A_PAGE + it } }
             return pageAt(x, y)?.first ?: INVALID_ID
         }
@@ -567,13 +574,32 @@ class PageView(context: Context) : View(context) {
             for (i in visible()) {
                 ids += i
                 drawnNotes[i]?.indices?.forEach { if (it < NOTES_A_PAGE) ids += NOTE_ID + i * NOTES_A_PAGE + it }
+                pages?.mediaNow(i, onMedia)?.forEachIndexed { n, m -> if (n < MEDIA_A_PAGE && badged(m)) ids += MEDIA_ID + i * MEDIA_A_PAGE + n }
             }
+        }
+
+        private fun mediaFor(id: Int): Pair<Int, PageMedia>? {
+            val page = (id - MEDIA_ID) / MEDIA_A_PAGE
+            if (page !in sizes.indices) return null
+            return pages?.mediaNow(page, onMedia)?.getOrNull((id - MEDIA_ID) % MEDIA_A_PAGE)?.let { page to it }
         }
 
         private fun drawnFor(id: Int): Drawn? = if (id < NOTE_ID) null else drawnNotes[(id - NOTE_ID) / NOTES_A_PAGE]?.getOrNull((id - NOTE_ID) % NOTES_A_PAGE)
 
         @Suppress("DEPRECATION") // ExploreByTouchHelper still requires bounds in the parent.
         override fun onPopulateNodeForVirtualView(id: Int, node: AccessibilityNodeInfoCompat) {
+            if (id >= MEDIA_ID) {
+                // A clip's badge: a button named for its kind and title, a click plays it.
+                val pm = mediaFor(id)
+                node.contentDescription = pm?.let { mediaName(it.second) } ?: ""
+                node.className = "android.widget.Button"
+                node.isClickable = true
+                node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+                if (pm != null) mediaBox(pm.first, pm.second, rf).roundOut(r)
+                if (pm == null || r.isEmpty) r.set(0, 0, 1, 1)
+                node.setBoundsInParent(r)
+                return
+            }
             if (id == STAMP_ID) {
                 val a = selectedAnnot
                 node.contentDescription = selectedStampName ?: ""
@@ -610,6 +636,12 @@ class PageView(context: Context) : View(context) {
         }
 
         override fun onPerformActionForVirtualView(id: Int, action: Int, args: Bundle?): Boolean {
+            if (id >= MEDIA_ID) {
+                val (page, m) = mediaFor(id) ?: return false
+                if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
+                listener?.onMediaTap(page, m)
+                return true
+            }
             if (id == STAMP_ID) {
                 val a = selectedAnnot ?: return false
                 if (action !in STAMP_ACTIONS) return false
@@ -679,6 +711,8 @@ class PageView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val p = pages ?: return
         if (sizes.isEmpty()) return
+        // A video over a page follows it on this frame (the parent draws it right after this view).
+        if (anchor != null) placeAnchor()
         want.clear()
         staleShown.clear()
         var complete = true
@@ -705,6 +739,7 @@ class PageView(context: Context) : View(context) {
             drawFound(canvas, current)
             canvas.drawRect(pageRect(i), edge)
             drawOverlays(canvas, i, left, top)
+            drawMedia(canvas, p, i, left, top)
             drawNotes(canvas, i, left, top)
             drawTextBoxes(canvas, i, left, top)
             drawParagraphs(canvas, i, left, top)
@@ -1154,6 +1189,172 @@ class PageView(context: Context) : View(context) {
 
     /** Note [index] of [page]'s marker in the view, if it's drawn. */
     fun noteAnchor(page: Int, index: Int): RectF? = drawnNotes[page]?.firstOrNull { it.note.index == index }?.rect?.let { RectF(it) }
+
+    // ---- Media ----
+    //
+    // A page's videos and sounds (the core's list, Pages.mediaNow) show where the page puts them as
+    // a play badge: over the clip's own poster, a small capsule in its corner (the poster untouched);
+    // where the page draws nothing, a framed card with the play glyph and the clip's title. A tap on
+    // one goes to the app (Listener.onMediaTap), which plays it or says why it can't; TalkBack has
+    // each as a button. 3D models and hidden clips have none. A page without media costs one lookup
+    // a frame, of the one shared empty list.
+    //
+    // The clip playing is drawn by the app's overlay, a sibling over this view: a PageAnchor told the
+    // clip's box at the top of every onDraw, so the two land on the same frame.
+
+    /** Something laid over a page's box (the video playing there): told where it is on every frame the pages draw. */
+    fun interface PageAnchor {
+        fun onPageRect(page: Int, rect: RectF, visible: Boolean)
+    }
+
+    private var anchor: PageAnchor? = null
+    private var anchorPage = 0
+    private val anchorBox = FloatArray(4)
+    // Reused for every frame's rectangle: following the pages allocates nothing.
+    private val anchorRect = RectF()
+
+    /** [a] follows [rect] (page points) of [page] from the next frame on, until [detachAnchor]. */
+    fun attachAnchor(page: Int, rect: FloatArray, a: PageAnchor) {
+        if (anchor === a && anchorPage == page && anchorBox.contentEquals(rect)) return
+        anchor = a
+        anchorPage = page
+        rect.copyInto(anchorBox, endIndex = 4)
+        invalidate()
+    }
+
+    fun detachAnchor() {
+        anchor = null
+    }
+
+    /** A fling stops where it is (a video going full screen: the pages under it hold still). */
+    fun stopMotion() {
+        scroller.forceFinished(true)
+    }
+
+    private fun placeAnchor() {
+        val a = anchor ?: return
+        if (anchorPage !in sizes.indices) return
+        val left = pageLeft(anchorPage)
+        val top = pageTop(anchorPage)
+        anchorRect.set(left + anchorBox[0] * scale, top + anchorBox[1] * scale, left + anchorBox[2] * scale, top + anchorBox[3] * scale)
+        a.onPageRect(anchorPage, anchorRect, anchorRect.right > 0f && anchorRect.left < width && anchorRect.bottom > 0f && anchorRect.top < height)
+    }
+
+    /** The clip the app's overlay shows (page and place in /Annots, packed as note keys are; -1: none): no badge over it. */
+    var shownMedia = -1L
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+
+    /** What a card says where a clip has no title, and TalkBack's name for a clip (its kind and title). */
+    var videoLabel = "Video"
+    var audioLabel = "Audio"
+    var mediaName: (PageMedia) -> String = { m -> m.title.ifEmpty { if (m.hasVideo) videoLabel else audioLabel } }
+
+    private val onMedia: () -> Unit = {
+        invalidate()
+        if (a11yOn()) a11y.invalidateRoot()
+    }
+    private val mediaScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99000000.toInt() }
+    private val mediaGlyph = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val mediaCard = Paint().apply { color = 0xFFF2F2F2.toInt() }
+    private val mediaFrame = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0x33000000 }
+    private val mediaTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF333333.toInt() }
+    private val mediaPath = Path()
+    private val mediaPill = RectF()
+
+    /** Whether a clip has a badge (a tap, a TalkBack button). */
+    private fun badged(m: PageMedia) = m.kind != Native.MEDIA_3D && !m.hidden
+
+    /** [m]'s box on [page] in the view, into [out]. */
+    private fun mediaBox(page: Int, m: PageMedia, out: RectF): RectF {
+        val left = pageLeft(page)
+        val top = pageTop(page)
+        out.set(left + m.rect[0] * scale, top + m.rect[1] * scale, left + m.rect[2] * scale, top + m.rect[3] * scale)
+        return out
+    }
+
+    private fun drawMedia(canvas: Canvas, p: Pages, page: Int, left: Float, top: Float) {
+        val list = p.mediaNow(page, onMedia) ?: return
+        if (list.isEmpty()) return
+        for (i in list.indices) {
+            val m = list[i]
+            if (!badged(m) || key(page, m.index) == shownMedia) continue
+            rf.set(left + m.rect[0] * scale, top + m.rect[1] * scale, left + m.rect[2] * scale, top + m.rect[3] * scale)
+            if (rf.width() < 1f || rf.height() < 1f) continue
+            if (m.hasPoster) drawPlayPill(canvas, rf) else drawMediaCard(canvas, rf, m)
+        }
+    }
+
+    /** Over a poster: a capsule in its bottom corner (its middle on a small one), a play glyph in it. */
+    private fun drawPlayPill(canvas: Canvas, box: RectF) {
+        val h = 32 * density
+        val w = 44 * density
+        val inset = 8 * density
+        val x = if (box.width() >= w + 2 * inset) box.left + inset else box.centerX() - w / 2
+        val y = if (box.height() >= h + 2 * inset) box.bottom - inset - h else box.centerY() - h / 2
+        mediaPill.set(x, y, x + w, y + h)
+        canvas.drawRoundRect(mediaPill, h / 2, h / 2, mediaScrim)
+        drawPlayGlyph(canvas, mediaPill.centerX(), mediaPill.centerY(), 14 * density)
+    }
+
+    /** Where the page draws nothing: a framed card, the play glyph in a dark circle, the title under it if there's room. */
+    private fun drawMediaCard(canvas: Canvas, box: RectF, m: PageMedia) {
+        canvas.drawRect(box, mediaCard)
+        mediaFrame.strokeWidth = density
+        canvas.drawRect(box, mediaFrame)
+        val d = min(48 * density, min(box.width(), box.height()) * 0.6f)
+        val textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
+        val room = box.height() >= d + textSize * 2.5f && box.width() >= 64 * density
+        val cy = if (room) box.centerY() - textSize * 0.9f else box.centerY()
+        canvas.drawCircle(box.centerX(), cy, d / 2, mediaScrim)
+        drawPlayGlyph(canvas, box.centerX(), cy, d * 0.4f)
+        if (!room) return
+        val title = m.title.ifEmpty { if (m.hasVideo) videoLabel else audioLabel }
+        mediaTitle.textSize = textSize
+        val max = box.width() - 16 * density
+        // Cut to fit with an ellipsis, measured in place: no string a frame.
+        var n = mediaTitle.breakText(title, true, max, null)
+        val cut = n < title.length
+        if (cut) n = mediaTitle.breakText(title, 0, title.length, true, max - mediaTitle.measureText("…"), null)
+        val w = mediaTitle.measureText(title, 0, n) + if (cut) mediaTitle.measureText("…") else 0f
+        val x = box.centerX() - w / 2
+        val y = cy + d / 2 + textSize * 1.4f
+        canvas.drawText(title, 0, n, x, y, mediaTitle)
+        if (cut) canvas.drawText("…", x + mediaTitle.measureText(title, 0, n), y, mediaTitle)
+    }
+
+    /** A play triangle [size] tall, centred optically at ([cx], [cy]). */
+    private fun drawPlayGlyph(canvas: Canvas, cx: Float, cy: Float, size: Float) {
+        val w = size * 0.87f
+        val x = cx - w / 3
+        mediaPath.rewind()
+        mediaPath.moveTo(x, cy - size / 2)
+        mediaPath.lineTo(x + w, cy)
+        mediaPath.lineTo(x, cy + size / 2)
+        mediaPath.close()
+        canvas.drawPath(mediaPath, mediaGlyph)
+    }
+
+    /** The badged clip under a view point, the topmost: its box, or 48 dp around its middle where the box is smaller. */
+    private fun mediaAt(x: Float, y: Float): Pair<Int, PageMedia>? {
+        val p = pages ?: return null
+        val target = 48 * density
+        for (page in visFirst..visLast) {
+            val list = p.mediaNow(page, onMedia) ?: continue
+            for (i in list.indices.reversed()) {
+                val m = list[i]
+                if (!badged(m)) continue
+                val b = mediaBox(page, m, rf)
+                val gx = max(0f, (target - b.width()) / 2)
+                val gy = max(0f, (target - b.height()) / 2)
+                if (x >= b.left - gx && x <= b.right + gx && y >= b.top - gy && y <= b.bottom + gy) return page to m
+            }
+        }
+        return null
+    }
 
     /** A rectangle of [page] (page points) in the view. */
     fun viewRect(page: Int, r: FloatArray): RectF {
@@ -2914,6 +3115,11 @@ class PageView(context: Context) : View(context) {
                 return true
             }
             if (e.downTime == fieldTouch) return true
+            // A clip's badge plays it (over a link or an annotation under it: the badge is what shows).
+            mediaAt(e.x, e.y)?.let { (page, m) ->
+                listener?.onMediaTap(page, m)
+                return true
+            }
             val hit = pageAt(e.x, e.y)
             if (hit != null) {
                 val (page, px, py) = hit
@@ -3531,6 +3737,9 @@ class PageView(context: Context) : View(context) {
 
         /** TalkBack's ids for notes' markers: above every page's, room for this many a page. */
         private const val NOTE_ID = 1 shl 24
+        /** TalkBack's ids for clips' badges: above the notes' (a 250,000-page document's included), this many a page. */
+        private const val MEDIA_ID = 1 shl 30
+        private const val MEDIA_A_PAGE = 16
         /** The selected stamp, for a screen reader. */
         private const val STAMP_ID = (1 shl 24) - 1
         /** How far below a stamp its round handle sits, in dp. */
