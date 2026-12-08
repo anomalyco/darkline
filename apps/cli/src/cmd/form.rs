@@ -399,7 +399,7 @@ fn value_for(f: &forms::FormField, v: &serde_json::Value) -> Result<forms::Value
             };
             forms::Value::Choice(list)
         }
-        forms::Kind::Other => return Err(Fail::usage(format!("{} is a button or a signature field: it isn't filled", f.name))),
+        forms::Kind::PushButton | forms::Kind::Signature | forms::Kind::Unknown => return Err(Fail::usage(format!("{} is a button or a signature field: it isn't filled", f.name))),
     })
 }
 

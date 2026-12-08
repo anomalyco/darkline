@@ -3,24 +3,47 @@
 //! an appearance stream for each widget, generated from the field's `/DA` and the form's own fonts, so
 //! every reader (and printing) shows the values without regenerating anything. `ensure_appearances`
 //! draws the fields that have a value but no appearance (they print blank otherwise).
+//!
+//! The model reads the whole field tree, inheriting every field attribute through `/Parent`, and
+//! keeps terminal fields with no widget of their own so scripts and `/CO` can address them. A
+//! script's changes arrive as one [`FieldChange`] batch ([`update_form`]): raw `/V` with a
+//! formatted `/AP /N`, visibility, flags, colours and choices, one undo step. [`strip_scripts`]
+//! removes every script a document carries, so a save rewrites the file without them.
 
 use super::scripts::{Line, Setter};
-use super::{EditDoc, PageGeom, rect_of, real};
+use super::{EditDoc, PageGeom, put_sub, rect_of, real, sub_dict};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use crate::util::{decode_text, encode_text, invalid};
 use reader_core::Result;
+use reader_core::action::ActionChain;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+/// Annotation flags (ISO 32000-1, Table 165) a form's visibility turns on.
+pub const F_HIDDEN: u32 = 1 << 1;
+pub const F_PRINT: u32 = 1 << 2;
+pub const F_NO_VIEW: u32 = 1 << 5;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    Text { multiline: bool, password: bool, comb: bool, max_len: Option<usize> },
+    Text { multiline: bool, password: bool, comb: bool },
     Check,
     Radio,
     Combo { editable: bool },
     List { multi: bool },
-    /// Push buttons and signatures: not filled here.
-    Other,
+    /// A push button: it runs its action, it takes no value.
+    PushButton,
+    /// A signature field: where a signature goes.
+    Signature,
+    /// A field with no `/FT`, or one this model doesn't name.
+    Unknown,
+}
+
+impl Kind {
+    /// Whether a value can be written to a field of this kind.
+    pub fn is_fillable(&self) -> bool {
+        matches!(self, Kind::Text { .. } | Kind::Check | Kind::Radio | Kind::Combo { .. } | Kind::List { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -30,6 +53,78 @@ pub enum Value {
     On(Option<String>),
     /// Combo and list boxes: the export values chosen.
     Choice(Vec<String>),
+}
+
+/// A colour as a form field takes it: no paint (`Transparent`), grey, RGB or CMYK, 0..1.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ColorSpec {
+    Transparent,
+    Gray(f32),
+    Rgb(f32, f32, f32),
+    Cmyk(f32, f32, f32, f32),
+}
+
+impl ColorSpec {
+    /// The components a `/MK` array holds, or none for no paint.
+    fn array(self) -> Option<Vec<Obj>> {
+        let v = |x: f32| real(f64::from(x.clamp(0.0, 1.0)));
+        match self {
+            ColorSpec::Transparent => None,
+            ColorSpec::Gray(g) => Some(vec![v(g)]),
+            ColorSpec::Rgb(r, g, b) => Some(vec![v(r), v(g), v(b)]),
+            ColorSpec::Cmyk(c, m, y, k) => Some(vec![v(c), v(m), v(y), v(k)]),
+        }
+    }
+
+    /// The operator setting this colour for text (none for no paint).
+    fn text_ops(self) -> Option<String> {
+        let v = |x: f32| format!("{:.3}", x.clamp(0.0, 1.0));
+        match self {
+            ColorSpec::Transparent => None,
+            ColorSpec::Gray(g) => Some(format!("{} g", v(g))),
+            ColorSpec::Rgb(r, g, b) => Some(format!("{} {} {} rg", v(r), v(g), v(b))),
+            ColorSpec::Cmyk(c, m, y, k) => Some(format!("{} {} {} {} k", v(c), v(m), v(y), v(k))),
+        }
+    }
+}
+
+/// One change to a form field, as a script or an editing session makes it: `None` leaves an
+/// entry alone, and `Some(None)` clears it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FieldChange {
+    pub field: Ref,
+    /// The raw `/V` (and, for check boxes and radio groups, `/AS`).
+    #[serde(default)]
+    pub value: Option<Value>,
+    /// The text drawn in `/AP /N` while `/V` keeps the raw value: `Some(Some(text))` draws
+    /// `text`, `Some(None)` draws the raw value again.
+    #[serde(default)]
+    pub formatted: Option<Option<String>>,
+    /// `/F`: 0 visible, 1 hidden, 2 not printed, 3 not shown.
+    #[serde(default)]
+    pub display: Option<u8>,
+    #[serde(default)]
+    pub readonly: Option<bool>,
+    #[serde(default)]
+    pub required: Option<bool>,
+    /// The text colour (`/DA`).
+    #[serde(default)]
+    pub text_color: Option<Option<ColorSpec>>,
+    /// The box's fill (`/MK /BG`).
+    #[serde(default)]
+    pub fill_color: Option<Option<ColorSpec>>,
+    /// The box's border colour (`/MK /BC`).
+    #[serde(default)]
+    pub stroke_color: Option<Option<ColorSpec>>,
+    /// Points; 0 fits the text to the box.
+    #[serde(default)]
+    pub text_size: Option<f64>,
+    /// A push button's caption (`/MK /CA`).
+    #[serde(default)]
+    pub caption: Option<String>,
+    /// Choices (`/Opt`), as (export value, text shown) pairs.
+    #[serde(default)]
+    pub options: Option<Vec<(String, String)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +139,32 @@ pub struct Widget {
     /// Not editable: the field's `/Ff` bit 1, or the widget's own (a widget can be locked while the
     /// rest of its field isn't). Tab skips it, and the apps don't type in or toggle it.
     pub read_only: bool,
+    /// `/F`: the annotation flags.
+    pub annot_flags: u32,
+    /// `/AS`: the appearance state this widget shows.
+    pub state: Option<String>,
+    /// `/MK /BG`.
+    pub background: Option<[f64; 3]>,
+    /// `/MK /BC`.
+    pub border: Option<[f64; 3]>,
+    /// `/MK /CA`.
+    pub caption: Option<String>,
+    /// `/MK /R`: the box's turn, in degrees clockwise.
+    pub rotate: i64,
+    /// `/BS /W`.
+    pub border_width: f64,
+}
+
+impl Widget {
+    /// Whether it is drawn or hit: neither Hidden nor NoView.
+    pub fn is_visible(&self) -> bool {
+        self.annot_flags & (F_HIDDEN | F_NO_VIEW) == 0
+    }
+
+    /// Whether it is printed: not Hidden, and Print.
+    pub fn is_printable(&self) -> bool {
+        self.annot_flags & F_HIDDEN == 0 && self.annot_flags & F_PRINT != 0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -51,13 +172,28 @@ pub struct FormField {
     pub field: Ref,
     /// Fully qualified name.
     pub name: String,
-    /// `/TU`, the name shown to people.
+    /// `/TU`, inherited: the name shown to people.
     pub label: Option<String>,
     pub kind: Kind,
     pub value: Value,
+    /// `/DV`, inherited: the value a reset brings back.
+    pub default: Option<Value>,
     /// Combo and list boxes: (export value, text shown).
     pub options: Vec<(String, String)>,
     pub read_only: bool,
+    pub required: bool,
+    /// `/MaxLen`, inherited: the characters a text field takes.
+    pub max_len: Option<usize>,
+    /// `/DA`, inherited: the font, size and colour its text is drawn in.
+    pub default_appearance: Option<String>,
+    /// `/Q`, inherited: 0 left, 1 centred, 2 right.
+    pub align: i64,
+    /// `/I`, inherited: the chosen choices' indices.
+    pub selected: Vec<usize>,
+    /// `/TI`, inherited: the first option a list box shows.
+    pub top_index: Option<usize>,
+    /// `/AA`, inherited: its triggers and action chains.
+    pub actions: Vec<(String, ActionChain)>,
     pub widgets: Vec<Widget>,
 }
 
@@ -77,11 +213,17 @@ pub(crate) fn text_of(d: &EditDoc, o: &Obj) -> Option<String> {
     }
 }
 
-/// An inheritable entry: the dictionary's own, else its parents'.
+/// An inheritable entry: the dictionary's own, else its parents'. A field tree can loop; a
+/// dictionary seen twice ends the walk.
 pub(crate) fn inherited(d: &EditDoc, r: Ref, key: &[u8]) -> Option<Obj> {
     let mut cur = Some(r);
+    let mut seen = HashSet::new();
     for _ in 0..32 {
-        let dict = d.get_dict(cur?)?;
+        let r = cur?;
+        if !seen.insert(r) {
+            return None;
+        }
+        let dict = d.get_dict(r)?;
         if let Some(v) = dict.get(key) {
             return Some(d.resolve(v));
         }
@@ -90,10 +232,44 @@ pub(crate) fn inherited(d: &EditDoc, r: Ref, key: &[u8]) -> Option<Obj> {
     None
 }
 
+/// The on-state a button widget sets: the first state its `/AP /N` names besides `/Off`, in
+/// name order so that readers agree. A stream-valued `/AP /N` names none.
 fn on_state(d: &EditDoc, w: &Dict) -> Option<String> {
     let ap = d.dget(w, b"AP")?;
     let n = d.dget(ap.as_dict()?, b"N")?;
-    n.as_dict()?.iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).find(|k| k != "Off")
+    let dict = n.as_dict()?;
+    let mut names: Vec<&[u8]> = dict.iter().map(|(k, _)| k.as_slice()).filter(|k| *k != b"Off" && !k.is_empty()).collect();
+    names.sort();
+    names.first().map(|k| String::from_utf8_lossy(k).into_owned())
+}
+
+/// A value read from `/V` or `/DV` in a field of `kind`.
+fn value_of(d: &EditDoc, kind: &Kind, o: Option<Obj>) -> Value {
+    match kind {
+        Kind::Check | Kind::Radio => Value::On(o.and_then(|v| v.as_name().map(|n| String::from_utf8_lossy(n).into_owned())).filter(|n| n != "Off")),
+        Kind::Combo { .. } | Kind::List { .. } => Value::Choice(match o {
+            Some(Obj::Array(a)) => a.iter().filter_map(|x| text_of(d, x)).collect(),
+            Some(o) => text_of(d, &o).into_iter().collect(),
+            None => vec![],
+        }),
+        _ => Value::Text(o.and_then(|v| text_of(d, &v)).unwrap_or_default()),
+    }
+}
+
+/// A field's `/AA` triggers, inherited, as their names and action chains.
+fn actions_of(d: &EditDoc, r: Ref) -> Vec<(String, ActionChain)> {
+    let Some(Obj::Dict(aa)) = inherited(d, r, b"AA") else { return Vec::new() };
+    aa.iter()
+        .filter_map(|(k, v)| crate::action::action_chain(d, v).map(|chain| (String::from_utf8_lossy(k).into_owned(), chain)))
+        .collect()
+}
+
+/// Where a widget is: its page from the page's `/Annots` list, and each page object's index for
+/// the widgets whose own `/P` names theirs.
+#[derive(Default)]
+struct PageMap {
+    annot: HashMap<Ref, usize>,
+    page: HashMap<Ref, usize>,
 }
 
 /// The form's fields (terminal ones, in the order of `/Fields`), with their widgets in page space.
@@ -101,14 +277,14 @@ pub fn fields(d: &EditDoc) -> Vec<FormField> {
     let Some(cat) = d.catalog() else { return vec![] };
     let Some(Obj::Dict(af)) = d.dget(&cat, b"AcroForm") else { return vec![] };
     let top: Vec<Ref> = d.dget(&af, b"Fields").and_then(|f| f.as_array().cloned()).unwrap_or_default().iter().filter_map(|x| x.as_ref()).collect();
-    // Widget -> page, from the pages' annotation lists.
-    let mut pages: HashMap<Ref, usize> = HashMap::new();
+    let mut pages = PageMap::default();
     for i in 0..d.page_count() {
         d.relax(i);
         let Ok(p) = d.page(i) else { continue };
+        pages.page.insert(p, i);
         if let Some(a) = d.key(p, b"Annots").map(|a| d.resolve(&a)).and_then(|a| a.as_array().cloned()) {
             for r in a.iter().filter_map(|x| x.as_ref()) {
-                pages.entry(r).or_insert(i);
+                pages.annot.entry(r).or_insert(i);
             }
         }
     }
@@ -120,7 +296,7 @@ pub fn fields(d: &EditDoc) -> Vec<FormField> {
     out
 }
 
-fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &HashMap<Ref, usize>, seen: &mut HashSet<Ref>, out: &mut Vec<FormField>, depth: usize) {
+fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashSet<Ref>, out: &mut Vec<FormField>, depth: usize) {
     if depth > 32 || !seen.insert(r) {
         return;
     }
@@ -143,36 +319,26 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &HashMap<Ref, usize>, seen
     if dict.name(b"Subtype") == Some(b"Widget") {
         widgets.insert(0, r);
     }
-    if widgets.is_empty() {
+    // A parent field is not a field of its own; a terminal one with no widget (a calculated
+    // total, a field scripts read and write) is, and scripts and /CO address it all the same.
+    if widgets.is_empty() && !children.is_empty() {
         return;
     }
     let ff = inh.ff;
     let kind = match inh.ft.as_deref() {
-        Some(b"Tx") => Kind::Text {
-            multiline: ff & (1 << 12) != 0,
-            password: ff & (1 << 13) != 0,
-            comb: ff & (1 << 24) != 0,
-            max_len: inherited(d, r, b"MaxLen").and_then(|m| m.as_f64()).map(|m| m as usize),
-        },
-        Some(b"Btn") if ff & (1 << 16) != 0 => Kind::Other,
+        Some(b"Tx") => Kind::Text { multiline: ff & (1 << 12) != 0, password: ff & (1 << 13) != 0, comb: ff & (1 << 24) != 0 },
+        Some(b"Btn") if ff & (1 << 16) != 0 => Kind::PushButton,
         Some(b"Btn") if ff & (1 << 15) != 0 => Kind::Radio,
         Some(b"Btn") => Kind::Check,
         Some(b"Ch") if ff & (1 << 17) != 0 => Kind::Combo { editable: ff & (1 << 18) != 0 },
         Some(b"Ch") => Kind::List { multi: ff & (1 << 21) != 0 },
-        _ => Kind::Other,
+        Some(b"Sig") => Kind::Signature,
+        _ => Kind::Unknown,
     };
     // A field with no /V is at its /DV (ISO 32000-1 §12.7.3.1: the value before the user changes
     // it); an /V there, even an empty string, is the value someone gave it.
-    let v = inherited(d, r, b"V").or_else(|| inherited(d, r, b"DV"));
-    let value = match &kind {
-        Kind::Check | Kind::Radio => Value::On(v.and_then(|v| v.as_name().map(|n| String::from_utf8_lossy(n).into_owned())).filter(|n| n != "Off")),
-        Kind::Combo { .. } | Kind::List { .. } => Value::Choice(match v {
-            Some(Obj::Array(a)) => a.iter().filter_map(|x| text_of(d, x)).collect(),
-            Some(o) => text_of(d, &o).into_iter().collect(),
-            None => vec![],
-        }),
-        _ => Value::Text(v.and_then(|v| text_of(d, &v)).unwrap_or_default()),
-    };
+    let value = value_of(d, &kind, inherited(d, r, b"V").or_else(|| inherited(d, r, b"DV")));
+    let default = Some(value_of(d, &kind, inherited(d, r, b"DV"))).filter(|v| !matches!(v, Value::Text(t) if t.is_empty()) && !matches!(v, Value::Choice(c) if c.is_empty()) && !matches!(v, Value::On(None)));
     let options = inherited(d, r, b"Opt")
         .and_then(|o| o.as_array().cloned())
         .unwrap_or_default()
@@ -182,94 +348,213 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &HashMap<Ref, usize>, seen
             other => text_of(d, &other).map(|t| (t.clone(), t)),
         })
         .collect();
-    let widgets = widgets
+    let selected = inherited(d, r, b"I")
+        .and_then(|o| o.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|o| d.resolve(o).as_f64())
+        .filter(|i| *i >= 0.0)
+        .map(|i| i as usize)
+        .collect();
+    let mut widgets: Vec<Widget> = widgets
         .into_iter()
         .filter_map(|w| {
             let wd = d.get_dict(w)?;
-            let page = pages.get(&w).copied();
+            let page = pages.annot.get(&w).copied().or_else(|| wd.get(b"P").and_then(|p| p.as_ref()).and_then(|p| pages.page.get(&p).copied()));
             let user = rect_of(d, wd.get(b"Rect")?)?;
             let rect = match page.and_then(|p| d.page(p).ok()) {
                 Some(pr) => super::annots::page_rect(&PageGeom::of(d, pr), user),
                 None => user,
             };
-            let on = matches!(kind, Kind::Check | Kind::Radio).then(|| on_state(d, &wd).unwrap_or_else(|| "Yes".into()));
             // The annotation's own /F ReadOnly (bit 7) is ignored for widgets (Table 165): a
             // widget's /Ff bit 1 is the flag that counts, beside the field's.
             let own_ff = d.dget(&wd, b"Ff").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
             let read_only = ff & 1 != 0 || own_ff & 1 != 0;
-            Some(Widget { annot: w, page, rect, on, read_only })
+            let state = wd.name(b"AS").map(|n| String::from_utf8_lossy(n).into_owned());
+            let on = matches!(kind, Kind::Check | Kind::Radio).then(|| {
+                on_state(d, &wd).or_else(|| state.clone().filter(|s| s != "Off")).unwrap_or_else(|| if kind == Kind::Radio { String::new() } else { "Yes".into() })
+            });
+            let mk = d.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).unwrap_or_default();
+            let caption = mk.get(b"CA").and_then(|c| text_of(d, c));
+            let rotate = mk.get(b"R").and_then(|r| d.resolve(r).as_f64()).unwrap_or(0.0) as i64;
+            let border_width = d.dget(&wd, b"BS").and_then(|b| b.as_dict().and_then(|bd| d.dget(bd, b"W"))).and_then(|w| w.as_f64()).unwrap_or(1.0).clamp(0.0, 24.0);
+            let annot_flags = wd.get(b"F").and_then(|f| d.resolve(f).as_f64()).unwrap_or(0.0) as u32;
+            Some(Widget {
+                annot: w,
+                page,
+                rect,
+                on,
+                read_only,
+                annot_flags,
+                state,
+                background: mk.get(b"BG").and_then(|o| color_arr(d, o)),
+                border: mk.get(b"BC").and_then(|o| color_arr(d, o)),
+                caption,
+                rotate: rotate.rem_euclid(360) / 90 * 90,
+                border_width,
+            })
         })
         .collect();
-    out.push(FormField { field: r, name: inh.name, label: dict.get(b"TU").and_then(|t| text_of(d, t)), kind, value, options, read_only: ff & 1 != 0, widgets });
+    // A radio button with no appearance names no state of its own: derive a unique one from its
+    // place in the group, so choosing it writes a /V and /AS its generated appearance has.
+    if kind == Kind::Radio {
+        for (i, w) in widgets.iter_mut().enumerate() {
+            if w.on.as_deref().is_none_or(str::is_empty) {
+                w.on = Some(format!("Opt{i}"));
+            }
+        }
+    }
+    out.push(FormField {
+        field: r,
+        name: inh.name,
+        label: inherited(d, r, b"TU").and_then(|t| text_of(d, &t)),
+        kind,
+        value,
+        default,
+        options,
+        read_only: ff & 1 != 0,
+        required: ff & 2 != 0,
+        max_len: inherited(d, r, b"MaxLen").and_then(|m| m.as_f64()).map(|m| m.max(0.0) as usize),
+        default_appearance: inherited(d, r, b"DA").and_then(|x| text_of(d, &x)),
+        align: inherited(d, r, b"Q").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64,
+        selected,
+        top_index: inherited(d, r, b"TI").and_then(|m| m.as_f64()).filter(|i| *i >= 0.0).map(|i| i as usize),
+        actions: actions_of(d, r),
+        widgets,
+    });
 }
 
 /// The order Tab goes through the fields' widgets: page by page, each page's annotation order
-/// (radio groups once, at their first button). Read-only fields, read-only widgets and push
-/// buttons are skipped.
+/// (radio groups once, at their first visible button). Read-only fields, read-only widgets and
+/// buttons are skipped, and so are fields whose widgets are hidden or not shown, so a script that
+/// hides a field takes it out of the keyboard's way.
 pub fn tab_order(fields: &[FormField]) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (fi, f) in fields.iter().enumerate() {
-        if f.read_only || f.kind == Kind::Other {
+        if f.read_only || !f.kind.is_fillable() {
             continue;
         }
         for (wi, w) in f.widgets.iter().enumerate() {
-            if w.read_only {
+            if w.read_only || !w.is_visible() {
                 continue;
             }
-            order.push((w.page.unwrap_or(usize::MAX), order.len(), fi, wi));
-            if f.kind == Kind::Radio {
+            if f.kind == Kind::Radio && order.iter().any(|o| o.2 == fi) {
                 break;
             }
+            order.push((w.page.unwrap_or(usize::MAX), order.len(), fi, wi));
         }
     }
     order.sort_by_key(|o| (o.0, o.1));
     order.into_iter().map(|o| (o.2, o.3)).collect()
 }
 
+/// The fields that calculate, in the order `/AcroForm /CO` sets: the field refs exactly as the
+/// form lists them. Without one, the fields whose `/AA` has a `/C` action, in field order.
+pub fn calculation_order(d: &EditDoc) -> Vec<Ref> {
+    let Some(af) = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()) else { return vec![] };
+    let listed: Vec<Ref> = d.dget(&af, b"CO").and_then(|c| c.as_array().cloned()).unwrap_or_default().iter().filter_map(|x| x.as_ref()).collect();
+    if !listed.is_empty() {
+        return listed;
+    }
+    fields(d).into_iter().filter(|f| f.actions.iter().any(|(k, _)| k == "C")).map(|f| f.field).collect()
+}
+
 // ---- Appearances ----
 
-/// A field's default appearance: its font resource name, size (0: fit) and colour operators.
+/// A field's default appearance, parsed operator by operator: its font resource name, size (0:
+/// fit), colour (`g`, `rg`, `k`, `sc`, `scn` and the `cs` that names their space) and the text
+/// state operators (`Tc`, `Tw`, `Tz`, `TL`, `Ts`) a generated appearance must repeat.
+#[derive(Clone, Debug)]
 pub(crate) struct Da {
     font: Vec<u8>,
     size: f64,
+    /// The colour space, as its `cs` operator.
+    space: Option<String>,
+    /// The non-stroking colour, as its operator.
     color: String,
+    /// `Tc`, `Tw`, `Tz`, `TL` and `Ts`, in the order they were set.
+    state: String,
+}
+
+impl Da {
+    /// The operators that set up text drawing after `Tf`: the text state and the colour.
+    fn text_state(&self) -> String {
+        let mut s = self.state.clone();
+        if let Some(space) = &self.space {
+            s.push(' ');
+            s.push_str(space);
+        }
+        if !self.color.is_empty() {
+            s.push(' ');
+            s.push_str(&self.color);
+        }
+        s.trim_start().to_string()
+    }
+
+    /// The `/DA` string these settings make.
+    fn string(&self) -> String {
+        let mut s = format!("/{} {:.2} Tf", String::from_utf8_lossy(&self.font), self.size);
+        let state = self.text_state();
+        if !state.is_empty() {
+            s.push(' ');
+            s.push_str(&state);
+        }
+        s
+    }
+}
+
+/// Whether a `/DA` token is an operand rather than an operator: a number or a name.
+fn operand(tok: &str) -> bool {
+    tok.starts_with('/') || tok.parse::<f64>().is_ok()
 }
 
 pub(crate) fn parse_da(s: &str) -> Da {
-    let mut da = Da { font: b"Helv".to_vec(), size: 0.0, color: "0 g".into() };
-    let mut stack: Vec<&str> = Vec::new();
-    let mut color = Vec::new();
+    let mut da = Da { font: b"Helv".to_vec(), size: 0.0, space: None, color: "0 g".into(), state: String::new() };
+    let mut ops: Vec<&str> = Vec::new();
     for tok in s.split_whitespace() {
-        match tok {
-            "Tf" if stack.len() >= 2 => {
-                da.font = stack[stack.len() - 2].trim_start_matches('/').as_bytes().to_vec();
-                da.size = stack[stack.len() - 1].parse().unwrap_or(0.0);
-                stack.clear();
-            }
-            "g" | "rg" | "k" => {
-                color = stack.drain(..).map(String::from).collect::<Vec<_>>();
-                color.push(tok.to_string());
-            }
-            _ => stack.push(tok),
+        if operand(tok) {
+            ops.push(tok);
+            continue;
         }
-    }
-    if !color.is_empty() {
-        da.color = color.join(" ");
+        match (tok, ops.as_slice()) {
+            ("Tf", [name, size, ..]) => {
+                da.font = name.trim_start_matches('/').as_bytes().to_vec();
+                da.size = size.parse().unwrap_or(0.0);
+            }
+            ("Tc" | "Tw" | "Tz" | "TL" | "Ts", [v]) => {
+                if !da.state.is_empty() {
+                    da.state.push(' ');
+                }
+                let _ = write!(da.state, "{v} {tok}");
+            }
+            ("g" | "k", [v]) => da.color = format!("{v} {tok}"),
+            ("rg", [r, g, b]) => da.color = format!("{r} {g} {b} rg"),
+            ("sc" | "scn", [.., _]) if !ops.is_empty() => da.color = format!("{} {tok}", ops.join(" ")),
+            ("cs", [name]) => da.space = Some(format!("{name} cs")),
+            _ => {}
+        }
+        ops.clear();
     }
     da
 }
 
 /// How a widget is drawn: `/MK`'s background and border colours, `/BS`'s border width, the `/DA`'s
-/// text colour and size, `/Q`'s alignment, and `/MK /R`'s turn. What an editable form and a
-/// freshly authored one share, so a field looks the same whichever made it.
-#[derive(Clone, Copy, Debug)]
+/// text colour and size (and its `Tc`/`Tw`/`Tz`/`TL`/`Ts`), `/Q`'s alignment, and `/MK /R`'s
+/// turn. What an editable form and a freshly authored one share, so a field looks the same
+/// whichever made it.
+#[derive(Clone, Debug)]
 pub(crate) struct Look {
     pub bg: Option<[f64; 3]>,
     pub bc: Option<[f64; 3]>,
     pub bw: f64,
+    /// The text's colour, RGB 0..1 (for marks and on-screen typing).
     pub color: [f64; 3],
+    /// The operators that paint text, kept as written (`sc`/`scn` and a colour space included).
+    pub paint: String,
     pub align: i64,
     pub rotate: i64,
+    /// `/MK /CA`: a push button's caption.
+    pub caption: Option<String>,
 }
 
 /// A widget's look, from its own dictionary and the field's (and the form's `/DA` and `/Q`). A
@@ -288,15 +573,17 @@ pub(crate) fn look_of(d: &EditDoc, af: &Dict, field: Ref, w: Ref) -> Look {
     let da = parse_da(&inherited(d, w, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
     let align = inherited(d, w, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
     let rotate = mk(b"R").and_then(|r| r.as_f64()).unwrap_or(0.0) as i64;
-    Look { bg, bc, bw, color: rgb(&da.color), align: align.clamp(0, 2), rotate: rotate.rem_euclid(360) / 90 * 90 }
+    let caption = mk(b"CA").and_then(|o| text_of(d, &o));
+    Look { bg, bc, bw, color: rgb(&da.color), paint: da.text_state(), align: align.clamp(0, 2), rotate: rotate.rem_euclid(360) / 90 * 90, caption }
 }
 
-/// `/MK /BG` or `/BC`: grey, RGB (CMYK converted), 0..1.
+/// `/MK /BG` or `/BC`: grey, RGB or CMYK converted, 0..1.
 fn color_arr(d: &EditDoc, o: &Obj) -> Option<[f64; 3]> {
     let v: Vec<f64> = d.resolve(o).as_array()?.iter().filter_map(|x| d.resolve(x).as_f64()).map(|v| v.clamp(0.0, 1.0)).collect();
     match v.as_slice() {
         [g] => Some([*g; 3]),
-        [r, g, b, ..] => Some([*r, *g, *b]),
+        [r, g, b] => Some([*r, *g, *b]),
+        [c, m, y, k] => Some([(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
         _ => None,
     }
 }
@@ -547,7 +834,7 @@ fn list_content(f: &Font, set: &mut Setter, da: &Da, view: ListView<'_>, look: &
             2 => w - p - width(&l, size),
             _ => p,
         };
-        let _ = writeln!(s, "BT /{fname} {size:.2} Tf {:.3} {:.3} {:.3} rg {x:.2} {:.2} Td {} ET", look.color[0], look.color[1], look.color[2], y - size * 0.95, set.show(&l, &fname, size));
+        let _ = writeln!(s, "BT /{fname} {size:.2} Tf {} {x:.2} {:.2} Td {} ET", look.paint, y - size * 0.95, set.show(&l, &fname, size));
         y -= lead;
     }
     s.push_str("Q EMC\n");
@@ -580,25 +867,26 @@ fn fit(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, text: &str, (w, h): (f6
 }
 
 /// The normal appearance of a text field or combo box showing `shown`, in a `w` x `h` box.
-fn text_content(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, shown: &str, (w, h): (f64, f64), look: &Look) -> String {
+fn text_content(f: &Font, set: &mut Setter, da: &Da, field: &FormField, shown: &str, (w, h): (f64, f64), look: &Look) -> String {
     let mut s = frame(w, h, look);
     s.push_str(&clip(w, h, look));
     let p = pad(look);
     let fname = String::from_utf8_lossy(&f.name).into_owned();
-    let (multiline, comb, max_len, password) = match kind {
-        Kind::Text { multiline, comb, max_len, password } => (*multiline, *comb, *max_len, *password),
-        _ => (false, false, None, false),
+    let (multiline, comb, password) = match &field.kind {
+        Kind::Text { multiline, comb, password } => (*multiline, *comb, *password),
+        _ => (false, false, false),
     };
+    let max_len = field.max_len;
     let text: String = if password {
         let mask = if set.can('\u{2022}') { '\u{2022}' } else { '*' };
         std::iter::repeat_n(mask, shown.chars().count()).collect()
     } else {
         shown.to_string()
     };
-    let color = format!("{:.3} {:.3} {:.3} rg", look.color[0], look.color[1], look.color[2]);
+    let color = &look.paint;
     let avail = (w - 2.0 * p).max(1.0);
     if multiline {
-        let size = fit(f, set, da, kind, &text, (w, h), look);
+        let size = fit(f, set, da, &field.kind, &text, (w, h), look);
         let lines = wrap(f, set, &text, size, avail);
         let _ = writeln!(s, "BT /{fname} {size:.2} Tf {color}");
         let (mut lx, mut ly) = (0.0, 0.0);
@@ -617,7 +905,7 @@ fn text_content(f: &Font, set: &mut Setter, da: &Da, kind: &Kind, shown: &str, (
         return s;
     }
     let b = line(set, &text);
-    let size = fit(f, set, da, kind, &text, (w, h), look);
+    let size = fit(f, set, da, &field.kind, &text, (w, h), look);
     let y = (h - size * 0.7) / 2.0;
     match (comb, max_len) {
         (true, Some(n)) if n > 0 => {
@@ -667,7 +955,7 @@ fn push_content(f: &Font, set: &mut Setter, da: &Da, caption: &str, (w, h): (f64
     let lines = wrap(f, set, caption, size, (w - 2.0 * p).max(1.0));
     let lead = size * 1.2;
     let top = h / 2.0 + (lines.len() as f64 - 1.0) * lead / 2.0 - size * 0.7;
-    let _ = writeln!(s, "/Tx BMC q {p:.2} {p:.2} {:.2} {:.2} re W n BT /{fname} {size:.2} Tf {:.3} {:.3} {:.3} rg", (w - 2.0 * p).max(0.0), (h - 2.0 * p).max(0.0), look.color[0], look.color[1], look.color[2]);
+    let _ = writeln!(s, "/Tx BMC q {p:.2} {p:.2} {:.2} {:.2} re W n BT /{fname} {size:.2} Tf {}", (w - 2.0 * p).max(0.0), (h - 2.0 * p).max(0.0), look.paint);
     // Each Td moves from the previous line's start, not from the text origin.
     let (mut lx, mut ly) = (0.0, 0.0);
     for (i, text) in lines.iter().enumerate() {
@@ -716,7 +1004,7 @@ pub(crate) fn form_xobject(w: f64, h: f64, content: String, font: Option<&Font>,
 /// background, and the mark in the on state. Viewers that ignore `/NeedAppearances` still show an
 /// unchecked box, and no symbol font is needed for the mark.
 pub(crate) fn check_states(d: &mut EditDoc, on: &str, radio: bool, style: super::form_author::CheckStyle, look: &Look, w: f64, h: f64) -> Obj {
-    let mut base = *look;
+    let mut base = look.clone();
     if base.bg.is_none() && base.bc.is_none() {
         base.bg = Some([1.0; 3]);
         base.bc = Some([0.4; 3]);
@@ -787,7 +1075,29 @@ pub fn set(d: &mut EditDoc, values: &[(Ref, Value)]) -> Result<()> {
     Ok(())
 }
 
-fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
+/// Whether a field above `r` carries `key`: then a cleared value must be written empty here,
+/// not removed, or the parent's value would show through.
+fn ancestor_has(d: &EditDoc, r: Ref, key: &[u8]) -> bool {
+    let mut cur = d.get_dict(r).and_then(|x| x.get(b"Parent").and_then(|p| p.as_ref()));
+    let mut seen = HashSet::new();
+    for _ in 0..32 {
+        let Some(r) = cur else { return false };
+        if !seen.insert(r) {
+            return false;
+        }
+        let Some(dict) = d.get_dict(r) else { return false };
+        if dict.has(key) {
+            return true;
+        }
+        cur = dict.get(b"Parent").and_then(|p| p.as_ref());
+    }
+    false
+}
+
+/// Write a value to a field's `/V` (and `/AS`, `/I`). `plain` keeps filling's older behaviour,
+/// which a replayed journal expects; a script's change also clears `/RV`, so a rich-text reader
+/// doesn't keep showing the old content.
+fn write_value(d: &mut EditDoc, f: &FormField, v: &Value, plain: bool) -> Result<()> {
     let mut field = d.get_dict(f.field).ok_or_else(|| invalid("field object missing"))?;
     match (&f.kind, v) {
         (Kind::Check | Kind::Radio, Value::On(on)) => {
@@ -800,8 +1110,9 @@ fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
         }
         (Kind::Text { .. }, Value::Text(t)) => {
             // Cleared, a field with a /DV gets an empty /V: dropping /V would leave the field
-            // showing its default as its value, which isn't what clearing it means.
-            if t.is_empty() && inherited(d, f.field, b"DV").is_none() {
+            // showing its default as its value, which isn't what clearing it means. So does one
+            // whose parent holds /V, or the parent's value would show through.
+            if t.is_empty() && inherited(d, f.field, b"DV").is_none() && (plain || !ancestor_has(d, f.field, b"V")) {
                 field.remove(b"V");
             } else {
                 field.set("V", Obj::Str(encode_text(t)));
@@ -809,12 +1120,10 @@ fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
         }
         (Kind::Combo { .. } | Kind::List { .. }, Value::Choice(c)) => {
             match c.as_slice() {
-                [] if inherited(d, f.field, b"DV").is_none() => {
+                [] if inherited(d, f.field, b"DV").is_none() && (plain || !ancestor_has(d, f.field, b"V")) => {
                     field.remove(b"V");
                 }
-                [] => {
-                    field.set("V", Obj::Str(encode_text("")));
-                }
+                [] => field.set("V", Obj::Str(encode_text(""))),
                 [one] => field.set("V", Obj::Str(encode_text(one))),
                 many => field.set("V", Obj::Array(many.iter().map(|x| Obj::Str(encode_text(x))).collect())),
             }
@@ -825,9 +1134,20 @@ fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
         }
         _ => return Err(invalid(format!("{} can't take that value", f.name))),
     }
+    if !plain {
+        field.remove(b"RV");
+        if ancestor_has(d, f.field, b"RV") {
+            field.set("RV", Obj::Str(Vec::new()));
+        }
+    }
     d.set(f.field, Obj::Dict(field));
+    Ok(())
+}
+
+fn fill(d: &mut EditDoc, af: &Dict, f: &FormField, v: &Value) -> Result<()> {
+    write_value(d, f, v, true)?;
     for w in &f.widgets {
-        appear(d, af, f, w, v, true)?;
+        appear(d, af, f, w, v, None, true)?;
     }
     Ok(())
 }
@@ -881,13 +1201,14 @@ pub fn text_size(d: &EditDoc, f: &FormField, w: &Widget, text: &str) -> f64 {
     fit(&font, &mut set, &da, &f.kind, &shown, (bw, bh), &look)
 }
 
-/// A `/DA` colour's operators (`g`, `rg` or `k`) as RGB, 0..1; black when unreadable.
+/// A `/DA` colour's operators (`g`, `rg`, `k`, or `sc`/`scn` with 1, 3 or 4 components) as
+/// RGB, 0..1; black when unreadable.
 pub(crate) fn rgb(ops: &str) -> [f64; 3] {
     let n: Vec<f64> = ops.split_whitespace().filter_map(|t| t.parse().ok()).map(|v: f64| v.clamp(0.0, 1.0)).collect();
     match (ops.split_whitespace().last(), n.as_slice()) {
-        (Some("g"), [g]) => [*g; 3],
-        (Some("rg"), [r, g, b]) => [*r, *g, *b],
-        (Some("k"), [c, m, y, k]) => [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)],
+        (Some("g" | "sc" | "scn"), [g]) => [*g; 3],
+        (Some("rg" | "sc" | "scn"), [r, g, b]) => [*r, *g, *b],
+        (Some("k" | "sc" | "scn"), [c, m, y, k]) => [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)],
         _ => [0.0; 3],
     }
 }
@@ -918,9 +1239,31 @@ fn seed_field_font(d: &EditDoc, field: Ref, set: &mut Setter) {
     let _ = set.seed(std::sync::Arc::new(bytes), index);
 }
 
-/// Give widget `w` of field `f` the appearance of value `v`. `force` writes it even when the
+/// Merge `generated`'s normal states into widget `wd`'s appearance, keeping the states the
+/// widget already had (a radio group keeps every button's) and its down/rollover appearances.
+fn merge_states(d: &mut EditDoc, wd: &mut Dict, generated: Obj) {
+    let Obj::Dict(made) = generated else { return };
+    let Some(Obj::Dict(states)) = made.get(b"N") else { return };
+    let (ap_ref, mut ap) = sub_dict(d, wd, b"AP");
+    let n_ref = ap.get(b"N").and_then(|n| n.as_ref());
+    let mut n = match ap.get(b"N").map(|o| d.resolve(o)) {
+        Some(Obj::Dict(n)) => n,
+        _ => Dict::new(),
+    };
+    for (k, v) in states.iter() {
+        n.set(k.clone(), v.clone());
+    }
+    put_sub(d, &mut ap, b"N", n_ref, n);
+    match ap_ref {
+        Some(r) => d.set(r, Obj::Dict(ap)),
+        None => wd.set("AP", Obj::Dict(ap)),
+    }
+}
+
+/// Give widget `w` of field `f` the appearance of value `v`, showing `shown` when that's given
+/// (a Format script's text) while `/V` keeps the raw value. `force` writes it even when the
 /// widget already has one for its state (authoring and edits do; filling only when needed).
-fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, force: bool) -> Result<()> {
+fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, shown: Option<&str>, force: bool) -> Result<()> {
     let mut wd = d.get_dict(w.annot).ok_or_else(|| invalid("widget object missing"))?;
     let user = wd.get(b"Rect").and_then(|r| rect_of(d, r)).unwrap_or([0.0; 4]);
     let look = look_of(d, af, f.field, w.annot);
@@ -935,20 +1278,20 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
             let has = d.dget(&wd, b"AP").and_then(|ap| ap.as_dict().and_then(|a| d.dget(a, b"N"))).and_then(|n| n.as_dict().map(|n| n.has(mine.as_bytes()))).unwrap_or(false);
             if force || !has {
                 let style = style_of(d, f.field, &wd);
-                let ap = check_states(d, &mine, f.kind == Kind::Radio, style, &look, bw, bh);
-                wd.set("AP", ap);
+                let generated = check_states(d, &mine, f.kind == Kind::Radio, style, &look, bw, bh);
+                merge_states(d, &mut wd, generated);
             }
             wd.set("AS", Obj::name(if on.as_deref() == Some(mine.as_str()) { mine.as_bytes() } else { b"Off" }));
         }
         (Kind::Text { .. } | Kind::Combo { .. } | Kind::List { .. }, _) => {
             let da = parse_da(&inherited(d, w.annot, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
             let font = font_for(d, af, f.field, &da);
-            let shown = match v {
+            let shown = shown.map(str::to_string).unwrap_or_else(|| match v {
                 Value::Text(t) => t.clone(),
                 Value::Choice(_) if matches!(f.kind, Kind::List { .. }) => f.options.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n"),
                 Value::Choice(c) => c.first().map(|e| f.options.iter().find(|(x, _)| x == e).map_or(e.clone(), |(_, s)| s.clone())).unwrap_or_default(),
                 Value::On(_) => String::new(),
-            };
+            });
             // What the field's font lacks is set in a font of the system's that has it, embedded.
             let own = field_has_own_font(d, f.field);
             let (encode, widths) = (|c: char| if own { None } else { code(&font, c) }, |c: u8| font.widths[c as usize]);
@@ -956,10 +1299,10 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
             seed_field_font(d, f.field, &mut set);
             let content = match v {
                 Value::Choice(c) if matches!(f.kind, Kind::List { .. }) => {
-                    let top = inherited(d, f.field, b"TI").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0) as usize;
+                    let top = f.top_index.unwrap_or(0);
                     list_content(&font, &mut set, &da, ListView { opts: &f.options, chosen: c, top }, &look, (bw, bh))
                 }
-                _ => text_content(&font, &mut set, &da, &f.kind, &shown, (bw, bh), &look),
+                _ => text_content(&font, &mut set, &da, f, &shown, (bw, bh), &look),
             };
             let fallbacks = set.fonts(d);
             let mut xo = form_xobject(bw, bh, content, Some(&font), &fallbacks);
@@ -974,21 +1317,23 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
                 s.dict.set("Matrix", Obj::Array(m.iter().map(|x| real(*x)).collect()));
             }
             let r = d.add(xo);
-            let mut ap = Dict::new();
+            let (ap_ref, mut ap) = sub_dict(d, &wd, b"AP");
             ap.set("N", r);
-            wd.set("AP", Obj::Dict(ap));
+            match ap_ref {
+                Some(ar) => d.set(ar, Obj::Dict(ap)),
+                None => wd.set("AP", Obj::Dict(ap)),
+            }
         }
-        (Kind::Other, _) => {
+        (Kind::PushButton, _) | (Kind::Signature, _) => {
             // Push buttons draw their caption; signature fields a faint line to sign on.
             let da = parse_da(&inherited(d, w.annot, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
             let font = font_for(d, af, f.field, &da);
-            let caption = d.dget(&wd, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, b"CA"))).and_then(|c| text_of(d, &c)).unwrap_or_default();
+            let caption = look.caption.clone().unwrap_or_default();
             let own = field_has_own_font(d, f.field);
             let (encode, widths) = (|c: char| if own { None } else { code(&font, c) }, |c: u8| font.widths[c as usize]);
             let mut set = Setter::new(&caption, &encode, &widths, Some(b'?'));
             seed_field_font(d, f.field, &mut set);
-            let sig = inherited(d, f.field, b"FT").and_then(|o| o.as_name().map(|n| n.to_vec())) == Some(b"Sig".to_vec());
-            let content = if sig { sig_content(&font, &mut set, &da, (bw, bh), &look) } else { push_content(&font, &mut set, &da, &caption, (bw, bh), &look) };
+            let content = if f.kind == Kind::Signature { sig_content(&font, &mut set, &da, (bw, bh), &look) } else { push_content(&font, &mut set, &da, &caption, (bw, bh), &look) };
             let fallbacks = set.fonts(d);
             let mut xo = form_xobject(bw, bh, content, Some(&font), &fallbacks);
             if look.rotate != 0
@@ -1002,27 +1347,30 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
                 s.dict.set("Matrix", Obj::Array(m.iter().map(|x| real(*x)).collect()));
             }
             let r = d.add(xo);
-            let mut ap = Dict::new();
+            let (ap_ref, mut ap) = sub_dict(d, &wd, b"AP");
             ap.set("N", r);
-            wd.set("AP", Obj::Dict(ap));
+            match ap_ref {
+                Some(ar) => d.set(ar, Obj::Dict(ap)),
+                None => wd.set("AP", Obj::Dict(ap)),
+            }
         }
-        _ => {}
+        (Kind::Check | Kind::Radio, _) | (Kind::Unknown, _) => {}
     }
     d.set(w.annot, Obj::Dict(wd));
     Ok(())
 }
 
-/// Draw every field that has a value but no appearance for it (text and choice fields without
-/// `/AP /N`; check boxes without an appearance for their state), as printing needs. A field with
-/// no `/V` is at its `/DV`, drawn like a value: the default value shows if nothing is set. A form
-/// that says `/NeedAppearances true` declares its text and choice appearances stale: those are all
-/// drawn again. Returns how many widgets were drawn.
+/// Draw every field that has a value but no appearance for it (text and choice fields and push
+/// buttons without `/AP /N`; check boxes without an appearance for their state), as printing
+/// needs. A field with no `/V` is at its `/DV`, drawn like a value: the default value shows if
+/// nothing is set. An appearance that exists is left as it is, even when `/NeedAppearances` is
+/// set: it may be a Format script's, and redrawing it from the raw `/V` would lose that. Returns
+/// how many widgets were drawn.
 pub fn ensure_appearances(d: &mut EditDoc) -> Result<usize> {
     let Some(af) = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()) else { return Ok(0) };
-    let stale = matches!(d.dget(&af, b"NeedAppearances"), Some(Obj::Bool(true)));
     let mut n = 0;
     for f in fields(d) {
-        if f.kind == Kind::Other {
+        if matches!(f.kind, Kind::Signature | Kind::Unknown) {
             continue;
         }
         for w in &f.widgets {
@@ -1031,11 +1379,10 @@ pub fn ensure_appearances(d: &mut EditDoc) -> Result<usize> {
             let missing = match (&f.kind, &normal) {
                 (_, None) => true,
                 (Kind::Check | Kind::Radio, Some(Obj::Dict(states))) => w.on.as_ref().is_some_and(|on| !states.has(on.as_bytes())),
-                (Kind::Check | Kind::Radio, _) => false,
-                _ => stale,
+                _ => false,
             };
             if missing {
-                appear(d, &af, &f, w, &f.value, false)?;
+                appear(d, &af, &f, w, &f.value, None, false)?;
                 n += 1;
             }
         }
@@ -1054,11 +1401,435 @@ pub(crate) fn redraw(d: &mut EditDoc, only: Option<&[String]>) -> Result<usize> 
             continue;
         }
         for w in &f.widgets {
-            appear(d, &af, &f, w, &f.value, true)?;
+            appear(d, &af, &f, w, &f.value, None, true)?;
             n += 1;
         }
     }
     Ok(n)
+}
+
+/// Apply a batch of field changes as one edit: values, formatted appearances, visibility,
+/// flags, colours, size, caption and choices, all written before any appearance is redrawn, so
+/// the batch is one undo step, one journal entry and one overlay rebuild. A read-only field is
+/// written (a script's set does that; the read-only flag is advice to the person filling it).
+/// `clear_need_appearances` removes the flag once every appearance the change needs is written.
+pub fn update_form(d: &mut EditDoc, changes: &[FieldChange], clear_flag: bool) -> Result<()> {
+    if changes.is_empty() {
+        if clear_flag {
+            clear_need_appearances(d)?;
+        }
+        return Ok(());
+    }
+    let all = fields(d);
+    // The fields whose appearance must be redrawn, with the text to show (a Format script's).
+    let mut redraw: Vec<(Ref, Option<String>)> = Vec::new();
+    for change in changes {
+        let f = all.iter().find(|f| f.field == change.field).ok_or_else(|| invalid("no such form field"))?;
+        apply_change(d, f, change)?;
+        let redraws = change.value.is_some()
+            || change.formatted.is_some()
+            || change.text_color.is_some()
+            || change.text_size.is_some()
+            || change.fill_color.is_some()
+            || change.stroke_color.is_some()
+            || change.caption.is_some()
+            || change.options.is_some();
+        if redraws {
+            redraw.push((change.field, change.formatted.clone().flatten()));
+        }
+    }
+    if !redraw.is_empty() {
+        let af = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()).unwrap_or_default();
+        let now = fields(d);
+        for (r, formatted) in redraw {
+            let Some(f) = now.iter().find(|f| f.field == r) else { continue };
+            for w in &f.widgets {
+                appear(d, &af, f, w, &f.value, formatted.as_deref(), true)?;
+            }
+        }
+    }
+    if clear_flag {
+        clear_need_appearances(d)?;
+    }
+    Ok(())
+}
+
+/// `/Opt` as the pairs it holds.
+fn options_obj(options: &[(String, String)]) -> Obj {
+    Obj::Array(options.iter().map(|(export, display)| Obj::Array(vec![Obj::Str(encode_text(export)), Obj::Str(encode_text(display))])).collect())
+}
+
+/// `current`, a `/DA`, with the change's text colour and size: `None` when nothing is left to
+/// say (the field falls back to the form's `/DA`).
+fn changed_da(current: &str, change: &FieldChange) -> Option<String> {
+    let mut da = parse_da(current);
+    if let Some(size) = change.text_size {
+        da.size = size.max(0.0);
+    }
+    if let Some(color) = change.text_color {
+        match color {
+            Some(spec) => {
+                da.color = spec.text_ops().unwrap_or_else(|| "0 g".into());
+                da.space = None;
+            }
+            None if change.text_size.is_none() => return None,
+            None => {
+                da.color = "0 g".into();
+                da.space = None;
+            }
+        }
+    }
+    Some(da.string())
+}
+
+/// `/DA` for a text field, keeping the font and text state and changing only what `change` sets.
+fn apply_da(d: &EditDoc, f: &FormField, fd: &mut Dict, change: &FieldChange) {
+    let current = inherited(d, f.field, b"DA")
+        .or_else(|| f.widgets.first().and_then(|w| d.get_dict(w.annot)).and_then(|wd| d.dget(&wd, b"DA")))
+        .or_else(|| d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().and_then(|af| d.dget(af, b"DA"))))
+        .and_then(|x| text_of(d, &x))
+        .unwrap_or_default();
+    match changed_da(&current, change) {
+        Some(da) => fd.set("DA", Obj::Str(da.into_bytes())),
+        None => {
+            fd.remove(b"DA");
+        }
+    }
+}
+
+/// A widget that is its own object and carries its own `/DA` keeps that `/DA`'s font: the
+/// change goes there too, so each widget of a split field shows its text in the look it had.
+fn apply_widget_da(d: &mut EditDoc, f: &FormField, change: &FieldChange) -> Result<()> {
+    for w in &f.widgets {
+        if w.annot == f.field {
+            continue;
+        }
+        let Some(mut wd) = d.get_dict(w.annot) else { continue };
+        let Some(own) = d.dget(&wd, b"DA").and_then(|x| text_of(d, &x)) else { continue };
+        match changed_da(&own, change) {
+            Some(da) => wd.set("DA", Obj::Str(da.into_bytes())),
+            None => {
+                wd.remove(b"DA");
+            }
+        }
+        d.set(w.annot, Obj::Dict(wd));
+    }
+    Ok(())
+}
+
+/// `/MK` for a widget: the fill, the border and the caption, the other entries kept.
+fn apply_mk(d: &mut EditDoc, wd: &mut Dict, change: &FieldChange) {
+    let (mk_ref, mut mk) = sub_dict(d, wd, b"MK");
+    for (key, spec) in [(b"BG".as_slice(), change.fill_color), (b"BC".as_slice(), change.stroke_color)] {
+        let Some(spec) = spec else { continue };
+        match spec.and_then(|s| s.array()) {
+            Some(parts) => mk.set(key, Obj::Array(parts)),
+            None => {
+                mk.remove(key);
+            }
+        }
+    }
+    if let Some(caption) = &change.caption {
+        if caption.is_empty() {
+            mk.remove(b"CA");
+        } else {
+            mk.set("CA", Obj::Str(encode_text(caption)));
+        }
+    }
+    if mk.0.is_empty() {
+        wd.remove(b"MK");
+    } else {
+        put_sub(d, wd, b"MK", mk_ref, mk);
+    }
+}
+
+/// A widget's `/F` for a display mode: 0 visible, 1 hidden, 2 not printed, 3 not shown.
+fn apply_display(wd: &mut Dict, mode: u8) -> Result<()> {
+    let mut flags = wd.get(b"F").and_then(|o| o.as_f64()).unwrap_or(0.0) as u32;
+    match mode {
+        0 => flags = (flags & !(F_HIDDEN | F_NO_VIEW)) | F_PRINT,
+        1 => flags = (flags | F_HIDDEN) & !F_PRINT,
+        2 => flags &= !(F_HIDDEN | F_NO_VIEW | F_PRINT),
+        3 => flags = (flags | F_NO_VIEW | F_PRINT) & !F_HIDDEN,
+        _ => return Err(invalid("display is 0 (visible), 1 (hidden), 2 (not printed) or 3 (not shown)")),
+    }
+    wd.set("F", Obj::Int(i64::from(flags)));
+    Ok(())
+}
+
+fn apply_change(d: &mut EditDoc, f: &FormField, change: &FieldChange) -> Result<()> {
+    if let Some(value) = &change.value {
+        write_value(d, f, value, false)?;
+    }
+    let mut fd = d.get_dict(f.field).ok_or_else(|| invalid("field object missing"))?;
+    if change.readonly.is_some() || change.required.is_some() {
+        let mut ff = inherited(d, f.field, b"Ff").and_then(|o| o.as_f64()).unwrap_or(0.0) as i64;
+        if let Some(read_only) = change.readonly {
+            ff = (ff & !1) | i64::from(read_only);
+        }
+        if let Some(required) = change.required {
+            ff = (ff & !2) | (i64::from(required) << 1);
+        }
+        fd.set("Ff", Obj::Int(ff));
+    }
+    if change.text_color.is_some() || change.text_size.is_some() {
+        apply_da(d, f, &mut fd, change);
+    }
+    if let Some(options) = &change.options {
+        fd.set("Opt", options_obj(options));
+    }
+    d.set(f.field, Obj::Dict(fd));
+    if change.text_color.is_some() || change.text_size.is_some() {
+        apply_widget_da(d, f, change)?;
+    }
+    if change.display.is_none() && change.fill_color.is_none() && change.stroke_color.is_none() && change.caption.is_none() {
+        return Ok(());
+    }
+    for w in &f.widgets {
+        let mut wd = d.get_dict(w.annot).ok_or_else(|| invalid("widget object missing"))?;
+        if let Some(mode) = change.display {
+            apply_display(&mut wd, mode)?;
+        }
+        apply_mk(d, &mut wd, change);
+        d.set(w.annot, Obj::Dict(wd));
+    }
+    Ok(())
+}
+
+/// Remove every script from the document: `/Names /JavaScript`, a JavaScript open action, the
+/// additional actions of the catalog, pages, annotations, fields and outline entries (and their
+/// `/A` JavaScript actions), the calculation order and the XFA form. Saved by rewriting, so the
+/// scripts don't remain recoverable in the file.
+pub fn strip_scripts(d: &mut EditDoc) -> Result<()> {
+    let cat_ref = d.root().ok_or_else(|| invalid("no catalog"))?;
+    let mut cat = d.get_dict(cat_ref).ok_or_else(|| invalid("no catalog"))?;
+    crate::edit::put_names_child(d, &mut cat, b"JavaScript", Vec::new());
+    strip_action_entry(d, &mut cat, b"OpenAction");
+    strip_owner(d, &mut cat);
+    if let Some(af_obj) = cat.get(b"AcroForm").cloned() {
+        let af_ref = af_obj.as_ref();
+        let mut af = d.resolve(&af_obj).as_dict().cloned().unwrap_or_default();
+        af.remove(b"CO");
+        af.remove(b"XFA");
+        strip_owner(d, &mut af);
+        if let Some(Obj::Array(fields)) = d.dget(&af, b"Fields") {
+            af.set("Fields", Obj::Array(fields.iter().filter_map(|f| strip_field(d, f, 0, &mut HashSet::new())).collect()));
+        }
+        match af_ref {
+            Some(r) => d.set(r, Obj::Dict(af)),
+            None => cat.set("AcroForm", Obj::Dict(af)),
+        }
+    }
+    if cat.get(b"Outlines").is_some() {
+        let (out_ref, mut out) = sub_dict(d, &cat, b"Outlines");
+        strip_owner(d, &mut out);
+        if let Some(first) = out.get(b"First").cloned() {
+            match strip_outline(d, &first, 0, &mut HashSet::new()) {
+                Some(f) => {
+                    out.set("First", f);
+                }
+                None => {
+                    out.remove(b"First");
+                }
+            }
+        }
+        put_sub(d, &mut cat, b"Outlines", out_ref, out);
+    }
+    d.set(cat_ref, Obj::Dict(cat));
+    for page in d.pages() {
+        let Some(mut pd) = d.get_dict(page) else { continue };
+        strip_owner(d, &mut pd);
+        if let Some(Obj::Array(annots)) = d.dget(&pd, b"Annots") {
+            let mut kept = Vec::with_capacity(annots.len());
+            for a in annots {
+                match a.as_ref() {
+                    Some(r) => {
+                        if let Some(mut ad) = d.get_dict(r) {
+                            strip_owner(d, &mut ad);
+                            d.set(r, Obj::Dict(ad));
+                        }
+                        kept.push(a);
+                    }
+                    None => match d.resolve(&a).as_dict().cloned() {
+                        Some(mut ad) => {
+                            strip_owner(d, &mut ad);
+                            kept.push(Obj::Dict(ad));
+                        }
+                        None => kept.push(a),
+                    },
+                }
+            }
+            pd.set("Annots", Obj::Array(kept));
+        }
+        d.set(page, Obj::Dict(pd));
+    }
+    Ok(())
+}
+
+/// How deep an action's `/Next` chain (or its arrays) may go before it's treated as hostile.
+const ACTION_DEPTH: usize = 16;
+
+/// Strip JavaScript from one action (and its `/Next`): `None` when nothing is left of it. A
+/// `/Next` chain that loops back on itself, or nests deeper than `ACTION_DEPTH`, stops the walk:
+/// a hostile file must not be able to overflow the stack.
+fn strip_action(d: &mut EditDoc, o: &Obj, depth: usize, seen: &mut HashSet<Ref>) -> Option<Obj> {
+    if depth > ACTION_DEPTH {
+        return Some(o.clone());
+    }
+    if let Some(r) = o.as_ref()
+        && !seen.insert(r)
+    {
+        // An action already on this walk: the chain loops. Drop it if it is itself a script.
+        return match d.resolve(o) {
+            Obj::Dict(dict) if dict.name(b"S") == Some(b"JavaScript") => None,
+            _ => Some(o.clone()),
+        };
+    }
+    match d.resolve(o) {
+        Obj::Array(items) => {
+            let kept: Vec<Obj> = items.iter().filter_map(|x| strip_action(d, x, depth + 1, seen)).collect();
+            if kept.is_empty() {
+                return None;
+            }
+            let obj = if kept.len() == 1 { kept.into_iter().next()? } else { Obj::Array(kept) };
+            match o.as_ref() {
+                Some(r) => {
+                    d.set(r, obj);
+                    Some(o.clone())
+                }
+                None => Some(obj),
+            }
+        }
+        Obj::Dict(mut dict) => {
+            if dict.name(b"S") == Some(b"JavaScript") {
+                return None;
+            }
+            if let Some(next) = dict.get(b"Next").cloned() {
+                match strip_action(d, &next, depth + 1, seen) {
+                    Some(n) => dict.set("Next", n),
+                    None => {
+                        dict.remove(b"Next");
+                    }
+                }
+            }
+            let obj = Obj::Dict(dict);
+            match o.as_ref() {
+                Some(r) => {
+                    d.set(r, obj);
+                    Some(o.clone())
+                }
+                None => Some(obj),
+            }
+        }
+        _ => Some(o.clone()),
+    }
+}
+
+/// Strip one dictionary entry that holds an action (`/A`, `/OpenAction`), removing it when none
+/// is left.
+fn strip_action_entry(d: &mut EditDoc, owner: &mut Dict, key: &[u8]) {
+    let Some(action) = owner.get(key).cloned() else { return };
+    match strip_action(d, &action, 0, &mut HashSet::new()) {
+        Some(kept) => {
+            if kept != action {
+                owner.set(key, kept);
+            }
+        }
+        None => {
+            owner.remove(key);
+        }
+    }
+}
+
+/// Strip the JavaScript of a dictionary's `/A` and `/AA` entries.
+fn strip_owner(d: &mut EditDoc, owner: &mut Dict) {
+    strip_action_entry(d, owner, b"A");
+    if owner.get(b"AA").is_none() {
+        return;
+    }
+    let (aa_ref, mut actions) = sub_dict(d, owner, b"AA");
+    let keys: Vec<Vec<u8>> = actions.iter().map(|(k, _)| k.clone()).collect();
+    for key in keys {
+        let Some(action) = actions.get(&key).cloned() else { continue };
+        match strip_action(d, &action, 0, &mut HashSet::new()) {
+            Some(kept) => {
+                if kept != action {
+                    actions.set(key, kept);
+                }
+            }
+            None => {
+                actions.remove(&key);
+            }
+        }
+    }
+    if actions.0.is_empty() {
+        owner.remove(b"AA");
+    } else {
+        put_sub(d, owner, b"AA", aa_ref, actions);
+    }
+}
+
+/// Strip a field (and its kids) of JavaScript actions. Returns the field to keep.
+fn strip_field(d: &mut EditDoc, node: &Obj, depth: usize, seen: &mut HashSet<Ref>) -> Option<Obj> {
+    if depth > 32 {
+        return Some(node.clone());
+    }
+    if let Some(r) = node.as_ref()
+        && !seen.insert(r)
+    {
+        return Some(node.clone());
+    }
+    let Some(mut fd) = d.resolve(node).as_dict().cloned() else { return Some(node.clone()) };
+    strip_owner(d, &mut fd);
+    if let Some(Obj::Array(kids)) = fd.get(b"Kids").cloned() {
+        fd.set("Kids", Obj::Array(kids.iter().filter_map(|k| strip_field(d, k, depth + 1, seen)).collect()));
+    }
+    let obj = Obj::Dict(fd);
+    match node.as_ref() {
+        Some(r) => {
+            d.set(r, obj);
+            Some(node.clone())
+        }
+        None => Some(obj),
+    }
+}
+
+/// Strip an outline item, its siblings and its children of JavaScript actions.
+fn strip_outline(d: &mut EditDoc, node: &Obj, depth: usize, seen: &mut HashSet<Ref>) -> Option<Obj> {
+    if depth > 64 {
+        return Some(node.clone());
+    }
+    if let Some(r) = node.as_ref()
+        && !seen.insert(r)
+    {
+        return Some(node.clone());
+    }
+    let Some(mut od) = d.resolve(node).as_dict().cloned() else { return Some(node.clone()) };
+    strip_owner(d, &mut od);
+    if let Some(next) = od.get(b"Next").cloned() {
+        match strip_outline(d, &next, depth + 1, seen) {
+            Some(n) => od.set("Next", n),
+            None => {
+                od.remove(b"Next");
+            }
+        }
+    }
+    if let Some(first) = od.get(b"First").cloned() {
+        match strip_outline(d, &first, depth + 1, seen) {
+            Some(f) => od.set("First", f),
+            None => {
+                od.remove(b"First");
+            }
+        }
+    }
+    let obj = Obj::Dict(od);
+    match node.as_ref() {
+        Some(r) => {
+            d.set(r, obj);
+            Some(node.clone())
+        }
+        None => Some(obj),
+    }
 }
 
 /// Remove `/NeedAppearances`: every appearance this document needs was just written, so viewers

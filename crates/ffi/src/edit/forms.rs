@@ -83,19 +83,6 @@ pub struct ReaderFields {
     strings: Vec<u8>,
 }
 
-/// A field's type, inherited from its parents (`/FT`).
-fn field_type(d: &EditDoc, r: Ref) -> Option<Vec<u8>> {
-    let mut cur = Some(r);
-    for _ in 0..32 {
-        let dict = d.get_dict(cur?)?;
-        if let Some(t) = dict.name(b"FT") {
-            return Some(t.to_vec());
-        }
-        cur = dict.get(b"Parent").and_then(|p| p.as_ref());
-    }
-    None
-}
-
 fn field_of(s: &Session, id: u64) -> Result<fm::FormField, Fail> {
     s.fields().iter().find(|f| id_of(f.field) == id).cloned().ok_or_else(|| bad(&format!("no form field {id}")))
 }
@@ -116,15 +103,15 @@ pub unsafe extern "C" fn reader_edit_form_fields(edit: *const ReaderEdit, page: 
             let all = s.fields();
             for f in all.iter() {
                 let (kind, flags, max_len) = match &f.kind {
-                    Kind::Text { multiline, password, comb, max_len } => {
-                        (READER_FIELD_TEXT, if *multiline { READER_FIELD_MULTILINE } else { 0 } | if *password { READER_FIELD_PASSWORD } else { 0 } | if *comb { READER_FIELD_COMB } else { 0 }, max_len.unwrap_or(0) as u32)
+                    Kind::Text { multiline, password, comb } => {
+                        (READER_FIELD_TEXT, if *multiline { READER_FIELD_MULTILINE } else { 0 } | if *password { READER_FIELD_PASSWORD } else { 0 } | if *comb { READER_FIELD_COMB } else { 0 }, f.max_len.unwrap_or(0) as u32)
                     }
                     Kind::Check => (READER_FIELD_CHECKBOX, 0, 0),
                     Kind::Radio => (READER_FIELD_RADIO, 0, 0),
                     Kind::Combo { editable } => (READER_FIELD_CHOICE, READER_FIELD_COMBO | if *editable { READER_FIELD_EDITABLE } else { 0 }, 0),
                     Kind::List { multi } => (READER_FIELD_CHOICE, if *multi { READER_FIELD_MULTI_SELECT } else { 0 }, 0),
-                    Kind::Other if field_type(&s.doc, f.field).as_deref() == Some(b"Sig") => (READER_FIELD_SIGNATURE, 0, 0),
-                    Kind::Other => (READER_FIELD_OTHER, 0, 0),
+                    Kind::Signature => (READER_FIELD_SIGNATURE, 0, 0),
+                    Kind::PushButton | Kind::Unknown => (READER_FIELD_OTHER, 0, 0),
                 };
                 for w in f.widgets.iter().filter(|w| w.page == Some(page)) {
                     // A widget can be locked on its own (/Ff bit 1 on its dictionary) while the

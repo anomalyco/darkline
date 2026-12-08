@@ -173,8 +173,13 @@ fn look(l: &WidgetLook) -> forms::Look {
         bc: l.border_color.map(|c| c.map(|v| v.clamp(0.0, 1.0))),
         bw: l.border_width.clamp(0.0, 24.0),
         color: l.text_color.map(|v| v.clamp(0.0, 1.0)),
+        paint: {
+            let c = l.text_color.map(|v| v.clamp(0.0, 1.0));
+            format!("{:.3} {:.3} {:.3} rg", c[0], c[1], c[2])
+        },
         align: l.align.min(2) as i64,
         rotate: (l.rotate.rem_euclid(360) / 90 * 90) as i64,
+        caption: None,
     }
 }
 

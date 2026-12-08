@@ -44,7 +44,7 @@ pub fn load(path: &std::path::Path) -> Vec<FormField> {
 }
 
 fn fillable(f: &FormField) -> bool {
-    !f.read_only && f.kind != Kind::Other
+    !f.read_only && f.kind.is_fillable() && !f.widgets.is_empty()
 }
 
 /// Widget `wi` of field `fi` takes input: its field is filled here, and the widget itself isn't
@@ -133,9 +133,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                     });
                 // No more characters than the field's MaxLen: the field keeps it, typing, pastes
                 // and an input method's commit alike.
-                if let Kind::Text { max_len: Some(n), .. } = f.kind
-                    && n > 0
-                {
+                if let Some(n) = f.max_len.filter(|n| *n > 0) {
                     input = input.max_len(n);
                 }
                 if multiline {
@@ -311,10 +309,12 @@ fn set(s: &mut App, fi: usize, v: Value) {
 pub fn commit(s: &mut App) {
     let Some((fi, _)) = focused(s) else { return };
     let Some(f) = field(s, fi) else { return };
-    let Kind::Text { max_len, .. } = f.kind else { return };
+    if !matches!(f.kind, Kind::Text { .. }) {
+        return;
+    }
     let mut t = s.edit.fm.text.text.clone();
     // A value the document came with can be longer than its MaxLen: written, it's cut.
-    if let Some(n) = max_len.filter(|n| *n > 0) {
+    if let Some(n) = f.max_len.filter(|n| *n > 0) {
         t = t.chars().take(n).collect();
     }
     set(s, fi, Value::Text(t));

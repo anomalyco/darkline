@@ -58,12 +58,23 @@ pub struct Field {
     /// Combo and list boxes: each option's export value and the text shown.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
+    /// A list box's `/I`: the chosen options' indices.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<usize>,
+    /// `/MaxLen`, inherited.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_len: Option<i32>,
+    /// `/DA`, inherited: the font and colour its text is drawn in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_appearance: Option<String>,
+    /// The triggers of its `/AA` (inherited): `K` keystroke, `F` format, `V` validate, `C` calculate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
     /// Signature fields: signed (has a value).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed: Option<bool>,
-    /// Where it appears; a field can have several widgets (radio groups, repeated fields).
+    /// Where it appears; a field can have several widgets (radio groups, repeated fields). Empty
+    /// for a field with no widget of its own (a calculated total a script reads and writes).
     pub widgets: Vec<Widget>,
 }
 
@@ -85,8 +96,18 @@ pub struct Widget {
     /// The widget's own `/Ff` bit 1 (a field's own read-only flag is the field's).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// `/AS`: the appearance state it shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// `/F`: its annotation flags (bit 2 hidden, bit 3 print, bit 6 not shown).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub flags: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Inheritable field attributes.
@@ -233,24 +254,26 @@ impl Inspector {
         let value = if kind == "signature" { None } else { lookup(b"V") };
         let on_state = |w: &Dict<'_>| -> Option<String> {
             let n = w.get::<Dict<'_>>(b"AP")?.get::<Dict<'_>>(b"N")?;
-            n.keys().map(|k| String::from_utf8_lossy(&k).into_owned()).find(|k| k != "Off")
+            let mut names: Vec<String> = n.keys().map(|k| String::from_utf8_lossy(&k).into_owned()).filter(|k| k != "Off" && !k.is_empty()).collect();
+            names.sort();
+            names.into_iter().next()
         };
         let mut options: Vec<String> = Vec::new();
         let mut choices: Vec<Choice> = Vec::new();
         if kind == "combo" || kind == "list" {
-            if let Some(opt) = d.get::<Array<'_>>(b"Opt") {
-                for o in opt.iter::<Object<'_>>() {
+            // /Opt is inheritable: a parent field's list is the child's.
+            if let Some(serde_json::Value::Array(opt)) = lookup(b"Opt") {
+                for o in opt {
                     match o {
-                        Object::String(s) => {
-                            let t = decode_text(&s);
+                        serde_json::Value::String(t) => {
                             options.push(t.clone());
                             choices.push(Choice { export: t.clone(), display: t });
                         }
-                        Object::Array(pair) => {
-                            let mut it = pair.iter::<Object<'_>>();
-                            let export = it.next().and_then(|x| match x { Object::String(s) => Some(decode_text(&s)), _ => None });
-                            let display = it.next().and_then(|x| match x { Object::String(s) => Some(decode_text(&s)), _ => None });
-                            if let Some(display) = display.clone().or_else(|| export.clone()) {
+                        serde_json::Value::Array(pair) => {
+                            let text = |v: Option<&serde_json::Value>| v.and_then(|x| x.as_str()).map(str::to_string);
+                            let export = text(pair.first());
+                            let display = text(pair.get(1)).or_else(|| export.clone());
+                            if let Some(display) = display {
                                 options.push(display.clone());
                                 choices.push(Choice { export: export.unwrap_or_else(|| display.clone()), display });
                             }
@@ -268,6 +291,28 @@ impl Inspector {
                 }
             }
         }
+        // /AA is inheritable too: the nearest field's triggers (or its parent's) name the scripts.
+        let actions = {
+            let mut cur = Some(d.clone());
+            let mut found = Vec::new();
+            let mut n = 0;
+            while let Some(c) = cur {
+                if n > 32 {
+                    break;
+                }
+                n += 1;
+                if let Some(aa) = c.get::<Dict<'_>>(b"AA") {
+                    found = aa.keys().map(|k| String::from_utf8_lossy(&k).into_owned()).collect();
+                    break;
+                }
+                cur = c.get::<Dict<'_>>(b"Parent");
+            }
+            found
+        };
+        let selected = match lookup(b"I") {
+            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_f64()).filter(|i| *i >= 0.0).map(|i| i as usize).collect(),
+            _ => Vec::new(),
+        };
         let checked = matches!(kind, "checkbox" | "radio").then(|| value.as_ref().and_then(|v| v.as_str()).is_some_and(|v| v != "Off" && !v.is_empty()));
         out.push(Field {
             name: inh.name.clone(),
@@ -275,7 +320,7 @@ impl Inspector {
             default: lookup(b"DV"),
             checked,
             options,
-            label: text(d, b"TU"),
+            label: lookup(b"TU").and_then(|v| v.as_str().map(str::to_string)),
             read_only: ff & 1 != 0,
             required: ff & 2 != 0,
             multiline: kind == "text" && ff & (1 << 12) != 0,
@@ -284,7 +329,10 @@ impl Inspector {
             align: lookup(b"Q").and_then(|v| v.as_f64()).map(|v| v as i32),
             top_index: (kind == "list").then(|| lookup(b"TI").and_then(|v| v.as_f64()).map(|v| v as i32)).flatten(),
             choices,
-            max_len: d.get::<i32>(b"MaxLen"),
+            selected,
+            max_len: lookup(b"MaxLen").and_then(|v| v.as_f64()).map(|v| v as i32),
+            default_appearance: lookup(b"DA").and_then(|v| v.as_str().map(str::to_string)),
+            actions,
             signed: (kind == "signature").then(|| d.contains_key(b"V")),
             widgets: widgets
                 .iter()
@@ -300,6 +348,8 @@ impl Inspector {
                         rect,
                         on_state: if kind == "checkbox" || kind == "radio" { on_state(w) } else { None },
                         read_only: w.get::<i32>(b"Ff").unwrap_or(0) & 1 != 0,
+                        state: name(w, b"AS"),
+                        flags: w.get::<i32>(b"F").unwrap_or(0).max(0) as u32,
                         id: w.obj_id().map(id_str),
                     }
                 })

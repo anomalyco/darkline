@@ -3,9 +3,10 @@
 
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
-use reader_ops::edit::forms::{self, Value};
+use reader_ops::edit::forms::{self, ColorSpec, F_HIDDEN, F_NO_VIEW, F_PRINT, FieldChange, Value};
 use reader_ops::edit::{self, EditDoc, Op, SaveOptions};
 use reader_ops::inspect::Inspector;
+use reader_ops::pdf::{Obj, Ref};
 use std::sync::Arc;
 
 /// One 300 x 400 page with a text field, a multi-line one, a check box (with its own appearances),
@@ -28,6 +29,11 @@ fn doc() -> Vec<u8> {
         "<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 13 >>\nstream\n0 g 2 2 10 10 re f\nendstream",
         "<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 0 >>\nstream\n\nendstream",
     ];
+    pdf(&objs)
+}
+
+/// The objects as a PDF, numbered from 1, with a cross-reference table.
+fn pdf(objs: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -68,7 +74,7 @@ fn filled() -> Vec<(&'static str, Value)> {
         ("name", Value::Text("Ada Lövelace".into())),
         ("notes", Value::Text("A first line that is long enough to wrap in the box.\nAnd a second.".into())),
         ("agree", Value::On(Some("Yes".into()))),
-        ("size", Value::On(Some("Yes".into()))),
+        ("size", Value::On(Some("S".into()))),
         ("colour", Value::Choice(vec!["g".into()])),
         ("days", Value::Choice(vec!["Mon".into(), "Wed".into()])),
     ]
@@ -113,7 +119,8 @@ fn signatures_inherit_their_type_and_count_certifications() {
 fn filled_values_save_incrementally_and_read_back() {
     let base = doc();
     let mut d = open(&base);
-    // The radio group's second button has no on-state of its own (it gets "Yes"); choose the first.
+    // The radio group's second button has no appearance to name its state (it gets "Opt1").
+    // Choose the first.
     let mut want = filled();
     want[3].1 = Value::On(Some("S".into()));
     let fs = forms::fields(&d);
@@ -205,7 +212,7 @@ fn forms_fill_and_read_back() {
 // ---- The form model: a widget's own /DA and /Ff, and a field's default value (G22) ----
 
 /// A PDF of `objs`, references 1-based, the catalog first.
-fn pdf(objs: Vec<String>) -> Vec<u8> {
+fn pdf_of(objs: Vec<String>) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -225,7 +232,7 @@ fn pdf(objs: Vec<String>) -> Vec<u8> {
 /// 23 pt). One page, 300 x 400, no appearances.
 fn widgets_with_their_own_da() -> Vec<u8> {
     let w = |rect: &str, da: &str| format!("<< /Parent 5 0 R /Type /Annot /Subtype /Widget /Rect {rect} /P 3 0 R{da} >>");
-    pdf(vec![
+    pdf_of(vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 23 Tf 0 g) /DR << /Font << /Helv 9 0 R >> >> >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [6 0 R 7 0 R 8 0 R] >>".into(),
@@ -239,7 +246,7 @@ fn widgets_with_their_own_da() -> Vec<u8> {
 }
 
 /// A widget's `/AP /N` content, decoded.
-fn normal(d: &EditDoc, annot: reader_ops::pdf::Ref) -> Option<String> {
+fn normal_text(d: &EditDoc, annot: reader_ops::pdf::Ref) -> Option<String> {
     let wd = d.get_dict(annot)?;
     let n = d.dget(&wd, b"AP").and_then(|ap| ap.as_dict().and_then(|a| d.dget(a, b"N")))?;
     match n {
@@ -258,7 +265,7 @@ fn each_widget_keeps_its_own_da() {
     // What is written is what is typed at: each widget's appearance sets its own size.
     d.apply(Op::SetFields { values: vec![(fs[0].field, Value::Text("Ada".into()))] }).unwrap();
     let fs = forms::fields(&d);
-    let drawn: Vec<String> = fs[0].widgets.iter().filter_map(|w| normal(&d, w.annot)).collect();
+    let drawn: Vec<String> = fs[0].widgets.iter().filter_map(|w| normal_text(&d, w.annot)).collect();
     assert_eq!(drawn.len(), 3);
     for (ap, size) in drawn.iter().zip(["12.00 Tf", "8.00 Tf", "23.00 Tf"]) {
         assert!(ap.contains(size), "an appearance is not set at {size}: {ap}");
@@ -268,7 +275,7 @@ fn each_widget_keeps_its_own_da() {
 
 /// One text field `shared` with two widgets, the second carrying its own /Ff bit 1 (read-only).
 fn widgets_with_their_own_flags(field_flags: i64) -> Vec<u8> {
-    pdf(vec![
+    pdf_of(vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 8 0 R >> >> >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [6 0 R 7 0 R] >>".into(),
@@ -300,7 +307,7 @@ fn a_fields_read_only_flag_covers_its_widgets() {
 
 /// One text field `visitor` with `/DV (Visitor)`, no /V (or an explicit empty one), no appearance.
 fn default_value(v: Option<&str>) -> Vec<u8> {
-    pdf(vec![
+    pdf_of(vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>".into(),
@@ -335,7 +342,7 @@ fn the_default_value_is_the_fields_until_it_has_one() {
     assert_eq!(f.value, Value::Text("Visitor".into()), "no /V: the default value is the field's");
     // No appearance in the file: one is drawn, showing the default, and it renders.
     assert_eq!(forms::ensure_appearances(&mut d).unwrap(), 1);
-    let ap = normal(&d, f.widgets[0].annot).expect("an appearance was drawn");
+    let ap = normal_text(&d, f.widgets[0].annot).expect("an appearance was drawn");
     assert!(ap.contains("(Visitor)"), "the appearance doesn't show the default: {ap}");
     let doc = Document::from_bytes(base, None).unwrap().with_overlay(d.overlay().unwrap()).unwrap();
     let b = doc.render(&RenderRequest::page(0, 2.0), &CancelToken::new()).unwrap();
@@ -346,7 +353,7 @@ fn the_default_value_is_the_fields_until_it_has_one() {
     assert_eq!(forms::fields(&d)[0].value, Value::Text("Ada".into()));
     let fd = d.get_dict(f.field).unwrap();
     assert!(fd.has(b"DV"), "setting a value dropped /DV");
-    assert!(normal(&d, f.widgets[0].annot).is_some_and(|ap| ap.contains("(Ada)")));
+    assert!(normal_text(&d, f.widgets[0].annot).is_some_and(|ap| ap.contains("(Ada)")));
 
     // Cleared, the field stays empty: /V is written empty rather than dropped, so the default
     // doesn't come back as the value.
@@ -362,7 +369,7 @@ fn an_explicit_empty_value_wins_over_the_default() {
     let f = forms::fields(&d).remove(0);
     assert_eq!(f.value, Value::Text(String::new()));
     assert_eq!(forms::ensure_appearances(&mut d).unwrap(), 1);
-    let ap = normal(&d, f.widgets[0].annot).expect("an appearance was drawn");
+    let ap = normal_text(&d, f.widgets[0].annot).expect("an appearance was drawn");
     assert!(!ap.contains("Visitor"), "an empty /V drew the default: {ap}");
 }
 
@@ -386,4 +393,322 @@ fn forms_model() {
         }
     }
     assert!(failed.is_empty(), "{} cases failed: {failed:?}", failed.len());
+}
+
+// ---- The field model and the batch update ----
+
+/// A change to `field` with every other entry left alone.
+fn change(field: Ref) -> FieldChange {
+    FieldChange {
+        field,
+        value: None,
+        formatted: None,
+        display: None,
+        readonly: None,
+        required: None,
+        text_color: None,
+        fill_color: None,
+        stroke_color: None,
+        text_size: None,
+        caption: None,
+        options: None,
+    }
+}
+
+fn named<'a>(fields: &'a [forms::FormField], name: &str) -> &'a forms::FormField {
+    fields.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no field {name:?}"))
+}
+
+fn normal(d: &EditDoc, annot: Ref) -> Vec<u8> {
+    let wd = d.get_dict(annot).unwrap();
+    let ap = d.dget(&wd, b"AP").unwrap();
+    let n = d.dget(ap.as_dict().unwrap(), b"N").unwrap();
+    match n {
+        Obj::Stream(s) => d.stream_decoded(&s).unwrap(),
+        _ => Vec::new(),
+    }
+}
+
+fn da_of(d: &EditDoc, field: Ref) -> String {
+    let fd = d.get_dict(field).unwrap();
+    match d.dget(&fd, b"DA") {
+        Some(Obj::Str(s)) => String::from_utf8_lossy(&s).into_owned(),
+        other => panic!("no /DA: {other:?}"),
+    }
+}
+
+fn flags_of(d: &EditDoc, annot: Ref) -> u32 {
+    d.get_dict(annot).unwrap().get(b"F").and_then(|f| d.resolve(f).as_f64()).unwrap_or(0.0) as u32
+}
+
+fn mk_of(d: &EditDoc, annot: Ref) -> reader_ops::pdf::Dict {
+    d.get_dict(annot).and_then(|wd| d.dget(&wd, b"MK")).and_then(|m| m.as_dict().cloned()).unwrap_or_default()
+}
+
+/// A field tree with a parent carrying every inheritable entry, a widget-less terminal child
+/// that calculates, a widget whose page comes only from its /P, a list with /I and /TI, a push
+/// button with a caption and a turn, and a signature field.
+fn rich() -> Vec<u8> {
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 8 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [6 0 R 11 0 R 13 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /T (group) /FT /Tx /Ff 3 /V (inherited) /DV (default) /DA (/Helv 9 Tf 0 0 1 rg) /Q 1 /MaxLen 12 /TU (Group label) /Kids [6 0 R 7 0 R 10 0 R] >>",
+        "<< /Parent 5 0 R /T (child) /Type /Annot /Subtype /Widget /Rect [20 350 200 370] /P 3 0 R /F 4 /MK << /BG [0.9] /BC [0 0 1] /R 90 >> /BS << /W 2 >> >>",
+        "<< /Parent 5 0 R /T (other) /Type /Annot /Subtype /Widget /Rect [20 300 200 320] /P 3 0 R /F 6 >>",
+        "<< /Fields [5 0 R 11 0 R 13 0 R 14 0 R] /CO [10 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 12 0 R >> >> >>",
+        "<< /S /JavaScript /JS (event.value = 1) >>",
+        "<< /Parent 5 0 R /T (total) /AA << /C 9 0 R >> >>",
+        "<< /FT /Ch /Ff 2097152 /T (days) /Opt [[(mon) (Monday)] [(tue) (Tuesday)]] /I [1] /TI 1 /Type /Annot /Subtype /Widget /Rect [20 60 200 140] /P 3 0 R /Q 1 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /FT /Btn /Ff 65536 /T (go) /Type /Annot /Subtype /Widget /Rect [200 20 280 50] /P 3 0 R /MK << /CA (Send) /BG [1 1 1] /BC [0 0 0] /R 90 >> >>",
+        "<< /FT /Sig /T (sign) /Type /Annot /Subtype /Widget /Rect [200 60 280 100] /P 3 0 R >>",
+    ])
+}
+
+/// A document whose catalog, page, fields, annotation and outline all run JavaScript.
+fn scripted() -> Vec<u8> {
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [(open) 8 0 R] >> >> /OpenAction 8 0 R /AA << /WC 8 0 R >> /Outlines 9 0 R /AcroForm 7 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] /AA << /O 8 0 R >> >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /FT /Tx /T (f) /Type /Annot /Subtype /Widget /Rect [20 350 200 370] /P 3 0 R /AA << /K 8 0 R /F 8 0 R >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [20 300 200 320] /P 3 0 R /A 8 0 R /AA << /E 8 0 R >> >>",
+        "<< /Fields [5 0 R] /CO [5 0 R] /XFA 11 0 R >>",
+        "<< /S /JavaScript /JS (app.alert\\(1\\)) >>",
+        "<< /Type /Outlines /First 10 0 R >>",
+        "<< /Title (a) /Parent 9 0 R /A 8 0 R /AA << /E 8 0 R >> >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+    ])
+}
+
+fn update_form_applies_a_batch() {
+    let base = doc();
+    let mut d = open(&base);
+    let before = forms::fields(&d);
+    let r = |name: &str| named(&before, name).field;
+
+    let mut name = change(r("name"));
+    name.value = Some(Value::Text("1234.56".into()));
+    name.formatted = Some(Some("$1,234.56".into()));
+    name.display = Some(0);
+    name.text_color = Some(Some(ColorSpec::Rgb(1.0, 0.0, 0.0)));
+    name.fill_color = Some(Some(ColorSpec::Gray(0.9)));
+    name.stroke_color = Some(Some(ColorSpec::Cmyk(0.0, 0.0, 1.0, 0.0)));
+    name.text_size = Some(14.0);
+    let mut notes = change(r("notes"));
+    notes.display = Some(1);
+    let mut agree = change(r("agree"));
+    agree.display = Some(3);
+    let mut colour = change(r("colour"));
+    colour.display = Some(2);
+    let mut days = change(r("days"));
+    days.value = Some(Value::Choice(vec!["b".into()]));
+    days.options = Some(vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())]);
+    days.readonly = Some(true);
+    days.required = Some(true);
+    d.apply(Op::UpdateForm { changes: vec![name, notes, agree, colour, days], clear_need_appearances: false }).unwrap();
+
+    // The raw value is /V; the Format script's text is only in /AP /N.
+    let fd = d.get_dict(r("name")).unwrap();
+    assert_eq!(match d.dget(&fd, b"V") { Some(Obj::Str(s)) => String::from_utf8_lossy(&s).into_owned(), other => panic!("no /V: {other:?}") }, "1234.56");
+    let ap = String::from_utf8_lossy(&normal(&d, named(&forms::fields(&d), "name").widgets[0].annot)).into_owned();
+    assert!(ap.contains("$1,234.56"), "the formatted text isn't drawn: {ap}");
+    let da = da_of(&d, r("name"));
+    assert!(da.contains("14.00 Tf") && da.contains("1.000 0.000 0.000 rg"), "{da}");
+    let mk = mk_of(&d, named(&forms::fields(&d), "name").widgets[0].annot);
+    assert_eq!(mk.get(b"BG").and_then(|b| b.as_array().map(|a| a.len())), Some(1));
+    assert_eq!(mk.get(b"BC").and_then(|b| b.as_array().map(|a| a.len())), Some(4), "CMYK kept as four components");
+
+    // Display modes write /F and take hidden and not-shown fields out of Tab's way.
+    let name_w = named(&forms::fields(&d), "name").widgets[0].annot;
+    let notes_w = named(&forms::fields(&d), "notes").widgets[0].annot;
+    let agree_w = named(&forms::fields(&d), "agree").widgets[0].annot;
+    let colour_w = named(&forms::fields(&d), "colour").widgets[0].annot;
+    assert_eq!(flags_of(&d, name_w) & F_PRINT, F_PRINT);
+    assert_eq!(flags_of(&d, notes_w) & F_HIDDEN, F_HIDDEN);
+    assert_eq!(flags_of(&d, agree_w) & F_NO_VIEW, F_NO_VIEW);
+    assert_eq!(flags_of(&d, colour_w) & (F_HIDDEN | F_NO_VIEW | F_PRINT), 0);
+    let now = forms::fields(&d);
+    let order: Vec<&str> = forms::tab_order(&now).iter().map(|(fi, _)| now[*fi].name.as_str()).collect();
+    assert!(order.contains(&"name") && order.contains(&"colour"), "{order:?}");
+    assert!(!order.contains(&"notes"), "a hidden field keeps its Tab stop: {order:?}");
+    assert!(!order.contains(&"agree"), "a field that isn't shown keeps its Tab stop: {order:?}");
+    assert!(!order.contains(&"days"), "a read-only field keeps its Tab stop: {order:?}");
+    assert!(named(&now, "days").read_only && named(&now, "days").required);
+    let days = named(&now, "days");
+    assert_eq!(days.options, vec![("a".to_string(), "Alpha".to_string()), ("b".to_string(), "Beta".to_string())]);
+    assert_eq!(days.value, Value::Choice(vec!["b".into()]));
+
+    // One operation is one undo step.
+    d.undo().unwrap();
+    assert_eq!(named(&forms::fields(&d), "name").value, Value::Text(String::new()));
+    assert!(named(&forms::fields(&d), "notes").widgets[0].is_visible());
+    d.redo().unwrap();
+    assert_eq!(named(&forms::fields(&d), "name").value, Value::Text("1234.56".into()));
+
+    // Clearing the formatted override redraws the raw value.
+    let mut clear = change(r("name"));
+    clear.formatted = Some(None);
+    d.apply(Op::UpdateForm { changes: vec![clear], clear_need_appearances: false }).unwrap();
+    let ap = String::from_utf8_lossy(&normal(&d, named(&forms::fields(&d), "name").widgets[0].annot)).into_owned();
+    assert!(!ap.contains('$') && ap.contains("1234.56"), "{ap}");
+
+    // A batch with an unknown field leaves no change at all.
+    let before: Vec<(String, Value)> = forms::fields(&d).into_iter().map(|f| (f.name, f.value)).collect();
+    let mut good = change(r("name"));
+    good.value = Some(Value::Text("lost".into()));
+    let bad = change(Ref::new_obj(999));
+    assert!(d.apply(Op::UpdateForm { changes: vec![good, bad], clear_need_appearances: false }).is_err());
+    let after: Vec<(String, Value)> = forms::fields(&d).into_iter().map(|f| (f.name, f.value)).collect();
+    assert_eq!(before, after);
+
+    // Nothing was removed, so the save appends an update and every reader gets it back.
+    let saved = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert!(saved.starts_with(&base), "not an incremental update");
+    let e = open(&saved);
+    assert_eq!(named(&forms::fields(&e), "name").value, Value::Text("1234.56".into()));
+    assert_eq!(named(&forms::fields(&e), "days").options[1].1, "Beta");
+}
+
+fn update_form_clears_need_appearances() {
+    let base = String::from_utf8(doc()).unwrap().replacen("/AcroForm <<", "/AcroForm << /NeedAppearances true", 1).into_bytes();
+    let mut d = open(&base);
+    let r = named(&forms::fields(&d), "name").field;
+    let mut name = change(r);
+    name.value = Some(Value::Text("Ada".into()));
+    d.apply(Op::UpdateForm { changes: vec![name], clear_need_appearances: true }).unwrap();
+    let saved = d.to_bytes(&SaveOptions::default()).unwrap();
+    let ins = Inspector::open(Arc::new(Bytes::Owned(saved)), None).unwrap();
+    assert!(!ins.form().need_appearances, "/NeedAppearances survived the regeneration");
+}
+
+fn fields_inherit_and_keep_widgetless_terminals() {
+    let mut d = open(&rich());
+    let fs = forms::fields(&d);
+    let names: Vec<&str> = fs.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, vec!["group.child", "group.other", "group.total", "days", "go", "sign"], "{names:?}");
+
+    let child = named(&fs, "group.child");
+    assert_eq!(child.kind, forms::Kind::Text { multiline: false, password: false, comb: false });
+    assert_eq!(child.value, Value::Text("inherited".into()));
+    assert_eq!(child.default, Some(Value::Text("default".into())));
+    assert_eq!(child.label.as_deref(), Some("Group label"));
+    assert_eq!(child.max_len, Some(12));
+    assert_eq!(child.align, 1);
+    assert_eq!(child.default_appearance.as_deref(), Some("/Helv 9 Tf 0 0 1 rg"));
+    assert!(child.read_only && child.required);
+    let w = &child.widgets[0];
+    assert_eq!(w.annot_flags & F_PRINT, F_PRINT);
+    assert!(w.is_visible() && w.is_printable());
+    assert_eq!(w.background, Some([0.9, 0.9, 0.9]));
+    assert_eq!(w.border, Some([0.0, 0.0, 1.0]));
+    assert_eq!(w.border_width, 2.0);
+    assert_eq!(w.rotate, 90);
+
+    // A widget only its /P places is still on its page.
+    let other = named(&fs, "group.other");
+    assert_eq!(other.widgets[0].page, Some(0));
+    assert!(!other.widgets[0].is_visible() && !other.widgets[0].is_printable());
+
+    // A field with no widget of its own is a field all the same.
+    let total = named(&fs, "group.total");
+    assert!(total.widgets.is_empty());
+    assert_eq!(total.value, Value::Text("inherited".into()));
+    assert!(total.actions.iter().any(|(trigger, _)| trigger == "C"));
+
+    let days = named(&fs, "days");
+    assert_eq!(days.kind, forms::Kind::List { multi: true });
+    assert_eq!(days.selected, vec![1]);
+    assert_eq!(days.top_index, Some(1));
+    assert_eq!(days.options, vec![("mon".to_string(), "Monday".to_string()), ("tue".to_string(), "Tuesday".to_string())]);
+
+    assert_eq!(named(&fs, "go").kind, forms::Kind::PushButton);
+    assert_eq!(named(&fs, "go").widgets[0].caption.as_deref(), Some("Send"));
+    assert_eq!(named(&fs, "sign").kind, forms::Kind::Signature);
+
+    // The push button's caption and turn reach its appearance.
+    let go = named(&forms::fields(&d), "go").field;
+    let mut caption = change(go);
+    caption.caption = Some("Launch".into());
+    d.apply(Op::UpdateForm { changes: vec![caption], clear_need_appearances: false }).unwrap();
+    let go = named(&forms::fields(&d), "go").clone();
+    let wd = d.get_dict(go.widgets[0].annot).unwrap();
+    let ca = d.dget(&mk_of(&d, go.widgets[0].annot), b"CA").unwrap();
+    assert_eq!(match ca { Obj::Str(s) => String::from_utf8_lossy(&s).into_owned(), other => panic!("{other:?}") }, "Launch");
+    let ap = d.dget(&wd, b"AP").unwrap();
+    let n = d.dget(ap.as_dict().unwrap(), b"N").unwrap();
+    let Obj::Stream(s) = n else { panic!("no appearance stream") };
+    let content = String::from_utf8_lossy(&d.stream_decoded(&s).unwrap()).into_owned();
+    assert!(content.contains("(Launch) Tj"), "{content}");
+    assert!(s.dict.has(b"Matrix"), "the turn is lost");
+}
+
+fn calculation_order_uses_co_then_calculating_fields() {
+    let d = open(&rich());
+    let fs = forms::fields(&d);
+    let total = named(&fs, "group.total").field;
+    let child = named(&fs, "group.child").field;
+    assert_eq!(forms::calculation_order(&d), vec![total, child], "/CO in its own order");
+
+    // Without /CO: the fields with /AA /C, in field order.
+    let plain = String::from_utf8(rich()).unwrap().replacen(" /CO [10 0 R 6 0 R]", "", 1).into_bytes();
+    let d = open(&plain);
+    assert_eq!(forms::calculation_order(&d), vec![named(&forms::fields(&d), "group.total").field]);
+}
+
+fn strip_scripts_removes_every_script() {
+    let base = scripted();
+    let before = Inspector::open(Arc::new(Bytes::Owned(base.clone())), None).unwrap();
+    assert!(before.summary().javascript, "the fixture has no script");
+
+    let mut d = open(&base);
+    d.apply(Op::StripScripts).unwrap();
+    assert_eq!(Op::StripScripts.removes_data(), Some("removing document scripts"));
+    let saved = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert!(!saved.starts_with(&base), "removing scripts must rewrite the file");
+
+    let ins = Inspector::open(Arc::new(Bytes::Owned(saved.clone())), None).unwrap();
+    assert!(!ins.summary().javascript, "a script is still there");
+    assert!(!ins.form().xfa, "/XFA is still there");
+
+    let e = open(&saved);
+    let cat = e.catalog().unwrap();
+    assert!(!cat.has(b"Names") && !cat.has(b"OpenAction") && !cat.has(b"AA"), "{cat:?}");
+    let af = e.dget(&cat, b"AcroForm").unwrap().as_dict().cloned().unwrap();
+    assert!(!af.has(b"CO") && !af.has(b"XFA"), "{af:?}");
+    assert!(forms::calculation_order(&e).is_empty());
+    let fields = e.dget(&af, b"Fields").unwrap().as_array().cloned().unwrap();
+    let fd = e.get_dict(fields[0].as_ref().unwrap()).unwrap();
+    assert!(!fd.has(b"AA"), "{fd:?}");
+    let page = e.page(0).unwrap();
+    let pd = e.get_dict(page).unwrap();
+    let annots = e.dget(&pd, b"Annots").unwrap().as_array().cloned().unwrap();
+    for a in annots {
+        let ad = e.get_dict(a.as_ref().unwrap()).unwrap();
+        assert!(!ad.has(b"A") && !ad.has(b"AA"), "{ad:?}");
+    }
+    let out = e.dget(&cat, b"Outlines").unwrap().as_dict().cloned().unwrap();
+    let first = out.get(b"First").and_then(|f| f.as_ref()).unwrap();
+    let item = e.get_dict(first).unwrap();
+    assert!(!item.has(b"A") && !item.has(b"AA"), "{item:?}");
+}
+
+/// Changing form fields as one edit: the raw value and the formatted appearance, display,
+/// flags, colours, size, caption, choices, one undo step, and an incremental save.
+#[test]
+fn forms_batch_and_model() {
+    let cases: &[(&str, fn())] = &[
+        ("update_form_applies_a_batch", update_form_applies_a_batch),
+        ("update_form_clears_need_appearances", update_form_clears_need_appearances),
+        ("fields_inherit_and_keep_widgetless_terminals", fields_inherit_and_keep_widgetless_terminals),
+        ("calculation_order_uses_co_then_calculating_fields", calculation_order_uses_co_then_calculating_fields),
+        ("strip_scripts_removes_every_script", strip_scripts_removes_every_script),
+    ];
+    for (name, case) in cases {
+        eprintln!("case: {name}");
+        case();
+    }
 }

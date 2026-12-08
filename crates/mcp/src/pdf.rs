@@ -2806,7 +2806,9 @@ fn field_json(f: &forms::FormField) -> Value {
         forms::Kind::Combo { .. } => "choice",
         forms::Kind::List { multi: true } => "list (several)",
         forms::Kind::List { .. } => "list",
-        forms::Kind::Other => "other",
+        forms::Kind::PushButton => "button",
+        forms::Kind::Signature => "signature",
+        forms::Kind::Unknown => "other",
     };
     let value = match &f.value {
         forms::Value::Text(t) => json!(t),
@@ -2859,7 +2861,7 @@ fn field_value(f: &forms::FormField, v: &Value) -> Result<forms::Value, String> 
             }
             forms::Value::Choice(list)
         }
-        forms::Kind::Other => return Err(format!("{} is a button or a signature field: it isn't filled", f.name)),
+        forms::Kind::PushButton | forms::Kind::Signature | forms::Kind::Unknown => return Err(format!("{} is a button or a signature field: it isn't filled", f.name)),
     })
 }
 

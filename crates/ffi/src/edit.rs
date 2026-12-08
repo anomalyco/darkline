@@ -410,6 +410,12 @@ impl Session {
                 let all = self.fields();
                 values.iter().filter_map(|(f, _)| all.iter().find(|x| x.field == *f)).flat_map(|f| f.widgets.iter().filter_map(|w| w.page.map(|p| dirty(p, w.rect)))).collect()
             }
+            Op::UpdateForm { changes, .. } => {
+                let all = self.fields();
+                changes.iter().filter_map(|c| all.iter().find(|x| x.field == c.field)).flat_map(|f| f.widgets.iter().filter_map(|w| w.page.map(|p| dirty(p, w.rect)))).collect()
+            }
+            // Scripts aren't drawn.
+            Op::StripScripts => Vec::new(),
             // Authored fields: their boxes (a radio group's on its buttons' pages).
             Op::AddFields { specs } => specs
                 .iter()

@@ -152,6 +152,12 @@ pub enum Op {
     CloseUp { page: usize, lines: Vec<[f64; 4]>, by: f64, leading: f64 },
     /// Fill form fields (see [`super::forms`]).
     SetFields { values: Vec<(Ref, super::forms::Value)> },
+    /// Change form fields as one edit: values, formatted appearances, visibility, flags, colours,
+    /// size, captions and choices (see [`super::forms::FieldChange`]).
+    UpdateForm { changes: Vec<super::forms::FieldChange>, clear_need_appearances: bool },
+    /// Remove the document's scripts: `/Names /JavaScript`, JavaScript actions (open, additional
+    /// and annotation), the calculation order and the XFA form.
+    StripScripts,
     /// Add form fields (see [`super::form_author`]).
     AddFields { specs: Vec<super::form_author::FieldSpec> },
     /// Change a form field's name, label, box, flags, choices or look.
@@ -220,6 +226,7 @@ impl Op {
             Op::SetPages { .. } => Some("removing pages"),
             Op::DeleteAnnots { .. } | Op::DeleteLinks { .. } => Some("removing annotations"),
             Op::DeleteFields { .. } => Some("removing form fields"),
+            Op::StripScripts => Some("removing document scripts"),
             Op::FlattenForm { .. } => Some("flattening form fields"),
             Op::DeleteLayer { .. } => Some("removing layers"),
             Op::RemoveAttachment { .. } => Some("removing attachments"),
@@ -279,6 +286,8 @@ impl Op {
             Op::EditLink { page, annot, spec } => super::links::edit(d, *page, *annot, spec).map(|_| OpResult::None),
             Op::DeleteLinks { items } => super::links::delete(d, items).map(|_| OpResult::None),
             Op::SetFields { values } => super::forms::set(d, values).map(|_| OpResult::None),
+            Op::UpdateForm { changes, clear_need_appearances } => super::forms::update_form(d, changes, *clear_need_appearances).map(|_| OpResult::None),
+            Op::StripScripts => super::forms::strip_scripts(d).map(|_| OpResult::None),
             Op::AddFields { specs } => super::form_author::add_fields(d, specs).map(OpResult::Refs),
             Op::EditField { name, patch } => super::form_author::edit_field(d, name, patch).map(|_| OpResult::None),
             Op::AddFieldWidget { name, page, rect, look } => super::form_author::add_widget(d, name, *page, *rect, look.as_ref()).map(OpResult::Annot),
