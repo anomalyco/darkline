@@ -614,7 +614,8 @@ pub fn list(d: &EditDoc, page: usize) -> Result<Vec<PageAnnot>> {
         let Obj::Ref(r) = o else { continue };
         let Some(a) = d.get_dict(r) else { continue };
         let st = a.name(b"Subtype").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
-        if st == "Popup" {
+        // Media has its own surface: a poster must never be offered as editable markup.
+        if st == "Popup" || reader_core::media::is_media_subtype(&st) {
             continue;
         }
         let Some(rect) = a.get(b"Rect").and_then(|x| rect_of(d, x)) else { continue };

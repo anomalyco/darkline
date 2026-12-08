@@ -1017,7 +1017,9 @@ pub unsafe extern "C" fn reader_edit_annots(edit: *const ReaderEdit, page: u32, 
     call(|| unsafe {
         let (list, sigs) = session(edit, std::ptr::null_mut(), |s| {
             let page = s.page(page)?;
-            let list = annots::list(&s.doc, page)?;
+            // Media annotations (Screen, RichMedia, Movie, Sound, 3D) are not markup: they never
+            // reach the apps' annotation list, so READER_MARKUP_OTHER never describes one.
+            let list: Vec<_> = annots::list(&s.doc, page)?.into_iter().filter(|a| !reader_core::media::is_media_subtype(&a.subtype)).collect();
             let sigs: Vec<Ref> = list.iter().filter(|a| our_signature(&s.doc, a)).map(|a| a.annot).collect();
             // Stamps placed here, with their words.
             let stamps: Vec<(Ref, String)> = list

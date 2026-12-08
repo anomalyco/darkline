@@ -673,13 +673,16 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     let links: Vec<(Rect, Link)> = doc
         .links(page)
         .into_iter()
-        .map(|l| {
+        .filter_map(|l| {
             let [x0, y0, x1, y1] = l.rect;
             let r = turn.rect(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)));
-            (r, match l.target {
+            // A media link has no export destination: there is nothing to link to.
+            let link = match l.target {
                 LinkTarget::Uri(u) => Link::Uri(u),
                 LinkTarget::Page { page, top } => Link::Page(page, top),
-            })
+                LinkTarget::Media(_) => return None,
+            };
+            Some((r, link))
         })
         .collect();
 

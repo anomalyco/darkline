@@ -87,6 +87,9 @@ pub enum LinkTarget {
     Page { page: usize, top: Option<f32> },
     /// The URI as the file gives it (callers decide what they open).
     Uri(String),
+    /// A media action on a link (a rendition, RichMediaExecute, movie or sound action): data,
+    /// never executed by the core.
+    Media(Box<crate::media::MediaAction>),
 }
 
 impl OutlineItem {

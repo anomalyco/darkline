@@ -93,7 +93,9 @@ pub(crate) fn read(pdf: &Pdf, pages: std::sync::Arc<HashMap<ObjRef, usize>>) -> 
 pub(crate) fn has_markup(pdf: &Pdf, page: usize) -> bool {
     let Some(p) = pdf.pages().get(page) else { return false };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return false };
-    annots.iter::<Dict<'_>>().take(MAX_ITEMS).any(|a| a.get::<Name<'_>>(b"Subtype").is_some_and(|s| !matches!(s.as_str(), "Link" | "Widget" | "Popup")))
+    annots.iter::<Dict<'_>>().take(MAX_ITEMS).any(|a| {
+        a.get::<Name<'_>>(b"Subtype").is_some_and(|s| !matches!(s.as_str(), "Link" | "Widget" | "Popup") && !crate::media::is_media_subtype(s.as_str()))
+    })
 }
 
 /// Page `page`'s annotations a click could pick, bottom to top, in page space.
@@ -125,7 +127,7 @@ pub(crate) fn annots(pdf: &Pdf, page: usize) -> Vec<PageAnnot> {
         let reply_to = a.get_ref(b"IRT").and_then(|r| places.get(&r).copied()).filter(|&i| i != index);
         // Hidden (annotation flag 2) draws nothing and takes no clicks; a reply is listed with what
         // it answers all the same (a review state is always hidden).
-        if matches!(subtype.as_str(), "Link" | "Widget" | "Popup") || (reply_to.is_none() && a.get::<i64>(b"F").is_some_and(|f| f & 2 != 0)) {
+        if matches!(subtype.as_str(), "Link" | "Widget" | "Popup") || crate::media::is_media_subtype(&subtype) || (reply_to.is_none() && a.get::<i64>(b"F").is_some_and(|f| f & 2 != 0)) {
             continue;
         }
         let Some(r) = a.get::<Array<'_>>(b"Rect").map(|r| r.iter::<f64>().collect::<Vec<_>>()).filter(|r| r.len() == 4) else { continue };
@@ -181,9 +183,16 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap
             continue;
         }
         let uri = a.get::<Dict<'_>>(b"A").filter(|act| act.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "URI")).and_then(|act| act.get::<PdfString<'_>>(b"URI")).map(|u| String::from_utf8_lossy(u.as_bytes()).into_owned());
-        let target = match (uri, destination(&ctx, &a)) {
-            (Some(u), _) => LinkTarget::Uri(u),
-            (None, Some((Some(page), top))) => LinkTarget::Page { page, top },
+        // A link can carry a media action (a rendition on a text link, the media9 button's
+        // RichMediaExecute behind a skipped script): a media target when it isn't navigation.
+        let owner = a.obj_id().map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
+        let media = crate::media::rendition::activation(pdf, &a, owner, &crate::media::rendition::Capabilities::default());
+        // A URI (or a destination) is what the reader shows; a media action that rides after it
+        // is reported only when the link has no navigation target of its own.
+        let target = match (uri, media, destination(&ctx, &a)) {
+            (Some(u), _, _) => LinkTarget::Uri(u),
+            (None, Some(action), _) => LinkTarget::Media(Box::new(action)),
+            (None, None, Some((Some(page), top))) => LinkTarget::Page { page, top },
             _ => continue,
         };
         let Some(r) = a.get::<Array<'_>>(b"Rect").map(|r| r.iter::<f64>().collect::<Vec<_>>()).filter(|r| r.len() == 4) else { continue };

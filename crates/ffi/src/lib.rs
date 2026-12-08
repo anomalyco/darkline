@@ -1219,16 +1219,18 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
         let mut strings = Vec::new();
         let items = found
             .iter()
-            .map(|l| {
+            .filter_map(|l| {
                 let [x0, y0, x1, y1] = l.rect;
                 let rect = ReaderRect { x0, y0, x1, y1 };
                 match &l.target {
-                    reader_core::LinkTarget::Page { page, top } => ReaderLink { rect, page: *page as i32, top: top.unwrap_or(f32::NAN), uri_offset: 0, uri_len: 0 },
+                    reader_core::LinkTarget::Page { page, top } => Some(ReaderLink { rect, page: *page as i32, top: top.unwrap_or(f32::NAN), uri_offset: 0, uri_len: 0 }),
                     reader_core::LinkTarget::Uri(u) => {
                         let off = strings.len() as u32;
                         strings.extend_from_slice(u.as_bytes());
-                        ReaderLink { rect, page: -1, top: f32::NAN, uri_offset: off, uri_len: u.len() as u32 }
+                        Some(ReaderLink { rect, page: -1, top: f32::NAN, uri_offset: off, uri_len: u.len() as u32 })
                     }
+                    // Media targets reach the apps through the media calls of ABI 38 (PR 6).
+                    reader_core::LinkTarget::Media(_) => None,
                 }
             })
             .collect();
