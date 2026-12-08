@@ -5,11 +5,12 @@
 //! No UI types and no clock: every method is a pure state transition, so the
 //! same calls drive the desktop app, the CLI and the mobile FFI.
 
+use crate::budget::Limits;
 use crate::camera::{Camera, Clipping, Projection};
 use crate::clip::CrossSection;
 use crate::lighting::{DirLight, LightingScheme, RenderMode, ResolvedLights};
 use crate::math::{Mat4, Vec3};
-use crate::scene::{Bounds, Node, Scene, Topology};
+use crate::scene::{Bounds, Node, Scene, TextureImage, Topology};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -258,6 +259,8 @@ pub struct Viewer3D {
     projection: Projection,
     clipping: Clipping,
     background: [f32; 3],
+    background_alpha: f32,
+    decoded_textures: Vec<Option<TextureImage>>,
     render_mode: RenderMode,
     lighting: LightingScheme,
     resolved: ResolvedLights,
@@ -287,6 +290,7 @@ impl Viewer3D {
             by_name.entry(node.name.clone()).or_default().push(i as u32);
         }
         let default_view = default.or_else(|| (!views.is_empty()).then_some(0));
+        let texture_count = scene.textures.len();
         let mut viewer = Self {
             scene,
             views,
@@ -299,6 +303,8 @@ impl Viewer3D {
             projection: Projection::default(),
             clipping: Clipping::Auto,
             background: [1.0, 1.0, 1.0],
+            background_alpha: 1.0,
+            decoded_textures: vec![None; texture_count],
             render_mode: RenderMode::default(),
             lighting: LightingScheme::Artwork,
             resolved: LightingScheme::Artwork.resolve(),
@@ -350,6 +356,36 @@ impl Viewer3D {
     /// The current background colour.
     pub fn background(&self) -> [f32; 3] {
         self.background
+    }
+
+    /// The background's alpha: 1 for paper, 0 for a transparent poster.
+    pub fn background_alpha(&self) -> f32 {
+        self.background_alpha
+    }
+
+    /// Set the background alpha, clamped to 0..1.
+    pub fn set_background_alpha(&mut self, alpha: f32) {
+        if alpha.is_finite() {
+            self.background_alpha = alpha.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Decode one texture once. A failed image stays failed, so it is not
+    /// retried on every draw; the material still renders with its diffuse colour.
+    pub fn decode_texture(&mut self, index: u32) {
+        let Some(slot) = self.decoded_textures.get_mut(index as usize) else {
+            return;
+        };
+        if slot.is_none()
+            && let Some(texture) = self.scene.textures.get(index as usize)
+        {
+            *slot = texture.decode_rgba8(&Limits::DESKTOP).ok();
+        }
+    }
+
+    /// A decoded texture, if it was decoded successfully.
+    pub fn texture_image(&self, index: u32) -> Option<&TextureImage> {
+        self.decoded_textures.get(index as usize)?.as_ref()
     }
 
     /// The viewport size in pixels.
@@ -679,6 +715,7 @@ impl Viewer3D {
             self.reset_nodes();
             self.cross_sections.clear();
             self.background = [1.0, 1.0, 1.0];
+            self.background_alpha = 1.0;
             self.render_mode = RenderMode::default();
             self.lighting = LightingScheme::Artwork;
             self.resolved = self.lighting.resolve();

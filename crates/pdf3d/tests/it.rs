@@ -260,7 +260,9 @@ fn shading_modifier(name: &str, chain_index: u32, shader: &str) -> Vec<u8> {
 fn shader(name: &str, material: &str, texture: Option<&str>) -> Vec<u8> {
     let mut data = Vec::new();
     data.extend_from_slice(&str_bytes(name));
-    data.extend_from_slice(&1u32.to_le_bytes());
+    // Real exporters commonly write ShadingAttributes = 0 for the default
+    // lit material; lighting comes from ISO 32000 /LS at display time.
+    data.extend_from_slice(&0u32.to_le_bytes());
     data.extend_from_slice(&0.5f32.to_le_bytes());
     data.extend_from_slice(&0u32.to_le_bytes());
     data.extend_from_slice(&0x604u32.to_le_bytes());
@@ -1021,6 +1023,7 @@ fn uncompressed_cube_decodes() {
     let mat = &scene.materials[0];
     assert_eq!(mat.name, "CubeMat");
     assert_eq!(mat.texture, Some(0));
+    assert!(!mat.unlit, "ShadingAttributes = 0 is a lit default");
     assert!(mat.shininess > 0.0);
     assert_eq!(scene.textures[0].width, 2);
     let image = scene.textures[0]
@@ -1688,4 +1691,1252 @@ fn quaternion_from_matrix_and_inverse() {
             approx(id.get(r, c), if r == c { 1.0 } else { 0.0 }, 1e-9);
         }
     }
+}
+
+// --- PRC synthetic fixtures ------------------------------------------------
+
+use reader_3d::prc::decode_prc;
+use reader_3d::raster::{PixelFormat, rasterize, rasterize_rgba};
+
+struct PrcBits {
+    data: Vec<u8>,
+    bit: usize,
+}
+
+impl PrcBits {
+    fn new() -> Self {
+        Self {
+            data: Vec::new(),
+            bit: 0,
+        }
+    }
+
+    fn put(&mut self, value: bool) {
+        if self.bit.is_multiple_of(8) {
+            self.data.push(0);
+        }
+        if value {
+            let byte = self.data.len() - 1;
+            self.data[byte] |= 0x80 >> (self.bit % 8);
+        }
+        self.bit += 1;
+    }
+
+    fn bits(&mut self, value: u32, count: u32) {
+        for i in (0..count).rev() {
+            self.put((value >> i) & 1 != 0);
+        }
+    }
+
+    fn u32(&mut self, value: u32) {
+        let mut left = value;
+        loop {
+            if left == 0 {
+                self.put(false);
+                return;
+            }
+            self.put(true);
+            self.bits(left & 0xFF, 8);
+            left >>= 8;
+        }
+    }
+
+    fn i32(&mut self, value: i32) {
+        self.u32(value as u32);
+    }
+
+    fn f32(&mut self, value: f32) {
+        let bits = value.to_bits();
+        for i in 0..4 {
+            self.bits((bits >> (8 * i)) & 0xFF, 8);
+        }
+    }
+
+    fn string(&mut self, value: &str) {
+        if value.is_empty() {
+            self.put(false);
+            return;
+        }
+        self.put(true);
+        self.u32(value.len() as u32);
+        for byte in value.as_bytes() {
+            self.bits(u32::from(*byte), 8);
+        }
+    }
+
+    fn double(&mut self, value: f64) {
+        if value == 0.0 {
+            self.bits(0b01, 2);
+            return;
+        }
+        if value == 1.0 {
+            self.bits(0b0000, 4);
+            self.put(false);
+            return;
+        }
+        let code = if value == 2.0 {
+            (0b11011, 5)
+        } else if value == 0.5 {
+            (0b1000, 4)
+        } else if value == -1.0 {
+            (0b10011, 5)
+        } else {
+            panic!("test fixture double");
+        };
+        self.bits(code.0, code.1);
+        self.put(value < 0.0);
+        self.put(false);
+    }
+
+    fn nan(&mut self) {
+        self.bits(0b001101000111010011000, 21);
+        self.put(false);
+        self.put(true);
+        self.bits(0, 4);
+        self.put(true);
+        self.bits(0, 8);
+        self.put(false);
+        self.bits(0, 3);
+    }
+
+    fn finish(self) -> Vec<u8> {
+        self.data
+    }
+}
+
+fn prc_base(b: &mut PrcBits, name: &str, referenceable: bool, ids: [u32; 3]) {
+    b.u32(0);
+    b.put(false);
+    b.string(name);
+    if referenceable {
+        b.u32(ids[0]);
+        b.u32(ids[1]);
+        b.u32(ids[2]);
+    }
+}
+
+fn prc_same_base(b: &mut PrcBits) {
+    b.u32(0);
+    b.put(true);
+}
+
+fn prc_graphics(b: &mut PrcBits, same: bool, style: u32) {
+    b.put(same);
+    if !same {
+        b.u32(0);
+        b.u32(style);
+        b.bits(1, 8);
+        b.bits(0, 8);
+    }
+}
+
+fn prc_globals_fixture() -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(0);
+    b.u32(303);
+    prc_base(&mut b, "globals", false, [0; 3]);
+    b.u32(0);
+    b.double(1.0);
+    b.double(1.0);
+    b.string("");
+    b.u32(0);
+    b.u32(1);
+    b.double(0.0);
+    b.double(0.0);
+    b.double(0.0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(1);
+    b.u32(702);
+    prc_base(&mut b, "mat", true, [0, 0, 1]);
+    b.u32(1);
+    b.u32(1);
+    b.u32(1);
+    b.u32(1);
+    b.double(1.0);
+    for _ in 0..4 {
+        b.double(1.0);
+    }
+    b.u32(0);
+    b.u32(1);
+    b.u32(701);
+    prc_base(&mut b, "style", true, [0, 0, 2]);
+    b.double(1.0);
+    b.put(false);
+    b.u32(0);
+    b.put(true);
+    b.u32(1);
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.finish()
+}
+
+fn prc_tree_fixture(part_count: u32) -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(304);
+    prc_base(&mut b, "tree", false, [0; 3]);
+    b.u32(part_count);
+    for index in 0..part_count {
+        b.u32(311);
+        prc_base(&mut b, "part", true, [0, 0, index + 10]);
+        prc_graphics(&mut b, false, 1);
+        for _ in 0..6 {
+            b.double(0.0);
+        }
+        b.u32(1);
+        b.u32(237);
+        prc_base(&mut b, "mesh", true, [0, 0, index + 20]);
+        prc_graphics(&mut b, true, 1);
+        b.u32(0);
+        b.u32(index + 1);
+        b.put(true);
+        b.u32(0);
+        b.u32(0);
+        b.u32(0);
+        b.u32(0);
+        b.u32(0);
+        b.u32(0);
+        b.u32(0);
+    }
+    b.u32(1);
+    b.u32(310);
+    prc_base(&mut b, "product", true, [0, 0, 30]);
+    prc_graphics(&mut b, true, 1);
+    b.u32(1);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.bits(0, 8);
+    b.put(false);
+    b.double(1.0);
+    b.bits(0, 8);
+    b.i32(0);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(302);
+    prc_same_base(&mut b);
+    b.u32(2);
+    b.u32(1);
+    b.u32(0);
+    b.put(false);
+    b.finish()
+}
+
+fn prc_tess_fixture(triangles: u32) -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(305);
+    prc_same_base(&mut b);
+    b.u32(1);
+    b.u32(172);
+    b.put(false);
+    let points = if triangles == 1 { 3 } else { 4 };
+    b.u32(points * 3);
+    for (x, y, z) in [
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+    ]
+    .into_iter()
+    .take(points as usize)
+    {
+        b.double(x);
+        b.double(y);
+        b.double(z);
+    }
+    b.put(true);
+    b.put(false);
+    b.put(true);
+    b.bits(0, 8);
+    b.double(1.0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(triangles * 3);
+    for index in 0..triangles * 3 {
+        b.u32(index * 3);
+    }
+    b.u32(1);
+    b.u32(174);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0x0002);
+    b.u32(0);
+    b.u32(1);
+    b.u32(triangles);
+    b.u32(0);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.finish()
+}
+
+fn prc_model_fixture(uuid: [u32; 4]) -> Vec<u8> {
+    prc_model_fixture_root(uuid, 1)
+}
+
+fn prc_model_fixture_root(uuid: [u32; 4], root_index: u32) -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(0);
+    b.u32(301);
+    prc_base(&mut b, "model", false, [0; 3]);
+    b.put(true);
+    b.double(1.0);
+    b.u32(1);
+    for word in uuid {
+        b.u32(word);
+    }
+    b.u32(root_index);
+    b.put(true);
+    b.u32(0);
+    b.u32(0);
+    b.finish()
+}
+
+fn prc_zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    if data.is_empty() {
+        out.extend_from_slice(&[0x01, 0x00, 0x00, 0xff, 0xff]);
+    } else {
+        let chunks: Vec<&[u8]> = data.chunks(65_535).collect();
+        for (index, chunk) in chunks.iter().enumerate() {
+            out.push(u8::from(index + 1 == chunks.len()));
+            let len = chunk.len() as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(chunk);
+        }
+    }
+    out.extend_from_slice(&adler32(data).to_be_bytes());
+    out
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let mut a = 1u32;
+    let mut b = 0u32;
+    for byte in data {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    (b << 16) | a
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn prc_file(globals: &[u8], tree: &[u8], tess: &[u8], model: &[u8]) -> Vec<u8> {
+    prc_file_encoded(
+        &prc_zlib_stored(globals),
+        &prc_zlib_stored(tree),
+        &prc_zlib_stored(tess),
+        &prc_zlib_stored(model),
+    )
+}
+
+fn prc_file_encoded(globals: &[u8], tree: &[u8], tess: &[u8], model: &[u8]) -> Vec<u8> {
+    let uuid = [1u32, 2, 3, 4];
+    let app = [0u32; 4];
+    let mut out = vec![0u8; 107];
+    out[0..3].copy_from_slice(b"PRC");
+    put_u32(&mut out, 3, 8137);
+    put_u32(&mut out, 7, 8137);
+    for (i, word) in uuid.iter().enumerate() {
+        put_u32(&mut out, 11 + i * 4, *word);
+    }
+    for (i, word) in app.iter().enumerate() {
+        put_u32(&mut out, 27 + i * 4, *word);
+    }
+    put_u32(&mut out, 43, 1);
+    for (i, word) in uuid.iter().enumerate() {
+        put_u32(&mut out, 47 + i * 4, *word);
+    }
+    put_u32(&mut out, 63, 0);
+    put_u32(&mut out, 67, 6);
+
+    let mut header = vec![0u8; 47];
+    header[0..3].copy_from_slice(b"PRC");
+    put_u32(&mut header, 3, 8137);
+    put_u32(&mut header, 7, 8137);
+    for (i, word) in uuid.iter().enumerate() {
+        put_u32(&mut header, 11 + i * 4, *word);
+    }
+    for (i, word) in app.iter().enumerate() {
+        put_u32(&mut header, 27 + i * 4, *word);
+    }
+    put_u32(&mut header, 43, 0);
+    out.extend_from_slice(&header);
+
+    let mut offsets = Vec::new();
+    offsets.push(107u32);
+    offsets.push(out.len() as u32);
+    out.extend_from_slice(globals);
+    offsets.push(out.len() as u32);
+    out.extend_from_slice(tree);
+    offsets.push(out.len() as u32);
+    out.extend_from_slice(tess);
+    offsets.push(out.len() as u32);
+    out.extend_from_slice(&prc_zlib_stored(&[]));
+    offsets.push(out.len() as u32);
+    out.extend_from_slice(&prc_zlib_stored(&[]));
+    let model_start = out.len() as u32;
+    out.extend_from_slice(model);
+    let model_end = out.len() as u32;
+
+    for (index, offset) in offsets.iter().enumerate() {
+        put_u32(&mut out, 71 + index * 4, *offset);
+    }
+    put_u32(&mut out, 95, model_start);
+    put_u32(&mut out, 99, model_end);
+    put_u32(&mut out, 103, 0);
+    out
+}
+
+fn prc_triangle_file() -> Vec<u8> {
+    prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_fixture(1),
+        &prc_tess_fixture(1),
+        &prc_model_fixture([1, 2, 3, 4]),
+    )
+}
+
+#[test]
+fn prc_synthetic_triangle_decodes_and_rasterises() {
+    let file = prc_triangle_file();
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("PRC triangle decodes");
+    assert_eq!(scene.triangle_count(), 1);
+    assert_eq!(scene.parts.len(), 1);
+    assert_eq!(scene.materials.len(), 1);
+    assert_eq!(scene.nodes.len(), 1);
+
+    let scene = std::sync::Arc::new(scene);
+    let mut viewer = Viewer3D::new(scene, Vec::new(), None);
+    let (rgba, stats) = rasterize_rgba(&mut viewer, 64, 64, None).expect("PRC raster");
+    assert!(stats.covered_pixels > 0, "PRC triangle covers pixels");
+    assert_eq!(stats.non_finite_depth, 0);
+    assert_eq!(rgba.len(), 64 * 64 * 4);
+}
+
+#[test]
+fn prc_dispatch_by_magic() {
+    let file = prc_triangle_file();
+    let scene = reader_3d::decode(&file, &Limits::TEST, None).expect("PRC dispatch");
+    assert_eq!(scene.triangle_count(), 1);
+    let cube = cube_file();
+    let scene = reader_3d::decode(&cube, &Limits::TEST, None).expect("U3D dispatch");
+    assert!(scene.triangle_count() > 0);
+}
+
+#[test]
+fn prc_formats_and_cancellation() {
+    let file = prc_triangle_file();
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("PRC");
+    let scene = std::sync::Arc::new(scene);
+    let mut viewer = Viewer3D::new(scene.clone(), Vec::new(), None);
+    let mut out = vec![0u8; 32 * 32 * 4];
+    let stats = rasterize(
+        &mut viewer,
+        32,
+        32,
+        PixelFormat::Rgbx8,
+        &mut out,
+        32 * 4,
+        None,
+    )
+    .expect("RGBX");
+    assert!(stats.covered_pixels > 0);
+    let stats = rasterize(
+        &mut viewer,
+        32,
+        32,
+        PixelFormat::Bgrx8,
+        &mut out,
+        32 * 4,
+        None,
+    )
+    .expect("BGRX");
+    assert!(stats.covered_pixels > 0);
+    let cancel = || true;
+    let result = rasterize_rgba(&mut viewer, 32, 32, Some(&cancel));
+    assert!(matches!(result, Err(reader_3d::Error::Cancelled)));
+}
+
+#[test]
+fn software_rasterizer_covers_modes_formats_and_background() {
+    let scene = std::sync::Arc::new(
+        decode_u3d(&cube_file(), &Limits::TEST, None).expect("cube for raster"),
+    );
+    let modes = [
+        RenderMode::Solid,
+        RenderMode::SolidWireframe,
+        RenderMode::Transparent,
+        RenderMode::TransparentWireframe,
+        RenderMode::BoundingBox,
+        RenderMode::TransparentBoundingBox,
+        RenderMode::TransparentBoundingBoxOutline,
+        RenderMode::Wireframe,
+        RenderMode::ShadedWireframe,
+        RenderMode::HiddenWireframe,
+        RenderMode::Vertices,
+        RenderMode::ShadedVertices,
+        RenderMode::Illustration,
+        RenderMode::SolidOutline,
+        RenderMode::ShadedIllustration,
+    ];
+    for mode in modes {
+        let mut viewer = Viewer3D::new(scene.clone(), Vec::new(), None);
+        viewer.set_render_mode(mode);
+        let (_, stats) = rasterize_rgba(&mut viewer, 96, 96, None)
+            .unwrap_or_else(|error| panic!("mode {mode:?}: {error}"));
+        assert_eq!(stats.non_finite_depth, 0, "mode {mode:?}");
+        assert!(stats.width == 96 && stats.height == 96);
+        if !matches!(mode, RenderMode::Vertices | RenderMode::ShadedVertices) {
+            assert!(stats.covered_pixels > 0, "mode {mode:?} covered nothing");
+        }
+    }
+
+    let mut viewer = Viewer3D::new(scene.clone(), Vec::new(), None);
+    let mut first = None;
+    for format in [PixelFormat::Rgba8, PixelFormat::Rgbx8, PixelFormat::Bgrx8] {
+        let mut out = vec![0u8; 96 * 96 * 4];
+        let stats =
+            rasterize(&mut viewer, 96, 96, format, &mut out, 96 * 4, None).expect("format render");
+        assert!(stats.covered_pixels > 0);
+        assert_ne!(stats.hash, 0);
+        if format == PixelFormat::Rgba8 {
+            let mut again = vec![0u8; 96 * 96 * 4];
+            let repeat = rasterize(&mut viewer, 96, 96, format, &mut again, 96 * 4, None)
+                .expect("repeat render");
+            assert_eq!(stats.hash, repeat.hash, "render is deterministic");
+            assert_eq!(out, again);
+            first = Some(stats.hash);
+        }
+    }
+    assert!(first.is_some());
+
+    let mut transparent = Viewer3D::new(scene.clone(), Vec::new(), None);
+    transparent.set_background_alpha(0.0);
+    let (rgba, _) = rasterize_rgba(&mut transparent, 48, 48, None).expect("transparent bg");
+    assert_eq!(rgba[3], 0, "background is transparent over paper");
+
+    let mut clipped = Viewer3D::new(scene.clone(), Vec::new(), None);
+    let (_, full) = rasterize_rgba(&mut clipped, 96, 96, None).expect("full");
+    clipped.set_cross_sections(vec![CrossSection::new(Vec3::new(0.5, 0.0, 0.0), Vec3::X)]);
+    let (_, cut) = rasterize_rgba(&mut clipped, 96, 96, None).expect("cut");
+    assert!(cut.covered_pixels > 0, "a cross section leaves geometry");
+    assert!(
+        cut.covered_pixels <= full.covered_pixels,
+        "a cross section never adds pixels"
+    );
+    clipped.set_cross_sections(vec![CrossSection::new(Vec3::new(-1.5, 0.0, 0.0), Vec3::X)]);
+    let (_, empty) = rasterize_rgba(&mut clipped, 96, 96, None).expect("empty cut");
+    assert_eq!(
+        empty.covered_pixels, 0,
+        "a section past the scene removes it"
+    );
+
+    let mut small = [0u8; 16];
+    assert!(rasterize(&mut clipped, 8, 8, PixelFormat::Rgba8, &mut small, 16, None).is_err());
+    assert!(rasterize_rgba(&mut clipped, 0, 8, None).is_err());
+    assert!(rasterize_rgba(&mut clipped, 4097, 1, None).is_err());
+}
+
+fn prc_product(
+    b: &mut PrcBits,
+    index: u32,
+    part: u32,
+    prototype: u32,
+    sons: &[u32],
+    translation: Option<f64>,
+) {
+    b.u32(310);
+    prc_base(b, "prod", true, [0, 0, 30 + index]);
+    prc_graphics(b, true, 1);
+    b.u32(part);
+    b.u32(prototype);
+    if prototype != 0 {
+        b.put(true);
+    }
+    b.u32(0);
+    b.u32(sons.len() as u32);
+    for son in sons {
+        b.u32(*son);
+    }
+    b.bits(0, 8);
+    b.put(false);
+    b.double(1.0);
+    b.bits(0, 8);
+    b.i32(0);
+    b.put(translation.is_some());
+    if let Some(x) = translation {
+        b.u32(207);
+        for i in 0..16 {
+            b.double(match i {
+                0 | 5 | 10 | 15 => 1.0,
+                12 => x,
+                _ => 0.0,
+            });
+        }
+    }
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+}
+
+fn prc_part(b: &mut PrcBits, index: u32, ri: u32, tess: u32) {
+    b.u32(311);
+    prc_base(b, "part", true, [0, 0, index + 10]);
+    prc_graphics(b, false, 1);
+    for _ in 0..6 {
+        b.double(0.0);
+    }
+    b.u32(1);
+    b.u32(ri);
+    prc_base(b, "mesh", true, [0, 0, index + 20]);
+    prc_graphics(b, true, 1);
+    b.u32(0);
+    b.u32(tess);
+    match ri {
+        232 => {
+            b.put(true);
+            b.u32(1);
+            b.u32(1);
+            b.put(true);
+        }
+        237 => b.put(true),
+        _ => {}
+    }
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+}
+
+fn prc_tree_from(
+    parts: &[(u32, u32)],
+    products: &[(u32, u32, &[u32], Option<f64>)],
+    root: u32,
+) -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(304);
+    prc_base(&mut b, "tree", false, [0; 3]);
+    b.u32(parts.len() as u32);
+    for (index, (ri, tess)) in parts.iter().enumerate() {
+        prc_part(&mut b, index as u32, *ri, *tess);
+    }
+    b.u32(products.len() as u32);
+    for (index, (part, prototype, sons, translation)) in products.iter().enumerate() {
+        prc_product(&mut b, index as u32, *part, *prototype, sons, *translation);
+    }
+    b.u32(302);
+    prc_same_base(&mut b);
+    b.u32(products.len() as u32 + 1);
+    b.u32(root);
+    b.u32(0);
+    b.put(false);
+    b.finish()
+}
+
+fn prc_tess_groups_fixture() -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(305);
+    prc_same_base(&mut b);
+    b.u32(1);
+    b.u32(172);
+    b.put(false);
+    b.u32(15);
+    for (x, y, z) in [
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (2.0, 0.0, 0.0),
+    ] {
+        b.double(x);
+        b.double(y);
+        b.double(z);
+    }
+    b.put(true);
+    b.put(false);
+    b.put(true);
+    b.bits(0, 8);
+    b.double(1.0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(8);
+    for value in [0, 3, 6, 9, 3, 6, 9, 12] {
+        b.u32(value);
+    }
+    b.u32(1);
+    b.u32(174);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0x0004 | 0x0008);
+    b.u32(0);
+    b.u32(4);
+    b.u32(1);
+    b.u32(4);
+    b.u32(1);
+    b.u32(4);
+    b.u32(0);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.finish()
+}
+
+fn prc_tess_wire_fixture() -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(305);
+    prc_same_base(&mut b);
+    b.u32(1);
+    b.u32(175);
+    b.put(false);
+    b.u32(12);
+    for (x, y, z) in [
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (0.0, 1.0, 0.0),
+    ] {
+        b.double(x);
+        b.double(y);
+        b.double(z);
+    }
+    b.u32(5);
+    b.u32(0x1000_0004);
+    for index in [0, 3, 6, 9] {
+        b.u32(index);
+    }
+    b.put(false);
+    b.u32(0);
+    b.finish()
+}
+
+fn prc_tess_compressed_fixture() -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(305);
+    prc_same_base(&mut b);
+    b.u32(1);
+    b.u32(173);
+    b.put(false);
+    b.put(true);
+    b.double(1.0);
+    for _ in 0..3 {
+        b.f32(0.0);
+    }
+    b.put(false);
+    b.u32(9);
+    for width in [1u32, 1, 1, 2, 1, 1, 1, 2, 1] {
+        b.bits(width, 6);
+    }
+    for (width, value) in [
+        (1, 0),
+        (1, 0),
+        (1, 0),
+        (2, 1),
+        (1, 0),
+        (1, 0),
+        (1, 0),
+        (2, 1),
+        (1, 0),
+    ] {
+        b.put(false);
+        if width > 1 {
+            b.bits(value, width - 1);
+        }
+    }
+    b.put(false);
+    b.u32(1);
+    b.bits(0, 2);
+    b.put(false);
+    b.u32(1);
+    b.bits(1, 6);
+    b.put(false);
+    b.u32(3);
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.u32(3);
+    for width in [1u32, 0, 0] {
+        b.bits(width, 6);
+    }
+    for _ in 0..3 {
+        b.put(false);
+    }
+    b.put(true);
+    b.put(false);
+    b.double(1.0);
+    b.bits(0, 8);
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.u32(0);
+    b.put(true);
+    b.put(false);
+    b.u32(0);
+    b.finish()
+}
+
+fn prc_tess_nan_fixture() -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(305);
+    prc_same_base(&mut b);
+    b.u32(1);
+    b.u32(172);
+    b.put(false);
+    b.u32(3);
+    b.nan();
+    b.double(0.0);
+    b.double(0.0);
+    b.put(true);
+    b.put(false);
+    b.put(true);
+    b.bits(0, 8);
+    b.double(1.0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(3);
+    for index in [0, 3, 6] {
+        b.u32(index);
+    }
+    b.u32(1);
+    b.u32(174);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0x0002);
+    b.u32(0);
+    b.u32(1);
+    b.u32(1);
+    b.u32(0);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.finish()
+}
+
+fn prc_tess_empty() -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(305);
+    prc_same_base(&mut b);
+    b.u32(0);
+    b.u32(0);
+    b.finish()
+}
+
+#[test]
+fn prc_fan_strip_and_wire_tessellations() {
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_from(&[(0x00ED, 1)], &[(1, 0, &[], None)], 1),
+        &prc_tess_groups_fixture(),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("fan and strip");
+    assert_eq!(scene.triangle_count(), 4);
+
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_from(&[(0x00EE, 1)], &[(1, 0, &[], None)], 1),
+        &prc_tess_wire_fixture(),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("wire");
+    assert_eq!(scene.line_indices.len() / 2, 4);
+}
+
+#[test]
+fn prc_compressed_tessellation_seed() {
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_from(&[(0x00ED, 1)], &[(1, 0, &[], None)], 1),
+        &prc_tess_compressed_fixture(),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("compressed tess");
+    assert_eq!(scene.triangle_count(), 1);
+    assert!(
+        scene
+            .vertices
+            .iter()
+            .all(|v| v.pos.iter().all(|n| n.is_finite()))
+    );
+}
+
+#[test]
+fn prc_hierarchy_and_transform() {
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_from(
+            &[(0x00ED, 1)],
+            &[(1, 0, &[], None), (0, 0, &[0], Some(2.0))],
+            2,
+        ),
+        &prc_tess_fixture(1),
+        &prc_model_fixture_root([1, 2, 3, 4], 2),
+    );
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("hierarchy");
+    assert_eq!(scene.nodes.len(), 2);
+    assert_eq!(scene.nodes[1].parent, Some(0));
+    assert_eq!(scene.nodes[1].world.translation_of().x, 2.0);
+}
+
+#[test]
+fn prc_brep_without_tessellation_warns() {
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_from(&[(232, 0)], &[(1, 0, &[], None)], 1),
+        &prc_tess_empty(),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("B-rep scene");
+    assert_eq!(scene.triangle_count(), 0);
+    assert!(
+        scene
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("B-rep"))
+    );
+}
+
+#[test]
+fn prc_nan_coordinate_is_clean_error() {
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_from(&[(0x00ED, 1)], &[(1, 0, &[], None)], 1),
+        &prc_tess_nan_fixture(),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    assert!(decode_prc(&file, &Limits::TEST, None).is_err());
+}
+
+fn prc_bomb_globals() -> Vec<u8> {
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+    use std::io::Write;
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&vec![0u8; 9 << 20]).expect("compress");
+    encoder.finish().expect("finish")
+}
+
+#[test]
+fn prc_adversarial_containers_are_errors() {
+    let brute = prc_file_encoded(
+        &prc_bomb_globals(),
+        &prc_zlib_stored(&prc_tree_fixture(1)),
+        &prc_zlib_stored(&prc_tess_fixture(1)),
+        &prc_zlib_stored(&prc_model_fixture([1, 2, 3, 4])),
+    );
+    assert!(matches!(
+        decode_prc(&brute, &Limits::TEST, None),
+        Err(reader_3d::Error::Limit(_))
+    ));
+
+    let limits = Limits {
+        max_inflated: 1 << 20,
+        max_inflate_ratio: 1,
+        ..Limits::TEST
+    };
+    assert!(matches!(
+        decode_prc(&brute, &limits, None),
+        Err(reader_3d::Error::Limit(_))
+    ));
+
+    let good = prc_triangle_file();
+    let mut bad = good.clone();
+    put_u32(&mut bad, 75, 0xFFFF_FFF0);
+    assert!(decode_prc(&bad, &Limits::TEST, None).is_err());
+
+    let mut bad = good.clone();
+    put_u32(&mut bad, 79, 120);
+    assert!(decode_prc(&bad, &Limits::TEST, None).is_err());
+
+    let mut bad = good.clone();
+    put_u32(&mut bad, 99, good.len() as u32 + 100);
+    assert!(decode_prc(&bad, &Limits::TEST, None).is_err());
+
+    assert!(decode_prc(&good[..30], &Limits::TEST, None).is_err());
+    assert!(decode_prc(&good[..80], &Limits::TEST, None).is_err());
+
+    let mut huge_tree = PrcBits::new();
+    huge_tree.u32(304);
+    prc_base(&mut huge_tree, "tree", false, [0; 3]);
+    huge_tree.u32(0xFFFF_FFFF);
+    let huge = prc_file(
+        &prc_globals_fixture(),
+        &huge_tree.finish(),
+        &prc_tess_fixture(1),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    assert!(matches!(
+        decode_prc(&huge, &Limits::TEST, None),
+        Err(reader_3d::Error::Limit(_))
+    ));
+}
+
+#[test]
+fn prc_prototype_cycle_is_rejected() {
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_from(&[], &[(0, 2, &[], None), (0, 1, &[], None)], 1),
+        &prc_tess_fixture(1),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    assert!(matches!(
+        decode_prc(&file, &Limits::TEST, None),
+        Err(reader_3d::Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn prc_prc_mesh_renders_in_wire_and_transparent() {
+    let file = prc_triangle_file();
+    let scene = std::sync::Arc::new(decode_prc(&file, &Limits::TEST, None).expect("PRC"));
+    for mode in [
+        RenderMode::Solid,
+        RenderMode::Wireframe,
+        RenderMode::SolidWireframe,
+        RenderMode::Transparent,
+        RenderMode::BoundingBox,
+        RenderMode::Illustration,
+        RenderMode::HiddenWireframe,
+    ] {
+        let mut viewer = Viewer3D::new(scene.clone(), Vec::new(), None);
+        viewer.set_render_mode(mode);
+        let (_, stats) = rasterize_rgba(&mut viewer, 64, 64, None).expect("PRC mode");
+        assert_eq!(stats.non_finite_depth, 0);
+        assert!(stats.covered_pixels > 0, "mode {mode:?}");
+    }
+}
+
+fn prc_part_with_view(b: &mut PrcBits, index: u32) {
+    b.u32(311);
+    prc_base(b, "part", true, [0, 0, index + 10]);
+    prc_graphics(b, false, 1);
+    for _ in 0..6 {
+        b.double(0.0);
+    }
+    b.u32(1);
+    b.u32(237);
+    prc_base(b, "mesh", true, [0, 0, index + 20]);
+    prc_graphics(b, true, 1);
+    b.u32(0);
+    b.u32(1);
+    b.put(true);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(1);
+    b.u32(501);
+    prc_base(b, "view", true, [0, 0, 90]);
+    prc_graphics(b, true, 1);
+    b.u32(0);
+    b.u32(86);
+    b.put(false);
+    b.u32(0);
+    b.u32(207);
+    for i in 0..16 {
+        b.double(if i == 0 || i == 5 || i == 10 || i == 15 {
+            1.0
+        } else {
+            0.0
+        });
+    }
+    b.put(false);
+    for _ in 0..12 {
+        b.double(0.0);
+    }
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(0);
+}
+
+#[test]
+fn prc_embedded_view_is_consumed() {
+    let mut tree = PrcBits::new();
+    tree.u32(304);
+    prc_base(&mut tree, "tree", false, [0; 3]);
+    tree.u32(1);
+    prc_part_with_view(&mut tree, 0);
+    tree.u32(1);
+    prc_product(&mut tree, 0, 1, 0, &[], None);
+    tree.u32(302);
+    prc_same_base(&mut tree);
+    tree.u32(2);
+    tree.u32(1);
+    tree.u32(0);
+    tree.put(false);
+    let file = prc_file(
+        &prc_globals_fixture(),
+        &tree.finish(),
+        &prc_tess_fixture(1),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("embedded view");
+    assert_eq!(scene.triangle_count(), 1);
+}
+
+fn prc_globals_epix_like() -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(0);
+    b.u32(303);
+    b.u32(1);
+    b.u32(201);
+    b.put(false);
+    b.string("__PRC_RESERVED_ATTRIBUTE_PRCInternalVersion");
+    b.u32(1);
+    b.put(false);
+    b.string("");
+    b.u32(1);
+    b.i32(8137);
+    b.put(true);
+    b.u32(0);
+    b.double(1.0);
+    b.double(1.0);
+    b.string("");
+    b.u32(0);
+    b.u32(1);
+    b.double(0.0);
+    b.double(0.0);
+    b.double(0.0);
+    b.u32(0);
+    b.u32(0);
+    b.u32(1);
+    b.u32(702);
+    prc_base(&mut b, "mat", true, [0, 0, 1]);
+    b.u32(1);
+    b.u32(1);
+    b.u32(1);
+    b.u32(1);
+    b.double(1.0);
+    for _ in 0..4 {
+        b.double(1.0);
+    }
+    b.u32(0);
+    b.u32(1);
+    b.u32(701);
+    prc_base(&mut b, "style", true, [0, 0, 2]);
+    b.double(1.0);
+    b.put(false);
+    b.u32(0);
+    b.put(true);
+    b.u32(1);
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.put(false);
+    b.u32(0);
+    b.u32(1);
+    b.u32(240);
+    prc_base(&mut b, "cs", true, [0, 0, 3]);
+    prc_graphics(&mut b, true, 1);
+    b.u32(0);
+    b.u32(0);
+    b.u32(207);
+    for i in 0..16 {
+        b.double(if i == 0 || i == 5 || i == 10 || i == 15 {
+            1.0
+        } else {
+            0.0
+        });
+    }
+    b.u32(0);
+    b.u32(0);
+    b.finish()
+}
+
+#[test]
+fn prc_epix_like_globals_attribute_and_coordinate_system() {
+    let file = prc_file(
+        &prc_globals_epix_like(),
+        &prc_tree_from(&[(0x00ED, 1)], &[(1, 0, &[], None)], 1),
+        &prc_tess_fixture(1),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let scene = decode_prc(&file, &Limits::TEST, None).expect("epix-like globals");
+    assert_eq!(scene.triangle_count(), 1);
+}
+
+#[test]
+fn camera_screen_right_is_physical_right() {
+    let cam = Camera::from_pose(
+        Vec3::new(0.0, 0.0, 5.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        Projection::fit_default(),
+    );
+    let c2w = cam.to_c2w();
+    approx(c2w[0], 1.0, 1e-9);
+    approx(c2w[1], 0.0, 1e-9);
+    approx(c2w[2], 0.0, 1e-9);
+    let (_, right_ray) = cam.ray(600.0, 300.0, 800.0, 600.0);
+    assert!(
+        right_ray.x > 0.0,
+        "screen right must be world +X for eye +Z"
+    );
+
+    let bounds = Bounds::from_aabb(Aabb::new(
+        Vec3::new(-1.0, -1.0, -1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+    ));
+    let fitted = Camera::fit(&bounds, Projection::fit_default());
+    let physical = fitted.forward().cross(fitted.up());
+    let right = Vec3::new(fitted.to_c2w()[0], fitted.to_c2w()[1], fitted.to_c2w()[2]);
+    assert!(
+        right.dot(physical) > 0.99,
+        "fitted camera right must be forward x up"
+    );
+    assert!(fitted.mirror_x);
+}
+
+#[test]
+fn lit_cube_has_more_than_one_shade() {
+    let scene = std::sync::Arc::new(decode_u3d(&cube_file(), &Limits::TEST, None).expect("cube"));
+    let mut viewer = Viewer3D::new(scene, Vec::new(), None);
+    let (rgba, stats) = rasterize_rgba(&mut viewer, 96, 96, None).expect("cube raster");
+    assert!(stats.covered_pixels > 0);
+    let mut shades = std::collections::HashSet::new();
+    for pixel in rgba.as_chunks::<4>().0 {
+        if pixel[3] != 0 {
+            shades.insert((pixel[0], pixel[1], pixel[2]));
+        }
+    }
+    assert!(
+        shades.len() > 3,
+        "a lit cube must show face-to-face shading"
+    );
 }

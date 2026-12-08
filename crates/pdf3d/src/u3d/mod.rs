@@ -759,7 +759,10 @@ fn build_material(
     };
     if let Some(shader) = shader {
         material.name = shader.name.clone();
-        material.unlit = shader.attrs & 1 == 0;
+        // Exporters (IDTF, Innerscene) commonly write ShadingAttributes = 0 for
+        // their default lit material. ISO 32000 /LS is what decides lighting at
+        // display time; only /LS /None is unlit (the rasteriser applies that).
+        material.unlit = false;
         if let Some(&mi) = decls.material_index.get(&shader.material)
             && let Some(raw) = decls.materials.get(mi)
         {

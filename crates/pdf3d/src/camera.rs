@@ -237,7 +237,7 @@ impl Camera {
             orientation: Quat::from_mat3(Mat3::from_cols(r, u, f)).unwrap_or(Quat::IDENTITY),
             projection: projection.sanitized(),
             clipping: Clipping::Auto,
-            mirror_x: false,
+            mirror_x: true,
             up_hint,
             near: 0.01,
             far: 1000.0,
@@ -257,6 +257,13 @@ impl Camera {
     /// Up (the camera's +Y).
     pub fn up(&self) -> Vec3 {
         self.orientation.rotate_vec3(Vec3::Y)
+    }
+
+    /// The world direction of screen right (camera +X, mirrored when the
+    /// projection flips x).
+    pub fn screen_right(&self) -> Vec3 {
+        let right = self.right();
+        if self.mirror_x { -right } else { right }
     }
 
     /// The eye.
@@ -314,7 +321,11 @@ impl Camera {
                 (radius * 4.0).max(1e-3)
             }
         };
-        self.mirror_x = false;
+        // The fitted basis is a proper rotation (right = up x forward); the
+        // projection flips x so screen-right is forward x up, the physical
+        // right of a right-handed world. Leaving this false is what made a
+        // model seen from behind read mirrored.
+        self.mirror_x = true;
     }
 
     /// Orbit by a yaw about [`Self::up_hint`] and a pitch about the camera's
@@ -349,7 +360,8 @@ impl Camera {
         if !world_per_px.is_finite() {
             return;
         }
-        self.target += self.right() * (-dx_px * world_per_px) + self.up() * (dy_px * world_per_px);
+        self.target +=
+            self.screen_right() * (-dx_px * world_per_px) + self.up() * (dy_px * world_per_px);
     }
 
     /// Dolly: `factor > 1` moves closer. Multiplicative, never additive.
@@ -481,7 +493,10 @@ impl Camera {
         match self.projection {
             Projection::Perspective { .. } => {
                 let t = (self.projection.fov_y_deg(aspect).to_radians() * 0.5).tan();
-                let xc = (2.0 * px / width - 1.0) * aspect * t;
+                let mut xc = (2.0 * px / width - 1.0) * aspect * t;
+                if self.mirror_x {
+                    xc = -xc;
+                }
                 let yc = (1.0 - 2.0 * py / height) * t;
                 let dir = self
                     .orientation
@@ -496,9 +511,12 @@ impl Camera {
                     1.0
                 };
                 let half_h = 1.0 / scale;
-                let xc = (2.0 * px / width - 1.0) * aspect * half_h;
+                let mut xc = (2.0 * px / width - 1.0) * aspect * half_h;
+                if self.mirror_x {
+                    xc = -xc;
+                }
                 let yc = (1.0 - 2.0 * py / height) * half_h;
-                let origin = origin + self.right() * xc + self.up() * yc;
+                let origin = origin + self.screen_right() * xc + self.up() * yc;
                 (origin, self.forward())
             }
         }
