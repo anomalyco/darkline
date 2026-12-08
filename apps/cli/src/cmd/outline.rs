@@ -101,6 +101,15 @@ pub struct Bookmark {
     /// Shown with its children open.
     #[serde(default)]
     pub open: bool,
+    /// `/F` bit 2: set in bold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    /// `/F` bit 1: set in italics.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    /// `/C`: `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// The entry's object in the file (`set` keeps its target and style by it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<u32>,
@@ -121,8 +130,35 @@ pub struct BookmarksDoc {
     entries: Vec<Bookmark>,
 }
 
+fn hex(c: [f64; 3]) -> String {
+    let v = c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+    format!("#{:02x}{:02x}{:02x}", v[0], v[1], v[2])
+}
+
+fn color_of(s: &str) -> Result<[f64; 3], Fail> {
+    let named = match s.to_ascii_lowercase().as_str() {
+        "black" => Some([0.0, 0.0, 0.0]),
+        "white" => Some([1.0, 1.0, 1.0]),
+        "gray" | "grey" => Some([0.5, 0.5, 0.5]),
+        "red" => Some([1.0, 0.0, 0.0]),
+        "green" => Some([0.0, 0.6, 0.0]),
+        "blue" => Some([0.0, 0.0, 1.0]),
+        _ => None,
+    };
+    if let Some(c) = named {
+        return Ok(c);
+    }
+    if let Some(h) = s.strip_prefix('#')
+        && h.len() == 6
+    {
+        let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).map(|v| v as f64 / 255.0).map_err(|_| Fail::usage(format!("--color `{s}` is not #rrggbb")));
+        return Ok([c(0)?, c(2)?, c(4)?]);
+    }
+    Err(Fail::usage(format!("`{s}` is not #rrggbb or a colour name")))
+}
+
 fn bookmark(e: &Entry) -> Bookmark {
-    let mut b = Bookmark { title: e.title.clone(), open: e.open, id: e.id.filter(|r| r.src == 0 && !r.is_new()).map(|r| r.num), children: e.children.iter().map(bookmark).collect(), ..Default::default() };
+    let mut b = Bookmark { title: e.title.clone(), open: e.open, bold: e.bold(), italic: e.italic(), color: e.color().map(hex), id: e.id.filter(|r| r.src == 0 && !r.is_new()).map(|r| r.num), children: e.children.iter().map(bookmark).collect(), ..Default::default() };
     match &e.target {
         Target::None => {}
         Target::Page(v) => {
@@ -175,7 +211,10 @@ fn entry(b: &Bookmark, orig: &HashMap<u32, &Entry>, pages: usize) -> Result<Entr
         }
     };
     let children = b.children.iter().map(|c| entry(c, orig, pages)).collect::<Result<_, _>>()?;
-    Ok(Entry { title: b.title.clone(), target, open: b.open, children, style: was.map(|w| w.style.clone()).unwrap_or_default(), id: None })
+    let mut e = Entry { title: b.title.clone(), target, open: b.open, children, style: was.map(|w| w.style.clone()).unwrap_or_default(), id: None };
+    let color = b.color.as_deref().map(color_of).transpose()?;
+    e.set_style(Some(b.bold), Some(b.italic), color);
+    Ok(e)
 }
 
 fn read_tree(from: &str) -> Result<Vec<Bookmark>, Fail> {

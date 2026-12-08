@@ -65,6 +65,9 @@ struct Page {
     /// Fraction of the page covered by images (0..1).
     #[serde(skip_serializing_if = "Option::is_none")]
     image_coverage: Option<f32>,
+    /// `/Tabs`: `row`, `column` or `structure`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tabs: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -139,6 +142,7 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
             chars: None,
             images: None,
             image_coverage: None,
+            tabs: facts.as_ref().and_then(|f| f.tabs.clone()),
         };
         if !a.no_analysis {
             let an = doc.analyze(p)?;

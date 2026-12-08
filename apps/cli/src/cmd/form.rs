@@ -8,7 +8,8 @@ use crate::input::parse_pages;
 use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::Op;
-use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, RadioOption, WidgetLook};
+use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, RadioOption, TabOrder, WidgetLook};
+use reader_ops::edit::{FontSpec, StandardFont};
 use reader_ops::edit::forms;
 use serde_json::json;
 use std::collections::HashSet;
@@ -31,6 +32,10 @@ pub enum FormAction {
     Delete(DeleteArgs),
     /// Bake field appearances into the page content and remove the fields.
     Flatten(FlattenArgs),
+    /// Add another widget for a field (another page's copy of it).
+    AddWidget(AddWidgetArgs),
+    /// Set the order Tab moves through pages' fields (/Tabs).
+    TabOrder(TabOrderArgs),
 }
 
 pub fn form(a: &FormArgs, g: &Global) -> Result<(), Fail> {
@@ -40,6 +45,8 @@ pub fn form(a: &FormArgs, g: &Global) -> Result<(), Fail> {
         FormAction::Edit(x) => edit(x, g),
         FormAction::Delete(x) => delete(x, g),
         FormAction::Flatten(x) => flatten(x, g),
+        FormAction::AddWidget(x) => add_widget(x, g),
+        FormAction::TabOrder(x) => tab_order(x, g),
     }
 }
 
@@ -155,6 +162,16 @@ pub struct AddArgs {
     /// A push button's caption.
     #[arg(long)]
     pub caption: Option<String>,
+    /// The text's font: a standard font's name (Helvetica, Times-Roman, Courier-Bold...) or a
+    /// system family.
+    #[arg(long)]
+    pub font: Option<String>,
+    /// A TTF, OTF or collection to embed (subsetted) for the text instead.
+    #[arg(long, value_name = "PATH")]
+    pub font_file: Option<String>,
+    /// The face's index in a collection (0 is the first).
+    #[arg(long, default_value_t = 0)]
+    pub font_index: u32,
 }
 
 fn box_of(s: &str) -> Result<[f64; 4], Fail> {
@@ -207,8 +224,26 @@ fn colour(s: &str) -> Result<Option<[f64; 3]>, Fail> {
     }
 }
 
+/// A field text font from its flags: a file to embed, or a standard font's name or a system
+/// family's; none leaves it Helvetica.
+fn font_spec(font: &Option<String>, file: &Option<String>, index: u32) -> Result<Option<FontSpec>, Fail> {
+    if let Some(path) = file {
+        crate::confine::read(path)?;
+        let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+        if bytes.is_empty() {
+            return Err(Fail::usage(format!("{path} is empty")));
+        }
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(FontSpec::Embedded { bytes: std::sync::Arc::new(bytes), index, name }));
+    }
+    Ok(font.as_ref().filter(|f| !f.is_empty()).map(|f| match StandardFont::from_name(f) {
+        Some(s) => FontSpec::Standard(s),
+        None => FontSpec::System(f.clone()),
+    }))
+}
+
 fn look_of(a: &AddArgs) -> Result<WidgetLook, Fail> {
-    let mut l = WidgetLook { border_width: a.border_width, font_size: a.font_size, align: a.align.value(), ..Default::default() };
+    let mut l = WidgetLook { border_width: a.border_width, font_size: a.font_size, align: a.align.value(), font: font_spec(&a.font, &a.font_file, a.font_index)?, ..Default::default() };
     if let Some(c) = &a.color {
         l.text_color = colour(c)?.ok_or_else(|| Fail::usage("--color can't be none"))?;
     }
@@ -538,5 +573,103 @@ fn flatten(a: &FlattenArgs, g: &Global) -> Result<(), Fail> {
             _ => 0,
         };
         Ok((Default::default(), json!({"flattened": n, "pages": pages.iter().map(|p| p + 1).collect::<Vec<_>>()}), vec![]))
+    })
+}
+
+#[derive(Args, Debug)]
+pub struct AddWidgetArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The field it shows.
+    #[arg(long)]
+    pub name: String,
+    /// The page the new widget is on (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// Its box, page points from the displayed top-left: x,y,w,h.
+    #[arg(long = "box", value_name = "X,Y,W,H", required = true, allow_hyphen_values = true)]
+    pub rect: String,
+    /// Its text colour: #rrggbb, r,g,b (0..1), or a colour name.
+    #[arg(long)]
+    pub color: Option<String>,
+    /// Its background colour, or `none`.
+    #[arg(long)]
+    pub bg: Option<String>,
+    /// Its border colour, or `none`.
+    #[arg(long)]
+    pub border: Option<String>,
+    /// Its border width in points.
+    #[arg(long)]
+    pub border_width: Option<f64>,
+}
+
+fn add_widget(a: &AddWidgetArgs, g: &Global) -> Result<(), Fail> {
+    if a.page == 0 {
+        return Err(Fail::usage("pages are 1-based"));
+    }
+    let rect = box_of(&a.rect)?;
+    let look = if a.color.is_some() || a.bg.is_some() || a.border.is_some() || a.border_width.is_some() {
+        let mut l = WidgetLook::default();
+        if let Some(c) = &a.color {
+            l.text_color = colour(c)?.ok_or_else(|| Fail::usage("--color can't be none"))?;
+        }
+        if let Some(c) = &a.bg {
+            l.background = colour(c)?;
+        }
+        if let Some(c) = &a.border {
+            l.border_color = colour(c)?;
+        }
+        if let Some(w) = a.border_width {
+            l.border_width = w;
+        }
+        Some(l)
+    } else {
+        None
+    };
+    edit_each("form add-widget", &a.files, g, |_, doc| {
+        let page = a.page - 1;
+        let r = match doc.apply(Op::AddFieldWidget { name: a.name.clone(), page, rect, look: look.clone() }).map_err(Fail::from)? {
+            reader_ops::edit::OpResult::Annot(r) => r,
+            _ => return Err(Fail::usage("not a widget")),
+        };
+        Ok((Default::default(), json!({"added": 1, "name": a.name, "widget": format!("{} {}", r.num, r.gn), "page": a.page}), vec![]))
+    })
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]
+pub enum TabOrderArg {
+    Row,
+    Column,
+    Structure,
+}
+
+impl TabOrderArg {
+    fn order(self) -> TabOrder {
+        match self {
+            TabOrderArg::Row => TabOrder::Row,
+            TabOrderArg::Column => TabOrder::Column,
+            TabOrderArg::Structure => TabOrder::Structure,
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+pub struct TabOrderArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The pages (default all).
+    #[arg(short, long, default_value = "all")]
+    pub pages: String,
+    /// row, column, or structure (the page's content order).
+    #[arg(long, value_enum)]
+    pub order: TabOrderArg,
+}
+
+fn tab_order(a: &TabOrderArgs, g: &Global) -> Result<(), Fail> {
+    edit_each("form tab-order", &a.files, g, |_, doc| {
+        let pages = parse_pages(&a.pages, doc.page_count(), false)?;
+        let n = pages.len();
+        doc.apply(Op::SetTabOrder { pages: pages.clone(), order: a.order.order() }).map_err(Fail::from)?;
+        Ok((Default::default(), json!({"pages": n, "order": format!("{:?}", a.order).to_lowercase()}), vec![]))
     })
 }

@@ -11,7 +11,7 @@ use super::annots;
 use super::forms::{self, inherited};
 use super::stamp::{add_content, add_resource};
 use super::{EditDoc, PageGeom, real, rect_obj, rect_of};
-use crate::pdf::{Dict, Obj, Ref};
+use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use crate::util::{encode_text, invalid};
 use reader_core::Result;
 use std::collections::{HashMap, HashSet};
@@ -38,6 +38,10 @@ pub struct WidgetLook {
     /// `0`, `90`, `180` or `270` degrees clockwise.
     #[serde(default)]
     pub rotate: i32,
+    /// The font its text is set in; none is Helvetica. A standard font goes in the form's
+    /// resources, an embedded or system one in the widget's own appearance (subsetted).
+    #[serde(default)]
+    pub font: Option<super::fonts::FontSpec>,
 }
 
 fn default_border_color() -> Option<[f64; 3]> {
@@ -55,7 +59,7 @@ fn default_font_size() -> f64 {
 
 impl Default for WidgetLook {
     fn default() -> Self {
-        Self { border_color: default_border_color(), background: default_background(), border_width: 1.0, text_color: [0.0; 3], font_size: 12.0, align: 0, rotate: 0 }
+        Self { border_color: default_border_color(), background: default_background(), border_width: 1.0, text_color: [0.0; 3], font_size: 12.0, align: 0, rotate: 0, font: None }
     }
 }
 
@@ -174,9 +178,9 @@ fn look(l: &WidgetLook) -> forms::Look {
     }
 }
 
-fn da_obj(l: &WidgetLook) -> Obj {
+fn da_obj(l: &WidgetLook, font: &str) -> Obj {
     let c = l.text_color;
-    Obj::Str(format!("/Helv {:.2} Tf {:.3} {:.3} {:.3} rg", l.font_size.max(0.0), c[0], c[1], c[2]).into_bytes())
+    Obj::Str(format!("/{font} {:.2} Tf {:.3} {:.3} {:.3} rg", l.font_size.max(0.0), c[0], c[1], c[2]).into_bytes())
 }
 
 fn mk_obj(l: &WidgetLook, caption: Option<&str>) -> Dict {
@@ -204,7 +208,7 @@ fn bs_obj(l: &WidgetLook) -> Dict {
 }
 
 /// The widget entries every field shares: its page, rectangle, look and default appearance.
-fn widget_base(page_ref: Ref, rect: [f64; 4], l: &WidgetLook, caption: Option<&str>) -> Dict {
+fn widget_base(page_ref: Ref, rect: [f64; 4], l: &WidgetLook, caption: Option<&str>, font: &str) -> Dict {
     let mut w = Dict::new();
     w.set("Type", Obj::name(b"Annot"));
     w.set("Subtype", Obj::name(b"Widget"));
@@ -213,7 +217,7 @@ fn widget_base(page_ref: Ref, rect: [f64; 4], l: &WidgetLook, caption: Option<&s
     w.set("F", Obj::Int(4));
     w.set("MK", Obj::Dict(mk_obj(l, caption)));
     w.set("BS", Obj::Dict(bs_obj(l)));
-    w.set("DA", da_obj(l));
+    w.set("DA", da_obj(l, font));
     if l.align != 0 {
         w.set("Q", Obj::Int((l.align.min(2)) as i64));
     }
@@ -331,6 +335,108 @@ fn ensure_helv(d: &mut EditDoc, af: &mut Dict) {
     }
 }
 
+/// The resource name a standard font gets in the form's `/DR /Font` (`Helv` is Helvetica, which
+/// the form always has).
+fn standard_resource(f: super::fonts::StandardFont) -> &'static str {
+    use super::fonts::StandardFont as F;
+    match f {
+        F::Helvetica => "Helv",
+        F::HelveticaBold => "HeBo",
+        F::HelveticaOblique => "HeOb",
+        F::HelveticaBoldOblique => "HeBO",
+        F::TimesRoman => "TiRo",
+        F::TimesBold => "TiBo",
+        F::TimesItalic => "TiIt",
+        F::TimesBoldItalic => "TiBI",
+        F::Courier => "Cour",
+        F::CourierBold => "CoBo",
+        F::CourierOblique => "CoOb",
+        F::CourierBoldOblique => "CoBO",
+        F::Symbol => "Symb",
+        F::ZapfDingbats => "Zapf",
+    }
+}
+
+/// Register `spec`'s standard font in the form's resources and say what `DA` names it; an
+/// embedded or system face is drawn in the widget's own appearance instead and names `Helv`.
+fn ensure_font(d: &mut EditDoc, af: &mut Dict, spec: &Option<super::fonts::FontSpec>) -> Result<String> {
+    let Some(super::fonts::FontSpec::Standard(f)) = spec else { return Ok("Helv".into()) };
+    let name = standard_resource(*f);
+    if name != "Helv" {
+        let (dr_holder, mut dr) = match af.get(b"DR").cloned() {
+            Some(Obj::Ref(r)) => (Some(r), d.get_dict(r).unwrap_or_default()),
+            Some(Obj::Dict(x)) => (None, x),
+            _ => (None, Dict::new()),
+        };
+        let (font_holder, mut fonts) = match dr.get(b"Font").cloned() {
+            Some(Obj::Ref(r)) => (Some(r), d.get_dict(r).unwrap_or_default()),
+            Some(Obj::Dict(x)) => (None, x),
+            _ => (None, Dict::new()),
+        };
+        if !fonts.has(name.as_bytes()) {
+            let r = super::fonts::write_standard_font(d, *f);
+            fonts.set(name, Obj::Ref(r));
+        }
+        match font_holder {
+            Some(r) => d.set(r, Obj::Dict(fonts)),
+            None => dr.set("Font", Obj::Dict(fonts)),
+        }
+        match dr_holder {
+            Some(r) => d.set(r, Obj::Dict(dr)),
+            None => af.set("DR", Obj::Dict(dr)),
+        }
+    }
+    Ok(name.into())
+}
+
+/// Register a standard font in the form from an edit, where only the catalog is in reach.
+fn ensure_font_in_form(d: &mut EditDoc, spec: &Option<super::fonts::FontSpec>) -> Result<String> {
+    if !matches!(spec, Some(super::fonts::FontSpec::Standard(_))) {
+        return Ok("Helv".into());
+    }
+    let Some(root) = d.root() else { return Ok("Helv".into()) };
+    let mut cat = d.get_dict(root).unwrap_or_default();
+    let (af_ref, mut af) = match cat.get(b"AcroForm").cloned() {
+        Some(Obj::Ref(r)) => (Some(r), d.get_dict(r).unwrap_or_default()),
+        Some(Obj::Dict(x)) => (None, x),
+        _ => (None, Dict::new()),
+    };
+    let name = ensure_font(d, &mut af, spec)?;
+    match af_ref {
+        Some(r) => d.set(r, Obj::Dict(af)),
+        None => {
+            cat.set("AcroForm", Obj::Dict(af));
+            d.set(root, Obj::Dict(cat));
+        }
+    }
+    Ok(name)
+}
+
+/// Keep an embedded or system face with the field, so every appearance drawn later (a fill, an
+/// edit) sets the text in it: the program as a stream, its face index, or the family's name.
+fn keep_font(d: &mut EditDoc, dict: &mut Dict, spec: &Option<super::fonts::FontSpec>) -> Result<()> {
+    match spec {
+        Some(super::fonts::FontSpec::Embedded { bytes, index, .. }) => {
+            let mut s = Dict::new();
+            s.set("Filter", Obj::name(b"FlateDecode"));
+            s.set("Length1", Obj::Int(bytes.len() as i64));
+            let data = crate::pdf::write::deflate(bytes, 6);
+            let r = d.add(Obj::Stream(Box::new(StreamObj { dict: s, data: Data::Bytes(data.into()) })));
+            dict.set("ReaderFontFile", Obj::Ref(r));
+            dict.set("ReaderFontIndex", Obj::Int(i64::from(*index)));
+        }
+        Some(super::fonts::FontSpec::System(family)) => {
+            dict.set("ReaderFontFamily", Obj::Str(encode_text(family)));
+        }
+        _ => {
+            for k in [b"ReaderFontFile".as_slice(), b"ReaderFontIndex", b"ReaderFontFamily"] {
+                dict.remove(k);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Put the form's pieces back: its fields (where they were), its `/AcroForm` and the catalog.
 fn store(d: &mut EditDoc, cat_ref: Ref, mut cat: Dict, af_ref: Option<Ref>, mut af: Dict, fields_holder: Option<Ref>, fields: Vec<Obj>) {
     match fields_holder {
@@ -442,10 +548,12 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
         let radio = matches!(&spec.kind, FieldKindSpec::Radio { .. });
         let pr = d.page(if radio { 0 } else { spec.page })?;
         let rect = if radio { [0.0; 4] } else { user_rect(d, spec.page, spec.rect)? };
+        let font_name = ensure_font(d, &mut af, &spec.look.font)?;
         let l = look(&spec.look);
+        let first = added.len();
         match &spec.kind {
             FieldKindSpec::Text { multiline, password, comb, max_len, default } => {
-                let mut w = widget_base(pr, rect, &spec.look, None);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
                 w.set("FT", Obj::name(b"Tx"));
                 w.set("T", text_obj(&spec.name));
                 let mut ff = flags(spec) | ((*multiline as i64) << 12) | ((*password as i64) << 13) | ((*comb as i64) << 24);
@@ -475,7 +583,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                     return Err(invalid(format!("{}: Off can't be a check box's on-state", spec.name)));
                 }
                 let on = if on_state.trim().is_empty() { "Yes" } else { on_state.as_str() };
-                let mut w = widget_base(pr, rect, &spec.look, None);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
                 w.set("FT", Obj::name(b"Btn"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec)));
@@ -499,7 +607,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 p.set("T", text_obj(&spec.name));
                 // Radio (bit 15) and NoToggleToOff (bit 14): one of the group, or none, not toggled off.
                 p.set("Ff", Obj::Int(flags(spec) | (1 << 15) | (1 << 14)));
-                p.set("DA", da_obj(&spec.look));
+                p.set("DA", da_obj(&spec.look, &font_name));
                 if spec.look.align != 0 {
                     p.set("Q", Obj::Int(spec.look.align.min(2) as i64));
                 }
@@ -513,7 +621,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 for o in options {
                     let opr = d.page(o.page)?;
                     let orect = user_rect(d, o.page, o.rect)?;
-                    let mut w = widget_base(opr, orect, &spec.look, None);
+                    let mut w = widget_base(opr, orect, &spec.look, None, &font_name);
                     w.set("Parent", Obj::Ref(parent));
                     w.set("Ff", Obj::Int(flags(spec)));
                     w.set("AS", Obj::name(if sel == Some(o.value.as_str()) { o.value.as_bytes() } else { b"Off" }));
@@ -531,7 +639,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(parent));
             }
             FieldKindSpec::Combo { options, editable, selected } => {
-                let mut w = widget_base(pr, rect, &spec.look, None);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
                 w.set("FT", Obj::name(b"Ch"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec) | (1 << 17) | ((*editable as i64) << 18)));
@@ -551,7 +659,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(r));
             }
             FieldKindSpec::List { options, multi, selected, top_index } => {
-                let mut w = widget_base(pr, rect, &spec.look, None);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
                 w.set("FT", Obj::name(b"Ch"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec) | ((*multi as i64) << 21)));
@@ -577,7 +685,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(r));
             }
             FieldKindSpec::PushButton { caption } => {
-                let mut w = widget_base(pr, rect, &spec.look, Some(caption));
+                let mut w = widget_base(pr, rect, &spec.look, Some(caption), &font_name);
                 w.set("FT", Obj::name(b"Btn"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec) | (1 << 16)));
@@ -590,7 +698,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(r));
             }
             FieldKindSpec::Signature => {
-                let mut w = widget_base(pr, rect, &spec.look, None);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
                 w.set("FT", Obj::name(b"Sig"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec)));
@@ -601,6 +709,13 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 annots::append(d, pr, r)?;
                 added.push(r);
                 fields.push(Obj::Ref(r));
+            }
+        }
+        // Keep an embedded or system face with its field, for appearances drawn after this one.
+        for r in &added[first..] {
+            if let Some(mut fd) = d.get_dict(*r) {
+                keep_font(d, &mut fd, &spec.look.font)?;
+                d.set(*r, Obj::Dict(fd));
             }
         }
     }
@@ -702,8 +817,10 @@ pub fn edit_field(d: &mut EditDoc, name: &str, patch: &FieldPatch) -> Result<()>
             }
             d.set(w.annot, Obj::Dict(wd));
         }
+        let font_name = ensure_font_in_form(d, &l.font)?;
         let mut fd = d.get_dict(field_ref).unwrap_or_default();
-        fd.set("DA", da_obj(l));
+        fd.set("DA", da_obj(l, &font_name));
+        keep_font(d, &mut fd, &l.font)?;
         if l.align != 0 {
             fd.set("Q", Obj::Int(l.align.min(2) as i64));
         } else {
@@ -716,6 +833,187 @@ pub fn edit_field(d: &mut EditDoc, name: &str, patch: &FieldPatch) -> Result<()>
     forms::redraw(d, Some(&[new_name]))?;
     forms::clear_need_appearances(d)?;
     Ok(())
+}
+
+// ---- more widgets and tab order ----
+
+/// How Tab moves through a page's widgets (`/Tabs`): in rows, in columns, or by the page's
+/// structure order (`/S`, its content's order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabOrder {
+    Row,
+    Column,
+    Structure,
+}
+
+impl TabOrder {
+    fn name(self) -> &'static [u8] {
+        match self {
+            TabOrder::Row => b"R",
+            TabOrder::Column => b"C",
+            TabOrder::Structure => b"S",
+        }
+    }
+}
+
+/// Write `/Tabs` on each page: the order its viewer moves through its widgets.
+pub fn set_tab_order(d: &mut EditDoc, pages: &[usize], order: TabOrder) -> Result<()> {
+    if pages.is_empty() {
+        return Err(invalid("no pages to set a tab order on"));
+    }
+    for &p in pages {
+        if p >= d.page_count() {
+            return Err(invalid(format!("page {} isn't in the document ({} pages)", p + 1, d.page_count())));
+        }
+        let pr = d.page(p)?;
+        let mut pd = d.get_dict(pr).ok_or_else(|| invalid("page object missing"))?;
+        pd.set("Tabs", Obj::name(order.name()));
+        d.set(pr, Obj::Dict(pd));
+    }
+    Ok(())
+}
+
+/// Point every reference to `old` in a field tree (or another object's arrays and dicts) at
+/// `new`, so a promoted field stays where `/Fields` and its parents' `/Kids` say it is.
+fn replace_ref(obj: &mut Obj, old: Ref, new: Ref) -> bool {
+    match obj {
+        Obj::Ref(r) if *r == old => {
+            *r = new;
+            true
+        }
+        Obj::Array(a) => a.iter_mut().any(|o| replace_ref(o, old, new)),
+        Obj::Dict(d) => d.0.iter_mut().any(|(_, o)| replace_ref(o, old, new)),
+        _ => false,
+    }
+}
+
+/// Add another widget for field `name` on `page` (0-based), filling `rect` (page space): a
+/// merged field-and-widget is promoted to a parent with its original widget as its first kid,
+/// the new one is appended to its `/Kids` and the page's `/Annots`, and both are drawn again so
+/// they show the field's value at once. A radio group's new widget carries its first option's
+/// state (a synchronized duplicate); a check box's its on-state.
+pub fn add_widget(d: &mut EditDoc, name: &str, page: usize, rect: [f64; 4], look: Option<&WidgetLook>) -> Result<Ref> {
+    if page >= d.page_count() {
+        return Err(invalid(format!("page {} isn't in the document ({} pages)", page + 1, d.page_count())));
+    }
+    if !valid_rect(rect) {
+        return Err(invalid(format!("{name}: the box needs a positive width and height")));
+    }
+    let all = forms::fields(d);
+    let f = all.iter().find(|f| f.name == name).ok_or_else(|| invalid(format!("no form field named {name:?}")))?;
+    let field_ref = f.field;
+    let pr = d.page(page)?;
+    let user = user_rect(d, page, rect)?;
+    let l = look.cloned().unwrap_or_default();
+    let (cat_ref, cat, af_ref, mut af, fields_holder, mut fields) = open_form(d)?;
+    let font_name = ensure_font(d, &mut af, &l.font)?;
+    let old = d.get_dict(field_ref).ok_or_else(|| invalid("field object missing"))?;
+    let merged = old.name(b"Subtype") == Some(b"Widget") && !old.has(b"Kids");
+    let old_widget = f.widgets.iter().find_map(|w| d.get_dict(w.annot));
+    // The new widget starts from the field's first widget when no look was asked for, so it
+    // looks and prints like the ones already there; a look replaces its frame and text settings.
+    let mut w = widget_base(pr, user, &l, None, &font_name);
+    if let Some(ow) = &old_widget {
+        let copy: &[&[u8]] = if look.is_none() { &[b"MK", b"BS", b"DA", b"Q", b"AS", b"AP"] } else { &[b"AS", b"AP"] };
+        for k in copy {
+            if let Some(v) = ow.get(k) {
+                w.set(k, v.clone());
+            }
+        }
+    }
+    let caption = old_widget.as_ref().and_then(|ow| d.dget(ow, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, b"CA")))).and_then(|c| forms::text_of(d, &c));
+    if let Some(c) = &caption
+        && let Some(Obj::Dict(mk)) = w.get(b"MK").cloned().map(|m| d.resolve(&m))
+    {
+        let mut mk = mk;
+        if !mk.has(b"CA") {
+            mk.set("CA", text_obj(c));
+            w.set("MK", Obj::Dict(mk));
+        }
+    }
+    let (_parent, new_ref) = if merged {
+        // The merged object becomes the first kid; its field entries move to a new parent.
+        let field_keys: &[&[u8]] = &[b"FT", b"T", b"TU", b"TM", b"Ff", b"V", b"DV", b"Opt", b"MaxLen", b"Q", b"DA", b"I", b"TI", b"ReaderFontFile", b"ReaderFontIndex", b"ReaderFontFamily"];
+        let parent_ref = d.add(Obj::Null);
+        // A nested field is in its group's /Kids, not in the top-level /Fields list: the group's
+        // entry moves to the new parent, and the new parent keeps the group.
+        let grandparent = old.get(b"Parent").and_then(|o| o.as_ref());
+        let mut parent = Dict::new();
+        for k in field_keys {
+            if let Some(v) = old.get(k) {
+                parent.set(k, v.clone());
+            }
+        }
+        if let Some(gp) = grandparent {
+            parent.set("Parent", Obj::Ref(gp));
+        }
+        let mut kid = old.clone();
+        for k in field_keys {
+            kid.remove(k);
+        }
+        kid.set("Type", Obj::name(b"Annot"));
+        kid.set("Subtype", Obj::name(b"Widget"));
+        kid.set("Parent", Obj::Ref(parent_ref));
+        if !kid.has(b"F") {
+            kid.set("F", Obj::Int(4));
+        }
+        w.set("Parent", Obj::Ref(parent_ref));
+        let new_ref = d.add(Obj::Dict(w));
+        parent.set("Kids", Obj::Array(vec![Obj::Ref(field_ref), Obj::Ref(new_ref)]));
+        d.set(field_ref, Obj::Dict(kid));
+        d.set(parent_ref, Obj::Dict(parent));
+        match grandparent {
+            Some(gp) => {
+                if let Some(mut gd) = d.get_dict(gp) {
+                    match gd.get(b"Kids").cloned() {
+                        // The group's /Kids may live in an object of its own.
+                        Some(Obj::Ref(r)) => {
+                            if let Some(mut kids) = d.get(r).and_then(|o| o.as_array().cloned()) {
+                                for o in &mut kids {
+                                    if o.as_ref() == Some(field_ref) {
+                                        *o = Obj::Ref(parent_ref);
+                                    }
+                                }
+                                d.set(r, Obj::Array(kids));
+                            }
+                        }
+                        Some(Obj::Array(mut kids)) => {
+                            for o in &mut kids {
+                                if o.as_ref() == Some(field_ref) {
+                                    *o = Obj::Ref(parent_ref);
+                                }
+                            }
+                            gd.set("Kids", Obj::Array(kids));
+                            d.set(gp, Obj::Dict(gd));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None => {
+                for o in &mut fields {
+                    replace_ref(o, field_ref, parent_ref);
+                }
+            }
+        }
+        annots::append(d, pr, new_ref)?;
+        (parent_ref, new_ref)
+    } else {
+        let mut parent = d.get_dict(field_ref).unwrap_or_default();
+        let mut kids: Vec<Obj> = d.dget(&parent, b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default();
+        w.set("Parent", Obj::Ref(field_ref));
+        let new_ref = d.add(Obj::Dict(w));
+        kids.push(Obj::Ref(new_ref));
+        parent.set("Kids", Obj::Array(kids));
+        d.set(field_ref, Obj::Dict(parent));
+        annots::append(d, pr, new_ref)?;
+        (field_ref, new_ref)
+    };
+    store(d, cat_ref, cat, af_ref, af, fields_holder, fields);
+    forms::redraw(d, Some(&[name.to_string()]))?;
+    forms::clear_need_appearances(d)?;
+    Ok(new_ref)
 }
 
 // ---- delete ----

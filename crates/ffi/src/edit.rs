@@ -428,6 +428,7 @@ impl Session {
             }
             // Flattening writes the pages' content and takes their widgets away.
             Op::FlattenForm { pages: p } => p.clone().map_or_else(every, pages),
+            Op::AddFieldWidget { page, rect, .. } => vec![dirty(*page, *rect)],
             Op::AddImage { page, rect, .. } => vec![dirty(*page, *rect)],
             // A stamp's opacity is redrawn where it is; placed or turned, its page (turning moves its bounds).
             Op::StampOpacity { page, annot, .. } => old(*page, *annot).map_or_else(|| vec![whole(*page)], |d| vec![d]),
@@ -458,7 +459,7 @@ impl Session {
             Op::AddLayer { .. } | Op::EditLayer { .. } | Op::DeleteLayer { .. } | Op::SetLayerOrder { .. } | Op::RemoveAttachment { .. } => every(),
             Op::AssignContentLayer { page, .. } => vec![whole(*page)],
             Op::AddAttachment { spec } => spec.page.map(whole).into_iter().collect(),
-            Op::SetMetadata { .. } | Op::SetOutline { .. } | Op::SetDests { .. } | Op::DeleteDests { .. } | Op::SetPageLabels { .. } | Op::SetOpenAction { .. } | Op::SetViewerSettings { .. } => Vec::new(),
+            Op::SetTabOrder { .. } | Op::SetMetadata { .. } | Op::SetOutline { .. } | Op::SetDests { .. } | Op::DeleteDests { .. } | Op::SetPageLabels { .. } | Op::SetOpenAction { .. } | Op::SetViewerSettings { .. } => Vec::new(),
         }
     }
 
@@ -1020,7 +1021,7 @@ pub unsafe extern "C" fn reader_edit_add_text_box(edit: *mut ReaderEdit, page: u
         session(edit, state, |s| {
             let page = s.page(page)?;
             let (id, date) = annots::stamp();
-            s.apply(vec![Op::AddMarkup { page, markup: markup(Shape::FreeText { rect: r, size: st.width as f64, align: None, border_color: None, fill_color: None }, &st, Some(t)), id, date }])
+            s.apply(vec![Op::AddMarkup { page, markup: markup(Shape::FreeText { rect: r, size: st.width as f64, align: None, border_color: None, fill_color: None, font: None }, &st, Some(t)), id, date }])
         })
     })
 }
@@ -1194,7 +1195,7 @@ pub unsafe extern "C" fn reader_edit_restyle_annot(edit: *mut ReaderEdit, page: 
             let texty = matches!(m.shape, Shape::Note(_) | Shape::FreeText { .. } | Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_));
             let keeps_width = matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_) | Shape::FreeText { .. });
             let shape = match m.shape {
-                Shape::FreeText { rect, align, border_color, fill_color, .. } => Shape::FreeText { rect, size: st.width as f64, align, border_color, fill_color },
+                Shape::FreeText { rect, align, border_color, fill_color, font, .. } => Shape::FreeText { rect, size: st.width as f64, align, border_color, fill_color, font: font.clone() },
                 other => other,
             };
             let contents = if texty { t.or(m.contents) } else { m.contents };

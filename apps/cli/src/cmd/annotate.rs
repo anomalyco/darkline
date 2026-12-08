@@ -9,7 +9,7 @@ use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
 use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget};
-use reader_ops::edit::{EditDoc, Op, OpResult, SaveOptions};
+use reader_ops::edit::{EditDoc, FontSpec, Op, OpResult, SaveOptions, StandardFont, layers, sign};
 use reader_ops::pdf::Ref;
 
 fn nums(s: &str, what: &str) -> Result<Vec<f64>, Fail> {
@@ -58,6 +58,24 @@ fn obj_id(s: &str) -> Result<Ref, Fail> {
 
 fn id_of(r: Ref) -> String {
     format!("{} {}", r.num, r.gn)
+}
+
+/// A text box's font from its flags: a file to embed, or a standard font's name or a system
+/// family's; none leaves it Helvetica.
+fn font_spec(font: &Option<String>, file: &Option<String>, index: u32) -> Result<Option<FontSpec>, Fail> {
+    if let Some(path) = file {
+        crate::confine::read(path)?;
+        let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+        if bytes.is_empty() {
+            return Err(Fail::usage(format!("{path} is empty")));
+        }
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(FontSpec::Embedded { bytes: std::sync::Arc::new(bytes), index, name }));
+    }
+    Ok(font.as_ref().filter(|f| !f.is_empty()).map(|f| match StandardFont::from_name(f) {
+        Some(s) => FontSpec::Standard(s),
+        None => FontSpec::System(f.clone()),
+    }))
 }
 
 fn page_of(n: usize, page: usize) -> Result<usize, Fail> {
@@ -209,6 +227,9 @@ pub struct LinkAddArgs {
     /// How a press shows: none, invert, outline or push.
     #[arg(long)]
     pub highlight: Option<String>,
+    /// The layer it belongs to (`/OC`), by id (`"12 0"`) or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -233,6 +254,9 @@ pub struct LinkEditArgs {
     pub border_color: Option<String>,
     #[arg(long)]
     pub highlight: Option<String>,
+    /// The layer it belongs to (`/OC`), by id or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -265,7 +289,11 @@ fn link_add(a: &LinkAddArgs, g: &Global) -> Result<(), Fail> {
     spec.highlight = highlight_of(&a.highlight)?;
     edit_each("link add", &a.files, g, |_, doc| {
         let page = page_of(doc.page_count(), a.page)?;
-        let OpResult::Annot(r) = doc.apply(Op::AddLink { page, spec: spec.clone() }).map_err(Fail::from)? else {
+        let mut spec = spec.clone();
+        if let Some(layer) = &a.layer {
+            spec.ocg = Some(layers::find_layer(doc, layer).map_err(Fail::from)?);
+        }
+        let OpResult::Annot(r) = doc.apply(Op::AddLink { page, spec }).map_err(Fail::from)? else {
             return Err(Fail::usage("not a link"));
         };
         Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": id_of(r), "rect": rect}), vec![]))
@@ -292,6 +320,9 @@ fn link_edit(a: &LinkEditArgs, g: &Global) -> Result<(), Fail> {
         }
         if let Some(h) = &a.highlight {
             spec.highlight = highlight_of(&Some(h.clone()))?;
+        }
+        if let Some(layer) = &a.layer {
+            spec.ocg = Some(layers::find_layer(doc, layer).map_err(Fail::from)?);
         }
         doc.apply(Op::EditLink { page, annot, spec: spec.clone() }).map_err(Fail::from)?;
         Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": a.id, "rect": spec.rect}), vec![]))
@@ -322,6 +353,10 @@ pub enum AnnotateAction {
     Add(AnnotateAddArgs),
     /// Change an annotation's text, colour, fill, opacity, width, author or area.
     Edit(AnnotateEditArgs),
+    /// Move or resize an annotation: --by DX,DY, or --to X,Y,W,H.
+    Move(AnnotateMoveArgs),
+    /// Place a drawn, typed or imported signature.
+    Sign(AnnotateSignArgs),
     /// Remove annotations, with their replies.
     Delete(AnnotateDeleteArgs),
 }
@@ -403,6 +438,29 @@ pub struct AnnotateAddArgs {
     /// A text box's frame colour.
     #[arg(long)]
     pub border_color: Option<String>,
+    /// A note's popup starts open (`/Open`).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub open: Option<bool>,
+    /// `/F` flags, by name: invisible, hidden, print, no_zoom, no_rotate, no_view, read_only,
+    /// locked, toggle_no_view, locked_contents.
+    #[arg(long, value_name = "FLAGS")]
+    pub flags: Option<String>,
+    /// `/M` and `/CreationDate`: an ISO date or a PDF one (`2024-01-02T03:04:05Z`).
+    #[arg(long, value_name = "DATE")]
+    pub date: Option<String>,
+    /// The layer it belongs to (`/OC`), by id (`"12 0"`) or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
+    /// A text box's font: a standard font's name (Helvetica, Times-Roman, Courier-Bold...) or a
+    /// system family.
+    #[arg(long)]
+    pub font: Option<String>,
+    /// A text box's font file (TTF, OTF or a collection) to embed, subsetted.
+    #[arg(long, value_name = "PATH")]
+    pub font_file: Option<String>,
+    /// The face's index in a collection (0 is the first).
+    #[arg(long, default_value_t = 0)]
+    pub font_index: u32,
 }
 
 #[derive(Args, Debug)]
@@ -432,6 +490,72 @@ pub struct AnnotateEditArgs {
     pub author: Option<String>,
     #[arg(long)]
     pub subject: Option<String>,
+    /// A note's popup starts open (`/Open`), or closes.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub open: Option<bool>,
+    /// `/F` flags, by name (see annotate add).
+    #[arg(long, value_name = "FLAGS")]
+    pub flags: Option<String>,
+    /// The layer it belongs to (`/OC`), by id or exact name.
+    #[arg(long, value_name = "ID|NAME")]
+    pub layer: Option<String>,
+    /// `/M`: an ISO date or a PDF one (default: now).
+    #[arg(long, value_name = "DATE")]
+    pub date: Option<String>,
+    /// A text box's font: a standard name or a system family.
+    #[arg(long)]
+    pub font: Option<String>,
+    /// A text box's font file to embed.
+    #[arg(long, value_name = "PATH")]
+    pub font_file: Option<String>,
+    /// The face's index in a collection.
+    #[arg(long, default_value_t = 0)]
+    pub font_index: u32,
+}
+
+#[derive(Args, Debug)]
+pub struct AnnotateMoveArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The annotation's id (`"12 0"`, from `annotations --json`).
+    #[arg(long = "id")]
+    pub id: String,
+    /// Move it by dx,dy points (its size stays).
+    #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
+    pub by: Option<String>,
+    /// Its new area, page points from the displayed top-left: x,y,w,h.
+    #[arg(long = "to", value_name = "X,Y,W,H", allow_hyphen_values = true)]
+    pub to: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct AnnotateSignArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// Where it goes, page points from the displayed top-left: x,y,w,h.
+    #[arg(long = "box", value_name = "X,Y,W,H", required = true)]
+    pub rect: String,
+    /// A typed name, set in the signature font (Dancing Script unless --font-file).
+    #[arg(long, value_name = "NAME")]
+    pub typed: Option<String>,
+    /// Drawn strokes: `x,y;x,y|...` (a stroke per `|`).
+    #[arg(long, value_name = "X,Y;X,Y")]
+    pub strokes: Option<String>,
+    /// A signature image (PNG or JPEG), its paper taken out.
+    #[arg(long, value_name = "FILE")]
+    pub image: Option<String>,
+    /// The font a typed signature is set in.
+    #[arg(long, value_name = "PATH")]
+    pub font_file: Option<String>,
+    /// Its colour: a name or #rrggbb.
+    #[arg(long)]
+    pub color: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -450,8 +574,103 @@ pub fn annotate(a: &AnnotateArgs, g: &Global) -> Result<(), Fail> {
     match &a.action {
         AnnotateAction::Add(a) => annotate_add(a, g),
         AnnotateAction::Edit(a) => annotate_edit(a, g),
+        AnnotateAction::Move(a) => annotate_move(a, g),
+        AnnotateAction::Sign(a) => annotate_sign(a, g),
         AnnotateAction::Delete(a) => annotate_delete(a, g),
     }
+}
+
+fn annotate_move(a: &AnnotateMoveArgs, g: &Global) -> Result<(), Fail> {
+    let annot = obj_id(&a.id)?;
+    let by = a.by.as_deref().map(|s| parse_xy(s, "--by")).transpose()?;
+    let to = a.to.as_deref().map(|s| box_of(s, "--to")).transpose()?;
+    if by.is_none() == to.is_none() {
+        return Err(Fail::usage("annotate move takes --by dx,dy or --to x,y,w,h"));
+    }
+    edit_each("annotate move", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let found = find_annot(doc, page, annot)?;
+        let target = match (to, by) {
+            (Some(t), _) => t,
+            (None, Some([dx, dy])) => [found.rect[0] + dx, found.rect[1] + dy, found.rect[2] + dx, found.rect[3] + dy],
+            _ => unreachable!(),
+        };
+        let date = annots::stamp().1;
+        match found.markup {
+            Some(mut m) => {
+                let d = [target[0] - found.rect[0], target[1] - found.rect[1]];
+                let same = (target[2] - target[0] - (found.rect[2] - found.rect[0])).abs() < 0.01 && (target[3] - target[1] - (found.rect[3] - found.rect[1])).abs() < 0.01;
+                m.shape = if same { m.shape.shifted(d) } else { m.shape.fitted(found.rect, target).or_else(|| m.shape.shifted(d)) }.ok_or_else(|| Fail::usage("a text mark belongs to its text: delete it and mark the text where you want it"))?;
+                doc.apply(Op::EditMarkup { page, annot, markup: m, date }).map_err(Fail::from)?;
+            }
+            None => {
+                doc.apply(Op::SetAnnotRect { page, annot, rect: target, date }).map_err(Fail::from)?;
+            }
+        }
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": a.id, "rect": target.map(|v| (v * 100.0).round() / 100.0)}), vec![]))
+    })
+}
+
+/// A drawn signature's strokes: one per `|`, its points `x,y` separated by `;`.
+fn strokes_of(s: &str) -> Result<Vec<Vec<[f32; 2]>>, Fail> {
+    let mut out = Vec::new();
+    for piece in s.split('|').map(str::trim).filter(|p| !p.is_empty()) {
+        let mut stroke = Vec::new();
+        for p in piece.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+            let [x, y] = parse_xy(p, "--strokes")?;
+            stroke.push([x as f32, y as f32]);
+        }
+        if !stroke.is_empty() {
+            out.push(stroke);
+        }
+    }
+    if out.is_empty() {
+        return Err(Fail::usage("--strokes takes x,y;x,y (a stroke per |)"));
+    }
+    Ok(out)
+}
+
+/// The handwriting font a typed signature is set in when none is given (SIL OFL).
+static SIGNATURE_FONT: &[u8] = include_bytes!("../../../desktop/assets/DancingScript.ttf");
+
+fn annotate_sign(a: &AnnotateSignArgs, g: &Global) -> Result<(), Fail> {
+    let rect = box_of(&a.rect, "--box")?;
+    let given = [a.typed.is_some(), a.strokes.is_some(), a.image.is_some()].iter().filter(|x| **x).count();
+    if given != 1 {
+        return Err(Fail::usage("say what the signature is: --typed NAME, --strokes X,Y;X,Y or --image FILE"));
+    }
+    let color = a.color.as_deref().map(rgb).transpose()?.flatten().unwrap_or([0.05, 0.1, 0.35]).map(|c| c as f32);
+    let sig = if let Some(name) = &a.typed {
+        let font: std::borrow::Cow<'_, [u8]> = match &a.font_file {
+            Some(path) => {
+                crate::confine::read(path)?;
+                std::borrow::Cow::Owned(std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?)
+            }
+            None => std::borrow::Cow::Borrowed(SIGNATURE_FONT),
+        };
+        sign::typed(name, &font, color).map_err(Fail::from)?
+    } else if let Some(strokes) = &a.strokes {
+        sign::drawn(&strokes_of(strokes)?, 2.5, color).map_err(Fail::from)?
+    } else {
+        let path = a.image.as_deref().unwrap_or_default();
+        crate::confine::read(path)?;
+        let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        sign::image(&name, &bytes).map_err(Fail::from)?
+    };
+    // Fitted inside the box, its aspect kept, as an agent's signature is placed.
+    let [sw, sh] = [sig.size[0].max(1.0) as f64, sig.size[1].max(1.0) as f64];
+    let k = ((rect[2] - rect[0]) / sw).min((rect[3] - rect[1]) / sh);
+    let (w, h) = (sw * k, sh * k);
+    let r = [rect[0] + (rect[2] - rect[0] - w) / 2.0, rect[1] + (rect[3] - rect[1] - h) / 2.0, rect[0] + (rect[2] - rect[0] + w) / 2.0, rect[1] + (rect[3] - rect[1] + h) / 2.0];
+    edit_each("annotate sign", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let (id, date) = annots::stamp();
+        let OpResult::Annot(annot) = doc.apply(Op::AddSignature { page, rect: r, sig: sig.clone(), id, date }).map_err(Fail::from)? else {
+            return Err(Fail::usage("not a signature"));
+        };
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": id_of(annot), "rect": r.map(|v| (v * 100.0).round() / 100.0)}), vec![]))
+    })
 }
 
 fn parse_xy(s: &str, what: &str) -> Result<[f64; 2], Fail> {
@@ -553,6 +772,7 @@ fn shape_of(a: &AnnotateAddArgs) -> Result<Shape, Fail> {
                 align,
                 border_color: a.border_color.as_deref().map(rgb).transpose()?.flatten(),
                 fill_color: a.fill.as_deref().map(rgb).transpose()?.flatten(),
+                font: font_spec(&a.font, &a.font_file, a.font_index)?,
             }
         }
         other => return Err(Fail::usage(format!("--type `{other}` is not highlight, underline, strike, squiggly, note, ink, square, circle, line, arrow, polygon, polyline, caret or freetext"))),
@@ -587,8 +807,9 @@ fn markup_of(doc: &EditDoc, page: usize, a: &AnnotateAddArgs) -> Result<Markup, 
         author: a.author.clone(),
         subject: a.subject.clone(),
         in_reply_to: None,
-        flags: None,
+        flags: a.flags.as_deref().map(annots::parse_annot_flags).transpose().map_err(Fail::from)?,
         ocg: None,
+        open: a.open.unwrap_or(false),
         insert_at: None,
     };
     if let Some(id) = &a.reply_to {
@@ -597,6 +818,9 @@ fn markup_of(doc: &EditDoc, page: usize, a: &AnnotateAddArgs) -> Result<Markup, 
             return Err(Fail::usage(format!("no annotation {id} on page {}", page + 1)));
         }
         m.in_reply_to = Some(r);
+    }
+    if let Some(layer) = &a.layer {
+        m.ocg = Some(layers::find_layer(doc, layer).map_err(Fail::from)?);
     }
     Ok(m)
 }
@@ -607,6 +831,7 @@ fn annotate_add(a: &AnnotateAddArgs, g: &Global) -> Result<(), Fail> {
         let page = page_of(doc.page_count(), a.page)?;
         let m = markup_of(doc, page, a)?;
         let (id, date) = annots::stamp();
+        let date = a.date.as_deref().map(annots::pdf_date).filter(|d| !d.is_empty()).unwrap_or(date);
         let OpResult::Annot(r) = doc.apply(Op::AddMarkup { page, markup: m.clone(), id, date }).map_err(Fail::from)? else {
             return Err(Fail::usage("not an annotation"));
         };
@@ -655,7 +880,22 @@ fn annotate_edit(a: &AnnotateEditArgs, g: &Global) -> Result<(), Fail> {
         if let Some(x) = &a.subject {
             m.subject = Some(x.clone());
         }
-        let date = annots::stamp().1;
+        if let Some(o) = a.open {
+            m.open = o;
+        }
+        if let Some(f) = &a.flags {
+            m.flags = Some(annots::parse_annot_flags(f).map_err(Fail::from)?);
+        }
+        if let Some(layer) = &a.layer {
+            m.ocg = Some(layers::find_layer(doc, layer).map_err(Fail::from)?);
+        }
+        if let Some(fs) = font_spec(&a.font, &a.font_file, a.font_index)? {
+            match &mut m.shape {
+                Shape::FreeText { font, .. } => *font = Some(fs),
+                _ => return Err(Fail::usage("--font is for a text box")),
+            }
+        }
+        let date = a.date.as_deref().map(annots::pdf_date).filter(|d| !d.is_empty()).unwrap_or_else(|| annots::stamp().1);
         doc.apply(Op::EditMarkup { page, annot, markup: m, date }).map_err(Fail::from)?;
         Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": a.id}), vec![]))
     })

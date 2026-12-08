@@ -113,7 +113,7 @@ const OPS: [(&str, &[&str]); 8] = [
     ("find", &["find"]),
     ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "extract"]),
     ("annotations", &["list", "list_links", "add", "add_link", "edit_link", "delete_link", "highlight", "move", "restyle", "delete", "sign", "signatures"]),
-    ("forms", &["list", "fill", "add", "edit", "delete", "flatten"]),
+    ("forms", &["list", "fill", "add", "edit", "delete", "flatten", "add_widget", "tab_order"]),
     ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "replace_image", "add_image", "stamp", "draw", "add_text"]),
     ("redact", &["preview", "apply"]),
     (
@@ -284,6 +284,13 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         "opacity": number,
         "width": number,
         "font_size": number,
+        "font": text,
+        "font_file": text,
+        "font_index": {"type": "integer"},
+        "open": flag,
+        "flags": {"type": ["string", "array", "integer"]},
+        "date": text,
+        "layer": text,
     });
     let mut annotations = looks(json!({"ids": ids, "page": page, "id": text}));
     if let Some(p) = annotations.as_object_mut() {
@@ -297,6 +304,13 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         p.insert("author".into(), text.clone());
         p.insert("subject".into(), text.clone());
         p.insert("reply_to".into(), text.clone());
+        p.insert("open".into(), flag.clone());
+        p.insert("flags".into(), json!({"type": ["string", "array", "integer"]}));
+        p.insert("date".into(), text.clone());
+        p.insert("layer".into(), text.clone());
+        p.insert("font".into(), text.clone());
+        p.insert("font_file".into(), text.clone());
+        p.insert("font_index".into(), json!({"type": "integer"}));
         p.insert("start_end".into(), text.clone());
         p.insert("end_end".into(), text.clone());
         p.insert("border_color".into(), text.clone());
@@ -353,8 +367,8 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "forms",
-            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, look as it takes them); edit (name, and rename, label, rect, read_only, required, options, max_len, look); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
-            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag, "required": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages})),
+            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, look as it takes them; font, font_file and font_index set its text font); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, options, max_len, look); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
+            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag, "required": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}})),
             true,
             false,
         ),
@@ -1005,8 +1019,9 @@ impl Run<'_> {
                 let marks = self.a.get("marks").and_then(Value::as_array).filter(|m| !m.is_empty() && m.len() <= 200).ok_or("add needs marks: 1 to 200 of {kind, page, ...}")?.clone();
                 let mut ids = Vec::new();
                 for m in &marks {
-                    let (page, markup) = self.mark(m)?;
-                    let (id, date) = annots::stamp();
+                    let (page, markup, when) = self.mark(m)?;
+                    let (id, stamp) = annots::stamp();
+                    let date = when.filter(|d| !d.trim().is_empty()).map(|d| annots::pdf_date(&d)).unwrap_or(stamp);
                     if let OpResult::Annot(r) = self.apply(Op::AddMarkup { page, markup, id, date })? {
                         ids.push(json!({"page": page + 1, "id": ref_id(r)}));
                     }
@@ -1016,7 +1031,10 @@ impl Run<'_> {
             "add_link" => {
                 let page = self.page("page", op)?;
                 let rect = self.a.get("rect").and_then(rect).ok_or("add_link needs rect [x0, y0, x1, y1]")?;
-                let spec = self.link_spec(rect)?;
+                let mut spec = self.link_spec(rect)?;
+                if let Some(layer) = self.str("layer").filter(|l| !l.is_empty()) {
+                    spec.ocg = Some(layers::find_layer(self.d, layer).map_err(|e| e.to_string())?);
+                }
                 let OpResult::Annot(r) = self.apply(Op::AddLink { page, spec })? else { return Ok(json!({})) };
                 Ok(json!({"page": page + 1, "id": ref_id(r), "rect": round4(rect)}))
             }
@@ -1034,7 +1052,10 @@ impl Run<'_> {
                 if let Some(t) = self.link_target()? {
                     spec.target = t;
                 }
-                let spec = self.link_style(spec)?;
+                let mut spec = self.link_style(spec)?;
+                if let Some(layer) = self.str("layer").filter(|l| !l.is_empty()) {
+                    spec.ocg = Some(layers::find_layer(self.d, layer).map_err(|e| e.to_string())?);
+                }
                 self.apply(Op::EditLink { page, annot: a.annot, spec })?;
                 Ok(json!({"page": page + 1, "id": id}))
             }
@@ -1140,6 +1161,15 @@ impl Run<'_> {
                     }
                     if let Some(id) = self.str("reply_to") {
                         m.in_reply_to = Some(self.annot(None, id)?.1.annot);
+                    }
+                    if let Some(open) = self.bool("open") {
+                        m.open = open;
+                    }
+                    if let Some(f) = self.a.get("flags") {
+                        m.flags = Some(Self::flags_of(f)?);
+                    }
+                    if let Some(layer) = self.str("layer").filter(|l| !l.is_empty()) {
+                        m.ocg = Some(layers::find_layer(self.d, layer).map_err(|e| e.to_string())?);
                     }
                     if let Some(al) = Self::align_of(self.a.get("align"))? {
                         match &mut m.shape {
@@ -1271,7 +1301,7 @@ impl Run<'_> {
     }
 
     /// One of add's marks.
-    fn mark(&self, m: &Value) -> Result<(usize, Markup), String> {
+    fn mark(&self, m: &Value) -> Result<(usize, Markup, Option<String>), String> {
         let kind = m.get("kind").and_then(Value::as_str).unwrap_or("");
         let n = self.n();
         let page = m.get("page").and_then(Value::as_u64).and_then(|p| (p as usize).checked_sub(1)).filter(|p| *p < n).ok_or_else(|| format!("each mark needs page, 1 to {n}"))?;
@@ -1323,7 +1353,8 @@ impl Run<'_> {
                 let align = Self::align_of(m.get("align"))?;
                 let border_color = m.get("border_color").and_then(Value::as_str).map(colour).transpose()?;
                 let fill_color = m.get("fill_color").or_else(|| m.get("fill")).and_then(Value::as_str).map(colour).transpose()?;
-                Shape::FreeText { rect: m.get("rect").and_then(rect).ok_or("a text_box needs rect")?, size: m.get("font_size").and_then(Value::as_f64).unwrap_or(12.0).clamp(4.0, 144.0), align, border_color, fill_color }
+                let font = self.mark_font(m)?;
+                Shape::FreeText { rect: m.get("rect").and_then(rect).ok_or("a text_box needs rect")?, size: m.get("font_size").and_then(Value::as_f64).unwrap_or(12.0).clamp(4.0, 144.0), align, border_color, fill_color, font }
             }
             other => return Err(format!("no mark kind {other:?}: highlight, underline, strike, squiggly, note, ink, square, circle, caret, line, arrow, polygon, polyline or text_box")),
         };
@@ -1344,7 +1375,66 @@ impl Run<'_> {
             markup.in_reply_to = Some(self.annot(None, id)?.1.annot);
         }
         markup.contents = text;
-        Ok((page, markup))
+        if let Some(open) = m.get("open").and_then(Value::as_bool) {
+            markup.open = open;
+        }
+        if let Some(f) = m.get("flags") {
+            markup.flags = Some(Self::flags_of(f)?);
+        }
+        if let Some(layer) = m.get("layer").and_then(Value::as_str).filter(|l| !l.is_empty()) {
+            markup.ocg = Some(layers::find_layer(self.d, layer).map_err(|e| e.to_string())?);
+        }
+        let date = m.get("date").and_then(Value::as_str).filter(|d| !d.trim().is_empty()).map(str::to_string);
+        Ok((page, markup, date))
+    }
+
+    /// An annotation's `/F` from `flags`: names (`"hidden,print"`), a list of names or numbers,
+    /// or an integer bit mask.
+    fn flags_of(v: &Value) -> Result<u32, String> {
+        match v {
+            Value::Number(n) => n.as_u64().map(|n| (n & 0xffff_ffff) as u32).ok_or("flags is an integer bit mask".into()),
+            Value::String(s) => annots::parse_annot_flags(s).map_err(|e| e.to_string()),
+            Value::Array(a) => {
+                let mut out = 0u32;
+                for item in a {
+                    match item {
+                        Value::String(s) => out |= annots::parse_annot_flags(s).map_err(|e| e.to_string())?,
+                        Value::Number(n) => out |= n.as_u64().map(|n| (n & 0xffff_ffff) as u32).ok_or("a flag number is an integer")?,
+                        _ => return Err("flags is a list of names or numbers".into()),
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err("flags is a string (\"hidden,print\"), a list of names, or an integer".into()),
+        }
+    }
+
+    /// A text box's font from the mark (or the call): its file and face, or a standard font's
+    /// name or a system family's.
+    fn mark_font(&self, m: &Value) -> Result<Option<edit::FontSpec>, String> {
+        if let Some(f) = m.get("font_file").and_then(Value::as_str).filter(|f| !f.is_empty()) {
+            let path = self.host.path(f, false)?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if bytes.is_empty() {
+                return Err(format!("{} is empty", path.display()));
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let index = m.get("font_index").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32;
+            return Ok(Some(edit::FontSpec::Embedded { bytes: Arc::new(bytes), index, name }));
+        }
+        if let Some(f) = m.get("font") {
+            if let Some(s) = f.as_str().filter(|s| !s.is_empty()) {
+                return Ok(Some(match edit::StandardFont::from_name(s) {
+                    Some(std) => edit::FontSpec::Standard(std),
+                    None => edit::FontSpec::System(s.to_string()),
+                }));
+            }
+            if f.is_object() {
+                return serde_json::from_value(f.clone()).map(Some).map_err(|e| format!("font isn't a font: {e}"));
+            }
+        }
+        // A call's own font_file/font names the text box's font too.
+        self.font_spec()
     }
 
     // ---- forms ----
@@ -1377,12 +1467,40 @@ impl Run<'_> {
                 Ok(json!({"filled": n}))
             }
             "add" => {
-                let v = self.a.get("field").ok_or("add needs field: {name, page, rect, kind, ...}")?;
-                let spec = field_spec(v)?;
+                let mut v = self.a.get("field").cloned().ok_or("add needs field: {name, page, rect, kind, ...}")?;
+                // The call's font_file/font/font_index set the field's text font.
+                if let Some(font) = self.font_spec()? {
+                    let o = v.as_object_mut().ok_or("field is an object")?;
+                    let look = o.entry("look").or_insert_with(|| json!({}));
+                    if let Some(l) = look.as_object_mut() {
+                        l.insert("font".into(), serde_json::to_value(&font).unwrap_or(Value::Null));
+                    }
+                }
+                let spec = field_spec(&v)?;
                 let name = spec.name.clone();
                 self.apply(Op::AddFields { specs: vec![spec] })?;
                 let fields = forms::fields(self.d);
                 Ok(json!({"added": 1, "field": fields.iter().find(|f| f.name == name).map(field_json)}))
+            }
+            "add_widget" => {
+                let name = self.need_str("name", op)?.to_string();
+                let page = self.page("page", op)?;
+                let rect = self.a.get("rect").and_then(rect).ok_or("add_widget needs rect [x0, y0, x1, y1]")?;
+                let look = self.a.get("look").map(|v| mcp_look(Some(v))).transpose()?;
+                let OpResult::Annot(r) = self.apply(Op::AddFieldWidget { name: name.clone(), page, rect, look })? else { return Ok(json!({})) };
+                let fields = forms::fields(self.d);
+                Ok(json!({"added": 1, "widget": ref_id(r), "page": page + 1, "field": fields.iter().find(|f| f.name == name).map(field_json)}))
+            }
+            "tab_order" => {
+                let pages = self.pages_arg("pages", op, true)?;
+                let order = match self.need_str("order", op)?.to_ascii_lowercase().as_str() {
+                    "row" | "r" => reader_ops::edit::form_author::TabOrder::Row,
+                    "column" | "col" | "c" => reader_ops::edit::form_author::TabOrder::Column,
+                    "structure" | "s" => reader_ops::edit::form_author::TabOrder::Structure,
+                    other => return Err(format!("order is row, column or structure, not {other}")),
+                };
+                self.apply(Op::SetTabOrder { pages: pages.clone(), order })?;
+                Ok(json!({"pages": pages.len(), "tabs": self.need_str("order", op)?}))
             }
             "edit" => {
                 let name = self.need_str("name", "edit")?.to_string();
@@ -2532,6 +2650,16 @@ fn mcp_look(v: Option<&Value>) -> Result<WidgetLook, String> {
     if let Some(r) = o.get("rotate").and_then(Value::as_i64) {
         l.rotate = (r.rem_euclid(360) / 90 * 90) as i32;
     }
+    if let Some(f) = o.get("font") {
+        if let Some(s) = f.as_str().filter(|s| !s.is_empty()) {
+            l.font = Some(match reader_ops::edit::StandardFont::from_name(s) {
+                Some(std) => reader_ops::edit::FontSpec::Standard(std),
+                None => reader_ops::edit::FontSpec::System(s.to_string()),
+            });
+        } else if f.is_object() {
+            l.font = Some(serde_json::from_value(f.clone()).map_err(|e| format!("look's font isn't a font: {e}"))?);
+        }
+    }
     Ok(l)
 }
 
@@ -2730,6 +2858,15 @@ fn outline_json(items: &[outline::Entry], left: &mut usize) -> Vec<Value> {
             outline::Target::Named(d) => v["dest"] = json!(d),
             _ => {}
         }
+        if e.bold() {
+            v["bold"] = json!(true);
+        }
+        if e.italic() {
+            v["italic"] = json!(true);
+        }
+        if let Some(c) = e.color() {
+            v["color"] = json!(hex(c));
+        }
         if !e.children.is_empty() {
             v["children"] = json!(outline_json(&e.children, left));
         }
@@ -2762,7 +2899,14 @@ fn entries(items: &[Value], n: usize, left: &mut usize, depth: usize) -> Result<
             }
         };
         let children = entries(it.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]), n, left, depth + 1)?;
-        out.push(outline::Entry { title, target, open: false, children, style: Vec::new(), id: None });
+        let mut entry = outline::Entry { title, target, open: false, children, style: Vec::new(), id: None };
+        let bold = it.get("bold").and_then(Value::as_bool);
+        let italic = it.get("italic").and_then(Value::as_bool);
+        let color = it.get("color").and_then(Value::as_str).map(colour).transpose()?;
+        if bold.is_some() || italic.is_some() || color.is_some() {
+            entry.set_style(bold, italic, color);
+        }
+        out.push(entry);
     }
     Ok(out)
 }

@@ -292,7 +292,7 @@ pub fn commit(s: &mut App) -> bool {
         None if empty => return true,
         None => {
             let (id, date) = annots::stamp();
-            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align: None, border_color: None, fill_color: None }, color: o.color, opacity: 1.0, width: 1.0, contents: Some(text), ..Markup::default() };
+            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align: None, border_color: None, fill_color: None, font: None }, color: o.color, opacity: 1.0, width: 1.0, contents: Some(text), ..Markup::default() };
             match super::apply(s, Op::AddMarkup { page: o.page, markup: m, id, date }) {
                 Some(reader_ops::edit::OpResult::Annot(r)) => Some(r),
                 _ => None,
@@ -314,7 +314,7 @@ pub fn commit(s: &mut App) -> bool {
                 Shape::FreeText { align, border_color, fill_color, .. } => (align, border_color, fill_color),
                 _ => (None, None, None),
             };
-            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align, border_color, fill_color }, color: o.color, contents: Some(text), ..m };
+            let m = Markup { shape: Shape::FreeText { rect, size: o.size, align, border_color, fill_color, font: None }, color: o.color, contents: Some(text), ..m };
             super::apply(s, Op::EditMarkup { page: o.page, annot: r, markup: m, date }).map(|_| r)
         }
     };

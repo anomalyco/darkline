@@ -42,6 +42,9 @@ pub enum Shape {
         border_color: Option<[f64; 3]>,
         #[serde(default)]
         fill_color: Option<[f64; 3]>,
+        /// The font its text is set in; none is Helvetica.
+        #[serde(default)]
+        font: Option<super::fonts::FontSpec>,
     },
     /// A squiggly underline over each line of marked text.
     Squiggly(Vec<[f64; 4]>),
@@ -118,8 +121,8 @@ impl Shape {
             Shape::Polygon(pts) => Shape::Polygon(pts.iter().map(p).collect()),
             Shape::PolyLine(pts) => Shape::PolyLine(pts.iter().map(p).collect()),
             Shape::PressureInk(st) => Shape::PressureInk(st.iter().map(|s| s.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2]]).collect()).collect()),
-            Shape::FreeText { rect, size, align, border_color, fill_color } => {
-                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color }
+            Shape::FreeText { rect, size, align, border_color, fill_color, font } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone() }
             }
         })
     }
@@ -148,8 +151,8 @@ impl Shape {
                 let p = m(&[q[0], q[1]]);
                 [p[0], p[1], q[2]]
             }).collect()).collect()),
-            Shape::FreeText { rect, size, align, border_color, fill_color } => {
-                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color }
+            Shape::FreeText { rect, size, align, border_color, fill_color, font } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone() }
             }
         })
     }
@@ -187,6 +190,9 @@ pub struct Markup {
     /// `/OC`: the layer it belongs to.
     #[serde(default)]
     pub ocg: Option<Ref>,
+    /// `/Open`: a note's popup starts open.
+    #[serde(default)]
+    pub open: bool,
     /// Where it goes in the page's annotation list, when adding it.
     #[serde(default)]
     pub insert_at: Option<usize>,
@@ -207,6 +213,7 @@ impl Default for Markup {
             in_reply_to: None,
             flags: None,
             ocg: None,
+            open: false,
             insert_at: None,
         }
     }
@@ -232,6 +239,169 @@ pub fn stamp() -> (String, String) {
     let mut b = [0u8; 8];
     let _ = getrandom::fill(&mut b);
     (format!("reader-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()), super::pages::now_pdf_date())
+}
+
+/// A PDF date string from one a caller gave: `D:20240102030405Z` stays as it is, and an ISO
+/// date or date-time (`2024-01-02`, `2024-01-02T03:04:05Z`, `2024-01-02 03:04:05+01:00`) becomes
+/// one. Text that isn't a date is written as it came, so a caller's own date format survives.
+pub fn pdf_date(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() || t.starts_with("D:") {
+        return t.to_string();
+    }
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 4 {
+        return t.to_string();
+    }
+    let num = |from: usize, len: usize| -> Option<u32> { t.get(from..from + len).and_then(|x| x.parse().ok()) };
+    let sep = t.get(4..5).map(str::to_string).unwrap_or_default();
+    if !matches!(sep.as_str(), "-" | "." | "/" | "") {
+        return t.to_string();
+    }
+    let year = num(0, 4);
+    let month = num(5, 2).or_else(|| num(4, 2));
+    let day = num(8, 2).or_else(|| num(6, 2));
+    let (Some(y), Some(m), Some(d)) = (year, month, day) else { return t.to_string() };
+    let mut out = format!("D:{y:04}{m:02}{d:02}");
+    if let Some(at) = t.find(['T', ' ']) {
+        let rest = &t[at + 1..];
+        if let Some(h) = rest.get(0..2).and_then(|x| x.parse::<u32>().ok()) {
+            let mi = rest.get(3..5).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+            let se = rest.get(6..8).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+            out.push_str(&format!("{h:02}{mi:02}{se:02}"));
+        }
+        if rest.ends_with('Z') {
+            out.push('Z');
+        } else if let Some(i) = rest.find(['+', '-']) {
+            let zone = &rest[i..];
+            let sign = &zone[..1];
+            let zh = zone.get(1..3).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+            let zm = zone.get(4..6).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+            out.push_str(&format!("{sign}{zh:02}'{zm:02}'"));
+        }
+    }
+    out
+}
+
+/// The bits of an annotation's `/F` (ISO 32000-1 Table 165), by the names reports use.
+pub const ANNOT_FLAGS: [(&str, u32); 10] = [
+    ("invisible", 1),
+    ("hidden", 2),
+    ("print", 4),
+    ("no_zoom", 8),
+    ("no_rotate", 16),
+    ("no_view", 32),
+    ("read_only", 64),
+    ("locked", 128),
+    ("toggle_no_view", 256),
+    ("locked_contents", 512),
+];
+
+/// `/F` from flag names (`hidden,print`, `hidden print`, `hidden|print`), a number, or both.
+pub fn parse_annot_flags(s: &str) -> Result<u32> {
+    let mut out = 0u32;
+    for part in s.split([',', ' ', '|', '+', ';']).map(str::trim).filter(|p| !p.is_empty()) {
+        if let Ok(n) = part.parse::<u32>() {
+            out |= n;
+            continue;
+        }
+        let key = part.to_ascii_lowercase().replace('-', "_");
+        let bit = ANNOT_FLAGS.iter().find(|(name, _)| *name == key).map(|(_, b)| *b).ok_or_else(|| {
+            invalid(format!("no annotation flag `{part}`: {}", ANNOT_FLAGS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")))
+        })?;
+        out |= bit;
+    }
+    Ok(out)
+}
+
+/// The names of `/F`'s set bits.
+pub fn flag_names(f: u32) -> Vec<&'static str> {
+    ANNOT_FLAGS.iter().filter(|(_, b)| f & *b != 0).map(|(n, _)| *n).collect()
+}
+
+/// A standard font's resource name in an annotation's appearance, so text boxes on one
+/// annotation's resources don't collide (`Helv` is the default, and what a reader without the
+/// named font falls back to).
+fn standard_resource(f: super::fonts::StandardFont) -> &'static str {
+    use super::fonts::StandardFont as F;
+    match f {
+        F::Helvetica => "Helv",
+        F::HelveticaBold => "HeBo",
+        F::HelveticaOblique => "HeOb",
+        F::HelveticaBoldOblique => "HeBO",
+        F::TimesRoman => "TiRo",
+        F::TimesBold => "TiBo",
+        F::TimesItalic => "TiIt",
+        F::TimesBoldItalic => "TiBI",
+        F::Courier => "Cour",
+        F::CourierBold => "CoBo",
+        F::CourierOblique => "CoOb",
+        F::CourierBoldOblique => "CoBO",
+        F::Symbol => "Symb",
+        F::ZapfDingbats => "Zapf",
+    }
+}
+
+fn standard_by_resource(name: &str) -> Option<super::fonts::StandardFont> {
+    use super::fonts::StandardFont as F;
+    Some(match name {
+        "Helv" => F::Helvetica,
+        "HeBo" => F::HelveticaBold,
+        "HeOb" => F::HelveticaOblique,
+        "HeBO" => F::HelveticaBoldOblique,
+        "TiRo" => F::TimesRoman,
+        "TiBo" => F::TimesBold,
+        "TiIt" => F::TimesItalic,
+        "TiBI" => F::TimesBoldItalic,
+        "Cour" => F::Courier,
+        "CoBo" => F::CourierBold,
+        "CoOb" => F::CourierOblique,
+        "CoBO" => F::CourierBoldOblique,
+        "Symb" => F::Symbol,
+        "Zapf" => F::ZapfDingbats,
+        _ => return None,
+    })
+}
+
+/// A standard font's code for a character (Symbol's and ZapfDingbats' own encodings are the
+/// character's code).
+fn standard_code(f: super::fonts::StandardFont, c: char) -> Option<u8> {
+    if f.own_encoding() {
+        ('\u{20}'..='\u{ff}').contains(&c).then_some(c as u8)
+    } else {
+        super::stamp::win_ansi_code(c)
+    }
+}
+
+/// A standard font's width for a code, or 556 for one it lacks.
+fn standard_width(f: super::fonts::StandardFont, c: u8) -> f64 {
+    let w = f.width(c);
+    if w > 0.0 { w } else { 556.0 }
+}
+
+/// Offer a text box's font face to its setter (a font file's, or a system family's).
+fn seed_text_font(set: &mut Setter, font: &super::fonts::FontSpec) -> Result<()> {
+    use super::fonts::FontSpec;
+    match font {
+        FontSpec::Standard(_) => Ok(()),
+        FontSpec::Embedded { bytes, index, .. } => {
+            let data: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> = bytes.clone();
+            if set.seed(data, *index) {
+                Ok(())
+            } else {
+                Err(unsupported("that font can't be embedded: its licence forbids it, or it has no outlines"))
+            }
+        }
+        FontSpec::System(name) => {
+            let (data, index) = reader_core::fonts::family(name, false, false)
+                .ok_or_else(|| unsupported(&format!("no font family {name:?} is installed here, or this build has no system fonts: give a font file instead")))?;
+            if set.seed(data, index) {
+                Ok(())
+            } else {
+                Err(unsupported(&format!("the system font {name:?} can't be embedded")))
+            }
+        }
+    }
 }
 
 fn subtype(s: &Shape) -> &'static [u8] {
@@ -488,8 +658,8 @@ fn corners(r: &[f64; 4]) -> [[f64; 2]; 4] {
 }
 
 /// What draws the markup, in user space (`u` maps page space to it), with `/G0` its opacity (and
-/// `/Helv` Helvetica for a text box, whose text reads upright as the page is shown).
-fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) -> Result<String> {
+/// its text box's font `base_font`, whose text reads upright as the page is shown).
+fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, base_font: &str) -> Result<String> {
     let mut s = String::from("/G0 gs\n");
     let [r, g, b] = m.color;
     let p = |s: &mut String, q: [f64; 2], op: &str| {
@@ -650,7 +820,7 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
                 }
             }
         }
-        Shape::FreeText { rect, size, align, border_color, fill_color } => {
+        Shape::FreeText { rect, size, align, border_color, fill_color, .. } => {
             // Its background and frame first, then the words over them.
             if let Some([fr, fg, fb]) = fill_color {
                 let _ = writeln!(s, "{fr:.3} {fg:.3} {fb:.3} rg");
@@ -673,7 +843,7 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
             let y1 = u([base[0], base[1] - 1.0]);
             let (a, bb) = (x1[0] - o[0], x1[1] - o[1]);
             let (c, d) = (y1[0] - o[0], y1[1] - o[1]);
-            let _ = writeln!(s, "BT {r:.3} {g:.3} {b:.3} rg /Helv {size:.2} Tf {a:.4} {bb:.4} {c:.4} {d:.4} {:.2} {:.2} Tm", o[0], o[1]);
+            let _ = writeln!(s, "BT {r:.3} {g:.3} {b:.3} rg /{base_font} {size:.2} Tf {a:.4} {bb:.4} {c:.4} {d:.4} {:.2} {:.2} Tm", o[0], o[1]);
             for (i, l) in lines.iter().enumerate() {
                 let l = set.line(l).map_err(no_font)?;
                 // Aligned within the box's width: left, centred or right (/Q 0, 1, 2).
@@ -686,7 +856,7 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter) ->
                 let y = base[1] + i as f64 * size * 1.2;
                 let o = u([base[0] + dx, y]);
                 let _ = writeln!(s, "{a:.4} {bb:.4} {c:.4} {d:.4} {:.2} {:.2} Tm", o[0], o[1]);
-                let _ = writeln!(s, "{}", set.show(&l, "Helv", *size));
+                let _ = writeln!(s, "{}", set.show(&l, base_font, *size));
             }
             s.push_str("ET\n");
         }
@@ -824,15 +994,18 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
                 Some(Obj::Str(s)) => String::from_utf8_lossy(&s).into_owned(),
                 _ => String::new(),
             };
-            // Only text boxes made here (named by `stamp`, plain text in Helvetica): another
-            // writer's (rich text, its own fonts) would lose what it has if drawn again.
+            // Only text boxes made here (named by `stamp`, plain text in one of the fonts a text
+            // box can name): another writer's (rich text, its own fonts) would lose what it has if
+            // drawn again.
             let ours = matches!(d.dget(a, b"NM"), Some(Obj::Str(n)) if decode_text(&n).starts_with("reader-"));
-            if !ours || a.get(b"RC").is_some() || !da.contains("/Helv ") {
+            if !ours || a.get(b"RC").is_some() {
                 return None;
             }
-            let size = da.split_whitespace().collect::<Vec<_>>().windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(12.0);
+            let words: Vec<&str> = da.split_whitespace().collect();
+            let size = words.windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(12.0);
             let align = d.dget(a, b"Q").and_then(|q| q.as_f64()).map(|q| q.clamp(0.0, 2.0) as u8);
-            Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C") }
+            let font = words.first().and_then(|w| w.strip_prefix('/')).and_then(standard_by_resource).filter(|f| *f != super::fonts::StandardFont::Helvetica).map(super::fonts::FontSpec::Standard);
+            Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C"), font }
         }
         b"Square" => {
             let h = width / 2.0;
@@ -894,6 +1067,7 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
         in_reply_to: d.dget(a, b"IRT").and_then(|o| o.as_ref()),
         flags: d.dget(a, b"F").and_then(|o| o.as_f64()).map(|f| f as u32),
         ocg: d.dget(a, b"OC").and_then(|o| o.as_ref()),
+        open: d.dget(a, b"Open").is_some_and(|o| matches!(d.resolve(&o), Obj::Bool(true))),
         insert_at: None,
     })
 }
@@ -1000,6 +1174,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     if empty(&m.shape) {
         return Err(invalid("nothing to mark"));
     }
+    let date = pdf_date(date);
     let g = PageGeom::of(d, page);
     let inv = g.to_page().inverse();
     let u = |p: [f64; 2]| {
@@ -1009,7 +1184,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let rect = g.user_rect(bounds(m));
     // A note keeps the icon it was given (another app's Comment, Key, Help …).
     let icon = base.get(b"Name").cloned().filter(|_| matches!(m.shape, Shape::Note(_)));
-    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE] {
+    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"Open", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE] {
         base.remove(k);
     }
     base.set("Type", Obj::name(b"Annot"));
@@ -1025,6 +1200,9 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     }
     base.set("P", page);
     base.set("M", Obj::Str(date.as_bytes().to_vec()));
+    if matches!(m.shape, Shape::Note(_)) {
+        base.set("Open", Obj::Bool(m.open));
+    }
     match &m.contents {
         Some(c) if !c.is_empty() => base.set("Contents", Obj::Str(encode_text(c))),
         _ => {
@@ -1095,9 +1273,13 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.set(PRESSURE, Obj::Array(strokes.iter().map(|st| Obj::Array(st.iter().map(|p| real(pressed(p[2]))).collect())).collect()));
             base.set("BS", Obj::Dict(bs));
         }
-        Shape::FreeText { size, align, border_color, fill_color, .. } => {
+        Shape::FreeText { size, align, border_color, fill_color, font, .. } => {
             let [r, g, b] = m.color.map(|c| c.clamp(0.0, 1.0));
-            base.set("DA", Obj::Str(format!("/Helv {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes()));
+            let name = match font {
+                Some(super::fonts::FontSpec::Standard(f)) => standard_resource(*f),
+                _ => "Helv",
+            };
+            base.set("DA", Obj::Str(format!("/{name} {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes()));
             match fill_color {
                 Some(c) => base.set("C", Obj::Array(c.iter().map(|v| real(v.clamp(0.0, 1.0))).collect())),
                 None => {
@@ -1120,8 +1302,26 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.set("BS", Obj::Dict(bs));
         }
     }
-    let mut set = Setter::new(m.contents.as_deref().unwrap_or(""), &helvetica, &helvetica_width, None);
-    let content = appearance(m, &u, &mut set)?.into_bytes();
+    // A text box's own font: a standard one by its name, or a caller's face embedded (subsetted,
+    // with its ToUnicode map) in the box's appearance. The standard fallback keeps what the face
+    // lacks (and the operators' state between runs) readable.
+    let text_font = match &m.shape {
+        Shape::FreeText { font, .. } => font.clone(),
+        _ => None,
+    };
+    let base_std = match &text_font {
+        Some(super::fonts::FontSpec::Standard(f)) => *f,
+        _ => super::fonts::StandardFont::Helvetica,
+    };
+    let embedded = text_font.as_ref().is_some_and(|f| !matches!(f, super::fonts::FontSpec::Standard(_)));
+    let encode = |c: char| if embedded { None } else { standard_code(base_std, c) };
+    let width = |c: u8| standard_width(base_std, c);
+    let mut set = Setter::new(m.contents.as_deref().unwrap_or(""), &encode, &width, None);
+    if let Some(f) = &text_font {
+        seed_text_font(&mut set, f)?;
+    }
+    let base_name = if embedded { "Helv".to_string() } else { standard_resource(base_std).to_string() };
+    let content = appearance(m, &u, &mut set, &base_name)?.into_bytes();
     let fallbacks = set.fonts(d);
     let mut gs = Dict::new();
     gs.set("CA", real(m.opacity.clamp(0.0, 1.0)));
@@ -1134,13 +1334,15 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let mut res = Dict::new();
     res.set("ExtGState", Obj::Dict(ext));
     if matches!(m.shape, Shape::FreeText { .. }) {
-        let mut helv = Dict::new();
-        helv.set("Type", Obj::name(b"Font"));
-        helv.set("Subtype", Obj::name(b"Type1"));
-        helv.set("BaseFont", Obj::name(b"Helvetica"));
-        helv.set("Encoding", Obj::name(b"WinAnsiEncoding"));
+        let mut base = Dict::new();
+        base.set("Type", Obj::name(b"Font"));
+        base.set("Subtype", Obj::name(b"Type1"));
+        base.set("BaseFont", Obj::name(base_std.pdf_name()));
+        if !base_std.own_encoding() {
+            base.set("Encoding", Obj::name(b"WinAnsiEncoding"));
+        }
         let mut fonts = Dict::new();
-        fonts.set("Helv", Obj::Dict(helv));
+        fonts.set(base_name, Obj::Dict(base));
         for (name, r) in fallbacks {
             fonts.set(name, Obj::Ref(r));
         }
@@ -1178,10 +1380,13 @@ pub(crate) fn append(d: &mut EditDoc, pr: Ref, r: Ref) -> Result<()> {
 /// Add a markup annotation to page `page` (0-based). Returns it.
 pub fn add(d: &mut EditDoc, page: usize, m: &Markup, id: &str, date: &str) -> Result<Ref> {
     let pr = d.page(page)?;
+    let date = pdf_date(date);
     let mut base = Dict::new();
     base.set("NM", Obj::Str(encode_text(id)));
-    base.set("CreationDate", Obj::Str(date.as_bytes().to_vec()));
-    let (mut a, ap) = build(d, pr, m, base, date)?;
+    if !date.is_empty() {
+        base.set("CreationDate", Obj::Str(date.as_bytes().to_vec()));
+    }
+    let (mut a, ap) = build(d, pr, m, base, &date)?;
     if m.flags.is_none() {
         a.set("F", Obj::Int(4));
     }

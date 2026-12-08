@@ -93,6 +93,9 @@ pub struct Annotation {
     /// `/CreationDate`, as written (a PDF date string).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// `/Open`: a note's popup is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
     /// `/IRT`: the annotation this one replies to, by its id (`"12 0"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_reply_to: Option<String>,
@@ -337,6 +340,7 @@ impl Inspector {
                 subject: text(&d, b"Subj"),
                 modified: date(&d, b"M"),
                 created: date(&d, b"CreationDate"),
+                open: d.get::<bool>(b"Open"),
                 in_reply_to: match d.get_raw::<Object<'_>>(b"IRT") {
                     Some(MaybeRef::Ref(r)) => Some(id_str(ObjectIdentifier::from(r))),
                     _ => None,

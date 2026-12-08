@@ -680,7 +680,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
                     && r != rect
                     && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), r, size)
                 {
-                    let to = Markup { shape: Shape::FreeText { rect: [r[0], r[1], r[2], r[1] + p.height], size, align, border_color, fill_color }, ..m };
+                    let to = Markup { shape: Shape::FreeText { rect: [r[0], r[1], r[2], r[1] + p.height], size, align, border_color, fill_color, font: None }, ..m };
                     super::text_box::apply_moved(s, page, &a, &to.clone(), Op::EditMarkup { page, annot: a.annot, markup: to, date: annots::stamp().1 });
                 }
                 true
@@ -1023,7 +1023,7 @@ fn pick_size(s: &mut App, v: f64) {
         && size != v
         && let Ok(p) = annots::text_box_preview(m.contents.as_deref().unwrap_or(""), rect, v)
     {
-        let shape = Shape::FreeText { rect: [rect[0], rect[1], rect[2], rect[1] + p.height], size: v, align, border_color, fill_color };
+        let shape = Shape::FreeText { rect: [rect[0], rect[1], rect[2], rect[1] + p.height], size: v, align, border_color, fill_color, font: None };
         super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { shape, ..m }, date: annots::stamp().1 });
     }
 }

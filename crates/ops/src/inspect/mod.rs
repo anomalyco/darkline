@@ -127,6 +127,9 @@ pub struct PageFacts {
     /// `[x0, y0, x1, y1]` in PDF user space (y up), as written in the file.
     pub media_box: [f32; 4],
     pub crop_box: [f32; 4],
+    /// `/Tabs`: the order Tab moves through its widgets (`row`, `column` or `structure`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<String>,
 }
 
 impl Inspector {
@@ -234,6 +237,12 @@ impl Inspector {
             annotations: p.raw().get::<Array<'_>>(b"Annots").map(|a| a.raw_iter().count()).unwrap_or(0),
             media_box: b(p.media_box()),
             crop_box: b(p.crop_box()),
+            tabs: name(p.raw(), b"Tabs").map(|t| match t.as_str() {
+                "R" => "row".to_string(),
+                "C" => "column".to_string(),
+                "S" => "structure".to_string(),
+                other => other.to_string(),
+            }),
         })
     }
 

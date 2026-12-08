@@ -874,8 +874,10 @@ pub fn text_size(d: &EditDoc, f: &FormField, w: &Widget, text: &str) -> f64 {
     }
     let font = font_for(d, &af, f.field, &da);
     let shown = if matches!(f.kind, Kind::Text { password: true, .. }) { "*".repeat(text.chars().count()) } else { text.to_string() };
-    let (encode, widths) = (|c: char| code(&font, c), |c: u8| font.widths[c as usize]);
+    let own = field_has_own_font(d, f.field);
+    let (encode, widths) = (|c: char| if own { None } else { code(&font, c) }, |c: u8| font.widths[c as usize]);
     let mut set = Setter::new(&shown, &encode, &widths, Some(b'?'));
+    seed_field_font(d, f.field, &mut set);
     fit(&font, &mut set, &da, &f.kind, &shown, (bw, bh), &look)
 }
 
@@ -888,6 +890,32 @@ pub(crate) fn rgb(ops: &str) -> [f64; 3] {
         (Some("k"), [c, m, y, k]) => [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)],
         _ => [0.0; 3],
     }
+}
+
+/// Whether a field sets its text entirely in its own face (so the base font's codes aren't used,
+/// and every character is shaped by the embedded one).
+fn field_has_own_font(d: &EditDoc, field: Ref) -> bool {
+    d.get_dict(field).is_some_and(|fd| fd.has(b"ReaderFontFile") || fd.has(b"ReaderFontFamily"))
+}
+
+/// Offer a field's own face (an embedded font file or a system family, kept beside its
+/// dictionary by `form_author`) to a text setter, so a fill draws the text in it again.
+fn seed_field_font(d: &EditDoc, field: Ref, set: &mut Setter) {
+    let Some(fd) = d.get_dict(field) else { return };
+    if let Some(name) = fd.get(b"ReaderFontFamily").and_then(|o| text_of(d, o)) {
+        if let Some((data, index)) = reader_core::fonts::family(&name, false, false) {
+            let _ = set.seed(data, index);
+        }
+        return;
+    }
+    let Some(file) = fd.get(b"ReaderFontFile") else { return };
+    let Obj::Stream(sd) = d.resolve(file) else { return };
+    let Some(bytes) = d.stream_decoded(&sd) else { return };
+    if bytes.is_empty() {
+        return;
+    }
+    let index = fd.get(b"ReaderFontIndex").and_then(|o| d.resolve(o).as_f64()).unwrap_or(0.0).max(0.0) as u32;
+    let _ = set.seed(std::sync::Arc::new(bytes), index);
 }
 
 /// Give widget `w` of field `f` the appearance of value `v`. `force` writes it even when the
@@ -922,8 +950,10 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
                 Value::On(_) => String::new(),
             };
             // What the field's font lacks is set in a font of the system's that has it, embedded.
-            let (encode, widths) = (|c: char| code(&font, c), |c: u8| font.widths[c as usize]);
+            let own = field_has_own_font(d, f.field);
+            let (encode, widths) = (|c: char| if own { None } else { code(&font, c) }, |c: u8| font.widths[c as usize]);
             let mut set = Setter::new(&shown, &encode, &widths, Some(b'?'));
+            seed_field_font(d, f.field, &mut set);
             let content = match v {
                 Value::Choice(c) if matches!(f.kind, Kind::List { .. }) => {
                     let top = inherited(d, f.field, b"TI").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0) as usize;
@@ -953,8 +983,10 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, forc
             let da = parse_da(&inherited(d, w.annot, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
             let font = font_for(d, af, f.field, &da);
             let caption = d.dget(&wd, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, b"CA"))).and_then(|c| text_of(d, &c)).unwrap_or_default();
-            let (encode, widths) = (|c: char| code(&font, c), |c: u8| font.widths[c as usize]);
+            let own = field_has_own_font(d, f.field);
+            let (encode, widths) = (|c: char| if own { None } else { code(&font, c) }, |c: u8| font.widths[c as usize]);
             let mut set = Setter::new(&caption, &encode, &widths, Some(b'?'));
+            seed_field_font(d, f.field, &mut set);
             let sig = inherited(d, f.field, b"FT").and_then(|o| o.as_name().map(|n| n.to_vec())) == Some(b"Sig".to_vec());
             let content = if sig { sig_content(&font, &mut set, &da, (bw, bh), &look) } else { push_content(&font, &mut set, &da, &caption, (bw, bh), &look) };
             let fallbacks = set.fonts(d);

@@ -53,6 +53,53 @@ pub struct View {
     pub zoom: Option<f64>,
 }
 
+impl Entry {
+    /// `/F` bit 2 (bold).
+    pub fn bold(&self) -> bool {
+        self.flag(2)
+    }
+
+    /// `/F` bit 1 (italic).
+    pub fn italic(&self) -> bool {
+        self.flag(1)
+    }
+
+    fn flag(&self, bit: i64) -> bool {
+        self.style.iter().find(|(k, _)| k == b"F").and_then(|(_, v)| v.as_f64()).is_some_and(|f| (f as i64) & bit != 0)
+    }
+
+    /// `/C [r g b]`, 0..1.
+    pub fn color(&self) -> Option<[f64; 3]> {
+        let (_, v) = self.style.iter().find(|(k, _)| k == b"C")?;
+        let a: Vec<f64> = v.as_array()?.iter().filter_map(|x| x.as_f64()).collect();
+        match a.as_slice() {
+            [r, g, b] => Some([*r, *g, *b]),
+            _ => None,
+        }
+    }
+
+    /// Write `/F` (`italic | bold << 1`) and `/C`, leaving the parts not named as they are.
+    pub fn set_style(&mut self, bold: Option<bool>, italic: Option<bool>, color: Option<[f64; 3]>) {
+        if bold.is_some() || italic.is_some() {
+            let mut f = self.style.iter().find(|(k, _)| k == b"F").and_then(|(_, v)| v.as_f64()).unwrap_or(0.0) as i64;
+            if let Some(b) = bold {
+                f = (f & !2) | ((b as i64) << 1);
+            }
+            if let Some(i) = italic {
+                f = (f & !1) | (i as i64);
+            }
+            self.style.retain(|(k, _)| k != b"F");
+            if f != 0 {
+                self.style.push((b"F".to_vec(), Obj::Int(f)));
+            }
+        }
+        if let Some([r, g, b]) = color {
+            self.style.retain(|(k, _)| k != b"C");
+            self.style.push((b"C".to_vec(), Obj::Array(vec![Obj::Real(round(r.clamp(0.0, 1.0))), Obj::Real(round(g.clamp(0.0, 1.0))), Obj::Real(round(b.clamp(0.0, 1.0)))])));
+        }
+    }
+}
+
 impl Target {
     /// The page it goes to, when one (0-based).
     pub fn page(&self) -> Option<usize> {
