@@ -119,6 +119,8 @@ pub struct App {
     pub panning: Option<[f32; 2]>,
     /// A finger scrolling the pages, or the coast it left them on (viewer.rs).
     pub finger: Option<crate::viewer::Finger>,
+    /// The text selection is a finger's: it has a handle at each end (viewer.rs).
+    pub handles: Option<crate::viewer::Handles>,
     /// Two panes (split.rs), and the canvas they share: its size (`viewport` is the focused
     /// pane's) and where it is in the window.
     pub split: Option<crate::split::Split>,
@@ -341,6 +343,7 @@ pub fn init() -> App {
         held: None,
         panning: None,
         finger: None,
+        handles: None,
         split: None,
         compare: None,
         canvas: [0.0, 0.0],

@@ -5,7 +5,7 @@
 
 use crate::app::App;
 use rune::{El, Icon, Tx};
-use rune_kit::{Kit, Menu, MenuEntry, MenuItem};
+use rune_kit::{Kit, Menu, MenuEntry, MenuItem, Placement};
 use std::rc::Rc;
 
 /// A row: an item or a rule between groups.
@@ -106,6 +106,21 @@ pub enum At {
     /// Under the text selection's last line (reading mode's column), else under the element keyed
     /// so (the selection's last text) once the selection's gone.
     Selection(String),
+    /// Beside the text a finger selected on the pages (the viewer keys it `BESIDE`): under it,
+    /// or over it where there's no room under. Nothing is shut out round this one, so the
+    /// selection's handles can be dragged and the pages scrolled with it open; a press on the
+    /// pages closes it (viewer.rs), as a pick does.
+    Beside,
+}
+
+/// What an `At::Beside` menu is anchored to, keyed as rune-kit keys a menu's trigger.
+pub const BESIDE: &str = "own-menu-trigger";
+
+/// Closes the menu beside a finger's selection, if that's the one open.
+pub fn close_beside(s: &mut App) {
+    if s.own_menu.as_ref().is_some_and(|o| matches!(o.at, At::Beside)) {
+        s.own_menu = None;
+    }
 }
 
 impl From<rune::PointerPress> for At {
@@ -163,14 +178,17 @@ const IN_PLACE_BELOW: f32 = 600.0;
 /// `touch`: a finger is the pointer, so no keyboard to show shortcuts for.
 pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, window_w: Option<f32>, touch: bool, layer: &mut Vec<El>) {
     let Some(o) = &s.own_menu else { return };
-    let (x, y) = match &o.at {
-        At::Point(x, y) => (*x, *y),
+    let m = Menu::new("own-menu").label(o.label.clone()).open(true).min_width(200.0);
+    let mut m = match &o.at {
+        At::Point(x, y) => m.at(*x, *y).on_close(|s: &mut App| s.own_menu = None),
         At::Under(_) | At::Selection(_) => match under {
-            Some([x, y, _, h]) => (x, y + h + 4.0),
+            Some([x, y, _, h]) => m.at(x, y + h + 4.0).on_close(|s: &mut App| s.own_menu = None),
             None => return,
         },
+        // No `on_close`: that is what shuts the window out round a menu. Gone with its selection.
+        At::Beside if crate::export::has_selection(s) => m.placement(Placement::BottomStart).gutter(4.0),
+        At::Beside => return,
     };
-    let mut m = Menu::new("own-menu").label(o.label.clone()).open(true).min_width(200.0).at(x, y).on_close(|s: &mut App| s.own_menu = None);
     let keys = !touch;
     if window_w.is_some_and(|w| w < IN_PLACE_BELOW) {
         // The submenu open (`o.sub`, from the top) in the menu's place, under its parent's name.

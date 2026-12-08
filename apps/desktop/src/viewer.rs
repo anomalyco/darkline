@@ -5,7 +5,7 @@ use reader_i18n::t;
 use crate::app::App;
 use crate::tab::{Tab, View};
 use crate::tiles::Shown;
-use reader_core::{Granularity, Point, Rect, Selection, TileKey, TileKind};
+use reader_core::{Document, Granularity, Point, Rect, Selection, TextPos, TileKey, TileKind};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Spring, WheelEvent, el};
 use rune::time::Instant;
 use rune_kit::Kit;
@@ -136,7 +136,126 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
         return e;
     }
     let e = crate::edit::markup::overlay(app, i, z, k, e);
-    crate::edit::crop::overlay(app, i, z, k, e)
+    let e = crate::edit::crop::overlay(app, i, z, k, e);
+    if grid { e } else { handles(app, v, doc, i, z, e) }
+}
+
+/// A finger's text selection: a handle at each end of it to drag, and while one is dragged,
+/// how it was taken.
+#[derive(Clone, Copy, Default)]
+pub struct Handles {
+    held: Option<Held>,
+}
+
+/// A handle under a finger: where its end of the selection was when it was taken (the middle
+/// of its line's edge, in the layout), and where the finger was in the window and the pages'
+/// scroll then. The end follows the finger from there, so it stays on the line over the knob.
+#[derive(Clone, Copy)]
+struct Held {
+    end: [f32; 2],
+    finger: [f32; 2],
+    scroll: [f32; 2],
+}
+
+/// A handle's knob across, and the room round it a finger can land in.
+const KNOB: f32 = 12.0;
+const HANDLE_ROOM: f32 = 44.0;
+
+/// The selection's lines on page `i`, in view points from the page's corner.
+fn selected_lines(sel: &Selection, doc: &Document, i: usize, z: f32) -> Vec<Rect> {
+    let Ok(tp) = doc.text_page(i) else { return Vec::new() };
+    let Some(range) = sel.page_range(i, tp.chars.len()) else { return Vec::new() };
+    tp.range_rects(range).iter().filter(|r| r.width() > 0.5).map(|r| scale_rect(r, z)).collect()
+}
+
+/// A finger's selection on page `i`: its handles, where it starts and where it ends, and what
+/// its menu opens beside (`own_menu::At::Beside`): its lines on the page it ends on, down to
+/// under the knobs. A mouse's selection has none of it.
+fn handles(app: &App, v: &View, doc: &Document, i: usize, z: f32, mut e: El) -> El {
+    let Some(sel) = v.selection.filter(|sel| app.handles.is_some() && !sel.is_empty()) else { return e };
+    let lines = selected_lines(&sel, doc, i, z);
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return e };
+    let (a, b) = sel.range();
+    if i == b.page {
+        let all = lines.iter().fold(Rect::EMPTY, |all, r| Rect::new(all.x0.min(r.x0), all.y0.min(r.y0), all.x1.max(r.x1), all.y1.max(r.y1)));
+        e = e.child(el().key(crate::own_menu::BESIDE).absolute(all.x0, all.y0).size(all.width(), all.height() + KNOB + 4.0).a11y_hidden());
+        e = e.child(handle(true, last.x1, last.y0, last.y1));
+    }
+    if i == a.page {
+        e = e.child(handle(false, first.x0, first.y0, first.y1));
+    }
+    e
+}
+
+/// A handle at `x`, the edge of a line from `top` to `bottom`: a stem along the edge and a
+/// knob under it, in the selection's colour. A finger drags it from where it lands.
+fn handle(end: bool, x: f32, top: f32, bottom: f32) -> El {
+    let ink = crate::chrome::kit(false).c.bg_accent;
+    let (left, up) = (x - HANDLE_ROOM / 2.0, bottom + KNOB / 2.0 - HANDLE_ROOM / 2.0);
+    el().key(if end { "select-end" } else { "select-start" })
+        .absolute(left, up)
+        .size(HANDLE_ROOM, HANDLE_ROOM)
+        .a11y_hidden()
+        .child(el().absolute(x - 1.0 - left, top - up).size(2.0, bottom - top).fill(ink))
+        .child(el().absolute(x - KNOB / 2.0 - left, bottom - up).size(KNOB, KNOB).radius(KNOB / 2.0).fill(ink))
+        .on_drag(move |s: &mut App, d: &mut Drag, _: &mut rune::Tx| drag_handle(s, d, end))
+        .touch_drags_at_once()
+}
+
+/// `sel` as a handle holds it: its end (`end`, else its start) free to move by characters,
+/// the other staying where it is.
+fn held_by(sel: &Selection, end: bool) -> Selection {
+    let (a, b) = sel.range();
+    let (kept, moved) = if end { (a, b) } else { (b, a) };
+    Selection { anchor_start: kept, anchor_end: kept, focus: moved, granularity: Granularity::Char }
+}
+
+/// The held end goes to `to`, short of the end that stays: a handle never empties its selection.
+fn move_end(sel: &mut Selection, to: TextPos) {
+    if to != sel.anchor_start {
+        sel.focus = to;
+    }
+}
+
+/// A handle dragged: its end of the selection follows the finger, over lines and pages, the
+/// other end staying (past it, the two change places). The selection's menu is away while it
+/// is dragged, and back when it's let go.
+fn drag_handle(s: &mut App, d: &Drag, end: bool) {
+    let finger = d.window_point();
+    let Some(tab) = s.tab() else { return };
+    let (Some(doc), Some(sel)) = (tab.doc.clone(), tab.view.selection) else { return };
+    let (l, scroll) = (&tab.view.layout, tab.view.scroll);
+    match d.phase {
+        Phase::Down => {
+            let held = held_by(&sel, end);
+            let page = held.focus.page;
+            if page >= l.len() {
+                return;
+            }
+            let lines = selected_lines(&sel, &doc, page, l.zoom);
+            let Some(r) = (if end { lines.last() } else { lines.first() }) else { return };
+            let at = l.page_rect(page);
+            let at = [at.x0 + if end { r.x1 } else { r.x0 }, at.y0 + (r.y0 + r.y1) / 2.0];
+            s.handles = Some(Handles { held: Some(Held { end: at, finger, scroll }) });
+            if let Some(tab) = s.tab_mut() {
+                tab.view.selection = Some(held);
+            }
+            crate::own_menu::close_beside(s);
+        }
+        Phase::Move => {
+            let Some(h) = s.handles.and_then(|h| h.held) else { return };
+            let (p, pt) = l.to_page(Point::new(h.end[0] + finger[0] - h.finger[0] + scroll[0] - h.scroll[0], h.end[1] + finger[1] - h.finger[1] + scroll[1] - h.scroll[1]));
+            let Ok(tp) = doc.text_page(p) else { return };
+            let to = TextPos::new(p, tp.caret_at(pt));
+            if let Some(sel) = s.tab_mut().and_then(|t| t.view.selection.as_mut()) {
+                move_end(sel, to);
+            }
+        }
+        Phase::Up => {
+            s.handles = Some(Handles::default());
+            crate::chrome::selection_menu_beside(s);
+        }
+    }
 }
 
 /// A grid page's number under it, and its ring: the page holding the current search hit in the
@@ -174,6 +293,14 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 }
 
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    // A press on the pages puts away the menu beside a finger's selection (its tap lets the
+    // selection go, below; its scroll keeps it), and a mouse's press takes the handles.
+    if d.phase == Phase::Down {
+        crate::own_menu::close_beside(s);
+        if !d.touch() {
+            s.handles = None;
+        }
+    }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
     if crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
@@ -368,18 +495,20 @@ fn finger(s: &mut App, d: &Drag, tx: &mut rune::Tx) -> bool {
 }
 
 /// A finger held on a word selects it (a long press, which Rune gives as a secondary press), so
-/// the menu that opens there is its selection's: Copy, Highlight and the rest.
-fn hold_selects(s: &mut App, x: f32, y: f32) {
-    let Some(tab) = s.tab_mut() else { return };
-    let Some(doc) = tab.doc.clone() else { return };
+/// the menu that opens there is its selection's: Copy, Highlight and the rest. The selection
+/// has handles to drag (`handles`). False when there was no word under it.
+fn hold_selects(s: &mut App, x: f32, y: f32) -> bool {
+    let Some(tab) = s.tab_mut() else { return false };
+    let Some(doc) = tab.doc.clone() else { return false };
     if tab.view.layout.len() == 0 || tab.view.layout.arrange.grid() {
-        return;
+        return false;
     }
     let (p, pt) = hit(tab, x, y);
-    let Ok(tp) = doc.text_page(p) else { return };
-    if let Some(i) = tp.char_near(pt) {
-        tab.view.selection = Some(Selection::start(&tp, i, Granularity::Word));
-    }
+    let Ok(tp) = doc.text_page(p) else { return false };
+    let Some(i) = tp.char_near(pt) else { return false };
+    tab.view.selection = Some(Selection::start(&tp, i, Granularity::Word));
+    s.handles = Some(Handles::default());
+    true
 }
 
 /// Hold Space and drag, or drag with the middle button: the pages follow the hand, as in
@@ -610,8 +739,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             if crate::edit::markup::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
                 return;
             }
-            if p.touch() {
-                hold_selects(s, p.x, p.y);
+            // A finger's word: its menu beside it, clear of the finger and the handles.
+            if p.touch() && hold_selects(s, p.x, p.y) {
+                return crate::chrome::selection_menu_beside(s);
             }
             crate::chrome::page_menu_at(s, p.window_x, p.window_y, tx)
         })
@@ -696,6 +826,42 @@ mod tests {
         // 600 points a second at UIScrollView's rate carries about 300 points, in under 2 s.
         assert!((200.0..400.0).contains(&coasted), "{coasted}");
         assert!(steps > 30 && steps < 125, "{steps}");
+    }
+
+    /// A handle moves its own end of the selection and leaves the other: dragged out it grows
+    /// the selection, over lines and pages; dragged in it shrinks it, never to nothing; dragged
+    /// past the other end, the two change places.
+    #[test]
+    fn a_handle_moves_its_end_of_the_selection() {
+        let at = TextPos::new;
+        // A long press's word: characters 10..14 of page 0, the word its anchor.
+        let word = Selection { anchor_start: at(0, 10), anchor_end: at(0, 14), focus: at(0, 14), granularity: Granularity::Word };
+        // The end handle, out: along the line, to a later line, on to the next page.
+        let mut sel = held_by(&word, true);
+        assert_eq!(sel.range(), word.range());
+        for to in [at(0, 30), at(0, 200), at(1, 5)] {
+            move_end(&mut sel, to);
+            assert_eq!(sel.range(), (at(0, 10), to));
+        }
+        // Back in: it shrinks, by characters (inside the word it began as), and stops short of
+        // the start.
+        move_end(&mut sel, at(0, 12));
+        assert_eq!(sel.range(), (at(0, 10), at(0, 12)));
+        move_end(&mut sel, at(0, 10));
+        assert_eq!(sel.range(), (at(0, 10), at(0, 12)));
+        assert!(!sel.is_empty());
+        // Past the start: the selection lies the other way, from there to the start.
+        move_end(&mut sel, at(0, 3));
+        assert_eq!(sel.range(), (at(0, 3), at(0, 10)));
+        // The start handle moves the start, and the end stays.
+        let mut sel = held_by(&word, false);
+        assert_eq!(sel.range(), word.range());
+        move_end(&mut sel, at(0, 2));
+        assert_eq!(sel.range(), (at(0, 2), at(0, 14)));
+        move_end(&mut sel, at(0, 14));
+        assert_eq!(sel.range(), (at(0, 2), at(0, 14)));
+        move_end(&mut sel, at(0, 13));
+        assert_eq!(sel.range(), (at(0, 13), at(0, 14)));
     }
 
     /// A finger that stops before it lifts puts the pages down, and a tap moves nothing.
