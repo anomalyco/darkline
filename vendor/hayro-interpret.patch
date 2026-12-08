@@ -25,7 +25,7 @@ diff -ruN a/src/font/mod.rs b/src/font/mod.rs
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,650 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
 +//! polygon, ink, highlight, underline, strikeout, squiggly, a note's icon, free text), and form
@@ -355,6 +355,9 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +    // The poster keeps its aspect ratio in the annotation's rect, centred; `contain` never
 +    // overflows, so it needs no clip.
 +    let (iw, ih) = (image.width() as f64, image.height() as f64);
++    if !(iw > 0.0 && ih > 0.0) {
++        return;
++    }
 +    let scale = (w / iw).min(h / ih);
 +    let (pw, ph) = (iw * scale, ih * scale);
 +    let affine = Affine::new([
@@ -749,7 +752,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -174,76 +198,194 @@
+@@ -174,76 +198,195 @@
          return;
      }
  
@@ -993,13 +996,14 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    if on.len() == 1 {
 +        return on.pop();
 +    }
++    on.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
 +    off.or_else(|| on.into_iter().next())
 +}
 +
  /// Interpret the instructions from `ops` and render them into the device.
  pub fn interpret<'a>(
      mut ops: TypedIter<'_>,
-@@ -573,17 +715,23 @@
+@@ -573,17 +716,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.

@@ -383,6 +383,7 @@ fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>>
     if on.len() == 1 {
         return on.pop();
     }
+    on.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
     off.or_else(|| on.into_iter().next())
 }
 

@@ -327,6 +327,9 @@ fn movie_poster<'a>(
     // The poster keeps its aspect ratio in the annotation's rect, centred; `contain` never
     // overflows, so it needs no clip.
     let (iw, ih) = (image.width() as f64, image.height() as f64);
+    if !(iw > 0.0 && ih > 0.0) {
+        return;
+    }
     let scale = (w / iw).min(h / ih);
     let (pw, ph) = (iw * scale, ih * scale);
     let affine = Affine::new([
