@@ -1,0 +1,1691 @@
+//! Cheap end-to-end tests for the 3D decoder, camera and viewer.
+//!
+//! The fixtures are built in memory: a cube in the no-compression profile with a
+//! PNG texture and materials, and a compressed progressive mesh encoded with the
+//! same arithmetic grammar the decoder reads. No files, no timing, no network.
+
+use reader_3d::budget::Limits;
+use reader_3d::camera::{Camera, Clipping, OrthoBinding, Projection};
+use reader_3d::clip::CrossSection;
+use reader_3d::lighting::{LightingScheme, RenderMode};
+use reader_3d::math::{Aabb, Mat3, Mat4, Quat, Vec3};
+use reader_3d::scene::Bounds;
+use reader_3d::u3d::bitstream::{ArithmeticDecoder, Context};
+use reader_3d::viewer::{GoTo3DViewTarget, NodeOverride, ViewSpec, Viewer3D};
+use reader_3d::{decode_u3d, live_scenes};
+use rustc_hash::FxHashMap;
+use std::sync::Arc;
+
+// --- U3D framing -----------------------------------------------------------
+
+const FILE_HEADER: u32 = 0x0044_3355;
+const CHAIN: u32 = 0xFFFF_FF14;
+const GROUP: u32 = 0xFFFF_FF21;
+const MODEL: u32 = 0xFFFF_FF22;
+const LIGHT: u32 = 0xFFFF_FF23;
+const VIEW: u32 = 0xFFFF_FF24;
+const CLOD: u32 = 0xFFFF_FF31;
+const BASE: u32 = 0xFFFF_FF3B;
+const PROGRESSIVE: u32 = 0xFFFF_FF3C;
+const SHADING: u32 = 0xFFFF_FF45;
+const LIGHT_RES: u32 = 0xFFFF_FF51;
+const VIEW_RES: u32 = 0xFFFF_FF52;
+const SHADER: u32 = 0xFFFF_FF53;
+const MATERIAL: u32 = 0xFFFF_FF54;
+const TEXTURE: u32 = 0xFFFF_FF55;
+const TEXTURE_CONT: u32 = 0xFFFF_FF5C;
+
+fn block(kind: u32, data: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&data);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+fn str_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    out
+}
+
+fn chain(name: &str, kind: u32, modifiers: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&kind.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    let pad = (4 - ((10 + name.len()) % 4)) % 4;
+    data.extend(std::iter::repeat_n(0u8, pad));
+    data.extend_from_slice(&(modifiers.len() as u32).to_le_bytes());
+    for m in modifiers {
+        data.extend_from_slice(m);
+    }
+    block(CHAIN, data)
+}
+
+fn identity() -> [f32; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn node(kind: u32, name: &str, parents: &[(&str, [f32; 16])], tail: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&(parents.len() as u32).to_le_bytes());
+    for (parent, matrix) in parents {
+        data.extend_from_slice(&str_bytes(parent));
+        for v in matrix {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    data.extend_from_slice(tail);
+    block(kind, data)
+}
+
+fn model_node(
+    name: &str,
+    parent: &str,
+    matrix: [f32; 16],
+    resource: &str,
+    visibility: u32,
+) -> Vec<u8> {
+    let mut tail = Vec::new();
+    tail.extend_from_slice(&str_bytes(resource));
+    tail.extend_from_slice(&visibility.to_le_bytes());
+    node(MODEL, name, &[(parent, matrix)], &tail)
+}
+
+fn group_node(name: &str, parent: &str, matrix: [f32; 16]) -> Vec<u8> {
+    node(GROUP, name, &[(parent, matrix)], &[])
+}
+
+fn header(profile: u32, units: f64, rest: usize) -> Vec<u8> {
+    let data_size = if profile & 0x8 != 0 { 32usize } else { 24 };
+    let total = 12 + data_size + rest;
+    let mut data = Vec::new();
+    data.extend_from_slice(&0i16.to_le_bytes());
+    data.extend_from_slice(&0i16.to_le_bytes());
+    data.extend_from_slice(&profile.to_le_bytes());
+    data.extend_from_slice(&(total as u32).to_le_bytes());
+    data.extend_from_slice(&(total as u64).to_le_bytes());
+    data.extend_from_slice(&106u32.to_le_bytes());
+    if data_size == 32 {
+        data.extend_from_slice(&units.to_le_bytes());
+    }
+    block(FILE_HEADER, data)
+}
+
+fn u3d(profile: u32, units: f64, blocks: &[Vec<u8>]) -> Vec<u8> {
+    let rest: usize = blocks.iter().map(|b| b.len()).sum();
+    let mut out = header(profile, units, rest);
+    for b in blocks {
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+fn shading_desc(attrs: u32, dims: &[u32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&attrs.to_le_bytes());
+    out.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+    for d in dims {
+        out.extend_from_slice(&d.to_le_bytes());
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mesh_decl(
+    name: &str,
+    exclude_normals: bool,
+    faces: u32,
+    positions: u32,
+    normals: u32,
+    diffuse: u32,
+    specular: u32,
+    texcoords: u32,
+    shadings: &[Vec<u8>],
+    min_res: u32,
+    max_res: u32,
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&(u32::from(exclude_normals)).to_le_bytes());
+    for n in [faces, positions, normals, diffuse, specular, texcoords] {
+        data.extend_from_slice(&n.to_le_bytes());
+    }
+    data.extend_from_slice(&(shadings.len() as u32).to_le_bytes());
+    for s in shadings {
+        data.extend_from_slice(s);
+    }
+    data.extend_from_slice(&min_res.to_le_bytes());
+    data.extend_from_slice(&max_res.to_le_bytes());
+    for _ in 0..3 {
+        data.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..5 {
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+    }
+    data.extend_from_slice(&0.5f32.to_le_bytes());
+    data.extend_from_slice(&0.0f32.to_le_bytes());
+    data.extend_from_slice(&0.1f32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    block(CLOD, data)
+}
+
+/// The 100-byte declaration several exporters emit: no crease/update/
+/// tolerance and no BoneCount after the five inverse-quantisation factors.
+fn compact_mesh_decl(name: &str, faces: u32, positions: u32, shadings: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    for n in [faces, positions, 0, 0, 0, 0] {
+        data.extend_from_slice(&n.to_le_bytes());
+    }
+    data.extend_from_slice(&(shadings.len() as u32).to_le_bytes());
+    for s in shadings {
+        data.extend_from_slice(s);
+    }
+    data.extend_from_slice(&positions.to_le_bytes());
+    data.extend_from_slice(&positions.to_le_bytes());
+    for _ in 0..3 {
+        data.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..5 {
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+    }
+    block(CLOD, data)
+}
+
+fn base_mesh(
+    name: &str,
+    faces: u32,
+    pos: u32,
+    tex: u32,
+    positions: &[[f32; 3]],
+    texcoords: &[[f32; 4]],
+    face_indices: &[(u32, [u32; 3], [u32; 3])],
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&faces.to_le_bytes());
+    data.extend_from_slice(&pos.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&tex.to_le_bytes());
+    for p in positions {
+        for v in p {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for t in texcoords {
+        for v in t {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for (shading, p, t) in face_indices {
+        data.extend_from_slice(&shading.to_le_bytes());
+        for c in p.iter() {
+            data.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in t.iter() {
+            data.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    block(BASE, data)
+}
+
+fn shading_modifier(name: &str, chain_index: u32, shader: &str) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&chain_index.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&str_bytes(shader));
+    block(SHADING, data)
+}
+
+fn shader(name: &str, material: &str, texture: Option<&str>) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&0.5f32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0x604u32.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&(u32::from(texture.is_some())).to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&str_bytes(material));
+    if let Some(name) = texture {
+        data.extend_from_slice(&str_bytes(name));
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+        data.push(0);
+        data.push(0);
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+        data.push(0);
+        for _ in 0..32 {
+            data.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        data.push(0);
+    }
+    block(SHADER, data)
+}
+
+fn material(name: &str) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0x3Fu32.to_le_bytes());
+    for _ in 0..3 {
+        data.extend_from_slice(&0.75f32.to_le_bytes());
+    }
+    for _ in 0..3 {
+        data.extend_from_slice(&0.8f32.to_le_bytes());
+    }
+    for _ in 0..3 {
+        data.extend_from_slice(&0.5f32.to_le_bytes());
+    }
+    for _ in 0..3 {
+        data.extend_from_slice(&0.0f32.to_le_bytes());
+    }
+    data.extend_from_slice(&0.25f32.to_le_bytes());
+    data.extend_from_slice(&1.0f32.to_le_bytes());
+    block(MATERIAL, data)
+}
+
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d,
+    0x24, 0x00, 0x00, 0x00, 0x13, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x0c, 0x81, 0x34, 0x08, 0x34, 0x00, 0x00, 0x49, 0x49, 0x09, 0x78, 0x28, 0xa0, 0xdb, 0x77,
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+fn texture_decl(name: &str, width: u32, height: u32, image_type: u8, bytes: usize) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&height.to_le_bytes());
+    data.extend_from_slice(&width.to_le_bytes());
+    data.push(image_type);
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.push(2); // PNG
+    data.push(0x0F);
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&(bytes as u32).to_le_bytes());
+    block(TEXTURE, data)
+}
+
+fn texture_cont(name: &str, index: u32, bytes: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&index.to_le_bytes());
+    data.extend_from_slice(bytes);
+    block(TEXTURE_CONT, data)
+}
+
+const LINE_SET: u32 = 0xFFFF_FF37;
+const LINE_CONT: u32 = 0xFFFF_FF3F;
+const POINT_SET: u32 = 0xFFFF_FF36;
+const POINT_CONT: u32 = 0xFFFF_FF3E;
+
+fn primitive_decl(
+    kind: u32,
+    name: &str,
+    count: u32,
+    positions: u32,
+    min_res: u32,
+    max_res: u32,
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&count.to_le_bytes());
+    data.extend_from_slice(&positions.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&shading_desc(0, &[]));
+    data.extend_from_slice(&min_res.to_le_bytes());
+    data.extend_from_slice(&max_res.to_le_bytes());
+    for _ in 0..3 {
+        data.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..5 {
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+    }
+    for _ in 0..3 {
+        data.extend_from_slice(&0u32.to_le_bytes());
+    }
+    data.extend_from_slice(&0u32.to_le_bytes());
+    block(kind, data)
+}
+
+fn line_or_point_cont(
+    name: &str,
+    start: u32,
+    end: u32,
+    positions: &[[f32; 3]],
+    counts: &[u32],
+    line: bool,
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&start.to_le_bytes());
+    data.extend_from_slice(&end.to_le_bytes());
+    for (i, p) in positions.iter().enumerate() {
+        data.extend_from_slice(&0u32.to_le_bytes()); // split (unused in no-compression)
+        data.push(0);
+        data.extend_from_slice(&(p[0] as u32).to_le_bytes());
+        data.extend_from_slice(&(p[1] as u32).to_le_bytes());
+        data.extend_from_slice(&(p[2] as u32).to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes()); // new normals
+        data.extend_from_slice(&counts[i].to_le_bytes());
+        for prim in 0..counts[i] {
+            data.extend_from_slice(&0u32.to_le_bytes()); // shading
+            if line {
+                data.extend_from_slice(&0u32.to_le_bytes()); // first position
+                data.extend_from_slice(&0u32.to_le_bytes());
+                data.extend_from_slice(&0u32.to_le_bytes());
+            } else {
+                data.extend_from_slice(&0u32.to_le_bytes()); // normal index
+            }
+            let _ = prim;
+        }
+    }
+    data
+}
+
+fn view_resource(name: &str) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&str_bytes(""));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    for _ in 0..4 {
+        data.extend_from_slice(&0.0f32.to_le_bytes());
+    }
+    data.extend_from_slice(&0.0f32.to_le_bytes());
+    data.extend_from_slice(&1.0f32.to_le_bytes());
+    block(VIEW_RES, data)
+}
+
+fn view_node(name: &str, parent: &str, matrix: [f32; 16], resource: &str) -> Vec<u8> {
+    let mut tail = Vec::new();
+    tail.extend_from_slice(&str_bytes(resource));
+    tail.extend_from_slice(&0u32.to_le_bytes());
+    tail.extend_from_slice(&0.1f32.to_le_bytes());
+    tail.extend_from_slice(&100.0f32.to_le_bytes());
+    tail.extend_from_slice(&45.0f32.to_le_bytes());
+    for _ in 0..4 {
+        tail.extend_from_slice(&0.0f32.to_le_bytes());
+    }
+    for _ in 0..2 {
+        tail.extend_from_slice(&0u32.to_le_bytes());
+    }
+    node(VIEW, name, &[(parent, matrix)], &tail)
+}
+
+fn light_resource(name: &str) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.push(0);
+    for _ in 0..4 {
+        data.extend_from_slice(&0.75f32.to_le_bytes());
+    }
+    for _ in 0..3 {
+        data.extend_from_slice(&0.0f32.to_le_bytes());
+    }
+    data.extend_from_slice(&0.0f32.to_le_bytes());
+    data.extend_from_slice(&1.0f32.to_le_bytes());
+    block(LIGHT_RES, data)
+}
+
+fn light_node(name: &str, parent: &str, matrix: [f32; 16], resource: &str) -> Vec<u8> {
+    node(LIGHT, name, &[(parent, matrix)], &str_bytes(resource))
+}
+
+fn cube_file() -> Vec<u8> {
+    cube_file_variant(false, "")
+}
+
+/// A cube whose ShadingModifier can live on the node chain instead of the
+/// resource chain, and whose root can use "<NULL>" for the world parent.
+fn cube_file_variant(node_shading: bool, root_parent: &str) -> Vec<u8> {
+    let positions = [
+        [-1.0, -1.0, -1.0],
+        [1.0, -1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ];
+    let tex = [
+        [0.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+    ];
+    let faces = [
+        (0, [4, 5, 6], [0, 1, 2]),
+        (0, [4, 6, 7], [0, 2, 3]),
+        (0, [1, 0, 3], [0, 1, 2]),
+        (0, [1, 3, 2], [0, 2, 3]),
+        (0, [0, 4, 7], [0, 1, 2]),
+        (0, [0, 7, 3], [0, 2, 3]),
+        (0, [5, 1, 2], [0, 1, 2]),
+        (0, [5, 2, 6], [0, 2, 3]),
+        (0, [0, 1, 5], [0, 1, 2]),
+        (0, [0, 5, 4], [0, 2, 3]),
+        (0, [3, 7, 6], [0, 1, 2]),
+        (0, [3, 6, 2], [0, 2, 3]),
+    ];
+    let decl = mesh_decl(
+        "CubeMesh",
+        true,
+        12,
+        8,
+        0,
+        0,
+        0,
+        4,
+        &[shading_desc(0, &[2])],
+        8,
+        8,
+    );
+    let mut mesh_modifiers = vec![decl];
+    if !node_shading {
+        mesh_modifiers.push(shading_modifier("CubeMesh", 1, "CubeShader"));
+    }
+    mesh_modifiers.push(shader("CubeShader", "CubeMat", Some("CubeTex")));
+    mesh_modifiers.push(material("CubeMat"));
+    mesh_modifiers.push(texture_decl("CubeTex", 2, 2, 0x0F, PNG.len()));
+    let mesh_chain = chain("CubeMesh", 1, &mesh_modifiers);
+    let root_chain = chain(
+        "CubeRoot",
+        0,
+        &[group_node("CubeRoot", root_parent, identity())],
+    );
+    let mut node_modifiers = vec![model_node(
+        "CubeNode",
+        "CubeRoot",
+        identity(),
+        "CubeMesh",
+        3,
+    )];
+    if node_shading {
+        node_modifiers.push(shading_modifier("CubeNode", 1, "CubeShader"));
+    }
+    let model_chain = chain("CubeNode", 0, &node_modifiers);
+    let view_chain = chain(
+        "CubeView",
+        0,
+        &[view_node("CubeView", "", identity(), "CubeViewRes")],
+    );
+    let light_chain = chain(
+        "CubeLight",
+        0,
+        &[light_node("CubeLight", "", identity(), "CubeLightRes")],
+    );
+    u3d(
+        0x0C,
+        0.001,
+        &[
+            root_chain,
+            model_chain,
+            mesh_chain,
+            block(
+                BASE,
+                base_mesh_data("CubeMesh", 12, 8, 4, &positions, &tex, &faces),
+            ),
+            view_chain,
+            view_resource("CubeViewRes"),
+            light_chain,
+            light_resource("CubeLightRes"),
+            texture_cont("CubeTex", 0, PNG),
+        ],
+    )
+}
+
+fn base_mesh_data(
+    name: &str,
+    faces: u32,
+    pos: u32,
+    tex: u32,
+    positions: &[[f32; 3]],
+    texcoords: &[[f32; 4]],
+    face_indices: &[(u32, [u32; 3], [u32; 3])],
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&faces.to_le_bytes());
+    data.extend_from_slice(&pos.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&tex.to_le_bytes());
+    for p in positions {
+        for v in p {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for t in texcoords {
+        for v in t {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for (shading, p, t) in face_indices {
+        data.extend_from_slice(&shading.to_le_bytes());
+        for c in 0..3 {
+            data.extend_from_slice(&p[c].to_le_bytes());
+            data.extend_from_slice(&t[c].to_le_bytes());
+        }
+    }
+    data
+}
+
+// --- arithmetic encoder (test mirror of the decoder) -----------------------
+
+#[derive(Clone, Debug)]
+struct Hist {
+    entries: Vec<(u32, u32)>,
+}
+
+impl Default for Hist {
+    fn default() -> Self {
+        Self {
+            entries: vec![(0, 1)],
+        }
+    }
+}
+
+impl Hist {
+    fn total(&self) -> u32 {
+        self.entries.iter().map(|&(_, c)| c).sum()
+    }
+    fn find(&self, sym: u32) -> Option<(u32, u32)> {
+        let mut cum = 0;
+        for &(s, c) in &self.entries {
+            if s == sym {
+                return Some((cum, c));
+            }
+            cum += c;
+        }
+        None
+    }
+    fn add(&mut self, sym: u32) {
+        if sym > 0xFFFF {
+            return;
+        }
+        if self.total() >= 0x1FFF {
+            for (_, c) in &mut self.entries {
+                *c >>= 1;
+            }
+            self.entries.retain(|&(s, c)| c > 0 || s == 0);
+            if let Some((_, c)) = self.entries.iter_mut().find(|(s, _)| *s == 0) {
+                *c += 1;
+            } else {
+                self.entries.push((0, 1));
+                self.entries.sort_unstable_by_key(|&(s, _)| s);
+            }
+        }
+        match self.entries.binary_search_by_key(&sym, |&(s, _)| s) {
+            Ok(i) => self.entries[i].1 += 1,
+            Err(i) => self.entries.insert(i, (sym, 1)),
+        }
+    }
+}
+
+struct BitsOut {
+    data: Vec<u8>,
+    bit: usize,
+}
+
+impl BitsOut {
+    fn new() -> Self {
+        Self {
+            data: Vec::new(),
+            bit: 0,
+        }
+    }
+    fn write(&mut self, b: u32) {
+        let byte = self.bit >> 3;
+        if byte == self.data.len() {
+            self.data.push(0);
+        }
+        if b & 1 != 0 {
+            self.data[byte] |= 1 << (self.bit & 7);
+        }
+        self.bit += 1;
+    }
+}
+
+struct Enc {
+    out: BitsOut,
+    low: u32,
+    high: u32,
+    under: u32,
+    hist: FxHashMap<u32, Hist>,
+}
+
+impl Enc {
+    fn new() -> Self {
+        Self {
+            out: BitsOut::new(),
+            low: 0,
+            high: 0xFFFF,
+            under: 0,
+            hist: FxHashMap::default(),
+        }
+    }
+
+    fn initial(&self) -> bool {
+        self.low == 0 && self.high == 0xFFFF && self.under == 0
+    }
+
+    fn emit(&mut self, bit: u32) {
+        self.out.write(bit);
+        for _ in 0..self.under {
+            self.out.write(bit ^ 1);
+        }
+        self.under = 0;
+    }
+
+    fn encode(&mut self, cum: u32, freq: u32, total: u32) {
+        let range = u64::from(self.high + 1 - self.low);
+        let new_low = u64::from(self.low) + range * u64::from(cum) / u64::from(total);
+        let new_high = u64::from(self.low) + range * u64::from(cum + freq) / u64::from(total) - 1;
+        self.low = new_low as u32;
+        self.high = new_high as u32;
+        loop {
+            if self.high < 0x8000 {
+                self.emit(0);
+                self.low <<= 1;
+                self.high = (self.high << 1) | 1;
+            } else if self.low >= 0x8000 {
+                self.emit(1);
+                self.low = (self.low - 0x8000) << 1;
+                self.high = ((self.high - 0x8000) << 1) | 1;
+            } else if self.low >= 0x4000 && self.high < 0xC000 {
+                self.under += 1;
+                self.low = (self.low - 0x4000) << 1;
+                self.high = ((self.high - 0x4000) << 1) | 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        if self.initial() {
+            for i in 0..8 {
+                self.out.write((v >> i) as u32 & 1);
+            }
+        } else {
+            self.encode(u32::from(rev8(v)), 1, 256);
+        }
+    }
+
+    fn write_u16(&mut self, v: u16) {
+        self.write_u8(v as u8);
+        self.write_u8((v >> 8) as u8);
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_u16(v as u16);
+        self.write_u16((v >> 16) as u16);
+    }
+
+    fn static_symbol(&mut self, range: u32, value: u32) {
+        if range == 1 {
+            assert_eq!(value, 0);
+            return;
+        }
+        self.encode(value, 1, range);
+    }
+
+    fn dynamic(&mut self, id: u32, value: u32) -> bool {
+        let mut hist = self.hist.remove(&id).unwrap_or_default();
+        let total = hist.total();
+        let sym = value.wrapping_add(1);
+        let existing = if sym <= 0xFFFF { hist.find(sym) } else { None };
+        if let Some((cum, freq)) = existing {
+            self.encode(cum, freq, total);
+            hist.add(sym);
+            self.hist.insert(id, hist);
+            true
+        } else {
+            let (cum, freq) = hist.find(0).unwrap_or((0, 1));
+            self.encode(cum, freq, total);
+            hist.add(0);
+            self.hist.insert(id, hist);
+            false
+        }
+    }
+
+    fn comp_u32(&mut self, ctx: Context, value: u32) {
+        match ctx {
+            Context::Static { range } => {
+                if range == 0 || range > 0x3FFE {
+                    self.write_u32(value);
+                } else {
+                    self.static_symbol(range, value);
+                }
+            }
+            Context::Dynamic { id } => {
+                if !self.dynamic(id, value) {
+                    self.write_u32(value);
+                    if value < 0x10000 {
+                        let mut hist = self.hist.remove(&id).unwrap_or_default();
+                        hist.add(value + 1);
+                        self.hist.insert(id, hist);
+                    }
+                }
+            }
+        }
+    }
+
+    fn comp_u16(&mut self, ctx: Context, value: u16) {
+        match ctx {
+            Context::Static { range } => {
+                if range == 0 || range > 0x3FFE {
+                    self.write_u16(value);
+                } else {
+                    self.static_symbol(range, u32::from(value));
+                }
+            }
+            Context::Dynamic { id } => {
+                if !self.dynamic(id, u32::from(value)) {
+                    self.write_u16(value);
+                    let mut hist = self.hist.remove(&id).unwrap_or_default();
+                    hist.add(u32::from(value) + 1);
+                    self.hist.insert(id, hist);
+                }
+            }
+        }
+    }
+
+    fn comp_u8(&mut self, ctx: Context, value: u8) {
+        match ctx {
+            Context::Static { range } => {
+                if range == 0 || range > 0x3FFE {
+                    self.write_u8(value);
+                } else {
+                    self.static_symbol(range, u32::from(value));
+                }
+            }
+            Context::Dynamic { id } => {
+                if !self.dynamic(id, u32::from(value)) {
+                    self.write_u8(value);
+                    let mut hist = self.hist.remove(&id).unwrap_or_default();
+                    hist.add(u32::from(value) + 1);
+                    self.hist.insert(id, hist);
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.under += 1;
+        if self.low < 0x4000 {
+            self.emit(0);
+        } else {
+            self.emit(1);
+        }
+        while !self.out.bit.is_multiple_of(8) {
+            self.out.write(0);
+        }
+        self.out.data
+    }
+}
+
+const fn rev8(v: u8) -> u8 {
+    const T: [u8; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+    (T[(v & 0x0F) as usize] << 4) | T[(v >> 4) as usize]
+}
+
+fn static_c(r: u32) -> Context {
+    Context::Static { range: r }
+}
+
+fn dyn_c(id: u32) -> Context {
+    Context::Dynamic { id }
+}
+
+fn tetra_file(new_face_count: u32) -> Vec<u8> {
+    let decl = mesh_decl(
+        "TetMesh",
+        true,
+        4,
+        4,
+        0,
+        0,
+        0,
+        0,
+        &[shading_desc(0, &[])],
+        0,
+        4,
+    );
+    let mesh_chain = chain(
+        "TetMesh",
+        1,
+        &[
+            decl,
+            shading_modifier("TetMesh", 1, "TetShader"),
+            shader("TetShader", "TetMat", None),
+            material("TetMat"),
+        ],
+    );
+    let model_chain = chain(
+        "TetNode",
+        0,
+        &[model_node("TetNode", "", identity(), "TetMesh", 3)],
+    );
+
+    let mut enc = Enc::new();
+
+    // Update 0: add the first position; no faces.
+    enc.comp_u32(static_c(0), 0);
+    enc.comp_u16(dyn_c(0x63), 0);
+    enc.comp_u16(dyn_c(0x65), 0);
+    enc.comp_u16(dyn_c(0x7B), 0);
+    enc.comp_u32(dyn_c(0x01), 0);
+    enc.comp_u8(dyn_c(0x14), 0);
+    enc.comp_u32(dyn_c(0x15), 0);
+    enc.comp_u32(dyn_c(0x16), 0);
+    enc.comp_u32(dyn_c(0x17), 0);
+
+    // Update 1: add p1.
+    enc.comp_u32(static_c(1), 0);
+    enc.comp_u16(dyn_c(0x63), 0);
+    enc.comp_u16(dyn_c(0x65), 0);
+    enc.comp_u16(dyn_c(0x7B), 0);
+    enc.comp_u32(dyn_c(0x01), 0);
+    enc.comp_u8(dyn_c(0x14), 0);
+    enc.comp_u32(dyn_c(0x15), 1);
+    enc.comp_u32(dyn_c(0x16), 0);
+    enc.comp_u32(dyn_c(0x17), 0);
+
+    // Update 2: add p2 and one face (split p0, new p2, third p1).
+    enc.comp_u32(static_c(2), 0);
+    enc.comp_u16(dyn_c(0x63), 0);
+    enc.comp_u16(dyn_c(0x65), 0);
+    enc.comp_u16(dyn_c(0x7B), 0);
+    enc.comp_u32(dyn_c(0x01), 1);
+    enc.comp_u32(dyn_c(0x41), 0); // shading (uACContextShadingID)
+    enc.comp_u8(dyn_c(0x02), 1); // left
+    enc.comp_u8(dyn_c(0x03), 2); // global third
+    enc.comp_u32(static_c(2), 1); // p1
+    enc.comp_u8(dyn_c(0x14), 0);
+    enc.comp_u32(dyn_c(0x15), 0);
+    enc.comp_u32(dyn_c(0x16), 1);
+    enc.comp_u32(dyn_c(0x17), 0);
+
+    // Update 3: split p1, add p3 and two new faces.
+    enc.comp_u32(static_c(3), 1);
+    enc.comp_u16(dyn_c(0x63), 0);
+    enc.comp_u16(dyn_c(0x65), 0);
+    enc.comp_u16(dyn_c(0x7B), 0);
+    enc.comp_u32(dyn_c(0x01), new_face_count);
+    if new_face_count <= 2 {
+        for third in [0u32, 2] {
+            enc.comp_u32(dyn_c(0x41), 0);
+            enc.comp_u8(dyn_c(0x02), 1);
+            enc.comp_u8(dyn_c(0x03), 2);
+            enc.comp_u32(static_c(3), third);
+        }
+    }
+    // Stay/move for the one face using p1: it stays, predicted as stay (2).
+    enc.comp_u8(dyn_c(0x0F + 2), 0);
+    enc.comp_u8(dyn_c(0x14), 1); // negative x
+    enc.comp_u32(dyn_c(0x15), 1);
+    enc.comp_u32(dyn_c(0x16), 0);
+    enc.comp_u32(dyn_c(0x17), 1);
+    let payload = enc.finish();
+
+    let progressive = {
+        let mut data = Vec::new();
+        data.extend_from_slice(&str_bytes("TetMesh"));
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&4u32.to_le_bytes());
+        data.extend_from_slice(&payload);
+        block(PROGRESSIVE, data)
+    };
+    u3d(0x00, 1.0, &[mesh_chain, model_chain, progressive])
+}
+
+fn bounds() -> Bounds {
+    Bounds::from_aabb(Aabb::new(
+        Vec3::new(-1.0, -1.0, -1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+    ))
+}
+
+fn approx(a: f64, b: f64, eps: f64) {
+    assert!((a - b).abs() <= eps, "{a} != {b}");
+}
+
+// --- tests -----------------------------------------------------------------
+
+#[test]
+fn header_and_live_counter() {
+    let file = cube_file();
+    // Three alive at once: another test's scene coming and going cannot make
+    // the counter drop below them, so this is not a parallel-test race.
+    let a = decode_u3d(&file, &Limits::TEST, None).expect("cube decodes");
+    let b = decode_u3d(&file, &Limits::TEST, None).expect("cube decodes");
+    let c = decode_u3d(&file, &Limits::TEST, None).expect("cube decodes");
+    assert!(live_scenes() >= 3);
+    drop(a);
+    drop(b);
+    drop(c);
+}
+
+#[test]
+fn uncompressed_cube_decodes() {
+    let file = cube_file();
+    let scene = decode_u3d(&file, &Limits::TEST, None).expect("cube decodes");
+    assert_eq!(scene.triangle_count(), 12);
+    assert!(scene.vertices.len() >= 24);
+    assert_eq!(scene.parts.len(), 1);
+    assert!(scene.bounds.radius > 1.5);
+    assert!(scene.edge_indices.len() >= 36);
+    assert!(!scene.crease_indices.is_empty());
+    let model = scene
+        .nodes
+        .iter()
+        .find(|n| n.name == "CubeNode")
+        .expect("model node");
+    assert_eq!(model.kind, reader_3d::scene::NodeKind::Model);
+    assert!(model.parts.len() == 1);
+    let mat = &scene.materials[0];
+    assert_eq!(mat.name, "CubeMat");
+    assert_eq!(mat.texture, Some(0));
+    assert!(mat.shininess > 0.0);
+    assert_eq!(scene.textures[0].width, 2);
+    let image = scene.textures[0]
+        .decode_rgba8(&Limits::TEST)
+        .expect("PNG decodes");
+    assert_eq!((image.width, image.height), (2, 2));
+    assert_eq!(image.rgba.len(), 16);
+    assert_eq!(&image.rgba[0..4], &[255, 0, 0, 255]);
+    assert_eq!(scene.views.len(), 1);
+    assert_eq!(scene.views[0].name, "CubeView");
+    assert_eq!(scene.lights.len(), 1);
+    assert_eq!(scene.lights[0].kind, 0);
+    approx(scene.units, 0.001, 1e-12);
+}
+
+#[test]
+fn twenty_four_byte_file_header_decodes() {
+    let file = u3d(
+        0x00,
+        1.0,
+        &[chain("Root", 0, &[group_node("Root", "", identity())])],
+    );
+    assert_eq!(u32::from_le_bytes(file[4..8].try_into().unwrap()), 24);
+    let scene = decode_u3d(&file, &Limits::TEST, None).expect("24-byte header");
+    assert_eq!(scene.nodes.len(), 1);
+}
+
+#[test]
+fn null_root_parent_is_the_world() {
+    let scene = decode_u3d(&cube_file_variant(false, "<NULL>"), &Limits::TEST, None)
+        .expect("cube with <NULL> root");
+    let root = scene
+        .nodes
+        .iter()
+        .find(|n| n.name == "CubeRoot")
+        .expect("root node");
+    assert_eq!(root.parent, None);
+    assert_eq!(scene.triangle_count(), 12);
+}
+
+#[test]
+fn node_chain_shading_modifier_overrides_resource() {
+    let scene = decode_u3d(&cube_file_variant(true, ""), &Limits::TEST, None)
+        .expect("cube with node shading");
+    assert_eq!(scene.materials.len(), 1);
+    let mat = &scene.materials[0];
+    assert_eq!(mat.name, "CubeMat");
+    assert!((mat.diffuse[0] - 0.8).abs() < 1e-6);
+    assert!((mat.diffuse[1] - 0.8).abs() < 1e-6);
+    assert!((mat.diffuse[2] - 0.8).abs() < 1e-6);
+}
+
+#[test]
+fn declaration_without_crease_or_bones_decodes() {
+    let positions = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let decl = compact_mesh_decl("TinyMesh", 1, 3, &[shading_desc(0, &[])]);
+    let mesh_chain = chain(
+        "TinyMesh",
+        1,
+        &[
+            decl,
+            shading_modifier("TinyMesh", 1, "TinyShader"),
+            shader("TinyShader", "TinyMat", None),
+            material("TinyMat"),
+        ],
+    );
+    let model_chain = chain(
+        "TinyNode",
+        0,
+        &[model_node("TinyNode", "", identity(), "TinyMesh", 3)],
+    );
+    let base = base_mesh(
+        "TinyMesh",
+        1,
+        3,
+        0,
+        &positions,
+        &[],
+        &[(0, [0, 1, 2], [0, 0, 0])],
+    );
+    let file = u3d(0x0C, 1.0, &[mesh_chain, model_chain, base]);
+    let scene = decode_u3d(&file, &Limits::TEST, None).expect("compact declaration");
+    assert_eq!(scene.triangle_count(), 1);
+}
+
+#[test]
+fn unknown_resource_block_and_terminator_are_skipped() {
+    let mut file = cube_file();
+    // MotionResource (0xFFFFFF56): unknown to this decoder, skipped by size.
+    file.extend_from_slice(&block(0xFFFF_FF56, vec![0x5A; 16]));
+    file.extend_from_slice(&block(0, vec![1, 2, 3, 4]));
+    file.extend_from_slice(b"junk after the terminator");
+    let scene = decode_u3d(&file, &Limits::TEST, None).expect("unknown block and terminator");
+    assert_eq!(scene.triangle_count(), 12);
+}
+
+#[test]
+fn compressed_progressive_mesh_decodes() {
+    let file = tetra_file(2);
+    let scene = decode_u3d(&file, &Limits::TEST, None).expect("tetra decodes");
+    assert_eq!(scene.triangle_count(), 3);
+    assert!(scene.vertices.len() >= 9);
+    assert_eq!(scene.parts.len(), 1);
+    assert_eq!(
+        scene.parts[0].topology,
+        reader_3d::scene::Topology::Triangles
+    );
+    let min = scene.bounds.min;
+    let max = scene.bounds.max;
+    assert!(min.x <= 0.0 && min.y <= 0.0 && min.z <= 0.0);
+    assert!(max.x >= 1.0 && max.y >= 1.0 && max.z >= 1.0);
+}
+
+#[test]
+fn uncompressed_line_and_point_sets_decode() {
+    let positions = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0]];
+    let line_decl = primitive_decl(LINE_SET, "LineMesh", 1, 2, 0, 2);
+    let line_chain = chain("LineMesh", 1, &[line_decl]);
+    let line_node = chain(
+        "LineNode",
+        0,
+        &[model_node("LineNode", "", identity(), "LineMesh", 3)],
+    );
+    let line_cont = block(
+        LINE_CONT,
+        line_or_point_cont("LineMesh", 0, 2, &positions, &[0, 1], true),
+    );
+
+    let point_decl = primitive_decl(POINT_SET, "PointMesh", 2, 2, 0, 2);
+    let point_chain = chain("PointMesh", 1, &[point_decl]);
+    let point_node = chain(
+        "PointNode",
+        0,
+        &[model_node("PointNode", "", identity(), "PointMesh", 3)],
+    );
+    let point_cont = block(
+        POINT_CONT,
+        line_or_point_cont("PointMesh", 0, 2, &positions, &[1, 1], false),
+    );
+
+    let file = u3d(
+        0x0C,
+        1.0,
+        &[
+            line_chain,
+            line_node,
+            line_cont,
+            point_chain,
+            point_node,
+            point_cont,
+        ],
+    );
+    let scene = decode_u3d(&file, &Limits::TEST, None).expect("line and point sets decode");
+    assert_eq!(scene.line_indices.len(), 2);
+    assert_eq!(scene.point_indices.len(), 2);
+    assert!(
+        scene
+            .parts
+            .iter()
+            .any(|p| p.topology == reader_3d::scene::Topology::Lines)
+    );
+    assert!(
+        scene
+            .parts
+            .iter()
+            .any(|p| p.topology == reader_3d::scene::Topology::Points)
+    );
+    assert_eq!(scene.triangle_count(), 0);
+}
+
+fn compressed_normals_file() -> Vec<u8> {
+    let decl = mesh_decl(
+        "NormMesh",
+        false,
+        1,
+        3,
+        3,
+        0,
+        0,
+        0,
+        &[shading_desc(0, &[])],
+        0,
+        3,
+    );
+    let mesh_chain = chain(
+        "NormMesh",
+        1,
+        &[
+            decl,
+            shading_modifier("NormMesh", 1, "NormShader"),
+            shader("NormShader", "NormMat", None),
+            material("NormMat"),
+        ],
+    );
+    let model_chain = chain(
+        "NormNode",
+        0,
+        &[model_node("NormNode", "", identity(), "NormMesh", 3)],
+    );
+
+    let mut enc = Enc::new();
+    // Update 0: first position, no faces and therefore no New Normal Info.
+    enc.comp_u32(static_c(0), 0);
+    enc.comp_u16(dyn_c(0x63), 0);
+    enc.comp_u16(dyn_c(0x65), 0);
+    enc.comp_u16(dyn_c(0x7B), 0);
+    enc.comp_u32(dyn_c(0x01), 0);
+    enc.comp_u8(dyn_c(0x14), 0);
+    enc.comp_u32(dyn_c(0x15), 0);
+    enc.comp_u32(dyn_c(0x16), 0);
+    enc.comp_u32(dyn_c(0x17), 0);
+
+    // Update 1: second position, still no faces or normals.
+    enc.comp_u32(static_c(1), 0);
+    enc.comp_u16(dyn_c(0x63), 0);
+    enc.comp_u16(dyn_c(0x65), 0);
+    enc.comp_u16(dyn_c(0x7B), 0);
+    enc.comp_u32(dyn_c(0x01), 0);
+    enc.comp_u8(dyn_c(0x14), 0);
+    enc.comp_u32(dyn_c(0x15), 1);
+    enc.comp_u32(dyn_c(0x16), 0);
+    enc.comp_u32(dyn_c(0x17), 0);
+
+    // Update 2: third position and one face; now New Normal Info is present
+    // for positions 2, 1, 0 (higher indices first).
+    enc.comp_u32(static_c(2), 0);
+    enc.comp_u16(dyn_c(0x63), 0);
+    enc.comp_u16(dyn_c(0x65), 0);
+    enc.comp_u16(dyn_c(0x7B), 0);
+    enc.comp_u32(dyn_c(0x01), 1);
+    enc.comp_u32(dyn_c(0x41), 0);
+    enc.comp_u8(dyn_c(0x02), 1);
+    enc.comp_u8(dyn_c(0x03), 2);
+    enc.comp_u32(static_c(2), 1);
+    enc.comp_u8(dyn_c(0x14), 0);
+    enc.comp_u32(dyn_c(0x15), 0);
+    enc.comp_u32(dyn_c(0x16), 1);
+    enc.comp_u32(dyn_c(0x17), 0);
+    for _ in [2u32, 1, 0] {
+        enc.comp_u32(dyn_c(0x28), 1); // New Normal Count
+        enc.comp_u8(dyn_c(0x29), 0); // signs: W positive
+        enc.comp_u32(dyn_c(0x2A), 0);
+        enc.comp_u32(dyn_c(0x2B), 0);
+        enc.comp_u32(dyn_c(0x2C), 0);
+        enc.comp_u32(dyn_c(0x2D), 0); // one face uses this position
+    }
+    let payload = enc.finish();
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes("NormMesh"));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&3u32.to_le_bytes());
+    data.extend_from_slice(&payload);
+    u3d(
+        0x00,
+        1.0,
+        &[mesh_chain, model_chain, block(PROGRESSIVE, data)],
+    )
+}
+
+#[test]
+fn progressive_normals_are_absent_until_a_face_exists() {
+    let file = compressed_normals_file();
+    let scene = decode_u3d(&file, &Limits::TEST, None).expect("progressive normals");
+    assert_eq!(scene.triangle_count(), 1);
+    assert!(scene.vertices.len() >= 3);
+    for v in &scene.vertices {
+        let len =
+            (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2])
+                .sqrt();
+        assert!((len - 1.0).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn arithmetic_vector_a_and_b() {
+    // ECMA-363 Annex A vector A: static R=10, values 0,9,4,4,2,6.
+    let a = [0x18, 0xD4, 0x0D, 0x02, 0x00, 0x00, 0x00];
+    let mut dec = ArithmeticDecoder::new(&a, false, &Limits::TEST);
+    let mut values = Vec::new();
+    for _ in 0..6 {
+        values.push(dec.read_compressed_u32(static_c(10)).unwrap());
+    }
+    assert_eq!(values, vec![0, 9, 4, 4, 2, 6]);
+
+    // Vector B: dynamic context 1 with ReadCompressedU32 escapes, 5,5,5,7.
+    let b = [
+        0x05, 0x00, 0x00, 0x00, 0x27, 0xC2, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let mut dec = ArithmeticDecoder::new(&b, false, &Limits::TEST);
+    let mut values = Vec::new();
+    for _ in 0..4 {
+        values.push(dec.read_compressed_u32(dyn_c(1)).unwrap());
+    }
+    assert_eq!(values, vec![5, 5, 5, 7]);
+}
+
+#[test]
+fn camera_c2w_roundtrip_and_orbit() {
+    let b = bounds();
+    let cam = Camera::from_pose(
+        Vec3::new(3.0, 4.0, 5.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::Y,
+        Projection::Perspective {
+            fov_deg: 45.0,
+            binding: OrthoBinding::Height,
+        },
+    );
+    let c2w = cam.to_c2w();
+    let mut back = Camera::from_c2w(&c2w, Some(cam.distance), &b);
+    back.projection = cam.projection;
+    let c2w2 = back.to_c2w();
+    for i in 0..12 {
+        approx(c2w[i], c2w2[i], 1e-9);
+    }
+    let target = back.target;
+    let distance = back.distance;
+    back.orbit(0.3, 0.2);
+    approx(back.distance, distance, 1e-12);
+    assert!((back.target - target).length() < 1e-9);
+    let c2w3 = back.to_c2w();
+    let mut again = Camera::from_c2w(&c2w3, Some(distance), &b);
+    approx(again.distance, distance, 1e-9);
+    again.zoom(2.0);
+    approx(again.distance, distance / 2.0, 1e-9);
+    let before = again.target;
+    again.pan(10.0, -4.0, 800.0, 600.0);
+    assert!((again.target - before).length() > 0.0);
+}
+
+#[test]
+fn projection_near_far_and_ortho() {
+    let b = bounds();
+    let cam = Camera::from_pose(
+        Vec3::new(0.0, 0.0, 5.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        Projection::Perspective {
+            fov_deg: 90.0,
+            binding: OrthoBinding::Absolute,
+        },
+    );
+    let (near, far) = cam.near_far(1.0, &b, Clipping::Auto);
+    assert!(near > 0.0 && far > near);
+    let p = cam.projection_matrix(1.0, &b);
+    let near_pt = p.transform_point(Vec3::new(0.0, 0.0, near));
+    let far_pt = p.transform_point(Vec3::new(0.0, 0.0, far));
+    approx(near_pt.z / near, 0.0, 1e-6);
+    approx(far_pt.z / far, 1.0, 1e-6);
+    let ortho = Camera::from_pose(
+        Vec3::new(0.0, 0.0, 5.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        Projection::Orthographic { scale: 1.0 },
+    );
+    let (onear, ofar) = ortho.near_far(1.0, &b, Clipping::Auto);
+    let op = ortho.projection_matrix(1.0, &b);
+    approx(op.transform_point(Vec3::new(0.0, 0.0, onear)).z, 0.0, 1e-6);
+    approx(op.transform_point(Vec3::new(0.0, 0.0, ofar)).z, 1.0, 1e-6);
+}
+
+#[test]
+fn viewer_goto_and_overrides() {
+    let file = cube_file();
+    let scene = Arc::new(decode_u3d(&file, &Limits::TEST, None).expect("cube"));
+    let cam = Camera::from_pose(
+        Vec3::new(4.0, 3.0, 8.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        Projection::Perspective {
+            fov_deg: 40.0,
+            binding: OrthoBinding::Height,
+        },
+    );
+    let mut first = ViewSpec::new("front");
+    first.internal_name = Some("front-internal".into());
+    first.c2w = Some(cam.to_c2w());
+    first.co = Some(cam.distance);
+    first.projection = cam.projection.into();
+    let mut second = ViewSpec::new("top");
+    second.c2w = Some([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 8.0, 0.0]);
+    second.co = Some(8.0);
+    let third = ViewSpec::new("side");
+    let views = vec![first, second, third];
+    let mut viewer = Viewer3D::new(scene.clone(), views, Some(0));
+    viewer.set_viewport(800.0, 600.0);
+    assert_eq!(viewer.current_view(), Some(0));
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Next), Some(1));
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Next), Some(2));
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Next), Some(0));
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Prev), Some(2));
+    assert_eq!(
+        viewer.goto_3d_view(&GoTo3DViewTarget::Name("front-internal".into())),
+        Some(0)
+    );
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Index(99)), None);
+    assert_eq!(viewer.current_view(), Some(0));
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::First), Some(0));
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Last), Some(2));
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Default), None);
+
+    // A direct view leaves VA state; N/P then revert to the default.
+    let mut direct = ViewSpec::new("inline");
+    direct.c2w = Some(cam.to_c2w());
+    direct.co = Some(cam.distance);
+    let _ = viewer.goto_3d_view(&GoTo3DViewTarget::Direct(Box::new(direct)));
+    assert_eq!(viewer.current_view(), None);
+    assert_eq!(viewer.goto_3d_view(&GoTo3DViewTarget::Next), None);
+
+    // /NA: opacity on the root is inherited by the model; visibility hides it.
+    let mut overridden = ViewSpec::new("override");
+    overridden.c2w = Some(cam.to_c2w());
+    overridden.co = Some(cam.distance);
+    overridden
+        .node_overrides
+        .push(NodeOverride::opacity("CubeRoot", 0.5));
+    overridden
+        .node_overrides
+        .push(NodeOverride::visible("CubeNode", false));
+    let _ = viewer.goto_3d_view(&GoTo3DViewTarget::Direct(Box::new(overridden)));
+    let root = scene
+        .nodes
+        .iter()
+        .position(|n| n.name == "CubeRoot")
+        .unwrap() as u32;
+    let model = scene
+        .nodes
+        .iter()
+        .position(|n| n.name == "CubeNode")
+        .unwrap() as u32;
+    approx(f64::from(viewer.node_opacity(root).unwrap()), 0.5, 1e-6);
+    approx(f64::from(viewer.node_opacity(model).unwrap()), 0.5, 1e-6);
+    assert_eq!(viewer.node_visible(model), Some(false));
+    assert!(viewer.draw_batches().is_empty());
+
+    // /NA also replaces the local transform; the model inherits the root's new
+    // world placement.
+    let mut moved = ViewSpec::new("moved");
+    moved.c2w = Some(cam.to_c2w());
+    moved.co = Some(cam.distance);
+    moved.node_overrides.push(NodeOverride {
+        name: "CubeRoot".into(),
+        visible: None,
+        opacity: None,
+        matrix: Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0]),
+    });
+    let _ = viewer.goto_3d_view(&GoTo3DViewTarget::Direct(Box::new(moved)));
+    let world = viewer.node_world(model).expect("model world");
+    approx(world.translation_of().x, 5.0, 1e-9);
+
+    viewer.reset();
+    viewer.set_render_mode(RenderMode::Wireframe);
+    viewer.set_lighting(LightingScheme::Cad);
+    viewer.add_cross_section(CrossSection::new(Vec3::ZERO, Vec3::X));
+    let uniforms = viewer.frame_uniforms();
+    assert_eq!(uniforms.clip_count, 1);
+    assert_eq!(uniforms.light_count, 4);
+    let batches = viewer.draw_batches();
+    assert!(!batches.is_empty());
+    assert!(batches.iter().all(|b| b.opacity > 0.0));
+    viewer.orbit(0.2, 0.1);
+    viewer.pan(5.0, 5.0);
+    viewer.zoom(1.1);
+    let _ = viewer.frame_uniforms();
+}
+
+#[test]
+fn malformed_inputs_are_errors_not_panics() {
+    assert!(decode_u3d(&[], &Limits::TEST, None).is_err());
+    assert!(decode_u3d(&[0x55, 0x33, 0x44, 0x00], &Limits::TEST, None).is_err());
+    assert!(decode_u3d(b"PRC\0\0\0", &Limits::TEST, None).is_err());
+    let mut bad = cube_file();
+    bad[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    assert!(decode_u3d(&bad, &Limits::TEST, None).is_err());
+    // Truncated after the header.
+    let file = cube_file();
+    assert!(decode_u3d(&file[..30], &Limits::TEST, None).is_err());
+    // A compressed progressive block with an implausible new-face count.
+    assert!(decode_u3d(&tetra_file(100), &Limits::TEST, None).is_err());
+    // A truncated arithmetic block and a corrupted one never panic.
+    let tetra = tetra_file(2);
+    assert!(decode_u3d(&tetra[..tetra.len() - 8], &Limits::TEST, None).is_err());
+    let mut corrupt = tetra.clone();
+    let at = corrupt.len().saturating_sub(24);
+    for b in &mut corrupt[at..] {
+        *b = 0xFF;
+    }
+    let _ = decode_u3d(&corrupt, &Limits::TEST, None);
+    // A tight vertex limit rejects the cube rather than allocating for it.
+    let tight = Limits {
+        max_vertices: 8,
+        ..Limits::TEST
+    };
+    assert!(decode_u3d(&file, &tight, None).is_err());
+    // A texture declaration over the dimension cap.
+    let blocks = vec![chain(
+        "TexOnly",
+        2,
+        &[texture_decl("Huge", 100_000, 100_000, 0x0F, 0)],
+    )];
+    let huge = u3d(0x0C, 1.0, &blocks);
+    assert!(decode_u3d(&huge, &Limits::TEST, None).is_err());
+}
+
+#[test]
+fn node_cycle_is_rejected() {
+    let a = group_node("A", "B", identity());
+    let b = group_node("B", "A", identity());
+    let file = u3d(0x0C, 1.0, &[chain("A", 0, &[a]), chain("B", 0, &[b])]);
+    let err = decode_u3d(&file, &Limits::TEST, None).unwrap_err();
+    assert!(matches!(err, reader_3d::Error::Invalid(_)));
+}
+
+#[test]
+fn non_finite_transforms_and_positions_are_rejected() {
+    let mut m = identity();
+    m[0] = f32::NAN;
+    let node = group_node("Bad", "", m);
+    let file = u3d(0x0C, 1.0, &[chain("Bad", 0, &[node])]);
+    assert!(decode_u3d(&file, &Limits::TEST, None).is_err());
+
+    let decl = mesh_decl(
+        "BadMesh",
+        true,
+        1,
+        3,
+        0,
+        0,
+        0,
+        0,
+        &[shading_desc(0, &[])],
+        3,
+        3,
+    );
+    let positions = [[f32::INFINITY, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let base = base_mesh(
+        "BadMesh",
+        1,
+        3,
+        0,
+        &positions,
+        &[],
+        &[(0, [0, 1, 2], [0, 1, 2])],
+    );
+    let model = model_node("BadMeshNode", "", identity(), "BadMesh", 3);
+    let file = u3d(
+        0x0C,
+        1.0,
+        &[
+            chain("BadMesh", 1, &[decl]),
+            chain("BadMeshNode", 0, &[model]),
+            block(BASE, base),
+        ],
+    );
+    assert!(decode_u3d(&file, &Limits::TEST, None).is_err());
+}
+
+#[test]
+fn lighting_and_render_modes_cover_the_tables() {
+    let schemes = [
+        LightingScheme::Artwork,
+        LightingScheme::None,
+        LightingScheme::White,
+        LightingScheme::Day,
+        LightingScheme::Night,
+        LightingScheme::Hard,
+        LightingScheme::Primary,
+        LightingScheme::Blue,
+        LightingScheme::Red,
+        LightingScheme::Cube,
+        LightingScheme::Cad,
+        LightingScheme::Headlamp,
+    ];
+    assert_eq!(schemes.len(), 12);
+    assert_eq!(LightingScheme::Cube.resolve().lights.len(), 6);
+    assert_eq!(LightingScheme::Cad.resolve().lights.len(), 4);
+    assert_eq!(LightingScheme::Headlamp.resolve().lights.len(), 1);
+    assert!(LightingScheme::Artwork.resolve().from_artwork);
+    assert!(LightingScheme::None.resolve().lights.is_empty());
+    for s in schemes {
+        let r = s.resolve();
+        for light in &r.lights {
+            if !light.camera_attached {
+                approx(light.direction.length(), 1.0, 1e-9);
+            }
+        }
+    }
+    let modes = [
+        "Solid",
+        "SolidWireframe",
+        "Transparent",
+        "TransparentWireframe",
+        "BoundingBox",
+        "TransparentBoundingBox",
+        "TransparentBoundingBoxOutline",
+        "Wireframe",
+        "ShadedWireframe",
+        "HiddenWireframe",
+        "Vertices",
+        "ShadedVertices",
+        "Illustration",
+        "SolidOutline",
+        "ShadedIllustration",
+    ];
+    assert_eq!(modes.len(), 15);
+    for name in modes {
+        assert!(RenderMode::from_name(name).is_some(), "{name}");
+    }
+    assert!(RenderMode::Wireframe.edges());
+    assert!(!RenderMode::Wireframe.faces());
+    assert!(RenderMode::Vertices.points());
+    assert!(RenderMode::Transparent.transparent());
+}
+
+#[test]
+fn cross_section_clips_a_triangle() {
+    let section = CrossSection::new(Vec3::ZERO, Vec3::X);
+    let tri = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(-1.0, 1.0, 0.0),
+        Vec3::new(-1.0, -1.0, 0.0),
+    ];
+    let clipped = reader_3d::clip::clip_triangle_all(&[section], tri).expect("clipped");
+    assert!(clipped.as_slice().iter().all(|p| p.x <= 1e-9));
+    for section in [
+        CrossSection::from_orientation(Vec3::ZERO, [None, Some(-30.0), Some(30.0)]).unwrap(),
+        CrossSection::from_orientation(Vec3::ZERO, [Some(0.0), None, Some(45.0)]).unwrap(),
+    ] {
+        let _ = section.plane_vec4();
+    }
+    assert!(
+        CrossSection::from_orientation(Vec3::ZERO, [Some(1.0), Some(2.0), Some(3.0)]).is_none()
+    );
+}
+
+#[test]
+fn quaternion_from_matrix_and_inverse() {
+    let q = Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0), 0.7);
+    let m = q.to_mat3();
+    let q2 = Quat::from_mat3(m).expect("rotation");
+    let v = Vec3::new(0.3, -0.4, 0.5);
+    assert!((q.rotate_vec3(v) - q2.rotate_vec3(v)).length() < 1e-9);
+    let t = Mat3::from_axis_angle(Vec3::X, 0.4);
+    let inv = t.inverse_transpose().unwrap();
+    let id = t.mul(inv.transpose());
+    for c in 0..3 {
+        for r in 0..3 {
+            approx(id.get(r, c), if r == c { 1.0 } else { 0.0 }, 1e-9);
+        }
+    }
+    let m = Mat4::from_trs(Vec3::new(1.0, 2.0, 3.0), q, Vec3::new(2.0, 3.0, 0.5));
+    let inv = m.inverse_affine().expect("affine inverse");
+    let id = m.mul(&inv);
+    for c in 0..4 {
+        for r in 0..4 {
+            approx(id.get(r, c), if r == c { 1.0 } else { 0.0 }, 1e-9);
+        }
+    }
+    let rigid = Mat4::from_trs(Vec3::new(1.0, 2.0, 3.0), q, Vec3::new(1.0, 1.0, 1.0));
+    let rigid_inv = rigid.inverse_rigid().expect("rigid inverse");
+    let id = rigid.mul(&rigid_inv);
+    for c in 0..4 {
+        for r in 0..4 {
+            approx(id.get(r, c), if r == c { 1.0 } else { 0.0 }, 1e-9);
+        }
+    }
+}
