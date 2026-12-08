@@ -212,13 +212,12 @@ fn record(m: &PageMedia, strings: &mut Vec<u8>) -> ReaderMedia {
     }
 }
 
-/// The media's position in `d.media(page)`, from the record's `/Annots` place; a page whose media
-/// are listed from place 0 (nearly all) also accepts the position itself.
+/// The media's position in `d.media(page)`, from the record's `/Annots` place. Only a real place
+/// matches: an invalid index is an argument error, never a silently different clip.
 fn place_of(d: &Document, page: usize, index: u32) -> Result<usize, Fail> {
     let list = d.media(page);
     list.iter()
         .position(|m| m.index == index as usize)
-        .or_else(|| ((index as usize) < list.len()).then_some(index as usize))
         .ok_or_else(|| Fail(ReaderStatus::InvalidArgument, format!("page {page} has no media at place {index}")))
 }
 

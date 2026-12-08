@@ -786,14 +786,20 @@ extern "system" fn media_stream_open(env: *mut JNIEnv, _: jclass, doc: jlong, pa
 /// heap. The bytes read, or -1 on failure (lastStatus).
 extern "system" fn media_stream_read_at(env: *mut JNIEnv, _: jclass, stream: jlong, offset: jlong, buf: jbyteArray, buf_offset: jint, count: jint) -> jint {
     guard(-1, || unsafe {
-        if buf.is_null() || buf_offset < 0 || count < 0 {
-            return status(ReaderStatus::InvalidArgument);
+        if buf.is_null() || offset < 0 || buf_offset < 0 || count < 0 {
+            status(ReaderStatus::InvalidArgument);
+            return -1;
         }
         let capacity = len(env, buf);
         let start = buf_offset as usize;
         let want = count as usize;
         if start.checked_add(want).is_none_or(|end| end > capacity) {
-            return status(ReaderStatus::InvalidArgument);
+            status(ReaderStatus::InvalidArgument);
+            return -1;
+        }
+        if want == 0 {
+            status(ReaderStatus::Ok);
+            return 0;
         }
         const CHUNK: usize = 16 << 10;
         let mut chunk = [0u8; CHUNK];
@@ -803,7 +809,8 @@ extern "system" fn media_stream_read_at(env: *mut JNIEnv, _: jclass, stream: jlo
             let mut read = 0usize;
             let s = reader_media_stream_read_at(stream as *const ReaderMediaStream, (offset as u64).saturating_add(done as u64), chunk.as_mut_ptr(), take, &mut read);
             if s != ReaderStatus::Ok {
-                return status(s);
+                status(s);
+                return -1;
             }
             if read == 0 {
                 break;
