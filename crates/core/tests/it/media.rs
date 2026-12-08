@@ -2,7 +2,7 @@
 //! byte range, the Sound codec's WAV, and the guards that keep active content out.
 
 use reader_core::Document;
-use reader_core::media::{self, DocRights, MediaByteSource, MediaKind, MediaOrigin, MediaSource, Sniff, TempFile};
+use reader_core::media::{self, DocRights, MediaByteSource, MediaKind, MediaOrigin, MediaRepeat, MediaSource, MediaWindow, Sniff, TempFile};
 use reader_core::sound::{decode_sound, wav_bytes, SoundEncoding, SoundParams};
 
 const MP4: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2avc1mp41";
@@ -124,6 +124,21 @@ fn screen_rendition_is_listed_and_streams_zero_copy() {
     assert_eq!(stream.read_at(4, &mut at), 4);
     assert_eq!(&at, b"ftyp");
     assert_eq!(doc.permissions(), None);
+
+    // A bare Screen takes the rendition a Link over it carries: the Link's /AN names the Screen.
+    let mut b = Builder::new();
+    let (fs, mp4) = embedded(&mut b, "clip.mp4", "video#2Fmp4", MP4);
+    let target = b.next();
+    b.dict("<< /Type /Annot /Subtype /Screen /Rect [50 50 250 200] >>");
+    let link = b.dict(&format!(
+        "<< /Type /Annot /Subtype /Link /Rect [50 50 250 200] /A << /S /Rendition /OP 0 /AN {target} 0 R /R << /S /MR /C << /S /MCD /D {fs} 0 R /CT (video/mp4) >> >> >> >>"
+    ));
+    let root = b.page(&[target, link]);
+    let doc = doc_of(b, root);
+    let list = doc.media(0);
+    assert_eq!(list.len(), 1, "the Link itself is not media");
+    assert_eq!(list[0].kind, MediaKind::Video);
+    assert_eq!(list[0].source.obj().unwrap().num, mp4 as u32);
 }
 
 #[test]
@@ -134,7 +149,10 @@ fn richmedia_native_wrapper_3d_and_flash() {
     let inst = b.dict(&format!("<< /Type /RichMediaInstance /Subtype /Video /Asset {fs} 0 R >>"));
     let cfg = b.dict(&format!("<< /Type /RichMediaConfiguration /Subtype /Video /Instances [{inst} 0 R] >>"));
     let content = b.dict(&format!("<< /Type /RichMediaContent /Configurations [{cfg} 0 R] >>"));
-    let a = b.dict(&format!("<< /Type /Annot /Subtype /RichMedia /Rect [40 60 300 240] /T (Native) /RichMediaContent {content} 0 R /AP << /N << /Type /XObject /Subtype /Form /BBox [0 0 1 1] >> >> >>"));
+    let settings = b.dict(
+        "<< /Activation << /Presentation << /Style /Windowed /Window << /Width 320 /Height 240 >> /Toolbar << /Play true >> >> >> >>",
+    );
+    let a = b.dict(&format!("<< /Type /Annot /Subtype /RichMedia /Rect [40 60 300 240] /T (Native) /RichMediaContent {content} 0 R /RichMediaSettings {settings} 0 R /AP << /N << /Type /XObject /Subtype /Form /BBox [0 0 1 1] >> >> >>"));
     let root = b.page(&[a]);
     let doc = doc_of(b, root);
     let m = &doc.media(0)[0];
@@ -142,6 +160,11 @@ fn richmedia_native_wrapper_3d_and_flash() {
     assert_eq!(m.kind, MediaKind::Video);
     assert!(m.playable());
     assert_eq!(m.source.obj().unwrap().num, mp4 as u32);
+    // The instance that plays is known, and /RichMediaSettings makes it a 320x240 window with
+    // the player's controls.
+    assert_eq!(m.instance.unwrap().num, inst as u32);
+    assert_eq!(m.window, MediaWindow::Floating { width: 320.0, height: 240.0, title: None });
+    assert!(m.play.show_controls);
 
     // media9: VPlayer.swf plus FlashVars naming the MP4 next to it.
     let mut b = Builder::new();
@@ -210,13 +233,18 @@ fn richmedia_flashvars_traversal_is_refused() {
 fn movie_embedded_and_external_path() {
     let mut b = Builder::new();
     let (fs, _) = embedded(&mut b, "film.mp4", "video#2Fmp4", MP4);
-    let mv = b.dict(&format!("<< /Type /Movie /F {fs} 0 R /Aspect [320 240] >>"));
+    let mv = b.dict(&format!("<< /Type /Movie /F {fs} 0 R /Aspect [320 240] /A << /Volume 0.5 /ShowControls true /Mode /Repeat /Rate 24 >> >>"));
     let a = b.dict(&format!("<< /Type /Annot /Subtype /Movie /Rect [10 10 110 90] /T (Film) /Movie {mv} 0 R >>"));
     let root = b.page(&[a]);
     let doc = doc_of(b, root);
     let m = &doc.media(0)[0];
     assert_eq!(m.kind, MediaKind::Video);
     assert!(m.playable());
+    // The Movie Activation dictionary's /Volume, /ShowControls, /Mode and /Rate.
+    assert_eq!(m.play.volume, 0.5);
+    assert!(m.play.show_controls);
+    assert_eq!(m.play.repeat, MediaRepeat::Forever);
+    assert_eq!(m.play.rate, 24.0);
 
     let mut b = Builder::new();
     let mv = b.dict("<< /Type /Movie /F << /Type /Filespec /F (..\\\\..\\\\secret.mp4) /UF (..\\\\..\\\\secret.mp4) >> /Aspect [320 240] >>");
@@ -276,10 +304,10 @@ fn g711_tables_and_padded_frames() {
     assert_eq!(reader_core::sound::ALAW[0x2A], -32256);
     assert_eq!(reader_core::sound::ALAW[0xD5], 8);
     assert_eq!(reader_core::sound::ALAW[0x55], -8);
-    // A trailing partial stereo frame is zero-padded and counted, never dropped silently.
+    // A trailing partial stereo frame keeps its complete sample and zero-pads the rest.
     let d = decode_sound(SoundParams { rate: 8000, channels: 2, bits: 8, encoding: SoundEncoding::Signed }, &[1, 2, 3]).unwrap();
-    assert_eq!(d.samples, vec![256, 512, 0, 0]);
-    assert_eq!(d.padded_samples, 2);
+    assert_eq!(d.samples, vec![256, 512, 768, 0]);
+    assert_eq!(d.padded_samples, 1);
     assert_eq!(wav_bytes(&d).unwrap().len(), 44 + 8);
     // Out of range is refused, not clamped.
     assert!(decode_sound(SoundParams { rate: 7999, channels: 1, bits: 8, encoding: SoundEncoding::Raw }, &[0]).is_err());
@@ -382,6 +410,46 @@ fn magic_denylist_and_mime_spoof_are_refused() {
     assert!(!m.playable());
     assert_eq!(m.kind, MediaKind::Unsupported);
     assert!(doc.open_page_media(0, 0, DocRights::default()).is_err());
+}
+
+/// A spilling stream is the third tier: a private file, written once and read back at offsets.
+/// A write-only descriptor (the bug this guards) answers every read with EBADF, so the stream
+/// looked empty.
+#[test]
+fn a_spill_file_reads_back_at_every_offset() {
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+    let meta = media::MediaMeta { mime: "audio/wav".into(), extension: "wav".into(), kind: MediaKind::Audio, size: bytes.len() as u64 };
+    let stream = media::MediaStream::spill(&bytes, meta).unwrap();
+    assert!(stream.spilled());
+    assert!(!stream.zero_copy());
+    assert_eq!(stream.len(), bytes.len() as u64);
+    assert!(stream.as_slice().is_none(), "a spill file is never in memory");
+    let mut all = vec![0u8; bytes.len()];
+    assert_eq!(stream.read_at(0, &mut all), bytes.len());
+    assert_eq!(all, bytes);
+    for offset in [0usize, 1, 7, 500, bytes.len() - 3] {
+        let want = &bytes[offset..(offset + 3).min(bytes.len())];
+        let mut buf = [0u8; 3];
+        let n = stream.read_at(offset as u64, &mut buf);
+        assert_eq!(n, want.len(), "read at {offset}");
+        assert_eq!(&buf[..n], want, "bytes at {offset}");
+    }
+    let mut buf = [0u8; 4];
+    assert_eq!(stream.read_at(bytes.len() as u64, &mut buf), 0, "past the end");
+}
+
+/// A file starting with ASCII 'G' is not MPEG-TS: a 64-byte sample used to call any such text
+/// `video/mp2t`. Three sync bytes 188 apart are the proof.
+#[test]
+fn a_leading_g_is_not_mpeg_ts() {
+    assert_eq!(media::sniff(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"), Sniff::Unknown);
+    assert_eq!(media::sniff(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), Sniff::Unknown);
+    let mut ts = vec![0u8; 377];
+    for at in [0, 188, 376] {
+        ts[at] = 0x47;
+    }
+    assert!(matches!(media::sniff(&ts), Sniff::Media(f) if f.mime == "video/mp2t"));
+    assert_eq!(media::sniff(&ts[..376]), Sniff::Unknown, "two sync bytes aren't three");
 }
 
 #[test]

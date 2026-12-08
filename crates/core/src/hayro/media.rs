@@ -9,7 +9,7 @@ use super::strings::{decode_text_string, decode_text_lines};
 use crate::error::{Error, ErrorKind, Result};
 use crate::media::rendition::{self, Capabilities};
 use crate::media::{
-    DocRights, MediaAction, MediaKind, MediaMeta, MediaOrigin, MediaPlayParams, MediaSource, MediaStream, MediaTarget, MediaWindow, ObjId,
+    DocRights, MediaAction, MediaKind, MediaMeta, MediaOrigin, MediaPlayParams, MediaRepeat, MediaSource, MediaStream, MediaTarget, MediaWindow, ObjId,
     PageMedia, TempFile, IN_MEMORY_CAP, MAX_MEDIA_BYTES, MAX_MEDIA_PER_PAGE,
 };
 use crate::sound::{decode_sound, wav_bytes};
@@ -61,7 +61,10 @@ pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
         if !crate::media::is_media_subtype(&subtype) {
             continue;
         }
-        let Some(obj) = obj_id(&d) else { continue };
+        // An annotation written inline in /Annots has no object number of its own; it is still
+        // a media annotation to list and play, at the default id.
+        let owner = obj_id(&d);
+        let obj = owner.unwrap_or_default();
         let Some(rect) = media_rect(&tr, &d, user_unit, rotation) else { continue };
         let flags = d.get::<i64>(b"F").unwrap_or(0);
         // Annotation flags: 2 Hidden, 6 NoView, 4 NoZoom, 5 NoRotate.
@@ -71,7 +74,12 @@ pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
         let poster = d.get::<Dict<'_>>(b"AP").is_some_and(|ap| ap.contains_key(b"N"));
         let title = d.get::<PdfString<'_>>(b"T").map(|s| decode_text_string(s.as_bytes())).filter(|s| !s.is_empty())
             .or_else(|| d.get::<PdfString<'_>>(b"Contents").map(|s| decode_text_lines(s.as_bytes())).filter(|s| !s.is_empty()));
-        let mut activate = rendition::activation(pdf, &d, Some(obj), &caps);
+        let mut activate = rendition::activation(pdf, &d, owner, &caps);
+        if activate.is_none() && subtype == "Screen" && owner.is_some() {
+            // A writer often leaves the Screen bare and puts the click on a Link laid over it:
+            // take the rendition action that names this Screen in its /AN.
+            activate = aimed_at(pdf, &list, &caps, obj);
+        }
         if let Some(a) = &mut activate {
             resolve_target(a, &places, page);
         }
@@ -112,6 +120,28 @@ pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
         }
     }
     out
+}
+
+/// The first media action on this page whose `/AN` names the Screen `screen`: a Link, a Widget,
+/// or another Screen carrying the click. Only called for a Screen with no action of its own.
+fn aimed_at(pdf: &Pdf, list: &Array<'_>, caps: &Capabilities, screen: ObjId) -> Option<MediaAction> {
+    for item in list.raw_iter().take(MAX_ANNOTS) {
+        let d = match item {
+            MaybeRef::Ref(r) => pdf.xref().get::<Dict<'_>>(r.into()),
+            MaybeRef::NotRef(Object::Dict(d)) => Some(d),
+            _ => None,
+        };
+        let Some(d) = d else { continue };
+        let owner = obj_id(&d);
+        if owner == Some(screen) {
+            continue;
+        }
+        let Some(action) = rendition::activation(pdf, &d, owner, caps) else { continue };
+        if let MediaAction::Rendition { target: MediaTarget::Annot { obj, .. }, .. } = &action && *obj == screen {
+            return Some(action);
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -173,6 +203,8 @@ fn richmedia(
         rendition::RichMediaClass::Flash { .. } => (MediaKind::Unsupported, MediaSource::Unsupported { reason: "Flash content".into() }, Some("Flash content isn't supported".into())),
         rendition::RichMediaClass::Unsupported { reason } => (MediaKind::Unsupported, MediaSource::Unsupported { reason: reason.clone() }, Some(reason.clone())),
     };
+    let mut play = MediaPlayParams::default();
+    let window = richmedia_presentation(&d, &mut play).unwrap_or(MediaWindow::Inline);
     Some(PageMedia {
         page,
         index,
@@ -182,10 +214,10 @@ fn richmedia(
         rect,
         title,
         source,
-        play: MediaPlayParams::default(),
-        window: MediaWindow::Inline,
+        play,
+        window,
         temp_file: TempFile::Never,
-        instance: None,
+        instance: rendition::selected_instance_id(pdf, &d),
         activate: activate.map(Box::new),
         hidden: false,
         no_zoom: false,
@@ -224,6 +256,7 @@ fn movie(
     // `/Aspect` absent means audio only (ISO 32000-1 Table 295), not a broken movie.
     let kind = if kind != MediaKind::Unsupported && mv.get::<Array<'_>>(b"Aspect").is_none() { MediaKind::Audio } else { kind };
     let poster = poster || mv.get::<Object<'_>>(b"Poster").is_some_and(|p| !matches!(p, Object::Boolean(false) | Object::Null(_)));
+    let play = movie_activation(&mv);
     Some(PageMedia {
         page,
         index,
@@ -233,7 +266,7 @@ fn movie(
         rect,
         title,
         source,
-        play: MediaPlayParams::default(),
+        play,
         window: MediaWindow::Inline,
         temp_file: TempFile::Never,
         instance: None,
@@ -245,6 +278,39 @@ fn movie(
         poster,
         reason,
     })
+}
+
+/// `/RichMediaSettings` (§13.7.3): a `/Windowed` presentation plays in a floating window, and a
+/// `/Toolbar` asks the player for its controls.
+fn richmedia_presentation(d: &Dict<'_>, play: &mut MediaPlayParams) -> Option<MediaWindow> {
+    let presentation = d.get::<Dict<'_>>(b"RichMediaSettings")?.get::<Dict<'_>>(b"Activation")?.get::<Dict<'_>>(b"Presentation")?;
+    if presentation.get::<Dict<'_>>(b"Toolbar").is_some() {
+        play.show_controls = true;
+    }
+    if !presentation.get::<Name<'_>>(b"Style").is_some_and(|n| n.as_str() == "Windowed") {
+        return None;
+    }
+    let window = presentation.get::<Dict<'_>>(b"Window");
+    let size = |key: &[u8]| window.as_ref().and_then(|w| w.get::<f32>(key)).filter(|v| v.is_finite() && *v > 0.0);
+    Some(MediaWindow::Floating { width: size(b"Width").unwrap_or(288.0), height: size(b"Height").unwrap_or(216.0), title: None })
+}
+
+/// A movie's `/A` Movie Activation dictionary (ISO 32000-1 Table 209): `/Volume`, `/ShowControls`,
+/// `/Mode` (`Repeat` loops) and `/Rate` (frames per second, 1 normal).
+fn movie_activation(mv: &Dict<'_>) -> MediaPlayParams {
+    let mut play = MediaPlayParams::default();
+    let Some(a) = mv.get::<Dict<'_>>(b"A") else { return play };
+    if let Some(v) = a.get::<f64>(b"Volume").filter(|v| v.is_finite()) {
+        play.volume = (v as f32).clamp(0.0, 1.0);
+    }
+    play.show_controls = a.get::<bool>(b"ShowControls").unwrap_or(false);
+    if a.get::<Name<'_>>(b"Mode").is_some_and(|n| n.as_str() == "Repeat") {
+        play.repeat = MediaRepeat::Forever;
+    }
+    if let Some(r) = a.get::<f64>(b"Rate").filter(|v| v.is_finite() && *v != 0.0) {
+        play.rate = r as f32;
+    }
+    play
 }
 
 #[allow(clippy::too_many_arguments)]

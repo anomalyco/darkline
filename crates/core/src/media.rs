@@ -213,6 +213,8 @@ pub struct MediaPlayParams {
     pub fit: MediaFit,
     pub auto_play: bool,
     pub repeat: MediaRepeat,
+    /// A Movie Activation's `/Rate`: frames per second, 1 being normal speed.
+    pub rate: f32,
     pub start_sec: Option<f64>,
     pub end_sec: Option<f64>,
     pub duration_sec: Option<f64>,
@@ -220,7 +222,7 @@ pub struct MediaPlayParams {
 
 impl Default for MediaPlayParams {
     fn default() -> Self {
-        Self { volume: 1.0, show_controls: false, fit: MediaFit::PlayerDefault, auto_play: true, repeat: MediaRepeat::Times(1.0), start_sec: None, end_sec: None, duration_sec: None }
+        Self { volume: 1.0, show_controls: false, fit: MediaFit::PlayerDefault, auto_play: true, repeat: MediaRepeat::Times(1.0), rate: 1.0, start_sec: None, end_sec: None, duration_sec: None }
     }
 }
 
@@ -564,7 +566,9 @@ pub fn sniff(bytes: &[u8]) -> Sniff {
     if starts(b, b"\x00\x00\x01\xBA") {
         return Sniff::Media(MediaFormat { mime: "video/mpeg", extension: "mpg", kind: MediaKind::Video });
     }
-    if b[0] == 0x47 && (b.len() <= 188 || b.get(188) == Some(&0x47)) {
+    // MPEG-TS: sync bytes 188 apart, in the bytes as they came, not the 64-byte sample: a lone
+    // leading 'G' is any text ("GIF89a", "GET / HTTP/1.1"), so one sync byte proves nothing.
+    if bytes.len() >= 377 && bytes[0] == 0x47 && bytes[188] == 0x47 && bytes[376] == 0x47 {
         return Sniff::Media(MediaFormat { mime: "video/mp2t", extension: "ts", kind: MediaKind::Video });
     }
     if starts(b, b"MThd") {

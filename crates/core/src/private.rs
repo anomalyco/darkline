@@ -50,18 +50,44 @@ pub fn create(path: &Path) -> io::Result<File> {
     o.open(path)
 }
 
-/// A new file in `dir` named `{prefix}{random}{suffix}`, made by `create`.
-pub fn create_in(dir: &Path, prefix: &str, suffix: &str) -> io::Result<(PathBuf, File)> {
+/// Create `path` new, readable and writable by this user only. A spill file is written, then
+/// read back at offsets, so unlike `create` its descriptor must be opened for reading too (a
+/// write-only one answers every read with `EBADF`). Fails if anything is there, as `create`.
+pub fn create_rw(path: &Path) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    // Windows: temporary (kept in the cache, not written through) and deleted when the last
+    // handle closes, a crash included.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0400_0100);
+    o.open(path)
+}
+
+/// A new file named `{prefix}{random}{suffix}` in `dir`, made by `make`, retried when the random
+/// name is already taken.
+fn named_in(dir: &Path, prefix: &str, suffix: &str, make: fn(&Path) -> io::Result<File>) -> io::Result<(PathBuf, File)> {
     let mut last = None;
     for _ in 0..16 {
         let p = dir.join(format!("{prefix}{}{suffix}", token()?));
-        match create(&p) {
+        match make(&p) {
             Ok(f) => return Ok((p, f)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),
         }
     }
     Err(last.unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists)))
+}
+
+/// A new file in `dir` named `{prefix}{random}{suffix}`, made by `create`.
+pub fn create_in(dir: &Path, prefix: &str, suffix: &str) -> io::Result<(PathBuf, File)> {
+    named_in(dir, prefix, suffix, create)
+}
+
+/// A new file in `dir` named `{prefix}{random}{suffix}`, made by `create_rw`.
+pub fn create_rw_in(dir: &Path, prefix: &str, suffix: &str) -> io::Result<(PathBuf, File)> {
+    named_in(dir, prefix, suffix, create_rw)
 }
 
 /// Write `bytes` to `dest` (in a folder of this user's own) through a new temporary file

@@ -991,6 +991,26 @@ fn params_binding_material(inst: &Dict<'_>) -> bool {
         || params.get::<Name<'_>>(b"BindingMaterialName").is_some_and(|n| !n.as_ref().is_empty())
 }
 
+/// The instance a configuration plays: one of its own subtype that has an asset, else the
+/// first one with an asset.
+fn selected_instance<'a>(config: &Dict<'a>) -> Option<Dict<'a>> {
+    let instances: Vec<Dict<'a>> = config.get::<Array<'_>>(b"Instances").map(|a| a.iter::<Dict<'_>>().collect()).unwrap_or_default();
+    let subtype = dict_name(config, b"Subtype");
+    instances
+        .iter()
+        .find(|i| subtype.is_some() && dict_name(i, b"Subtype") == subtype && i.contains_key(b"Asset"))
+        .or_else(|| instances.iter().find(|i| i.contains_key(b"Asset")))
+        .cloned()
+}
+
+/// The object number of the instance `classify_richmedia` plays, for the annotation's `/TI` and
+/// an action's `/TA`. `None` when the instance is written inline (it has no number).
+pub(crate) fn selected_instance_id(pdf: &Pdf, annot: &Dict<'_>) -> Option<ObjId> {
+    let content = annot.get::<Dict<'_>>(b"RichMediaContent")?;
+    let config = config_selected(pdf, annot, &content)?;
+    selected_instance(&config)?.obj_id().map(|id| ObjId::new(id.obj_number, id.gen_number.max(0) as u16))
+}
+
 fn config_selected<'a>(pdf: &'a Pdf, annot: &Dict<'a>, content: &Dict<'a>) -> Option<Dict<'a>> {
     let configs = content.get::<Array<'_>>(b"Configurations")?;
     let mut list: Vec<Dict<'_>> = configs.iter::<Dict<'_>>().collect();
@@ -1031,20 +1051,13 @@ pub(crate) fn classify_richmedia(pdf: &Pdf, annot: &Dict<'_>, _caps: &Capabiliti
     if config.get::<Name<'_>>(b"Subtype").is_some_and(|n| n.as_str() == "3D") {
         return RichMediaClass::ThreeD;
     }
-    let instances: Vec<Dict<'_>> = config.get::<Array<'_>>(b"Instances").map(|a| a.iter::<Dict<'_>>().collect()).unwrap_or_default();
-    let subtype = dict_name(&config, b"Subtype");
-    // Prefer an instance of the configuration's own subtype, else the first one with an asset.
-    let inst = instances
-        .iter()
-        .find(|i| subtype.is_some() && dict_name(i, b"Subtype") == subtype && i.contains_key(b"Asset"))
-        .or_else(|| instances.iter().find(|i| i.contains_key(b"Asset")));
-    let Some(inst) = inst else {
+    let Some(inst) = selected_instance(&config) else {
         return RichMediaClass::Unsupported { reason: "no usable instance".into() };
     };
-    if inst.get::<Name<'_>>(b"Subtype").is_some_and(|n| n.as_str() == "3D") || params_binding_material(inst) {
+    if inst.get::<Name<'_>>(b"Subtype").is_some_and(|n| n.as_str() == "3D") || params_binding_material(&inst) {
         return RichMediaClass::ThreeD;
     }
-    let Some((asset_id, asset)) = annot_asset(pdf, inst) else {
+    let Some((asset_id, asset)) = annot_asset(pdf, &inst) else {
         return RichMediaClass::Unsupported { reason: "the instance has no asset".into() };
     };
     let (name, mime, size, obj, head) = filespec_parts_ctx(&asset);
@@ -1089,7 +1102,7 @@ pub(crate) fn classify_richmedia(pdf: &Pdf, annot: &Dict<'_>, _caps: &Capabiliti
     if !WRAPPERS.contains(&file_name.as_str()) || !matches!(&head[..head.len().min(3)], b"FWS" | b"CWS" | b"ZWS") {
         return RichMediaClass::Flash { asset: asset_id.or(obj), title };
     }
-    let Some(text) = flash_vars(pdf, inst) else {
+    let Some(text) = flash_vars(pdf, &inst) else {
         return RichMediaClass::Flash { asset: asset_id.or(obj), title };
     };
     let vars = vars(&text);

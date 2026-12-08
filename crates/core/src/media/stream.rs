@@ -99,7 +99,8 @@ impl MediaStream {
     /// A stream over `len` bytes of an in-memory PDF at `offset` (Tier 1).
     pub fn from_slice(data: Arc<[u8]>, offset: usize, len: usize, meta: MediaMeta) -> Result<Self> {
         let end = offset.checked_add(len).ok_or_else(|| Error::new(ErrorKind::InvalidArgument, "media span overflows"))?;
-        if end as u64 > data.len() {
+        let bytes: &[u8] = &data;
+        if end > bytes.len() {
             return Err(Error::new(ErrorKind::InvalidPdf, "media span is outside the document's bytes"));
         }
         Ok(Self { meta, backing: Backing::Slice { data, offset, len } })
@@ -128,7 +129,9 @@ impl MediaStream {
         {
             use std::io::Write;
             let dir = std::env::temp_dir();
-            let (path, mut file) = crate::private::create_in(&dir, "reader-media-", ".bin").map_err(|e| Error::new(ErrorKind::Io, format!("no private temp file: {e}")))?;
+            // Read and write: the bytes are written once, then served by `read_at`, which a
+            // write-only descriptor answers with EBADF (a silent, empty stream).
+            let (path, mut file) = crate::private::create_rw_in(&dir, "reader-media-", ".bin").map_err(|e| Error::new(ErrorKind::Io, format!("no private temp file: {e}")))?;
             if let Err(e) = file.write_all(bytes) {
                 let _ = std::fs::remove_file(&path);
                 return Err(Error::new(ErrorKind::Io, format!("writing the media spill file: {e}")));

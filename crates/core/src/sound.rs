@@ -176,19 +176,20 @@ pub fn validate(params: SoundParams) -> Result<()> {
 pub fn decode_sound(params: SoundParams, raw: &[u8]) -> Result<DecodedSound> {
     validate(params)?;
     let frame = params.frame_bytes();
-    let frames = raw.len() / frame;
-    if frames == 0 {
+    let complete_frames = raw.len() / frame;
+    if complete_frames == 0 {
         return Err(invalid(if raw.is_empty() { "sound stream is empty".to_string() } else { format!("sound stream has {} bytes, not one {} byte frame", raw.len(), frame) }));
     }
-    let samples_len = frames.checked_mul(params.channels as usize).ok_or_else(|| invalid("sound sample count overflows"))?;
+    // The trailing partial frame counts as a whole one (its complete samples are decoded, the
+    // rest zero-padded), so the cap and the allocation cover it: rounding down here would let a
+    // stream of just under twice the cap through.
+    let total_frames = raw.len().div_ceil(frame);
+    let samples_len = total_frames.checked_mul(params.channels as usize).ok_or_else(|| invalid("sound sample count overflows"))?;
     // 16-bit output, checked before the allocation.
     let bytes = samples_len.checked_mul(2).ok_or_else(|| invalid("sound sample bytes overflow"))?;
     if bytes > MAX_SOUND_BYTES {
         return Err(invalid(format!("sound decodes to {bytes} bytes; at most {MAX_SOUND_BYTES} are supported")));
     }
-    let complete = frames.checked_mul(frame).ok_or_else(|| invalid("sound frame count overflows"))?;
-    let total = raw.len();
-    let raw = &raw[..complete];
     let mut samples = Vec::with_capacity(samples_len);
     match (params.encoding, params.bits) {
         (SoundEncoding::Raw, 8) => samples.extend(raw.iter().map(|&b| ((b as i16) - 128) << 8)),
@@ -201,13 +202,9 @@ pub fn decode_sound(params: SoundParams, raw: &[u8]) -> Result<DecodedSound> {
         (SoundEncoding::ALaw, 8) => samples.extend(raw.iter().map(|&b| ALAW[b as usize])),
         _ => unreachable!("validate checked the encoding and bit depth together"),
     }
-    let padded_samples = if complete < total {
-        // Zero-fill just the missing samples of the last frame, so it plays a frame long.
-        samples.extend(std::iter::repeat_n(0, params.channels as usize));
-        params.channels as usize
-    } else {
-        0
-    };
+    // Zero-fill just the channels the last frame is missing, so it plays a frame long.
+    let padded_samples = samples_len - samples.len();
+    samples.extend(std::iter::repeat_n(0, padded_samples));
     Ok(DecodedSound { rate: params.rate, channels: params.channels, samples, padded_samples })
 }
 
@@ -245,10 +242,20 @@ pub fn write_wav(sound: &DecodedSound, w: &mut dyn Write) -> Result<u64> {
     h[36..40].copy_from_slice(b"data");
     h[40..44].copy_from_slice(&u32_of(data_len, "data length")?.to_le_bytes());
     w.write_all(&h).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?;
-    let mut bytes = Vec::with_capacity(data_len);
+    // An 8 KiB stack buffer, not a copy of the samples: a 64 MiB sound would otherwise need a
+    // second 64 MiB allocation just to be written out.
+    let mut buf = [0u8; 8 << 10];
+    let mut n = 0;
     for s in &sound.samples {
-        bytes.extend_from_slice(&s.to_le_bytes());
+        buf[n..n + 2].copy_from_slice(&s.to_le_bytes());
+        n += 2;
+        if n == buf.len() {
+            w.write_all(&buf).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?;
+            n = 0;
+        }
     }
-    w.write_all(&bytes).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?;
+    if n > 0 {
+        w.write_all(&buf[..n]).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?;
+    }
     Ok((44 + data_len) as u64)
 }
