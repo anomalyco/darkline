@@ -1,6 +1,6 @@
 //! One small C interface over reader-core for the mobile apps: open, page sizes, tiles rendered
 //! into the caller's buffer, thumbnails, a page's text with its glyph boxes, search, outline,
-//! links, a selection across pages, memory budget and trim. Coarse calls (a whole page's text, all the hits in a range of pages), so the crossing
+//! links, a page's media listed and streamed by byte range, a selection across pages, memory budget and trim. Coarse calls (a whole page's text, all the hits in a range of pages), so the crossing
 //! costs nothing next to the work; opaque handles, plain `#[repr(C)]` records, explicit frees,
 //! a status code and a message per failure, and no panic across the boundary. The header
 //! (`include/reader.h`, cbindgen) carries the thread and memory rules.
@@ -15,9 +15,11 @@
 mod edit;
 #[cfg(feature = "jni")]
 mod jni;
+mod media;
 mod memory;
 mod scan;
 pub use edit::*;
+pub use media::*;
 pub use scan::*;
 
 use reader_core::{CancelToken, Document, ErrorKind, Granularity, OutlineItem, PixelRect, Point, Query, RenderRequest, SearchOptions, Selection, TextPos};
@@ -28,7 +30,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 37;
+pub const READER_ABI_VERSION: u32 = 38;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -372,6 +374,7 @@ const _: fn() = || {
     shared::<Document>();
     shared::<ReaderDocument>();
     shared::<ReaderText>();
+    shared::<ReaderMediaStream>();
 };
 
 thread_local! {

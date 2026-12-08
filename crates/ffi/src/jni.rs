@@ -64,6 +64,22 @@
 //!     external fun linksItems(links: Long): ByteBuffer        // ReaderLink
 //!     external fun linksStrings(links: Long): ByteBuffer
 //!     external fun linksFree(links: Long)
+//!     // a page's media (crates/ffi/src/media.rs): flags is a bit per kind (1 << READER_MEDIA_*)
+//!     external fun pageMediaFlags(doc: Long, page: Int): Int
+//!     external fun pageMedia(doc: Long, page: Int): Long   // mediaItems, mediaStrings, mediaListFree
+//!     external fun mediaItems(list: Long): ByteBuffer   // ReaderMedia records, 72 bytes each
+//!     external fun mediaStrings(list: Long): ByteBuffer
+//!     external fun mediaListFree(list: Long)
+//!     // streamOpen fills out with [byte length, READER_MEDIA_STREAM_* flags]; 0: lastStatus
+//!     external fun mediaStreamOpen(doc: Long, page: Int, index: Int, cancel: Long, out: LongArray): Long
+//!     external fun mediaStreamMime(stream: Long): ByteBuffer
+//!     external fun mediaStreamExt(stream: Long): ByteBuffer
+//!     // straight into the caller's array: the bytes read, or -1 (lastStatus)
+//!     external fun mediaStreamReadAt(stream: Long, offset: Long, buf: ByteArray, bufOffset: Int, len: Int): Int
+//!     external fun mediaStreamFree(stream: Long)
+//!     // out gets [bytes written]; the caller closes its own fd
+//!     external fun mediaWriteFd(doc: Long, page: Int, index: Int, fd: Int, cancel: Long, out: LongArray): Int
+//!     external fun mediaRecordSize(): Int   // sizeof(ReaderMedia), 72
 //!     external fun setMemoryBudget(bytes: Long)
 //!     external fun trim(level: Int)   // READER_TRIM_MODERATE 1, READER_TRIM_ALL 2
 //!     external fun selectionNew(doc: Long): Long
@@ -477,6 +493,10 @@ views! {
     outline_strings(ReaderOutline) => reader_outline_strings;
     links_items(ReaderLinks) => reader_links_items;
     links_strings(ReaderLinks) => reader_links_strings;
+    media_items(ReaderMediaList) => reader_media_items;
+    media_strings(ReaderMediaList) => reader_media_strings;
+    media_stream_mime(ReaderMediaStream) => reader_media_stream_mime;
+    media_stream_ext(ReaderMediaStream) => reader_media_stream_ext;
 }
 
 extern "system" fn text_range(env: *mut JNIEnv, _: jclass, t: jlong, start: jint, end: jint) -> jstring {
@@ -718,6 +738,105 @@ extern "system" fn export(env: *mut JNIEnv, _: jclass, doc: jlong, format: jint,
         set_longs(env, report, &[n(r.pages), n(r.tables), n(r.headings), n(r.paragraphs), n(r.lists), n(r.figures), n(r.footnotes), n(r.images), r.chars as jlong]);
         status(st)
     })
+}
+
+/// A page's media flags (a bit per READER_MEDIA_* kind; 0: none), or 0 on failure.
+extern "system" fn page_media_flags(_: *mut JNIEnv, _: jclass, doc: jlong, page: jint) -> jint {
+    guard(0, || unsafe {
+        let mut flags = 0u32;
+        let s = reader_page_media_flags(doc as *const ReaderDocument, page.max(0) as u32, &mut flags);
+        status(s);
+        if s == ReaderStatus::Ok { flags as jint } else { 0 }
+    })
+}
+
+extern "system" fn page_media(_: *mut JNIEnv, _: jclass, doc: jlong, page: jint) -> jlong {
+    guard(0, || unsafe {
+        let mut l = ptr::null_mut();
+        let s = reader_page_media(doc as *const ReaderDocument, page.max(0) as u32, &mut l);
+        handle(s, l)
+    })
+}
+
+extern "system" fn media_list_free(_: *mut JNIEnv, _: jclass, list: jlong) {
+    unsafe { reader_media_list_free(list as *mut ReaderMediaList) }
+}
+
+/// out gets [byte length, READER_MEDIA_STREAM_* flags].
+extern "system" fn media_stream_open(env: *mut JNIEnv, _: jclass, doc: jlong, page: jint, index: jint, cancel: jlong, out: jlongArray) -> jlong {
+    guard(0, || unsafe {
+        let (mut stream, mut byte_len, mut flags) = (ptr::null_mut(), 0u64, 0u32);
+        let s = reader_media_stream_open(
+            doc as *const ReaderDocument,
+            page.max(0) as u32,
+            index.max(0) as u32,
+            cancel as *const ReaderCancel,
+            &mut stream,
+            &mut byte_len,
+            &mut flags,
+        );
+        if s == ReaderStatus::Ok {
+            set_longs(env, out, &[byte_len as jlong, flags as jlong]);
+        }
+        handle(s, stream)
+    })
+}
+
+/// Reads straight into the caller's array in bounded chunks: a 200 MB clip never enters the JVM
+/// heap. The bytes read, or -1 on failure (lastStatus).
+extern "system" fn media_stream_read_at(env: *mut JNIEnv, _: jclass, stream: jlong, offset: jlong, buf: jbyteArray, buf_offset: jint, count: jint) -> jint {
+    guard(-1, || unsafe {
+        if buf.is_null() || buf_offset < 0 || count < 0 {
+            return status(ReaderStatus::InvalidArgument);
+        }
+        let capacity = len(env, buf);
+        let start = buf_offset as usize;
+        let want = count as usize;
+        if start.checked_add(want).is_none_or(|end| end > capacity) {
+            return status(ReaderStatus::InvalidArgument);
+        }
+        const CHUNK: usize = 16 << 10;
+        let mut chunk = [0u8; CHUNK];
+        let mut done = 0usize;
+        while done < want {
+            let take = (want - done).min(CHUNK);
+            let mut read = 0usize;
+            let s = reader_media_stream_read_at(stream as *const ReaderMediaStream, (offset as u64).saturating_add(done as u64), chunk.as_mut_ptr(), take, &mut read);
+            if s != ReaderStatus::Ok {
+                return status(s);
+            }
+            if read == 0 {
+                break;
+            }
+            (**env).SetByteArrayRegion.unwrap()(env, buf, (start + done) as jint, read as jint, chunk.as_ptr().cast());
+            done += read;
+            if read < take {
+                break;
+            }
+        }
+        status(ReaderStatus::Ok);
+        done as jint
+    })
+}
+
+extern "system" fn media_stream_free(_: *mut JNIEnv, _: jclass, stream: jlong) {
+    unsafe { reader_media_stream_free(stream as *mut ReaderMediaStream) }
+}
+
+/// out gets [bytes written].
+extern "system" fn media_write_fd(env: *mut JNIEnv, _: jclass, doc: jlong, page: jint, index: jint, fd: jint, cancel: jlong, out: jlongArray) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        let mut written = 0u64;
+        let s = reader_media_write_fd(doc as *const ReaderDocument, page.max(0) as u32, index.max(0) as u32, fd, cancel as *const ReaderCancel, &mut written);
+        if s == ReaderStatus::Ok {
+            set_longs(env, out, &[written as jlong]);
+        }
+        status(s)
+    })
+}
+
+extern "system" fn media_record_size(_: *mut JNIEnv, _: jclass) -> jint {
+    reader_media_record_size() as jint
 }
 
 /// An optional Java string as a C string for the calls (null: none).
@@ -1669,12 +1788,12 @@ extern "system" fn edit_replace(env: *mut JNIEnv, _: jclass, e: jlong, query: js
 
 /// Rectangles from a float array of x0, y0, x1, y1 each.
 fn rects(v: &[f32]) -> Vec<ReaderRect> {
-    v.chunks_exact(4).map(|c| ReaderRect { x0: c[0], y0: c[1], x1: c[2], y1: c[3] }).collect()
+    v.as_chunks::<4>().0.iter().map(|c| ReaderRect { x0: c[0], y0: c[1], x1: c[2], y1: c[3] }).collect()
 }
 
 extern "system" fn edit_text_blocks(env: *mut JNIEnv, _: jclass, e: jlong, page: jint, manual: jfloatArray) -> jlong {
     guard(0, || unsafe {
-        let m: Vec<ReaderBlockManual> = if manual.is_null() { Vec::new() } else { floats(env, manual).chunks_exact(3).map(|c| ReaderBlockManual { kind: c[0] as u32, x: c[1], y: c[2] }).collect() };
+        let m: Vec<ReaderBlockManual> = if manual.is_null() { Vec::new() } else { floats(env, manual).as_chunks::<3>().0.iter().map(|c| ReaderBlockManual { kind: c[0] as u32, x: c[1], y: c[2] }).collect() };
         let mut r = ptr::null_mut();
         let st = reader_edit_text_blocks(ed(e), page as u32, m.as_ptr(), m.len(), ptr::null(), &mut r);
         handle(st, r)
@@ -2154,6 +2273,18 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"figures", c"(JJ)Ljava/lang/String;", figures as *mut c_void),
             method(c"figureImage", c"(JIFFFFJ[I)[B", figure_image as *mut c_void),
             method(c"export", c"(JIIJ[J)I", export as *mut c_void),
+            method(c"pageMediaFlags", c"(JI)I", page_media_flags as *mut c_void),
+            method(c"pageMedia", c"(JI)J", page_media as *mut c_void),
+            method(c"mediaItems", c"(J)Ljava/nio/ByteBuffer;", media_items as *mut c_void),
+            method(c"mediaStrings", c"(J)Ljava/nio/ByteBuffer;", media_strings as *mut c_void),
+            method(c"mediaListFree", c"(J)V", media_list_free as *mut c_void),
+            method(c"mediaStreamOpen", c"(JIIJ[J)J", media_stream_open as *mut c_void),
+            method(c"mediaStreamMime", c"(J)Ljava/nio/ByteBuffer;", media_stream_mime as *mut c_void),
+            method(c"mediaStreamExt", c"(J)Ljava/nio/ByteBuffer;", media_stream_ext as *mut c_void),
+            method(c"mediaStreamReadAt", c"(JJ[BII)I", media_stream_read_at as *mut c_void),
+            method(c"mediaStreamFree", c"(J)V", media_stream_free as *mut c_void),
+            method(c"mediaWriteFd", c"(JIIIJ[J)I", media_write_fd as *mut c_void),
+            method(c"mediaRecordSize", c"()I", media_record_size as *mut c_void),
             method(c"editBegin", c"(J[BLjava/lang/String;Ljava/lang/String;)J", edit_begin as *mut c_void),
             method(c"editEnd", c"(J)V", edit_end as *mut c_void),
             method(c"editRecoverable", c"(J)I", edit_recoverable as *mut c_void),

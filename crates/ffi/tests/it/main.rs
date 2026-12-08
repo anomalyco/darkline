@@ -9,6 +9,7 @@
 
 mod edit;
 mod header;
+mod media;
 mod stamps;
 
 use reader::*;

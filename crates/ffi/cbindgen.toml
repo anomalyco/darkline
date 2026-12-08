@@ -22,6 +22,13 @@ header = """
    English message for logs, valid on that thread until its next failing call. No panic crosses
    this interface: one inside a call is READER_STATUS_INTERNAL.
 
+   Media: reader_page_media lists a page's clips (dictionaries only; nothing is decoded), and
+   reader_page_media_flags answers whether there are any for the scroll path. Bytes are read
+   with reader_media_stream_open and reader_media_stream_read_at, in the chunks a player asks
+   for (a 200 MB movie never crosses as one array), or written into the caller's descriptor with
+   reader_media_write_fd. Free every list (reader_media_list_free) and stream
+   (reader_media_stream_free).
+
    Coordinates: page space is points (1/72 inch) from the displayed page's top-left, y down, the
    page's rotation applied. A render's pixels are page space times scale. */
 """

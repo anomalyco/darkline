@@ -16,6 +16,13 @@
    English message for logs, valid on that thread until its next failing call. No panic crosses
    this interface: one inside a call is READER_STATUS_INTERNAL.
 
+   Media: reader_page_media lists a page's clips (dictionaries only; nothing is decoded), and
+   reader_page_media_flags answers whether there are any for the scroll path. Bytes are read
+   with reader_media_stream_open and reader_media_stream_read_at, in the chunks a player asks
+   for (a 200 MB movie never crosses as one array), or written into the caller's descriptor with
+   reader_media_write_fd. Free every list (reader_media_list_free) and stream
+   (reader_media_stream_free).
+
    Coordinates: page space is points (1/72 inch) from the displayed page's top-left, y down, the
    page's rotation applied. A render's pixels are page space times scale. */
 
@@ -33,7 +40,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 37
+#define READER_ABI_VERSION 38
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -393,6 +400,83 @@
 #define RGBA_8888 1
 
 /**
+ * The annotation the clip's bytes came from: `/Sound`.
+ */
+#define READER_MEDIA_SOUND 1
+
+/**
+ * `/Movie`.
+ */
+#define READER_MEDIA_MOVIE 2
+
+/**
+ * `/Screen` with a rendition.
+ */
+#define READER_MEDIA_SCREEN 3
+
+/**
+ * `/RichMedia` (a PDF 2.0 media annotation, or a recovered legacy wrapper).
+ */
+#define READER_MEDIA_RICH 4
+
+/**
+ * `/3D`: listed, never played (see `READER_MEDIA_PLAYABLE`).
+ */
+#define READER_MEDIA_3D 5
+
+/**
+ * The bytes are in this file, so they can be streamed or written out.
+ */
+#define READER_MEDIA_EMBEDDED 1
+
+/**
+ * The clip is a path or a URL the document names: reported, never opened, nothing to stream.
+ */
+#define READER_MEDIA_EXTERNAL 2
+
+/**
+ * The annotation has a normal appearance (a poster the page renderer already draws).
+ */
+#define READER_MEDIA_HAS_POSTER 4
+
+/**
+ * Hidden or NoView: it may still be an action's target, but takes no clicks.
+ */
+#define READER_MEDIA_HIDDEN 8
+
+/**
+ * A video clip (its stream is a video container), not audio.
+ */
+#define READER_MEDIA_HAS_VIDEO 16
+
+/**
+ * `reader_media_stream_open` will serve it: embedded bytes in a container that plays.
+ */
+#define READER_MEDIA_PLAYABLE 32
+
+/**
+ * `/F` bit 4: its on-screen size doesn't scale with zoom.
+ */
+#define READER_MEDIA_NO_ZOOM 64
+
+/**
+ * `/F` bit 5: it keeps its orientation on a rotated page.
+ */
+#define READER_MEDIA_NO_ROTATE 128
+
+/**
+ * The stream's bytes are a window into the PDF's own buffer (no copy, no allocation): a player
+ * that can map the file reads them with no copy at all.
+ */
+#define READER_MEDIA_STREAM_ZERO_COPY 1
+
+/**
+ * The stream's bytes are in a private spill file (a compressed or encrypted clip larger than the
+ * RAM cap, written only because `/P /TF` allowed it).
+ */
+#define READER_MEDIA_STREAM_SPILLED 2
+
+/**
  * A page's colour mode: each page as it needs (colour where it has coloured ink, grey, or black
  * and white).
  */
@@ -524,6 +608,18 @@ typedef struct ReaderFields ReaderFields;
  * A page's links. Opaque.
  */
 typedef struct ReaderLinks ReaderLinks;
+
+/**
+ * A page's media records and the strings they point into. Immutable once made; free it with
+ * `reader_media_list_free`.
+ */
+typedef struct ReaderMediaList ReaderMediaList;
+
+/**
+ * A clip's bytes as a random-access stream: the PDF's own window, a bounded decode, or a private
+ * spill file. Free it with `reader_media_stream_free`.
+ */
+typedef struct ReaderMediaStream ReaderMediaStream;
 
 /**
  * A document's outline. Opaque.
@@ -1146,6 +1242,60 @@ typedef struct ReaderTextBoxLine {
   float bottom;
   uint32_t carets_offset;
 } ReaderTextBoxLine;
+
+/**
+ * One media annotation on a page: its place, what it is, and where its words are in the list's
+ * string bytes. Fixed at 72 bytes on every shipped ABI (32-bit and 64-bit ARM and x86-64: a `u64`
+ * is 8-byte aligned on each). `reader_media_record_size` is that size, for a runtime check.
+ */
+typedef struct ReaderMedia {
+  /**
+   * Its place in the page's `/Annots` (the index the editor and `reader_document_annots` use).
+   */
+  uint32_t index;
+  /**
+   * READER_MEDIA_SOUND, _MOVIE, _SCREEN, _RICH or _3D.
+   */
+  uint32_t kind;
+  /**
+   * READER_MEDIA_* flags.
+   */
+  uint32_t flags;
+  /**
+   * `/P /TF` (ISO 32000-1 Table 275): 0 Never, 1 Extract, 2 Access, 3 Always. A clip may be
+   * written to a private spill file only as far as this and the document's rights allow.
+   */
+  uint32_t temp_policy;
+  /**
+   * The clip's byte length when the file declares it (0: unknown; the stream says it exactly).
+   */
+  uint64_t size;
+  /**
+   * Page space, points from the displayed page's top-left (rotation and `/UserUnit` applied).
+   */
+  struct ReaderRect rect;
+  /**
+   * The title (`/T`, else `/Contents`): UTF-8 into the list's strings.
+   */
+  uint32_t title_offset;
+  uint32_t title_len;
+  /**
+   * The core-resolved extension (`"mp4"`, `"mov"`, `"wav"`, `"mp3"` ...; legacy `/Sound` is
+   * `"wav"`): empty when nothing was recognised. No dot.
+   */
+  uint32_t ext_offset;
+  uint32_t ext_len;
+  /**
+   * The core-resolved MIME type (`"video/mp4"`, `"audio/wav"` ...): empty when unknown.
+   */
+  uint32_t mime_offset;
+  uint32_t mime_len;
+  /**
+   * The URL an external clip names, for display only: empty for embedded clips.
+   */
+  uint32_t uri_offset;
+  uint32_t uri_len;
+} ReaderMedia;
 
 /**
  * A page of a scan.
@@ -2718,6 +2868,95 @@ enum ReaderStatus reader_edit_set_text_box(struct ReaderEdit *edit,
                                            const char *text,
                                            const struct ReaderMarkupStyle *style,
                                            struct ReaderEditState *state);
+
+/**
+ * Whether `page` has media, as a bitmask (bit 1 `READER_MEDIA_SOUND`, ... bit 5 `_3D`; 0: none),
+ * in `out_flags`. The scroll path's question: it reuses the page's media list, read once and kept
+ * (a page without media included, as nothing), and allocates no records or strings.
+ */
+enum ReaderStatus reader_page_media_flags(const struct ReaderDocument *document,
+                                          uint32_t page,
+                                          uint32_t *out_flags);
+
+/**
+ * Page `page`'s media (Sound, Movie, Screen, RichMedia and 3D annotations), in `/Annots` order, as
+ * a list handle for `reader_media_items`, `reader_media_strings` and `reader_media_list_free`.
+ * Reads dictionaries only: no clip is decoded. A page with none is `READER_STATUS_OK` with an
+ * empty list.
+ */
+enum ReaderStatus reader_page_media(const struct ReaderDocument *document,
+                                    uint32_t page,
+                                    struct ReaderMediaList **out_list);
+
+/**
+ * The list's `ReaderMedia` records (72 bytes each), valid until the list is freed.
+ */
+const struct ReaderMedia *reader_media_items(const struct ReaderMediaList *list, size_t *count);
+
+/**
+ * The UTF-8 bytes the records' offsets are into, valid until the list is freed.
+ */
+const uint8_t *reader_media_strings(const struct ReaderMediaList *list, size_t *len);
+
+void reader_media_list_free(struct ReaderMediaList *list);
+
+/**
+ * Open the media at `index` (the record's `/Annots` place, or its position in the page's media)
+ * of page `page` as a random-access stream: a window into the PDF for an unfiltered clip, a
+ * bounded in-RAM decode, or a private spill file when `/P /TF` and the document's rights allow it.
+ * Gives the stream, its exact length and its READER_MEDIA_STREAM_* flags. Off the main thread;
+ * `cancel` may be null (checked before and after the decode).
+ */
+enum ReaderStatus reader_media_stream_open(const struct ReaderDocument *document,
+                                           uint32_t page,
+                                           uint32_t index,
+                                           const struct ReaderCancel *cancel,
+                                           struct ReaderMediaStream **out_stream,
+                                           uint64_t *out_byte_len,
+                                           uint32_t *out_flags);
+
+/**
+ * The stream's MIME type, as sniffed from its bytes (`"video/mp4"`, `"audio/wav"` ...), UTF-8,
+ * valid until the stream is freed.
+ */
+const uint8_t *reader_media_stream_mime(const struct ReaderMediaStream *stream, size_t *out_len);
+
+/**
+ * The stream's extension, as sniffed from its bytes (`"mp4"`, `"wav"` ...; no dot), UTF-8, valid
+ * until the stream is freed.
+ */
+const uint8_t *reader_media_stream_ext(const struct ReaderMediaStream *stream, size_t *out_len);
+
+/**
+ * Copy at most `len` bytes from `offset` of the stream into `dst`, giving how many were read (0 at
+ * or past the end). Reads the stream's own backing: no buffer of the whole clip is made.
+ */
+enum ReaderStatus reader_media_stream_read_at(const struct ReaderMediaStream *stream,
+                                              uint64_t offset,
+                                              uint8_t *dst,
+                                              size_t len,
+                                              size_t *out_read);
+
+void reader_media_stream_free(struct ReaderMediaStream *stream);
+
+/**
+ * Write the whole clip at `index` of page `page` into `fd`, a descriptor open for writing (one
+ * to share, which the caller closes: the descriptor is duplicated here, as `reader_export`
+ * does), giving the bytes written. The core decodes once and streams to the file: a 100 MB movie
+ * never enters the app's heap. Off the main thread; `cancel` may be null.
+ */
+enum ReaderStatus reader_media_write_fd(const struct ReaderDocument *document,
+                                        uint32_t page,
+                                        uint32_t index,
+                                        int fd,
+                                        const struct ReaderCancel *cancel,
+                                        uint64_t *out_written);
+
+/**
+ * `sizeof(ReaderMedia)` in bytes (72): the app checks it once, so a record's offsets can't drift
+ * silently between the core, Kotlin and Swift.
+ */
+uint32_t reader_media_record_size(void);
 
 /**
  * Open the scan whose draft is the folder `dir` (UTF-8), made if it isn't there, its pages read
