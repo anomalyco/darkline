@@ -52,8 +52,9 @@ enum Feedback {
         // Ambient: muted by the Ring/Silent switch, and mixed with other audio rather than stopping it.
         // Focus (Do Not Disturb) doesn't silence an app's own sounds while it's in front, by Apple's
         // design; reading it (INFocusStatusCenter) takes a prompt and the Communication Notifications
-        // entitlement, which is for calling and messaging apps. The switch is the control.
-        try? AVAudioSession.sharedInstance().setCategory(.ambient)
+        // entitlement, which is for calling and messaging apps. The switch is the control. While a
+        // page's clip plays, its playback session stays (AudioRoute): the note mixes into it.
+        AudioRoute.ambient()
         player = try? AVAudioPlayer(contentsOf: url)
         player?.prepareToPlay()
     }
@@ -68,9 +69,10 @@ enum Feedback {
         guard now - last >= 1 else { return note("sound skipped: under a second since the last") }
         prepare()
         guard let player else { return note("sound skipped: no player") }
-        // Ambient every time, whatever else might have set: the Ring/Silent switch keeps the say.
+        // Ambient every time, whatever else might have set (but a clip playing): the Ring/Silent
+        // switch keeps the say.
+        AudioRoute.ambient()
         let session = AVAudioSession.sharedInstance()
-        if session.category != .ambient { try? session.setCategory(.ambient) }
         last = now
         player.currentTime = 0
         note("sound page added: \(player.play() ? "played" : "didn't play") (\(session.category == .ambient ? "ambient" : session.category.rawValue))")
