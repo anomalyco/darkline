@@ -326,6 +326,8 @@ impl Backend for HayroBackend {
             encrypted: has_encrypt_key(self.pdf.data().as_ref()),
             page_layout: catalog_name(&self.pdf, &[b"PageLayout"]),
             direction: catalog_name(&self.pdf, &[b"ViewerPreferences", b"Direction"]),
+            page_mode: catalog_name(&self.pdf, &[b"PageMode"]).map(|s| crate::transition::PageMode::from_pdf_name(&s)),
+            non_full_screen_page_mode: catalog_name(&self.pdf, &[b"ViewerPreferences", b"NonFullScreenPageMode"]).map(|s| crate::transition::NonFullScreenPageMode::from_pdf_name(&s)),
             has_form: has_form(&self.pdf),
         }
     }
@@ -340,6 +342,40 @@ impl Backend for HayroBackend {
 
     fn links(&self, page: usize) -> Vec<crate::outline::PageLink> {
         outline::links(&self.pdf, page, self.page_refs.get().cloned())
+    }
+
+    fn page_presentation(&self, page: usize) -> crate::transition::PagePresentation {
+        use crate::transition::{PageTransition, TransitionDimension, TransitionDirection, TransitionMotion, TransitionStyle};
+        use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
+        let Some(p) = self.pdf.pages().get(page) else { return Default::default() };
+        // The page's own dictionary: /Trans and /Dur are not inheritable, so a parent's is a
+        // different page's timing and must be ignored.
+        let raw = p.raw();
+        let transition = raw.get::<Dict<'_>>(b"Trans").map(|t| {
+            let style = t.get::<Name<'_>>(b"S").map_or(TransitionStyle::Replace, |n| TransitionStyle::from_pdf_name(n.as_str()));
+            let duration = t.get::<f32>(b"D").unwrap_or(1.0);
+            let dimension = t.get::<Name<'_>>(b"Dm").map_or(TransitionDimension::Horizontal, |n| TransitionDimension::from_pdf_name(n.as_str()));
+            let motion = t.get::<Name<'_>>(b"M").map_or(TransitionMotion::Inward, |n| TransitionMotion::from_pdf_name(n.as_str()));
+            let direction = match t.get::<Object<'_>>(b"Di") {
+                Some(Object::Number(n)) => TransitionDirection::from_degrees(n.as_f64() as f32),
+                Some(Object::Name(n)) if n.as_str() == "None" => TransitionDirection::None,
+                _ => TransitionDirection::Degrees(0),
+            };
+            let scale = t.get::<f32>(b"SS").filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+            let opaque = t.get::<bool>(b"B").unwrap_or(false);
+            PageTransition { style, duration, dimension, motion, direction, scale, opaque }.normalized()
+        });
+        // Absent means no auto-advance; a present 0 is a 0-second hold, not "absent".
+        let duration = raw.get::<f32>(b"Dur").filter(|d| d.is_finite() && *d >= 0.0);
+        crate::transition::PagePresentation { transition, duration }
+    }
+
+    fn resolve_named_dest(&self, name: &str) -> Option<(usize, Option<f32>)> {
+        outline::resolve_named(&self.pdf, name, self.page_refs())
+    }
+
+    fn resolve_remote_dest(&self, dest: &crate::gotor::RemoteDest) -> Option<(usize, Option<f32>)> {
+        outline::resolve_remote(&self.pdf, dest, self.page_refs())
     }
 
     fn annots(&self, page: usize) -> Vec<crate::outline::PageAnnot> {

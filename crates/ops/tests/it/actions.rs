@@ -153,6 +153,36 @@ fn names_open_action_and_aa() {
     }
 }
 
+/// A `/GoToR` destination belongs to the other document: its page is never clamped to this
+/// document's count, and its named destination is never looked up in this document's `/Dests`.
+fn remote_go_to_keeps_its_own_pages() {
+    let mut o: Vec<Option<Vec<u8>>> = vec![None; 8];
+    o[0] = Some(b"<< /Type /Catalog /Pages 2 0 R /Dests << /Annex [3 0 R /Fit] >> >>".to_vec());
+    o[1] = Some(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec());
+    o[2] = Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>".to_vec());
+    o[3] = Some(b"<< /S /GoToR /F (other.pdf) /D [5 /Fit] >>".to_vec());
+    o[4] = Some(b"<< /S /GoToR /F << /UF (uebung.pdf) /F (fallback.pdf) >> /D (Annex) /NewWindow false >>".to_vec());
+    let d = open(&build(&o, None));
+
+    match reader_ops::action::action_chain(&d, &d.get(Ref { src: 0, num: 4, gn: 0 }).unwrap()).unwrap().action {
+        DocumentAction::GoToR { file, spec, dest, new_window } => {
+            assert_eq!(file, "other.pdf");
+            assert!(spec.is_some_and(|s| s.unicode.is_none() && s.platform.is_some()));
+            assert_eq!(dest, Some(reader_core::gotor::RemoteDest::Explicit { page: 5, top: None }), "page 5 in a one-page document");
+            assert_eq!(new_window, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    match reader_ops::action::action_chain(&d, &d.get(Ref { src: 0, num: 5, gn: 0 }).unwrap()).unwrap().action {
+        DocumentAction::GoToR { file, dest, new_window, .. } => {
+            assert_eq!(file, "uebung.pdf", "/UF first");
+            assert_eq!(dest, Some(reader_core::gotor::RemoteDest::Named("Annex".into())), "the other file's name, not this one's page");
+            assert_eq!(new_window, Some(false));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 fn text_encodings() {
     assert_eq!(decode_text_raw(&[0xFE, 0xFF, 0x00, 0x41, 0x00, 0x00, 0x00, 0x42]), "A\0B", "a NUL ends nothing");
     assert_eq!(decode_text_raw(&[0xEF, 0xBB, 0xBF, b'h', 0xC3, 0xA9]), "hé");
@@ -343,6 +373,7 @@ fn js_probe_sees_the_catalog() {
 fn actions_parse_scripts_and_encodings() {
     let cases: &[(&str, fn())] = &[
         ("names_open_action_and_aa", names_open_action_and_aa),
+        ("remote_go_to_keeps_its_own_pages", remote_go_to_keeps_its_own_pages),
         ("text_encodings", text_encodings),
         ("bounded_streams", bounded_streams),
         ("a_stale_size_does_not_shadow_objects", a_stale_size_does_not_shadow_objects),

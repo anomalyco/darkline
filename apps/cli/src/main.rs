@@ -144,6 +144,8 @@ pub enum Command {
     PageLabels(cmd::document::PageLabelsArgs),
     /// The opening view: open action, page mode and layout, and viewer preferences.
     Viewer(cmd::document::ViewerArgs),
+    /// Set how long pages stay up in a presentation and the effect that plays into them, or clear both.
+    Transition(cmd::transition::TransitionArgs),
     /// Stamp text on pages (watermark, header, footer) with position, size, colour, opacity, rotation.
     #[command(visible_alias = "watermark")]
     Stamp(cmd::stamp::StampArgs),
@@ -233,6 +235,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Dest(a) => cmd::document::dest(a, g),
         Command::PageLabels(a) => cmd::document::page_labels(a, g),
         Command::Viewer(a) => cmd::document::viewer(a, g),
+        Command::Transition(a) => cmd::transition::transition(a, g),
         Command::Stamp(a) => cmd::stamp::stamp(a, g),
         Command::Number(a) => cmd::stamp::number(a, g),
         Command::Link(a) => cmd::annotate::link(a, g),

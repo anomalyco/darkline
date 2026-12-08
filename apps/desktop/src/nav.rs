@@ -329,6 +329,8 @@ pub fn follow(s: &mut App, x: f32, y: f32) -> bool {
             crate::scene3d::activate(s, page, annot);
             crate::scene3d::set_view(s, view);
         }
+        // Remote files and named actions are wired in the desktop/web UI follow-up PR.
+        LinkTarget::GoToR { .. } | LinkTarget::Named(_) => return false,
     }
     true
 }

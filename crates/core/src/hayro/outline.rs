@@ -1,6 +1,7 @@
 //! Outline (bookmarks), links within the document, and destinations.
 
 use super::strings::{decode_text_lines, decode_text_string, pdf_date};
+use crate::gotor::{FileSpec, RemoteDest};
 use crate::outline::{LinkTarget, OutlineItem, PageAnnot, PageLink};
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::hayro_syntax::Pdf;
@@ -182,27 +183,189 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap
         if a.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "Link") {
             continue;
         }
-        let uri = a.get::<Dict<'_>>(b"A").filter(|act| act.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "URI")).and_then(|act| act.get::<PdfString<'_>>(b"URI")).map(|u| String::from_utf8_lossy(u.as_bytes()).into_owned());
+        let action = a.get::<Dict<'_>>(b"A");
         // A link can carry a media action (a rendition on a text link, the media9 button's
         // RichMediaExecute behind a skipped script): a media target when it isn't navigation.
         let owner = a.obj_id().map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
         let media = crate::media::rendition::activation(pdf, &a, owner, &crate::media::rendition::Capabilities::default());
-        // A URI (or a 3D view, or a destination) is what the reader shows; a media action that
-        // rides after it is reported only when the link has no navigation target of its own.
-        let target = match (uri, go_to_3d_view(&ctx, &a), media, destination(&ctx, &a)) {
-            (Some(u), _, _, _) => LinkTarget::Uri(u),
-            (None, Some(view), _, _) => view,
+        // The action's own target (URI, GoTo, GoToR, Named), then what it chains to. A media
+        // action is reported only when the link has no navigation target of its own.
+        let own = action.as_ref().and_then(|act| action_target(&ctx, act));
+        let mut next = Vec::new();
+        if let Some(act) = &action {
+            next_chain(&ctx, act, &mut next);
+        }
+        // A 3D view, navigation action, media action, /Dest, or fallback /Next target.
+        let target = match (go_to_3d_view(&ctx, &a), own, media, destination(&ctx, &a)) {
+            (Some(view), _, _, _) => view,
+            (None, Some(target), _, _) => target,
             (None, None, Some(action), _) => LinkTarget::Media(Box::new(action)),
             (None, None, None, Some((Some(page), top))) => LinkTarget::Page { page, top },
+            (None, None, None, _) if !next.is_empty() => next.remove(0),
             _ => continue,
         };
         let Some(r) = a.get::<Array<'_>>(b"Rect").map(|r| r.iter::<f64>().collect::<Vec<_>>()).filter(|r| r.len() == 4) else { continue };
         let pts = [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])].map(|(x, y)| tr * kurbo::Point::new(x, y));
         let (xs, ys) = (pts.map(|p| p.x as f32), pts.map(|p| p.y as f32));
         let rect = [xs.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max), ys.iter().copied().fold(f32::MIN, f32::max)];
-        out.push(PageLink { rect, target });
+        out.push(PageLink { rect, target, next });
     }
     out
+}
+
+/// A named destination in this document (`/Names /Dests`, then the catalog's `/Dests`) as a page
+/// and the top in page space.
+pub(crate) fn resolve_named(pdf: &Pdf, name: &str, pages: std::sync::Arc<HashMap<ObjRef, usize>>) -> Option<(usize, Option<f32>)> {
+    let ctx = context(pdf, Some(pages))?;
+    let dest = named(&ctx, name.as_bytes())?;
+    let (page, top) = resolve(&ctx, dest, 0)?;
+    page.map(|page| (page, top))
+}
+
+/// Resolve a `/GoToR` destination against this document: named destinations via `resolve_named`,
+/// explicit 0-based pages clamped to the page count with user-space `top` transformed to page space.
+pub(crate) fn resolve_remote(pdf: &Pdf, dest: &RemoteDest, pages: std::sync::Arc<HashMap<ObjRef, usize>>) -> Option<(usize, Option<f32>)> {
+    match dest {
+        RemoteDest::Named(name) => resolve_named(pdf, name, pages),
+        RemoteDest::Explicit { page, top } => {
+            let n = pdf.pages().len();
+            if n == 0 {
+                return None;
+            }
+            let p = (*page).min(n - 1);
+            let page_top = top.and_then(|t| {
+                let page_obj = pdf.pages().get(p)?;
+                let tr = page_obj.initial_transform(true).to_kurbo();
+                let pt = tr * kurbo::Point::new(0.0, f64::from(t));
+                Some(pt.y.max(0.0) as f32)
+            });
+            Some((p, page_top))
+        }
+    }
+}
+
+/// The target of one action dictionary, decoded as data. Media, JavaScript, Launch and 3D views
+/// are handled elsewhere (or not at all); this is the navigation a link can mean.
+fn action_target(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> {
+    match action.get::<Name<'_>>(b"S")?.as_str() {
+        "URI" => action.get::<PdfString<'_>>(b"URI").map(|u| LinkTarget::Uri(String::from_utf8_lossy(u.as_bytes()).into_owned())),
+        "GoTo" => match resolve(ctx, action.get::<Object<'_>>(b"D")?, 0)? {
+            (Some(page), top) => Some(LinkTarget::Page { page, top }),
+            _ => None,
+        },
+        "GoToR" => Some(goto_r(action)),
+        "Named" => action.get::<Name<'_>>(b"N").map(|n| LinkTarget::Named(crate::action::NamedAction::from_pdf_name(n.as_str()))),
+        _ => None,
+    }
+}
+
+/// `/S /GoToR`: the file specification, the destination as the other document wrote it (its page
+/// is not checked against this document's count), and `/NewWindow`.
+fn goto_r(action: &Dict<'_>) -> LinkTarget {
+    let file = action.get::<Object<'_>>(b"F").map(file_spec).unwrap_or_default();
+    let dest = action.get::<Object<'_>>(b"D").and_then(|d| remote_dest(d, 0));
+    LinkTarget::GoToR { file, dest, new_window: action.get::<bool>(b"NewWindow") }
+}
+
+fn file_spec(spec: Object<'_>) -> FileSpec {
+    match spec {
+        Object::String(s) => FileSpec::from_plain(decode_text_string(s.as_bytes())),
+        Object::Dict(d) => {
+            let text = |key: &[u8]| d.get::<PdfString<'_>>(key).map(|s| decode_text_string(s.as_bytes()));
+            FileSpec {
+                unicode: text(b"UF"),
+                platform: text(b"F"),
+                unix: text(b"Unix"),
+                mac: text(b"Mac"),
+                dos: text(b"DOS"),
+                system: d.get::<Name<'_>>(b"FS").map(|n| n.as_str().to_string()),
+            }
+        }
+        _ => FileSpec::default(),
+    }
+}
+
+/// A `/D` in a `/GoToR`: an explicit destination in *that* file (a 0-based page and, for the
+/// fits that name one, a top in its user space), a named destination, or a dictionary holding one.
+fn remote_dest(dest: Object<'_>, depth: u8) -> Option<RemoteDest> {
+    if depth > 4 {
+        return None;
+    }
+    match dest {
+        Object::Array(a) => {
+            // A page reference has no meaning across files; only an integer is a destination.
+            let page = match a.raw_iter().next()? {
+                MaybeRef::NotRef(Object::Number(n)) => {
+                    let v = n.as_f64();
+                    if !v.is_finite() || v < 0.0 {
+                        return None;
+                    }
+                    v.trunc() as usize
+                }
+                _ => return None,
+            };
+            let mut flex = a.flex_iter();
+            let _ = flex.next::<Object<'_>>();
+            let kind = flex.next::<Name<'_>>();
+            // In user space: there is no target page here to transform through.
+            let top = match kind.as_ref().map(|n| n.as_str()) {
+                Some("XYZ") => {
+                    let _left = flex.next::<f32>();
+                    flex.next::<f32>()
+                }
+                Some("FitH") | Some("FitBH") => flex.next::<f32>(),
+                Some("FitR") => {
+                    let _left = flex.next::<f32>();
+                    let _bottom = flex.next::<f32>();
+                    let _right = flex.next::<f32>();
+                    flex.next::<f32>()
+                }
+                _ => None,
+            };
+            Some(RemoteDest::Explicit { page, top })
+        }
+        Object::Dict(d) => remote_dest(d.get::<Object<'_>>(b"D")?, depth + 1),
+        Object::Name(n) => Some(RemoteDest::Named(String::from_utf8_lossy(n.as_ref()).into_owned())),
+        Object::String(s) => Some(RemoteDest::Named(decode_text_string(s.as_bytes()))),
+        Object::Number(n) => {
+            let v = n.as_f64();
+            (v.is_finite() && v >= 0.0).then_some(RemoteDest::Explicit { page: v.trunc() as usize, top: None })
+        }
+        _ => None,
+    }
+}
+
+/// The targets a link's `/Next` chain adds, in order: one dictionary or an array, 16 deep, each
+/// action dictionary once (a cycle ends the walk).
+fn next_chain(ctx: &Ctx<'_>, action: &Dict<'_>, out: &mut Vec<LinkTarget>) {
+    let mut seen = HashSet::new();
+    if let Some(id) = action.obj_id() {
+        seen.insert(ObjRef::from(id));
+    }
+    walk_next(ctx, action, 0, &mut seen, out);
+}
+
+fn walk_next(ctx: &Ctx<'_>, action: &Dict<'_>, depth: usize, seen: &mut HashSet<ObjRef>, out: &mut Vec<LinkTarget>) {
+    if depth >= 16 {
+        return;
+    }
+    let mut chain: Vec<Dict<'_>> = Vec::new();
+    if let Some(next) = action.get::<Dict<'_>>(b"Next") {
+        chain.push(next);
+    } else if let Some(nodes) = action.get::<Array<'_>>(b"Next") {
+        chain.extend(nodes.iter::<Dict<'_>>());
+    }
+    for next in chain {
+        if let Some(id) = next.obj_id()
+            && !seen.insert(ObjRef::from(id))
+        {
+            continue;
+        }
+        if let Some(target) = action_target(ctx, &next) {
+            out.push(target);
+        }
+        walk_next(ctx, &next, depth + 1, seen, out);
+    }
 }
 
 /// A `GoTo3DView` action on annotation `annot`: `/TA` resolved to its page and place in

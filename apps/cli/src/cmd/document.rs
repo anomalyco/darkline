@@ -448,6 +448,9 @@ pub struct ViewerSetArgs {
     /// `l2r` or `r2l`.
     #[arg(long)]
     pub direction: Option<String>,
+    /// The mode full screen exits into: `UseNone`, `UseOutlines`, `UseThumbs` or `UseOC`.
+    #[arg(long)]
+    pub non_full_screen_page_mode: Option<String>,
     /// Open on this page (1-based).
     #[arg(long)]
     pub open_page: Option<usize>,
@@ -500,6 +503,7 @@ pub fn viewer(a: &ViewerArgs, g: &Global) -> Result<(), Fail> {
                     "r2l" => "R2L".to_string(),
                     _ => d.to_string(),
                 }),
+                non_full_screen_page_mode: x.non_full_screen_page_mode.clone(),
                 display_doc_title: x.display_doc_title,
                 hide_toolbar: x.hide_toolbar,
                 hide_menubar: x.hide_menubar,

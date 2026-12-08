@@ -359,9 +359,10 @@ pub fn merge(a: &MergeArgs, g: &Global) -> Result<(), Fail> {
     doc.apply(Op::SetPages { picks, options }).map_err(Fail::from)?;
     let w = WriteOpts { dry_run: a.dry_run, ..Default::default() };
     let (encrypt, unlike) = kept(&doc)?;
-    let written = save_doc(&doc, &a.output, false, &w, SaveOptions { encrypt, ..Default::default() }, n)?;
+    let (written, saved) = save_doc_report(&doc, &a.output, false, &w, SaveOptions { encrypt, ..Default::default() }, n)?;
     let mut rep = WriteReport::new("merge", names, a.dry_run);
     rep.outputs.push(written);
+    rep.warnings.extend(saved.warnings);
     if unlike {
         rep.warnings.push("the inputs weren't all encrypted alike; the merged file is encrypted as the strictest of them: their password, and only what every encrypted input allows".into());
     }
@@ -553,12 +554,13 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
     let (encrypt, unlike) = kept(&doc)?;
     let o = SaveOptions { encrypt, ..Default::default() };
     let n = doc.page_count();
-    let mut w = save_doc(&doc, &out, in_place, &a.write, o, n)?;
+    let (mut w, saved) = save_doc_report(&doc, &out, in_place, &a.write, o, n)?;
     if !inserted {
         w.source_pages = Some(sel.iter().map(|p| p + 1).collect());
     }
     let mut rep = WriteReport::new("pages", vec![a.file.clone()], a.write.dry_run);
     rep.outputs.push(w);
+    rep.warnings.extend(saved.warnings);
     if unlike {
         rep.warnings.push("the inputs weren't all encrypted alike; the result is encrypted as the strictest of them: their password, and only what every encrypted input allows".into());
     }

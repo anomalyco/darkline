@@ -198,6 +198,10 @@ pub struct ViewerSettings {
     pub page_layout: Option<String>,
     /// `L2R` or `R2L`.
     pub direction: Option<String>,
+    /// `/ViewerPreferences /NonFullScreenPageMode`: `UseNone`, `UseOutlines`, `UseThumbs` or
+    /// `UseOC` — the mode full screen exits into.
+    #[serde(default)]
+    pub non_full_screen_page_mode: Option<String>,
     /// `/ViewerPreferences /DisplayDocTitle`.
     pub display_doc_title: Option<bool>,
     pub hide_toolbar: Option<bool>,
@@ -208,6 +212,7 @@ pub struct ViewerSettings {
 }
 
 const PAGE_MODES: [&str; 6] = ["UseNone", "UseOutlines", "UseThumbs", "FullScreen", "UseOC", "UseAttachments"];
+const NON_FULL_SCREEN_PAGE_MODES: [&str; 4] = ["UseNone", "UseOutlines", "UseThumbs", "UseOC"];
 const PAGE_LAYOUTS: [&str; 6] = ["SinglePage", "OneColumn", "TwoColumnLeft", "TwoColumnRight", "TwoPageLeft", "TwoPageRight"];
 
 impl ViewerSettings {
@@ -216,6 +221,7 @@ impl ViewerSettings {
         self.page_mode.is_none()
             && self.page_layout.is_none()
             && self.direction.is_none()
+            && self.non_full_screen_page_mode.is_none()
             && self.display_doc_title.is_none()
             && self.hide_toolbar.is_none()
             && self.hide_menubar.is_none()
@@ -397,6 +403,11 @@ pub fn set_viewer_settings(d: &mut EditDoc, settings: &ViewerSettings) -> Result
     {
         return Err(invalid(format!("`{dir}` isn't a direction: L2R or R2L")));
     }
+    if let Some(mode) = &settings.non_full_screen_page_mode
+        && !NON_FULL_SCREEN_PAGE_MODES.contains(&mode.as_str())
+    {
+        return Err(invalid(format!("`{mode}` isn't a non-full-screen page mode: {}", NON_FULL_SCREEN_PAGE_MODES.join(", "))));
+    }
     let (root, mut cat) = catalog_of(d)?;
     if let Some(mode) = &settings.page_mode {
         cat.set("PageMode", Obj::name(mode.as_bytes()));
@@ -405,6 +416,7 @@ pub fn set_viewer_settings(d: &mut EditDoc, settings: &ViewerSettings) -> Result
         cat.set("PageLayout", Obj::name(layout.as_bytes()));
     }
     let prefs_needed = settings.direction.is_some()
+        || settings.non_full_screen_page_mode.is_some()
         || settings.display_doc_title.is_some()
         || settings.hide_toolbar.is_some()
         || settings.hide_menubar.is_some()
@@ -415,6 +427,9 @@ pub fn set_viewer_settings(d: &mut EditDoc, settings: &ViewerSettings) -> Result
         let (prefs_ref, mut prefs) = sub_dict(d, &cat, b"ViewerPreferences");
         if let Some(dir) = &settings.direction {
             prefs.set("Direction", Obj::name(dir.as_bytes()));
+        }
+        if let Some(mode) = &settings.non_full_screen_page_mode {
+            prefs.set("NonFullScreenPageMode", Obj::name(mode.as_bytes()));
         }
         for (key, value) in [
             (b"DisplayDocTitle".as_slice(), settings.display_doc_title),
@@ -432,4 +447,30 @@ pub fn set_viewer_settings(d: &mut EditDoc, settings: &ViewerSettings) -> Result
     }
     d.set(root, Obj::Dict(cat));
     Ok(())
+}
+
+/// Read back how a viewer is asked to present the document (`/PageMode`, `/PageLayout` and
+/// `/ViewerPreferences`). Entries that are absent are `None`.
+pub fn get_viewer_settings(d: &EditDoc) -> Result<ViewerSettings> {
+    let (_, cat) = catalog_of(d)?;
+    let prefs = d.dget(&cat, b"ViewerPreferences").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let flag = |k: &[u8]| {
+        d.dget(&prefs, k).and_then(|o| match o {
+            Obj::Bool(b) => Some(b),
+            _ => None,
+        })
+    };
+    let name = |k: &[u8]| prefs.name(k).map(|n| String::from_utf8_lossy(n).into_owned());
+    Ok(ViewerSettings {
+        page_mode: cat.name(b"PageMode").map(|n| String::from_utf8_lossy(n).into_owned()),
+        page_layout: cat.name(b"PageLayout").map(|n| String::from_utf8_lossy(n).into_owned()),
+        direction: name(b"Direction"),
+        non_full_screen_page_mode: name(b"NonFullScreenPageMode"),
+        display_doc_title: flag(b"DisplayDocTitle"),
+        hide_toolbar: flag(b"HideToolbar"),
+        hide_menubar: flag(b"HideMenubar"),
+        hide_window_ui: flag(b"HideWindowUI"),
+        fit_window: flag(b"FitWindow"),
+        center_window: flag(b"CenterWindow"),
+    })
 }

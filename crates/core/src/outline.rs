@@ -15,13 +15,15 @@ pub struct OutlineItem {
     pub children: Vec<OutlineItem>,
 }
 
-/// A link on a page: to a place in the document (a `GoTo` action or a destination) or to a URI
-/// (a `URI` action). Launch, `GoToR` and JavaScript actions aren't read.
+/// A link on a page: a place in the document, a URI, another file, a named action, a media
+/// target or a 3D view. JavaScript and Launch actions aren't read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageLink {
     /// The clickable area, `[x0, y0, x1, y1]` in page space.
     pub rect: [f32; 4],
     pub target: LinkTarget,
+    /// The targets its action's `/Next` chains to, in order (16 deep, each action once).
+    pub next: Vec<LinkTarget>,
 }
 
 /// An annotation a click could pick (not a link, form field or popup, nor a hidden one), or a
@@ -87,6 +89,12 @@ pub enum LinkTarget {
     Page { page: usize, top: Option<f32> },
     /// The URI as the file gives it (callers decide what they open).
     Uri(String),
+    /// A place in another file (`/S /GoToR`): its file specification, the destination as the
+    /// other document wrote it, and `/NewWindow`. Never opened by the core: `gotor` classifies
+    /// the name first.
+    GoToR { file: crate::gotor::FileSpec, dest: Option<crate::gotor::RemoteDest>, new_window: Option<bool> },
+    /// A viewer command (`/S /Named`): page navigation, Print, or a name this build doesn't do.
+    Named(crate::action::NamedAction),
     /// A media action on a link (a rendition, RichMediaExecute, movie or sound action): data,
     /// never executed by the core.
     Media(Box<crate::media::MediaAction>),

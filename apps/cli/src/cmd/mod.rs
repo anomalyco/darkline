@@ -23,3 +23,4 @@ pub mod script;
 pub mod search;
 pub mod stamp;
 pub mod text;
+pub mod transition;

@@ -758,10 +758,28 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             catalog.set(k, v.clone());
         }
     }
-    if let Some(mode) = cats[m].name(b"PageMode")
-        && (mode != b"UseOutlines" || catalog.has(b"Outlines"))
+    // A merged presentation must keep the mode that plays it, even when it comes from a source
+    // other than the metadata source: take `m`'s, else the first source that has one. `/Trans` and
+    // `/Dur` are already carried on every kept page, so without this the timing would survive but
+    // nothing would play it.
+    let modes: Vec<(usize, Vec<u8>)> = (0..cats.len()).filter_map(|s| cats[s].name(b"PageMode").map(|n| (s, n.to_vec()))).collect();
+    if let Some((from, mode)) = modes.iter().find(|(s, _)| *s == m).or_else(|| modes.first()).cloned()
+        && (mode.as_slice() != b"UseOutlines" || catalog.has(b"Outlines"))
     {
-        catalog.set("PageMode", Obj::name(mode));
+        let distinct: std::collections::BTreeSet<&[u8]> = modes.iter().map(|(_, mode)| mode.as_slice()).collect();
+        if distinct.len() > 1 {
+            let all: Vec<String> = distinct.iter().map(|mode| String::from_utf8_lossy(mode).into_owned()).collect();
+            warnings.push(format!("the sources ask for different page modes ({}); the result keeps {}", all.join(", "), String::from_utf8_lossy(&mode)));
+        }
+        if from != m
+            && let Some(exit) = d.dget(&cats[from], b"ViewerPreferences").and_then(|o| o.as_dict().cloned()).and_then(|p| p.get(b"NonFullScreenPageMode").cloned())
+        {
+            // Full screen exits into the mode's own preference: carry it with the mode.
+            let mut prefs = d.dget(&catalog, b"ViewerPreferences").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+            prefs.set("NonFullScreenPageMode", exit);
+            catalog.set("ViewerPreferences", Obj::Dict(prefs));
+        }
+        catalog.set("PageMode", Obj::name(&mode));
     }
     let info = if m == 0 { d.info_ref() } else { d.sources[m].trailer.info };
     let all_pages = c.srcs.iter().flat_map(|s| s.all.iter().copied()).collect();

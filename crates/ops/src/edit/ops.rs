@@ -166,6 +166,11 @@ pub enum Op {
     AddFieldWidget { name: String, page: usize, rect: [f64; 4], look: Option<super::form_author::WidgetLook> },
     /// Set `/Tabs` on these pages: the order Tab moves through their widgets.
     SetTabOrder { pages: Vec<usize>, order: super::form_author::TabOrder },
+    /// Set (`Some`) or remove (`None`) the transition into these pages (0-based).
+    SetPageTransition { pages: Vec<usize>, transition: Option<reader_core::PageTransition> },
+    /// Set (`Some`, seconds) or remove (`None`) how long these pages stay up before an automatic
+    /// advance.
+    SetPageDuration { pages: Vec<usize>, seconds: Option<f32> },
     /// Remove form fields and their widgets.
     DeleteFields { names: Vec<String> },
     /// Bake form widgets into the pages' content (all pages when `pages` is None).
@@ -233,6 +238,7 @@ impl Op {
             Op::DeleteDests { .. } => Some("removing destinations"),
             Op::SetPageLabels { ranges } if ranges.is_empty() => Some("removing page labels"),
             Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
+            Op::SetPageTransition { transition: None, .. } | Op::SetPageDuration { seconds: None, .. } => Some("removing page timing"),
             _ => None,
         }
     }
@@ -292,6 +298,8 @@ impl Op {
             Op::EditField { name, patch } => super::form_author::edit_field(d, name, patch).map(|_| OpResult::None),
             Op::AddFieldWidget { name, page, rect, look } => super::form_author::add_widget(d, name, *page, *rect, look.as_ref()).map(OpResult::Annot),
             Op::SetTabOrder { pages, order } => super::form_author::set_tab_order(d, pages, *order).map(|_| OpResult::None),
+            Op::SetPageTransition { pages, transition } => super::transition::set_transitions(d, pages, transition.as_ref()).map(|_| OpResult::None),
+            Op::SetPageDuration { pages, seconds } => super::transition::set_durations(d, pages, *seconds).map(|_| OpResult::None),
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::SetOutline { items } => super::outline::set(d, items).map(|_| OpResult::None),

@@ -341,6 +341,22 @@ impl Document {
         self.inner.backend.links(page)
     }
 
+    /// The page's `/Trans` and `/Dur` (neither inheritable). Empty past the last page.
+    pub fn page_presentation(&self, page: usize) -> crate::transition::PagePresentation {
+        if page < self.page_count() { self.inner.backend.page_presentation(page) } else { crate::transition::PagePresentation::default() }
+    }
+
+    /// A named destination as a page (0-based) and the destination's top in page space.
+    pub fn resolve_named_dest(&self, name: &str) -> Option<(usize, Option<f32>)> {
+        self.inner.backend.resolve_named_dest(name)
+    }
+
+    /// Resolve a `/GoToR` destination against this (target) document: clamps an explicit 0-based
+    /// page and converts its user-space `top` into page space, or looks up a named destination.
+    pub fn resolve_remote_dest(&self, dest: &crate::gotor::RemoteDest) -> Option<(usize, Option<f32>)> {
+        self.inner.backend.resolve_remote_dest(dest)
+    }
+
     /// Page `page`'s annotations a click could pick, bottom to top, for hit-testing (no editor
     /// needed): read from its `/Annots` once, then kept. A few microseconds.
     pub fn annots(&self, page: usize) -> Arc<[crate::outline::PageAnnot]> {

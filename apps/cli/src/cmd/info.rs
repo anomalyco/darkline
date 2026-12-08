@@ -68,6 +68,12 @@ struct Page {
     /// `/Tabs`: `row`, `column` or `structure`.
     #[serde(skip_serializing_if = "Option::is_none")]
     tabs: Option<String>,
+    /// `/Dur`, seconds: how long the page stays up in a presentation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<f32>,
+    /// `/Trans`: the effect played on arrival at the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition: Option<reader_ops::inspect::TransitionFacts>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -143,6 +149,8 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
             images: None,
             image_coverage: None,
             tabs: facts.as_ref().and_then(|f| f.tabs.clone()),
+            duration: facts.as_ref().and_then(|f| f.duration),
+            transition: facts.as_ref().and_then(|f| f.transition.clone()),
         };
         if !a.no_analysis {
             let an = doc.analyze(p)?;
@@ -225,6 +233,9 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
         }
         if let Some(layout) = &s.page_layout {
             line(format!("{:<10} {layout}", "page layout:"))?;
+        }
+        if let Some(mode) = &s.non_full_screen_page_mode {
+            line(format!("{:<10} {mode}", "exit mode:"))?;
         }
         if let Some(a) = &s.open_action {
             let what = match (&a.dest, &a.uri) {

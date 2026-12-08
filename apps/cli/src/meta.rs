@@ -70,6 +70,7 @@ pub const META: &[CmdMeta] = &[
     m("dest", "transform", true, false, &["write"]),
     m("page-labels", "transform", true, false, &["write"]),
     m("viewer", "transform", true, false, &["write"]),
+    m("transition", "transform", true, false, &["write"]),
     m("stamp", "transform", true, false, &["write"]),
     m("number", "transform", true, false, &["write"]),
     m("link", "transform", true, false, &["write"]),

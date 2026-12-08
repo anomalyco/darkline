@@ -104,6 +104,9 @@ pub struct Summary {
     /// The order pages are read in: `/ViewerPreferences /Direction`, `L2R` or `R2L`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
+    /// Which mode full screen exits into: `/ViewerPreferences /NonFullScreenPageMode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub non_full_screen_page_mode: Option<String>,
     /// What opening the document does (`/OpenAction`), if anything.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_action: Option<Action>,
@@ -141,6 +144,38 @@ pub struct PageFacts {
     /// `/Tabs`: the order Tab moves through its widgets (`row`, `column` or `structure`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tabs: Option<String>,
+    /// `/Dur`, seconds: how long the page stays up before an automatic advance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f32>,
+    /// `/Trans`: the effect played on arrival at the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transition: Option<TransitionFacts>,
+}
+
+/// The `/Trans` dictionary of a page (ISO 32000-2 Table 164), as written.
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct TransitionFacts {
+    /// `/S`: `Split`, `Blinds`, `Box`, `Wipe`, `Dissolve`, `Glitter`, `Replace`, `Fly`,
+    /// `Push`, `Cover`, `Uncover` or `Fade`.
+    pub style: String,
+    /// `/D`, seconds (absent for `Replace`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f32>,
+    /// `/Dm`: `H` or `V`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dimension: Option<String>,
+    /// `/M`: `I` or `O`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion: Option<String>,
+    /// `/Di`: `0`, `90`, `180`, `270`, `315` or `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// `/SS`: Fly's start or end scale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    /// `/B`: Fly's opaque patch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opaque: Option<bool>,
 }
 
 impl Inspector {
@@ -243,6 +278,31 @@ impl Inspector {
     pub fn page_facts(&self, i: usize) -> Result<PageFacts> {
         let p = self.page(i)?;
         let b = |r: hayro_interpret::hayro_syntax::object::Rect| [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32].map(|v| crate::util::r2(v as f64));
+        // /Dur and /Trans belong to the page object itself (ISO 32000-2 Table 30): a parent's
+        // entries are another page's timing and are not inherited.
+        let raw = p.raw();
+        let duration = raw.get::<f32>(b"Dur").filter(|d| d.is_finite());
+        let transition = raw.get::<Dict<'_>>(b"Trans").map(|t| {
+            let style = t.get::<Name<'_>>(b"S").map(|n| n.as_str().to_string());
+            let style = match style.as_deref() {
+                Some("R") | None => "Replace".to_string(),
+                Some(other) => other.to_string(),
+            };
+            let direction = match t.get::<Object<'_>>(b"Di") {
+                Some(Object::Number(n)) => Some(format!("{}", n.as_f64() as i64)),
+                Some(Object::Name(n)) => Some(n.as_str().to_string()),
+                _ => None,
+            };
+            TransitionFacts {
+                style,
+                duration: t.get::<f32>(b"D").filter(|d| d.is_finite()),
+                dimension: t.get::<Name<'_>>(b"Dm").map(|n| n.as_str().to_string()),
+                motion: t.get::<Name<'_>>(b"M").map(|n| n.as_str().to_string()),
+                direction,
+                scale: t.get::<f32>(b"SS").filter(|s| s.is_finite()),
+                opaque: t.get::<bool>(b"B"),
+            }
+        });
         Ok(PageFacts {
             rotation: p.raw().get::<i32>(b"Rotate").unwrap_or(0).rem_euclid(360),
             annotations: p.raw().get::<Array<'_>>(b"Annots").map(|a| a.raw_iter().count()).unwrap_or(0),
@@ -254,6 +314,8 @@ impl Inspector {
                 "S" => "structure".to_string(),
                 other => other.to_string(),
             }),
+            duration,
+            transition,
         })
     }
 
@@ -349,6 +411,7 @@ impl Inspector {
             page_layout: cat.as_ref().and_then(|c| name(c, b"PageLayout")),
             page_mode: cat.as_ref().and_then(|c| name(c, b"PageMode")),
             direction: cat.as_ref().and_then(|c| c.get::<Dict<'_>>(b"ViewerPreferences")).and_then(|v| name(&v, b"Direction")),
+            non_full_screen_page_mode: cat.as_ref().and_then(|c| c.get::<Dict<'_>>(b"ViewerPreferences")).and_then(|v| name(&v, b"NonFullScreenPageMode")),
             open_action: self.open_action(),
             fonts: res.fonts,
             images: res.images,

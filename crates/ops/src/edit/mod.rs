@@ -47,6 +47,7 @@ pub(crate) mod scripts;
 pub mod sign;
 pub mod stamps;
 pub mod text;
+pub mod transition;
 mod chain;
 mod verify;
 pub(crate) mod stamp;

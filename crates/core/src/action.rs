@@ -33,8 +33,9 @@ pub enum DocumentAction {
     Hide { targets: Vec<HideTarget>, hide: bool },
     /// `/S /SubmitForm`: post these fields to `url`.
     SubmitForm { url: String, fields: Vec<String>, flags: u32 },
-    /// `/S /GoToR`: a place in another file.
-    GoToR { file: String, dest: Option<LinkTarget>, new_window: Option<bool> },
+    /// `/S /GoToR`: a place in another file. `file` is the display name (the first non-empty
+    /// key); `spec` keeps every key for `gotor::parse` and `gotor::resolve`.
+    GoToR { file: String, spec: Option<crate::gotor::FileSpec>, dest: Option<crate::gotor::RemoteDest>, new_window: Option<bool> },
     /// `/S /GoToE`: a place in an attached file.
     GoToE { target: String, dest: Option<LinkTarget>, new_window: Option<bool> },
     /// `/S /SetOCGState`: turn optional content groups on, off or over.
@@ -59,7 +60,57 @@ pub enum NamedAction {
     FirstPage,
     LastPage,
     Print,
+    /// The tab's own Back, when the viewer keeps one.
+    GoBack,
+    GoForward,
     Custom(String),
+}
+
+impl NamedAction {
+    /// The `/N` name, byte-exact.
+    pub fn as_pdf_name(&self) -> &str {
+        match self {
+            Self::NextPage => "NextPage",
+            Self::PrevPage => "PrevPage",
+            Self::FirstPage => "FirstPage",
+            Self::LastPage => "LastPage",
+            Self::Print => "Print",
+            Self::GoBack => "GoBack",
+            Self::GoForward => "GoForward",
+            Self::Custom(name) => name,
+        }
+    }
+
+    /// Decode a `/N` name. An unknown name is kept (it is still data a writer may keep), and
+    /// later does nothing.
+    pub fn from_pdf_name(name: &str) -> Self {
+        match name {
+            "NextPage" => Self::NextPage,
+            "PrevPage" => Self::PrevPage,
+            "FirstPage" => Self::FirstPage,
+            "LastPage" => Self::LastPage,
+            "Print" => Self::Print,
+            "GoBack" => Self::GoBack,
+            "GoForward" => Self::GoForward,
+            other => Self::Custom(other.to_string()),
+        }
+    }
+
+    /// The page this goes to from `current`, or `None` when it doesn't move (the end of the
+    /// document) or isn't a page action. No wrapping: a named action is not a loop.
+    pub fn target_page(&self, current: usize, page_count: usize) -> Option<usize> {
+        if page_count == 0 {
+            return None;
+        }
+        let cur = current.min(page_count - 1);
+        match self {
+            Self::NextPage => (cur + 1 < page_count).then_some(cur + 1),
+            Self::PrevPage => cur.checked_sub(1),
+            Self::FirstPage => (cur > 0).then_some(0),
+            Self::LastPage => (cur + 1 < page_count).then_some(page_count - 1),
+            _ => None,
+        }
+    }
 }
 
 /// What a `/Hide` action targets: a field's name or an annotation's name (`/NM`). The two

@@ -7,7 +7,7 @@
 use super::annots;
 use super::{EditDoc, PageGeom, real, rect_obj};
 use crate::pdf::{Dict, Obj, Ref};
-use crate::util::{encode_text, invalid};
+use crate::util::{decode_text, encode_text, invalid};
 use kurbo::Point;
 use reader_core::Result;
 
@@ -137,6 +137,20 @@ fn checked(r: [f64; 4]) -> Result<[f64; 4]> {
         return Err(invalid("a link's area is empty: give x,y,w,h with a positive size"));
     }
     Ok(r)
+}
+
+/// The file a file specification names. `/F` may itself be a dictionary (a full file spec with
+/// `/UF`, the platform names and an embedded-file reference); reading only a string lost the name.
+fn read_file_spec_name(d: &EditDoc, obj: Option<Obj>) -> Option<String> {
+    let string = |v: Obj| match v {
+        Obj::Str(s) => Some(decode_text(&s)),
+        _ => None,
+    };
+    match obj? {
+        Obj::Str(s) => Some(decode_text(&s)),
+        Obj::Dict(spec) => [b"UF".as_slice(), b"F", b"Unix", b"Mac", b"DOS"].iter().find_map(|k| d.dget(&spec, k).and_then(string)),
+        _ => None,
+    }
 }
 
 fn action(s: &[u8]) -> Dict {
@@ -370,9 +384,7 @@ pub fn list(d: &EditDoc, page: usize) -> Result<Vec<LinkView>> {
                 if let Some(Obj::Str(u)) = d.dget(&act, b"URI") {
                     v.uri = Some(String::from_utf8_lossy(&u).into_owned());
                 }
-                if let Some(Obj::Str(f)) = d.dget(&act, b"F") {
-                    v.file = Some(String::from_utf8_lossy(&f).into_owned());
-                }
+                v.file = read_file_spec_name(d, d.dget(&act, b"F"));
                 v.name = act.name(b"N").map(|n| String::from_utf8_lossy(n).into_owned());
                 if let Some(dest) = d.dget(&act, b"D") {
                     read_dest(d, &pages, &dest, &mut v);
@@ -429,11 +441,8 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
                 _ => String::new(),
             }),
             b"GoTo" => dest_target(d, &g, &pages, d.dget(&act, b"D"))?,
-            b"GoToR" | b"GoToE" => {
-                let file = match d.dget(&act, b"F") {
-                    Some(Obj::Str(f)) => String::from_utf8_lossy(&f).into_owned(),
-                    _ => String::new(),
-                };
+            b"GoToR" => {
+                let file = read_file_spec_name(d, d.dget(&act, b"F")).unwrap_or_default();
                 let (page, dest) = match d.dget(&act, b"D") {
                     Some(Obj::Array(x)) => (x.first().and_then(|v| d.resolve(v).as_f64()).map(|p| p.max(0.0) as usize), None),
                     Some(Obj::Str(s)) => (None, Some(crate::util::decode_text(&s))),
@@ -445,12 +454,7 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
                     _ => None,
                 } }
             }
-            b"Launch" => LinkTarget::Launch {
-                file: match d.dget(&act, b"F") {
-                    Some(Obj::Str(f)) => String::from_utf8_lossy(&f).into_owned(),
-                    _ => String::new(),
-                },
-            },
+            b"Launch" => LinkTarget::Launch { file: read_file_spec_name(d, d.dget(&act, b"F")).unwrap_or_default() },
             b"Named" => LinkTarget::Named(act.name(b"N").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default()),
             _ => return Err(invalid("that link runs an action this editor doesn't change (a script or a form action)")),
         },

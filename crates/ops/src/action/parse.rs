@@ -12,6 +12,7 @@ use crate::pdf::obj::{Dict, Obj, Ref};
 use crate::util::{decode_js_bytes, decode_text_raw};
 use reader_core::action::{ActionChain, ActionOwner, ActionTrigger, DocumentAction, HideTarget, NamedAction, OcgStateChange};
 use reader_core::LinkTarget;
+use reader_core::gotor::{FileSpec, RemoteDest};
 use std::collections::{HashMap, HashSet};
 
 /// A script's source cap: one `/JS` string or stream.
@@ -275,11 +276,18 @@ impl<'a> Ctx<'a> {
                 fields: self.strings(d.get(b"Fields")),
                 flags: self.integer(d.get(b"Flags")).unwrap_or(0) as u32,
             },
-            b"GoToR" => DocumentAction::GoToR {
-                file: d.get(b"F").and_then(|f| self.file(f)).unwrap_or_default(),
-                dest: d.get(b"D").and_then(|x| self.dest(x)),
-                new_window: self.boolean(d.get(b"NewWindow")),
-            },
+            b"GoToR" => {
+                // The destination belongs to the other document: its page is kept exactly as
+                // written (never clamped to this document's count) and a name is never looked
+                // up here, because this document's /Dests says nothing about that one.
+                let spec = d.get(b"F").and_then(|f| self.file_spec(f));
+                DocumentAction::GoToR {
+                    file: spec.as_ref().map_or_else(String::new, |s| s.raw_display().to_string()),
+                    spec,
+                    dest: d.get(b"D").and_then(|x| self.remote_dest(x, 0)),
+                    new_window: self.boolean(d.get(b"NewWindow")),
+                }
+            }
             b"GoToE" => DocumentAction::GoToE {
                 target: d.get(b"T").and_then(|f| self.file(f)).unwrap_or_default(),
                 dest: d.get(b"D").and_then(|x| self.dest(x)),
@@ -424,6 +432,49 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Every key of a file specification, so `gotor` applies the one precedence and every refusal.
+    fn file_spec(&self, o: &Obj) -> Option<FileSpec> {
+        match self.doc.resolve(o) {
+            Obj::Str(s) => Some(FileSpec::from_plain(decode_text_raw(&s))),
+            Obj::Dict(d) => {
+                let text = |key: &[u8]| d.get(key).and_then(|v| self.string(Some(v)));
+                Some(FileSpec { unicode: text(b"UF"), platform: text(b"F"), unix: text(b"Unix"), mac: text(b"Mac"), dos: text(b"DOS"), system: text(b"FS") })
+            }
+            _ => None,
+        }
+    }
+
+    /// A `/D` of a `/GoToR`: the other document's page (0-based, not validated here) or its
+    /// named destination, which stays a name because this document cannot resolve it.
+    fn remote_dest(&self, o: &Obj, depth: usize) -> Option<RemoteDest> {
+        if depth > 4 {
+            return None;
+        }
+        match self.doc.resolve(o) {
+            Obj::Array(a) => {
+                let page = self.doc.resolve(a.first()?).as_f64().filter(|v| v.is_finite() && *v >= 0.0)?;
+                let page = page.trunc() as usize;
+                let fit = a.get(1).and_then(|x| match self.doc.resolve(x) {
+                    Obj::Name(n) => Some(n),
+                    _ => None,
+                });
+                let nums: Vec<Option<f64>> = a.get(2..).unwrap_or_default().iter().map(|x| self.doc.resolve(x).as_f64()).collect();
+                // In the other document's user space: this one has no transform for its pages.
+                let top = match fit.as_deref() {
+                    Some(b"XYZ") => nums.get(1).copied().flatten(),
+                    Some(b"FitH") | Some(b"FitBH") => nums.first().copied().flatten(),
+                    Some(b"FitR") => nums.get(3).copied().flatten(),
+                    _ => None,
+                };
+                Some(RemoteDest::Explicit { page, top: top.map(|t| t as f32) })
+            }
+            Obj::Dict(d) => d.get(b"D").and_then(|x| self.remote_dest(x, depth + 1)),
+            Obj::Name(n) => Some(RemoteDest::Named(String::from_utf8_lossy(&n).into_owned())),
+            Obj::Str(s) => Some(RemoteDest::Named(decode_text_raw(&s))),
+            other => other.as_f64().filter(|v| v.is_finite() && *v >= 0.0).map(|v| RemoteDest::Explicit { page: v.trunc() as usize, top: None }),
+        }
+    }
+
     fn strings(&self, o: Option<&Obj>) -> Vec<String> {
         let Some(o) = o else { return Vec::new() };
         match self.doc.resolve(o) {
@@ -544,12 +595,5 @@ fn trigger_for(key: &[u8], owner: ActionOwner) -> Option<ActionTrigger> {
 }
 
 fn named(n: &[u8]) -> NamedAction {
-    match n {
-        b"NextPage" => NamedAction::NextPage,
-        b"PrevPage" => NamedAction::PrevPage,
-        b"FirstPage" => NamedAction::FirstPage,
-        b"LastPage" => NamedAction::LastPage,
-        b"Print" => NamedAction::Print,
-        other => NamedAction::Custom(String::from_utf8_lossy(other).into_owned()),
-    }
+    NamedAction::from_pdf_name(&String::from_utf8_lossy(n))
 }

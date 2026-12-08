@@ -17,6 +17,7 @@ pub mod document;
 pub mod error;
 pub mod fonts;
 pub mod geom;
+pub mod gotor;
 pub mod media;
 pub mod memtag;
 mod hayro;
@@ -27,6 +28,7 @@ pub mod pdf3d;
 pub mod pages;
 pub mod par;
 pub mod patterns;
+pub mod presentation;
 pub mod private;
 pub mod render;
 pub mod search;
@@ -37,6 +39,7 @@ pub mod sound;
 pub mod text;
 pub mod text_index;
 pub mod tiles;
+pub mod transition;
 
 pub use action::{ActionChain, ActionOwner, ActionTrigger, DocumentAction, HideTarget, JsProbe, NamedAction, OcgStateChange};
 pub use backend::{Backend, DocInfo, FontInfo, Overlay, PageContent, Rasterizer, RawGlyph, Repair, StructHeading};
@@ -53,11 +56,13 @@ pub fn live_documents() -> u64 {
     hayro::LIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 pub use geom::{PixelRect, Point, Quad, Rect, Size, Transform};
+pub use gotor::{FileSpec, Outside, Refusal, RemoteDest, RemotePath, Resolution, Root};
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrCache, OcrEngine};
 pub use ocr::{OcrLine, OcrPage, OcrRegion, OcrWord, Recognizer};
 pub use outline::{LinkTarget, OutlineItem, PageLink};
 pub use pages::parse_page_range;
+pub use presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};
 pub use render::{Bitmap, CancelToken, RenderRequest};
 pub use patterns::Pattern;
 pub use search::{Query, SearchHit, SearchOptions, TextMatch, pages_from, pages_outward};
@@ -65,3 +70,4 @@ pub use selection::{Granularity, Selection, TextPos};
 pub use text::{CharStyle, TextChar, TextLine, TextPage, TextSource, TextWord};
 pub use text_index::{FindEvent, FindProgress, FindRequest, FindSummary, PageMatches, SearchOrder, set_default_text_index_budget};
 pub use tiles::{CacheStats, PageRenderer, TILE, Tile, TileJob, TileKey, TileKind};
+pub use transition::{LayerPlan, LayerSource, MaskMode, NonFullScreenPageMode, PageMode, PagePresentation, PageTransition, RectF, TransitionDimension, TransitionDirection, TransitionFrame, TransitionMask, TransitionMotion, TransitionPlan, TransitionStyle, MAX_CLIPS};

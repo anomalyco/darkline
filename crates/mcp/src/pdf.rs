@@ -10,7 +10,7 @@
 //! never replace a file that's there.
 
 use crate::Tool;
-use reader_core::{CancelToken, Document, FindEvent, FindRequest, PageMatches, Pattern, Query, SearchOptions};
+use reader_core::{CancelToken, Document, FindEvent, FindRequest, PageMatches, PageTransition, Pattern, Query, SearchOptions, TransitionDimension, TransitionDirection, TransitionMotion, TransitionStyle};
 use reader_export::replace;
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
@@ -111,7 +111,7 @@ pub struct Done {
 /// Operations each tool has; `FILE_NOT` are left out for files (the CLI's own commands do them).
 const OPS: [(&str, &[&str]); 8] = [
     ("find", &["find"]),
-    ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "extract"]),
+    ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "transition", "extract"]),
     ("annotations", &["list", "list_links", "add", "add_link", "edit_link", "delete_link", "highlight", "move", "restyle", "delete", "sign", "signatures"]),
     ("forms", &["list", "fill", "add", "edit", "delete", "flatten", "add_widget", "tab_order"]),
     ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "replace_image", "add_image", "stamp", "draw", "add_text"]),
@@ -140,6 +140,7 @@ const OPS: [(&str, &[&str]); 8] = [
             "set_page_labels",
             "set_viewer",
             "scripts",
+            "transitions",
         ],
     ),
     ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"]),
@@ -170,6 +171,7 @@ const READS: &[&str] = &[
     "destinations",
     "page_labels",
     "scripts",
+    "transitions",
 ];
 
 /// At most this many pages a listing or a recognition covers in one call.
@@ -350,11 +352,11 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "pages",
             format!(
-                "Rotate, delete, move, duplicate, insert, crop, resize or number the pages of {of}{}.\n{rules}\nop: rotate (pages, degrees: 90, 180, 270 clockwise or -90); delete (pages); move (pages, before: the page they go before, as numbered now; left out, the end); duplicate (pages: each copy after its page); insert_blank (before, count, size); insert_file (path, from_pages, before: another PDF's pages; {encrypted}); insert_images (paths, before: a page an image, sized to it); crop (pages, rect to keep, or margins [top, right, bottom, left] in points, 72 an inch); uncrop (pages); resize (pages, size, fit: scale or centre); number (pages, format: \"{{n}}\" or \"Page {{n}} of {{pages}}\", start, position, font_size){}. size: a4, letter, legal, a3, a5 or WxH in points (\"612x792\"); position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right. Without pages, crop, uncrop, resize and number take every page. Answers with the page count.",
+                "Rotate, delete, move, duplicate, insert, crop, resize or number the pages of {of}{}.\n{rules}\nop: rotate (pages, degrees: 90, 180, 270 clockwise or -90); delete (pages); move (pages, before: the page they go before, as numbered now; left out, the end); duplicate (pages: each copy after its page); insert_blank (before, count, size); insert_file (path, from_pages, before: another PDF's pages; {encrypted}); insert_images (paths, before: a page an image, sized to it); crop (pages, rect to keep, or margins [top, right, bottom, left] in points, 72 an inch); uncrop (pages); resize (pages, size, fit: scale or centre); number (pages, format: \"{{n}}\" or \"Page {{n}} of {{pages}}\", start, position, font_size); transition (pages, seconds: the page's hold, style, duration, dimension, motion, direction, scale, opaque: the arrival effect, or clear){}. size: a4, letter, legal, a3, a5 or WxH in points (\"612x792\"); position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right. Without pages, crop, uncrop, resize, number and transition take every page. Answers with the page count.",
                 if live { ", or extract them into a new file" } else { "" },
                 if live { format!("; extract (pages, {copy})") } else { String::new() },
             ),
-            schema("pages", json!({"pages": pages, "degrees": {"type": "integer", "enum": [90, 180, 270, -90]}, "before": page, "count": {"type": "integer"}, "size": text, "path": text, "from_pages": pages, "paths": {"type": "array", "items": text}, "rect": rect, "margins": rect, "fit": text, "format": text, "start": {"type": "integer"}, "position": text, "font_size": number, "to": text})),
+            schema("pages", json!({"pages": pages, "degrees": {"type": "integer", "enum": [90, 180, 270, -90]}, "before": page, "count": {"type": "integer"}, "size": text, "path": text, "from_pages": pages, "paths": {"type": "array", "items": text}, "rect": rect, "margins": rect, "fit": text, "format": text, "start": {"type": "integer"}, "position": text, "font_size": number, "seconds": number, "style": text, "duration": number, "dimension": text, "motion": text, "direction": {"type": ["string", "integer"]}, "scale": number, "opaque": flag, "clear": flag, "to": text})),
             true,
             false,
         ),
@@ -393,11 +395,12 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "document",
             format!(
-                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
+                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); transitions (each page's hold and arrival effect); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, non_full_screen_page_mode, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
             ),
             {
                 let mut s = schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page}));
                 s["properties"]["source"] = json!({"type": "boolean"});
+                s["properties"]["non_full_screen_page_mode"] = text.clone();
                 s
             },
             true,
@@ -825,6 +828,26 @@ impl Run<'_> {
                 let spec = self.stamp_spec(edit::Anchor::Bottom, 10.0)?;
                 self.apply(Op::Stamp { items, spec })?;
                 Ok(self.count())
+            }
+            "transition" => {
+                let pages = self.pages_arg("pages", op, true)?;
+                if self.bool("clear").unwrap_or(false) {
+                    self.apply(Op::SetPageTransition { pages: pages.clone(), transition: None })?;
+                    self.apply(Op::SetPageDuration { pages: pages.clone(), seconds: None })?;
+                    return Ok(json!({"pages": pages.iter().map(|p| p + 1).collect::<Vec<_>>(), "cleared": true}));
+                }
+                let seconds = self.num("seconds").map(|s| s as f32);
+                let transition = if self.str("style").is_some() { Some(transition_arg(self.a)?) } else { None };
+                if seconds.is_none() && transition.is_none() {
+                    return Err("transition needs seconds (the page's hold), style (the effect), or clear".into());
+                }
+                if let Some(t) = &transition {
+                    self.apply(Op::SetPageTransition { pages: pages.clone(), transition: Some(*t) })?;
+                }
+                if let Some(seconds) = seconds {
+                    self.apply(Op::SetPageDuration { pages: pages.clone(), seconds: Some(seconds) })?;
+                }
+                Ok(json!({"pages": pages.iter().map(|p| p + 1).collect::<Vec<_>>(), "seconds": seconds, "transition": transition}))
             }
             "extract" => {
                 let pages = self.pages_arg("pages", op, false)?;
@@ -1912,6 +1935,28 @@ impl Run<'_> {
                 let sizes = (0..self.n().min(MAX_ITEMS)).map(|p| self.size(p).map(|s| s.map(|x| (x * 100.0).round() / 100.0))).collect::<Result<Vec<_>, _>>()?;
                 Ok(json!({"pages": self.n(), "page_sizes": sizes, "metadata": edit::get_metadata(self.d, false), "encrypted": enc, "damage": edit::repair::check(self.d)}))
             }
+            "transitions" => {
+                let insp = self.inspector()?;
+                let selected = self.pages_arg("pages", op, true)?;
+                let mut pages: Vec<Value> = Vec::new();
+                let mut more = false;
+                for p in selected {
+                    let Ok(f) = insp.page_facts(p) else { continue };
+                    if f.duration.is_none() && f.transition.is_none() {
+                        continue;
+                    }
+                    if pages.len() >= MAX_ITEMS {
+                        more = true;
+                        break;
+                    }
+                    pages.push(json!({"page": p + 1, "duration": f.duration, "transition": f.transition}));
+                }
+                let mut out = json!({"count": pages.len(), "pages": pages});
+                if more {
+                    out["more"] = json!(true);
+                }
+                Ok(out)
+            }
             "set_metadata" => {
                 let changes: Vec<(String, Option<String>)> = self.a.get("properties").and_then(Value::as_object).into_iter().flatten().take(50).map(|(k, v)| (k.clone(), v.as_str().map(|s| s.chars().take(2000).collect()))).collect();
                 if changes.is_empty() {
@@ -2128,6 +2173,7 @@ impl Run<'_> {
                     page_mode: self.str("page_mode").map(str::to_string),
                     page_layout: self.str("page_layout").map(str::to_string),
                     direction,
+                    non_full_screen_page_mode: self.str("non_full_screen_page_mode").map(str::to_string),
                     display_doc_title: self.bool("display_doc_title"),
                     hide_toolbar: self.bool("hide_toolbar"),
                     hide_menubar: self.bool("hide_menubar"),
@@ -2388,6 +2434,56 @@ pub fn parse_pages(spec: &str, n: usize) -> Result<Vec<usize>, String> {
         return Err(format!("no pages in {spec:?}"));
     }
     Ok(out)
+}
+
+/// A page transition from a `pages transition` call: `style` plus the entries that style reads.
+fn transition_arg(a: &Map<String, Value>) -> Result<PageTransition, String> {
+    let style = a.get("style").and_then(Value::as_str).ok_or("style is split, blinds, box, wipe, dissolve, glitter, replace, fly, push, cover, uncover or fade")?;
+    let style = match style.to_ascii_lowercase().as_str() {
+        "split" => TransitionStyle::Split,
+        "blinds" => TransitionStyle::Blinds,
+        "box" => TransitionStyle::Box,
+        "wipe" => TransitionStyle::Wipe,
+        "dissolve" => TransitionStyle::Dissolve,
+        "glitter" => TransitionStyle::Glitter,
+        "replace" | "r" | "none" => TransitionStyle::Replace,
+        "fly" => TransitionStyle::Fly,
+        "push" => TransitionStyle::Push,
+        "cover" => TransitionStyle::Cover,
+        "uncover" => TransitionStyle::Uncover,
+        "fade" => TransitionStyle::Fade,
+        _ => return Err(format!("no transition style {style:?}")),
+    };
+    let dimension = match a.get("dimension").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("h" | "horizontal") => TransitionDimension::Horizontal,
+        Some("v" | "vertical") => TransitionDimension::Vertical,
+        Some(_) => return Err("dimension is h or v".into()),
+    };
+    let motion = match a.get("motion").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("in" | "i") => TransitionMotion::Inward,
+        Some("out" | "o") => TransitionMotion::Outward,
+        Some(_) => return Err("motion is in or out".into()),
+    };
+    let direction = match a.get("direction") {
+        None => TransitionDirection::Degrees(0),
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("none") => TransitionDirection::None,
+        Some(v) => {
+            let deg = v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())).ok_or("direction is 0, 90, 180, 270, 315 or none")?;
+            if ![0.0, 90.0, 180.0, 270.0, 315.0].contains(&deg) {
+                return Err("direction is 0, 90, 180, 270, 315 or none".into());
+            }
+            TransitionDirection::Degrees(deg as u16)
+        }
+    };
+    Ok(PageTransition {
+        style,
+        duration: a.get("duration").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        dimension,
+        motion,
+        direction,
+        scale: a.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        opaque: a.get("opaque").and_then(Value::as_bool).unwrap_or(false),
+    })
 }
 
 fn rect(v: &Value) -> Option<[f64; 4]> {

@@ -75,6 +75,11 @@ pub struct DocInfo {
     pub page_layout: Option<String>,
     /// `/ViewerPreferences /Direction`: `"L2R"` or `"R2L"`, the order pages are read in.
     pub direction: Option<String>,
+    /// The catalog's `/PageMode`: how the file asks to be shown on open (panels, full screen).
+    pub page_mode: Option<crate::transition::PageMode>,
+    /// `/ViewerPreferences /NonFullScreenPageMode`: the panels to restore on leaving full screen.
+    /// Only meaningful alongside `/PageMode /FullScreen`.
+    pub non_full_screen_page_mode: Option<crate::transition::NonFullScreenPageMode>,
     /// The catalog has an interactive form with fields (`/AcroForm /Fields` not empty).
     pub has_form: bool,
 }
@@ -207,6 +212,27 @@ pub trait Backend: Send + Sync {
         Vec::new()
     }
     fn outline(&self) -> Vec<OutlineItem>;
+    /// The page's `/Trans` and `/Dur`, read from its own dictionary (neither is inheritable).
+    /// An engine that doesn't say has neither.
+    fn page_presentation(&self, _page: usize) -> crate::transition::PagePresentation {
+        crate::transition::PagePresentation::default()
+    }
+    /// A named destination (`/Names /Dests`, then the catalog's `/Dests`) as a page and the
+    /// destination's top in page space.
+    fn resolve_named_dest(&self, _name: &str) -> Option<(usize, Option<f32>)> {
+        None
+    }
+    /// Resolve a `RemoteDest` against this document: a named dest via `resolve_named_dest`,
+    /// or an explicit 0-based page (clamped) with its user-space `top` converted to page space.
+    fn resolve_remote_dest(&self, dest: &crate::gotor::RemoteDest) -> Option<(usize, Option<f32>)> {
+        match dest {
+            crate::gotor::RemoteDest::Named(name) => self.resolve_named_dest(name),
+            crate::gotor::RemoteDest::Explicit { page, .. } => {
+                let n = self.page_count();
+                (n > 0).then_some(((*page).min(n - 1), None))
+            }
+        }
+    }
     /// The page's links to places in the document and to URIs.
     fn links(&self, _page: usize) -> Vec<crate::outline::PageLink> {
         Vec::new()
