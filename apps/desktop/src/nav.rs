@@ -220,6 +220,7 @@ pub fn searched(tab: &mut Tab, here: Option<Spot>, on: bool) {
 }
 
 fn go(s: &mut App, forward: bool) {
+    s.goto_open = false;
     let (viewport, scale, on) = (s.viewport, s.scale, s.trace);
     let Some(tab) = s.tab_mut() else { return };
     let Some(here) = tab.spot() else { return };

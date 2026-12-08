@@ -730,6 +730,7 @@ fn nearest(rows: &[Row], spot: Spot) -> Option<String> {
 
 /// The page's spot for a link, a figure or Contents: lands there in the column.
 pub fn go(s: &mut App, page: usize, top: Option<f32>) {
+    s.goto_open = false;
     let Some(tab) = s.tab_mut() else { return };
     let Some(doc) = tab.doc.clone() else { return };
     land(&mut tab.reading, &doc, Spot { page, top: top.unwrap_or(0.0) });

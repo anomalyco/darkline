@@ -1078,7 +1078,7 @@ fn header(s: &App, k: &Kit, side: usize, alone: bool) -> El {
         && v.layout.len() > 0
     {
         if side == sp.focus && s.goto_open {
-            e = e.child(crate::chrome::goto_field(s, k));
+            e = e.child(crate::chrome::goto_field(s, k, format!("pane-page-{side}")));
         } else {
             let label = format!("{} / {}", v.vis.current + 1, v.layout.len());
             e = e.child(

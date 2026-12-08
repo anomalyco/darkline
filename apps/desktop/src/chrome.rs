@@ -395,18 +395,24 @@ fn field(key: &'static str, edit: &rune::TextEdit, placeholder: &str, w: f32, k:
 }
 
 /// The go-to-page field, "[ 12 ] of 340": in the toolbar, or a split pane's header.
-pub fn goto_field(s: &App, k: &Kit) -> El {
+/// Focus leaving closes the field without committing; only Return commits (`commands::goto_typed`).
+pub fn goto_field(s: &App, k: &Kit, return_to: impl Into<String>) -> El {
     let n = s.tab().map_or(0, |t| t.view.layout.len());
     row()
         .center_y()
         .child(
             field("goto", &s.goto_edit, &crate::i18n::range(1, n), 64.0, k)
                 .label(t::go_to_page_help().to_string())
-                .on_edit(|s: &mut App| &mut s.goto_edit),
+                .on_edit(|s: &mut App| &mut s.goto_edit)
+                .on_focus_change(|s: &mut App, on, _| {
+                    if !on {
+                        s.goto_open = false;
+                    }
+                }),
         )
         .child(text(t::goto_of(n)).font(k.ty.ui.features(TNUM)).color(k.c.text_muted).ml(6.0))
         // Closed, focus goes back to the page number in its place (else on to Read).
-        .focus_return("page")
+        .focus_return(return_to)
 }
 
 /// A frame too narrow for the toolbar's zoom − and +, Reading mode's button and Notes (in ⋯ then):
@@ -446,7 +452,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             // Comparing: Previous and Next Change, and where among them.
             lead = lead.children(crate::compare::toolbar(s, k));
         } else if s.goto_open {
-            lead = lead.child(goto_field(s, k));
+            lead = lead.child(goto_field(s, k, "page"));
         } else {
             let label = format!("{} / {n}", crate::reading::current_page(s).unwrap_or(tab.view.vis.current) + 1);
             lead = lead.child(
@@ -1036,14 +1042,24 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             if let Some(p) = page {
                 row_ = row_.detail((p + 1).to_string());
             }
-            if s.edit.ol.renaming == Some(r) {
+            let renaming = s.edit.ol.renaming == Some(r);
+            if renaming {
                 row_ = row_.renaming(&s.edit.ol.name, |s: &mut App| &mut s.edit.ol.name, |s: &mut App, _: &mut Tx| bookmarks::rename_commit(s), |s: &mut App, _: &mut Tx| bookmarks::rename_cancel(s));
             } else {
                 row_ = row_
                     .on_double_click(move |s: &mut App, _: &mut Tx| bookmarks::rename(s, r))
                     .reorder(&s.edit.ol.reorder, i, tab.ov.shown.len(), |s: &mut App| &mut s.edit.ol.reorder, bookmarks::drop_row);
             }
-            row_.build(k).key(format!("o{i}"))
+            let el = row_.build(k).key(format!("o{i}"));
+            if renaming {
+                el.chain_on_focus_within_change(|s: &mut App, within, _| {
+                    if !within {
+                        bookmarks::rename_cancel(s);
+                    }
+                })
+            } else {
+                el
+            }
         },
     );
     let c = &k.c;
@@ -1474,5 +1490,151 @@ mod tests {
         // Just enough is enough: the bubble, the gap to its anchor, the margin Rune keeps.
         assert!(fits_beside([100.0, 120.0], 280.0, [0.0, 412.0]));
         assert!(!fits_beside([100.0, 121.0], 280.0, [0.0, 412.0]));
+    }
+
+    fn three_page_pdf() -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push_obj(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        push_obj(b"2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >> endobj\n");
+        push_obj(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >> endobj\n");
+        push_obj(b"4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >> endobj\n");
+        push_obj(b"5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >> endobj\n");
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        pdf
+    }
+
+    fn test_app_with_outline() -> App {
+        let doc = reader_core::Document::from_bytes(three_page_pdf(), None).expect("open 3-page pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init();
+        app.viewport = [960.0, 760.0];
+        app.canvas = [1200.0, 800.0];
+        app.scale = 1.0;
+        app.sidebar = true;
+        app.edit.panel = crate::edit::Panel::Outline;
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.outline = vec![
+            crate::tab::OutlineRow { depth: 0, title: "Intro".into(), page: Some(0), top: None, open: true, action: None },
+            crate::tab::OutlineRow { depth: 0, title: "Chapter 2".into(), page: Some(1), top: None, open: true, action: None },
+            crate::tab::OutlineRow { depth: 0, title: "Chapter 3".into(), page: Some(2), top: None, open: true, action: None },
+        ];
+        tab.ov.rebuild(&tab.outline, false);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+        tab.view.placed = true;
+        tab.view.viewport = app.viewport;
+        tab.view.vis = crate::tiles::vis_key(&tab.view, app.viewport, app.scale);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn click(rt: &mut rune::Runtime<App>, x: f32, y: f32) {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn press_key(rt: &mut rune::Runtime<App>, key: rune::Key) {
+        rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// The toolbar page field and inline bookmark rename must close when focus leaves them,
+    /// without committing or creating a page selection; the page field also closes on Escape,
+    /// Enter (after jumping), outline navigation, and scrolling to another page.
+    #[test]
+    fn inline_fields_close_on_blur_escape_and_navigation() {
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            let k = kit(false);
+            col()
+                .w_full()
+                .h_full()
+                .on_key_preview(crate::keymap::dispatch)
+                .child(toolbar(s, k))
+                .child(
+                    row()
+                        .w_full()
+                        .grow(1.0)
+                        .children(sidebar(s, k, false))
+                        .child(el().key("empty-canvas").grow(1.0).h_full()),
+                )
+        }
+
+        let mut rt = rune::Runtime::new(test_app_with_outline(), view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.on_key = Some(crate::keymap::after);
+        rt.frame(0.0);
+
+        // 1. Click "page" button -> opens goto field; clicking away blurs & closes without committing.
+        let (px, py) = rt.find("page").expect("page button");
+        click(&mut rt, px, py);
+        assert!(rt.state.goto_open);
+        assert!(rt.find("goto").is_some());
+        rt.state.goto_edit = rune::TextEdit::new("3");
+        let (cx, cy) = rt.find("empty-canvas").expect("canvas");
+        click(&mut rt, cx, cy);
+        assert!(!rt.state.goto_open, "clicking away must close the page field");
+        assert!(rt.find("page").is_some(), "page indicator must return");
+        assert_eq!(rt.state.tab().unwrap().view.vis.current, 0, "blur must not commit");
+        assert!(rt.state.tab().unwrap().edit.selected.is_empty(), "blur must not create a page selection");
+
+        // 2. Escape closes without committing.
+        let (px, py) = rt.find("page").expect("page button");
+        click(&mut rt, px, py);
+        assert!(rt.state.goto_open);
+        rt.state.goto_edit = rune::TextEdit::new("3");
+        press_key(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.goto_open, "Escape must close the page field");
+        assert_eq!(rt.state.tab().unwrap().view.vis.current, 0);
+        assert!(rt.state.tab().unwrap().edit.selected.is_empty());
+
+        // 3. Enter commits the typed page and closes.
+        let (px, py) = rt.find("page").expect("page button");
+        click(&mut rt, px, py);
+        assert!(rt.state.goto_open);
+        rt.state.goto_edit = rune::TextEdit::new("3");
+        press_key(&mut rt, rune::Key::Enter);
+        assert!(!rt.state.goto_open, "Enter must close the page field");
+        assert_eq!(rt.state.tab().unwrap().view.vis.current, 2, "Enter must jump to page 3");
+        assert!(rt.state.tab().unwrap().edit.selected.is_empty());
+
+        // 4. Clicking an outline row closes the page field and jumps without creating a page selection.
+        let (px, py) = rt.find("page").expect("page button");
+        click(&mut rt, px, py);
+        assert!(rt.state.goto_open);
+        let (ox, oy) = rt.find("o1").expect("outline row for page 2");
+        click(&mut rt, ox, oy);
+        assert!(!rt.state.goto_open, "picking an outline entry must close the page field");
+        assert_eq!(rt.state.tab().unwrap().view.vis.current, 1);
+        assert!(rt.state.tab().unwrap().edit.selected.is_empty(), "outline pick must not select pages");
+
+        // 5. Scrolling to another page while the page field is open closes it.
+        let (px, py) = rt.find("page").expect("page button");
+        click(&mut rt, px, py);
+        assert!(rt.state.goto_open);
+        rt.state.pan(0.0, 900.0);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.goto_open, "scrolling to another page must close the page field");
+        assert_eq!(rt.state.tab().unwrap().view.vis.current, 2);
+
+        // 6. Bookmark rename closes on blur without modifying the outline.
+        let (o0x, o0y) = rt.find("o0").expect("first outline row");
+        click(&mut rt, o0x, o0y);
+        click(&mut rt, o0x, o0y);
+        assert_eq!(rt.state.edit.ol.renaming, Some(0), "double-click must open bookmark rename");
+        assert!(rt.find("rename").is_some(), "rename input must mount");
+        let (cx, cy) = rt.find("empty-canvas").expect("canvas");
+        click(&mut rt, cx, cy);
+        assert_eq!(rt.state.edit.ol.renaming, None, "clicking away must close bookmark rename");
     }
 }

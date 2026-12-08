@@ -167,7 +167,11 @@ pub fn column(app: &App, k: &Kit, dark: bool) -> El {
             let Some(tab) = s.tab_mut() else { return false };
             tab.reading.visible = v;
             // The toolbar's page number follows the top paragraph.
-            super::current_page(s) != before
+            let changed = super::current_page(s) != before;
+            if changed {
+                s.goto_open = false;
+            }
+            changed
         });
     let colw = measure(&st);
     // While more of the document is to come below, room for a view's height under the rows: a

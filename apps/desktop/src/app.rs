@@ -1299,6 +1299,7 @@ impl App {
     }
 
     pub fn go_to_page(&mut self, page: usize, top: Option<f32>) {
+        self.goto_open = false;
         let (viewport, scale) = (self.viewport, self.scale);
         if let Some(tab) = self.tab_mut() {
             tab.view.go_to(page, top, viewport, scale);

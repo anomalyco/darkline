@@ -651,11 +651,16 @@ pub fn sync(s: &mut App) -> bool {
     }
 
     let key = vis_key(&tab.view, [vw, vh], scale);
+    let mut page_changed = false;
     if tab.view.pinch == 1.0 && key != tab.view.vis || tab.view.origin_y != tab.view.layout.tops[vis.start.min(tab.view.layout.len() - 1)] {
+        page_changed = key.current != tab.view.vis.current;
         tab.view.vis = key;
         tab.view.origin_y = tab.view.layout.tops[vis.start.min(tab.view.layout.len() - 1)];
         tab.view.apply_scroll([vw, vh], scale);
         changed = true;
+    }
+    if page_changed {
+        s.goto_open = false;
     }
     changed |= crate::edit::pages::sync(s, &doc);
     if let Some(o) = other {
