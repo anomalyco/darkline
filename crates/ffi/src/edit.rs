@@ -560,7 +560,7 @@ impl Session {
             let written = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             // Inserted pages' documents, made in memory (add_source), go with the operations.
             let sources = (1..self.doc.source_count()).map(|i| Extra::Bytes(self.doc.source(i).data().to_vec())).collect();
-            let j = Journal { file: Identity::from_bytes(Path::new(key), self.doc.source(0).data(), 0), sources, ops: history.to_vec(), written, pid: std::process::id() };
+            let j = Journal { file: Identity::from_bytes(Path::new(key), self.doc.source(0).data(), 0), sources, ops: history.to_vec(), written, pid: std::process::id(), path: None, appended: None, disk: None };
             let mut b = std::fs::DirBuilder::new();
             b.recursive(true);
             #[cfg(unix)]

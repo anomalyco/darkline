@@ -172,6 +172,116 @@ fn each_copy_keeps_its_own_markups() {
     let _ = std::fs::remove_dir_all(&w);
 }
 
+/// A state's mark names it: the root's, an edit's, and after undoing it the root's again; a
+/// new edit after an undo never takes the mark of the state it left.
+fn state_marks_name_a_history_state() {
+    let w = dir("marks");
+    let path = w.join("a.pdf");
+    std::fs::write(&path, tiny("A")).unwrap();
+    let mut d = open(&path);
+    let root = d.state_mark();
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    let turned = d.state_mark();
+    assert_ne!(turned, root);
+    d.undo().unwrap();
+    assert_eq!(d.state_mark(), root);
+    d.redo().unwrap();
+    assert_eq!(d.state_mark(), turned);
+    d.undo().unwrap();
+    d.apply(Op::Rotate { pages: vec![1], degrees: 90, absolute: false }).unwrap();
+    assert_ne!(d.state_mark(), root);
+    assert_ne!(d.state_mark(), turned, "a new edit can't come round to the state it replaced");
+    let _ = std::fs::remove_dir_all(&w);
+}
+
+/// A save after undoing past an earlier one writes the undone state whole over the file: the
+/// appended update it no longer holds is dropped, not left in place.
+fn saving_after_undoing_past_a_save_writes_the_undone_state() {
+    let w = dir("undone");
+    let path = w.join("a.pdf");
+    let base = tiny("A");
+    std::fs::write(&path, &base).unwrap();
+    let mut d = open(&path);
+    let stamp = || {
+        let m = std::fs::metadata(&path).unwrap();
+        let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+        (m.len(), at)
+    };
+    d.apply(Op::SetMetadata { changes: vec![("title".into(), Some("Saved".into()))], clear: false, strip_xmp: false }).unwrap();
+    assert_eq!(d.save(&path, true, &SaveOptions::default()).unwrap().mode, "incremental");
+    assert!(std::fs::read(&path).unwrap().len() > base.len());
+    // What the app keeps of its own save, so the next may append over it.
+    let mut o = SaveOptions { saved_file: Some(stamp()), ..Default::default() };
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    assert_eq!(d.save(&path, true, &o).unwrap().mode, "incremental");
+    assert_eq!(edit::get_metadata(&open(&path), false).title.as_deref(), Some("Saved"));
+    o.saved_file = Some(stamp());
+    d.undo().unwrap();
+    assert_eq!(d.save(&path, true, &o).unwrap().mode, "incremental");
+    o.saved_file = Some(stamp());
+    d.undo().unwrap();
+    assert_eq!(d.save(&path, true, &o).unwrap().mode, "incremental");
+    assert_eq!(std::fs::read(&path).unwrap(), base, "the file is the document as opened again");
+    assert_eq!(edit::get_metadata(&open(&path), false).title.as_deref(), Some("A"));
+    let _ = std::fs::remove_dir_all(&w);
+}
+
+/// A journal written after a save that appended its update replays on the file's own beginning:
+/// the document as it was opened, with the edits still undoable.
+fn a_journal_after_an_appended_save_replays_the_state() {
+    let w = dir("appended");
+    let path = w.join("a.pdf");
+    let base = tiny("A");
+    std::fs::write(&path, &base).unwrap();
+    let mut d = open(&path);
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    assert_eq!(d.save(&path, true, &SaveOptions::default()).unwrap().mode, "incremental");
+    let j = Journal::of_saved(&d, &path, true, &w).unwrap();
+    assert_eq!(j.appended, Some(base.len() as u64));
+    assert_eq!(j.fit(), Fit::Same);
+    let mut r = j.open(None).unwrap();
+    assert_eq!(j.replay(&mut r), (d.history().len(), None));
+    assert_eq!(without_id(r.to_bytes(&SaveOptions::default()).unwrap()), without_id(d.to_bytes(&SaveOptions::default()).unwrap()));
+    // Undone past the save, the same journal is still the document as opened with fewer edits.
+    d.undo().unwrap();
+    let j = Journal::of_saved(&d, &path, true, &w).unwrap();
+    assert_eq!(j.fit(), Fit::Same);
+    let mut r = j.open(None).unwrap();
+    assert_eq!(j.replay(&mut r), (0, None));
+    let opened = edit::open(Arc::new(Bytes::Owned(base.clone())), None, None).unwrap();
+    assert_eq!(without_id(r.to_bytes(&SaveOptions::default()).unwrap()), without_id(opened.to_bytes(&SaveOptions::default()).unwrap()));
+    journal::remove(&w, &path).unwrap();
+    let _ = std::fs::remove_dir_all(&w);
+}
+
+/// A journal written after a Save As (a rewrite to another file, or over the file) keeps the
+/// document's bytes as opened beside it: replaying the edits on them gives the same document.
+fn a_journal_after_a_rewrite_save_replays_the_state() {
+    let w = dir("rewritten");
+    let path = w.join("a.pdf");
+    let base = tiny("A");
+    std::fs::write(&path, &base).unwrap();
+    let mut d = open(&path);
+    d.apply(Op::SetMetadata { changes: vec![("title".into(), Some("Renamed".into()))], clear: false, strip_xmp: false }).unwrap();
+    assert_eq!(d.save(&path, true, &SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap().mode, "rewrite");
+    let j = Journal::of_saved(&d, &path, false, &w).unwrap();
+    assert!(j.path.is_some(), "the file no longer begins with the document as opened");
+    assert_eq!(j.fit(), Fit::Same);
+    assert!(std::fs::metadata(journal::base_file(&w, &path)).unwrap().len() == base.len() as u64);
+    let mut r = j.open(None).unwrap();
+    assert_eq!(j.replay(&mut r), (d.history().len(), None));
+    assert_eq!(without_id(r.to_bytes(&SaveOptions::default()).unwrap()), without_id(d.to_bytes(&SaveOptions::default()).unwrap()));
+    // Undone past the save: the replayed document is the one opened, not the rewritten file.
+    d.undo().unwrap();
+    let j = Journal::of_saved(&d, &path, false, &w).unwrap();
+    let mut r = j.open(None).unwrap();
+    assert_eq!(j.replay(&mut r), (0, None));
+    assert_eq!(edit::get_metadata(&r, false).title.as_deref(), Some("A"));
+    journal::remove(&w, &path).unwrap();
+    assert!(!journal::base_file(&w, &path).exists(), "the kept bytes go with the journal");
+    let _ = std::fs::remove_dir_all(&w);
+}
+
 /// Recovery: a journal brings the same document back; saves replace the file whole.
 #[test]
 fn recovery() {
@@ -179,6 +289,10 @@ fn recovery() {
         ("a_journal_brings_the_same_document_back", a_journal_brings_the_same_document_back),
         ("saves_replace_the_file_whole", saves_replace_the_file_whole),
         ("each_copy_keeps_its_own_markups", each_copy_keeps_its_own_markups),
+        ("state_marks_name_a_history_state", state_marks_name_a_history_state),
+        ("saving_after_undoing_past_a_save_writes_the_undone_state", saving_after_undoing_past_a_save_writes_the_undone_state),
+        ("a_journal_after_an_appended_save_replays_the_state", a_journal_after_an_appended_save_replays_the_state),
+        ("a_journal_after_a_rewrite_save_replays_the_state", a_journal_after_a_rewrite_save_replays_the_state),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

@@ -586,7 +586,9 @@ fn table() -> Vec<Command> {
         // macOS: the app menu's own ⌘Q; Windows: Alt+F4, the window's.
         item("File", if cfg!(target_os = "windows") { msg::EXIT } else { msg::QUIT }, per("", "", "ctrl+q"), |_, tx| tx.quit()).popup_only_().always_().system_(per("cmd+q", "alt+f4", "")).needs(Needs::Quit),
         item("Edit", msg::UNDO, same("mod+z"), |s, _| crate::edit::undo(s)).popup_only_().when(crate::edit::can_undo),
-        item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y", "ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(crate::edit::can_redo),
+        // Off macOS both redo chords word-processors give it work (Ctrl+Y as Word's and
+        // Notepad's, Ctrl+Shift+Z as most editors'); macOS keeps ⇧⌘Z alone.
+        item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y, ctrl+shift+z", "ctrl+y, ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(crate::edit::can_redo),
         separator("Edit").popup_only_(),
         item("Edit", msg::COPY, same("mod+c"), |s, _| s.copy()).popup_only_().when(copies_pages),
         item("Edit", msg::COPY_AS_MARKDOWN, per("mod+alt+c", "ctrl+shift+c", "ctrl+shift+c"), copy_markdown).after_("copy:").when(|s| copies_pages(s) || crate::reading::copy::selected(s).is_some()).doc(),
@@ -928,5 +930,19 @@ mod tests {
             assert!(c.in_palette() && matches!(c.title, Title::Msg(m) if m.english().contains("form field")), "{id}");
             assert_eq!((c.layer(), c.default_keys()), (Layer::FormField, same(keys)));
         }
+    }
+
+    /// Redo hears both chords word processors give it off macOS; macOS keeps ⇧⌘Z.
+    #[test]
+    fn redo_hears_both_of_its_chords_off_macos() {
+        let redo = by_id("redo").expect("the redo command");
+        let keys = |p| -> Vec<String> { crate::keymap::defaults(redo, p).iter().map(|c| c.to_string()).collect() };
+        for p in [rune::KeyPlatform::Windows, rune::KeyPlatform::Linux] {
+            let keys = keys(p);
+            assert!(keys.iter().any(|k| k == "ctrl+y"), "{p:?}: {keys:?}");
+            assert!(keys.iter().any(|k| k == "ctrl+shift+z"), "{p:?}: {keys:?}");
+        }
+        let mac = keys(rune::KeyPlatform::Mac);
+        assert_eq!(mac, ["mod+shift+z"]);
     }
 }

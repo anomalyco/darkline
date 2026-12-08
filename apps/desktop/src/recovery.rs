@@ -33,9 +33,13 @@ pub struct Found {
 }
 
 enum Job {
-    Write { dir: PathBuf, doc: Box<EditDoc>, mtime: i128 },
+    /// The tab's edits, as the file at `path` now stands (`appended`: it begins with the
+    /// document as opened).
+    Write { dir: PathBuf, doc: Box<EditDoc>, path: PathBuf, appended: bool },
     Remove { dir: PathBuf, path: PathBuf },
-    Delete(PathBuf),
+    /// A journal found at launch that's done with, and the document's bytes as opened kept
+    /// beside it, when nothing else still uses them (`Journal::of_saved`).
+    Delete { file: PathBuf, base: Option<PathBuf> },
     Scan { dir: PathBuf, waker: Option<Waker>, back: Sender<Vec<Found>> },
     Flush(SyncSender<()>),
     /// Everything before it is written: say so, and wake the window.
@@ -51,8 +55,6 @@ struct Watch {
     /// When the revision last changed, and when it first did since the last write.
     since: Option<Instant>,
     first: Option<Instant>,
-    /// The file's modified time when editing started.
-    mtime: i128,
 }
 
 #[derive(Default)]
@@ -95,10 +97,10 @@ fn send(s: &mut App, job: Job) {
 fn worker(rx: Receiver<Job>) {
     while let Ok(job) = rx.recv() {
         match job {
-            Job::Write { dir, doc, mtime } => {
-                let r = Journal::of(&doc, mtime).map_err(|e| e.to_string()).and_then(|j| j.write(&dir).map_err(|e| reader_log::chain(&e)));
+            Job::Write { dir, doc, path, appended } => {
+                let r = Journal::of_saved(&doc, &path, appended, &dir).map_err(|e| e.to_string()).and_then(|j| j.write(&dir).map_err(|e| reader_log::chain(&e)));
                 if let Err(e) = r {
-                    tracing::warn!("can't keep the unsaved changes of {}: {e}", doc.source(0).path.as_deref().unwrap_or(Path::new("?")).display());
+                    tracing::warn!("can't keep the unsaved changes of {}: {e}", path.display());
                 }
             }
             Job::Remove { dir, path } => {
@@ -106,11 +108,13 @@ fn worker(rx: Receiver<Job>) {
                     tracing::warn!("can't delete the recovery journal of {}: {e}", path.display());
                 }
             }
-            Job::Delete(file) => {
-                if let Err(e) = std::fs::remove_file(&file)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    tracing::warn!("can't delete {}: {e}", file.display());
+            Job::Delete { file, base } => {
+                for f in std::iter::once(file).chain(base) {
+                    if let Err(e) = std::fs::remove_file(&f)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::warn!("can't delete {}: {e}", f.display());
+                    }
                 }
             }
             Job::Scan { dir, waker, back } => {
@@ -149,19 +153,24 @@ fn scan(dir: &Path) -> Vec<Found> {
         if j.pid != std::process::id() && alive(j.pid) {
             continue;
         }
-        let file = if file.file_name().is_some_and(|n| n.to_string_lossy() == journal::file_name(&j.file.path)) {
+        let file = if file.file_name().is_some_and(|n| n.to_string_lossy() == journal::file_name(j.document_path())) {
             let aside = file.with_extension(format!("{}.{}", j.written, journal::EXT));
             std::fs::rename(&file, &aside).map(|_| aside).unwrap_or(file)
         } else {
             file
         };
         let fit = j.fit();
-        tracing::info!("unsaved changes found for {}: {} edit(s), {fit:?}", j.file.path.display(), j.ops.len());
-        let name = shown_name(&j.file.path);
+        tracing::info!("unsaved changes found for {}: {} edit(s), {fit:?}", j.document_path().display(), j.ops.len());
+        let name = shown_name(j.document_path());
         out.push(Found { file, journal: j, fit, name });
     }
     out.sort_by_key(|f| std::cmp::Reverse(f.journal.written));
     out
+}
+
+/// The bytes of a journal's document as opened, kept beside the journal (a save wrote over it).
+fn base_beside(file: &Path, journal: &Journal) -> PathBuf {
+    journal::base_file(file.parent().unwrap_or(Path::new(".")), journal.document_path())
 }
 
 /// A file's name; a document never saved (in the cache's untitled folder) by the name its tab had.
@@ -206,10 +215,6 @@ pub(crate) fn alive(_pid: u32) -> bool {
     true
 }
 
-fn mtime(path: &Path) -> i128 {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128)
-}
-
 /// Journals edits that have settled, looks for old journals once the first page is up, and
 /// finishes restores whose documents have opened. True when the view changed.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -247,7 +252,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if !journal::allowed(&ed.doc) {
             continue;
         }
-        let w = r.tabs.entry(tab.id).or_insert_with(|| Watch { written: 0, seen: 0, since: None, first: None, mtime: mtime(&tab.path) });
+        let w = r.tabs.entry(tab.id).or_insert_with(|| Watch { written: 0, seen: 0, since: None, first: None });
         let rev = ed.doc.revision();
         if rev == w.written {
             (w.since, w.first) = (None, None);
@@ -260,7 +265,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         let at = (w.since.unwrap_or(now) + QUIET).min(w.first.unwrap_or(now) + MOST);
         if now >= at {
-            jobs.push(if tab.edit.dirty() { Job::Write { dir: dir.clone(), doc: Box::new(ed.doc.clone()), mtime: w.mtime } } else { Job::Remove { dir: dir.clone(), path: tab.path.clone() } });
+            jobs.push(if tab.edit.dirty() { Job::Write { dir: dir.clone(), doc: Box::new(ed.doc.clone()), path: tab.path.clone(), appended: !ed.rebased } } else { Job::Remove { dir: dir.clone(), path: tab.path.clone() } });
             (w.written, w.since, w.first) = (rev, None, None);
         } else {
             tx.wake_after(at - now);
@@ -328,7 +333,11 @@ fn restore_now(s: &mut App, i: usize, found: Found, dir: &Path) {
         return;
     }
     let rev = doc.revision();
-    if !crate::edit::restore(s, i, doc, keys, ckeys) {
+    // The file may no longer begin with the bytes the edits replay on (a save wrote it whole
+    // since): then it's written whole from them, and the journal keeps them as they were.
+    let rebased = found.journal.path.is_some();
+    let saved_file = found.journal.disk.as_ref().map(|d| (d.size, d.mtime));
+    if !crate::edit::restore(s, i, doc, rebased, saved_file, keys, ckeys) {
         return;
     }
     if let Some(w) = why {
@@ -336,11 +345,12 @@ fn restore_now(s: &mut App, i: usize, found: Found, dir: &Path) {
     }
     // Journaled again under the file's own name before the found one goes.
     if let Some(ed) = &s.tabs[i].edit.editor {
-        let job = Job::Write { dir: dir.to_path_buf(), doc: Box::new(ed.doc.clone()), mtime: mtime(&path) };
-        s.recovery.tabs.insert(s.tabs[i].id, Watch { written: rev, seen: rev, since: None, first: None, mtime: mtime(&path) });
+        let job = Job::Write { dir: dir.to_path_buf(), doc: Box::new(ed.doc.clone()), path: path.clone(), appended: !ed.rebased };
+        s.recovery.tabs.insert(s.tabs[i].id, Watch { written: rev, seen: rev, since: None, first: None });
         send(s, job);
     }
-    send(s, Job::Delete(found.file));
+    // Keep any .base beside it: the new journal queued above still points at it until saved or discarded.
+    send(s, Job::Delete { file: found.file, base: None });
 }
 
 /// Why a change didn't apply, in the person's words: a page it touches that's past the document's
@@ -489,9 +499,9 @@ pub fn write_now(s: &mut App, i: usize) -> Option<Receiver<()>> {
     if !journal::allowed(&ed.doc) {
         return None;
     }
-    let (id, rev, path) = (tab.id, ed.doc.revision(), tab.path.clone());
-    let job = Job::Write { dir, doc: Box::new(ed.doc.clone()), mtime: mtime(&path) };
-    let w = s.recovery.tabs.entry(id).or_insert_with(|| Watch { written: 0, seen: 0, since: None, first: None, mtime: mtime(&path) });
+    let (id, rev, path, appended) = (tab.id, ed.doc.revision(), tab.path.clone(), !ed.rebased);
+    let job = Job::Write { dir, doc: Box::new(ed.doc.clone()), path, appended };
+    let w = s.recovery.tabs.entry(id).or_insert_with(|| Watch { written: 0, seen: 0, since: None, first: None });
     (w.written, w.seen, w.since, w.first) = (rev, rev, None, None);
     let (done, rx) = channel();
     let waker = s.waker.clone();
@@ -522,11 +532,12 @@ fn restore(s: &mut App, idx: usize) {
         return;
     }
     let found = s.recovery.found.remove(idx);
-    s.open_path(found.journal.file.path.clone());
+    let path = found.journal.document_path().to_path_buf();
+    s.open_path(path.clone());
     // A document that was never saved (a scan, dropped images) lives in the cache's untitled
     // folder: it comes back untitled, so Save asks where.
-    let untitled = s.dirs.as_ref().map(|d| d.cache().join("untitled")).is_some_and(|u| found.journal.file.path.starts_with(&u));
-    if let Some(t) = s.tabs.iter_mut().find(|t| t.path == found.journal.file.path || std::fs::canonicalize(&found.journal.file.path).is_ok_and(|p| p == t.path)) {
+    let untitled = s.dirs.as_ref().map(|d| d.cache().join("untitled")).is_some_and(|u| path.starts_with(&u));
+    if let Some(t) = s.tabs.iter_mut().find(|t| t.path == path || std::fs::canonicalize(&path).is_ok_and(|p| p == t.path)) {
         if untitled {
             t.edit.untitled = true;
             t.title = found.name.clone();
@@ -541,8 +552,11 @@ fn discard_found(s: &mut App, idx: usize) {
         return;
     }
     let found = s.recovery.found.remove(idx);
-    tracing::info!("unsaved changes to {} discarded", found.journal.file.path.display());
-    send(s, Job::Delete(found.file));
+    tracing::info!("unsaved changes to {} discarded", found.journal.document_path().display());
+    let doc_path = found.journal.document_path().to_path_buf();
+    let keep_base = s.recovery.found.iter().any(|other| other.journal.document_path() == doc_path);
+    let base = (!keep_base).then(|| base_beside(&found.file, &found.journal));
+    send(s, Job::Delete { base, file: found.file });
     s.recovery.offer = !s.recovery.found.is_empty();
 }
 

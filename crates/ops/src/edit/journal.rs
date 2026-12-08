@@ -87,6 +87,19 @@ pub struct Journal {
     pub written: u64,
     /// The process that wrote it (one still running is another window's, not a crash's).
     pub pid: u32,
+    /// The file the edits belong to, when it isn't `file.path`: a save wrote the document to
+    /// another file, or over it whole, so the bytes the operations replay on are kept there or
+    /// beside this journal (`remove`). None: the file at `file.path` is the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// The file still begins with the document as opened, for this many bytes: the base is their
+    /// beginning (a save appended its update). None: `file` is the base whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appended: Option<u64>,
+    /// The document's file as it was left, when `path` is some: what a restore checks is still
+    /// there (the base itself is ours, a copy or the file from before a save).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<Identity>,
 }
 
 fn ser_ops<S: serde::Serializer>(ops: &[Op], s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -166,7 +179,50 @@ impl Journal {
             })
             .collect();
         let written = reader_core::par::SystemTime::now().duration_since(reader_core::par::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        Ok(Journal { file, sources, ops: doc.history().to_vec(), written, pid: std::process::id() })
+        Ok(Journal { file, sources, ops: doc.history().to_vec(), written, pid: std::process::id(), path: None, appended: None, disk: None })
+    }
+
+    /// The journal of `doc`'s edits as the file at `path` now stands after a save: the operations
+    /// still replay on the document as it was opened, so `appended` tells that the file begins
+    /// with those bytes (the save appended its update to a copy of them), and otherwise the base
+    /// is kept where it still is (the file opened, which a Save As leaves) or beside the journal
+    /// (a save that wrote over it). `dir` is the journal's folder.
+    pub fn of_saved(doc: &EditDoc, path: &Path, appended: bool, dir: &Path) -> Result<Journal> {
+        let mut j = Self::of(doc, 0)?;
+        let base = doc.source(0).data();
+        if appended {
+            j.file = Identity::from_bytes(path, base, mtime(path));
+            j.appended = Some(base.len() as u64);
+            j.path = None;
+            j.disk = Some(Identity::of(path).map_err(|e| bad(format!("{}: {e}", path.display())))?);
+            return Ok(j);
+        }
+        // The file no longer begins with the document as opened: its bytes as they were, from the
+        // file it was opened from (a Save As leaves it) or a copy kept with the journal.
+        let was = doc.source(0).path.clone().filter(|p| p.is_file());
+        let intact = was.as_deref().filter(|p| Identity::of(p).is_ok_and(|id| id.hash == Identity::from_bytes(p, base, 0).hash));
+        let base_path = match intact {
+            Some(p) => p.to_path_buf(),
+            None => {
+                ensure_dir(dir).map_err(|e| bad(format!("{}: {e}", dir.display())))?;
+                let copy = dir.join(format!("{}.base", file_name(path)));
+                // Written once per document, not once per journal: a big one is not copied again
+                // every quiet second. (Its hash is its bytes'; the journal's writes are atomic.)
+                if !Identity::of(&copy).is_ok_and(|id| id.hash == Identity::from_bytes(&copy, base, 0).hash) {
+                    crate::pdf::durable::write(&copy, base).map_err(|e| bad(format!("keeping the document's bytes: {e}")))?;
+                }
+                copy
+            }
+        };
+        j.file = Identity::from_bytes(&base_path, base, mtime(&base_path));
+        j.path = Some(path.to_path_buf());
+        j.disk = Some(Identity::of(path).map_err(|e| bad(format!("{}: {e}", path.display())))?);
+        Ok(j)
+    }
+
+    /// The document's file: where a restored tab points, and its saves go.
+    pub fn document_path(&self) -> &Path {
+        self.path.as_deref().unwrap_or(&self.file.path)
     }
 
     /// `reader.journal/1 <sha256 of the body> <its length>\n` then the body (JSON).
@@ -197,25 +253,25 @@ impl Journal {
         Journal::decode(&bytes)
     }
 
-    /// Write it to `dir` atomically, as `file_name(&self.file.path)`. The folder and the file are
-    /// this user's only: a journal holds what was typed into the document.
+    /// Write it to `dir` atomically, as `file_name` of the document's path. The folder and the
+    /// file are this user's only: a journal holds what was typed into the document.
     pub fn write(&self, dir: &Path) -> std::io::Result<PathBuf> {
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(dir)?;
-        let file = dir.join(file_name(&self.file.path));
+        ensure_dir(dir)?;
+        let file = dir.join(file_name(self.document_path()));
         crate::pdf::durable::write(&file, &self.encode())?;
         Ok(file)
     }
 
     /// Whether the document (and every file pages came from) is still as it was.
     pub fn fit(&self) -> Fit {
-        let files = std::iter::once(&self.file).chain(self.sources.iter().filter_map(|s| match s {
+        match self.document_fit() {
+            Fit::Same => {}
+            other => return other,
+        }
+        let files = self.sources.iter().filter_map(|s| match s {
             Extra::File(id) => Some(id),
             Extra::Bytes(_) => None,
-        }));
+        });
         for id in files {
             match Identity::of(&id.path) {
                 Err(_) => return Fit::Missing,
@@ -231,10 +287,27 @@ impl Journal {
         Fit::Same
     }
 
-    /// The document as it is on disk now, with the other sources added, ready for `replay`.
+    /// The document itself: its file as it was left (`disk`), else the file that is the base.
+    fn document_fit(&self) -> Fit {
+        let id = self.disk.as_ref().unwrap_or(&self.file);
+        let now = Identity::of(&id.path);
+        match now {
+            Err(_) => Fit::Missing,
+            Ok(now) if now.size != id.size || now.hash != id.hash => Fit::Changed(format!("{} changed on disk since these edits were made", id.path.display())),
+            Ok(now) if id.mtime != 0 && now.mtime != id.mtime => Fit::Changed(format!("{} was modified since these edits were made (its content looks the same)", id.path.display())),
+            Ok(_) => Fit::Same,
+        }
+    }
+
+    /// The document as the edits were made on it, with the other sources added, ready for
+    /// `replay`: its bytes as opened, which are the beginning of the file when a save appended
+    /// to it (`appended`), or the file `file` names.
     pub fn open(&self, password: Option<&str>) -> Result<EditDoc> {
-        let bytes = Arc::new(Bytes::open(&self.file.path)?);
-        let mut doc = super::open(bytes, password, Some(&self.file.path))?;
+        let bytes = match self.appended {
+            Some(len) => Arc::new(Bytes::prefix(&self.file.path, len)?),
+            None => Arc::new(Bytes::open(&self.file.path)?),
+        };
+        let mut doc = super::open(bytes, password, Some(self.document_path()))?;
         for (i, s) in self.sources.iter().enumerate() {
             let (bytes, path) = match s {
                 Extra::File(id) => (Arc::new(Bytes::open(&id.path)?), Some(id.path.as_path())),
@@ -269,10 +342,30 @@ pub fn list(dir: &Path) -> Vec<PathBuf> {
     rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == EXT)).collect()
 }
 
-/// Delete the journal of the document at `path` (saved, or its changes discarded).
+/// Delete the journal of the document at `path` (saved, or its changes discarded), and the
+/// bytes of the document as opened it may keep beside it.
 pub fn remove(dir: &Path, path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(dir.join(file_name(path))) {
+    let name = file_name(path);
+    let gone = |r: std::io::Result<()>| match r {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        r => r.and_then(|_| crate::pdf::durable::sync_dir(&dir.join("x"))),
-    }
+        r => r,
+    };
+    gone(std::fs::remove_file(dir.join(format!("{name}.base"))))?;
+    gone(std::fs::remove_file(dir.join(&name)))?;
+    crate::pdf::durable::sync_dir(&dir.join("x"))
+}
+
+/// The bytes of the document as opened kept beside its journal (`Journal::of_saved`).
+pub fn base_file(dir: &Path, path: &Path) -> PathBuf {
+    dir.join(format!("{}.base", file_name(path)))
+}
+
+/// The journal folder, made if it isn't there, this user's only (a journal holds what was typed
+/// into the document).
+fn ensure_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
 }

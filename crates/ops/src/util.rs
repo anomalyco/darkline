@@ -1,11 +1,15 @@
 //! Bytes of an input file, PDF text strings, rounding.
 
 use reader_core::{Error, ErrorKind, Result};
+use std::io::Read;
 use std::path::Path;
 
 /// The bytes of an input: memory-mapped when the platform allows, else read.
 pub enum Bytes {
     Mapped(memmap2::Mmap),
+    /// The first `len` bytes of a file mapped whole: a document as it was before an appended
+    /// save (the recovery journal's base), cut where the appended update begins.
+    Prefix(memmap2::Mmap, usize),
     Owned(Vec<u8>),
     /// What the engine holds already (a document reader-core opened: `Inspector::from_engine`).
     Shared(hayro_interpret::hayro_syntax::PdfData),
@@ -16,6 +20,35 @@ impl Bytes {
         let path = path.as_ref();
         let file = std::fs::File::open(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
         Self::from_file(file, &path.display().to_string())
+    }
+
+    /// The first `len` bytes of the file at `path` (a document before an appended save). A big
+    /// file is mapped once and cut at `len`: its appended update is never read.
+    pub fn prefix(path: impl AsRef<Path>, len: u64) -> Result<Self> {
+        let path = path.as_ref();
+        let mut file = std::fs::File::open(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
+        if file.metadata().map(|m| m.len()).unwrap_or(0) < len {
+            return Err(Error::new(ErrorKind::Io, format!("{}: shorter than the document it held", path.display())));
+        }
+        if len <= reader_core::document::MAP_ABOVE {
+            let mut v = Vec::with_capacity(len as usize);
+            std::io::Read::take(&mut file, len).read_to_end(&mut v).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
+            return Ok(Bytes::Owned(v));
+        }
+        // SAFETY: read-only map of a file the caller keeps (an appended save never shortens it).
+        #[allow(unsafe_code)]
+        match unsafe { memmap2::Mmap::map(&file) } {
+            // A file cut short between the stat and the map: the shorter length, never a panic.
+            Ok(m) => {
+                let len = (len as usize).min(m.len());
+                Ok(Bytes::Prefix(m, len))
+            }
+            Err(_) => {
+                let mut v = Vec::with_capacity(len as usize);
+                std::io::Read::take(&mut file, len).read_to_end(&mut v).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
+                Ok(Bytes::Owned(v))
+            }
+        }
     }
 
     /// A file already open (a descriptor another process handed over), from its start; `name` is
@@ -109,6 +142,7 @@ impl AsRef<[u8]> for Bytes {
     fn as_ref(&self) -> &[u8] {
         match self {
             Bytes::Mapped(m) => m,
+            Bytes::Prefix(m, len) => &m[..*len],
             Bytes::Owned(v) => v,
             Bytes::Shared(d) => d.as_ref(),
         }

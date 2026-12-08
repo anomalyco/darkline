@@ -41,9 +41,17 @@ use std::sync::Arc;
 pub struct Editor {
     pub doc: EditDoc,
     pub base: Document,
-    /// The history's length when last saved (or opened); `usize::MAX` once that state can't
-    /// come back (undone past, then edited).
-    saved: usize,
+    /// The state (`EditDoc::state_mark`) the file on disk holds: the clean point. Undo back to
+    /// it makes the tab clean again; a new edit from before it gets a mark of its own, so it can
+    /// never pass for the saved state.
+    saved: u64,
+    /// The file on disk no longer begins with the document as opened (a save wrote it whole, or
+    /// to another file): saves write it whole too, and the recovery journal keeps the document's
+    /// bytes as opened beside it (`recovery`).
+    pub(crate) rebased: bool,
+    /// The file as the last save left it (its length and modified time): an update may be
+    /// appended over that save's own update, never over another program's write.
+    saved_file: Option<(u64, i128)>,
     /// `EditDoc::page_keys` of what the tab shows: pages whose key an edit keeps keep their
     /// rendered pixels.
     keys: Vec<u64>,
@@ -79,7 +87,7 @@ impl TabEdit {
     }
 
     pub fn dirty(&self) -> bool {
-        (self.untitled && !self.discarded) || self.editor.as_ref().is_some_and(|e| e.doc.history().len() != e.saved)
+        (self.untitled && !self.discarded) || self.editor.as_ref().is_some_and(|e| e.doc.state_mark() != e.saved)
     }
 }
 
@@ -304,22 +312,34 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
         if s.trace {
             eprintln!("trace: editor opened for {} in {:.1} ms", tab.title, t0.elapsed().as_secs_f32() * 1000.0);
         }
-        tab.edit.editor = Some(Editor { doc, base, saved: 0, keys, ckeys, groups: Vec::new() });
+        tab.edit.editor = Some(Editor { doc, base, saved: 0, rebased: false, saved_file: None, keys, ckeys, groups: Vec::new() });
     }
     tab.edit.editor.as_mut()
 }
 
 /// Give tab `i` an editor holding `doc`'s edits (restored from a recovery journal), unsaved,
-/// and show them. `keys` and `ckeys` are the unedited document's (`EditDoc::page_keys`).
-pub fn restore(s: &mut App, i: usize, doc: EditDoc, keys: Vec<u64>, ckeys: Vec<u64>) -> bool {
+/// and show them. `keys` and `ckeys` are the unedited document's (`EditDoc::page_keys`);
+/// `rebased` says the tab's file no longer begins with the bytes the edits replay on.
+pub fn restore(s: &mut App, i: usize, doc: EditDoc, rebased: bool, saved_file: Option<(u64, i128)>, keys: Vec<u64>, ckeys: Vec<u64>) -> bool {
+    // The journal's own base, not the tab's file: a save may have written that whole since the
+    // edits were made, renumbering its objects.
+    let Ok(base) = doc.engine_document(0) else { return false };
     let Some(tab) = s.tabs.get_mut(i) else { return false };
-    let Some(base) = tab.doc.clone() else { return false };
-    tab.edit.editor = Some(Editor { doc, base, saved: 0, keys, ckeys, groups: Vec::new() });
+    tab.edit.editor = Some(Editor { doc, base, saved: 0, rebased, saved_file, keys, ckeys, groups: Vec::new() });
     show(s, i);
     true
 }
 
 impl Editor {
+    /// The file now holds this state (a save wrote it, `rewritten` when it wrote every object
+    /// rather than appending; `file` is the file as it was left, for a later append): it's the
+    /// clean point from here, and undo back to it makes the tab clean again.
+    fn mark_saved(&mut self, rewritten: bool, file: Option<(u64, i128)>) {
+        self.saved = self.doc.state_mark();
+        self.rebased = rewritten;
+        self.saved_file = file;
+    }
+
     /// Operations from history index `from` to now are one step for undo and redo (a scan run's
     /// pages as they came; a replace's edits); called again as the run grows.
     pub fn join(&mut self, from: usize) {
@@ -345,9 +365,6 @@ pub(crate) fn apply_to(s: &mut App, i: usize, op: Op) -> Result<reader_ops::edit
     let Some(ed) = s.tabs.get_mut(i).and_then(|t| t.edit.editor.as_mut()) else { return Err("no editor".into()) };
     let before = ed.doc.history().len();
     let r = ed.doc.apply(op).map_err(|e| e.to_string())?;
-    if before < ed.saved {
-        ed.saved = usize::MAX;
-    }
     // A new operation ends what could be redone, and the groups among it.
     ed.groups.retain(|g| g.end <= before);
     Ok(r)
@@ -359,9 +376,6 @@ pub(crate) fn apply_to(s: &mut App, i: usize, op: Op) -> Result<reader_ops::edit
 pub(crate) fn take_applied(s: &mut App, i: usize, doc: EditDoc) -> Option<usize> {
     let ed = s.tabs.get_mut(i)?.edit.editor.as_mut()?;
     let before = ed.doc.history().len();
-    if before < ed.saved {
-        ed.saved = usize::MAX;
-    }
     ed.groups.retain(|g| g.end <= before);
     ed.doc = doc;
     Some(before)
@@ -399,9 +413,6 @@ pub fn apply(s: &mut App, op: Op) -> Option<reader_ops::edit::OpResult> {
     let before = ed.doc.history().len();
     match ed.doc.apply(op) {
         Ok(r) => {
-            if before < ed.saved {
-                ed.saved = usize::MAX;
-            }
             ed.groups.retain(|g| g.end <= before);
             s.edit.error = None;
             show(s, s.active);
@@ -684,6 +695,14 @@ pub fn insert_dialog_at(s: &mut App, at: usize, tx: &mut Tx) {
     });
 }
 
+/// The file at `path` as a save left it: its length and modified time, or none where it can't
+/// be read (the browser holds files in memory).
+fn file_stamp(path: &Path) -> Option<(u64, i128)> {
+    let m = std::fs::metadata(path).ok()?;
+    let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+    Some((m.len(), at))
+}
+
 /// Write the selected pages (as edited) to a new file.
 pub fn extract_dialog(s: &mut App, tx: &mut Tx) {
     let Some(tab) = s.tab() else { return };
@@ -698,7 +717,7 @@ pub fn extract(s: &mut App, pages: &[usize], path: &Path) {
     let mut doc = ed.doc.clone();
     let all = doc.picks();
     let picks: Vec<Pick> = pages.iter().filter_map(|&i| all.get(i).copied()).collect();
-    let res = doc.apply(Op::SetPages { picks, options: Default::default() }).map_err(|e| e.to_string()).and_then(|_| write(&doc, path, false, false));
+    let res = doc.apply(Op::SetPages { picks, options: Default::default() }).map_err(|e| e.to_string()).and_then(|_| write(&doc, path, false, false, None));
     s.edit.error = res.err();
 }
 
@@ -750,15 +769,17 @@ fn write_redacted(doc: &EditDoc, path: &Path, in_place: bool, areas: &[(usize, V
     res
 }
 
-/// Save atomically, checked before it replaces the file. A file read repaired (`repaired`, as
-/// the view found it) is rewritten whole, never appended to: an update would carry the damage forward, and the
-/// read-back that checks the save would trip on the original's own cross-reference data.
-fn write(doc: &EditDoc, path: &Path, in_place: bool, repaired: bool) -> Result<reader_ops::edit::SaveReport, String> {
+/// Save atomically, checked before it replaces the file. `whole` writes every object instead of
+/// appending: a file read repaired needs it (an update would carry the damage forward, and the
+/// read-back that checks the save would trip on the original's own cross-reference data), and so
+/// does a file that no longer begins with the document as opened (a save wrote it whole, or to
+/// another file): an update appended to the document's own bytes would drop what that file holds.
+fn write(doc: &EditDoc, path: &Path, in_place: bool, whole: bool, saved_file: Option<(u64, i128)>) -> Result<reader_ops::edit::SaveReport, String> {
     if doc.history().iter().any(|o| matches!(o, Op::Redact { .. })) {
         return write_redacted(doc, path, in_place, &redactions(doc));
     }
-    let mode = if repaired { reader_ops::edit::SaveMode::Rewrite } else { Default::default() };
-    let mut o = SaveOptions { new_file: !in_place, mode, ..Default::default() };
+    let mode = if whole { reader_ops::edit::SaveMode::Rewrite } else { Default::default() };
+    let mut o = SaveOptions { new_file: !in_place, mode, saved_file, ..Default::default() };
     document::keep_encrypted(doc, doc.source(0).path.as_deref().unwrap_or(path), &mut o).map_err(|e| t::cant_save(path.display(), e))?;
     // `EditDoc::save` reads the new file back (it parses, with every page) before it replaces
     // the old one, so a bad write never reaches the file.
@@ -776,7 +797,10 @@ pub(crate) fn commit_typing(s: &mut App) {
 }
 
 /// Save tab `i` to its file (an incremental update where the save policy allows, else a
-/// rewrite), or to `to` (Save As: a compact rewrite), then show the saved file.
+/// rewrite), or to `to` (Save As: a compact rewrite). The tab keeps its editor: the edits, the
+/// undo and redo of them, and the pages already rendered stay, and the saved state becomes the
+/// clean point (undoing back to it makes the tab clean, a new edit from before it doesn't). A
+/// save that wrote redactions starts the history again: what they removed is gone once saved.
 pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
     if i == s.active {
         commit_typing(s);
@@ -810,15 +834,16 @@ pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
     let tab = &mut s.tabs[i];
     let ed = tab.edit.editor.as_ref().expect("editor");
     let (id, texts) = (tab.id, ed.doc.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. })));
+    let redacted = ed.doc.history().iter().any(|o| matches!(o, Op::Redact { .. }));
+    let whole = ed.rebased || tab.damaged.is_some();
+    let saved_file = ed.saved_file;
     let t0 = rune::time::now();
-    match write(&ed.doc, &path, in_place, tab.damaged.is_some()) {
+    let mode = match write(&ed.doc, &path, in_place, whole, saved_file) {
         Ok(r) => {
             if s.trace {
                 eprintln!("trace: {:>7.1} ms saved {} ({}: {}) in {:.1} ms", crate::app::process_ms(), path.display(), r.mode, r.reason, t0.elapsed().as_secs_f32() * 1000.0);
             }
-            s.edit.error = None;
-            // (A signed file is appended to: text replaced stays in it, and that's said.)
-            text_edit::saved(s, id, texts, r.mode == "incremental");
+            r.mode
         }
         Err(e) => {
             // The file is as it was and the edits stay, journaled (recovery.rs).
@@ -827,12 +852,35 @@ pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
             s.edit.error = Some(e);
             return false;
         }
-    }
+    };
+    s.edit.error = None;
+    // (A signed file is appended to: text replaced stays in it, and that's said.)
+    text_edit::saved(s, id, texts, mode == "incremental");
     crate::recovery::saved(s, i);
     if std::mem::take(&mut s.tabs[i].edit.untitled) {
         image_pages::forget(&s.tabs[i].path);
     }
-    reopen(s, i, path);
+    if redacted {
+        // What redactions removed is gone once saved, as their confirmation says: the history
+        // starts again, so undo can't bring the content back. (A compressed, encrypted or
+        // repaired copy starts it again too, `reopen`.)
+        reopen(s, i, path);
+        return true;
+    }
+    // The file holds the document's state now: its history stays, so undo goes back before the
+    // save; the clean point is that state's mark. A rewrite (Save As, a repaired file) leaves the
+    // file no longer beginning with the document as opened: the next save writes it whole too.
+    let tab = &mut s.tabs[i];
+    tab.damaged = None;
+    if let Some(ed) = tab.edit.editor.as_mut() {
+        let file = if mode == "incremental" { file_stamp(&path) } else { None };
+        ed.mark_saved(mode == "rewrite", file);
+    }
+    if tab.path != path {
+        tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        tab.path = path;
+    }
+    s.mark_dirty();
     true
 }
 
@@ -847,7 +895,9 @@ pub fn save_command(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Show the file just saved: same pages, so everything rendered stays; the history starts again.
+/// Show a file an operation wrote whole (a compressed, encrypted or repaired copy, which the
+/// edits' history no longer describes): same pages, so everything rendered stays; the history
+/// starts again. A save keeps the editor instead (`save`).
 pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
     let Ok(doc) = crate::files::open_document(&path, document::password(&path).as_deref()) else { return };
     s.edit.mk.picked = None;
@@ -1013,7 +1063,7 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     } else {
         s.tabs[i].edit.discarded = true;
         if let Some(ed) = s.tabs[i].edit.editor.as_mut() {
-            ed.saved = ed.doc.history().len();
+            ed.saved = ed.doc.state_mark();
             crate::recovery::discard(s, i);
         }
     }
@@ -1046,5 +1096,74 @@ fn asked(s: &App, closing: Closing) -> Option<usize> {
     match closing {
         Closing::Tab(id) => s.tabs.iter().position(|t| t.id == id),
         Closing::Window | Closing::Quit => s.tabs.iter().position(|t| t.edit.dirty()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> TabEdit {
+        let doc = edit::open(Arc::new(Bytes::Owned(edit::blank_pdf(200.0, 300.0))), None, None).unwrap();
+        let base = doc.engine_document(0).unwrap();
+        let (keys, ckeys) = (doc.page_keys(), doc.content_keys());
+        TabEdit { editor: Some(Editor { doc, base, saved: 0, rebased: false, saved_file: None, keys, ckeys, groups: Vec::new() }), ..Default::default() }
+    }
+
+    fn turn(te: &mut TabEdit) {
+        te.editor.as_mut().unwrap().doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    }
+
+    fn undo(te: &mut TabEdit) {
+        te.editor.as_mut().unwrap().doc.undo().unwrap();
+    }
+
+    fn redo(te: &mut TabEdit) {
+        te.editor.as_mut().unwrap().doc.redo().unwrap();
+    }
+
+    fn saved(te: &mut TabEdit) {
+        te.editor.as_mut().unwrap().mark_saved(false, None);
+    }
+
+    /// A save is a point in the history, not a new stack: undo goes back before it and the tab
+    /// is dirty; redo comes back to exactly it and the tab is clean; and an edit made from
+    /// before it is another state the save's mark never names again.
+    #[test]
+    fn a_save_is_a_clean_point_in_the_same_history() {
+        let mut te = editor();
+        assert!(!te.dirty());
+        turn(&mut te);
+        assert!(te.dirty());
+        saved(&mut te);
+        assert!(!te.dirty());
+        undo(&mut te);
+        assert!(te.dirty(), "undoing the saved edit is a change");
+        redo(&mut te);
+        assert!(!te.dirty(), "redoing it is the saved state again");
+        undo(&mut te);
+        turn(&mut te);
+        assert!(te.dirty());
+        assert!(!te.editor.as_ref().unwrap().doc.can_redo(), "a new edit ends what could be redone");
+        undo(&mut te);
+        assert!(te.dirty(), "the state before the save is not the save, however the history grew");
+        saved(&mut te);
+        assert!(!te.dirty());
+    }
+
+    /// Undo after a save reaches back before it: an edit made after the save is undone, and the
+    /// next press takes back the one saved.
+    #[test]
+    fn undo_after_a_save_reaches_back_before_it() {
+        let mut te = editor();
+        turn(&mut te);
+        saved(&mut te);
+        turn(&mut te);
+        assert!(te.dirty());
+        undo(&mut te);
+        assert!(!te.dirty(), "the edit after the save is gone: clean again");
+        undo(&mut te);
+        assert!(te.dirty(), "the edit the save wrote is taken back too");
+        assert!(!te.editor.as_ref().unwrap().doc.can_undo());
     }
 }

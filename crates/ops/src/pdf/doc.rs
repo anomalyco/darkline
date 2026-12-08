@@ -54,7 +54,13 @@ pub struct State {
 pub struct EditDoc {
     pub(crate) sources: Vec<Arc<Source>>,
     history: Vec<Op>,
-    redo: Vec<Op>,
+    redo: Vec<(Op, u64)>,
+    /// One mark per history entry, from `next_mark`: a state's name. A new operation always gets
+    /// a fresh mark, so a state that comes back (undo, then redo) is recognised by its own mark,
+    /// and a state reached by a new edit can never pass for one reached before. 0 names the
+    /// document as opened, with nothing applied.
+    marks: Vec<u64>,
+    next_mark: u64,
     pub(crate) st: State,
     /// Counts changes to the history (apply, undo, redo), so a journal knows when to write.
     rev: u64,
@@ -92,6 +98,11 @@ pub struct SaveOptions {
     pub encrypt: Option<EncryptOptions>,
     /// The output is a new file ("save as", export): rewrite unless told otherwise.
     pub new_file: bool,
+    /// The file as this document last left it, its length and modified time (nanoseconds since
+    /// 1970, 0 when unknown): a document the app keeps editing after a save appends over its own
+    /// earlier update, which the file's bytes after the document as opened are. `None`: the file
+    /// must hold the document as opened, nothing more.
+    pub saved_file: Option<(u64, i128)>,
 }
 
 /// How a save went.
@@ -128,22 +139,37 @@ fn same_start(file: &Path, data: &[u8]) -> bool {
     std::fs::File::open(file).is_ok_and(|f| starts_with(&f, data))
 }
 
-/// The same for a file already open (read from its start).
-fn starts_with(mut f: &std::fs::File, data: &[u8]) -> bool {
+/// Whether `file` begins with `data` (its first and last 64 KiB, and at least its length): it
+/// may hold this document's own update after those bytes, but must not be another file.
+fn begins_with(file: &Path, data: &[u8]) -> bool {
+    std::fs::File::open(file).is_ok_and(|f| {
+        if f.metadata().map(|m| m.len()).ok().is_none_or(|len| len < data.len() as u64) {
+            return false;
+        }
+        prefix_ok(&f, data)
+    })
+}
+
+/// The first and last 64 KiB of `data` where they are in `f` (which must be at least as long).
+fn prefix_ok(mut f: &std::fs::File, data: &[u8]) -> bool {
     use std::io::{Seek, SeekFrom};
-    if f.seek(SeekFrom::Start(0)).is_err() {
-        return false;
-    }
-    if f.metadata().map(|m| m.len()).ok() != Some(data.len() as u64) {
-        return false;
-    }
     let n = data.len().min(64 << 10);
     let mut buf = vec![0; n];
-    if f.read_exact(&mut buf).is_err() || buf != data[..n] {
+    if f.seek(SeekFrom::Start(0)).is_err() || f.read_exact(&mut buf).is_err() || buf != data[..n] {
         return false;
     }
     let tail = data.len() - n;
     f.seek(SeekFrom::Start(tail as u64)).is_ok() && f.read_exact(&mut buf).is_ok() && buf == data[tail..]
+}
+
+/// A file's modified time, nanoseconds since 1970 (0 when unknown).
+fn modified(m: &std::fs::Metadata) -> i128 {
+    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128)
+}
+
+/// The same for a file already open (read from its start).
+fn starts_with(f: &std::fs::File, data: &[u8]) -> bool {
+    f.metadata().map(|m| m.len()).ok() == Some(data.len() as u64) && prefix_ok(f, data)
 }
 
 /// Data written for one object: the body (non-stream) or dictionary and data (stream).
@@ -155,14 +181,14 @@ enum Prepared<'a> {
 
 impl EditDoc {
     pub fn open(source: Arc<Source>) -> EditDoc {
-        let mut d = EditDoc { sources: vec![source], history: vec![], redo: vec![], st: State::default(), rev: 0, faces: Default::default() };
+        let mut d = EditDoc { sources: vec![source], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, faces: Default::default() };
         d.st = d.fresh_state();
         d
     }
 
     /// A document with no source (built from new objects only).
     pub fn blank() -> EditDoc {
-        EditDoc { sources: vec![], history: vec![], redo: vec![], st: State::default(), rev: 0, faces: Default::default() }
+        EditDoc { sources: vec![], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, faces: Default::default() }
     }
 
     fn fresh_state(&self) -> State {
@@ -204,6 +230,13 @@ impl EditDoc {
         self.sources.len()
     }
 
+    /// Source `i`'s document as reader-core reads it, sharing what the editor parsed (not read
+    /// again): the base a tab draws its edits over, and what a journal's restore shows.
+    pub fn engine_document(&self, i: usize) -> Result<reader_core::Document> {
+        let s = self.sources.get(i).ok_or_else(|| Error::new(ErrorKind::Unsupported, "the document has no such source"))?;
+        reader_core::Document::from_engine(s.pdf.clone())
+    }
+
     /// Source `s`'s pages, which `Pick::page` indexes: the file's, or for source 0 its page tree
     /// as edited in place (pages inserted into it).
     pub fn source_pages(&self, s: usize) -> &[Ref] {
@@ -237,6 +270,8 @@ impl EditDoc {
         match op.apply(self) {
             Ok(r) => {
                 self.history.push(op);
+                self.next_mark += 1;
+                self.marks.push(self.next_mark);
                 self.redo.clear();
                 self.rev += 1;
                 Ok(r)
@@ -258,7 +293,7 @@ impl EditDoc {
     /// Take back the last operation (the state is rebuilt from the remaining ones).
     pub fn undo(&mut self) -> Result<()> {
         let Some(op) = self.history.pop() else { return Ok(()) };
-        self.redo.push(op);
+        self.redo.push((op, self.marks.pop().unwrap_or(0)));
         self.rev += 1;
         self.st = self.fresh_state();
         for op in self.history.clone() {
@@ -275,7 +310,7 @@ impl EditDoc {
             return Ok(());
         }
         let keep = self.history.len() - n;
-        let taken: Vec<Op> = self.history.drain(keep..).rev().collect();
+        let taken: Vec<(Op, u64)> = self.history.drain(keep..).zip(self.marks.drain(keep..)).rev().collect();
         self.redo.extend(taken);
         self.rev += 1;
         self.st = self.fresh_state();
@@ -286,9 +321,10 @@ impl EditDoc {
     }
 
     pub fn redo(&mut self) -> Result<()> {
-        let Some(op) = self.redo.pop() else { return Ok(()) };
+        let Some((op, mark)) = self.redo.pop() else { return Ok(()) };
         op.apply(self)?;
         self.history.push(op);
+        self.marks.push(mark);
         self.rev += 1;
         Ok(())
     }
@@ -301,6 +337,14 @@ impl EditDoc {
 
     pub fn history(&self) -> &[Op] {
         &self.history
+    }
+
+    /// Names the history's state: 0 as the document was opened, else the mark of the operation
+    /// last applied. A save records it as the clean point (`state_mark` again means the document
+    /// is as saved), and going back to it must match exactly: undo, then a new edit, gets a mark
+    /// no save was ever at.
+    pub fn state_mark(&self) -> u64 {
+        self.marks.last().copied().unwrap_or(0)
     }
 
     /// Changes with every apply, undo and redo.
@@ -637,18 +681,28 @@ impl EditDoc {
                 // 500-page book read its page tree from disk: 40 ms more).
                 let src_path = if in_place { path.to_path_buf() } else { base.path.clone().ok_or_else(|| Error::new(ErrorKind::Io, "the input has no file to copy"))? };
                 if !same_start(&src_path, base.data()) {
-                    return Err(Error::new(ErrorKind::Io, format!("{} changed on disk since it was opened", src_path.display())));
+                    // The app kept editing after its own save: the file holds that update after
+                    // these bytes, which this write supersedes. Any other file is refused.
+                    let ours = o.saved_file.is_some_and(|(len, at)| {
+                        std::fs::metadata(&src_path).is_ok_and(|m| m.len() == len && (at == 0 || modified(&m) == at))
+                    });
+                    if !ours || !begins_with(&src_path, base.data()) {
+                        return Err(Error::new(ErrorKind::Io, format!("{} changed on disk since it was opened", src_path.display())));
+                    }
                 }
                 f.write_all(base.data()).map_err(io)?;
                 self.write_incremental(std::io::BufWriter::with_capacity(1 << 20, &mut f), len, &mut report)?;
                 let end = f.metadata().map_err(io)?.len();
                 report.mode = "incremental".into();
                 self.warn_appended(&mut report);
-                if end == len && in_place {
-                    // Nothing changed: the file stays as it is.
+                f.sync_all().map_err(io)?;
+                // An empty update leaves a copy of the document as opened. Over the file itself
+                // it's the document when a save before this one appended to it (undone since);
+                // only a file holding just those bytes is left alone.
+                if end == len && in_place && same_start(path, base.data()) {
+                    drop(f);
                     return Ok(false);
                 }
-                f.sync_all().map_err(io)?;
                 (end > len).then_some(len)
             } else {
                 self.write_full(std::io::BufWriter::with_capacity(1 << 20, &mut f), o, &mut report)?;
