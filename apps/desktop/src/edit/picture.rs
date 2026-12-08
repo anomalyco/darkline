@@ -268,6 +268,13 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
             }
             let list = drawn(s, page);
             let corner = picked_drawn(s, page).filter(|p| p.fixed.is_none()).and_then(|p| corner_at(&p.rect, pt, z).map(|c| (p, Some(c))));
+            // Words drawn over an image are in front of it: a press on a line the tool outlines
+            // is the line's (`text_edit::press`), not the image's under it. A page that is one
+            // picture with its words on top could not be edited at all.
+            if corner.is_none() && super::text_edit::on_text(s, page, pt) {
+                s.edit.pi.picked = None;
+                return false;
+            }
             let body = || list.iter().rev().find(|p| p.added.is_none() && inside(&p.rect, pt)).map(|p| (p.clone(), None));
             let Some((p, corner)) = corner.or_else(body) else {
                 s.edit.pi.picked = None;

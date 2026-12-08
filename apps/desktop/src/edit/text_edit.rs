@@ -380,6 +380,13 @@ fn lacking(o: &Open, run: &Run, cov: &Coverage, doc: Option<&reader_ops::pdf::Ed
 
 /// A press on page `page` at `pt` (page space) with the tool: the paragraph under it opens, or
 /// the line (`alt`: the line, in a paragraph too).
+/// Whether a press at `pt` of page `page` lands on text the tool opens (`press`): a paragraph's
+/// block or a line's run.
+pub fn on_text(s: &App, page: usize, pt: [f64; 2]) -> bool {
+    let on = |r: &[f64; 4]| pt[0] >= r[0] - 1.0 && pt[0] <= r[2] + 1.0 && pt[1] >= r[1] - 1.0 && pt[1] <= r[3] + 1.0;
+    paras(s, page).is_some_and(|ps| ps.iter().any(|p| on(&p.rect))) || runs(s, page).iter().any(|r| on(&r.rect))
+}
+
 pub fn press(s: &mut App, page: usize, pt: [f64; 2], alt: bool) {
     if s.trace {
         eprintln!("trace: text: press on page {} at {:.1}, {:.1}", page + 1, pt[0], pt[1]);
