@@ -11,6 +11,12 @@ description = "PDF to plain text, Markdown, Word and Excel: a deterministic pipe
 test = false
 doctest = false
 
+# The xlsx guard (tests/excel): an export native, then its sheet read back from the zip.
+[[test]]
+name = "excel"
+path = "tests/excel/main.rs"
+required-features = ["xlsx"]
+
 [features]
 default = ["threads"]
 # Pages read on all cores (reader-core's threads).
@@ -39,3 +45,14 @@ schemars = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"], optional = true }
 rust_xlsxwriter = { version = "0.105", default-features = false, optional = true }
+
+[dev-dependencies]
+# The xlsx test opens the export to read its worksheet.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+# The browser: a workbook reads the clock for its creation time as it is made, and std has none on
+# wasm32 (SystemTime::now() panics there). rust_xlsxwriter's `wasm` feature reads the page's date
+# through js_sys::Date instead; only wasm32 gets it, so native, iOS and Android add nothing to the
+# build. js-sys and wasm-bindgen are the page's already (apps/desktop).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rust_xlsxwriter = { version = "0.105", default-features = false, features = ["wasm"], optional = true }
