@@ -171,7 +171,13 @@ impl Tab {
             return None;
         }
         let (page, pt) = self.view.layout.to_page(reader_core::Point::new(self.view.scroll[0] + x, self.view.scroll[1] + y));
-        self.links(page).iter().find(|l| pt.x >= l.rect[0] && pt.x <= l.rect[2] && pt.y >= l.rect[1] && pt.y <= l.rect[3]).cloned()
+        self.link_at_point(page, [pt.x as f64, pt.y as f64])
+    }
+
+    /// The link at page point `pt` on `page`, if any: a link annotation is over the page's
+    /// drawing (an added image included), so a press on one is the link's.
+    pub(crate) fn link_at_point(&mut self, page: usize, pt: [f64; 2]) -> Option<PageLink> {
+        self.links(page).iter().find(|l| pt[0] >= l.rect[0] as f64 && pt[0] <= l.rect[2] as f64 && pt[1] >= l.rect[1] as f64 && pt[1] <= l.rect[3] as f64).cloned()
     }
 }
 

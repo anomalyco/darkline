@@ -8,11 +8,16 @@
 //! The Edit text tool picks the images the page itself draws the same way, under any annotation (see
 //! `reader_ops::edit::page_images`); one clipped with other drawing is picked to be removed, with
 //! a pill saying why it can't move.
+//!
+//! A press goes to an annotation or a link over the page's drawing first (both are above its
+//! content, an added image included), so a link over an image is still followed; only a press on
+//! the image itself, or on a corner of the picked one, is the image's.
 
 use reader_i18n::t;
 use super::markup::Tool;
 use super::sign::{beyond, corner_at, dragged, frame, moved};
 use crate::app::App;
+use crate::tab::Tab;
 use reader_ops::edit::Op;
 use reader_ops::edit::page_images::{self, PageImage};
 use reader_ops::edit::picture::{self as engine, ImageData, Placed};
@@ -206,9 +211,33 @@ pub fn page(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     }
 }
 
+/// A press's target: the image it takes, and the corner of the picked one it resizes (none: the
+/// image itself is picked).
+type Target = (Placed, Option<usize>);
+
+/// What a press with `tool` at page point `pt` on `page` takes, in PDF stacking order: a corner
+/// of the picked image (over anything), else nothing when an annotation or a link is over the
+/// page's drawing — links and markup annotations are above the page's content, added images
+/// included, so a link there is followed rather than the image under it picked — else the image
+/// under the press. Added images are the select tool's: the edit text tool leaves them be.
+fn target(tab: &mut Tab, tool: Tool, page: usize, pt: [f64; 2], images: &[Placed], picked: Option<&Placed>, zoom: f32) -> Option<Target> {
+    if tool != Tool::Select {
+        return None;
+    }
+    if let Some(p) = picked
+        && let Some(c) = corner_at(&p.rect, pt, zoom)
+    {
+        return Some((p.clone(), Some(c)));
+    }
+    if super::markup::hit_in(tab, page, pt).is_some() || tab.link_at_point(page, pt).is_some() {
+        return None;
+    }
+    images.iter().rev().find(|p| inside(&p.rect, pt)).cloned().map(|p| (p, None))
+}
+
 /// An image grabbed to move or (by a corner of the picked one) resize: one added here, with no
 /// tool armed; with Edit text, under any annotation, one the page draws. False leaves the press
-/// to markup.
+/// to markup (an annotation, a link) or the viewer.
 pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
     use rune::Phase;
     match d.phase {
@@ -223,10 +252,9 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &rune::Drag) -> bool {
                 Some((p, Pick::Added(id))) if *p == page => list.iter().find(|a| &a.id == id),
                 _ => None,
             };
-            let corner = picked.and_then(|p| corner_at(&p.rect, pt, z).map(|c| (p.clone(), Some(c))));
-            let body = || list.iter().rev().find(|p| pt[0] >= p.rect[0] && pt[0] <= p.rect[2] && pt[1] >= p.rect[1] && pt[1] <= p.rect[3]).map(|p| (p.clone(), None));
+            let taken = s.tab_mut().and_then(|tab| target(tab, tool, page, pt, &list, picked, z));
             let room = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()).map_or([0.0; 4], |p| [0.0, 0.0, p.w as f64, p.h as f64]);
-            if let Some((p, corner)) = corner.or_else(body).filter(|_| tool == Tool::Select) {
+            if let Some((p, corner)) = taken {
                 s.edit.mk.picked = None;
                 s.edit.pi.picked = Some((page, Pick::Added(p.id.clone())));
                 s.edit.pi.grab = Some(Grab { page, what: Pick::Added(p.id), from: pt, start: p.rect, rect: p.rect, corner, room, going: false });
@@ -300,4 +328,84 @@ pub fn delete(s: &mut App) -> bool {
 pub fn reset(s: &mut App) -> bool {
     s.edit.pi.grab = None;
     s.edit.pi.picked.take().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Layout;
+    use reader_core::Document;
+    use reader_ops::Bytes;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// A two-page PDF whose first page has a link annotation to the second. In page space (y
+    /// down from the top of its 612×792 page) the link is [70, 70, 220, 182].
+    fn linked_pdf() -> Vec<u8> {
+        let objs = [
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>/Annots[5 0 R]>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>>>".to_string(),
+            "<</Type/Annot/Subtype/Link/Rect[70 610 220 722]/Border[0 0 0]/A<</S/GoTo/D[4 0 R/XYZ 0 792 null]>>>>".to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let x = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+        for o in offs {
+            out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    /// A 1×1 PNG: AddImage reads its format and size from it.
+    fn png() -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut out, 1, 1);
+            e.set_color(png::ColorType::Rgba);
+            e.set_depth(png::BitDepth::Eight);
+            e.write_header().unwrap().write_image_data(&[0, 0, 0, 0]).unwrap();
+        }
+        out
+    }
+
+    /// A tab showing `doc` at zoom 1.
+    fn shown(doc: Document) -> Tab {
+        let mut tab = Tab::new(1, PathBuf::from("linked.pdf"));
+        tab.view.layout = Layout::new(Arc::new(doc.page_sizes()), 1.0, [800.0, 600.0], 1.0);
+        tab.doc = Some(doc);
+        tab
+    }
+
+    /// A link over an added image takes the press (it's followed), while the image away from the
+    /// link is picked, and its corner still resizes it once picked (G17).
+    #[test]
+    fn a_link_over_an_added_image_is_followed_not_picked() {
+        let bytes = linked_pdf();
+        let base = Document::from_bytes(bytes.clone(), None).unwrap();
+        let mut doc = reader_ops::edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap();
+        let image = ImageData { name: "dot.png".into(), bytes: Arc::new(png()) };
+        doc.apply(Op::AddImage { page: 0, rect: [80.0, 80.0, 300.0, 300.0], image, id: "image-1".into(), opts: Default::default() }).unwrap();
+        let images = engine::placed(&doc, 0).unwrap();
+        assert_eq!(images.len(), 1, "the image is on the page");
+        let mut tab = shown(base.with_overlay(doc.overlay().unwrap()).unwrap());
+        assert_eq!(tab.doc.as_ref().unwrap().links(0).len(), 1, "the link is on the page");
+        assert!(tab.link_at_point(0, [145.0, 126.0]).is_some(), "the point is on the link");
+        // The link is over the image, its top-left corner included: it takes the press, so a
+        // click follows it (`nav::follow`) instead of picking the image.
+        assert!(target(&mut tab, Tool::Select, 0, [145.0, 126.0], &images, None, 1.0).is_none());
+        // Off the link, the image is picked as ever.
+        let (p, corner) = target(&mut tab, Tool::Select, 0, [280.0, 280.0], &images, None, 1.0).expect("the image away from the link is picked");
+        assert_eq!((p.id.as_str(), corner), ("image-1", None));
+        // Picked, its corner resizes it, even with the link under it.
+        let (p, corner) = target(&mut tab, Tool::Select, 0, [80.0, 80.0], &images, images.first(), 1.0).expect("the picked image's corner is a resize");
+        assert_eq!((p.id.as_str(), corner), ("image-1", Some(0)));
+    }
 }

@@ -12,6 +12,7 @@
 
 use reader_i18n::{Msg, msg, t};
 use crate::app::App;
+use crate::tab::Tab;
 use reader_core::Point;
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::{Op, OpResult};
@@ -481,7 +482,11 @@ fn place_note(s: &mut App, page: usize, at: [f64; 2]) {
 /// microseconds, no editor (`Document::annot_at`).
 /// A note's marker first: it's drawn at one size at any zoom, not over its rectangle.
 pub(super) fn hit(s: &App, page: usize, pt: [f64; 2]) -> Option<reader_core::outline::PageAnnot> {
-    let tab = s.tab()?;
+    hit_in(s.tab()?, page, pt)
+}
+
+/// `hit` for a tab alone (the image picking's press, which has the tab in hand).
+pub(super) fn hit_in(tab: &Tab, page: usize, pt: [f64; 2]) -> Option<reader_core::outline::PageAnnot> {
     let doc = tab.doc.as_ref()?;
     super::notes::under(doc, page, pt, tab.view.layout.zoom).or_else(|| doc.annot_at(page, [pt[0] as f32, pt[1] as f32]))
 }
