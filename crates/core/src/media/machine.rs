@@ -661,6 +661,17 @@ impl<C> Playback<C> {
         if matches!(slot.phase, Phase::Preparing { .. } | Phase::Live { .. }) {
             return;
         }
+        // Only a clip the document listed as video or audio may reach a player: 3D, Flash and
+        // unrecognised containers are not made playable by looking at their source alone.
+        if !matches!(slot.kind, MediaKind::Video | MediaKind::Audio) {
+            let reason: Arc<str> = Arc::from("this clip isn't played");
+            if let Some(slot) = self.slots.get_mut(&key) {
+                slot.phase = Phase::Unsupported { reason: reason.clone() };
+            }
+            fx.push(Effect::ShowUnsupported { key, reason });
+            self.touch();
+            return;
+        }
         let source = slot.rendition.source.clone();
         // Silence now, not when the new player is ready: the old clip must not overlap the
         // extraction. A muted or silent new clip doesn't contend for focus at all.
