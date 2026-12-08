@@ -948,6 +948,40 @@
     <string name="image_copied">Copied</string>
     <!-- Both apps, the image viewer: said when the picture couldn't be saved or shared. -->
     <string name="image_save_failed">Couldn’t save the image</string>
+    <!-- Both apps, a 3D model's box on a page: the small pill on it (the letters on it, as short as can be). -->
+    <string name="scene3d_badge">3D</string>
+    <!-- Both apps, a 3D model's box: its action (TalkBack and VoiceOver) and button, opening the model to turn it. -->
+    <string name="scene3d_open">Open 3D model</string>
+    <!-- Both apps: TalkBack's and VoiceOver's name for the open model. -->
+    <string name="scene3d_model">3D model</string>
+    <!-- Both apps, over the model's picture while the model is read, when that takes a moment. -->
+    <string name="scene3d_loading">Preparing 3D model…</string>
+    <!-- Both apps, over a model that couldn't be read (its picture stays). -->
+    <string name="scene3d_error">Couldn’t open 3D model</string>
+    <!-- Both apps, the 3D toolbar: puts the camera back where the file has it. -->
+    <string name="scene3d_reset">Reset view</string>
+    <!-- Both apps, the 3D toolbar: the model's named views. -->
+    <string name="scene3d_views">Views</string>
+    <!-- Both apps, the Views list: the view the file opens with. -->
+    <string name="scene3d_default_view">Default view</string>
+    <!-- Both apps, the 3D toolbar: how the model is drawn (Solid, Wireframe…). -->
+    <string name="scene3d_render_mode">Render mode</string>
+    <!-- Both apps, the 3D toolbar: the lights on the model. -->
+    <string name="scene3d_lighting">Lighting</string>
+    <!-- Both apps, the 3D toolbar: the model's parts, each with its eye. -->
+    <string name="scene3d_parts">Parts</string>
+    <!-- Both apps, the Parts list: a part's eye, which hides it; $name is the part's name from the file. -->
+    <string name="scene3d_hide_part">Hide %1$s</string>
+    <!-- Both apps, the Parts list: a hidden part's eye, which shows it again. -->
+    <string name="scene3d_show_part">Show %1$s</string>
+    <!-- Both apps, the Parts list: shows every part again. -->
+    <string name="scene3d_show_all">Show all</string>
+    <!-- Both apps, the 3D toolbar: a plane cutting through the model to see inside. -->
+    <string name="scene3d_section">Cross-section</string>
+    <!-- Both apps, the 3D toolbar: the model fills the screen. -->
+    <string name="scene3d_expand">Expand</string>
+    <!-- Both apps, the 3D toolbar while the model fills the screen: back to its place on the page. -->
+    <string name="scene3d_restore">Show in page</string>
     <!-- Both apps: the tab beside Contents in the pages sheet listing the document's notes (sticky notes, and highlights with a comment), and its heading. -->
     <string name="notes">Notes</string>
     <!-- Both apps, the reader's menu (a switch): notes' markers on the pages, on or off; highlights stay. -->

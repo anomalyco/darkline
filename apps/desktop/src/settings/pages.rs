@@ -97,6 +97,14 @@ fn general(s: &App, k: &Kit) -> El {
     let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language)), crate::theme_color::setting(k)];
     #[cfg(feature = "fs")]
     rows.extend(default_app(k));
+    // Applies at once (DESIGN.md: a switch applies at once).
+    let models = Switch::new(crate::scene3d::opens_automatically())
+        .label(t::settings_3d_open())
+        .hide_label()
+        .on_toggle(|_: &mut App| crate::scene3d::set_opens_automatically(!crate::scene3d::opens_automatically()))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("open-3d-switch");
+    rows.push(setting(k, "open-3d", t::settings_3d_open(), Some(t::settings_3d_open_about()), Some(models)));
     rows.push(settings_file(s, k));
     col().w_full().gap(24.0).child(section(k, "general", None, rows)).children(crate::updater::view::settings(s, k)).child(crate::edit::stamping::settings(s, k))
 }

@@ -81,6 +81,7 @@ pub enum Scope {
     Menu,
     Modal,
     ImageViewer,
+    Scene3D,
     Selection,
     Tool,
     Reading,
@@ -91,7 +92,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 10] = [Scope::Global, Scope::Document, Scope::Media, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Field, Scope::Menu, Scope::Modal];
+    pub const ALL: [Scope; 11] = [Scope::Global, Scope::Document, Scope::Media, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Scene3D, Scope::Field, Scope::Menu, Scope::Modal];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -99,6 +100,7 @@ impl Scope {
             Scope::Menu => t::scope_menu(),
             Scope::Modal => t::scope_modal(),
             Scope::ImageViewer => t::scope_image_viewer(),
+            Scope::Scene3D => t::scope_scene3d(),
             Scope::Selection => t::scope_selection(),
             Scope::Tool => t::scope_tool(),
             Scope::Reading => t::reading_mode(),
@@ -125,6 +127,8 @@ pub enum Layer {
     ShortcutList,
     Settings,
     Customize,
+    /// A page's 3D model, open in its place or filling the window: its keys with focus in it.
+    Scene3D,
     Find,
     GoTo,
     OutlineFilter,
@@ -156,10 +160,10 @@ pub enum Layer {
 /// The stack's order, top first. Pages selected and a text selection sit under the tools, so ⌫
 /// with a redaction tool takes back its mark rather than deleting the pages selected in the
 /// sidebar (the thumbnails with the keyboard on them come first).
-const ORDER: [Layer; 30] = {
+const ORDER: [Layer; 31] = {
     use Layer::*;
     [
-        Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Customize, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Picked, Thumbnails, Outline, Crop, Sign, Markup, SplitChooser, Scan,
+        Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Customize, Scene3D, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Picked, Thumbnails, Outline, Crop, Sign, Markup, SplitChooser, Scan,
         PagesSelected, TextSelection, ReadingNote, Reading, Media, Grid, Document, Global,
     ]
 };
@@ -182,6 +186,7 @@ impl Layer {
             Recording | Popup | Palette => Scope::Menu,
             Dialog | ShortcutList | Settings | Customize => Scope::Modal,
             ImageViewer => Scope::ImageViewer,
+            Scene3D => Scope::Scene3D,
             OutlinePreview | Picked | Thumbnails | Outline | PagesSelected | TextSelection => Scope::Selection,
             Crop | Sign | Markup | SplitChooser | Scan => Scope::Tool,
             ReadingNote | Reading => Scope::Reading,
@@ -198,6 +203,7 @@ impl Layer {
         match self {
             Palette => &["palette"],
             ImageViewer => &[rune_kit::image_zoom::KEY],
+            Scene3D => &[crate::scene3d::view::VIEW],
             ShortcutList => &["set-shortcuts"],
             Settings => &["settings-nav"],
             Customize => &["tools-buttons"],
@@ -245,6 +251,7 @@ impl Layer {
                     || crate::edit::stamping::menu_open(s)
                     || crate::edit::stamps::format_open(s)
                     || crate::scan::popover_open(s)
+                    || crate::scene3d::popover_open(s)
             }
             Palette => s.palette.open,
             ImageViewer => s.viewer.open.is_some(),
@@ -261,6 +268,7 @@ impl Layer {
             ShortcutList => crate::settings::on_shortcuts(s),
             Settings => s.settings.open,
             Customize => s.custom.open,
+            Scene3D => crate::scene3d::active(s),
             Find => s.search_open,
             GoTo => s.goto_open,
             OutlineFilter => crate::outline::filtering(s),
@@ -296,6 +304,10 @@ impl Layer {
             ShortcutList if crate::settings::notice_open(s) => crate::settings::cancel_notice(s),
             Settings => crate::settings::leave(s, tx),
             Customize => crate::tools::close(s),
+            // Out of the window first, then back to reading; with focus elsewhere (the find
+            // bar), what's there closes instead.
+            Scene3D if !crate::scene3d::escape(s, tx) => return Esc::Next,
+            Scene3D => {}
             Find => commands::close_search(s),
             GoTo => s.goto_open = false,
             OutlineFilter => crate::outline::filter_close(s, tx),

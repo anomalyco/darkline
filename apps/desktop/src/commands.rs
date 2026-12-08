@@ -782,6 +782,23 @@ fn table() -> Vec<Command> {
         key(Media, msg::MEDIA_MUTE_OR_UNMUTE, same("m"), crate::media::toggle_mute).when(crate::media::active).listed().id_("media-mute"),
         key(Media, msg::MEDIA_PLAY_FULL_SCREEN, same("f"), crate::media::toggle_full).when(crate::media::has_picture).listed().id_("media-full-screen"),
         key(Media, msg::MEDIA_OPEN_FLOATING, Keys::NONE, crate::media::toggle_floating).when(crate::media::has_picture).listed().id_("media-floating"),
+        // A page's 3D model, open (focus in it): turn it, move closer or back, reset its view,
+        // fill the window or go back to the page (Esc closes it: `keymap::Layer::escape`).
+        key(Scene3D, msg::SCENE3D_RESET, same("r"), |s, _| {
+            crate::scene3d::reset(s);
+        })
+        .id_("scene3d-reset"),
+        key(Scene3D, msg::SCENE3D_EXPAND, same("f"), |s, tx| {
+            crate::scene3d::toggle_expanded(s);
+            tx.focus_when_shown(crate::scene3d::view::VIEW, true);
+        })
+        .id_("scene3d-expand"),
+        key(Scene3D, msg::SCENE3D_ORBIT_LEFT, same("left"), |s, _| crate::scene3d::key_orbit(s, -1.0, 0.0)).id_("scene3d-orbit-left"),
+        key(Scene3D, msg::SCENE3D_ORBIT_RIGHT, same("right"), |s, _| crate::scene3d::key_orbit(s, 1.0, 0.0)).id_("scene3d-orbit-right"),
+        key(Scene3D, msg::SCENE3D_ORBIT_UP, same("up"), |s, _| crate::scene3d::key_orbit(s, 0.0, -1.0)).id_("scene3d-orbit-up"),
+        key(Scene3D, msg::SCENE3D_ORBIT_DOWN, same("down"), |s, _| crate::scene3d::key_orbit(s, 0.0, 1.0)).id_("scene3d-orbit-down"),
+        key(Scene3D, msg::SCENE3D_ZOOM_IN, same("plus, equal"), |s, _| crate::scene3d::key_zoom(s, true)).id_("scene3d-zoom-in"),
+        key(Scene3D, msg::SCENE3D_ZOOM_OUT, same("minus"), |s, _| crate::scene3d::key_zoom(s, false)).id_("scene3d-zoom-out"),
         key(Grid, msg::PAGE_ABOVE, same("up"), |s, _| crate::arrange::step(s, 0, -1)).instead(&["scroll-up"]).id_("grid-up"),
         key(Grid, msg::PAGE_BELOW, same("down"), |s, _| crate::arrange::step(s, 0, 1)).instead(&["scroll-down"]).id_("grid-down"),
         key(Grid, msg::PAGE_LEFT, same("left"), |s, _| crate::arrange::step(s, -1, 0)).instead(&["scroll-left"]).id_("grid-left"),

@@ -69,6 +69,27 @@ pub fn switch_kit(dark: bool) -> &'static Kit {
     })
 }
 
+/// The kit a floating bar's items are built with (DESIGN.md: bars and pills): every icon button
+/// and button a capsule, its radius half its height, so inside a capsule one inset larger all
+/// round each item is concentric with it (`R_inner = R_outer − inset`).
+pub fn capsule_kit(dark: bool) -> &'static Kit {
+    static KITS: Kits = kits();
+    let srgb = rune::theme::blends_srgb();
+    KITS[crate::theme_color::chosen()][dark as usize][srgb as usize].get_or_init(|| {
+        let mut k = kit(dark).clone();
+        let mut icons = k.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(&k));
+        let mut buttons = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(&k));
+        for m in [&mut icons.mini, &mut icons.small, &mut icons.regular, &mut icons.large, &mut icons.extra_large] {
+            m.radius = m.size / 2.0;
+        }
+        for m in [&mut buttons.mini, &mut buttons.small, &mut buttons.regular, &mut buttons.large, &mut buttons.extra_large] {
+            m.radius = m.height / 2.0;
+        }
+        (k.metrics.icon_button, k.metrics.button) = (Some(icons), Some(buttons));
+        k
+    })
+}
+
 /// The kit a toggle that's on is built with (the active tool, reading mode): with a theme colour,
 /// its accent's words and icon over a wash of it (msg-bot's checked option); Black and white, `kit` itself.
 pub fn on_kit(dark: bool) -> &'static Kit {

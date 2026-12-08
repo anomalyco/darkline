@@ -139,6 +139,11 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
     if !focused {
         return e;
     }
+    // 3D models: each one's badge at rest, the open one in its place (nothing on a page without).
+    if !grid {
+        let top = v.scroll[1] - r.y0;
+        e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
+    }
     let e = crate::edit::markup::overlay(app, i, z, k, e);
     crate::edit::crop::overlay(app, i, z, k, e)
 }
@@ -178,6 +183,10 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 }
 
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    // A press on the pages outside the model open in its place: back to reading.
+    if d.phase == Phase::Down {
+        crate::scene3d::press_outside(s);
+    }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
     if crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
@@ -234,9 +243,13 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
             if tab.view.selection.is_some_and(|sel| sel.is_empty()) {
                 tab.view.selection = None;
             }
-            // A click on a video or sound plays it (before markup, which would pick its poster as
-            // an annotation); else it picks the annotation there (a highlight is pressed through
-            // to the text, so dragging on it selects), else follows a link.
+            // A click opens the 3D model there, else plays a video or sound, else picks
+            // the annotation there (a highlight is pressed through to the text, so dragging
+            // on it selects), else follows a link.
+            if click && d.clicks <= 1 && crate::scene3d::click(s, p, [pt.x, pt.y]) {
+                tx.focus_when_shown(crate::scene3d::view::VIEW, false);
+                return;
+            }
             if click && d.clicks <= 1 && (crate::media::click(s, p, [pt.x, pt.y]) || crate::edit::markup::click(s, p, [pt.x as f64, pt.y as f64]) || crate::nav::follow(s, d.x, d.y)) {
                 return;
             }

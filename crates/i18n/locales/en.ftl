@@ -2895,6 +2895,40 @@ mobile-image-file-name = { $name } image { $n }
 mobile-image-copied = Copied
 # Both apps, the image viewer: said when the picture couldn't be saved or shared.
 mobile-image-save-failed = Couldn’t save the image
+# Both apps, a 3D model's box on a page: the small pill on it (the letters on it, as short as can be).
+mobile-scene3d-badge = 3D
+# Both apps, a 3D model's box: its action (TalkBack and VoiceOver) and button, opening the model to turn it.
+mobile-scene3d-open = Open 3D model
+# Both apps: TalkBack's and VoiceOver's name for the open model.
+mobile-scene3d-model = 3D model
+# Both apps, over the model's picture while the model is read, when that takes a moment.
+mobile-scene3d-loading = Preparing 3D model…
+# Both apps, over a model that couldn't be read (its picture stays).
+mobile-scene3d-error = Couldn’t open 3D model
+# Both apps, the 3D toolbar: puts the camera back where the file has it.
+mobile-scene3d-reset = Reset view
+# Both apps, the 3D toolbar: the model's named views.
+mobile-scene3d-views = Views
+# Both apps, the Views list: the view the file opens with.
+mobile-scene3d-default-view = Default view
+# Both apps, the 3D toolbar: how the model is drawn (Solid, Wireframe…).
+mobile-scene3d-render-mode = Render mode
+# Both apps, the 3D toolbar: the lights on the model.
+mobile-scene3d-lighting = Lighting
+# Both apps, the 3D toolbar: the model's parts, each with its eye.
+mobile-scene3d-parts = Parts
+# Both apps, the Parts list: a part's eye, which hides it; $name is the part's name from the file.
+mobile-scene3d-hide-part = Hide { $name }
+# Both apps, the Parts list: a hidden part's eye, which shows it again.
+mobile-scene3d-show-part = Show { $name }
+# Both apps, the Parts list: shows every part again.
+mobile-scene3d-show-all = Show all
+# Both apps, the 3D toolbar: a plane cutting through the model to see inside.
+mobile-scene3d-section = Cross-section
+# Both apps, the 3D toolbar: the model fills the screen.
+mobile-scene3d-expand = Expand
+# Both apps, the 3D toolbar while the model fills the screen: back to its place on the page.
+mobile-scene3d-restore = Show in page
 
 ## Settings ▸ General ▸ Settings file: the person's settings and shortcuts in one file, and what in it is ignored.
 
@@ -3015,6 +3049,108 @@ image-file-name = { $name } image { $n }
 image-saved = Saved
 image-copied = Copied
 image-save-failed = Couldn’t save the image
+
+# A page's 3D model: the pill on its box, the model open in its place or filling the window, its floating toolbar and popovers, and its keys.
+# Settings ▸ Keyboard shortcuts: the group the 3D model's keys are listed under.
+scope-scene3d = 3D model
+# The small pill on a 3D model's box before it's opened (the letters on it, as short as can be).
+scene3d-badge = 3D
+# Tooltip and screen reader name of that pill: opens the model in its box, to turn it.
+scene3d-open = Open 3D model
+# A screen reader's name for the open model, and for its toolbar.
+scene3d-model = 3D model
+# Over the model's picture while the model is read, when that takes a moment.
+scene3d-loading = Preparing 3D model…
+# Over a model that couldn't be read (its picture stays); the engine's reason follows.
+scene3d-error = Couldn’t open 3D model
+# 3D toolbar: puts the camera back where the file has it.
+scene3d-reset = Reset view
+# 3D toolbar: the model's named views, its popover's name.
+scene3d-views = Views
+# Views popover: the view the file opens with.
+scene3d-default-view = Default view
+# Views popover: a view the file gives no name; $n is its number.
+scene3d-view-n = View { $n }
+# 3D toolbar: how the model is drawn, its popover's name.
+scene3d-render-mode = Render mode
+# Render modes (one at a time): lit surfaces.
+scene3d-solid = Solid
+# Render mode: lit surfaces with every edge drawn over them.
+scene3d-solid-wireframe = Solid wireframe
+# Render mode: see-through surfaces.
+scene3d-transparent = Transparent
+# Render mode: flat surfaces with outlines, as a drawing.
+scene3d-illustration = Illustration
+# Render mode: lit surfaces with outlines.
+scene3d-shaded-illustration = Shaded illustration
+# Render mode: edges only.
+scene3d-wireframe = Wireframe
+# Render mode: edges only, those behind surfaces hidden.
+scene3d-hidden-wireframe = Hidden wireframe
+# Render mode: the model's points only.
+scene3d-vertices = Vertices
+# Render mode: each part as the box around it.
+scene3d-bounding-box = Bounding box
+# 3D toolbar: the lights on the model, its popover's name.
+scene3d-lighting = Lighting
+# Lighting (one at a time): the lights CAD programs use (CAD stays as it is).
+scene3d-light-cad = CAD
+# Lighting: plain white lights.
+scene3d-light-white = White
+# Lighting: bright daylight.
+scene3d-light-day = Day
+# Lighting: warm and cool night lights.
+scene3d-light-night = Night
+# Lighting: one light from where the viewer is, as a lamp on the head.
+scene3d-light-headlamp = Headlamp
+# Lighting: the lights the model's file brings.
+scene3d-light-artwork = From the file
+# Lighting: red, green and blue lights.
+scene3d-light-primary = Primary colours
+# Lighting: lights from the six sides of a cube.
+scene3d-light-cube = Cube
+# Lighting: no lights, plain colours.
+scene3d-light-none = None
+# 3D toolbar: the model's parts, its popover's name.
+scene3d-parts = Parts
+# Parts popover: a part the file gives no name; $n is its number.
+scene3d-part-n = Part { $n }
+# Parts popover: a part's eye, which hides it; $name is the part's name from the file.
+scene3d-hide-part = Hide { $name }
+# Parts popover: a hidden part's eye, which shows it again.
+scene3d-show-part = Show { $name }
+# Parts popover: tooltip of a part's name, which shows that part and hides the others.
+scene3d-isolate-part = Show only { $name }
+# Parts popover: shows every part again.
+scene3d-show-all = Show all
+# 3D toolbar: a plane cutting through the model to see inside, its popover's name.
+scene3d-section = Cross-section
+# Cross-section popover, a choice beside X, Y and Z: no cut.
+scene3d-section-off = Off
+# Cross-section popover: the axis the plane cuts across (the letters as in maths).
+scene3d-axis-x = X
+scene3d-axis-y = Y
+scene3d-axis-z = Z
+# Cross-section popover: the slider that moves the plane through the model.
+scene3d-section-position = Position
+# The slider's value: how far through the model the plane is, $n a number from 0 to 100.
+scene3d-percent = { $n }%
+# 3D toolbar: the model fills the window.
+scene3d-expand = Expand
+# 3D toolbar while the model fills the window: back to its place on the page.
+scene3d-restore = Show in page
+# Keys only (Settings ▸ Keyboard shortcuts and the palette): turn the open model.
+scene3d-orbit-left = Turn model left
+scene3d-orbit-right = Turn model right
+scene3d-orbit-up = Turn model up
+scene3d-orbit-down = Turn model down
+# Keys only: move the camera toward the model, and away from it.
+scene3d-zoom-in = Move closer to model
+scene3d-zoom-out = Move away from model
+# Settings ▸ General, a switch: models a document marks to open with their page do so by themselves.
+settings-3d-open = Open 3D models automatically
+# Under that switch.
+settings-3d-open-about = Models a document marks to open with their page open by themselves, a moment after it’s opened. Off, they wait for a click.
 # Settings ▸ Keyboard shortcuts: between a command's two shortcuts (Ctrl+Shift+P or Ctrl+K).
 shortcuts-or = or
 # Windows: a shortcut refused because Ctrl+Alt is AltGr there.

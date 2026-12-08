@@ -196,6 +196,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     reading::images::layer(s, cx.layout_with("root", |r| [r[2], r[3]]), insets, cx.is_reduced_motion(), &mut layer);
     // A video in full screen, and the question before a clip on the web is opened.
     media::layers(s, k, &mut layer);
+    // A 3D model filling the window (over the image viewer's place), and its toolbar's popovers.
+    scene3d::view::layer(s, k, cx.layout_with("root", |r| [r[2], r[3]]), &mut layer);
     palette::layer(s, k, cx.layout_with("root", |r| [r[2], r[3]]), &mut layer);
     // The app's own pop-up menu (a right-click's, a button's), over everything but Rune's own.
     let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {

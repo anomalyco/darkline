@@ -41,6 +41,8 @@ const KNOWN: &[(&str, Kind)] = &[
     ("language", Kind::Text),
     ("theme-color", Kind::Text),
     ("show-notes", Kind::Switch),
+    // Off by default: models marked to open with their page wait for a click (src/scene3d).
+    ("open-3d-automatically", Kind::Switch),
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),

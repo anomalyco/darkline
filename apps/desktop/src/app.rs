@@ -577,12 +577,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::agents::poll(s, tx);
     changed |= crate::reading::poll(s, tx);
     changed |= crate::reading::images::poll(s, tx);
-<<<<<<< HEAD
     changed |= crate::media::poll(s, tx);
-=======
     // A 3D model that finished decoding: its viewport shows it this frame.
     changed |= crate::scene3d::poll(s);
->>>>>>> 4ee691c (Compositor and 3D viewport plumbing for the desktop and the browser)
+    // Its page scrolled away, its decode outlasting the poster's hold, a model opening by itself.
+    changed |= crate::scene3d::frame(s, tx);
     #[cfg(windows)]
     {
         changed |= crate::ocr_models::news();
@@ -981,6 +980,8 @@ impl App {
             let id = doc.id();
             self.prefetched.retain(|(d, _)| *d != id);
         }
+        // Its model's decode stops now, not when the last copy of the tab's state goes.
+        crate::scene3d::on_doc_close(&mut tab);
         drop(tab);
         // What the document freed goes back to the system once the threads holding its caches
         // have let go of them.

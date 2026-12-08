@@ -1177,6 +1177,44 @@ enum Strings {
     static var imageCopied: String { NSLocalizedString("mobile-image-copied", comment: "") }
     /// Both apps, the image viewer: said when the picture couldn't be saved or shared.
     static var imageSaveFailed: String { NSLocalizedString("mobile-image-save-failed", comment: "") }
+    /// Both apps, a 3D model's box on a page: the small pill on it (the letters on it, as short as can be).
+    static var scene3dBadge: String { NSLocalizedString("mobile-scene3d-badge", comment: "") }
+    /// Both apps, a 3D model's box: its action (TalkBack and VoiceOver) and button, opening the model to turn it.
+    static var scene3dOpen: String { NSLocalizedString("mobile-scene3d-open", comment: "") }
+    /// Both apps: TalkBack's and VoiceOver's name for the open model.
+    static var scene3dModel: String { NSLocalizedString("mobile-scene3d-model", comment: "") }
+    /// Both apps, over the model's picture while the model is read, when that takes a moment.
+    static var scene3dLoading: String { NSLocalizedString("mobile-scene3d-loading", comment: "") }
+    /// Both apps, over a model that couldn't be read (its picture stays).
+    static var scene3dError: String { NSLocalizedString("mobile-scene3d-error", comment: "") }
+    /// Both apps, the 3D toolbar: puts the camera back where the file has it.
+    static var scene3dReset: String { NSLocalizedString("mobile-scene3d-reset", comment: "") }
+    /// Both apps, the 3D toolbar: the model's named views.
+    static var scene3dViews: String { NSLocalizedString("mobile-scene3d-views", comment: "") }
+    /// Both apps, the Views list: the view the file opens with.
+    static var scene3dDefaultView: String { NSLocalizedString("mobile-scene3d-default-view", comment: "") }
+    /// Both apps, the 3D toolbar: how the model is drawn (Solid, Wireframe…).
+    static var scene3dRenderMode: String { NSLocalizedString("mobile-scene3d-render-mode", comment: "") }
+    /// Both apps, the 3D toolbar: the lights on the model.
+    static var scene3dLighting: String { NSLocalizedString("mobile-scene3d-lighting", comment: "") }
+    /// Both apps, the 3D toolbar: the model's parts, each with its eye.
+    static var scene3dParts: String { NSLocalizedString("mobile-scene3d-parts", comment: "") }
+    /// Both apps, the Parts list: a part's eye, which hides it; $name is the part's name from the file.
+    static func scene3dHidePart(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-scene3d-hide-part", comment: ""), locale: locale, name)
+    }
+    /// Both apps, the Parts list: a hidden part's eye, which shows it again.
+    static func scene3dShowPart(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-scene3d-show-part", comment: ""), locale: locale, name)
+    }
+    /// Both apps, the Parts list: shows every part again.
+    static var scene3dShowAll: String { NSLocalizedString("mobile-scene3d-show-all", comment: "") }
+    /// Both apps, the 3D toolbar: a plane cutting through the model to see inside.
+    static var scene3dSection: String { NSLocalizedString("mobile-scene3d-section", comment: "") }
+    /// Both apps, the 3D toolbar: the model fills the screen.
+    static var scene3dExpand: String { NSLocalizedString("mobile-scene3d-expand", comment: "") }
+    /// Both apps, the 3D toolbar while the model fills the screen: back to its place on the page.
+    static var scene3dRestore: String { NSLocalizedString("mobile-scene3d-restore", comment: "") }
     /// Both apps: the tab beside Contents in the pages sheet listing the document's notes (sticky notes, and highlights with a comment), and its heading.
     static var notes: String { NSLocalizedString("mobile-notes", comment: "") }
     /// Both apps, the reader's menu (a switch): notes' markers on the pages, on or off; highlights stay.
