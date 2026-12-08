@@ -40,7 +40,7 @@ use psychoscript::{CompiledModule, Runtime};
 
 /// The Psychoscript revision this crate is pinned to (`Cargo.toml`). A precompiled prelude is
 /// valid only for the build that made it.
-pub const ENGINE_REV: &str = "7546b41504e3c8aa296af1f5d19b081a5fa6bd10";
+pub const ENGINE_REV: &str = "48b57eb7aa1439944832d96c3f12b411bf782526";
 
 /// The prelude, concatenated in one module: the shims, the constants, colour, `util`, the `AF*`
 /// library and the document model (which ends with the module's `return` of its exports).

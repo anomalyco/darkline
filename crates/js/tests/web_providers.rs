@@ -300,7 +300,7 @@ fn the_helper_envelope_is_a_value_or_a_message() {
 fn the_engine_is_the_revision_this_crate_maps_for() {
     assert_eq!(
         reader_js::ENGINE_REV,
-        "7546b41504e3c8aa296af1f5d19b081a5fa6bd10"
+        "48b57eb7aa1439944832d96c3f12b411bf782526"
     );
     assert!(reader_js::engine_ready());
     assert!(reader_js::prelude_module().is_some());

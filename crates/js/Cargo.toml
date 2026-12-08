@@ -20,7 +20,7 @@ serde_json = "1"
 # read or edit PDFs) never carry a VM. default-features = false drops the ICU locale data and
 # serde_json/preserve_order (which would turn indexmap on in every crate of the workspace); the
 # browser build supplies the locale data instead, from the page's own `Intl` (web_providers.rs).
-psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "7546b41504e3c8aa296af1f5d19b081a5fa6bd10", default-features = false }
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "48b57eb7aa1439944832d96c3f12b411bf782526", default-features = false }
 # Compatibility transforms for legacy PDF scripts (compat.rs): a parser, not a VM. These exact
 # versions are the ones Psychoscript already pulls in, so no new crate version enters Cargo.lock.
 oxc_allocator = "0.159"

@@ -23,6 +23,7 @@ use reader_ops::edit::forms::{self, Kind, Value};
 
 use crate::bundle::{self, Bundle, Trigger};
 use crate::dispatch::{self, HostInfo, Spec, Target};
+use crate::limits;
 use crate::shadow::Shadow;
 
 /// The answers a caller already has. A prompt's id is stable across replays of one event.
@@ -751,7 +752,7 @@ impl JsSession {
         let Some(live) = self.live.as_mut() else {
             return Vec::new();
         };
-        let result = live.enter(|ctx| {
+        let result = live.enter_with(&limits::event(), |ctx| {
             let Ok(list) = ctx.get_global("__timers") else {
                 return Vec::new();
             };
@@ -882,7 +883,8 @@ impl JsSession {
             }
             let state = Rc::clone(&self.state);
             let live = self.live.as_mut().expect("ensured above");
-            let result = live.enter(|ctx| {
+            let budget = if self.loaded { limits::event() } else { limits::open() };
+            let result = live.enter_with(&budget, |ctx| {
                 let mut rt = Rt { ctx, state: &state };
                 if rt.state.borrow().handlers_root.is_none() {
                     dispatch::start_document(rt.ctx, rt.state)?;
@@ -900,6 +902,7 @@ impl JsSession {
                         DiagnosticKind::TimeoutExceeded
                             | DiagnosticKind::SliceExceeded
                             | DiagnosticKind::MemoryLimitExceeded
+                            | DiagnosticKind::StepExceeded
                     );
                     state
                         .borrow_mut()
@@ -1005,7 +1008,7 @@ impl JsSession {
             .map_err(|d| d.message_lossy())?;
         let state = Rc::clone(&self.state);
         let info = host_info(doc);
-        let result = live.enter(|ctx| {
+        let result = live.enter_with(&limits::open(), |ctx| {
             dispatch::install(ctx, &state, info)?;
             let exports = ctx
                 .eval_compiled(prelude)
@@ -1053,7 +1056,7 @@ impl JsSession {
             .map_err(|d| d.message_lossy())?;
         let state = Rc::clone(&self.state);
         let live = self.live.as_mut().ok_or("the VM is not running")?;
-        let result = live.enter(|ctx| {
+        let result = live.enter_with(&limits::open(), |ctx| {
             let function = ctx
                 .eval_compiled(&module)
                 .map_err(|thrown| ctx.format_val(thrown))?;
