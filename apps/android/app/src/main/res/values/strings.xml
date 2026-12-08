@@ -982,6 +982,74 @@
     <string name="scene3d_expand">Expand</string>
     <!-- Both apps, the 3D toolbar while the model fills the screen: back to its place on the page. -->
     <string name="scene3d_restore">Show in page</string>
+    <!-- Both apps, the Render mode list (one at a time): lit surfaces. -->
+    <string name="scene3d_solid">Solid</string>
+    <!-- Both apps, render mode: lit surfaces with every edge drawn over them. -->
+    <string name="scene3d_solid_wireframe">Solid wireframe</string>
+    <!-- Both apps, render mode: lit surfaces with only their outlines drawn. -->
+    <string name="scene3d_solid_outline">Solid outline</string>
+    <!-- Both apps, render mode: see-through surfaces. -->
+    <string name="scene3d_transparent">Transparent</string>
+    <!-- Both apps, render mode: see-through surfaces with every edge drawn over them. -->
+    <string name="scene3d_transparent_wireframe">Transparent wireframe</string>
+    <!-- Both apps, render mode: flat surfaces with outlines, as a drawing. -->
+    <string name="scene3d_illustration">Illustration</string>
+    <!-- Both apps, render mode: lit surfaces with outlines. -->
+    <string name="scene3d_shaded_illustration">Shaded illustration</string>
+    <!-- Both apps, render mode: edges only. -->
+    <string name="scene3d_wireframe">Wireframe</string>
+    <!-- Both apps, render mode: edges only, coloured by the lights. -->
+    <string name="scene3d_shaded_wireframe">Shaded wireframe</string>
+    <!-- Both apps, render mode: edges only, those behind surfaces hidden. -->
+    <string name="scene3d_hidden_wireframe">Hidden wireframe</string>
+    <!-- Both apps, render mode: the model's points only. -->
+    <string name="scene3d_vertices">Vertices</string>
+    <!-- Both apps, render mode: the model's points only, coloured by the lights. -->
+    <string name="scene3d_shaded_vertices">Shaded vertices</string>
+    <!-- Both apps, render mode: each part as the box around it. -->
+    <string name="scene3d_bounding_box">Bounding box</string>
+    <!-- Both apps, render mode: each part as a see-through box around it. -->
+    <string name="scene3d_transparent_bounding_box">Transparent bounding box</string>
+    <!-- Both apps, render mode: each part as a see-through box around it, its edges drawn. -->
+    <string name="scene3d_transparent_bounding_box_outline">Transparent bounding box outline</string>
+    <!-- Both apps, the Lighting list (one at a time): the lights the model's file brings. -->
+    <string name="scene3d_light_artwork">From the file</string>
+    <!-- Both apps, lighting: the lights CAD programs use (CAD stays as it is). -->
+    <string name="scene3d_light_cad">CAD</string>
+    <!-- Both apps, lighting: plain white lights. -->
+    <string name="scene3d_light_white">White</string>
+    <!-- Both apps, lighting: bright daylight. -->
+    <string name="scene3d_light_day">Day</string>
+    <!-- Both apps, lighting: warm and cool night lights. -->
+    <string name="scene3d_light_night">Night</string>
+    <!-- Both apps, lighting: strong lights with sharp contrast. -->
+    <string name="scene3d_light_hard">Hard</string>
+    <!-- Both apps, lighting: red, green and blue lights. -->
+    <string name="scene3d_light_primary">Primary colours</string>
+    <!-- Both apps, lighting: blue lights. -->
+    <string name="scene3d_light_blue">Blue</string>
+    <!-- Both apps, lighting: red lights. -->
+    <string name="scene3d_light_red">Red</string>
+    <!-- Both apps, lighting: lights from the six sides of a cube. -->
+    <string name="scene3d_light_cube">Cube</string>
+    <!-- Both apps, lighting: one light from where the viewer is, as a lamp on the head. -->
+    <string name="scene3d_light_headlamp">Headlamp</string>
+    <!-- Both apps, lighting: no lights, plain colours. -->
+    <string name="scene3d_light_none">None</string>
+    <!-- Both apps, the Cross-section sheet, a choice beside X, Y and Z: no cut. -->
+    <string name="scene3d_section_off">Off</string>
+    <!-- Both apps, the Cross-section sheet: the axis the plane cuts across (the letters as in maths). -->
+    <string name="scene3d_axis_x">X</string>
+    <!-- Both apps, the Cross-section sheet: the Y axis. -->
+    <string name="scene3d_axis_y">Y</string>
+    <!-- Both apps, the Cross-section sheet: the Z axis. -->
+    <string name="scene3d_axis_z">Z</string>
+    <!-- Both apps, the Cross-section sheet: the slider that moves the plane through the model. -->
+    <string name="scene3d_section_position">Position</string>
+    <!-- Both apps, the Views list: a view the file gives no name; $n is its number. -->
+    <string name="scene3d_view_n">View %1$s</string>
+    <!-- Both apps, the Parts list: a part the file gives no name; $n is its number. -->
+    <string name="scene3d_part_n">Part %1$s</string>
     <!-- Both apps: the tab beside Contents in the pages sheet listing the document's notes (sticky notes, and highlights with a comment), and its heading. -->
     <string name="notes">Notes</string>
     <!-- Both apps, the reader's menu (a switch): notes' markers on the pages, on or off; highlights stay. -->

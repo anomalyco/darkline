@@ -2976,6 +2976,74 @@ mobile-scene3d-section = Cross-section
 mobile-scene3d-expand = Expand
 # Both apps, the 3D toolbar while the model fills the screen: back to its place on the page.
 mobile-scene3d-restore = Show in page
+# Both apps, the Render mode list (one at a time): lit surfaces.
+mobile-scene3d-solid = Solid
+# Both apps, render mode: lit surfaces with every edge drawn over them.
+mobile-scene3d-solid-wireframe = Solid wireframe
+# Both apps, render mode: lit surfaces with only their outlines drawn.
+mobile-scene3d-solid-outline = Solid outline
+# Both apps, render mode: see-through surfaces.
+mobile-scene3d-transparent = Transparent
+# Both apps, render mode: see-through surfaces with every edge drawn over them.
+mobile-scene3d-transparent-wireframe = Transparent wireframe
+# Both apps, render mode: flat surfaces with outlines, as a drawing.
+mobile-scene3d-illustration = Illustration
+# Both apps, render mode: lit surfaces with outlines.
+mobile-scene3d-shaded-illustration = Shaded illustration
+# Both apps, render mode: edges only.
+mobile-scene3d-wireframe = Wireframe
+# Both apps, render mode: edges only, coloured by the lights.
+mobile-scene3d-shaded-wireframe = Shaded wireframe
+# Both apps, render mode: edges only, those behind surfaces hidden.
+mobile-scene3d-hidden-wireframe = Hidden wireframe
+# Both apps, render mode: the model's points only.
+mobile-scene3d-vertices = Vertices
+# Both apps, render mode: the model's points only, coloured by the lights.
+mobile-scene3d-shaded-vertices = Shaded vertices
+# Both apps, render mode: each part as the box around it.
+mobile-scene3d-bounding-box = Bounding box
+# Both apps, render mode: each part as a see-through box around it.
+mobile-scene3d-transparent-bounding-box = Transparent bounding box
+# Both apps, render mode: each part as a see-through box around it, its edges drawn.
+mobile-scene3d-transparent-bounding-box-outline = Transparent bounding box outline
+# Both apps, the Lighting list (one at a time): the lights the model's file brings.
+mobile-scene3d-light-artwork = From the file
+# Both apps, lighting: the lights CAD programs use (CAD stays as it is).
+mobile-scene3d-light-cad = CAD
+# Both apps, lighting: plain white lights.
+mobile-scene3d-light-white = White
+# Both apps, lighting: bright daylight.
+mobile-scene3d-light-day = Day
+# Both apps, lighting: warm and cool night lights.
+mobile-scene3d-light-night = Night
+# Both apps, lighting: strong lights with sharp contrast.
+mobile-scene3d-light-hard = Hard
+# Both apps, lighting: red, green and blue lights.
+mobile-scene3d-light-primary = Primary colours
+# Both apps, lighting: blue lights.
+mobile-scene3d-light-blue = Blue
+# Both apps, lighting: red lights.
+mobile-scene3d-light-red = Red
+# Both apps, lighting: lights from the six sides of a cube.
+mobile-scene3d-light-cube = Cube
+# Both apps, lighting: one light from where the viewer is, as a lamp on the head.
+mobile-scene3d-light-headlamp = Headlamp
+# Both apps, lighting: no lights, plain colours.
+mobile-scene3d-light-none = None
+# Both apps, the Cross-section sheet, a choice beside X, Y and Z: no cut.
+mobile-scene3d-section-off = Off
+# Both apps, the Cross-section sheet: the axis the plane cuts across (the letters as in maths).
+mobile-scene3d-axis-x = X
+# Both apps, the Cross-section sheet: the Y axis.
+mobile-scene3d-axis-y = Y
+# Both apps, the Cross-section sheet: the Z axis.
+mobile-scene3d-axis-z = Z
+# Both apps, the Cross-section sheet: the slider that moves the plane through the model.
+mobile-scene3d-section-position = Position
+# Both apps, the Views list: a view the file gives no name; $n is its number.
+mobile-scene3d-view-n = View { $n }
+# Both apps, the Parts list: a part the file gives no name; $n is its number.
+mobile-scene3d-part-n = Part { $n }
 
 ## Settings ▸ General ▸ Settings file: the person's settings and shortcuts in one file, and what in it is ignored.
 

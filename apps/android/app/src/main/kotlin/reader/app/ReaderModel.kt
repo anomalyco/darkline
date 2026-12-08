@@ -149,6 +149,22 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** A page's video or sound playing (one at a time), from the document as drawn now. */
     internal val playback = Playback(app, viewModelScope) { doc }
 
+    private val _model3D = MutableStateFlow<Model3DOpen?>(null)
+    /** The 3D model open over the reader (its badge or a GoTo3DView link tapped), one at a time. */
+    val model3D: StateFlow<Model3DOpen?> = _model3D
+
+    /** The open 3D viewer's share of onTrimMemory while it shows: out of sight or nearly out of memory, its GL context goes. */
+    internal var trim3D: ((Int) -> Unit)? = null
+
+    /** Opens [page]'s 3D annotation at place [annot] in its /Annots, at the view a link names ([viewKind] MODEL_3D_VIEW_*). */
+    fun open3D(page: Int, annot: Int, viewKind: Int = Native.MODEL_3D_VIEW_DEFAULT, viewIndex: Int = 0, view: String? = null) {
+        _model3D.value = Model3DOpen(page, annot, viewKind, viewIndex, view)
+    }
+
+    fun close3D() {
+        _model3D.value = null
+    }
+
     private var name: String? = null
     private var tries = 0
 
@@ -525,6 +541,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     fun trim(level: Int) {
         playback.trim(level)
+        trim3D?.invoke(level)
         val m = getApplication<Application>().resources.displayMetrics
         pages?.trim(level, m.widthPixels * m.heightPixels * 4 * 2)
         // The core's caches too, once it's loaded (a document is open): off the main thread.

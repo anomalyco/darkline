@@ -64,6 +64,7 @@ import reader.engine.Document
 import reader.engine.Edit
 import reader.engine.TextBoxSet
 import reader.engine.Field
+import reader.engine.Link
 import reader.engine.Paragraph
 import reader.engine.ParagraphPreview
 import reader.engine.TextBlock
@@ -135,8 +136,10 @@ class PageView(context: Context) : View(context) {
         fun onNoteMoved(note: PageNote, dx: Float, dy: Float) {}
         /** The selected annotation tapped (let go where it was pressed) at page point [x], [y]: a text box is typed in again. */
         fun onAnnotTap(annot: Annot, x: Float, y: Float) {}
-        /** A clip's badge tapped (or TalkBack's button for it): the app plays it, or says why it can't. */
+        /** A clip's badge tapped (or TalkBack's button for it): the app plays it, or says why it can't; a 3D model's opens it. */
         fun onMediaTap(page: Int, media: PageMedia) {}
+        /** A GoTo3DView link tapped ([Link.GOTO_3D]), its page already turned to: the app opens the model at the view it names. */
+        fun onGoTo3D(link: Link) {}
         /**
          * A text box typed in place was kept: [id] 0 a new one; its [text] set in [rect] (its
          * top-left and the width it wraps at; one that [grows] is as wide as its text), [size]
@@ -1196,8 +1199,9 @@ class PageView(context: Context) : View(context) {
     // a play badge: over the clip's own poster, a small capsule in its corner (the poster untouched);
     // where the page draws nothing, a framed card with the play glyph and the clip's title. A tap on
     // one goes to the app (Listener.onMediaTap), which plays it or says why it can't; TalkBack has
-    // each as a button. 3D models and hidden clips have none. A page without media costs one lookup
-    // a frame, of the one shared empty list.
+    // each as a button. A 3D model's is a "3D" capsule in its box's bottom-end corner over the poster
+    // the page already draws (the whole box is its target), and opens the app's viewer; hidden clips
+    // have none. A page without media costs one lookup a frame, of the one shared empty list.
     //
     // The clip playing is drawn by the app's overlay, a sibling over this view: a PageAnchor told the
     // clip's box at the top of every onDraw, so the two land on the same frame.
@@ -1253,6 +1257,9 @@ class PageView(context: Context) : View(context) {
     var audioLabel = "Audio"
     var mediaName: (PageMedia) -> String = { m -> m.title.ifEmpty { if (m.hasVideo) videoLabel else audioLabel } }
 
+    /** The letters on a 3D model's capsule. */
+    var model3DLabel = "3D"
+
     private val onMedia: () -> Unit = {
         invalidate()
         if (a11yOn()) a11y.invalidateRoot()
@@ -1264,9 +1271,14 @@ class PageView(context: Context) : View(context) {
     private val mediaTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF333333.toInt() }
     private val mediaPath = Path()
     private val mediaPill = RectF()
+    private val model3DText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
 
-    /** Whether a clip has a badge (a tap, a TalkBack button). */
-    private fun badged(m: PageMedia) = m.kind != Native.MEDIA_3D && !m.hidden
+    /** Whether a clip or a 3D model has a badge (a tap, a TalkBack button). */
+    private fun badged(m: PageMedia) = !m.hidden
 
     /** [m]'s box on [page] in the view, into [out]. */
     private fun mediaBox(page: Int, m: PageMedia, out: RectF): RectF {
@@ -1284,8 +1296,26 @@ class PageView(context: Context) : View(context) {
             if (!badged(m) || key(page, m.index) == shownMedia) continue
             rf.set(left + m.rect[0] * scale, top + m.rect[1] * scale, left + m.rect[2] * scale, top + m.rect[3] * scale)
             if (rf.width() < 1f || rf.height() < 1f) continue
-            if (m.hasPoster) drawPlayPill(canvas, rf) else drawMediaCard(canvas, rf, m)
+            if (m.kind == Native.MEDIA_3D) draw3DPill(canvas, rf) else if (m.hasPoster) drawPlayPill(canvas, rf) else drawMediaCard(canvas, rf, m)
         }
+    }
+
+    /**
+     * A 3D model's capsule, its letters in it, in its box's bottom-end corner (its middle on a small box). Only the
+     * capsule: the page draws the poster (or the core's own picture of the model), so nothing moves or flashes.
+     */
+    private fun draw3DPill(canvas: Canvas, box: RectF) {
+        model3DText.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
+        val h = 28 * density
+        val w = max(h, model3DText.measureText(model3DLabel) + 20 * density)
+        val inset = 8 * density
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        val x = if (box.width() >= w + 2 * inset) (if (rtl) box.left + inset else box.right - inset - w) else box.centerX() - w / 2
+        val y = if (box.height() >= h + 2 * inset) box.bottom - inset - h else box.centerY() - h / 2
+        mediaPill.set(x, y, x + w, y + h)
+        canvas.drawRoundRect(mediaPill, h / 2, h / 2, mediaScrim)
+        val fm = model3DText.fontMetrics
+        canvas.drawText(model3DLabel, mediaPill.centerX(), mediaPill.centerY() - (fm.ascent + fm.descent) / 2, model3DText)
     }
 
     /** Over a poster: a capsule in its bottom corner (its middle on a small one), a play glyph in it. */
@@ -3126,9 +3156,12 @@ class PageView(context: Context) : View(context) {
                 val link = pages?.linksNow(page)?.firstOrNull { px >= it.left && px <= it.right && py >= it.top && py <= it.bottom }
                 if (link != null) {
                     val uri = link.uri
-                    // A model link (Link.GOTO_3D) turns to the page showing its annotation; the
-                    // view it selects is applied by the 3D viewer (a later change).
-                    if (uri != null) listener?.onUri(uri) else if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
+                    if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
+                        // A model link: its annotation's page shown (turned to only when it's out of sight), then the
+                        // app's viewer opens the model at the view the link names.
+                        if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
+                        listener?.onGoTo3D(link)
+                    } else if (uri != null) listener?.onUri(uri) else if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
                     return true
                 }
                 // An annotation there selects it; else a signature field there is signed; else the tap

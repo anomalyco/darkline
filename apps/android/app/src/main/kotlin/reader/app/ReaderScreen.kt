@@ -174,6 +174,7 @@ import reader.app.ui.rememberOpenSheet
 import reader.engine.Annot
 import reader.engine.Edit
 import reader.engine.Field
+import reader.engine.Link
 import reader.engine.OutlineItem
 import reader.engine.PageMedia
 import reader.engine.PageNote
@@ -1047,10 +1048,17 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     searching = true
                                 }
 
-                                // A clip's badge: it plays (or pauses), or the pill or the question says why it can't.
+                                // A clip's badge: it plays (or pauses), or the pill or the question says why it can't. A 3D
+                                // model's opens it in its viewer, at the file's default view.
                                 override fun onMediaTap(page: Int, media: PageMedia) {
                                     if (filling != null) commitFilling(false)
-                                    playback.tap(page, media)
+                                    if (media.kind == Native.MEDIA_3D) model.open3D(page, media.index) else playback.tap(page, media)
+                                }
+
+                                // A GoTo3DView link (its page already shown): its model, at the view it names.
+                                override fun onGoTo3D(link: Link) {
+                                    if (filling != null) commitFilling(false)
+                                    model.open3D(link.page, link.annot, link.viewKind, link.viewIndex, link.view)
                                 }
                             }
                             nextPageLabel = resources.getString(R.string.next_page)
@@ -1065,8 +1073,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             editTextLabel = resources.getString(R.string.edit_text)
                             videoLabel = resources.getString(R.string.media_video)
                             audioLabel = resources.getString(R.string.media_audio)
+                            model3DLabel = resources.getString(R.string.scene3d_badge)
+                            val open3D = resources.getString(R.string.scene3d_open)
                             mediaName = { m ->
-                                val kind = if (m.hasVideo) videoLabel else audioLabel
+                                val kind = if (m.kind == Native.MEDIA_3D) open3D else if (m.hasVideo) videoLabel else audioLabel
                                 if (m.title.isEmpty()) kind else "$kind, ${m.title}"
                             }
                             stampActionLabels = arrayOf(R.string.stamps_turn_right, R.string.stamps_turn_left, R.string.move_left, R.string.move_right, R.string.stamps_move_up, R.string.stamps_move_down, R.string.stamps_bigger, R.string.stamps_smaller, R.string.delete).map(resources::getString).toTypedArray()
@@ -1219,6 +1229,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         }) { viewing = null }
                     }
                 }
+                // A page's 3D model, over everything: its badge or a GoTo3DView link tapped.
+                val model3D by model.model3D.collectAsStateWithLifecycle()
+                model3D?.let { o -> Model3DViewer(pages.doc, o, setTrim = { model.trim3D = it }, onClose = model::close3D) }
                 // While reading, the bars in the reading theme.
                 if (chrome || searching || recoverable > 0 || repaired) ReadingChrome(reading, window) {
                     Column(Modifier.fillMaxWidth().background(LocalTokens.current.bgBase)) {

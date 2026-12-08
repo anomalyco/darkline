@@ -1215,6 +1215,78 @@ enum Strings {
     static var scene3dExpand: String { NSLocalizedString("mobile-scene3d-expand", comment: "") }
     /// Both apps, the 3D toolbar while the model fills the screen: back to its place on the page.
     static var scene3dRestore: String { NSLocalizedString("mobile-scene3d-restore", comment: "") }
+    /// Both apps, the Render mode list (one at a time): lit surfaces.
+    static var scene3dSolid: String { NSLocalizedString("mobile-scene3d-solid", comment: "") }
+    /// Both apps, render mode: lit surfaces with every edge drawn over them.
+    static var scene3dSolidWireframe: String { NSLocalizedString("mobile-scene3d-solid-wireframe", comment: "") }
+    /// Both apps, render mode: lit surfaces with only their outlines drawn.
+    static var scene3dSolidOutline: String { NSLocalizedString("mobile-scene3d-solid-outline", comment: "") }
+    /// Both apps, render mode: see-through surfaces.
+    static var scene3dTransparent: String { NSLocalizedString("mobile-scene3d-transparent", comment: "") }
+    /// Both apps, render mode: see-through surfaces with every edge drawn over them.
+    static var scene3dTransparentWireframe: String { NSLocalizedString("mobile-scene3d-transparent-wireframe", comment: "") }
+    /// Both apps, render mode: flat surfaces with outlines, as a drawing.
+    static var scene3dIllustration: String { NSLocalizedString("mobile-scene3d-illustration", comment: "") }
+    /// Both apps, render mode: lit surfaces with outlines.
+    static var scene3dShadedIllustration: String { NSLocalizedString("mobile-scene3d-shaded-illustration", comment: "") }
+    /// Both apps, render mode: edges only.
+    static var scene3dWireframe: String { NSLocalizedString("mobile-scene3d-wireframe", comment: "") }
+    /// Both apps, render mode: edges only, coloured by the lights.
+    static var scene3dShadedWireframe: String { NSLocalizedString("mobile-scene3d-shaded-wireframe", comment: "") }
+    /// Both apps, render mode: edges only, those behind surfaces hidden.
+    static var scene3dHiddenWireframe: String { NSLocalizedString("mobile-scene3d-hidden-wireframe", comment: "") }
+    /// Both apps, render mode: the model's points only.
+    static var scene3dVertices: String { NSLocalizedString("mobile-scene3d-vertices", comment: "") }
+    /// Both apps, render mode: the model's points only, coloured by the lights.
+    static var scene3dShadedVertices: String { NSLocalizedString("mobile-scene3d-shaded-vertices", comment: "") }
+    /// Both apps, render mode: each part as the box around it.
+    static var scene3dBoundingBox: String { NSLocalizedString("mobile-scene3d-bounding-box", comment: "") }
+    /// Both apps, render mode: each part as a see-through box around it.
+    static var scene3dTransparentBoundingBox: String { NSLocalizedString("mobile-scene3d-transparent-bounding-box", comment: "") }
+    /// Both apps, render mode: each part as a see-through box around it, its edges drawn.
+    static var scene3dTransparentBoundingBoxOutline: String { NSLocalizedString("mobile-scene3d-transparent-bounding-box-outline", comment: "") }
+    /// Both apps, the Lighting list (one at a time): the lights the model's file brings.
+    static var scene3dLightArtwork: String { NSLocalizedString("mobile-scene3d-light-artwork", comment: "") }
+    /// Both apps, lighting: the lights CAD programs use (CAD stays as it is).
+    static var scene3dLightCad: String { NSLocalizedString("mobile-scene3d-light-cad", comment: "") }
+    /// Both apps, lighting: plain white lights.
+    static var scene3dLightWhite: String { NSLocalizedString("mobile-scene3d-light-white", comment: "") }
+    /// Both apps, lighting: bright daylight.
+    static var scene3dLightDay: String { NSLocalizedString("mobile-scene3d-light-day", comment: "") }
+    /// Both apps, lighting: warm and cool night lights.
+    static var scene3dLightNight: String { NSLocalizedString("mobile-scene3d-light-night", comment: "") }
+    /// Both apps, lighting: strong lights with sharp contrast.
+    static var scene3dLightHard: String { NSLocalizedString("mobile-scene3d-light-hard", comment: "") }
+    /// Both apps, lighting: red, green and blue lights.
+    static var scene3dLightPrimary: String { NSLocalizedString("mobile-scene3d-light-primary", comment: "") }
+    /// Both apps, lighting: blue lights.
+    static var scene3dLightBlue: String { NSLocalizedString("mobile-scene3d-light-blue", comment: "") }
+    /// Both apps, lighting: red lights.
+    static var scene3dLightRed: String { NSLocalizedString("mobile-scene3d-light-red", comment: "") }
+    /// Both apps, lighting: lights from the six sides of a cube.
+    static var scene3dLightCube: String { NSLocalizedString("mobile-scene3d-light-cube", comment: "") }
+    /// Both apps, lighting: one light from where the viewer is, as a lamp on the head.
+    static var scene3dLightHeadlamp: String { NSLocalizedString("mobile-scene3d-light-headlamp", comment: "") }
+    /// Both apps, lighting: no lights, plain colours.
+    static var scene3dLightNone: String { NSLocalizedString("mobile-scene3d-light-none", comment: "") }
+    /// Both apps, the Cross-section sheet, a choice beside X, Y and Z: no cut.
+    static var scene3dSectionOff: String { NSLocalizedString("mobile-scene3d-section-off", comment: "") }
+    /// Both apps, the Cross-section sheet: the axis the plane cuts across (the letters as in maths).
+    static var scene3dAxisX: String { NSLocalizedString("mobile-scene3d-axis-x", comment: "") }
+    /// Both apps, the Cross-section sheet: the Y axis.
+    static var scene3dAxisY: String { NSLocalizedString("mobile-scene3d-axis-y", comment: "") }
+    /// Both apps, the Cross-section sheet: the Z axis.
+    static var scene3dAxisZ: String { NSLocalizedString("mobile-scene3d-axis-z", comment: "") }
+    /// Both apps, the Cross-section sheet: the slider that moves the plane through the model.
+    static var scene3dSectionPosition: String { NSLocalizedString("mobile-scene3d-section-position", comment: "") }
+    /// Both apps, the Views list: a view the file gives no name; $n is its number.
+    static func scene3dViewN(_ n: String) -> String {
+        String(format: NSLocalizedString("mobile-scene3d-view-n", comment: ""), locale: locale, n)
+    }
+    /// Both apps, the Parts list: a part the file gives no name; $n is its number.
+    static func scene3dPartN(_ n: String) -> String {
+        String(format: NSLocalizedString("mobile-scene3d-part-n", comment: ""), locale: locale, n)
+    }
     /// Both apps: the tab beside Contents in the pages sheet listing the document's notes (sticky notes, and highlights with a comment), and its heading.
     static var notes: String { NSLocalizedString("mobile-notes", comment: "") }
     /// Both apps, the reader's menu (a switch): notes' markers on the pages, on or off; highlights stay.
