@@ -402,14 +402,14 @@ impl Document {
         list
     }
 
-    /// Whether `page` has a media annotation. When its annotations were read already this is a
-    /// slice scan (no PDF reads); otherwise it reads the page's annotation list once, cached.
+    /// Whether `page` has a media annotation: the page's media read once, then answered from
+    /// that cache with no allocation (the viewer asks every frame). Not from `annots`, which
+    /// leaves media out by design: asked after the notes had read the page, that said no.
     pub fn has_media_on_page(&self, page: usize) -> bool {
-        let cached = self.inner.annots.lock().unwrap().get(&page).cloned();
-        match cached {
-            Some(list) => list.iter().any(|a| a.is_media()),
-            None => !self.media(page).is_empty(),
+        if let Some(entry) = self.inner.media.lock().unwrap().get(&page) {
+            return matches!(entry, MediaEntry::Some(_));
         }
+        !self.media(page).is_empty()
     }
 
     /// The standard security handler's `/P` bits, `None` when the file isn't encrypted.

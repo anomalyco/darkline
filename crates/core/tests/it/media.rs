@@ -91,6 +91,15 @@ fn screen_doc(bytes: &[u8], ct: &str) -> Document {
     doc_of(b, root)
 }
 
+/// The viewer reads a page's annotations for its notes before it asks about media; the
+/// annotation list leaves media out, and answering from it hid every clip on the page.
+#[test]
+fn media_is_found_after_the_annotations_were_read() {
+    let doc = screen_doc(MP4, "video/mp4");
+    assert!(doc.annots(0).iter().all(|a| !a.is_media()));
+    assert!(doc.has_media_on_page(0));
+}
+
 #[test]
 fn screen_rendition_is_listed_and_streams_zero_copy() {
     let doc = screen_doc(MP4, "video/mp4");
