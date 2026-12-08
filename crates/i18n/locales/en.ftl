@@ -546,6 +546,8 @@ colour-blue = Blue
 colour-purple = Purple
 colour-red = Red
 colour-black = Black
+# A rectangle's fill colour (with the six above): white, to cover what's under it.
+colour-white = White
 # Markup tool: highlight text, as with a highlighter pen.
 markup-highlight = Highlight
 # Markup tool: underline text.
@@ -556,6 +558,10 @@ markup-strike-through = Strike-through
 markup-note = Note
 # Markup tool: draws a rectangle.
 markup-rectangle = Rectangle
+# Draw's pill with Rectangle, and a picked rectangle's menu: the colour inside it (a noun).
+markup-fill = Fill
+# The first fill choice: no fill, the rectangle is its outline alone.
+markup-fill-none = None
 # Markup tool: draws an arrow.
 markup-arrow = Arrow
 # Markup tool: marks areas whose content is permanently removed (redaction).

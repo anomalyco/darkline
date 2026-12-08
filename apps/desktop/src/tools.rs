@@ -194,8 +194,8 @@ pub fn arrow_button(k: &Kit, key: &str, name: &str, open: bool, f: impl Fn(&mut 
     IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::tool_options(name)).expanded(open).on_press(f).build(k).key(key.to_string()).preserve_focus_on_press(true).w(18.0)
 }
 
-/// Highlight's and Draw's ▾ menus: the mark or the drawing tool, and the colour. Picking one
-/// turns the tool on with it.
+/// Highlight's and Draw's ▾ menus: the mark or the drawing tool, and the colour; with Rectangle,
+/// its fill too. Picking one turns the tool on with it.
 fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
     let key = format!("{id}-options");
     let open = s.custom.menu == Some(id);
@@ -241,6 +241,20 @@ fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
                 }
             }
         }));
+    }
+    if draw && mk.pen == Tool::Rect {
+        m = m.separator().group_label(t::markup_fill());
+        for f in std::iter::once(None).chain((0..markup::FILLS).map(Some)) {
+            let name = f.map_or(t::markup_fill_none(), markup::fill_name);
+            let swatch = markup::fill_swatch(f, 14.0, crate::chrome::kit(false));
+            m = m.item(MenuItem::new(name).lead(swatch).checked(f == mk.fill).on_select(move |s: &mut App| {
+                s.custom.menu = None;
+                s.edit.mk.fill = f;
+                if s.edit.mk.tool != Tool::Rect {
+                    markup::set_tool(s, Tool::Rect);
+                }
+            }));
+        }
     }
     m
 }

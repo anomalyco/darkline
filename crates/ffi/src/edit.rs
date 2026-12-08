@@ -1194,6 +1194,8 @@ pub unsafe extern "C" fn reader_edit_restyle_annot(edit: *mut ReaderEdit, page: 
             if keeps_width {
                 new.width = m.width;
             }
+            // The style carries no fill: a filled rectangle keeps its own.
+            new.fill_color = m.fill_color;
             s.apply(vec![Op::EditMarkup { page, annot: a.annot, markup: new, date: annots::stamp().1 }])
         })
     })

@@ -67,6 +67,9 @@ impl Tool {
 pub const COLORS: [(Msg, &str); 6] = [(msg::COLOUR_YELLOW, "solaris"), (msg::COLOUR_GREEN, "apple"), (msg::COLOUR_BLUE, "blue"), (msg::COLOUR_PURPLE, "lilac"), (msg::COLOUR_RED, "ember"), (msg::COLOUR_BLACK, "ink")];
 const YELLOW: usize = 0;
 const BLACK: usize = 5;
+/// A rectangle's fills after None (its outline alone): White, to cover what's under it, then the
+/// six as its lines take them; `fill` and `fill_name` index them.
+pub const FILLS: usize = COLORS.len() + 1;
 /// Ink, rectangles and arrows, in points.
 const WIDTH: f64 = 2.0;
 /// Highlights are the colour's step 9 at this opacity (as search hits); the rest step 11, opaque.
@@ -87,9 +90,12 @@ pub struct State {
     /// The colours in use (indices into the six): marks, notes and text boxes; and drawings.
     pub color: usize,
     pub ink: usize,
-    /// The picked annotation's colours, or the drawing pill's, are showing.
+    /// What a new rectangle is filled with (an index into the fills), none for its outline alone.
+    pub fill: Option<usize>,
+    /// The picked annotation's colours, or the drawing pill's, are showing; and its fills.
     color_open: bool,
     ink_open: bool,
+    fill_open: bool,
     /// What's being drawn: its page and its points (page space).
     drawing: Option<(usize, Vec<[f64; 2]>)>,
     /// The picked annotation: its page and object.
@@ -125,8 +131,10 @@ impl Default for State {
             pen: Tool::Ink,
             color: 0,
             ink: BLACK,
+            fill: None,
             color_open: false,
             ink_open: false,
+            fill_open: false,
             drawing: None,
             picked: None,
             moving: None,
@@ -153,6 +161,23 @@ pub fn color(i: usize, highlight: bool) -> Color {
 
 fn rgb(c: Color) -> [f64; 3] {
     [c.r as f64, c.g as f64, c.b as f64]
+}
+
+/// Fill `i`: White, then the six in their lines' step, so a colour is one colour inside and out.
+pub fn fill(i: usize) -> Color {
+    if i == 0 { Color::WHITE } else { color(i - 1, false) }
+}
+
+/// What a mark in `c` shows once written: `rgb` gives the file `c`'s linear components, which
+/// a reader takes as sRGB; so the shape being drawn shows what letting go leaves, no change of
+/// colour at the release.
+fn as_written(c: Color) -> Color {
+    let [r, g, b] = [c.r, c.g, c.b].map(rune::color::srgb_decode);
+    Color { r, g, b, a: c.a }
+}
+
+pub fn fill_name(i: usize) -> &'static str {
+    if i == 0 { t::colour_white() } else { COLORS[(i - 1) % COLORS.len()].0.text() }
 }
 
 pub static HIGHLIGHT: Icon = Icon { name: "markup-highlight", view: 16.0, body: r#"<path d="M9.5 2.5L13.5 6.5L8 12H4V8L9.5 2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M2.5 14H13.5" stroke="currentColor" stroke-linecap="round"/>"# };
@@ -194,7 +219,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
     super::stamping::reset(s);
     s.edit.mk.tool = t;
     s.edit.mk.picked = None;
-    (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.size_open) = (false, false, false);
+    (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
     if t.draws() {
         s.edit.mk.pen = t;
     }
@@ -219,7 +244,11 @@ fn markup(s: &App, shape: Shape) -> Markup {
     // Drawings, and text boxes (typed as a pen would write), take the drawing colour.
     let drawn = matches!(shape, Shape::Ink(_) | Shape::Square(_) | Shape::Arrow(..) | Shape::FreeText { .. });
     let i = if drawn { s.edit.mk.ink } else { s.edit.mk.color };
-    mark(shape, i)
+    let mut m = mark(shape, i);
+    if matches!(m.shape, Shape::Square(_)) {
+        m.fill_color = s.edit.mk.fill.map(|f| rgb(fill(f)));
+    }
+    m
 }
 
 /// A new text box's colour: the drawing colour (`markup`).
@@ -356,6 +385,32 @@ fn pick_color(s: &mut App, i: usize) {
     } else if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
         mark_selection(s, Tool::Highlight);
     }
+}
+
+/// A fill from Draw's pill or a picked rectangle's menu (none: its outline alone): the picked
+/// rectangle takes it, in one edit, and new ones after it.
+fn pick_fill(s: &mut App, f: Option<usize>) {
+    (s.edit.mk.fill, s.edit.mk.fill_open) = (f, false);
+    if let Some((page, a)) = picked_annot(s)
+        && let Some(m) = a.markup
+        && matches!(m.shape, Shape::Square(_))
+    {
+        let fill_color = f.map(|i| rgb(fill(i)));
+        if fill_color != m.fill_color {
+            super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { fill_color, ..m }, date: annots::stamp().1 });
+        }
+    }
+}
+
+/// The fill a picked rectangle shows (as near as the fills go), else new rectangles'.
+fn current_fill(s: &App) -> Option<usize> {
+    let Some(m) = picked_annot(s).and_then(|(_, a)| a.markup).filter(|m| matches!(m.shape, Shape::Square(_))) else { return s.edit.mk.fill };
+    let now = m.fill_color?;
+    let near = |i: usize| {
+        let c = rgb(fill(i));
+        (0..3).map(|j| (c[j] - now[j]).abs()).sum::<f64>()
+    };
+    (0..FILLS).min_by(|a, b| near(*a).total_cmp(&near(*b)))
 }
 
 fn delete_picked(s: &mut App) {
@@ -691,7 +746,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
                 Phase::Down => {
                     close_note(s);
                     s.edit.mk.picked = None;
-                    s.edit.mk.ink_open = false;
+                    (s.edit.mk.ink_open, s.edit.mk.fill_open) = (false, false);
                     s.edit.mk.drawing = Some((page, vec![pt]));
                 }
                 Phase::Move => {
@@ -852,7 +907,7 @@ pub fn nudgeable(s: &App) -> bool {
 /// The colours, the ink or the note editor is open (each a popover with its own Esc).
 pub fn popover_open(s: &App) -> bool {
     let mk = &s.edit.mk;
-    mk.color_open || mk.ink_open || mk.note_open || mk.size_open
+    mk.color_open || mk.ink_open || mk.fill_open || mk.note_open || mk.size_open
 }
 
 /// An annotation or an image is picked on the page.
@@ -937,6 +992,17 @@ fn colours(s: &App, k: &Kit, ink: bool) -> Popover {
     })
 }
 
+/// Draw's Fill over its pill, with Rectangle: none (the outline alone) or a colour inside.
+fn fills(s: &App, k: &Kit) -> Popover {
+    let now = s.edit.mk.fill;
+    let trigger = strip_button(k, None, t::markup_fill(), false)
+        .label_with(move |font, ink| row().gap(6.0).center_y().child(fill_swatch(now, 14.0, crate::chrome::kit(false))).child(text(t::markup_fill()).font(font).color(ink)))
+        .on_press(|s: &mut App| s.edit.mk.fill_open = !s.edit.mk.fill_open)
+        .build(k)
+        .key("pill-fills-button")
+        .preserve_focus_on_press(true);
+    Popover::new("pill-fills").label(t::markup_fill()).trigger(trigger).open(s.edit.mk.fill_open).placement(Placement::Top).on_close(|s: &mut App| s.edit.mk.fill_open = false)
+}
 
 /// The colours, the sizes or the menu of a text box being typed in are open (its field gives them
 /// the keys and stays).
@@ -1015,6 +1081,13 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
         rows = rows.item(Item::new("words", label).icon(&super::text_edit::ICON)).group();
     }
     rows = rows.item(Item::new("colours", t::colour()).swatch(color(now, light)).sub(swatches));
+    if matches!(m.shape, Shape::Square(_)) {
+        let now = current_fill(s);
+        // None's swatch is an empty ring (White's is filled), so the words line up.
+        let none = Row::Item(Item::new("fill-none", t::markup_fill_none()).swatch(Color::TRANSPARENT).checked(now.is_none()));
+        let fills = std::iter::once(none).chain((0..FILLS).map(|i| Row::Item(Item::new(format!("fill-{i}"), fill_name(i)).swatch(fill(i)).checked(now == Some(i))))).collect();
+        rows = rows.item(Item::new("fills", t::markup_fill()).swatch(now.map_or(Color::TRANSPARENT, fill)).sub(fills));
+    }
     if let Some(size) = text_box {
         let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked(*v == size))).collect();
         rows = rows.item(Item::new("sizes", t::markup_text_size()).sub(presets));
@@ -1023,6 +1096,12 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     crate::own_menu::open(s, t::colour(), rows, at, |s, picked, _| match picked {
         "words" => open_note(s),
         "delete" => delete_picked(s),
+        "fill-none" => pick_fill(s, None),
+        c if c.starts_with("fill-") => {
+            if let Ok(i) = c["fill-".len()..].parse::<usize>() {
+                pick_fill(s, Some(i));
+            }
+        }
         c if c.starts_with("colour-") => {
             if let Ok(i) = c["colour-".len()..].parse::<usize>() {
                 pick_color(s, i);
@@ -1101,17 +1180,24 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     };
     let done = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(k).key("pill-done").preserve_focus_on_press(true);
     let items = if mk.tool.draws() {
-        vec![
+        let mut items = vec![
             tool_b(Tool::Ink, &INK, t::pen()),
             tool_b(Tool::Rect, &RECT, t::markup_rectangle()),
             tool_b(Tool::Arrow, &ic::ARROW_UP_RIGHT, t::markup_arrow()),
             strip_rule(k),
             colours(s, k, true).build(k, &mut Vec::new()),
+        ];
+        // Only a rectangle is filled: its Fill shows with it.
+        if mk.tool == Tool::Rect {
+            items.push(fills(s, k).build(k, &mut Vec::new()));
+        }
+        items.extend([
             strip_rule(k),
             strip_button(k, Some(&UNDO), t::undo(), false).shortcut(crate::keymap::label("undo")).on_press(super::undo).build(k).key("pill-undo").preserve_focus_on_press(true),
             el().w(4.0),
             done,
-        ]
+        ]);
+        items
     } else {
         let redact = mk.tool == Tool::Redact;
         let controls = super::redact::controls(s, k, redact)?;
@@ -1122,6 +1208,18 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
 
 pub fn swatch(c: Color, size: f32, k: &Kit) -> El {
     el().size(size, size).radius(size / 2.0).fill(c).border(1.0, k.c.border_base)
+}
+
+/// Fill `f`'s swatch; none's is an empty one struck through (White's is empty too).
+pub fn fill_swatch(f: Option<usize>, size: f32, k: &Kit) -> El {
+    match f {
+        Some(i) => swatch(fill(i), size, k),
+        None => {
+            let (a, b) = (size * 0.22, size * 0.78);
+            let slash = Drawn::new().line([a, b], [b, a], 1.25, LineCap::Round, k.c.text_faint);
+            swatch(Color::TRANSPARENT, size, k).child(canvas(slash).absolute(0.0, 0.0).size(size, size))
+        }
+    }
 }
 
 /// The colours, the note editor and the forms' and signatures' layers, in the window's layer.
@@ -1149,6 +1247,17 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             })
         }));
         let _ = colours(s, k, ink).padding(8.0).child(swatches).build(k, layer);
+    }
+    if mk.fill_open {
+        let at = mk.fill;
+        // As the colours: a roving group, the current one focused first.
+        let swatches = row().gap(6.0).focus_group().children(std::iter::once(None).chain((0..FILLS).map(Some)).map(|f| {
+            let (name, on) = (f.map_or(t::markup_fill_none(), fill_name), f == at);
+            let ring = if on { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
+            let e = el().key(f.map_or("fill-none".to_string(), |i| format!("fill-{i}"))).role("button").label(name).help(name).focusable(true).press_on_return().focus_selected(on);
+            if on { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(fill_swatch(f, 18.0, k)).on_press(move |s: &mut App| pick_fill(s, f))
+        }));
+        let _ = fills(s, k).padding(8.0).child(swatches).build(k, layer);
     }
     if mk.note_open {
         let field = text_input(&mk.note, k.ty.ui)
@@ -1216,13 +1325,19 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     if let Some((p, pts)) = &mk.drawing
         && *p == i
     {
-        let c = color(mk.ink, false);
+        let c = as_written(color(mk.ink, false));
         let zp = |q: &[f64; 2]| [q[0] as f32 * z, q[1] as f32 * z];
         let lw = WIDTH as f32 * z;
         let (a, b) = (zp(&pts[0]), zp(pts.last().unwrap_or(&pts[0])));
         let shape = match mk.tool {
             Tool::Ink => Drawn::new().stroke(pts.iter().map(zp).collect::<Vec<_>>(), lw, c),
-            Tool::Rect => Drawn::new().stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], lw, c),
+            Tool::Rect => {
+                let d = match mk.fill {
+                    Some(f) => Drawn::new().rect([a[0].min(b[0]), a[1].min(b[1]), (b[0] - a[0]).abs(), (b[1] - a[1]).abs()], as_written(fill(f))),
+                    None => Drawn::new(),
+                };
+                d.stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], lw, c)
+            }
             Tool::Redact => Drawn::new().stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], 1.5, crate::chrome::kit(false).c.border_strong),
             _ => {
                 let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
