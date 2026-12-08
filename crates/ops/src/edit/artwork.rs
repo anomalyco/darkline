@@ -66,7 +66,7 @@ fn form(d: &mut EditDoc, bbox: [f64; 4], content: &[u8], resources: Dict) -> Ref
     dict.set("BBox", super::rect_obj(bbox));
     dict.set("Resources", Obj::Dict(resources));
     dict.set("Filter", Obj::name(b"FlateDecode"));
-    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(content, 6)) })))
+    d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(content, 6).into()) })))
 }
 
 /// Draw `form` (whose content fills `bbox` in its own space) into page-space `rect`, turned,
