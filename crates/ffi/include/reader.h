@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 45
+#define READER_ABI_VERSION 46
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -1251,6 +1251,11 @@ typedef struct ReaderStamps ReaderStamps;
  * A string a call made (a selection's text). Opaque.
  */
 typedef struct ReaderString ReaderString;
+
+/**
+ * One window's tabs. Opaque.
+ */
+typedef struct ReaderTabs ReaderTabs;
 
 /**
  * A page's text. Opaque.
@@ -4765,6 +4770,31 @@ enum ReaderStatus reader_ocr_check_model(size_t index, const char *path);
  * READER_STATUS_INVALID_ARGUMENT naming the first missing or wrong one.
  */
 enum ReaderStatus reader_ocr_set_models(const char *dir);
+
+/**
+ * A window's tabs from the `len` bytes of saved JSON at `saved` (reader_tabs_saved's), or none
+ * (null or empty): an empty strip. Saved JSON that doesn't read also starts empty, and says so
+ * on stderr: a launch never fails over a lost tab list. Free it with reader_tabs_free.
+ */
+enum ReaderStatus reader_tabs_new(const uint8_t *saved, size_t len, struct ReaderTabs **out_tabs);
+
+/**
+ * Step the tabs by one event, `len` bytes of JSON (`{"type": "open", ...}`); `out_json` gets
+ * `{"effects": [...], "view": {...} | null}` to free with reader_string_free. An event that
+ * doesn't read is READER_STATUS_INVALID_ARGUMENT and changes nothing.
+ */
+enum ReaderStatus reader_tabs_step(struct ReaderTabs *tabs,
+                                   const uint8_t *event,
+                                   size_t len,
+                                   struct ReaderString **out_json);
+
+/**
+ * The tabs as JSON to persist (iOS SceneStorage, Android preferences) and hand back to
+ * reader_tabs_new; free with reader_string_free. Ask for it after a `persist` effect.
+ */
+enum ReaderStatus reader_tabs_saved(const struct ReaderTabs *tabs, struct ReaderString **out_json);
+
+void reader_tabs_free(struct ReaderTabs *tabs);
 
 #ifdef __cplusplus
 }  // extern "C"

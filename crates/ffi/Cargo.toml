@@ -18,7 +18,7 @@ doctest = false
 jni = ["dep:jni-sys"]
 
 [dependencies]
-reader-core = { path = "../core" }
+reader-core = { path = "../core", features = ["serde"] }
 # Editing (src/edit.rs): the desktop's operations, journal and saves.
 reader-ops = { path = "../ops" }
 # 3D scenes, the viewer and the software rasteriser (src/model3d.rs).

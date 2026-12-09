@@ -22,12 +22,14 @@ mod memory;
 mod model3d;
 mod presentation;
 mod scan;
+mod tabs;
 pub use edit::*;
 pub use layers::*;
 pub use media::*;
 pub use model3d::*;
 pub use presentation::*;
 pub use scan::*;
+pub use tabs::*;
 
 use reader_core::{CancelToken, Document, ErrorKind, Granularity, OutlineItem, PixelRect, Point, Query, RenderRequest, SearchOptions, Selection, TextPos};
 use std::cell::RefCell;
@@ -37,7 +39,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 45;
+pub const READER_ABI_VERSION: u32 = 46;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
