@@ -3964,6 +3964,7 @@ dependencies = [
  "reader-js",
  "reader-log",
  "reader-mcp",
+ "reader-ocr",
  "reader-ops",
  "reader-render-3d",
  "reader-render-gpu",

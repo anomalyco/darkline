@@ -141,8 +141,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Graphics_Printing", "Graphics_Printing_OptionDetails", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging", "Win32_Graphics_Printing", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_Packaging_Opc", "Win32_Storage_Xps_Printing", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_WinRT_Printing", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
 # Whether the app is the default PDF reader (src/default_app.rs) is in the registry; text
-# recognition's models (src/ocr_models.rs) are checked against their SHA-256.
+# recognition's models (src/ocr_models.rs) are checked against their SHA-256, and go where
+# reader-ocr reads them (`default_models_dir`).
 windows-registry = "0.6"
+reader-ocr = { path = "../../crates/ocr" }
 sha2 = "0.11"
 windows-future = "0.3"
 # The DXC the app carries (src/portable.rs), as the setup carries its payload (apps/setup).

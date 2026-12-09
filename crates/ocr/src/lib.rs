@@ -33,6 +33,7 @@ pub mod vision;
 #[cfg(all(feature = "windows", windows))]
 pub mod windows;
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -170,12 +171,26 @@ fn wants_cjk(langs: &[String]) -> bool {
 /// Where model files live by default: `$READER_OCR_MODELS`, else
 /// `~/.cache/reader-ocr/models`. Apps should pass their own bundle path.
 pub fn default_models_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("READER_OCR_MODELS") {
+    models_dir_from(
+        std::env::var_os("READER_OCR_MODELS").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+        std::env::var_os("USERPROFILE").as_deref(),
+    )
+}
+
+/// The rule [`default_models_dir`] applies, as a function of the variables, so a test can check
+/// it without setting process-wide ones. Windows' profile folder is `USERPROFILE`; a shell
+/// (MSYS, Cygwin, an IDE, WSL's interop) may set `HOME` to another folder, and the app that
+/// fetches the models and the recogniser that reads them must agree on one.
+fn models_dir_from(override_dir: Option<&OsStr>, home: Option<&OsStr>, userprofile: Option<&OsStr>) -> PathBuf {
+    if let Some(p) = override_dir {
         return PathBuf::from(p);
     }
-    // Windows has no HOME: the profile folder.
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join(".cache/reader-ocr/models")
+    #[cfg(windows)]
+    let home = userprofile.or(home);
+    #[cfg(not(windows))]
+    let home = home.or(userprofile);
+    home.map_or_else(|| PathBuf::from("."), PathBuf::from).join(".cache/reader-ocr/models")
 }
 
 /// The OCR front end: a list of engines in order of preference, plus the
@@ -362,5 +377,33 @@ impl TextLayer {
         self.space = Space::Page;
         self.transform = Some(t);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::models_dir_from;
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    /// The models go where reader-ocr reads them: `$READER_OCR_MODELS` first, then the profile
+    /// folder (`USERPROFILE` on Windows, `HOME` elsewhere), the same function the app's
+    /// downloader calls. A shell's `HOME` differs from `USERPROFILE` on Windows (the bug: the app
+    /// downloaded into one and the recogniser looked in the other, so it found no models).
+    #[test]
+    fn models_dir_precedence_matches_the_recogniser() {
+        let home = OsStr::new("/home/person");
+        let profile = OsStr::new("/profile/person");
+        let tail = PathBuf::from(".cache/reader-ocr/models");
+        assert_eq!(models_dir_from(Some(OsStr::new("/models")), Some(home), Some(profile)), PathBuf::from("/models"));
+        #[cfg(windows)]
+        assert_eq!(models_dir_from(None, Some(home), Some(profile)), PathBuf::from(profile).join(&tail));
+        #[cfg(not(windows))]
+        assert_eq!(models_dir_from(None, Some(home), Some(profile)), PathBuf::from(home).join(&tail));
+        // The other is the fallback when the platform's own isn't set.
+        #[cfg(windows)]
+        assert_eq!(models_dir_from(None, Some(home), None), PathBuf::from(home).join(&tail));
+        #[cfg(not(windows))]
+        assert_eq!(models_dir_from(None, None, Some(profile)), PathBuf::from(profile).join(&tail));
     }
 }

@@ -7,8 +7,8 @@ license.workspace = true
 description = "Text recognition for image content in PDFs: words with quads, confidences and reading order."
 
 [lib]
-# No unit tests or doctests (rustdoc costs a second a crate in cargo test).
-test = false
+# No doctests (rustdoc costs a second a crate in cargo test); the one unit test is the Windows
+# models folder's precedence (src/lib.rs).
 doctest = false
 
 [features]

@@ -61,12 +61,10 @@ fn beside_app() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("ocr-models"))
 }
 
-/// reader-ocr's own folder (`reader_ocr::default_models_dir`).
+/// reader-ocr's own folder. Asked of reader-ocr itself, so the app's download and the
+/// recogniser's lookup can never disagree on it.
 fn own_folder() -> PathBuf {
-    if let Some(p) = std::env::var_os("READER_OCR_MODELS") {
-        return PathBuf::from(p);
-    }
-    std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("."), PathBuf::from).join(".cache/reader-ocr/models")
+    reader_ocr::default_models_dir()
 }
 
 fn here(dir: &Path) -> bool {
@@ -95,7 +93,7 @@ pub fn start() {
         *s = Some(Status::Downloading(0));
     }
     tell();
-    std::thread::Builder::new()
+    let worker = std::thread::Builder::new()
         .name("ocr-models".into())
         .spawn(|| {
             let t = rune::time::now();
@@ -113,8 +111,14 @@ pub fn start() {
             }
             crate::ocr::notify_models_changed();
             tell();
-        })
-        .ok();
+        });
+    if let Err(e) = worker {
+        // Nothing will report back: say why rather than leave Settings on 0% for good, so it
+        // offers the retry.
+        tracing::warn!("couldn't start fetching text recognition's models: {e}");
+        *STATUS.lock().unwrap() = Some(Status::Failed(e.to_string()));
+        tell();
+    }
 }
 
 /// Where the models go: beside the app when it can write there.
