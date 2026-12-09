@@ -30,6 +30,9 @@ final class Tabs {
         case answer(Choice)
         case saved(UInt64, ok: Bool)
         case move(UInt64, to: Int)
+        /// The tab and its live session move to another window (Move to New Window): nothing is
+        /// released; the other window opens it with its camera, then `.edited`.
+        case detach(UInt64)
         /// The tab's document moved to another reference (Rename, Save As).
         case renamed(UInt64, doc: String, title: String)
         case reopen
@@ -65,6 +68,7 @@ final class Tabs {
             case let .answer(choice): try type("answer"); try c.encode(choice, forKey: .choice)
             case let .saved(id, ok): try type("saved", id); try c.encode(ok, forKey: .ok)
             case let .move(id, to): try type("move", id); try c.encode(max(to, 0), forKey: .to)
+            case let .detach(id): try type("detach", id)
             case let .renamed(id, doc, title):
                 try type("renamed", id)
                 try c.encode(doc, forKey: .doc)

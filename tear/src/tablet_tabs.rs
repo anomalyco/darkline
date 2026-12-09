@@ -8,7 +8,9 @@
 //! unasked or lost but by Don't Save or Discard, and what plays and what's muted. Another app
 //! changes, moves or deletes files under unsaved edits, and the person renames documents: the
 //! edits come back onto the bytes they were made on, the changed file is written only by Replace,
-//! a copy leaves it as it was, and a tab with journaled edits is never dropped as gone.
+//! a copy leaves it as it was, and a tab with journaled edits is never dropped as gone. A tab moves
+//! to a second window and back (Move to New Window) with its live session: nothing is released,
+//! discarded or paused on the way, and the other window shows it with its edits.
 
 use reader::{READER_FIT_CHANGED, READER_FIT_MISSING, READER_FIT_SAME, READER_MARKUP_SQUARE, ReaderDocument, ReaderEdit, ReaderEditState, ReaderMarkupStyle, ReaderPageAnnot, ReaderSaveReport, ReaderStatus, ReaderTabs};
 use reader_core::tabs::{Camera, Choice as Answer, Effect, Event};
@@ -97,6 +99,10 @@ pub enum Action {
     /// The shown tab's document changed or went under its edits, and the person answers:
     /// 0 Save as a Copy, 1 Replace, 2 Discard (changed); 3 Save As (gone).
     Resolve { doc: usize, choice: u8 },
+    /// Move to New Window: the tab and its live session go to the second window.
+    Detach { id: u64 },
+    /// And back: a tab of the second window moves to the first.
+    Return { id: u64 },
 }
 
 fn camera_of(page: u32, offset: u8, zoom: u8) -> Camera {
@@ -115,8 +121,40 @@ pub struct TabM {
     muted: bool,
 }
 
+/// The second window's tabs, while the first's are in place (\`State::swap\`).
+#[derive(Default, Serialize)]
+pub struct Win {
+    tabs: Vec<TabM>,
+    active: Option<u64>,
+    closed: Vec<(TabM, usize)>,
+    asking: VecDeque<u64>,
+    next_id: u64,
+    home: bool,
+}
+
+/// One window's tabs as the checks read them.
+struct WinView<'a> {
+    tabs: &'a [TabM],
+    active: Option<u64>,
+    closed: &'a [(TabM, usize)],
+    asking: &'a VecDeque<u64>,
+    home: bool,
+}
+
+impl WinView<'_> {
+    fn index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn visible(&self) -> Option<u64> {
+        if self.home { None } else { self.active.and_then(|a| self.index(a)).filter(|&i| self.tabs[i].loaded).map(|i| self.tabs[i].id) }
+    }
+}
+
 #[derive(Default, Serialize)]
 pub struct State {
+    /// The second window; the first's are the fields below it.
+    other: Win,
     tabs: Vec<TabM>,
     active: Option<u64>,
     closed: Vec<(TabM, usize)>,
@@ -141,6 +179,26 @@ pub struct State {
 }
 
 impl State {
+    /// Puts the other window's tabs in place, so every rule here applies to it as to the first.
+    fn swap(&mut self) {
+        let o = &mut self.other;
+        std::mem::swap(&mut self.tabs, &mut o.tabs);
+        std::mem::swap(&mut self.active, &mut o.active);
+        std::mem::swap(&mut self.closed, &mut o.closed);
+        std::mem::swap(&mut self.asking, &mut o.asking);
+        std::mem::swap(&mut self.next_id, &mut o.next_id);
+        std::mem::swap(&mut self.home, &mut o.home);
+    }
+
+    fn view(&self) -> WinView<'_> {
+        WinView { tabs: &self.tabs, active: self.active, closed: &self.closed, asking: &self.asking, home: self.home }
+    }
+
+    fn other_view(&self) -> WinView<'_> {
+        let o = &self.other;
+        WinView { tabs: &o.tabs, active: o.active, closed: &o.closed, asking: &o.asking, home: o.home }
+    }
+
     fn index(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
     }
@@ -199,8 +257,14 @@ impl State {
     }
 
     fn remove(&mut self, i: usize) -> TabM {
-        let mut t = self.tabs.remove(i);
+        let mut t = self.take(i);
         (t.loaded, t.playing, t.muted) = (false, false, false);
+        t
+    }
+
+    /// Takes tab \`i\` out of the strip as it is; the active tab hands over to its neighbour.
+    fn take(&mut self, i: usize) -> TabM {
+        let t = self.tabs.remove(i);
         self.asking.retain(|&a| a != t.id);
         if self.active == Some(t.id) {
             self.active = None;
@@ -248,16 +312,42 @@ impl State {
     }
 
     fn open(&mut self, doc: usize) {
+        self.open_at(doc, Camera::default());
+    }
+
+    fn open_at(&mut self, doc: usize, camera: Camera) -> u64 {
         self.home = false;
         if let Some(id) = self.tabs.iter().find(|t| t.doc == doc).map(|t| t.id) {
             self.show(id);
-            return;
+            return id;
         }
         let id = self.next_id;
         self.next_id += 1;
         let at = self.active_index().map_or(self.tabs.len(), |i| i + 1);
-        self.tabs.insert(at, TabM { id, doc, camera: Camera::default(), edited: false, loaded: false, playing: false, muted: false });
+        self.tabs.insert(at, TabM { id, doc, camera, edited: false, loaded: false, playing: false, muted: false });
         self.show(id);
+        id
+    }
+
+    /// Move to New Window: the tab leaves as it is, and the other window opens it at its camera
+    /// with its dot, mute and clip.
+    fn detach(&mut self, id: u64) {
+        let Some(i) = self.index(id) else { return };
+        let asked = self.asking.front() == Some(&id);
+        let t = self.take(i);
+        if asked {
+            self.ask_next();
+        }
+        self.swap();
+        let to = self.open_at(t.doc, t.camera);
+        if t.playing {
+            self.tabs.iter_mut().for_each(|x| x.playing = false);
+        }
+        if let Some(j) = self.index(to) {
+            let n = &mut self.tabs[j];
+            (n.edited, n.muted, n.playing) = (t.edited, t.muted, t.playing && n.loaded);
+        }
+        self.swap();
     }
 
     fn start(&mut self) {
@@ -329,14 +419,43 @@ pub struct Tablet {
     /// Files no one may write any more (a changed file saved as a copy, a file moved away), with
     /// their hashes.
     kept: Vec<(PathBuf, u64)>,
+    /// The second window.
+    other: WinHost,
+    /// A tab on its way to the other window: an effect for it in the window it leaves is a
+    /// failure (nothing is released, discarded, paused or hidden).
+    leaving: Option<u64>,
+    /// Its live session and player, for the other window's load to take over.
+    handoff: Option<(String, Session, Player)>,
     /// Sessions a kill left behind: never touched again, ended only when the trial closes (a
     /// dead process's files close with it; here they'd run the host out of descriptors).
     dead: Vec<Session>,
 }
 
+/// The second window's tabs and what the app holds for them, while the first's are in place
+/// (\`Tablet::swap\`).
+pub struct WinHost {
+    tabs: *mut ReaderTabs,
+    sessions: BTreeMap<u64, Session>,
+    cameras: BTreeMap<u64, Camera>,
+    players: BTreeMap<u64, Player>,
+    shown: Option<u64>,
+    prompt: Option<u64>,
+    strip: Option<Value>,
+    persisted: Option<Vec<u8>>,
+    failed: BTreeSet<u64>,
+}
+
 // SAFETY: the handles are used from one thread at a time (tear calls hooks in turn), which the
 // interface allows.
 unsafe impl Send for Tablet {}
+
+fn effect_id(e: &Effect) -> Option<u64> {
+    match e {
+        Effect::Load { id, .. } | Effect::Show { id } | Effect::Hide { id } | Effect::Ask { id } | Effect::Save { id } | Effect::Discard { id } => Some(*id),
+        Effect::Release { id } | Effect::Pause { id } | Effect::Mute { id, .. } | Effect::Trim { id } => Some(*id),
+        Effect::Persist => None,
+    }
+}
 
 fn status(name: &str, s: ReaderStatus) -> Result<(), Failure> {
     if s == ReaderStatus::Ok {
@@ -376,6 +495,88 @@ fn squares(list: &[ReaderPageAnnot]) -> u32 {
 }
 
 impl Tablet {
+    /// Puts the other window in place: its handle, sessions, players, what it shows.
+    fn swap(&mut self) {
+        let o = &mut self.other;
+        std::mem::swap(&mut self.tabs, &mut o.tabs);
+        std::mem::swap(&mut self.sessions, &mut o.sessions);
+        std::mem::swap(&mut self.cameras, &mut o.cameras);
+        std::mem::swap(&mut self.players, &mut o.players);
+        std::mem::swap(&mut self.shown, &mut o.shown);
+        std::mem::swap(&mut self.prompt, &mut o.prompt);
+        std::mem::swap(&mut self.strip, &mut o.strip);
+        std::mem::swap(&mut self.persisted, &mut o.persisted);
+        std::mem::swap(&mut self.failed, &mut o.failed);
+    }
+
+    fn saved(&self) -> Result<Value, Failure> {
+        let mut out = ptr::null_mut();
+        status("tabs-saved", unsafe { reader::reader_tabs_saved(self.tabs, &mut out) })?;
+        common::ok("saved-json", serde_json::from_slice(&take(out)))
+    }
+
+    /// The process died: this window comes back from what it persisted, its sessions left as
+    /// they were.
+    fn restart(&mut self) -> Result<(), Failure> {
+        let dead = std::mem::take(&mut self.sessions);
+        self.dead.extend(dead.into_values());
+        self.cameras.clear();
+        self.players.clear();
+        self.failed.clear();
+        (self.shown, self.prompt, self.strip) = (None, None, None);
+        self.tabs = new_tabs(self.persisted.as_deref())?;
+        self.send(Event::Start)
+    }
+
+    /// Move to New Window, as the iPad does it: this window lets the tab go (Detach), the other
+    /// opens it at its camera, the live session handed over rather than opened again, then is
+    /// told its dot, mute and clip.
+    fn detach(&mut self, id: u64) -> Result<(), Failure> {
+        let saved = self.saved()?;
+        let Some(t) = saved["tabs"].as_array().into_iter().flatten().find(|t| t["id"].as_u64() == Some(id)).cloned() else {
+            return self.send(Event::Detach { id });
+        };
+        let doc = t["doc"].as_str().unwrap_or_default().to_string();
+        let (d, name) = doc_of(&doc)?;
+        let camera: Camera = common::ok("camera-json", serde_json::from_value(t["camera"].clone()))?;
+        let edited = t["edited"] == true;
+        let strip_muted = self.strip.as_ref().and_then(|v| v["tabs"].as_array()).into_iter().flatten().any(|x| x["id"].as_u64() == Some(id) && x["audio"] == "muted");
+        let session = self.sessions.remove(&id);
+        let player = self.players.remove(&id).unwrap_or(Player { playing: false, muted: strip_muted });
+        self.cameras.remove(&id);
+        if self.shown == Some(id) {
+            self.shown = None;
+        }
+        if self.prompt == Some(id) {
+            self.prompt = None;
+        }
+        self.leaving = Some(id);
+        let left = self.send(Event::Detach { id });
+        self.leaving = None;
+        left?;
+        self.swap();
+        self.handoff = session.map(|s| (doc.clone(), s, player));
+        let arrived = (|| {
+            self.send(Event::Open { doc, title: title(d, name), camera: Some(camera) })?;
+            if self.handoff.is_some() {
+                return Err(Failure::assert("detach-handed-over", "the other window didn't load the tab"));
+            }
+            let to = self.shown.ok_or_else(|| Failure::assert("detach-shown", "the other window doesn't show the tab"))?;
+            if edited {
+                self.send(Event::Edited { id: to, edited: true })?;
+            }
+            if player.muted {
+                self.send(Event::Mute { id: to, muted: true })?;
+            }
+            if player.playing {
+                self.send(Event::Playing { id: to, playing: true })?;
+            }
+            Ok(())
+        })();
+        self.swap();
+        arrived
+    }
+
     fn path(&self, doc: usize) -> PathBuf {
         self.file(doc, self.names[doc])
     }
@@ -447,6 +648,9 @@ impl Tablet {
     }
 
     fn execute(&mut self, e: Effect, queue: &mut VecDeque<Event>) -> Result<(), Failure> {
+        if self.leaving.is_some() && effect_id(&e) == self.leaving {
+            return Err(Failure::assert("detach-keeps-tab", format!("{e:?} for the tab moving to the other window")));
+        }
         match &e {
             Effect::Release { id } if self.failed.remove(id) => return Ok(()),
             Effect::Show { id } | Effect::Hide { id } | Effect::Mute { id, .. } | Effect::Trim { id } | Effect::Ask { id } if self.failed.contains(id) => return Ok(()),
@@ -456,6 +660,15 @@ impl Tablet {
             Effect::Load { id, doc, camera } => {
                 if self.sessions.contains_key(&id) {
                     return Err(Failure::assert("load-once", format!("tab {id} loaded twice")));
+                }
+                // A tab from the other window: its live session, as it was, no journal to recover.
+                if self.handoff.as_ref().is_some_and(|h| h.0 == doc) {
+                    let (_, session, player) = self.handoff.take().unwrap_or_else(|| unreachable!());
+                    self.sessions.insert(id, session);
+                    self.cameras.insert(id, camera);
+                    self.players.insert(id, player);
+                    queue.push_back(Event::Loaded { id });
+                    return Ok(());
                 }
                 let (d, name) = doc_of(&doc)?;
                 // Same or changed: the file, the edits recovered onto the bytes they were made
@@ -669,14 +882,53 @@ pub struct Live {
     player: Player,
 }
 
-/// The app as a person would see it.
+/// The app as a person would see it: both windows.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Shown {
+    first: ShownWin,
+    second: ShownWin,
+}
+
+/// A window as a person would see it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShownWin {
     strip: Option<Value>,
     saved: Value,
     shown: Option<u64>,
     prompt: Option<u64>,
     live: BTreeMap<u64, Live>,
+}
+
+/// One window as the app shows it: its saved list, strip, shown tab and prompt, and each loaded
+/// tab's session, camera and player.
+fn shown_win(
+    tabs: *mut ReaderTabs,
+    sessions: &BTreeMap<u64, Session>,
+    cameras: &BTreeMap<u64, Camera>,
+    players: &BTreeMap<u64, Player>,
+    strip: &Option<Value>,
+    shown: Option<u64>,
+    prompt: Option<u64>,
+) -> Result<ShownWin, Failure> {
+    let mut out = ptr::null_mut();
+    status("tabs-saved", unsafe { reader::reader_tabs_saved(tabs, &mut out) })?;
+    let saved: Value = common::ok("saved-json", serde_json::from_slice(&take(out)))?;
+    let mut live = BTreeMap::new();
+    for (&id, s) in sessions {
+        let mut st = ReaderEditState::default();
+        status("edit-state", unsafe { reader::reader_edit_state(s.edit, &mut st) })?;
+        let mut a = ptr::null_mut();
+        status("edit-annots", unsafe { reader::reader_edit_annots(s.edit, 0, &mut a) })?;
+        let mut n = 0;
+        let items = unsafe { reader::reader_annots_items(a, &mut n) };
+        let sq = if items.is_null() { 0 } else { unsafe { std::slice::from_raw_parts(items, n) }.iter().filter(|i| i.kind == READER_MARKUP_SQUARE).count() as u32 };
+        unsafe { reader::reader_annots_free(a) };
+        let camera = cameras.get(&id).copied().unwrap_or_default();
+        let player = players.get(&id).copied().unwrap_or_default();
+        let fit = unsafe { reader::reader_edit_fit(s.edit) };
+        live.insert(id, Live { doc: s.r.clone(), camera, squares: sq, unsaved: st.unsaved == 1, journaled: st.journaled == 1, fit, player });
+    }
+    Ok(ShownWin { strip: strip.clone(), saved, shown, prompt, live })
 }
 
 pub struct TabletHost;
@@ -711,6 +963,9 @@ impl Host for TabletHost {
             counted: [(0, 0); DOCS],
             names: [0; DOCS],
             dead: Vec::new(),
+            other: WinHost { tabs: new_tabs(None)?, sessions: BTreeMap::new(), cameras: BTreeMap::new(), players: BTreeMap::new(), shown: None, prompt: None, strip: None, persisted: None, failed: BTreeSet::new() },
+            leaving: None,
+            handoff: None,
             failed: BTreeSet::new(),
             kept: Vec::new(),
             externals: 0,
@@ -720,7 +975,18 @@ impl Host for TabletHost {
     fn act(&self, app: &mut Tablet, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
         let shown = app.shown;
         match action {
-            Action::Open { doc } => app.send(Event::Open { doc: doc_ref(doc, app.names[doc]), title: title(doc, app.names[doc]), camera: None })?,
+            Action::Open { doc } => {
+                // A document open in the other window is brought forward there, not opened twice.
+                let there = app.other.sessions.values().any(|s| s.d == doc) || {
+                    app.swap();
+                    let saved = app.saved();
+                    app.swap();
+                    saved?["tabs"].as_array().into_iter().flatten().any(|t| t["doc"].as_str().and_then(|r| doc_of(r).ok()).is_some_and(|(d, _)| d == doc))
+                };
+                if !there {
+                    app.send(Event::Open { doc: doc_ref(doc, app.names[doc]), title: title(doc, app.names[doc]), camera: None })?;
+                }
+            }
             Action::Select { id } => app.send(Event::Select { id })?,
             Action::Step { by } => app.send(Event::Step { by })?,
             Action::Nth { n } => app.send(Event::Nth { n })?,
@@ -767,8 +1033,22 @@ impl Host for TabletHost {
                     app.send(Event::Mute { id, muted })?;
                 }
             }
-            Action::Background => app.send(Event::Background)?,
-            Action::Memory => app.send(Event::Memory)?,
+            // The app's, so every window's.
+            Action::Background | Action::Memory => {
+                let e = if matches!(action, Action::Background) { Event::Background } else { Event::Memory };
+                app.send(e.clone())?;
+                app.swap();
+                let other = app.send(e);
+                app.swap();
+                other?;
+            }
+            Action::Detach { id } => app.detach(id)?,
+            Action::Return { id } => {
+                app.swap();
+                let r = app.detach(id);
+                app.swap();
+                r?;
+            }
             Action::Leave => {
                 if app.bug {
                     app.save_all();
@@ -779,14 +1059,12 @@ impl Host for TabletHost {
             Action::Back => app.send(Event::Start)?,
             Action::Kill => {
                 // Nothing ends: the sessions, documents and players are left as a dead process
-                // leaves them, and only what was persisted comes back.
-                let dead = std::mem::take(&mut app.sessions);
-                app.dead.extend(dead.into_values());
-                app.cameras.clear();
-                app.players.clear();
-                (app.shown, app.prompt, app.strip) = (None, None, None);
-                app.tabs = new_tabs(app.persisted.as_deref())?;
-                app.send(Event::Start)?;
+                // leaves them, and only what each window persisted comes back.
+                app.restart()?;
+                app.swap();
+                let other = app.restart();
+                app.swap();
+                other?;
             }
             Action::CloseWindow => {
                 let docs = app.window_docs()?;
@@ -886,38 +1164,28 @@ impl Host for TabletHost {
     }
 
     fn observe(&self, app: &Tablet, _ctx: &HostCtx) -> Option<Result<Shown, String>> {
+        let o = &app.other;
         let shown = (|| {
-            let mut out = ptr::null_mut();
-            status("tabs-saved", unsafe { reader::reader_tabs_saved(app.tabs, &mut out) })?;
-            let saved: Value = common::ok("saved-json", serde_json::from_slice(&take(out)))?;
-            let mut live = BTreeMap::new();
-            for (&id, s) in &app.sessions {
-                let mut st = ReaderEditState::default();
-                status("edit-state", unsafe { reader::reader_edit_state(s.edit, &mut st) })?;
-                let mut a = ptr::null_mut();
-                status("edit-annots", unsafe { reader::reader_edit_annots(s.edit, 0, &mut a) })?;
-                let mut n = 0;
-                let items = unsafe { reader::reader_annots_items(a, &mut n) };
-                let sq = if items.is_null() { 0 } else { unsafe { std::slice::from_raw_parts(items, n) }.iter().filter(|i| i.kind == READER_MARKUP_SQUARE).count() as u32 };
-                unsafe { reader::reader_annots_free(a) };
-                let camera = app.cameras.get(&id).copied().unwrap_or_default();
-                let player = app.players.get(&id).copied().unwrap_or_default();
-                let fit = unsafe { reader::reader_edit_fit(s.edit) };
-                live.insert(id, Live { doc: s.r.clone(), camera, squares: sq, unsaved: st.unsaved == 1, journaled: st.journaled == 1, fit, player });
-            }
-            Ok(Shown { strip: app.strip.clone(), saved, shown: app.shown, prompt: app.prompt, live })
+            let first = shown_win(app.tabs, &app.sessions, &app.cameras, &app.players, &app.strip, app.shown, app.prompt)?;
+            let second = shown_win(o.tabs, &o.sessions, &o.cameras, &o.players, &o.strip, o.shown, o.prompt)?;
+            Ok(Shown { first, second })
         })();
         Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
     }
 
     fn close(&self, mut app: Tablet, _ctx: &HostCtx) {
-        for s in std::mem::take(&mut app.sessions).into_values().chain(std::mem::take(&mut app.dead)) {
+        let second = std::mem::take(&mut app.other.sessions).into_values();
+        let handed = app.handoff.take().map(|h| h.1);
+        for s in std::mem::take(&mut app.sessions).into_values().chain(second).chain(handed).chain(std::mem::take(&mut app.dead)) {
             unsafe {
                 reader::reader_edit_end(s.edit);
                 reader::reader_close(s.doc);
             }
         }
-        unsafe { reader::reader_tabs_free(app.tabs) };
+        unsafe {
+            reader::reader_tabs_free(app.tabs);
+            reader::reader_tabs_free(app.other.tabs);
+        }
         let _ = writable(&app.dir, true);
         let _ = std::fs::remove_dir_all(&app.dir);
     }
@@ -944,7 +1212,7 @@ impl Test for TabletTabsTest {
     }
 
     fn state(&self) -> State {
-        State { next_id: 1, ..Default::default() }
+        State { next_id: 1, other: Win { next_id: 1, ..Default::default() }, ..Default::default() }
     }
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
@@ -955,7 +1223,7 @@ impl Test for TabletTabsTest {
         c.push(Choice::exact(Action::Memory));
         c.push(Choice::exact(Action::Kill).weight(2));
         for d in 0..DOCS {
-            let open = s.tabs.iter().any(|t| t.doc == d && t.loaded);
+            let open = s.tabs.iter().chain(&s.other.tabs).any(|t| t.doc == d && t.loaded);
             // Under unsaved edits, loaded or not; a clean open document isn't changed under its
             // reader (the app reloads one, outside this model).
             if !s.missing[d] && (s.pending[d] > 0 || !open) {
@@ -973,7 +1241,7 @@ impl Test for TabletTabsTest {
             c.push(Choice::exact(Action::CloseWindow));
             return c;
         }
-        for d in (0..DOCS).filter(|&d| !s.dead(d)) {
+        for d in (0..DOCS).filter(|&d| !s.dead(d) && !s.other.tabs.iter().any(|t| t.doc == d)) {
             c.push(Choice::exact(Action::Open { doc: d }).weight(2));
         }
         if s.home {
@@ -998,6 +1266,14 @@ impl Test for TabletTabsTest {
             if !s.missing[t.doc] {
                 c.push(Choice::exact(Action::Rename { id: t.id, doc: t.doc }));
             }
+            // Not one Recently Closed still lists here: reopening it would put the document in
+            // two windows.
+            if !s.closed.iter().any(|(c, _)| c.doc == t.doc) {
+                c.push(Choice::exact(Action::Detach { id: t.id }).weight(2));
+            }
+        }
+        for t in &s.other.tabs {
+            c.push(Choice::exact(Action::Return { id: t.id }));
         }
         if s.tabs.len() > 1 {
             c.push(Choice::exact(Action::Step { by: 1 }));
@@ -1030,7 +1306,17 @@ impl Test for TabletTabsTest {
         let s = &mut *w.state;
         let visible = s.visible().and_then(|v| s.index(v));
         match &action {
-            Action::Open { doc } => s.open(*doc),
+            Action::Open { doc } => {
+                if !s.other.tabs.iter().any(|t| t.doc == *doc) {
+                    s.open(*doc);
+                }
+            }
+            Action::Detach { id } => s.detach(*id),
+            Action::Return { id } => {
+                s.swap();
+                s.detach(*id);
+                s.swap();
+            }
             Action::Select { id } => s.show(*id),
             Action::Step { by } => {
                 let n = s.tabs.len() as i64;
@@ -1136,14 +1422,19 @@ impl Test for TabletTabsTest {
                 }
             }
             Action::Background => {
-                for t in &mut s.tabs {
+                for t in s.tabs.iter_mut().chain(s.other.tabs.iter_mut()) {
                     t.playing = false;
                 }
             }
             Action::Memory => {}
             Action::Leave => s.leave(),
             Action::Back => s.start(),
-            Action::Kill => s.kill(),
+            Action::Kill => {
+                s.kill();
+                s.swap();
+                s.kill();
+                s.swap();
+            }
             Action::CloseWindow => {
                 let docs: Vec<usize> = s.tabs.iter().map(|t| t.doc).collect();
                 s.leave();
@@ -1232,63 +1523,76 @@ impl Test for TabletTabsTest {
             }
         }
 
-        // What a relaunch would restore: order, documents, cameras, dots, the active tab, Recently
-        // Closed.
-        let tabs: Vec<Value> = s.tabs.iter().map(|t| serde_json::json!([t.id, doc_ref(t.doc, s.names[t.doc]), title(t.doc, s.names[t.doc]), t.camera.page, t.camera.offset, t.camera.zoom, t.edited])).collect();
-        let got: Vec<Value> = app.saved["tabs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|t| serde_json::json!([t["id"], t["doc"], t["title"], t["camera"]["page"], t["camera"]["offset"], t["camera"]["zoom"], t["edited"]]))
-            .collect();
-        expect_eq!("saved-tabs", got, tabs);
-        expect_eq!("saved-active", app.saved["active"].as_u64(), s.active);
-        let closed: Vec<Value> = s.closed.iter().map(|(t, i)| serde_json::json!([t.id, doc_ref(t.doc, s.names[t.doc]), i])).collect();
-        let got: Vec<Value> = app.saved["closed"].as_array().into_iter().flatten().map(|c| serde_json::json!([c["tab"]["id"], c["tab"]["doc"], c["index"]])).collect();
-        expect_eq!("recently-closed", got, closed);
-
-        // The strip as last drawn from a reply: no change went by without its view.
-        let audio = |t: &TabM| if t.muted { Value::from("muted") } else if t.playing { Value::from("playing") } else { Value::Null };
-        let strip = serde_json::json!({
-            "tabs": s.tabs.iter().map(|t| serde_json::json!({ "id": t.id, "title": title(t.doc, s.names[t.doc]), "edited": t.edited, "audio": audio(t) })).collect::<Vec<_>>(),
-            "active": s.active,
-            "closed": s.closed.len(),
-        });
-        match &app.strip {
-            Some(v) => expect_eq!("strip", v, &strip),
-            None if s.tabs.is_empty() && s.closed.is_empty() => {}
-            None => return Err(Failure::assert("strip", "no strip drawn")),
+        for t in &s.other.tabs {
+            if t.edited != (s.pending[t.doc] > 0) {
+                return Err(Failure::mismatch(format!("model-edited-{}", t.doc), s.pending[t.doc] > 0, t.edited));
+            }
         }
-
-        expect_eq!("visible-tab", app.shown, s.visible());
-        expect_eq!("prompt", app.prompt, s.asking.front().copied());
-
-        // The loaded tabs, each with its session, camera and player.
-        let loaded: Vec<u64> = s.tabs.iter().filter(|t| t.loaded).map(|t| t.id).collect();
-        expect_eq!("loaded-tabs", app.live.keys().copied().collect::<Vec<_>>(), {
-            let mut l = loaded;
-            l.sort();
-            l
-        });
-        let mut playing = 0;
-        for (id, live) in &app.live {
-            let t = &s.tabs[s.index(*id).ok_or_else(|| Failure::assert("loaded-in-strip", format!("tab {id}")))?];
-            let d = t.doc;
-            expect_eq!(&format!("tab-{id}-document"), &live.doc, &doc_ref(d, s.names[d]));
-            expect_eq!(&format!("tab-{id}-camera"), live.camera, t.camera);
-            // No edit lost: the session holds what's saved and every unsaved edit, journaled.
-            expect_eq!(&format!("tab-{id}-session-edits"), live.squares, s.saved[d] + s.pending[d]);
-            expect_eq!(&format!("tab-{id}-unsaved"), live.unsaved, s.pending[d] > 0);
-            expect_eq!(&format!("tab-{id}-journaled"), live.journaled, s.pending[d] > 0);
-            expect_eq!(&format!("tab-{id}-fit"), live.fit, s.fit(d));
-            expect_eq!(&format!("tab-{id}-player"), live.player, Player { playing: t.playing, muted: t.muted });
-            playing += live.player.playing as usize;
-        }
-        if playing > 1 {
-            return Err(Failure::assert("one-tab-plays", format!("{playing} tabs play")));
-        }
+        check_win(s, &s.view(), &app.first, "")?;
+        check_win(s, &s.other_view(), &app.second, "second-")?;
         Ok(())
     }
+}
+
+/// One window against the model: what a relaunch restores, the strip, the shown tab and prompt,
+/// each loaded tab's session, camera and player.
+fn check_win(s: &State, w: &WinView<'_>, app: &ShownWin, p: &str) -> Result<(), Failure> {
+    // What a relaunch would restore: order, documents, cameras, dots, the active tab, Recently
+    // Closed.
+    let tabs: Vec<Value> = w.tabs.iter().map(|t| serde_json::json!([t.id, doc_ref(t.doc, s.names[t.doc]), title(t.doc, s.names[t.doc]), t.camera.page, t.camera.offset, t.camera.zoom, t.edited])).collect();
+    let got: Vec<Value> = app.saved["tabs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| serde_json::json!([t["id"], t["doc"], t["title"], t["camera"]["page"], t["camera"]["offset"], t["camera"]["zoom"], t["edited"]]))
+        .collect();
+    expect_eq!(&format!("{p}saved-tabs"), got, tabs);
+    expect_eq!(&format!("{p}saved-active"), app.saved["active"].as_u64(), w.active);
+    let closed: Vec<Value> = w.closed.iter().map(|(t, i)| serde_json::json!([t.id, doc_ref(t.doc, s.names[t.doc]), i])).collect();
+    let got: Vec<Value> = app.saved["closed"].as_array().into_iter().flatten().map(|c| serde_json::json!([c["tab"]["id"], c["tab"]["doc"], c["index"]])).collect();
+    expect_eq!(&format!("{p}recently-closed"), got, closed);
+
+    // The strip as last drawn from a reply: no change went by without its view.
+    let audio = |t: &TabM| if t.muted { Value::from("muted") } else if t.playing { Value::from("playing") } else { Value::Null };
+    let strip = serde_json::json!({
+        "tabs": w.tabs.iter().map(|t| serde_json::json!({ "id": t.id, "title": title(t.doc, s.names[t.doc]), "edited": t.edited, "audio": audio(t) })).collect::<Vec<_>>(),
+        "active": w.active,
+        "closed": w.closed.len(),
+    });
+    match &app.strip {
+        Some(v) => expect_eq!(&format!("{p}strip"), v, &strip),
+        None if w.tabs.is_empty() && w.closed.is_empty() => {}
+        None => return Err(Failure::assert(format!("{p}strip"), "no strip drawn")),
+    }
+
+    expect_eq!(&format!("{p}visible-tab"), app.shown, w.visible());
+    expect_eq!(&format!("{p}prompt"), app.prompt, w.asking.front().copied());
+
+    // The loaded tabs, each with its session, camera and player.
+    let loaded: Vec<u64> = w.tabs.iter().filter(|t| t.loaded).map(|t| t.id).collect();
+    expect_eq!(&format!("{p}loaded-tabs"), app.live.keys().copied().collect::<Vec<_>>(), {
+        let mut l = loaded;
+        l.sort();
+        l
+    });
+    let mut playing = 0;
+    for (id, live) in &app.live {
+        let t = &w.tabs[w.index(*id).ok_or_else(|| Failure::assert(format!("{p}loaded-in-strip"), format!("tab {id}")))?];
+        let d = t.doc;
+        expect_eq!(&format!("{p}tab-{id}-document"), &live.doc, &doc_ref(d, s.names[d]));
+        expect_eq!(&format!("{p}tab-{id}-camera"), live.camera, t.camera);
+        // No edit lost: the session holds what's saved and every unsaved edit, journaled.
+        expect_eq!(&format!("{p}tab-{id}-session-edits"), live.squares, s.saved[d] + s.pending[d]);
+        expect_eq!(&format!("{p}tab-{id}-unsaved"), live.unsaved, s.pending[d] > 0);
+        expect_eq!(&format!("{p}tab-{id}-journaled"), live.journaled, s.pending[d] > 0);
+        expect_eq!(&format!("{p}tab-{id}-fit"), live.fit, s.fit(d));
+        expect_eq!(&format!("{p}tab-{id}-player"), live.player, Player { playing: t.playing, muted: t.muted });
+        playing += live.player.playing as usize;
+    }
+    if playing > 1 {
+        return Err(Failure::assert(format!("{p}one-tab-plays"), format!("{playing} tabs play")));
+    }
+    Ok(())
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {

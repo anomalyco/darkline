@@ -140,6 +140,9 @@ pub enum Event {
     /// What became of an [`Effect::Save`] (or the app's own Save).
     Saved { id: u64, ok: bool },
     Move { id: u64, to: usize },
+    /// The tab, with its live document, session and clip, moves to another window, which opens
+    /// it (`open` with its camera, then `edited`) and takes the session over from the app.
+    Detach { id: u64 },
     /// The tab's document now lives at another reference: renamed, or saved as a copy the tab
     /// went on with (Save As).
     Renamed { id: u64, doc: String, title: String },
@@ -278,17 +281,25 @@ impl Tabs {
         }
     }
 
-    /// Take tab `i` out of the strip: its clip stops, its session ends, its mute goes with it.
-    /// The active tab hands over to its right neighbour, else its left.
+    /// Take tab `i` out of the strip, closed: its clip stops, its session ends, its mute goes
+    /// with it.
     fn remove(&mut self, i: usize, o: &mut Out) -> Tab {
-        let mut tab = self.tabs.remove(i);
+        let tab = &self.tabs[i];
         if tab.playing {
             o.fx.push(Effect::Pause { id: tab.id });
         }
         if tab.loaded {
             o.fx.push(Effect::Release { id: tab.id });
         }
+        let mut tab = self.take(i, o);
         (tab.loaded, tab.playing, tab.muted) = (false, false, false);
+        tab
+    }
+
+    /// Take tab `i` out of the strip as it is (loaded, playing, muted): the active tab hands
+    /// over to its right neighbour, else its left.
+    fn take(&mut self, i: usize, o: &mut Out) -> Tab {
+        let tab = self.tabs.remove(i);
         self.asking.retain(|&a| a != tab.id);
         o.changed();
         if self.active == Some(tab.id) {
@@ -453,6 +464,18 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
                     let tab = t.tabs.remove(i);
                     t.tabs.insert(to, tab);
                     o.changed();
+                }
+            }
+        }
+        Event::Detach { id } => {
+            // Nothing is released, discarded or paused: the session and its clip go with the
+            // tab, and so do its mute and playing, which this window just forgets. Not Recently
+            // Closed: it isn't closed.
+            if let Some(i) = t.index(id) {
+                let asked = t.asking.front() == Some(&id);
+                t.take(i, &mut o);
+                if asked {
+                    t.ask_next(&mut o);
                 }
             }
         }
