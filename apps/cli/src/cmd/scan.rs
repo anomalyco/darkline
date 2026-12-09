@@ -764,7 +764,7 @@ fn text_layer(s: &Session, doc: &mut EditDoc, at: usize, n: usize, sink: &mut dy
                 continue;
             }
         };
-        let words: Vec<LayerWord> = ocr.lines.iter().flat_map(|l| &l.words).map(|w| LayerWord { text: w.text.clone(), quad: w.quad.points.map(|pt| [pt.x as f64, pt.y as f64]) }).collect();
+        let words = LayerWord::from_ocr(&ocr);
         doc.apply(Op::AddTextLayer { page: p, words }).map_err(Fail::from)?;
         let mut e = ScanEvent::new("text", &s.id);
         e.page = Some(p as u32 + 1);

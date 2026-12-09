@@ -33,9 +33,22 @@ pub struct OcrLine {
     pub block: u32,
 }
 
+/// Whether a synthetic space belongs between two words: not between CJK characters, which are
+/// written without them.
+fn needs_space(prev: &str, next: &str) -> bool {
+    !(prev.chars().last().is_some_and(crate::text::is_cjk) && next.chars().next().is_some_and(crate::text::is_cjk))
+}
+
 impl OcrLine {
     pub fn text(&self) -> String {
-        self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        let mut s = String::new();
+        for (i, w) in self.words.iter().enumerate() {
+            if i > 0 && needs_space(&self.words[i - 1].text, &w.text) {
+                s.push(' ');
+            }
+            s.push_str(&w.text);
+        }
+        s
     }
     pub fn bbox(&self) -> Rect {
         self.words.iter().fold(Rect::EMPTY, |r, w| r.union(&w.quad.bbox()))
@@ -237,7 +250,9 @@ impl TextPage {
                 let [tl, _, _, bl] = w.quad.points;
                 ((tl.x - bl.x).powi(2) + (tl.y - bl.y).powi(2)).sqrt().max(1.0) / 1.1
             };
-            if let Some(p) = prev {
+            if let Some(p) = prev
+                && needs_space(&p.text, &w.text)
+            {
                 let [_, ptr, pbr, _] = p.quad.points;
                 let [wtl, _, _, wbl] = w.quad.points;
                 self.chars.push(TextChar { c: ' ', quad: Quad { points: [ptr, wtl, wbl, pbr] }, size, synthetic: true, style: 0 });

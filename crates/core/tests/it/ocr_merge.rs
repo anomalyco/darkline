@@ -34,3 +34,19 @@ fn ocr_words_select_copy_and_search_like_text() {
     assert_eq!(tp.text_range(l.anchor_start.index..l.anchor_end.index), "ments, and");
     let _ = TextPos::default();
 }
+
+#[test]
+fn cjk_ocr_words_join_without_synthetic_spaces() {
+    let page = OcrPage {
+        lines: vec![
+            OcrLine { words: vec![word("東京", 60.0, 60.0, 100.0, 75.0), word("都", 100.0, 60.0, 120.0, 75.0)], block: 0, ..Default::default() },
+            OcrLine { words: vec![word("東京", 60.0, 90.0, 100.0, 105.0), word("2026", 105.0, 90.0, 145.0, 105.0)], block: 0, ..Default::default() },
+        ],
+        engine: "test".into(),
+        ..Default::default()
+    };
+    let tp = TextPage::from_ocr(0, Size::new(300.0, 400.0), &page);
+    assert_eq!(tp.text(), "東京都\n東京 2026", "CJK characters gained a synthetic space");
+    assert_eq!(tp.find("東京都", SearchOptions::default()).len(), 1);
+    assert_eq!(tp.find("東京 2026", SearchOptions::default()).len(), 1);
+}

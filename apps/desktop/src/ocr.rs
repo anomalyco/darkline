@@ -13,7 +13,7 @@ use reader_core::{CancelToken, Document, OcrCache, OcrEngine, OcrParams};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -21,6 +21,9 @@ type Key = (u64, usize);
 
 /// "No recogniser" has been logged this launch.
 static UNAVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Bumped when the recogniser's models change, so pages that found none try again.
+static ENGINE_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -71,6 +74,8 @@ pub struct Ocr {
     /// A page has been sent to the recogniser this launch (the warm-up then has nothing to do).
     job_started: Arc<AtomicBool>,
     warm_up_asked: bool,
+    /// The `ENGINE_GEN` the state was last reconciled with.
+    seen_engine_gen: u64,
 }
 
 impl Default for Ocr {
@@ -92,7 +97,7 @@ impl Default for Ocr {
                 worker(s, tx, engine, cache, dir, preparing, started)
             }).expect("spawn OCR worker");
         }
-        Self { state: HashMap::new(), shared, events, preparing, engine, dir, job_started, warm_up_asked: false }
+        Self { state: HashMap::new(), shared, events, preparing, engine, dir, job_started, warm_up_asked: false, seen_engine_gen: ENGINE_GEN.load(Ordering::Acquire) }
     }
 }
 
@@ -168,9 +173,23 @@ impl Ocr {
     }
 }
 
-/// The recogniser both workers and the warm-up use, built on first use.
+/// The recogniser both workers and the warm-up use, built on first use. A failure isn't kept:
+/// the models may arrive later, and the next call then succeeds.
 fn shared_engine(engine: &Mutex<Option<Result<OcrEngine, String>>>) -> Result<OcrEngine, String> {
-    engine.lock().unwrap().get_or_insert_with(|| OcrEngine::platform_default(bundled_models().as_deref(), Vec::new(), false).map_err(|e| e.to_string())).clone()
+    let mut slot = engine.lock().unwrap();
+    if let Some(Ok(e)) = slot.as_ref() {
+        return Ok(e.clone());
+    }
+    match OcrEngine::platform_default(bundled_models().as_deref(), Vec::new(), false).map_err(|e| e.to_string()) {
+        Ok(e) => {
+            *slot = Some(Ok(e.clone()));
+            Ok(e)
+        }
+        Err(err) => {
+            *slot = None;
+            Err(err)
+        }
+    }
 }
 
 impl Ocr {
@@ -426,10 +445,22 @@ pub fn wake() {
     }
 }
 
+/// The recogniser's models arrived or changed: pages that found none try again.
+pub fn notify_models_changed() {
+    ENGINE_GEN.fetch_add(1, Ordering::Release);
+    wake();
+}
+
 /// Ask for the pages on screen (first) and a couple either side; cancel what scrolled away.
 pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
     if vis.is_empty() {
         return;
+    }
+    // The models arrived: pages that found no recogniser are asked for again.
+    let generation = ENGINE_GEN.load(Ordering::Acquire);
+    if s.ocr.seen_engine_gen != generation {
+        s.ocr.seen_engine_gen = generation;
+        s.ocr.state.retain(|_, st| *st != State::Unavailable);
     }
     let id = doc.id();
     let n = doc.page_count();

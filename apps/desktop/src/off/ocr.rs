@@ -57,6 +57,9 @@ pub fn wake() {
     }
 }
 
+/// The recogniser's models changed: there are none here to retry with.
+pub fn notify_models_changed() {}
+
 pub fn visible(_s: &mut App, _doc: &Document, _vis: std::ops::Range<usize>) {}
 pub fn finished(_s: &mut App) -> Vec<(u64, usize)> {
     Vec::new()

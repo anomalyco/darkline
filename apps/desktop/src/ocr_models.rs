@@ -110,6 +110,7 @@ pub fn start() {
             if let Some(engine) = ENGINE.get() {
                 *engine.lock().unwrap() = None;
             }
+            crate::ocr::notify_models_changed();
             tell();
         })
         .ok();

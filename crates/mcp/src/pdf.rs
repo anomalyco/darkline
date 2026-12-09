@@ -2013,7 +2013,7 @@ impl Run<'_> {
                 let mut done = Vec::new();
                 for p in pages {
                     let ocr = view.recognize(p, &engine, reader_core::OcrParams { force: true, dpi: 300.0 }, &CancelToken::new()).map_err(|e| format!("page {}: {e}", p + 1))?;
-                    let words: Vec<edit::LayerWord> = ocr.lines.iter().flat_map(|l| &l.words).map(|w| edit::LayerWord { text: w.text.clone(), quad: w.quad.points.map(|pt| [pt.x as f64, pt.y as f64]) }).collect();
+                    let words = edit::LayerWord::from_ocr(&ocr);
                     let n = words.len();
                     if n > 0 {
                         self.apply(Op::AddTextLayer { page: p, words })?;

@@ -899,7 +899,7 @@ pub fn text_layers(s: &mut App, i: usize) {
     for key in scanned {
         let Some(p) = ks.iter().position(|k| *k == key) else { continue };
         let Some(ocr) = doc.ocr_page(p) else { continue };
-        let words: Vec<LayerWord> = ocr.lines.iter().flat_map(|l| &l.words).map(|w| LayerWord { text: w.text.clone(), quad: w.quad.points.map(|pt| [pt.x as f64, pt.y as f64]) }).collect();
+        let words = LayerWord::from_ocr(&ocr);
         if !words.is_empty()
             && let Some(ed) = s.tabs[i].edit.editor.as_mut()
             && let Err(e) = ed.doc.apply(Op::AddTextLayer { page: p, words })

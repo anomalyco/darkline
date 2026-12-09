@@ -91,7 +91,14 @@ fn is_arabic(c: char) -> bool {
 }
 
 fn is_rtl(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+    !is_bidi_digit(c)
+        && matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+}
+
+/// Digits the bidi algorithm reads left to right inside a right-to-left line: ASCII's, and the
+/// Arabic-Indic ones (AN, not right-to-left letters).
+fn is_bidi_digit(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c as u32, 0x0660..=0x0669 | 0x06F0..=0x06F9)
 }
 
 /// Scripts written without spaces between words (Chinese, Japanese). Korean is written with
@@ -193,7 +200,7 @@ pub(crate) fn glyph_name(text: &str) -> bool {
     text.chars().count() >= 4 && text.chars().filter(char::is_ascii_uppercase).count() >= 3 && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-')
 }
 
-pub(crate) fn is_cjk(c: char) -> bool {
+pub fn is_cjk(c: char) -> bool {
     let u = c as u32;
     matches!(u, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
         && !matches!(u, 0x3130..=0x318F)
@@ -237,7 +244,7 @@ fn to_logical<T>(cells: &mut [T], ch: impl Fn(&T) -> char, size: impl Fn(&T) -> 
             // numbers (brackets, a colon after a bracket, spaces, a spaced dash) reads right to left, so
             // each number is a run of its own ("[25]:9:10", "1990 - 2000"). Beside Latin letters a
             // number is theirs (W7), as below.
-            if ch(&cells[i]).is_ascii_digit() {
+            if is_bidi_digit(ch(&cells[i])) {
                 let mut end = i;
                 while end < cells.len() && !is_rtl(ch(&cells[end])) {
                     end += 1;
@@ -257,7 +264,7 @@ fn to_logical<T>(cells: &mut [T], ch: impl Fn(&T) -> char, size: impl Fn(&T) -> 
                     let cs: Vec<char> = cells[from..end].iter().map(&ch).collect();
                     let raised: Vec<bool> = (from..end).map(|k| k + 1 < end && script_step(&cells[k], &cells[k + 1])).collect();
                     let at = |k: usize| cs[k - from];
-                    let digit = |k: usize| at(k).is_ascii_digit();
+                    let digit = |k: usize| is_bidi_digit(at(k));
                     let separator = |k: usize| matches!(at(k), ',' | '.' | ':' | '/') || !arabic && matches!(at(k), '+' | '-' | '\u{2212}');
                     let terminator = |k: usize| !arabic && matches!(at(k), '#' | '$' | '%' | '°' | '¢' | '£' | '¤' | '¥' | '€' | '‰' | '±');
                     // A step to or from a script's size between k and k + 1.
@@ -292,13 +299,13 @@ fn to_logical<T>(cells: &mut [T], ch: impl Fn(&T) -> char, size: impl Fn(&T) -> 
                     continue;
                 }
             }
-            if is_strong_ltr(ch(&cells[i])) || ch(&cells[i]).is_ascii_digit() {
+            if is_strong_ltr(ch(&cells[i])) || is_bidi_digit(ch(&cells[i])) {
                 let mut j = i;
                 let mut last_strong = i;
                 let mut words = false;
                 while j < cells.len() && !is_rtl(ch(&cells[j])) && !(j > i && !words && script_step(&cells[j - 1], &cells[j])) {
                     words |= is_strong_ltr(ch(&cells[j]));
-                    if is_strong_ltr(ch(&cells[j])) || ch(&cells[j]).is_ascii_digit() {
+                    if is_strong_ltr(ch(&cells[j])) || is_bidi_digit(ch(&cells[j])) {
                         last_strong = j;
                     }
                     j += 1;
@@ -332,9 +339,9 @@ fn to_logical<T>(cells: &mut [T], ch: impl Fn(&T) -> char, size: impl Fn(&T) -> 
             // Numbers in the run (a year, a house number) still read left to right.
             let mut k = i;
             while k <= last {
-                if ch(&cells[k]).is_ascii_digit() {
+                if is_bidi_digit(ch(&cells[k])) {
                     let s = k;
-                    while k <= last && ch(&cells[k]).is_ascii_digit() {
+                    while k <= last && is_bidi_digit(ch(&cells[k])) {
                         k += 1;
                     }
                     cells[s..k].reverse();

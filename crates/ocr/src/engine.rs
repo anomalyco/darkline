@@ -28,6 +28,12 @@ pub trait Engine: Send + Sync {
         self.id().to_string()
     }
 
+    /// Id plus active model/revision for a specific request's options (reflects
+    /// quality-selected or script-specific models). Defaults to [`Engine::name`].
+    fn name_for(&self, _options: &OcrOptions) -> String {
+        self.name()
+    }
+
     /// What else changes this engine's output besides [`Engine::name`]: e.g. the OS
     /// version for a system framework. Part of cache keys.
     fn version(&self) -> String {

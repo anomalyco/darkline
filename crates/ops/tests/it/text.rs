@@ -4,7 +4,7 @@
 //! file once page text edits are saved.
 
 use reader_ops::Bytes;
-use reader_ops::edit::{EditDoc, text};
+use reader_ops::edit::{EditDoc, LayerWord, text};
 use reader_ops::pdf::Source;
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -267,3 +267,32 @@ fn saving_after_page_text_edits_rewrites_the_file_so_the_old_text_is_gone() {
     assert!(report.warnings.iter().any(|w| w.contains("still in the file")), "{:?}", report.warnings);
 }
 
+#[test]
+fn an_ocr_text_layer_keeps_arabic_words_their_spaces_and_their_order() {
+    // Boxes from the top of the page, clockwise from the top-left, the line read right to left:
+    // Arabic (one pair 0.01 pt apart), Latin and CJK without spaces.
+    let quad = |x0: f64, x1: f64, y0: f64, y1: f64| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let word = |text: &str, quad: [[f64; 2]; 4]| LayerWord { text: text.into(), quad };
+    let words = vec![
+        word("النص", quad(200.0, 260.0, 90.0, 110.0)),
+        word("العربي", quad(140.0, 199.99, 90.0, 110.0)),
+        word("للاختبار", quad(60.0, 135.0, 90.0, 110.0)),
+        word("٣٢١", quad(30.0, 55.0, 90.0, 110.0)),
+        word("Hello", quad(20.0, 70.0, 60.0, 72.0)),
+        word("world", quad(75.0, 130.0, 60.0, 72.0)),
+        word("東京", quad(20.0, 60.0, 30.0, 42.0)),
+        word("都", quad(60.0, 80.0, 30.0, 42.0)),
+    ];
+    let mut d = reader_ops::edit::new_blank(1, [300.0, 200.0]).unwrap();
+    d.apply(reader_ops::edit::Op::AddTextLayer { page: 0, words }).unwrap();
+    let doc = reader_core::Document::from_bytes(d.to_bytes(&reader_ops::pdf::SaveOptions::default()).unwrap(), None).unwrap();
+    let tp = doc.text_page(0).unwrap();
+    let text = tp.text();
+    assert!(text.contains("النص العربي للاختبار ٣٢١"), "{text:?}");
+    assert_eq!(tp.find("النص", reader_core::SearchOptions::default()).len(), 1);
+    assert_eq!(tp.find("للاختبار", reader_core::SearchOptions::default()).len(), 1);
+    assert_eq!(tp.find("٣٢١", reader_core::SearchOptions::default()).len(), 1);
+    assert!(text.contains("Hello world"), "{text:?}");
+    assert!(text.contains("東京都"), "{text:?}");
+    assert!(doc.ocr_regions(0).unwrap().is_empty());
+}

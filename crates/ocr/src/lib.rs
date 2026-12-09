@@ -260,13 +260,13 @@ impl Ocr {
         let e = self.pick(options)?;
         let mut o = options.clone();
         o.languages.sort();
-        Ok(format!("{}/{}|{}|{}", env!("CARGO_PKG_VERSION"), e.name(), e.version(), serde_json::to_string(&o).unwrap_or_default()))
+        Ok(format!("{}/{}|{}|{}", env!("CARGO_PKG_VERSION"), e.name_for(options), e.version(), serde_json::to_string(&o).unwrap_or_default()))
     }
 
     /// Cache key for this request with the engine it would use.
     pub fn cache_key(&self, req: &OcrRequest<'_>) -> Result<String, OcrError> {
         let e = self.pick(&req.options)?;
-        Ok(cache_key(&image_hash(&req.image), &req.options, &e.name()))
+        Ok(cache_key(&image_hash(&req.image), &req.options, &e.name_for(&req.options)))
     }
 
     pub fn recognize(&self, req: &OcrRequest<'_>) -> Result<TextLayer, OcrError> {
@@ -306,35 +306,41 @@ impl Ocr {
                 raw = engine.recognize(sub, opts, cancel)?;
                 cancel.check()?;
             }
-        let lines = refine::finish_lines(raw, opts.refine_boxes.then_some(&gray), opts.min_confidence);
-        let offset = Point::new(region.x as f32, region.y as f32);
-        let lines = lines
-            .into_iter()
-            .map(|mut l| {
-                let shift = |p: Point| Point::new(p.x + offset.x, p.y + offset.y);
-                l.quad = l.quad.map(shift);
-                for w in &mut l.words {
-                    w.quad = w.quad.map(shift);
-                }
-                l
-            })
-            .collect();
-        let blocks = layout::build_blocks(lines);
-        let mut layer = TextLayer {
-            schema: SCHEMA_VERSION,
-            engine: engine.name(),
-            width: image.width(),
-            height: image.height(),
-            space: Space::Image,
-            transform: None,
-            blocks,
-        };
-        if let Some(t) = req.transform {
-            layer = layer.with_transform(t);
-        }
-        Ok(layer)
+        Ok(finish_text_layer(image, opts.refine_boxes.then_some(&gray), region, raw, opts, req.transform, engine.name_for(opts)))
     }
+}
 
+/// Filter and refine recognised lines, move them into `image`'s space from the cropped
+/// `region`, lay them out into blocks and build the layer, mapping quads through `transform`
+/// when given.
+pub fn finish_text_layer(image: ImageRef<'_>, gray: Option<&GrayImage>, region: PixelRect, raw: Vec<RawLine>, options: &OcrOptions, transform: Option<Affine>, engine: String) -> TextLayer {
+    let lines = refine::finish_lines(raw, gray, options.min_confidence);
+    let offset = Point::new(region.x as f32, region.y as f32);
+    let lines = lines
+        .into_iter()
+        .map(|mut l| {
+            let shift = |p: Point| Point::new(p.x + offset.x, p.y + offset.y);
+            l.quad = l.quad.map(shift);
+            for w in &mut l.words {
+                w.quad = w.quad.map(shift);
+            }
+            l
+        })
+        .collect();
+    let blocks = layout::build_blocks(lines);
+    let mut layer = TextLayer {
+        schema: SCHEMA_VERSION,
+        engine,
+        width: image.width(),
+        height: image.height(),
+        space: Space::Image,
+        transform: None,
+        blocks,
+    };
+    if let Some(t) = transform {
+        layer = layer.with_transform(t);
+    }
+    layer
 }
 
 impl TextLayer {

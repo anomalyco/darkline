@@ -9,6 +9,11 @@ use std::path::Path;
 
 use std::sync::{Arc, OnceLock};
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
+
 use rten::{Model, RunOptions, ThreadPool};
 use rten_tensor::prelude::*;
 use rten_tensor::NdTensor;
@@ -252,6 +257,11 @@ impl PaddleEngine {
         Ok(Self::new(Detector::load(&root.join(det))?, Recognizer::load(&root.join(rec), &[])?))
     }
 
+    /// An engine from the models' bytes and YAML (the browser fetches them; no filesystem).
+    pub fn from_model_bytes(det_onnx: Vec<u8>, det_yml: &str, rec_onnx: Vec<u8>, rec_yml: &str) -> Result<Self, OcrError> {
+        Ok(Self::new(Detector::from_bytes(det_onnx, det_yml)?, Recognizer::from_bytes(rec_onnx, rec_yml, &[])?))
+    }
+
     /// The default model set from a models directory: the first available of
     /// [`DEFAULT_DET`]/[`DEFAULT_REC`], plus Arabic and orientation if present.
     pub fn from_models_dir(root: &Path) -> Result<Self, OcrError> {
@@ -309,6 +319,18 @@ impl PaddleEngine {
         default
     }
 
+    /// The models this request uses: detector, recogniser (default or script-specific) and
+    /// detection's longest side.
+    fn resolve_models<'a>(&'a self, options: &OcrOptions) -> (&'a Detector, &'a Recognizer, u32) {
+        let (det, rec, max_side) = match (&options.quality, &self.fast) {
+            (Quality::Fast, Some((d, r))) if fast_rec_ok(&options.languages) => (d, r, self.config.det_max_side_fast),
+            (Quality::Fast, Some((d, _))) => (d, &self.rec, self.config.det_max_side_fast),
+            (Quality::Fast, None) => (&self.det, &self.rec, self.config.det_max_side_fast),
+            (Quality::Accurate, _) => (&self.det, &self.rec, self.config.det_max_side_accurate),
+        };
+        (det, self.pick_rec(rec, &options.languages), options.detect_max_side.unwrap_or(max_side))
+    }
+
     /// How the page content is rotated: (clockwise quarter turns, probability).
     /// Rotate the image by the opposite amount to make it upright.
     pub fn page_rotation(&self, image: ImageRef<'_>) -> Result<(u32, f32), OcrError> {
@@ -350,6 +372,11 @@ impl Engine for PaddleEngine {
         format!("paddle:{}+{}", self.det.name, self.rec.name)
     }
 
+    fn name_for(&self, options: &OcrOptions) -> String {
+        let (det, rec, _) = self.resolve_models(options);
+        format!("paddle:{}+{}", det.name, rec.name)
+    }
+
     fn supports(&self, languages: &[String]) -> bool {
         // The default model reads Latin-script languages, Chinese and
         // Japanese; extra recognisers add other scripts.
@@ -360,14 +387,45 @@ impl Engine for PaddleEngine {
     }
 
     fn recognize(&self, image: ImageRef<'_>, options: &OcrOptions, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
-        let (det, rec, max_side) = match (&options.quality, &self.fast) {
-            (Quality::Fast, Some((d, r))) if fast_rec_ok(&options.languages) => (d, r, self.config.det_max_side_fast),
-            (Quality::Fast, Some((d, _))) => (d, &self.rec, self.config.det_max_side_fast),
-            (Quality::Fast, None) => (&self.det, &self.rec, self.config.det_max_side_fast),
-            (Quality::Accurate, _) => (&self.det, &self.rec, self.config.det_max_side_accurate),
-        };
-        let max_side = options.detect_max_side.unwrap_or(max_side);
-        let rec = self.pick_rec(rec, &options.languages);
+        let t0 = Instant::now();
+        let detected = self.detect_page(image, options, cancel)?;
+        let t1 = Instant::now();
+        let lines = self.recognize_detected(image, &detected, options, cancel)?;
+        if std::env::var_os("READER_OCR_TRACE").is_some() {
+            eprintln!("paddle: det {:?} ({} boxes), rec {:?}", t1 - t0, detected.box_count(), t1.elapsed());
+        }
+        Ok(lines)
+    }
+}
+
+/// One page's detection, ready for recognition: the line boxes and scores, plus the quarter
+/// turns applied to the image and the models that detected them.
+pub struct DetectedPage {
+    rotated: Option<OwnedImage>,
+    boxes: Vec<(Strip, f32)>,
+    turns: u32,
+    orig_size: (u32, u32),
+    engine_name: String,
+}
+
+impl DetectedPage {
+    pub fn box_count(&self) -> usize {
+        self.boxes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+
+    pub fn engine_name(&self) -> &str {
+        &self.engine_name
+    }
+}
+
+impl PaddleEngine {
+    /// Detect the text lines of `image` (and, when asked, settle its uprightness).
+    pub fn detect_page(&self, image: ImageRef<'_>, options: &OcrOptions, cancel: &CancelToken) -> Result<DetectedPage, OcrError> {
+        let (det, rec, max_side) = self.resolve_models(options);
 
         // The classifier finds sideways pages well but confuses upright and
         // upside-down for scripts it was not trained on (Arabic). Use it for
@@ -391,7 +449,6 @@ impl Engine for PaddleEngine {
         let img = rotated.as_ref().map(|o| o.as_ref()).unwrap_or(image);
 
         cancel.check()?;
-        let t0 = std::time::Instant::now();
         let mut boxes = detect(det, img, max_side, self.run_options())?;
         if verify && !boxes.is_empty() {
             let mut idx: Vec<usize> = (0..boxes.len()).collect();
@@ -409,16 +466,24 @@ impl Engine for PaddleEngine {
                 boxes = boxes.into_iter().map(|(s, sc)| (s.flipped(), sc)).collect();
             }
         }
-        let t1 = std::time::Instant::now();
-        cancel.check()?;
-        let mut lines = read_lines(rec, img, &boxes, self.config.rec_batch, self.run_options(), cancel)?;
-        if std::env::var_os("READER_OCR_TRACE").is_some() {
-            eprintln!("paddle: det {:?} ({} boxes), rec {:?}", t1 - t0, boxes.len(), t1.elapsed());
-        }
+        Ok(DetectedPage {
+            rotated,
+            boxes,
+            turns,
+            orig_size: (image.width(), image.height()),
+            engine_name: self.name_for(options),
+        })
+    }
 
-        if turns != 0 {
-            let (w, h) = (image.width() as f32, image.height() as f32);
-            let back = |p: Point| match turns {
+    /// Recognise the lines [`PaddleEngine::detect_page`] found.
+    pub fn recognize_detected(&self, image: ImageRef<'_>, detected: &DetectedPage, options: &OcrOptions, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
+        let (_, rec, _) = self.resolve_models(options);
+        let img = detected.rotated.as_ref().map(|o| o.as_ref()).unwrap_or(image);
+        cancel.check()?;
+        let mut lines = read_lines(rec, img, &detected.boxes, self.config.rec_batch, self.run_options(), cancel)?;
+        if detected.turns != 0 {
+            let (w, h) = (detected.orig_size.0 as f32, detected.orig_size.1 as f32);
+            let back = |p: Point| match detected.turns {
                 1 => Point::new(p.y, h - p.x),
                 2 => Point::new(w - p.x, h - p.y),
                 _ => Point::new(w - p.y, p.x),

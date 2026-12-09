@@ -54,6 +54,19 @@ pub struct LayerWord {
     pub quad: [[f64; 2]; 4],
 }
 
+impl From<&reader_core::OcrWord> for LayerWord {
+    fn from(w: &reader_core::OcrWord) -> Self {
+        LayerWord { text: w.text.clone(), quad: w.quad.points.map(|p| [p.x as f64, p.y as f64]) }
+    }
+}
+
+impl LayerWord {
+    /// The words of an OCR page, in reading order.
+    pub fn from_ocr(ocr: &reader_core::OcrPage) -> Vec<Self> {
+        ocr.lines.iter().flat_map(|l| &l.words).map(LayerWord::from).collect()
+    }
+}
+
 /// A new document of scanned pages.
 pub fn scans_to_pdf(pages: &[ScanPage]) -> Result<EditDoc> {
     if pages.is_empty() {
@@ -128,20 +141,37 @@ pub(crate) fn add_text_layer(d: &mut EditDoc, page: usize, words: &[LayerWord]) 
     let id = d.page(page)?;
     let g = super::PageGeom::of(d, id);
     let inv = g.to_page().inverse();
+    // The words as drawn on the page, their characters in visual (left-to-right) order so a
+    // right-to-left word comes out the way a reader draws it.
+    let placed: Vec<Place> = words
+        .iter()
+        .map(|w| {
+            let p = w.quad.map(|[x, y]| inv * kurbo::Point::new(x, y));
+            Place { bl: p[3], br: p[2], tl: p[0], text: visual_text(&w.text) }
+        })
+        .collect();
+    // Where a word space belongs between consecutive words (below).
+    let gaps: Vec<Option<WordSpace>> = placed.windows(2).map(|w| word_space(&w[0], &w[1])).collect();
     // Codes: each font holds 255 characters.
     let mut codes: BTreeMap<char, (usize, u8)> = BTreeMap::new();
     let mut fonts: Vec<Vec<char>> = Vec::new();
-    for w in &words {
-        for c in w.text.chars() {
-            if let std::collections::btree_map::Entry::Vacant(e) = codes.entry(c) {
-                if fonts.last().is_none_or(|f| f.len() == 255) {
-                    fonts.push(Vec::new());
-                }
-                let f = fonts.len() - 1;
-                fonts[f].push(c);
-                e.insert((f, fonts[f].len() as u8));
+    let mut put = |c: char| {
+        if let std::collections::btree_map::Entry::Vacant(e) = codes.entry(c) {
+            if fonts.last().is_none_or(|f| f.len() == 255) {
+                fonts.push(Vec::new());
             }
+            let f = fonts.len() - 1;
+            fonts[f].push(c);
+            e.insert((f, fonts[f].len() as u8));
         }
+    };
+    for w in &placed {
+        for c in w.text.chars() {
+            put(c);
+        }
+    }
+    if gaps.iter().any(Option::is_some) {
+        put(' ');
     }
     let mut pd = d.get_dict(id).ok_or_else(|| invalid("page object missing"))?;
     let glyph = super::stamp::new_stream(d, b"500 0 d0\n");
@@ -151,10 +181,14 @@ pub(crate) fn add_text_layer(d: &mut EditDoc, page: usize, words: &[LayerWord]) 
         names.push(super::stamp::add_resource(d, id, &mut pd, b"Font", "RdrOcr", font));
     }
     let mut s = String::from("BT 3 Tr\n");
-    for w in words {
-        let p = w.quad.map(|[x, y]| inv * kurbo::Point::new(x, y));
+    for (i, w) in placed.iter().enumerate() {
+        if i > 0
+            && let Some(space) = &gaps[i - 1]
+        {
+            draw_space(&mut s, &codes, &names, space);
+        }
         // Along the bottom edge (bottom-left to bottom-right), and up to the top.
-        let (bl, br, tl) = (p[3], p[2], p[0]);
+        let (bl, br, tl) = (w.bl, w.br, w.tl);
         let (along, up) = (br - bl, tl - bl);
         let (width, height) = (along.hypot(), up.hypot());
         if !(width > 0.01 && height > 0.01) {
@@ -191,6 +225,104 @@ pub(crate) fn add_text_layer(d: &mut EditDoc, page: usize, words: &[LayerWord]) 
     Ok(())
 }
 
+/// A word as drawn on the page: its bottom-left, bottom-right and top-left corners, and its text
+/// in visual (left-to-right) order.
+struct Place {
+    bl: kurbo::Point,
+    br: kurbo::Point,
+    tl: kurbo::Point,
+    text: String,
+}
+
+/// An invisible word space: where it goes, on which baseline direction, and how big.
+struct WordSpace {
+    at: kurbo::Point,
+    dir: (f64, f64),
+    size: f64,
+    width: f64,
+}
+
+/// Where a word space goes between consecutive words on one line: in the gap between the visually
+/// left word's last letter and the visually right word's first, or, with a gap of 0.02 pt or less,
+/// just inside the right word's start. `None` for words on different lines or far apart, for
+/// both-CJK words (written without spaces), or when the boxes overlap past the left word's last
+/// letter.
+fn word_space(a: &Place, b: &Place) -> Option<WordSpace> {
+    let along = a.br - a.bl;
+    let width = along.hypot();
+    let height = (a.tl - a.bl).hypot();
+    let b_width = (b.br - b.bl).hypot();
+    if !(width > 0.01 && height > 0.01 && b_width > 0.01) {
+        return None;
+    }
+    let u = along / width;
+    if u.dot((b.br - b.bl) / b_width) < 0.95 {
+        return None;
+    }
+    // b's span on a's baseline, and how far off that baseline it sits.
+    let rel = |p: kurbo::Point| {
+        let d = p - a.bl;
+        (d.dot(u), d.x * -u.y + d.y * u.x)
+    };
+    let (b0, across) = rel(b.bl);
+    let (b1, _) = rel(b.br);
+    if across.abs() > 0.5 * height {
+        return None;
+    }
+    // The visually left and right words, with the left word's start and end and the right word's
+    // start on a's baseline.
+    let right_of = (b0 + b1) * 0.5 > width * 0.5;
+    let (left, right, l_start, l_end, r_start) = if right_of { (a, b, 0.0, width, b0) } else { (b, a, b0, b1, 0.0) };
+    let gap = r_start - l_end;
+    if gap > 3.0 * height {
+        return None;
+    }
+    if left.text.chars().last().is_some_and(reader_core::text::is_cjk) && right.text.chars().next().is_some_and(reader_core::text::is_cjk) {
+        return None;
+    }
+    // The left word's last letter starts here; a space is only possible between it and the right
+    // word's start.
+    let l_last = l_end - (l_end - l_start) / left.text.chars().count().max(1) as f64;
+    if r_start <= l_last {
+        return None;
+    }
+    let up = a.tl - a.bl;
+    let at = if gap > 0.02 { (l_end + r_start) * 0.5 } else { (l_last + r_start) * 0.5 };
+    Some(WordSpace {
+        at: a.bl + u * at + up * 0.2,
+        dir: (u.x, u.y),
+        size: height,
+        width: gap.clamp(0.01, 0.25 * height),
+    })
+}
+
+/// `text` in visual order, left to right: right-to-left runs reversed character by character (the
+/// way a reader draws them), left-to-right runs as they are.
+fn visual_text(text: &str) -> String {
+    let info = unicode_bidi::BidiInfo::new(text, None);
+    let mut out = String::with_capacity(text.len());
+    for para in &info.paragraphs {
+        let (levels, runs) = info.visual_runs(para, para.range.clone());
+        for run in runs {
+            if levels[run.start].is_rtl() {
+                out.extend(text[run.clone()].chars().rev());
+            } else {
+                out.push_str(&text[run]);
+            }
+        }
+    }
+    out
+}
+
+/// Draw the invisible space glyph on the words' baseline, stretched to fit inside the gap.
+fn draw_space(s: &mut String, codes: &BTreeMap<char, (usize, u8)>, names: &[String], space: &WordSpace) {
+    let (f, code) = codes[&' '];
+    let (cos, sin) = space.dir;
+    let (at, size) = (space.at, space.size);
+    let tz = 100.0 * space.width / (ADVANCE / 1000.0 * size);
+    let _ = writeln!(s, "{} {} {} {} {} {} Tm {} Tz /{} {} Tf <{code:02X}> Tj", r(cos), r(sin), r(-sin), r(cos), r(at.x), r(at.y), r(tz), names[f], r(size));
+}
+
 fn r(v: f64) -> String {
     super::images::fmt(v)
 }
@@ -212,7 +344,7 @@ fn untangle(words: &mut [LayerWord]) {
         // Along a's baseline from its start, and across it.
         let rel = |p: [f64; 2]| ((p[0] - bl[0]) * u[0] + (p[1] - bl[1]) * u[1], (p[1] - bl[1]) * u[0] - (p[0] - bl[0]) * u[1]);
         let ((b0, across), (b1, _)) = (rel(b.quad[3]), rel(b.quad[2]));
-        if across.abs() > 0.5 * height || b0 >= width || b1 <= b0 {
+        if across.abs() > 0.5 * height || b0 < 0.0 || b0 >= width || b1 <= b0 {
             continue;
         }
         let (na, nb) = (a.text.chars().count().max(1) as f64, b.text.chars().count().max(1) as f64);

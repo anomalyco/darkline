@@ -33,6 +33,9 @@ rten-tensor = { version = "0.28", optional = true }
 # The version Rune uses.
 windows = { version = "0.62", optional = true, features = ["Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "System_Profile"] }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1"
+
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSError", "NSDictionary", "NSValue", "NSRange", "NSAutoreleasePool", "NSObject", "NSGeometry", "NSEnumerator", "NSProcessInfo"] }
