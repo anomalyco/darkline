@@ -9,7 +9,7 @@ use crate::Global;
 use crate::input::{Input, expand, parse_pages};
 use crate::out::{Fail, line, par_map, print_json, schema};
 use crate::write::{WriteOpts, WriteReport, Written, check_not_input, report};
-use clap::{Args, ValueEnum};
+use clap::{ArgGroup, Args, ValueEnum};
 use reader_ops::edit::{self, AssembleOptions, EditDoc, Op, OutlineMode, Pick, SaveMode, SaveOptions, SaveReport};
 use reader_ops::pdf::crypt;
 use schemars::JsonSchema;
@@ -124,6 +124,17 @@ pub fn edit_each(
     g: &Global,
     mut f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>), Fail>,
 ) -> Result<(), Fail> {
+    edit_each_with(command, e, g, |input, doc| f(input, doc).map(|(save, details, warnings)| (save, details, warnings, None)))
+}
+
+/// [`edit_each`], with a line for people about what it did (plain output prints it under the
+/// output line; see [`WriteReport::summary`]).
+pub fn edit_each_with(
+    command: &str,
+    e: &EditFiles,
+    g: &Global,
+    mut f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>, Option<String>), Fail>,
+) -> Result<(), Fail> {
     let files = expand(&e.files)?;
     let many = files.len() > 1;
     let mut fails = crate::out::Failures::default();
@@ -131,7 +142,7 @@ pub fn edit_each(
         let r = (|| -> Result<(), Fail> {
             let input = Input::open(name, e.password.get()?)?;
             let mut doc = open(&input, e.password.get()?)?;
-            let (mut o, details, mut warnings) = f(&input, &mut doc)?;
+            let (mut o, details, mut warnings, summary) = f(&input, &mut doc)?;
             if command != "decrypt" && o.encrypt.is_none() && doc.source_count() > 0 {
                 o.encrypt = crypt::kept(doc.source(0)).map_err(Fail::from)?;
             }
@@ -145,6 +156,7 @@ pub fn edit_each(
             rep.outputs.push(written);
             rep.details = details;
             rep.warnings = warnings;
+            rep.summary = summary;
             report(rep, g.json)
         })();
         if let Err(err) = r {
@@ -690,7 +702,7 @@ pub fn edit_image(a: &EditImageArgs, g: &Global) -> Result<(), Fail> {
     edit_each("edit-image", &a.files, g, |_, doc| {
         let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
         let list = reader_ops::edit::page_images::list(doc, page).map_err(Fail::from)?;
-        let image = a.index.checked_sub(1).and_then(|i| list.get(i)).ok_or_else(|| Fail::usage(format!("page {} draws {} images; there's no image {}", a.page, list.len(), a.index)))?;
+        let image = a.index.checked_sub(1).and_then(|i| list.get(i)).ok_or_else(|| Fail::usage(format!("page {} draws {} images; there's no image {} (1-based, as `images` lists them)", a.page, list.len(), a.index)))?;
         let index = image.index;
         let mut details = serde_json::json!({"page": a.page, "index": a.index, "object": image.object, "inline": image.inline, "from": image.rect.map(|v| (v * 100.0).round() / 100.0)});
         match (&a.to, &a.replace) {
@@ -1334,8 +1346,14 @@ pub struct ReplaceArgs {
 
 /// `replace`: the same engine the agent tools' `content replace` and the app's find bar use, so a
 /// script, `batch` and an agent change text alike.
+///
+/// A match it refuses (its text spans runs or lines, its line would change) is not a failure: the
+/// rest are replaced and the file is written, as the app does. So the exit status stays 0, like
+/// `search` and `find` with no matches and every other writing command; the plain output always
+/// says how many were replaced and why the rest weren't (`--json`: `details.replaced`,
+/// `details.refused` and `details.left`).
 pub fn replace(a: &ReplaceArgs, g: &Global) -> Result<(), Fail> {
-    edit_each("replace", &a.files, g, |input, doc| {
+    edit_each_with("replace", &a.files, g, |input, doc| {
         let base = input.doc()?;
         let mut args = Map::new();
         args.insert("op".into(), serde_json::json!("replace"));
@@ -1357,11 +1375,59 @@ pub fn replace(a: &ReplaceArgs, g: &Global) -> Result<(), Fail> {
         }
         let host = crate::mcp::Files { password: a.files.password.get()?.map(|p| crate::secret::Secret::new(p.to_string())) };
         let done = reader_mcp::pdf::call(reader_mcp::pdf::Kind::File, "content", &args, doc, base, &host).map_err(Fail::usage)?;
-        Ok((SaveOptions::default(), done.answer, vec![]))
+        let (summary, warnings) = replace_said(&done.answer);
+        Ok((SaveOptions::default(), done.answer, warnings, Some(summary)))
     })
 }
 
+/// What a replace did, for people: a line with the counts and why each refused match stayed as it
+/// was, and a warning for every character the runs' fonts lacked. Refusals are grouped by page and
+/// reason (a page's several matches of one run share it); past a few, the rest are counted.
+/// (`left`, what the query or the ids' texts still finds, is `details`' for scripts: the line keeps
+/// to what changed and why the rest didn't.)
+fn replace_said(answer: &serde_json::Value) -> (String, Vec<String>) {
+    let n = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let replaced = n(answer, "replaced");
+    let refused = answer.get("refused").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    // "0 replaced" first, as a person reads the count: the file was written, but nothing changed.
+    let mut said = if replaced == 0 { "0 replaced".to_string() } else { format!("replaced {replaced}") };
+    if !refused.is_empty() {
+        said.push_str(&format!(" ({} refused)", refused.len()));
+    } else if replaced == 0 {
+        said.push_str(": no match found");
+    }
+    // Why each stayed, a line a page and reason with how many matches it covers.
+    let mut why: Vec<(String, usize)> = Vec::new();
+    for r in &refused {
+        let line = format!("page {}: {}", n(r, "page"), r.get("reason").and_then(serde_json::Value::as_str).unwrap_or("it can't be replaced"));
+        match why.iter_mut().find(|(l, _)| *l == line) {
+            Some((_, count)) => *count += 1,
+            None => why.push((line, 1)),
+        }
+    }
+    // A page's worth or two says why; a document's worth would bury the line.
+    const SHOWN: usize = 4;
+    if !why.is_empty() {
+        said.push_str(": ");
+        let lines: Vec<String> = why.iter().take(SHOWN).map(|(l, count)| if *count > 1 { format!("{l} ({count} matches)") } else { l.clone() }).collect();
+        said.push_str(&lines.join("; "));
+        let hidden: usize = why.iter().skip(SHOWN).map(|(_, count)| count).sum();
+        if hidden > 0 {
+            said.push_str(&format!("; and {hidden} more refused"));
+        }
+    }
+    let mut warnings = Vec::new();
+    for f in answer.get("fallbacks").and_then(serde_json::Value::as_array).into_iter().flatten() {
+        let page = n(f, "page");
+        let chars = f.get("characters").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let font = f.get("font").and_then(serde_json::Value::as_str).unwrap_or("another font");
+        warnings.push(format!("page {page}: {chars} set in {font} (the run's font lacks {})", if chars.chars().count() == 1 { "it" } else { "them" }));
+    }
+    (said, warnings)
+}
+
 #[derive(Args, Debug)]
+#[command(group(ArgGroup::new("target").required(true).args(["run", "block", "match_text"])))]
 pub struct EditTextArgs {
     #[command(flatten)]
     pub files: EditFiles,
@@ -1369,12 +1435,22 @@ pub struct EditTextArgs {
     #[arg(short, long)]
     pub page: usize,
     /// The run of text: its place among the page's runs, 1-based, as `runs` lists them.
-    #[arg(short, long, required_unless_present = "block", conflicts_with = "block")]
+    #[arg(short, long, conflicts_with_all = ["block", "match_text"])]
     pub run: Option<usize>,
     /// Or a block of text, set anew as a paragraph: its place among the page's blocks, 1-based, as
     /// `blocks` lists them.
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with_all = ["run", "match_text"])]
     pub block: Option<usize>,
+    /// Or the run by its exact text on the page (all of it, as `runs` shows it). When several runs
+    /// say it, pick one with --occurrence or take them all with --all.
+    #[arg(long = "match", value_name = "TEXT", allow_hyphen_values = true)]
+    pub match_text: Option<String>,
+    /// With --match: the run matching it, 1-based (2 is the second).
+    #[arg(long, value_name = "N", requires = "match_text", conflicts_with = "all")]
+    pub occurrence: Option<usize>,
+    /// With --match: every run on the page matching it.
+    #[arg(long, requires = "match_text", conflicts_with = "occurrence")]
+    pub all: bool,
     /// What it says after.
     #[arg(long, allow_hyphen_values = true)]
     pub text: String,
@@ -1440,17 +1516,60 @@ pub fn edit_text(a: &EditTextArgs, g: &Global) -> Result<(), Fail> {
             return Ok((SaveOptions::default(), details, fallbacks(&s)));
         }
         let runs = reader_ops::edit::text::runs(doc, page).map_err(Fail::from)?;
-        let n = a.run.unwrap_or(0);
-        let run = n.checked_sub(1).and_then(|i| runs.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} runs; there's no run {n}", a.page, runs.len())))?;
-        let from = run.text.clone();
         let font = match (&a.font, &a.font_file) {
             (None, None) => None,
             _ => Some(crate::cmd::draw::font_from(&a.font, &a.font_file, a.font_index)?),
         };
-        let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::EditText { page, index: run.index, text: a.text.clone(), font }).map_err(Fail::from)? else {
-            return Err(Fail::usage("not a text edit"));
+        // The runs to set: --run's, or the ones --match names (its --occurrence'th, every one with
+        // --all, else the only one), by their place in the page's runs (0-based, as Op::EditText
+        // takes it).
+        let (targets, from) = if let Some(t) = a.match_text.as_deref() {
+            if t.is_empty() {
+                return Err(Fail::usage("--match can't be empty: give a run's exact text, as `runs` shows it"));
+            }
+            let found: Vec<usize> = runs.iter().filter(|r| r.text == t).map(|r| r.index).collect();
+            if found.is_empty() {
+                return Err(Fail::usage(format!("no text run on page {} matches {t:?}; `runs` lists the page's text", a.page)));
+            }
+            let picked = match (a.occurrence, a.all) {
+                (Some(0), _) => return Err(Fail::usage("--occurrence is 1-based: 1 is the first match")),
+                (Some(n), _) => {
+                    let index = n.checked_sub(1).and_then(|i| found.get(i)).copied().ok_or_else(|| Fail::usage(format!("page {} has {} runs matching {t:?}; --occurrence takes 1 to {}", a.page, found.len(), found.len())))?;
+                    vec![index]
+                }
+                (None, true) => found,
+                (None, false) if found.len() == 1 => found,
+                (None, false) => {
+                    let nums: Vec<String> = found.iter().map(|i| (i + 1).to_string()).collect();
+                    return Err(Fail::usage(format!("page {} has {} runs matching {t:?} (runs {}); pass --occurrence N (1-{}) or --all", a.page, found.len(), nums.join(", "), found.len())));
+                }
+            };
+            (picked, t.to_string())
+        } else {
+            let n = a.run.unwrap_or(0);
+            let run = n.checked_sub(1).and_then(|i| runs.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} runs; there's no run {n} (1-based, as `runs` lists them)", a.page, runs.len())))?;
+            (vec![run.index], run.text.clone())
         };
-        let details = serde_json::json!({"page": a.page, "run": n, "from": from, "to": a.text, "fallbacks": s.fallbacks});
-        Ok((SaveOptions::default(), details, fallbacks(&s)))
+        // From the last run up: an edit adds operators for the text it sets, which would move every
+        // run after it; the runs before it keep their place, so the ones still to edit are its own.
+        let mut order = targets.clone();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        let mut settings = Vec::new();
+        for &index in &order {
+            let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::EditText { page, index, text: a.text.clone(), font: font.clone() }).map_err(Fail::from)? else {
+                return Err(Fail::usage("not a text edit"));
+            };
+            settings.push(s);
+        }
+        // One run keeps the report it had; --all names every run it set.
+        let details = if a.all {
+            let runs: Vec<usize> = order.iter().rev().map(|i| i + 1).collect();
+            let all_fallbacks: Vec<_> = settings.iter().flat_map(|s| s.fallbacks.iter().cloned()).collect();
+            serde_json::json!({"page": a.page, "runs": runs, "edited": runs.len(), "from": from, "to": a.text, "fallbacks": all_fallbacks})
+        } else {
+            serde_json::json!({"page": a.page, "run": order[0] + 1, "from": from, "to": a.text, "fallbacks": settings[0].fallbacks})
+        };
+        let warnings: Vec<String> = settings.iter().flat_map(fallbacks).collect();
+        Ok((SaveOptions::default(), details, warnings))
     })
 }

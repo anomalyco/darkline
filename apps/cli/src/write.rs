@@ -64,6 +64,12 @@ pub struct WriteReport {
     /// Notes worth reading: what was dropped or couldn't be kept.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// What the command did, in counts, for people: plain output prints it under the outputs.
+    /// (Not in the documented schema; JSON carries the same facts in `details`. Kept in the JSON
+    /// here so a PDF written to stdout, whose report goes to stderr, doesn't lose it.)
+    #[schemars(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -143,6 +149,9 @@ pub fn report(r: WriteReport, json: bool) -> Result<(), Fail> {
         let verb = if r.dry_run { "would write" } else { "wrote" };
         line(format!("{verb} {} ({} pages, {} bytes)", o.path, o.pages, o.bytes))?;
     }
+    if let Some(s) = &r.summary {
+        line(s)?;
+    }
     for w in &r.warnings {
         crate::out::note(format!("warning: {w}"));
     }
@@ -151,7 +160,7 @@ pub fn report(r: WriteReport, json: bool) -> Result<(), Fail> {
 
 impl WriteReport {
     pub fn new(command: &str, inputs: Vec<String>, dry_run: bool) -> Self {
-        Self { schema: schema("write"), command: command.into(), inputs, outputs: vec![], dry_run, details: serde_json::Value::Null, warnings: vec![] }
+        Self { schema: schema("write"), command: command.into(), inputs, outputs: vec![], dry_run, details: serde_json::Value::Null, warnings: vec![], summary: None }
     }
 }
 

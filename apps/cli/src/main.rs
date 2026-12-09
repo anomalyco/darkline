@@ -68,11 +68,11 @@ pub enum Command {
     Media(cmd::media::MediaArgs),
     /// Fonts: name, type, embedding, encoding, ToUnicode, and the pages using each.
     Fonts(cmd::inspect::FontsArgs),
-    /// Text runs per page, as edit-text changes them: text, box, font, size, and why a run can't be edited.
+    /// Text runs per page, numbered 1-based in this order as edit-text names them: text, box, font, size, and why a run can't be edited.
     Runs(cmd::inspect::RunsArgs),
     /// Blocks of page text as edits take them: paragraphs to reflow (how they're set), or why a block is edited a line at a time.
     Blocks(cmd::inspect::BlocksArgs),
-    /// Images with placement boxes and effective DPI; --extract DIR saves them (original encoding or PNG).
+    /// Images with placement boxes and effective DPI, each page's placements in the order edit-image numbers them (1-based); --extract DIR saves them (original encoding or PNG).
     Images(cmd::images::ImagesArgs),
     /// 3D models (annotations with /Subtype /3D): format, place, rect, views and activation; --decode adds meshes, vertices, triangles, nodes, materials, textures and bounds.
     #[command(visible_alias = "3d")]
@@ -165,9 +165,9 @@ pub enum Command {
     AddText(cmd::draw::AddTextArgs),
     /// Place an image (JPEG or PNG) on a page: a box, turned, faded, beneath or over the page.
     AddImage(cmd::draw::AddImageArgs),
-    /// Move, resize (--to) or remove (--remove) an image a page draws, given by page and its place among the page's images.
+    /// Move, resize (--to) or remove (--remove) an image a page draws, given by page and its place among the page's images, numbered 1-based as images lists them.
     EditImage(cmd::edit::EditImageArgs),
-    /// Change a run of page text where it stands (given by page and its place among the page's runs): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned). With --font or --font-file, set the run in that face at its size and place.
+    /// Change a run of page text where it stands, given by page and its 1-based place among the page's runs (-r) or by its exact text (--match, with --occurrence or --all when several runs say it): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned). With --font or --font-file, set the run in that face at its size and place.
     EditText(cmd::edit::EditTextArgs),
     /// Replace text everywhere it matches (or everywhere a kind of text matches: email, phone, iban, card, date, url), as editing it in the app would.
     Replace(cmd::edit::ReplaceArgs),

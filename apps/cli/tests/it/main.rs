@@ -19,3 +19,4 @@ mod media;
 mod policy;
 mod scan;
 mod security;
+mod text_edit;
