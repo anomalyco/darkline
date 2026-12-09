@@ -1286,6 +1286,16 @@ class PageView(context: Context) : View(context) {
     /** What a card says where a clip has no title, and TalkBack's name for a clip (its kind and title). */
     var videoLabel = "Video"
     var audioLabel = "Audio"
+    var playLabel = "Play"
+    var pauseLabel = "Pause"
+    var playAgainLabel = "Play again"
+    var mediaAccentColor = 0xFF0E7C66.toInt()
+        set(v) {
+            if (field == v) return
+            field = v
+            mediaAccent.color = v
+            invalidate()
+        }
     var mediaName: (PageMedia) -> String = { m -> m.title.ifEmpty { if (m.hasVideo) videoLabel else audioLabel } }
 
     /** The letters on a 3D model's capsule. */
@@ -1296,6 +1306,12 @@ class PageView(context: Context) : View(context) {
         if (a11yOn()) a11y.invalidateRoot()
     }
     private val mediaScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99000000.toInt() }
+    private val mediaAccent = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0E7C66.toInt() }
+    private val mediaPillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.LEFT
+    }
     private val mediaStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
@@ -1384,30 +1400,62 @@ class PageView(context: Context) : View(context) {
         drawMediaGlyph(canvas, mediaPill.centerX(), mediaPill.centerY(), 14 * density, state)
     }
 
-    /** Where the page draws nothing: a framed card, the play/pause/replay glyph in a dark circle, the title under it if there's room. */
+    /**
+     * Where the page draws nothing: an accent capsule matching iOS/desktop/web showing Play, Pause,
+     * or Play again (scaled to fit the rect so text is never clipped; icon-only when narrower),
+     * inside a framed paper card with its title when the rect is tall enough.
+     */
     private fun drawMediaCard(canvas: Canvas, box: RectF, m: PageMedia, state: Int) {
-        canvas.drawRect(box, mediaCard)
-        mediaFrame.strokeWidth = density
-        canvas.drawRect(box, mediaFrame)
-        val d = min(48 * density, min(box.width(), box.height()) * 0.6f)
-        val textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
-        val room = box.height() >= d + textSize * 2.5f && box.width() >= 64 * density
-        val cy = if (room) box.centerY() - textSize * 0.9f else box.centerY()
-        canvas.drawCircle(box.centerX(), cy, d / 2, mediaScrim)
-        drawMediaGlyph(canvas, box.centerX(), cy, d * 0.4f, state)
-        if (!room) return
-        val title = m.title.ifEmpty { if (m.hasVideo) videoLabel else audioLabel }
-        mediaTitle.textSize = textSize
-        val max = box.width() - 16 * density
-        // Cut to fit with an ellipsis, measured in place: no string a frame.
-        var n = mediaTitle.breakText(title, true, max, null)
-        val cut = n < title.length
-        if (cut) n = mediaTitle.breakText(title, 0, title.length, true, max - mediaTitle.measureText("…"), null)
-        val w = mediaTitle.measureText(title, 0, n) + if (cut) mediaTitle.measureText("…") else 0f
-        val x = box.centerX() - w / 2
-        val y = cy + d / 2 + textSize * 1.4f
-        canvas.drawText(title, 0, n, x, y, mediaTitle)
-        if (cut) canvas.drawText("…", x + mediaTitle.measureText(title, 0, n), y, mediaTitle)
+        val compact = box.height() < 76 * density || box.width() < 96 * density
+        val availW = max(1f, box.width() - if (compact) 0f else 16 * density)
+        val availH = max(1f, box.height() - if (compact) 0f else 8 * density)
+        val pillH = if (compact) min(40 * density, availH) else min(38 * density, availH * 0.45f)
+        val pillCy = if (compact) {
+            box.centerY()
+        } else {
+            canvas.drawRect(box, mediaCard)
+            mediaFrame.strokeWidth = density
+            canvas.drawRect(box, mediaFrame)
+            val titleSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
+            val title = m.title.ifEmpty { if (m.hasVideo) videoLabel else audioLabel }
+            mediaTitle.textSize = titleSize
+            val maxT = box.width() - 16 * density
+            var n = mediaTitle.breakText(title, true, maxT, null)
+            val cut = n < title.length
+            if (cut) n = mediaTitle.breakText(title, 0, title.length, true, maxT - mediaTitle.measureText("…"), null)
+            val tw = mediaTitle.measureText(title, 0, n) + if (cut) mediaTitle.measureText("…") else 0f
+            val tx = box.centerX() - tw / 2
+            val ty = box.centerY() - pillH * 0.35f
+            canvas.drawText(title, 0, n, tx, ty, mediaTitle)
+            if (cut) canvas.drawText("…", tx + mediaTitle.measureText(title, 0, n), ty, mediaTitle)
+            box.centerY() + pillH * 0.45f
+        }
+        val label = when (state) {
+            1 -> pauseLabel
+            2 -> playAgainLabel
+            else -> playLabel
+        }
+        val maxSp = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
+        val minSp = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 9f, resources.displayMetrics)
+        mediaPillText.textSize = min(maxSp, max(minSp, pillH * 0.52f))
+        val glyphSize = min(14 * density, max(8 * density, pillH * 0.46f))
+        val sidePad = max(6 * density, pillH * 0.32f)
+        val gap = max(4 * density, pillH * 0.18f)
+        val textW = mediaPillText.measureText(label)
+        val labeledW = sidePad + glyphSize + gap + textW + sidePad
+        val showLabel = pillH >= 14 * density && labeledW <= availW
+        val pillW = if (showLabel) min(max(labeledW, min(availW, pillH * 2.2f)), availW) else min(availW, max(pillH, glyphSize + 2 * sidePad))
+        mediaPill.set(box.centerX() - pillW / 2, pillCy - pillH / 2, box.centerX() + pillW / 2, pillCy + pillH / 2)
+        canvas.drawRoundRect(mediaPill, pillH / 2, pillH / 2, mediaAccent)
+        if (showLabel) {
+            val groupW = glyphSize + gap + textW
+            val startX = mediaPill.centerX() - groupW / 2
+            drawMediaGlyph(canvas, startX + glyphSize / 2, mediaPill.centerY(), glyphSize, state)
+            val fm = mediaPillText.fontMetrics
+            canvas.drawText(label, startX + glyphSize + gap, mediaPill.centerY() - (fm.ascent + fm.descent) / 2, mediaPillText)
+        } else {
+            drawMediaGlyph(canvas, mediaPill.centerX(), mediaPill.centerY(), glyphSize, state)
+        }
     }
 
     /** A play triangle [size] tall, centred optically at ([cx], [cy]). */

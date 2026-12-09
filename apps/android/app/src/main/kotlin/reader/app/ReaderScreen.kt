@@ -1285,6 +1285,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.forms = edits != null
                         v.pushButtons = scripts.runs
                         v.mediaEnabled = playback.enabled
+                        v.mediaAccentColor = t.accent.toArgb()
+                        v.playLabel = frame.context.getString(R.string.media_play)
+                        v.pauseLabel = frame.context.getString(R.string.media_pause)
+                        v.playAgainLabel = frame.context.getString(R.string.media_play_again)
                         v.models3DEnabled = model.models3DEnabled
                         v.fieldError = filling?.takeIf { it.turn == 0 }?.let { scripts.error(it.name) }
                         v.errorBackground = t.bgBase.toArgb()

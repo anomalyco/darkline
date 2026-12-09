@@ -245,6 +245,7 @@ final class MediaBadgeView: UIControl, MediaAccessible {
     var onPlay: (@MainActor () -> Void)?
     var onFullScreen: (@MainActor () -> Void)?
     private let item: PageMedia
+    private let symbolName: String
     private let content = UIView()
     private let pill = UIView()
     private let glyph = UIImageView()
@@ -255,11 +256,12 @@ final class MediaBadgeView: UIControl, MediaAccessible {
 
     init(item: PageMedia, playing: Bool, ended: Bool = false) {
         self.item = item
+        self.symbolName = playing ? "pause.fill" : (ended ? "arrow.clockwise" : "play.fill")
         pageRect = item.rect
         super.init(frame: .zero)
         let title = MediaPlayback.title(item)
         let actionLabel = playing ? Strings.mediaPause : (ended ? Strings.mediaPlayAgain : Strings.mediaPlay)
-        glyph.image = symbol(playing ? "pause.fill" : (ended ? "arrow.clockwise" : "play.fill"))
+        glyph.image = symbol(symbolName)
         glyph.contentMode = .center
         titleLabel.text = title
         titleLabel.lineBreakMode = .byTruncatingMiddle
@@ -351,16 +353,31 @@ final class MediaBadgeView: UIControl, MediaAccessible {
         } else {
             transform = .identity
             frame = rect
-            // The card's contents keep their size on screen, in its middle; a small card shows the pill alone.
-            let words = min(pillLabel.sizeThatFits(CGSize(width: 200, height: Self.height)).width, 160)
-            let pillWidth = Self.height + words + 14
-            // Room for the kind's icon, the title and the pill; the title and the pill; or the pill.
+            // Room for the kind's icon, the title and the pill; the title and the pill; or a compact pill alone.
             let withIcon = screen.height >= 124 && screen.width >= 120
             let withTitle = withIcon || (screen.height >= 84 && screen.width >= 120)
+            let compact = !withIcon && !withTitle
             kindIcon.isHidden = !withIcon
             titleLabel.isHidden = !withTitle
-            let w = max(min(screen.width - 16, 240), pillWidth)
-            let h: CGFloat = (withIcon ? 36 : 0) + (withTitle ? 30 : 0) + Self.height
+            backgroundColor = compact ? .clear : Palette.paper
+            layer.borderWidth = compact ? 0 : 1
+            let availW = max(screen.width - (compact ? 0 : 16), 1)
+            let availH = max(screen.height - (compact ? 0 : 8), 1)
+            let pillH = min(Self.height, availH)
+            let fontSize = min(15, max(9, floor(pillH * 0.52)))
+            let iconSize = min(15, max(8, floor(pillH * 0.48)))
+            pillLabel.font = .systemFont(ofSize: fontSize, weight: .semibold)
+            glyph.image = symbol(symbolName, size: iconSize)
+            let textW = ceil(pillLabel.sizeThatFits(CGSize(width: 200, height: pillH)).width)
+            let sidePad = max(5, floor(pillH * 0.3))
+            let gap = max(3, floor(pillH * 0.16))
+            let iconW = max(iconSize + 2, floor(pillH * 0.45))
+            let labeledW = sidePad + iconW + gap + textW + sidePad
+            let showLabel = pillH >= 14 && labeledW <= availW
+            pillLabel.isHidden = !showLabel
+            let pillW = showLabel ? min(max(labeledW, min(availW, pillH * 2.2)), availW) : min(availW, max(pillH, iconW + 2 * sidePad))
+            let w = compact ? pillW : max(min(availW, 240), pillW)
+            let h: CGFloat = (withIcon ? 36 : 0) + (withTitle ? 30 : 0) + pillH
             content.transform = .identity
             content.bounds = CGRect(x: 0, y: 0, width: w, height: h)
             content.transform = CGAffineTransform(scaleX: k, y: k)
@@ -374,10 +391,16 @@ final class MediaBadgeView: UIControl, MediaAccessible {
                 titleLabel.frame = CGRect(x: 0, y: y, width: w, height: 22)
                 y += 30
             }
-            pill.frame = CGRect(x: (w - pillWidth) / 2, y: y, width: pillWidth, height: Self.height)
-            pill.layer.cornerRadius = Self.height / 2
-            glyph.frame = CGRect(x: 4, y: 0, width: Self.height - 8, height: Self.height)
-            pillLabel.frame = CGRect(x: Self.height - 6, y: 0, width: words, height: Self.height)
+            pill.frame = CGRect(x: (w - pillW) / 2, y: y, width: pillW, height: pillH)
+            pill.layer.cornerRadius = pillH / 2
+            if showLabel {
+                let groupW = iconW + gap + textW
+                let startX = (pillW - groupW) / 2
+                glyph.frame = CGRect(x: startX, y: 0, width: iconW, height: pillH)
+                pillLabel.frame = CGRect(x: startX + iconW + gap, y: 0, width: textW, height: pillH)
+            } else {
+                glyph.frame = CGRect(x: 0, y: 0, width: pillW, height: pillH)
+            }
         }
     }
 
