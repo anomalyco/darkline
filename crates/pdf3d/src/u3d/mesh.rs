@@ -809,6 +809,9 @@ pub fn decode_progressive(
         if nd > limits.max_vertices as usize {
             return Err(Error::limit("new diffuse colours"));
         }
+        // Security invariant: anything sized by a file count is charged to the
+        // Budget — Vec::push growth loops and scene assembly included.
+        budget.charge_bytes((nd as u64).saturating_mul(std::mem::size_of::<[f32; 4]>() as u64))?;
         for _ in 0..nd {
             let sign = dec.read_compressed_u8(dyn_ctx(0x64))?;
             let pred = average_attr(mesh, split, Attr::Diffuse, decl.diff_iq);
@@ -831,6 +834,7 @@ pub fn decode_progressive(
         if ns > limits.max_vertices as usize {
             return Err(Error::limit("new specular colours"));
         }
+        budget.charge_bytes((ns as u64).saturating_mul(std::mem::size_of::<[f32; 4]>() as u64))?;
         for _ in 0..ns {
             let sign = dec.read_compressed_u8(dyn_ctx(0x66))?;
             let pred = average_attr(mesh, split, Attr::Specular, decl.spec_iq);
@@ -853,6 +857,7 @@ pub fn decode_progressive(
         if nt > limits.max_vertices as usize {
             return Err(Error::limit("new texture coordinates"));
         }
+        budget.charge_bytes((nt as u64).saturating_mul(std::mem::size_of::<[f32; 4]>() as u64))?;
         for _ in 0..nt {
             let sign = dec.read_compressed_u8(dyn_ctx(0x67))?;
             let pred = average_attr(mesh, split, Attr::Tex(0), decl.tex_iq);
@@ -879,6 +884,8 @@ pub fn decode_progressive(
             return Err(Error::limit("mesh face count"));
         }
         let mut local_pos = local_positions(mesh, split);
+        budget
+            .charge_bytes((new_face_count as u64).saturating_mul(std::mem::size_of::<NewFace>() as u64))?;
         let mut new_faces: Vec<NewFace> = Vec::new();
         new_faces
             .try_reserve_exact(new_face_count)
@@ -1117,6 +1124,7 @@ pub fn decode_progressive(
         if !p.is_finite() || p.x.abs() > 1e9 || p.y.abs() > 1e9 || p.z.abs() > 1e9 {
             return Err(Error::invalid("new position out of range"));
         }
+        budget.charge_bytes(std::mem::size_of::<Vec3>() as u64)?;
         mesh.positions.push(p);
         if mesh.positions.len() != curr as usize + 1 {
             return Err(Error::invalid(
@@ -1172,8 +1180,12 @@ pub fn decode_progressive(
                 if count > limits.max_vertices as usize {
                     return Err(Error::limit("new normal count"));
                 }
-                let predicted = predicted_normals(mesh, p, count);
+                let predicted = predicted_normals(mesh, p, count, budget)?;
                 let base = mesh.normals.len();
+                budget.charge_bytes(
+                    (predicted.len() as u64)
+                        .saturating_mul(std::mem::size_of::<Vec3>() as u64),
+                )?;
                 for &pred in &predicted {
                     let signs = dec.read_compressed_u8(dyn_ctx(0x29))?;
                     let dx = dec.read_compressed_u32(dyn_ctx(0x2A))?;
@@ -1233,10 +1245,21 @@ pub fn decode_progressive(
 /// The reference decoder's predicted normal array for one position:
 /// start from face normals, pick the ones farthest apart until `count` are
 /// present, then merge every face normal into its closest prediction.
-fn predicted_normals(mesh: &DecodedMesh, p: u32, count: usize) -> Vec<Vec3> {
+///
+/// `count` is the stream's count, which may exceed the incident-face count (the
+/// reference decoder then repeats normals); it is not capped here, because the
+/// symbols that follow are read per predicted normal. The work it buys is
+/// charged to the budget instead.
+fn predicted_normals(
+    mesh: &DecodedMesh,
+    p: u32,
+    count: usize,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<Vec3>> {
     if count == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    let cap = budget.limits().max_vertices;
     let mut face_normals = Vec::new();
     for &f in mesh.pos_faces.get(p as usize).into_iter().flatten() {
         let Some(face) = mesh.faces.get(f as usize) else {
@@ -1253,11 +1276,22 @@ fn predicted_normals(mesh: &DecodedMesh, p: u32, count: usize) -> Vec<Vec3> {
         }
     }
     if face_normals.is_empty() {
-        return vec![Vec3::Y; count];
+        let mut predicted = budget.try_vec::<Vec3>(count, cap)?;
+        predicted.resize(count, Vec3::Y);
+        return Ok(predicted);
     }
-    let mut predicted = Vec::with_capacity(count);
+    let mut predicted = budget.try_vec::<Vec3>(count, cap)?;
     predicted.push(face_normals[0]);
+    // Security invariant: every attacker-count-driven loop charges Budget ops
+    // (and so cancellation); a declared count never buys unbounded CPU. Charge
+    // the selection's real work (incident faces × predictions so far), so a
+    // small incident-face count cannot hide the quadratic scan.
     while predicted.len() < count {
+        budget.tick_ops(
+            (face_normals.len() as u64)
+                .saturating_mul(predicted.len() as u64)
+                .saturating_add(1),
+        )?;
         let mut best = 0usize;
         let mut best_distance = f64::INFINITY;
         for (i, &n) in face_normals.iter().enumerate() {
@@ -1272,7 +1306,13 @@ fn predicted_normals(mesh: &DecodedMesh, p: u32, count: usize) -> Vec<Vec3> {
         }
         predicted.push(face_normals[best]);
     }
-    let mut weights = vec![0u32; count];
+    let mut weights: Vec<u32> = budget.try_vec(count, cap)?;
+    weights.resize(count, 0);
+    budget.tick_ops(
+        (face_normals.len() as u64)
+            .saturating_mul(count as u64)
+            .saturating_add(1),
+    )?;
     for &n in &face_normals {
         let mut best = 0usize;
         let mut best_dot = -2.0f64;
@@ -1287,10 +1327,11 @@ fn predicted_normals(mesh: &DecodedMesh, p: u32, count: usize) -> Vec<Vec3> {
         predicted[best] = (predicted[best] * w + n) * (1.0 / (w + 1.0));
         weights[best] = weights[best].saturating_add(1);
     }
+    budget.tick_ops(count as u64)?;
     for n in &mut predicted {
         *n = n.normalize_or(Vec3::Y);
     }
-    predicted
+    Ok(predicted)
 }
 
 fn resolve_index(
@@ -1431,8 +1472,8 @@ pub fn decode_lines(
             }
             v
         };
-        read_new_position(&mut dec, &mut out, split, curr, decl.pos_iq)?;
-        let normals = read_new_normals(&mut dec, &mut out, decl.norm_iq, limits)?;
+        read_new_position(&mut dec, &mut out, split, curr, decl.pos_iq, budget)?;
+        let normals = read_new_normals(&mut dec, &mut out, decl.norm_iq, limits, budget)?;
         let _ = normals;
         let count = dec.read_compressed_u32(dyn_ctx(0x20))? as usize;
         if count > limits.max_triangles as usize {
@@ -1462,6 +1503,7 @@ pub fn decode_lines(
                 tex: budget.try_vec(sd.layers.len(), 32)?,
             };
             line.tex.resize(sd.layers.len(), [u32::MAX; 2]);
+            budget.charge_bytes(std::mem::size_of::<LinePrim>() as u64)?;
             out.lines.push(line);
         }
     }
@@ -1502,8 +1544,8 @@ pub fn decode_points(
             }
             v
         };
-        read_new_position(&mut dec, &mut out, split, curr, decl.pos_iq)?;
-        let _ = read_new_normals(&mut dec, &mut out, decl.norm_iq, limits)?;
+        read_new_position(&mut dec, &mut out, split, curr, decl.pos_iq, budget)?;
+        let _ = read_new_normals(&mut dec, &mut out, decl.norm_iq, limits, budget)?;
         let count = dec.read_compressed_u32(dyn_ctx(0x20))? as usize;
         if count > limits.max_triangles as usize {
             return Err(Error::limit("point count"));
@@ -1527,6 +1569,7 @@ pub fn decode_points(
                 tex: budget.try_vec(sd.layers.len(), 32)?,
             };
             point.tex.resize(sd.layers.len(), u32::MAX);
+            budget.charge_bytes(std::mem::size_of::<PointPrim>() as u64)?;
             out.points.push(point);
         }
     }
@@ -1539,6 +1582,7 @@ fn read_new_position(
     split: u32,
     curr: u32,
     iq: f32,
+    budget: &mut Budget<'_>,
 ) -> Result<()> {
     let signs = dec.read_compressed_u8(dyn_ctx(0x14))?;
     let dx = dec.read_compressed_u32(dyn_ctx(0x15))?;
@@ -1561,6 +1605,7 @@ fn read_new_position(
     if mesh.positions.len() != curr as usize {
         return Err(Error::invalid("position resolution"));
     }
+    budget.charge_bytes(std::mem::size_of::<Vec3>() as u64)?;
     mesh.positions.push(p);
     Ok(())
 }
@@ -1570,11 +1615,13 @@ fn read_new_normals(
     mesh: &mut DecodedMesh,
     iq: f32,
     limits: &Limits,
+    budget: &mut Budget<'_>,
 ) -> Result<usize> {
     let count = dec.read_compressed_u32(dyn_ctx(0x28))? as usize;
     if count > limits.max_vertices as usize {
         return Err(Error::limit("normal count"));
     }
+    budget.charge_bytes((count as u64).saturating_mul(std::mem::size_of::<Vec3>() as u64))?;
     let base = mesh.normals.len();
     for _ in 0..count {
         let sign = dec.read_compressed_u8(dyn_ctx(0x29))?;

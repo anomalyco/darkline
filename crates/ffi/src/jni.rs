@@ -407,6 +407,12 @@ extern "system" fn page_count(_: *mut JNIEnv, _: jclass, doc: jlong) -> jint {
 extern "system" fn page_sizes(env: *mut JNIEnv, _: jclass, doc: jlong, flags: jint, exact_pages: jintArray, sizes: jfloatArray) -> jint {
     guard(ReaderStatus::Internal as jint, || unsafe {
         let n = reader_page_count(doc as *const ReaderDocument) as usize;
+        // Security: a forged /Count can claim MAX_LAZY_PAGES pages from a tiny file; the
+        // per-document buffer call is capped before any n-sized allocation here (and in
+        // reader_page_sizes), so the count cannot buy hundreds of MiB of native memory.
+        if !bulk_page_sizes_fit(n) {
+            return status(ReaderStatus::Limit);
+        }
         if sizes.is_null() || ((**env).GetArrayLength.unwrap()(env, sizes).max(0) as usize) < n * 2 {
             return status(ReaderStatus::InvalidArgument);
         }
@@ -500,12 +506,14 @@ extern "system" fn render_bitmap(env: *mut JNIEnv, _: jclass, doc: jlong, page: 
         if bitmap::AndroidBitmap_getInfo(env, bmp, &mut info) != 0 || info.format != bitmap::RGBA_8888 || (w as u32) > info.width || (h as u32) > info.height {
             return status(ReaderStatus::InvalidArgument);
         }
+        // Computed before the lock: no return between lockPixels and unlockPixels may skip the
+        // unlock.
+        let Some(cap) = (info.stride as usize).checked_mul(info.height as usize) else { return status(ReaderStatus::InvalidArgument) };
         let mut p: *mut c_void = ptr::null_mut();
         if bitmap::AndroidBitmap_lockPixels(env, bmp, &mut p) != 0 || p.is_null() {
             return status(ReaderStatus::InvalidArgument);
         }
         let mut done = 0u32;
-        let Some(cap) = (info.stride as usize).checked_mul(info.height as usize) else { return status(ReaderStatus::InvalidArgument) };
         let st = reader_render(doc as *const ReaderDocument, page as u32, scale, x as u32, y as u32, w as u32, h as u32, p.cast(), info.stride as usize, cap, c as *const ReaderCancel, flags as u32, &mut done);
         bitmap::AndroidBitmap_unlockPixels(env, bmp);
         status(st) | rendered_bits(done)

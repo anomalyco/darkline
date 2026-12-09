@@ -578,38 +578,19 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
 
         fun upload() {
             val s = scene
-            var edges: ByteBuffer? = null
-            var creases: ByteBuffer? = null
-            var edgeArray: IntArray? = null
-            var creaseArray: IntArray? = null
-            var verticesBuffer: ByteBuffer? = null
-            var indicesBuffer: ByteBuffer? = null
-            var linesBuffer: ByteBuffer? = null
-            var pointsBuffer: ByteBuffer? = null
             buildBatches(s)
             s.withBuffers { b ->
-                verticesBuffer = b.vertices
-                indicesBuffer = b.indices
-                linesBuffer = b.lines
-                pointsBuffer = b.points
+                // Contract: the arena buffers withBuffers lends are read only inside its block —
+                // the block's synchronized scope is what keeps the arena alive.
                 val split = splitEdges(s, b)
-                if (split) {
-                    edgeArray = edgeIndices
-                    creaseArray = creaseIndices
-                } else {
-                    edges = b.edges
-                    creases = b.creases
-                }
+                vertices = uploadBuffer(GLES30.GL_ARRAY_BUFFER, b.vertices)
+                triangles = uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, b.indices)
+                lineBuffer = uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, b.lines)
+                pointBuffer = uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, b.points)
+                edgeBuffer = if (split) uploadIndices(GLES30.GL_ELEMENT_ARRAY_BUFFER, edgeIndices) else uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, b.edges)
+                creaseBuffer = if (split) uploadIndices(GLES30.GL_ELEMENT_ARRAY_BUFFER, creaseIndices) else uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, b.creases)
                 boxModelFor(s, b)
             }
-            vertices = uploadBuffer(GLES30.GL_ARRAY_BUFFER, verticesBuffer!!)
-            triangles = uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, indicesBuffer!!)
-            lineBuffer = uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, linesBuffer!!)
-            pointBuffer = uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, pointsBuffer!!)
-            val edgeUpload = edgeArray
-            val creaseUpload = creaseArray
-            edgeBuffer = if (edgeUpload != null) uploadIndices(GLES30.GL_ELEMENT_ARRAY_BUFFER, edgeUpload) else uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, edges!!)
-            creaseBuffer = if (creaseUpload != null) uploadIndices(GLES30.GL_ELEMENT_ARRAY_BUFFER, creaseUpload) else uploadBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, creases!!)
             uploadBox()
             textureIds = IntArray(s.textures.size)
         }

@@ -796,7 +796,7 @@ pub unsafe extern "C" fn reader_3d_draws(scene: *const Reader3DScene, count: *mu
     get(std::ptr::null(), || unsafe { scene.as_ref() }.map_or(std::ptr::null(), |s| unsafe { slice_out(&s.draws, count) }))
 }
 
-/// Materials (80-byte READER_3D_MATERIAL records).
+/// Materials (76-byte READER_3D_MATERIAL records).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_3d_materials(scene: *const Reader3DScene, count: *mut usize) -> *const Reader3DMaterial {
     get(std::ptr::null(), || unsafe { scene.as_ref() }.map_or(std::ptr::null(), |s| unsafe { slice_out(&s.materials, count) }))

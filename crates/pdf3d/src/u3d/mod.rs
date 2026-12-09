@@ -648,6 +648,14 @@ fn build_geometry(
                 let first_index = lines.len() as u32;
                 vertices.extend_from_slice(&assembler.vertices);
                 lines.extend(assembler.indices.iter().map(|i| i + first_vertex));
+                // Security invariant: anything sized by a file count is charged to
+                // the Budget — Vec::push growth loops and scene assembly included.
+                if vertices.len() as u64 > limits.max_vertices {
+                    return Err(Error::limit("vertex count"));
+                }
+                if lines.len() as u64 > limits.max_indices {
+                    return Err(Error::limit("line index count"));
+                }
                 templates.push(Template {
                     first_index,
                     index_count: assembler.indices.len() as u32,
@@ -692,6 +700,12 @@ fn build_geometry(
                 let first_index = points.len() as u32;
                 vertices.extend_from_slice(&assembler.vertices);
                 points.extend(assembler.indices.iter().map(|i| i + first_vertex));
+                if vertices.len() as u64 > limits.max_vertices {
+                    return Err(Error::limit("vertex count"));
+                }
+                if points.len() as u64 > limits.max_indices {
+                    return Err(Error::limit("point index count"));
+                }
                 templates.push(Template {
                     first_index,
                     index_count: assembler.indices.len() as u32,

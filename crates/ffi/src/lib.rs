@@ -744,12 +744,26 @@ pub unsafe extern "C" fn reader_page_hints(document: *const ReaderDocument) -> u
     })
 }
 
+/// The most pages one per-document sizes buffer fills: a forged page-tree `/Count` can claim
+/// 16M pages (MAX_LAZY_PAGES) from a tiny file, and filling an n-sized buffer that big is what
+/// turns the count into an out-of-memory kill. A document past this cap gets READER_STATUS_LIMIT
+/// from `reader_page_sizes`; no real document is close.
+pub(crate) const MAX_BULK_PAGE_SIZES: usize = 1 << 20;
+
+/// Whether a page count is small enough for one per-document sizes buffer. The JNI shim
+/// (`pageSizes`) checks this before its own n-sized allocations, and `reader_page_sizes` before
+/// filling the caller's; see `MAX_BULK_PAGE_SIZES`.
+pub fn bulk_page_sizes_fit(pages: usize) -> bool {
+    pages <= MAX_BULK_PAGE_SIZES
+}
+
 /// Every page's size, in points as displayed, into `sizes` (room for `capacity`, at least the
 /// page count) in one call. Quick by default: a long document (over 500 pages) whose sizes
 /// aren't known yet gives every page the first page's size except `exact_pages` (`exact_count`
 /// of them, may be null: the pages shown first), read one by one, in a millisecond, with
 /// `exact` 0; lay out with them, then call again from a worker with READER_PAGE_SIZES_EXACT,
-/// which reads every page (30-40 ms for 10,000) and gives `exact` 1.
+/// which reads every page (30-40 ms for 10,000) and gives `exact` 1. A document over 1,048,576
+/// pages is READER_STATUS_LIMIT: that count came from a forged page tree, not a real document.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_page_sizes(
     document: *const ReaderDocument,
@@ -763,6 +777,12 @@ pub unsafe extern "C" fn reader_page_sizes(
     call(|| {
         let d = unsafe { doc(document) }?;
         let n = d.page_count();
+        // Security: a forged /Count can claim MAX_LAZY_PAGES pages from a tiny file;
+        // per-document buffer calls are capped so the count cannot buy a huge native
+        // allocation on a phone.
+        if !bulk_page_sizes_fit(n) {
+            return Err(Fail(ReaderStatus::Limit, format!("{n} pages is past the bulk page-size cap")));
+        }
         if sizes.is_null() || capacity < n {
             return Err(bad(&format!("room for {capacity} sizes, the document has {n} pages")));
         }

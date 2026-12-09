@@ -2658,7 +2658,8 @@ uint32_t reader_page_hints(const struct ReaderDocument *document);
  * aren't known yet gives every page the first page's size except `exact_pages` (`exact_count`
  * of them, may be null: the pages shown first), read one by one, in a millisecond, with
  * `exact` 0; lay out with them, then call again from a worker with READER_PAGE_SIZES_EXACT,
- * which reads every page (30-40 ms for 10,000) and gives `exact` 1.
+ * which reads every page (30-40 ms for 10,000) and gives `exact` 1. A document over 1,048,576
+ * pages is READER_STATUS_LIMIT: that count came from a forged page tree, not a real document.
  */
 enum ReaderStatus reader_page_sizes(const struct ReaderDocument *document,
                                     uint32_t flags,
@@ -4399,7 +4400,7 @@ const uint32_t *reader_3d_points(const struct Reader3DScene *scene, size_t *coun
 const struct Reader3DDraw *reader_3d_draws(const struct Reader3DScene *scene, size_t *count);
 
 /**
- * Materials (80-byte READER_3D_MATERIAL records).
+ * Materials (76-byte READER_3D_MATERIAL records).
  */
 const struct Reader3DMaterial *reader_3d_materials(const struct Reader3DScene *scene,
                                                    size_t *count);

@@ -50,8 +50,9 @@ header = """
 """
 
 [export]
-# The JNI shim's own (src/jni.rs): Android's, not the C interface.
-exclude = ["JNI_OnLoad", "AndroidBitmap_getInfo", "AndroidBitmap_lockPixels", "AndroidBitmap_unlockPixels", "Info"]
+# The JNI shim's own (src/jni.rs): Android's, not the C interface. `bulk_page_sizes_fit` is a
+# Rust-side cap helper the shim and reader_page_sizes share, not part of the C ABI.
+exclude = ["JNI_OnLoad", "AndroidBitmap_getInfo", "AndroidBitmap_lockPixels", "AndroidBitmap_unlockPixels", "Info", "bulk_page_sizes_fit"]
 # `reader_layer_set_visible` returns it as a uint32_t; its values belong in the header too.
 include = ["ReaderLayerToggle"]
 

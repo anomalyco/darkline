@@ -1194,7 +1194,64 @@ fn uncompressed_line_and_point_sets_decode() {
     assert_eq!(scene.triangle_count(), 0);
 }
 
-fn compressed_normals_file() -> Vec<u8> {
+/// A line set whose 20 lines carry distinct endpoint normals: the assembler keeps one
+/// vertex per (position, normal), so a mesh of 21 positions assembles 40 vertices — over a
+/// tight vertex budget, which the scene assembly must enforce for lines too.
+fn line_set_vertex_bomb() -> Vec<u8> {
+    const NAME: &str = "LineBomb";
+    const UPDATES: u32 = 20;
+    const POSITIONS: u32 = UPDATES + 1;
+    let decl = primitive_decl(LINE_SET, NAME, UPDATES, POSITIONS, 0, POSITIONS);
+    let mesh_chain = chain(NAME, 1, &[decl]);
+    let model_chain = chain(
+        "LineBombNode",
+        0,
+        &[model_node("LineBombNode", "", identity(), NAME, 3)],
+    );
+
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(NAME));
+    data.extend_from_slice(&0u32.to_le_bytes()); // chain index
+    data.extend_from_slice(&0u32.to_le_bytes()); // start
+    data.extend_from_slice(&POSITIONS.to_le_bytes()); // end
+    for curr in 0..POSITIONS {
+        data.extend_from_slice(&0u32.to_le_bytes()); // split (position 0)
+        data.push(0); // signs
+        data.extend_from_slice(&1u32.to_le_bytes()); // dx
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        let normals: u32 = if curr == 0 { 1 } else { 2 };
+        data.extend_from_slice(&normals.to_le_bytes());
+        for k in 0..normals {
+            data.push(0); // signs
+            data.extend_from_slice(&1u32.to_le_bytes()); // dx
+            data.extend_from_slice(&(curr * 2 + k + 1).to_le_bytes()); // dy: distinct
+            data.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let lines: u32 = if curr == 0 { 0 } else { 1 };
+        data.extend_from_slice(&lines.to_le_bytes());
+        for _ in 0..lines {
+            data.extend_from_slice(&0u32.to_le_bytes()); // shading
+            data.extend_from_slice(&0u32.to_le_bytes()); // first position
+            data.extend_from_slice(&(curr * 2).to_le_bytes());
+            data.extend_from_slice(&(curr * 2 + 1).to_le_bytes());
+        }
+    }
+    u3d(0x0C, 1.0, &[mesh_chain, model_chain, block(LINE_CONT, data)])
+}
+
+#[test]
+fn line_assembly_respects_the_vertex_budget() {
+    let tight = Limits {
+        max_vertices: 30,
+        ..Limits::TEST
+    };
+    let err = decode_u3d(&line_set_vertex_bomb(), &tight, None)
+        .expect_err("40 assembled vertices exceed a 30-vertex budget");
+    assert!(matches!(&err, reader_3d::Error::Limit(m) if m == "vertex count"), "{err:?}");
+}
+
+fn compressed_normals_file(first_normal_count: u32) -> Vec<u8> {
     let decl = mesh_decl(
         "NormMesh",
         false,
@@ -1262,8 +1319,8 @@ fn compressed_normals_file() -> Vec<u8> {
     enc.comp_u32(dyn_c(0x15), 0);
     enc.comp_u32(dyn_c(0x16), 1);
     enc.comp_u32(dyn_c(0x17), 0);
-    for _ in [2u32, 1, 0] {
-        enc.comp_u32(dyn_c(0x28), 1); // New Normal Count
+    for (i, _) in [2u32, 1, 0].into_iter().enumerate() {
+        enc.comp_u32(dyn_c(0x28), if i == 0 { first_normal_count } else { 1 }); // New Normal Count
         enc.comp_u8(dyn_c(0x29), 0); // signs: W positive
         enc.comp_u32(dyn_c(0x2A), 0);
         enc.comp_u32(dyn_c(0x2B), 0);
@@ -1286,7 +1343,7 @@ fn compressed_normals_file() -> Vec<u8> {
 
 #[test]
 fn progressive_normals_are_absent_until_a_face_exists() {
-    let file = compressed_normals_file();
+    let file = compressed_normals_file(1);
     let scene = decode_u3d(&file, &Limits::TEST, None).expect("progressive normals");
     assert_eq!(scene.triangle_count(), 1);
     assert!(scene.vertices.len() >= 3);
@@ -1296,6 +1353,16 @@ fn progressive_normals_are_absent_until_a_face_exists() {
                 .sqrt();
         assert!((len - 1.0).abs() < 1e-5);
     }
+}
+
+#[test]
+fn a_declared_new_normal_count_cannot_burn_unbounded_cpu() {
+    // The first position with an incident face declares 100,000 predicted normals. The
+    // selection is quadratic in that count, so the op budget must stop it before the
+    // per-normal symbols that follow.
+    let err = decode_u3d(&compressed_normals_file(100_000), &Limits::TEST, None)
+        .expect_err("a huge new-normal count is a limit, not a burn");
+    assert!(matches!(&err, reader_3d::Error::Limit(m) if m == "op budget"), "{err:?}");
 }
 
 #[test]
