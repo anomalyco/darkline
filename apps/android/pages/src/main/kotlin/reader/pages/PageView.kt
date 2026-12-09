@@ -639,7 +639,7 @@ class PageView(context: Context) : View(context) {
                 node.className = "android.widget.Button"
                 node.isClickable = true
                 node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
-                if (pm != null) mediaBox(pm.first, pm.second, rf).roundOut(r)
+                if (pm != null) atLeastTarget(mediaBox(pm.first, pm.second, rf)).roundOut(r)
                 if (pm == null || r.isEmpty) r.set(0, 0, 1, 1)
                 node.setBoundsInParent(r)
                 return
@@ -664,7 +664,7 @@ class PageView(context: Context) : View(context) {
                 node.className = "android.widget.Button"
                 node.isClickable = true
                 node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
-                d?.rect?.roundOut(r)
+                d?.rect?.let { atLeastTarget(rf.apply { set(it) }).roundOut(r) }
                 if (d == null || r.isEmpty) r.set(0, 0, 1, 1)
                 node.setBoundsInParent(r)
                 return
@@ -1220,16 +1220,11 @@ class PageView(context: Context) : View(context) {
 
     private fun key(page: Int, index: Int) = (page.toLong() shl 32) or index.toLong()
 
-    /** The marker under a point of the view, 48 dp around each taking it, the topmost first. */
+    /** The marker under a point of the view (touchTarget's 48 dp around each, the topmost first). */
     private fun noteAt(x: Float, y: Float): Drawn? {
-        val target = 48 * density
-        for (i in visFirst..visLast) {
-            drawnNotes[i]?.asReversed()?.firstOrNull { d ->
-                val g = max(0f, (target - d.rect.width()) / 2)
-                x >= d.rect.left - g && x <= d.rect.right + g && y >= d.rect.top - g && y <= d.rect.bottom + g
-            }?.let { return it }
-        }
-        return null
+        val list = ArrayList<Drawn>()
+        for (i in visFirst..visLast) drawnNotes[i]?.asReversed()?.let { list += it }
+        return touchTarget(list, x, y, 48 * density) { d, r -> d.rect.let { r[0] = it.left; r[1] = it.top; r[2] = it.right; r[3] = it.bottom }; true }
     }
 
     /** Note [index] of [page]'s marker in the view, if it's drawn. */
@@ -1434,7 +1429,8 @@ class PageView(context: Context) : View(context) {
         val compact = box.height() < 76 * density || box.width() < 96 * density
         val availW = max(1f, box.width() - if (compact) 0f else 16 * density)
         val availH = max(1f, box.height() - if (compact) 0f else 8 * density)
-        val pillH = if (compact) min(40 * density, availH) else min(38 * density, availH * 0.45f)
+        // A sound's box is often a 20 pt icon (13 dp at a phone's width): its capsule stays 24 dp, past the box if it must.
+        val pillH = if (compact) min(40 * density, max(24 * density, availH)) else min(38 * density, availH * 0.45f)
         val pillCy = if (compact) {
             box.centerY()
         } else {
@@ -1469,7 +1465,7 @@ class PageView(context: Context) : View(context) {
         val textW = mediaPillText.measureText(label)
         val labeledW = sidePad + glyphSize + gap + textW + sidePad
         val showLabel = pillH >= 14 * density && labeledW <= availW
-        val pillW = if (showLabel) min(max(labeledW, min(availW, pillH * 2.2f)), availW) else min(availW, max(pillH, glyphSize + 2 * sidePad))
+        val pillW = if (showLabel) min(max(labeledW, min(availW, pillH * 2.2f)), availW) else max(pillH, min(availW, glyphSize + 2 * sidePad))
         mediaPill.set(box.centerX() - pillW / 2, pillCy - pillH / 2, box.centerX() + pillW / 2, pillCy + pillH / 2)
         canvas.drawRoundRect(mediaPill, pillH / 2, pillH / 2, mediaAccent)
         if (showLabel) {
@@ -1531,22 +1527,23 @@ class PageView(context: Context) : View(context) {
         }
     }
 
-    /** The badged clip under a view point, the topmost: its box, or 48 dp around its middle where the box is smaller. */
+    /** The badged clip under a view point: its box, or touchTarget's 48 dp around its middle where the box is smaller, the topmost first. */
     private fun mediaAt(x: Float, y: Float): Pair<Int, PageMedia>? {
         val p = pages ?: return null
-        val target = 48 * density
-        for (page in visFirst..visLast) {
-            val list = p.mediaNow(page, onMedia) ?: continue
-            for (i in list.indices.reversed()) {
-                val m = list[i]
-                if (!badged(m)) continue
-                val b = mediaBox(page, m, rf)
-                val gx = max(0f, (target - b.width()) / 2)
-                val gy = max(0f, (target - b.height()) / 2)
-                if (x >= b.left - gx && x <= b.right + gx && y >= b.top - gy && y <= b.bottom + gy) return page to m
-            }
+        val list = ArrayList<Pair<Int, PageMedia>>()
+        for (page in visFirst..visLast) p.mediaNow(page, onMedia)?.asReversed()?.forEach { if (badged(it)) list += page to it }
+        return touchTarget(list, x, y, 48 * density) { (page, m), r ->
+            val b = mediaBox(page, m, rf)
+            r[0] = b.left; r[1] = b.top; r[2] = b.right; r[3] = b.bottom
+            true
         }
-        return null
+    }
+
+    /** [r] grown about its middle to at least 48 dp a side: a marker's or a badge's TalkBack bounds, as big as the touch target. */
+    private fun atLeastTarget(r: RectF): RectF {
+        val side = 48 * density
+        r.inset(-max(0f, (side - r.width()) / 2), -max(0f, (side - r.height()) / 2))
+        return r
     }
 
     /** A rectangle of [page] (page points) in the view. */
@@ -2582,22 +2579,35 @@ class PageView(context: Context) : View(context) {
     /** Push buttons take taps: while the document's scripts run (their action is a script's to run). */
 
 
-    /** The fillable field under a page point, the topmost; a signature field only when [signature]. Hidden and not-shown widgets take none. */
-    private fun fieldAt(page: Int, x: Float, y: Float, signature: Boolean): Field? {
+    /**
+     * The fillable field under a page point, the topmost; a signature field only when [signature]. Hidden and not-shown
+     * widgets take none. With [near], one within touchTarget's 48 dp (in page points at this zoom) takes it too.
+     */
+    private fun fieldAt(page: Int, x: Float, y: Float, signature: Boolean, near: Boolean = true): Field? {
         if (!forms || tool != TOOL_NONE) return null
         val list = fieldsByPage.get(page) ?: return null
-        for (i in list.indices.reversed()) {
-            val f = list[i]
-            val takes = f.fillable || f.pushButton && !f.readOnly && f.shown
-            if (!takes || (f.kind == Edit.FIELD_SIGNATURE) != signature) continue
-            if (x >= f.rect[0] && x <= f.rect[2] && y >= f.rect[1] && y <= f.rect[3]) return f
+        return touchTarget(list.asReversed(), x, y, if (near) 48 * density / scale else 0f) { f, r ->
+            f.rect.copyInto(r)
+            (f.fillable || f.pushButton && !f.readOnly && f.shown) && (f.kind == Edit.FIELD_SIGNATURE) == signature
         }
-        return null
     }
 
+    /** The field a tap takes: one it's on, else one within 48 dp unless a link or a clip's badge is right under it. */
     private fun fieldAt(e: MotionEvent): Field? {
-        val (page, px, py) = pageAt(e.x, e.y) ?: return null
+        // The page nearest: a widget at a page's edge takes a tap just past it, in the gap.
+        val (page, px, py) = pageNear(e.x, e.y) ?: return null
+        fieldAt(page, px, py, false, near = false)?.let { return it }
+        if (linkAt(page, px, py, near = false) != null || mediaAt(e.x, e.y)?.let { (p, m) -> mediaBox(p, m, rf).contains(e.x, e.y) } == true) return null
         return fieldAt(page, px, py, false)
+    }
+
+    /** The link under a page point, the first; with [near], one within touchTarget's 48 dp takes it too. */
+    private fun linkAt(page: Int, x: Float, y: Float, near: Boolean): Link? {
+        val list = pages?.linksNow(page) ?: return null
+        return touchTarget(list, x, y, if (near) 48 * density / scale else 0f) { l, r ->
+            r[0] = l.left; r[1] = l.top; r[2] = l.right; r[3] = l.bottom
+            true
+        }
     }
 
     private fun drawFields(canvas: Canvas, page: Int, left: Float, top: Float) {
@@ -3424,45 +3434,51 @@ class PageView(context: Context) : View(context) {
             val hit = pageAt(e.x, e.y)
             if (hit != null) {
                 val (page, px, py) = hit
-                val link = pages?.linksNow(page)?.firstOrNull { px >= it.left && px <= it.right && py >= it.top && py <= it.bottom }
-                if (link != null) {
-                    val uri = link.uri
-                    if (link.kind == Link.SET_OCG_STATE) {
-                        // A layers link: its layers switch where they're shown (the pages drawn again in place);
-                        // one whose action goes on to a page (its /Next) turns to it, else the view stays put.
-                        link.ocgActionJson?.let { listener?.onSetOcgState(it) }
-                        if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
-                    } else if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
-                        // A model link: its annotation's page shown (turned to only when it's out of sight), then the
-                        // app's viewer opens the model at the view the link names.
-                        if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
-                        listener?.onGoTo3D(link)
-                    } else if (link.kind == Link.NAMED) {
-                        link.named?.let { listener?.onNamed(it) }
-                    } else if (link.kind == Link.GOTOR) {
-                        link.remote?.let { listener?.onRemote(it) }
-                    } else if (link.kind == Link.SUBMIT_FORM) {
-                        link.submit?.let { listener?.onLinkSubmit(it) }
-                    } else if (link.kind == Link.LAUNCH) {
-                        link.uri?.let { listener?.onLinkLaunch(it) }
-                    } else if (uri != null) {
-                        listener?.onUri(uri)
-                    } else if (link.kind == Link.GOTO && link.page >= 0) {
-                        val (from, down) = position()
-                        listener?.onLinkJump(from, down)
-                        goTo(link.page, max(0f, link.y - 24 / fit))
-                    }
+                linkAt(page, px, py, near = false)?.let {
+                    follow(it)
                     return true
                 }
-                // An annotation there selects it; else a signature field there is signed; else the tap
-                // shows or hides the chrome.
-                val sign = fieldAt(page, px, py, true)
-                val miss: () -> Unit = { if (sign != null) listener?.onFieldTap(sign) else performClick() }
+                // An annotation there selects it (or an image an editor added, under no link); else a link or a
+                // signature field within 48 dp takes it; else the tap shows or hides the chrome.
+                val miss: () -> Unit = {
+                    val link = linkAt(page, px, py, near = true)
+                    val sign = if (link == null) fieldAt(page, px, py, true) else null
+                    if (link != null) follow(link) else if (sign != null) listener?.onFieldTap(sign) else performClick()
+                }
                 listener?.onPageTap(page, px, py, miss) ?: miss()
                 return true
             }
             performClick()
             return true
+        }
+
+        private fun follow(link: Link) {
+            val uri = link.uri
+            if (link.kind == Link.SET_OCG_STATE) {
+                // A layers link: its layers switch where they're shown (the pages drawn again in place);
+                // one whose action goes on to a page (its /Next) turns to it, else the view stays put.
+                link.ocgActionJson?.let { listener?.onSetOcgState(it) }
+                if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
+            } else if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
+                // A model link: its annotation's page shown (turned to only when it's out of sight), then the
+                // app's viewer opens the model at the view the link names.
+                if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
+                listener?.onGoTo3D(link)
+            } else if (link.kind == Link.NAMED) {
+                link.named?.let { listener?.onNamed(it) }
+            } else if (link.kind == Link.GOTOR) {
+                link.remote?.let { listener?.onRemote(it) }
+            } else if (link.kind == Link.SUBMIT_FORM) {
+                link.submit?.let { listener?.onLinkSubmit(it) }
+            } else if (link.kind == Link.LAUNCH) {
+                link.uri?.let { listener?.onLinkLaunch(it) }
+            } else if (uri != null) {
+                listener?.onUri(uri)
+            } else if (link.kind == Link.GOTO && link.page >= 0) {
+                val (from, down) = position()
+                listener?.onLinkJump(from, down)
+                goTo(link.page, max(0f, link.y - 24 / fit))
+            }
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
