@@ -20,6 +20,11 @@ struct ReaderScreen: View {
     @AppStorage("fit-page") private var fitPage = false
     @AppStorage(NoteDriver.shownKey) private var showNotes = true
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+    /// Back with the person's edits unsaved: Save, Don't Save or Cancel (the desktop's question);
+    /// and, saved, the reader goes once the signed-file alert is read.
+    @State private var asking = false
+    @State private var leaving = false
     @State private var goToText = ""
     /// Rename…: its sheet shows; the name chosen (renamed once the sheet's gone); one it couldn't take.
     @State private var renaming = false
@@ -83,7 +88,16 @@ struct ReaderScreen: View {
         .toolbarBackgroundVisibility(scheme == .dark ? .visible : .hidden, for: .navigationBar)
         .toolbar(session.chromeHidden ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(session.chromeHidden)
+        // Edited, Back closes the document by asking first: the system's Back (and its swipe, which
+        // goes with it) gives way to one that asks.
+        .navigationBarBackButtonHidden(session.editState.unsaved)
         .toolbar {
+            if session.editState.unsaved {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(Strings.back, systemImage: "chevron.backward") { asking = true }
+                        .accessibilityIdentifier("reader-back")
+                }
+            }
             // The title, a menu: a tap or a long press offers Rename…. Drawn here (not the system's title
             // menu, which keeps its width and pushed Search and ⋯ into the overflow on a 390-point
             // phone): it's cut short as the plain title was.
@@ -200,7 +214,7 @@ struct ReaderScreen: View {
         }
         .sheet(item: $session.textEntry) { TextEntrySheet(entry: $0, session: session) }
         .alert(Strings.textSavedSigned, isPresented: $session.keptText) {
-            Button(Strings.ok) {}
+            Button(Strings.ok) { if leaving { dismiss() } }
         } message: {
             Text(Strings.textSavedSignedAbout)
         }
@@ -220,8 +234,7 @@ struct ReaderScreen: View {
             VStack(spacing: 8) {
                 if ownTitle, !session.searchShown, !session.chromeHidden { Menu { renameItem } label: { ReaderTitle(session: session) }.buttonStyle(.plain) }
                 if session.searchShown, !session.chromeHidden { SearchPanel(session: session).frame(maxWidth: 560) }
-                if session.recoverable > 0 { RecoveryBanner(session: session) }
-                else if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
+                if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
                 // A document that asks to open as a presentation: Present offered, for this time.
                 if session.presentOffered, !session.chromeHidden, !session.searchShown { PresentNotice(session: session) }
                 if !session.chromeHidden { ScriptsNotice.Slot(scripts: session.scripts) }
@@ -237,6 +250,26 @@ struct ReaderScreen: View {
             Button(Strings.cancel, role: .cancel) {}
         } message: { f in
             Text(f.readOnly ? Strings.saveReadOnly : Strings.saveFailedAbout)
+        }
+        // Save leaves once it's saved (a failure's alert shows, and the reader stays); Don't Save
+        // drops the edits as it closes.
+        .alert(Strings.saveChanges(session.title), isPresented: $asking) {
+            Button(Strings.save) {
+                session.saveNow { ok in
+                    guard ok else { return }
+                    if session.keptText { leaving = true } else { dismiss() }
+                }
+            }
+            .accessibilityIdentifier("close-save")
+            Button(Strings.dontSave, role: .destructive) {
+                session.discarding = true
+                dismiss()
+            }
+            .accessibilityIdentifier("close-dont-save")
+            Button(Strings.cancel, role: .cancel) {}
+                .accessibilityIdentifier("close-cancel")
+        } message: {
+            Text(Strings.saveChangesAbout)
         }
         .sheet(isPresented: $renaming, onDismiss: renameChosen) {
             NameSheet(title: Strings.renameTitle, action: Strings.renameTitle, ext: session.url.pathExtension, name: session.name, taken: { FileName.taken(session.url, $0) }) { name, _ in
@@ -254,7 +287,7 @@ struct ReaderScreen: View {
         }
         .onChange(of: phase) { _, p in
             if p != .active { session.media.backgrounded() }
-            if p == .background { session.saveNow() }
+            if p == .background { session.backgrounded() }
         }
         .sheet(isPresented: $session.resultsShown) { ResultsSheet(session: session) }
         .sheet(isPresented: $pagesShown) { PagesSheet(session: session) }
@@ -356,9 +389,13 @@ struct ReaderScreen: View {
         // symbols for the same commands, groups between dividers, toggles and the fit with their
         // check mark, and only what applies.
         Menu {
-            // Redo, when there's something to redo (Undo is in the bar).
-            if session.editState.canRedo {
-                Section { Button(Strings.redo, systemImage: "arrow.uturn.forward") { session.redo() } }
+            // Save while the person's edits aren't saved (Android's); Redo when there's something to
+            // redo (Undo is in the bar).
+            if session.editState.unsaved || session.editState.canRedo {
+                Section {
+                    if session.editState.unsaved { Button(Strings.save, systemImage: "square.and.arrow.down") { session.saveNow() }.accessibilityIdentifier("save") }
+                    if session.editState.canRedo { Button(Strings.redo, systemImage: "arrow.uturn.forward") { session.redo() } }
+                }
             }
             Section {
                 // The document full screen, a page at a time, from the page in view.
@@ -442,6 +479,7 @@ private struct ToolGroup: ViewModifier {
                         }
                         ToolbarItem(id: "draw", placement: .secondaryAction) {
                             tool(Strings.draw, "pencil.tip.crop.circle", on: session.drawing) { session.draw(!session.drawing) }
+                                .accessibilityIdentifier("tool-draw")
                         }
                         ToolbarItem(id: "text-box", placement: .secondaryAction) {
                             tool(Strings.textBox, "character.textbox", on: session.tool == .textBox) { session.place(.textBox) }
@@ -595,7 +633,7 @@ private struct BarTitle: View {
             Button(Strings.rename, systemImage: "pencil", action: rename)
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                Text(session.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                EditedTitle(session: session)
                 // In the title's colour, smaller: .secondary went to 3.5:1 over a dark page, and Apple's
                 // audit failed it dimmed.
                 Text(page).font(.caption).monospacedDigit().lineLimit(1)
@@ -606,13 +644,28 @@ private struct BarTitle: View {
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        // Read as the document's name and the page it's at, a heading; its menu is its action. The bar
-        // grows its words only so far: a long press shows them large.
-        .accessibilityLabel(session.title)
+        // Read as the document's name (and Edited) and the page it's at, a heading; its menu is its
+        // action. The bar grows its words only so far: a long press shows them large.
+        .accessibilityLabel(EditedTitle.spoken(session))
         .accessibilityValue(page)
         .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier(session.editState.unsaved ? "title-edited" : "title")
         .accessibilityShowsLargeContentViewer { Text(session.title) }
     }
+}
+
+/// The document's name, with a dot after it while the person's edits aren't saved (Android's).
+private struct EditedTitle: View {
+    let session: ReaderSession
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(session.title).font(.headline).lineLimit(1).truncationMode(.middle)
+            if session.editState.unsaved { Circle().frame(width: 7, height: 7).accessibilityLabel(Strings.edited) }
+        }
+    }
+
+    static func spoken(_ session: ReaderSession) -> String { session.editState.unsaved ? "\(session.title), \(Strings.edited)" : session.title }
 }
 
 /// The title and the page line under the bar, for the phone at the accessibility text sizes (where
@@ -623,7 +676,7 @@ private struct ReaderTitle: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(session.title).font(.headline).lineLimit(1).truncationMode(.middle)
+            EditedTitle(session: session)
             Text(Strings.pageOfCount(session.currentPage + 1, session.document.pageCount))
                 .font(.caption)
                 .monospacedDigit()
@@ -830,56 +883,6 @@ private struct StepButton: View {
     }
 }
 
-/// Offers back the edits a session that ended without saving them left (a crash, the system
-/// closing the app): restored unsaved, to review, undo or save; or dropped.
-private struct RecoveryBanner: View {
-    let session: ReaderSession
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(Strings.recoveryTitle).font(.headline).fixedSize(horizontal: false, vertical: true)
-            Text(Strings.recoveryAbout(session.recoverable))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            // In a row while both fit on one line; else one under the other, the whole width.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Spacer()
-                    discard(wide: false)
-                    restore(wide: false)
-                }
-                .lineLimit(1)
-                VStack(spacing: 8) {
-                    restore(wide: true)
-                    discard(wide: true)
-                }
-            }
-        }
-        // Over the pages with nowhere to scroll: its words grow only so far, so its buttons stay on
-        // a phone's screen.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .padding(16)
-        .frame(maxWidth: 520)
-        .surface(in: .rect(cornerRadius: 24))
-        .accessibilityElement(children: .contain)
-    }
-
-    private func discard(wide: Bool) -> some View {
-        Button { session.discardRecovered() } label: {
-            Text(Strings.recoveryDiscard).frame(maxWidth: wide ? .infinity : nil)
-        }
-        .buttonStyle(.glass)
-    }
-
-    private func restore(wide: Bool) -> some View {
-        Button { session.restoreRecovered() } label: {
-            Text(Strings.recoveryRestore).onPrimaryInk().frame(maxWidth: wide ? .infinity : nil)
-        }
-        .buttonStyle(.glassProminent)
-        .primaryTint()
-    }
-}
 /// A damaged file, repaired for viewing (the desktop's notice): Save a copy… keeps the repaired one;
 /// Close puts the notice away for this time.
 private struct RepairedBanner: View {

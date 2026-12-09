@@ -1290,13 +1290,6 @@ mobile-dont-save = Nicht sichern
 mobile-discard = Verwerfen
 mobile-text = Text
 mobile-add = Hinzufügen
-mobile-recovery-title = Ungesicherte Änderungen wiederherstellen?
-mobile-recovery-about = { $count ->
-    [one] Eine Änderung wurde vor dem Beenden der App nicht gesichert. Beim Wiederherstellen wird sie ungesichert geöffnet – zum Prüfen, Widerrufen oder Sichern.
-   *[other] { $count } Änderungen wurden vor dem Beenden der App nicht gesichert. Beim Wiederherstellen werden sie ungesichert geöffnet – zum Prüfen, Widerrufen oder Sichern.
-}
-mobile-recovery-restore = Wiederherstellen
-mobile-recovery-discard = Verwerfen
 mobile-save-read-only = Die Datei kann an ihrem Ort nicht geändert werden. Zum Behalten der Änderungen eine Kopie sichern. Bis dahin bleiben sie hier erhalten.
 mobile-leave-anyway = Trotzdem verlassen
 mobile-sign = Signieren

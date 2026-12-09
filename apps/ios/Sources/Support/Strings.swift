@@ -237,7 +237,7 @@ enum Strings {
     }
     /// Both apps, the button that opens a menu of more actions (screen reader).
     static var more: String { NSLocalizedString("mobile-more", comment: "") }
-    /// Android, the button that goes back (screen reader).
+    /// Both apps, the button that goes back (screen reader; iOS: the reader's, while the document has unsaved changes).
     static var back: String { NSLocalizedString("mobile-back", comment: "") }
     /// Android, the reader's search button.
     static var search: String { NSLocalizedString("mobile-search", comment: "") }
@@ -733,7 +733,7 @@ enum Strings {
     static func goToPageNumber(_ page: Int) -> String {
         String(format: NSLocalizedString("mobile-go-to-page-number", comment: ""), locale: locale, page)
     }
-    /// Android, the reader's More menu: saves the changes into the file.
+    /// Both apps, the reader's More menu (iOS: also ⌘S): saves the changes into the file; also the button of the question on closing a document with unsaved changes.
     static var save: String { NSLocalizedString("mobile-save", comment: "") }
     /// Both apps, the alert's button that saves the document with its changes somewhere else, chosen in Files.
     static var saveCopy: String { NSLocalizedString("mobile-save-copy", comment: "") }
@@ -741,7 +741,7 @@ enum Strings {
     static func repairedNotice(_ app: String) -> String {
         String(format: NSLocalizedString("mobile-repaired-notice", comment: ""), locale: locale, app)
     }
-    /// Android, the dot after a document's name while it has unsaved changes (screen reader; one word).
+    /// Both apps, the dot after a document's name while it has unsaved changes (screen reader; one word).
     static var edited: String { NSLocalizedString("mobile-edited", comment: "") }
     /// Both apps, the title of the alert after saving a document's changes failed; $name is its file name.
     static func saveFailed(_ name: String) -> String {
@@ -749,13 +749,13 @@ enum Strings {
     }
     /// Both apps, under that title when the file couldn't be written.
     static var saveFailedAbout: String { NSLocalizedString("mobile-save-failed-about", comment: "") }
-    /// Android, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its file name.
+    /// Both apps, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its name.
     static func saveChanges(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-save-changes", comment: ""), locale: locale, name)
     }
-    /// Android, under that question.
+    /// Both apps, under that question.
     static var saveChangesAbout: String { NSLocalizedString("mobile-save-changes-about", comment: "") }
-    /// Android, that question's button: closes without saving.
+    /// Both apps, that question's button: closes without saving.
     static var dontSave: String { NSLocalizedString("mobile-dont-save", comment: "") }
     /// Android, a scan draft's menu on Home: throws the draft away.
     static var discard: String { NSLocalizedString("mobile-discard", comment: "") }
@@ -765,16 +765,6 @@ enum Strings {
     static var text: String { NSLocalizedString("mobile-text", comment: "") }
     /// Both apps, the reader's Add (iOS's bar, Android's dock), its menu of what can be put on a page; on iOS also the button that puts a note or text box on the page once its text is typed.
     static var add: String { NSLocalizedString("mobile-add", comment: "") }
-    /// iOS, the banner on a document whose changes weren't saved before the app closed (a crash, the system closing it).
-    static var recoveryTitle: String { NSLocalizedString("mobile-recovery-title", comment: "") }
-    /// iOS, under that title: how many changes weren't saved.
-    static func recoveryAbout(_ count: Int) -> String {
-        String(format: NSLocalizedString("mobile-recovery-about", comment: ""), locale: locale, count)
-    }
-    /// iOS, that banner's button: puts the changes back.
-    static var recoveryRestore: String { NSLocalizedString("mobile-recovery-restore", comment: "") }
-    /// iOS, that banner's button: drops the changes.
-    static var recoveryDiscard: String { NSLocalizedString("mobile-recovery-discard", comment: "") }
     /// Both apps, under that title when the file can't be changed where it is (another app's copy, a read-only folder).
     static var saveReadOnly: String { NSLocalizedString("mobile-save-read-only", comment: "") }
     /// Android, the alert when leaving with changes that couldn't be saved: leaves (the changes stay kept, offered again next time).
@@ -1121,7 +1111,7 @@ enum Strings {
     static func toolOptions(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-tool-options", comment: ""), locale: locale, name)
     }
-    /// iOS, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
+    /// iOS, said until dismissed when an edit made before last time's unsaved changes were restored (as the document opens) brought them back instead of being made (its page numbers may name other pages now).
     static var restoredFirst: String { NSLocalizedString("mobile-restored-first", comment: "") }
     /// Android, the error pill over the pages when pages from another PDF (Pages ▸ + ▸ From file…) couldn't be put in; $name is that file's name.
     static func insertFailed(_ name: String) -> String {

@@ -1206,12 +1206,6 @@ mobile-dont-save = 保存しない
 mobile-discard = 破棄
 mobile-text = テキスト
 mobile-add = 追加
-mobile-recovery-title = 未保存の変更を復元しますか？
-mobile-recovery-about = { $count ->
-   *[other] アプリが終了する前に保存されなかった変更が{ $count }件あります。復元すると未保存のまま開くので、確認、取り消し、保存ができます。
-}
-mobile-recovery-restore = 復元
-mobile-recovery-discard = 破棄
 mobile-save-read-only = 現在の場所では変更できません。変更を残すにはコピーを保存してください。それまで変更はここに保持されます。
 mobile-leave-anyway = このまま閉じる
 mobile-sign = 署名

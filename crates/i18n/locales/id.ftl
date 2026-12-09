@@ -1206,12 +1206,6 @@ mobile-dont-save = Jangan simpan
 mobile-discard = Buang
 mobile-text = Teks
 mobile-add = Tambahkan
-mobile-recovery-title = Pulihkan perubahan yang belum disimpan?
-mobile-recovery-about = { $count ->
-   *[other] { $count } perubahan belum disimpan sebelum aplikasi ditutup. Pemulihan membukanya tanpa disimpan, untuk ditinjau, diurungkan, atau disimpan.
-}
-mobile-recovery-restore = Pulihkan
-mobile-recovery-discard = Buang
 mobile-save-read-only = File tidak dapat diubah di lokasinya. Simpan salinan agar perubahan tidak hilang; sementara itu, perubahan tetap tersimpan di sini.
 mobile-leave-anyway = Tetap keluar
 mobile-sign = Tanda tangan

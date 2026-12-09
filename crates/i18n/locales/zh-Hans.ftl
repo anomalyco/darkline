@@ -1206,12 +1206,6 @@ mobile-dont-save = 不存储
 mobile-discard = 丢弃
 mobile-text = 文本
 mobile-add = 添加
-mobile-recovery-title = 恢复未存储的更改？
-mobile-recovery-about = { $count ->
-   *[other] 应用关闭前有 { $count } 项更改未存储。恢复后将以未存储状态打开，供您检查、撤销或存储。
-}
-mobile-recovery-restore = 恢复
-mobile-recovery-discard = 丢弃
 mobile-save-read-only = 无法在当前位置更改此文件。存储副本即可保留您的更改；在此期间，更改会保留在这里。
 mobile-leave-anyway = 仍然离开
 mobile-sign = 签名

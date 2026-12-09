@@ -1327,14 +1327,6 @@ mobile-dont-save = Non salvare
 mobile-discard = Ignora
 mobile-text = Testo
 mobile-add = Aggiungi
-mobile-recovery-title = Ripristinare le modifiche non salvate?
-mobile-recovery-about = { $count ->
-    [one] Una modifica non è stata salvata prima della chiusura dell’app. Se la ripristini, si apre non salvata, per rivederla, annullarla o salvarla.
-    [many] { $count } di modifiche non sono state salvate prima della chiusura dell’app. Se le ripristini, si aprono non salvate, per rivederle, annullarle o salvarle.
-   *[other] { $count } modifiche non sono state salvate prima della chiusura dell’app. Se le ripristini, si aprono non salvate, per rivederle, annullarle o salvarle.
-}
-mobile-recovery-restore = Ripristina
-mobile-recovery-discard = Ignora
 mobile-save-read-only = Non può essere modificato dove si trova. Salva una copia per mantenere le modifiche; nel frattempo vengono conservate qui.
 mobile-leave-anyway = Esci comunque
 mobile-sign = Firma

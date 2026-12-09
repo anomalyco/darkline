@@ -1270,13 +1270,6 @@ mobile-dont-save = Kaydetme
 mobile-discard = At
 mobile-text = Metin
 mobile-add = Ekle
-mobile-recovery-title = Kaydedilmemiş değişiklikler geri yüklensin mi?
-mobile-recovery-about = { $count ->
-    [one] Uygulama kapanmadan önce bir değişiklik kaydedilmedi. Geri yüklerseniz kaydedilmemiş olarak açılır; gözden geçirebilir, geri alabilir veya kaydedebilirsiniz.
-   *[other] Uygulama kapanmadan önce { $count } değişiklik kaydedilmedi. Geri yüklerseniz kaydedilmemiş olarak açılırlar; gözden geçirebilir, geri alabilir veya kaydedebilirsiniz.
-}
-mobile-recovery-restore = Geri yükle
-mobile-recovery-discard = At
 mobile-save-read-only = Bulunduğu yerde değiştirilemiyor. Değişikliklerinizi korumak için bir kopyasını kaydedin; o zamana kadar değişiklikler burada saklanır.
 mobile-leave-anyway = Yine de çık
 mobile-sign = İmzala

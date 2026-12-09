@@ -1890,7 +1890,7 @@ mobile-all-pdfs-none = No PDFs found.
 mobile-all-pdfs-no-match = No PDFs match “{ $query }”.
 # Both apps, the button that opens a menu of more actions (screen reader).
 mobile-more = More
-# Android, the button that goes back (screen reader).
+# Both apps, the button that goes back (screen reader; iOS: the reader's, while the document has unsaved changes).
 mobile-back = Back
 # Android, the reader's search button.
 mobile-search = Search
@@ -2354,23 +2354,23 @@ mobile-stamps-imported = { $count ->
 mobile-stamps-cant-file = Can’t do that: { $error }
 # Both apps, a command in the reader's search when a page number is typed, and an outline entry's long-press menu: goes to that page; $page is its number.
 mobile-go-to-page-number = Go to page { $page }
-# Android, the reader's More menu: saves the changes into the file.
+# Both apps, the reader's More menu (iOS: also ⌘S): saves the changes into the file; also the button of the question on closing a document with unsaved changes.
 mobile-save = Save
 # Both apps, the alert's button that saves the document with its changes somewhere else, chosen in Files.
 mobile-save-copy = Save a copy…
 # Both apps, the notice when a damaged file was read repaired (Android: under the reader's bar; iOS: over the pages, with Save a copy…), the desktop's words; $app is the app's name.
 mobile-repaired-notice = This file was damaged. { $app } repaired it for viewing; the file on disk is unchanged.
-# Android, the dot after a document's name while it has unsaved changes (screen reader; one word).
+# Both apps, the dot after a document's name while it has unsaved changes (screen reader; one word).
 mobile-edited = Edited
 # Both apps, the title of the alert after saving a document's changes failed; $name is its file name.
 mobile-save-failed = Couldn’t save “{ $name }”
 # Both apps, under that title when the file couldn't be written.
 mobile-save-failed-about = The file is as it was, and your changes are still here (and kept in case the app closes). Try again, or save a copy somewhere else.
-# Android, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its file name.
+# Both apps, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its name.
 mobile-save-changes = Save changes to “{ $name }”?
-# Android, under that question.
+# Both apps, under that question.
 mobile-save-changes-about = Your changes are lost if you don’t save them.
-# Android, that question's button: closes without saving.
+# Both apps, that question's button: closes without saving.
 mobile-dont-save = Don’t save
 # Android, a scan draft's menu on Home: throws the draft away.
 mobile-discard = Discard
@@ -2380,17 +2380,6 @@ mobile-strike = Strike-through
 mobile-text = Text
 # Both apps, the reader's Add (iOS's bar, Android's dock), its menu of what can be put on a page; on iOS also the button that puts a note or text box on the page once its text is typed.
 mobile-add = Add
-# iOS, the banner on a document whose changes weren't saved before the app closed (a crash, the system closing it).
-mobile-recovery-title = Restore unsaved changes?
-# iOS, under that title: how many changes weren't saved.
-mobile-recovery-about = { $count ->
-    [one] One change wasn’t saved before the app closed. Restoring opens it unsaved, to review, undo or save.
-   *[other] { $count } changes weren’t saved before the app closed. Restoring opens them unsaved, to review, undo or save.
-}
-# iOS, that banner's button: puts the changes back.
-mobile-recovery-restore = Restore
-# iOS, that banner's button: drops the changes.
-mobile-recovery-discard = Discard
 # Both apps, under that title when the file can't be changed where it is (another app's copy, a read-only folder).
 mobile-save-read-only = It can’t be changed where it is. Save a copy to keep your changes; they’re kept here meanwhile.
 # Android, the alert when leaving with changes that couldn't be saved: leaves (the changes stay kept, offered again next time).
@@ -2713,7 +2702,7 @@ mobile-couldnt-keep-text-box = Couldn’t keep the text box
 mobile-as-it-was = The document is as it was. Try again.
 # Both apps, a wide window's top bar: the small ▾ beside a tool, which opens its options; $name is the tool (Highlight), as the desktop's tool-options.
 mobile-tool-options = { $name } options
-# iOS, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
+# iOS, said until dismissed when an edit made before last time's unsaved changes were restored (as the document opens) brought them back instead of being made (its page numbers may name other pages now).
 mobile-restored-first = Changes from last time are back. Try that again.
 # Android, the error pill over the pages when pages from another PDF (Pages ▸ + ▸ From file…) couldn't be put in; $name is that file's name.
 mobile-insert-failed = Couldn’t add pages from “{ $name }”

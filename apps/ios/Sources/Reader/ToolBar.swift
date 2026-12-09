@@ -19,6 +19,7 @@ struct ToolBar: View {
                 .accessibilityIdentifier("tool-pages")
             BarButton(Strings.highlight, "highlighter", on: session.highlighting) { session.toggleHighlight() }
             BarButton(Strings.draw, "pencil.tip.crop.circle") { session.draw(true) }
+                .accessibilityIdentifier("tool-draw")
             BarButton(Strings.sign, "signature") { session.sign() }
             // Its menu is made once the first page is in (building a menu costs the first page
             // time): until then the same button, looking the same.

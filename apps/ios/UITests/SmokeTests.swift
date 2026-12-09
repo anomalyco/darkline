@@ -1,6 +1,8 @@
+import UIKit
 import XCTest
 
-/// The critical path, once: a document opens, its first page is drawn, and the pages scroll.
+/// The critical paths, once: a document opens, its first page is drawn, and the pages scroll; its
+/// edits are written only by Save, and kept until then.
 final class SmokeTests: XCTestCase {
     @MainActor
     func testOpenAndScroll() {
@@ -62,6 +64,95 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(fit.isEmpty, "no outcome for Target size")
     }
 
+    // The file is written only when the person saves: leaving keeps the edits in the journal, back
+    // as they were the next time the document opens; Back with edits asks (Save, Don't Save, Cancel).
+
+    /// An edit, then Back: Cancel stays (and the edge swipe doesn't leave either), Don't Save
+    /// leaves the file as it was and drops the edit.
+    @MainActor
+    func testBackAsksAndDontSaveKeepsTheFile() throws {
+        let file = try document()
+        let before = try Data(contentsOf: file)
+        let app = open(file)
+        let any = app.descendants(matching: .any)
+        edit(app)
+        back(app, "close-cancel")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+        XCTAssertTrue(any["title-edited"].waitForExistence(timeout: 5), "left the edited document without asking")
+        back(app, "close-dont-save")
+        XCTAssertTrue(any["page-0"].waitForNonExistence(timeout: 10), "Don't Save stayed")
+        XCTAssertEqual(try Data(contentsOf: file), before, "Don't Save wrote the file")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(any["title"].waitForExistence(timeout: 10), "Don't Save kept the edit")
+    }
+
+    /// An edit, then the app killed: it opens again with the edit back, edited, the file untouched.
+    @MainActor
+    func testKilledEditComesBack() throws {
+        let file = try document()
+        let before = try Data(contentsOf: file)
+        let app = open(file)
+        edit(app)
+        app.terminate()
+        XCTAssertEqual(try Data(contentsOf: file), before, "the file was written without Save")
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["title-edited"].waitForExistence(timeout: 10), "the edit isn't back")
+        XCTAssertEqual(try Data(contentsOf: file), before, "the file was written without Save")
+        back(app, "close-dont-save")
+    }
+
+    /// An edit, Back, Save: the file has it.
+    @MainActor
+    func testBackSaveWritesTheFile() throws {
+        let file = try document()
+        let before = try Data(contentsOf: file)
+        let app = open(file)
+        edit(app)
+        back(app, "close-save")
+        XCTAssertTrue(app.descendants(matching: .any)["page-0"].waitForNonExistence(timeout: 10), "Save stayed")
+        XCTAssertNotEqual(try Data(contentsOf: file), before, "Save didn't write the file")
+    }
+
+    /// A one-page PDF of the test's own, for the reader to edit.
+    private func document() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "edit-\(UUID().uuidString.prefix(8)).pdf")
+        let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792)).pdfData { c in
+            c.beginPage()
+            ("A page to draw on." as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+        }
+        try data.write(to: url)
+        return url
+    }
+
+    @MainActor
+    private func open(_ file: URL) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ReaderOpen", file.path]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["page-0"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    /// A pen stroke on the first page: the document edited.
+    @MainActor
+    private func edit(_ app: XCUIApplication) {
+        let any = app.descendants(matching: .any)
+        any["tool-draw"].firstMatch.tap()
+        let page = any["page-0"].firstMatch
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.25)).press(forDuration: 0.05, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.4)))
+        any["draw-done"].firstMatch.tap()
+        XCTAssertTrue(any["title-edited"].waitForExistence(timeout: 5), "the stroke isn't an edit")
+    }
+
+    /// Back, and `answer` to its question.
+    @MainActor
+    private func back(_ app: XCUIApplication, _ answer: String) {
+        app.descendants(matching: .any)["reader-back"].firstMatch.tap()
+        let button = app.alerts.buttons[answer].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), answer)
+        button.tap()
+    }
     /// The outcome once it stops saying it's working (the copy is made off the main thread);
     /// `from`: the line before, so a level's own outcome isn't read as the one before it.
     @MainActor

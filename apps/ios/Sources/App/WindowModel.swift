@@ -53,14 +53,9 @@ final class WindowModel {
     /// answer if it doesn't open.
     @ObservationIgnored private var pendingInsert: (entry: UUID, insert: (ReaderSession) -> Void, failed: @MainActor (Bool) -> Void)?
     var prompt: PasswordPrompt?
-    /// A document left whose edits couldn't be saved where it is (Home asks: a copy, or later), and
-    /// whether its copy is being made or put somewhere.
-    var leftUnsaved: ReaderSession?
-    /// A document left was saved as an update to its signed file, the text replaced still in it.
-    var keptText = false
-    var copyingLeft = false
     var failure: Failure? {
-        // In the document's place: the one open goes (saved as it closes), as a file that opens replaces it.
+        // In the document's place: the one open goes (its unsaved edits kept in its journal), as a
+        // file that opens replaces it.
         didSet { if failure != nil { session = nil } }
     }
     /// The name of a document taking more than a moment to open.
@@ -202,9 +197,7 @@ final class WindowModel {
                                   onClose: { if scoped { url.stopAccessingSecurityScopedResource() } })
             s.onReopen = { [weak self] url in self?.open(url: url, page: 0, animated: false) }
             s.onOpenRemote = { [weak self] url, remote in self?.open(url: url, remote: remote) }
-            s.onLeftUnsaved = { [weak self] s in self?.leftUnsaved = s }
             s.onRenamed = { [weak self] url, name in self?.library.renamed(id, url: url, name: name) }
-            s.onKeptText = { [weak self] in self?.keptText = true }
             s.onScan = { [weak self, weak s] in
                 guard let s else { return }
                 let after = s.scanAfter ?? s.currentPage
@@ -324,26 +317,6 @@ extension WindowModel {
             }
             DispatchQueue.main.async { MainActor.assumeIsolated { self.open(url: url, page: 0) } }
         }
-    }
-
-    /// The edits of a document left unsaved into a copy, to put somewhere and open.
-    func saveLeftCopy() {
-        guard let s = leftUnsaved else { return }
-        copyingLeft = true
-        s.saveCopy { [weak self] ok in if !ok { self?.keepLeftForLater() } }
-    }
-
-    /// The copy put somewhere (opened there) or not: the session let go of.
-    func leftCopyPlaced(_ url: URL?) {
-        keepLeftForLater()
-        if let url { open(url: url, page: 0) }
-    }
-
-    /// Its edits stay in its journal, offered the next time it opens.
-    func keepLeftForLater() {
-        leftUnsaved?.letGo()
-        leftUnsaved = nil
-        copyingLeft = false
     }
 
     nonisolated static var scansFolder: URL { URL.documentsDirectory.appending(path: "Scans", directoryHint: .isDirectory) }

@@ -1326,14 +1326,6 @@ mobile-dont-save = No guardar
 mobile-discard = Descartar
 mobile-text = Texto
 mobile-add = Añadir
-mobile-recovery-title = ¿Restaurar los cambios sin guardar?
-mobile-recovery-about = { $count ->
-    [one] Un cambio no se guardó antes de que se cerrara la app. Al restaurarlo, se abre sin guardar para revisarlo, deshacerlo o guardarlo.
-    [many] { $count } de cambios no se guardaron antes de que se cerrara la app. Al restaurarlos, se abren sin guardar para revisarlos, deshacerlos o guardarlos.
-   *[other] { $count } cambios no se guardaron antes de que se cerrara la app. Al restaurarlos, se abren sin guardar para revisarlos, deshacerlos o guardarlos.
-}
-mobile-recovery-restore = Restaurar
-mobile-recovery-discard = Descartar
 mobile-save-read-only = No se puede modificar donde está. Guarda una copia para conservar tus cambios; mientras tanto, se mantienen aquí.
 mobile-leave-anyway = Salir de todos modos
 mobile-sign = Firmar

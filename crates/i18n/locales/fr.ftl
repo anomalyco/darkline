@@ -1327,14 +1327,6 @@ mobile-dont-save = Ne pas enregistrer
 mobile-discard = Ignorer
 mobile-text = Texte
 mobile-add = Ajouter
-mobile-recovery-title = Restaurer les modifications non enregistrées ?
-mobile-recovery-about = { $count ->
-    [one] { $count } modification n’a pas été enregistrée avant la fermeture de l’app. Si vous la restaurez, elle s’ouvre non enregistrée : vous pourrez la vérifier, l’annuler ou l’enregistrer.
-    [many] { $count } de modifications n’ont pas été enregistrées avant la fermeture de l’app. Si vous les restaurez, elles s’ouvrent non enregistrées : vous pourrez les vérifier, les annuler ou les enregistrer.
-   *[other] { $count } modifications n’ont pas été enregistrées avant la fermeture de l’app. Si vous les restaurez, elles s’ouvrent non enregistrées : vous pourrez les vérifier, les annuler ou les enregistrer.
-}
-mobile-recovery-restore = Restaurer
-mobile-recovery-discard = Ignorer
 mobile-save-read-only = Il ne peut pas être modifié à cet emplacement. Enregistrez une copie pour conserver vos modifications ; elles sont conservées ici en attendant.
 mobile-leave-anyway = Quitter quand même
 mobile-sign = Signer

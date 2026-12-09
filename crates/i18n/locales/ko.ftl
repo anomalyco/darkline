@@ -1206,12 +1206,6 @@ mobile-dont-save = 저장 안 함
 mobile-discard = 버리기
 mobile-text = 텍스트
 mobile-add = 추가
-mobile-recovery-title = 저장하지 않은 변경 사항을 복원하시겠습니까?
-mobile-recovery-about = { $count ->
-   *[other] 앱이 종료되기 전에 저장되지 않은 변경 사항이 { $count }개 있습니다. 복원하면 저장되지 않은 상태로 열리며 검토하거나 실행 취소 또는 저장할 수 있습니다.
-}
-mobile-recovery-restore = 복원
-mobile-recovery-discard = 버리기
 mobile-save-read-only = 현재 위치에서는 변경할 수 없습니다. 변경 사항을 유지하려면 복사본을 저장하세요. 그동안 변경 사항은 여기에 보관됩니다.
 mobile-leave-anyway = 그래도 나가기
 mobile-sign = 서명 추가

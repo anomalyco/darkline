@@ -5,14 +5,20 @@ extension FocusedValues {
     @Entry var reader: ReaderSession?
 }
 
-/// The iPad's menu bar (and the list ⌘ shows): undoing, turning and deleting pages (the selected
-/// ones, else the page in view; the desktop's keys), finding and zooming in the focused window's
-/// document, wherever the focus is in it. Arrows turn pages from the pages themselves
+/// The iPad's menu bar (and the list ⌘ shows): saving, undoing, turning and deleting pages (the
+/// selected ones, else the page in view; the desktop's keys), finding and zooming in the focused
+/// window's document, wherever the focus is in it. Arrows turn pages from the pages themselves
 /// (`ReaderController.keyCommands`).
 struct ReaderCommands: Commands {
     @FocusedValue(\.reader) private var session
 
     var body: some Commands {
+        // Save, the only thing that writes the file (leaving keeps the edits in the journal).
+        CommandGroup(replacing: .saveItem) {
+            Button(Strings.save) { session?.saveNow() }
+                .keyboardShortcut("s")
+                .disabled(!(session?.editState.unsaved ?? false))
+        }
         CommandGroup(replacing: .undoRedo) {
             Button(Strings.undo) { session?.undo() }
                 .keyboardShortcut("z")

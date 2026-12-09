@@ -20,8 +20,6 @@ final class ReaderSession: Hashable, Identifiable {
     /// Its editing session (none for a document that isn't the core's).
     @ObservationIgnored let editing: Editing?
     private(set) var editState = DocumentEdit.State()
-    /// Edits a session that ended without saving left (a crash), offered back.
-    private(set) var recoverable = 0
     /// ⌘+ and ⌘− while reading: the text a step larger or smaller (Aa's size), for the screen to apply.
     struct SizeNudge: Equatable { var id = 0; var by = 0 }
     var readingSizeNudge = SizeNudge()
@@ -258,7 +256,7 @@ final class ReaderSession: Hashable, Identifiable {
     // first page is in), again after a change redraws the page.
     @ObservationIgnored private var fieldsByPage: [Int: [DocumentEdit.Field]] = [:]
     @ObservationIgnored private var fieldsLoading: Set<Int> = []
-    /// The document's certification level (0: none), read with the recovery check.
+    /// The document's certification level (0: none), read as last time's edits come back.
     private(set) var certification = 0
     /// A field was touched in a certified document: the pill says what filling does to it.
     private(set) var certifiedNotice = false
@@ -323,9 +321,6 @@ final class ReaderSession: Hashable, Identifiable {
         fs.forEach { $0() }
     }
     @ObservationIgnored var onScan: (() -> Void)?
-    /// Left, its edits couldn't be saved where the file is: the window asks what's done with them
-    /// (the session stays open for a copy till `letGo`).
-    @ObservationIgnored var onLeftUnsaved: ((ReaderSession) -> Void)?
     /// Renamed (Rename…): where the file is now, and its name, for its recent entry.
     @ObservationIgnored var onRenamed: ((URL, String) -> Void)?
 
@@ -333,9 +328,6 @@ final class ReaderSession: Hashable, Identifiable {
     /// its session.
     private static let live = NSMapTable<NSUUID, ReaderSession>.strongToWeakObjects()
     static func open(_ entry: UUID) -> ReaderSession? { live.object(forKey: entry as NSUUID) }
-
-    /// Left, the save appended to a signed file whose text was changed: the window says so.
-    @ObservationIgnored var onKeptText: (() -> Void)?
 
     struct SaveFailure: Identifiable {
         let id = UUID()
@@ -442,7 +434,7 @@ final class ReaderSession: Hashable, Identifiable {
         restStarted = true
         firstPageIn = true
         findFolderName()
-        checkRecovery()
+        restoreEdits()
         repaired = ((document as? FfiDocument)?.repairs ?? 0) > 0
         presentOffered = document.isFullScreen
         scripts.firstPageIn(document)
@@ -558,32 +550,26 @@ final class ReaderSession: Hashable, Identifiable {
         }
     }
 
+    /// Don't Save: closing drops the unsaved edits, the file as it was.
+    @ObservationIgnored var discarding = false
+
     func close() {
         // Its presentation goes with it, not left over the document that replaces it.
         surface?.dismissPresentation()
         if Self.open(entry) === self { Self.live.removeObject(forKey: entry as NSUUID) }
         // What plays stops, its player, stream and files gone, before the document's access ends.
         media.teardown()
-        let typed = typing.map { $0.text != $0.field.value } ?? false
+        // What's typed goes in as an edit (journaled with the rest).
         endTyping()
-        // The scripts' Will Save (only when there's something to save) and Will Close, on the edits'
-        // queue ahead of the save on leaving.
-        if editState.unsaved || typed { scripts.willSave() }
         scripts.closing()
         searchCancel?.cancel()
         store.shutdown()
         settle()
-        // What isn't saved is saved as it closes (kept in the journal if that fails), then the
-        // file's access ends.
+        // Leaving never writes the file (only Save does): its unsaved edits stay in its journal, back
+        // as they were the next time it opens, unless Don't Save drops them. Then the file's access ends.
         if let editing {
-            let onClose = self.onClose, after = afterSave, ask = onLeftUnsaved
             afterSave = []
-            let kept = onKeptText
-            editing.finish(keeping: ask != nil) { [self] failure, keptText in
-                if keptText { kept?() }
-                if failure == nil { after.forEach { $0() } }
-                if failure != nil, let ask { ask(self) } else { onClose() }
-            }
+            editing.end(discarding: discarding) { [onClose] in onClose() }
         } else {
             onClose()
         }
@@ -598,16 +584,15 @@ final class ReaderSession: Hashable, Identifiable {
     /// Makes an edit on the edits' queue, then shows it: the pages it redrew are drawn again, what
     /// they showed staying until the new tiles are in.
     ///
-    /// While the offer of last time's unsaved edits is unanswered, an edit brings them back instead
-    /// and isn't made: made first, it would be journaled over them (lost at the next crash), and a
-    /// Restore after it would replay their page order over it; made after them, its page numbers
-    /// could name other pages by now. It says so until dismissed, and `then` gets
-    /// `RestoredFirst`. Restore and Discard answer the offer (`answering`).
-    func edit(_ change: @escaping @Sendable (DocumentEdit) throws -> DocumentEdit.Change, answering: Bool = false, then: (@MainActor (Result<Void, Error>) -> Void)? = nil) {
+    /// Made before last time's unsaved edits are back (`restoreEdits`, as the first page is in), an
+    /// edit brings them back instead and isn't made: made first, it would be journaled over them, and
+    /// made after them, its page numbers could name other pages by now. It says so until dismissed,
+    /// and `then` gets `RestoredFirst`.
+    func edit(_ change: @escaping @Sendable (DocumentEdit) throws -> DocumentEdit.Change, then: (@MainActor (Result<Void, Error>) -> Void)? = nil) {
         guard let editing else { return }
         closeUp = nil
         editing.run({ e -> (DocumentEdit.Change, Bool) in
-            if !answering, e.recoverable > 0 { return (try e.recover(), true) }
+            if e.recoverable > 0 { return (try e.recover(), true) }
             return (try change(e), false)
         }) { [weak self] r in
             guard let self else { return }
@@ -615,7 +600,6 @@ final class ReaderSession: Hashable, Identifiable {
             case let .success((c, restored)):
                 self.show(c)
                 guard restored else { return then?(.success(())) ?? () }
-                self.recoverable = 0
                 self.surface?.sayRestoredFirst()
                 then?(.failure(RestoredFirst()))
             case let .failure(e):
@@ -1103,36 +1087,28 @@ final class ReaderSession: Hashable, Identifiable {
         if editState.canUndo { undo() } else { show(hint: Strings.nothingToUndo) }
     }
 
-    private func checkRecovery() {
-        editing?.run({ ($0.recoverable, $0.certification) }) { [weak self] r in
-            guard let self, case let .success((n, c)) = r else { return }
-            self.recoverable = n
-            self.certification = c
+    /// Last time's unsaved edits (left in the journal by leaving, a kill or a crash) back as the
+    /// document opens, unsaved and each a step to undo, ahead of its open scripts (queued after this).
+    private func restoreEdits() {
+        editing?.run({ e -> (DocumentEdit.Change?, Bool, Int) in
+            let journaled = e.recoverable > 0
+            return (journaled ? try? e.recover() : nil, journaled, e.certification)
+        }) { [weak self] r in
+            guard let self, case let .success((c, journaled, certification)) = r else { return }
+            if let c { self.show(c) } else if journaled { DebugLog.write("unsaved edits not restored") }
+            self.certification = certification
             self.surface?.loadVisibleFields()
         }
     }
 
-    /// The journaled edits back, unsaved, each a step to undo.
-    func restoreRecovered() {
-        recoverable = 0
-        edit({ try $0.recover() }, answering: true) { [weak self] _ in self?.scriptsAfterOffer() }
-    }
-
-    func discardRecovered() {
-        recoverable = 0
-        edit({ try $0.discard() }, answering: true) { [weak self] _ in self?.scriptsAfterOffer() }
-    }
-
-    /// The offer answered: the document's open scripts, which waited for it.
-    private func scriptsAfterOffer() { scripts.pageChanged(currentPage) }
-
-    /// Saves the edits into the file where it is (the app going to the background): given the time
-    /// the system allows it.
-    func saveNow() {
+    /// Saves the edits into the file where it is: the person's Save (⋯, ⌘S, the question on
+    /// leaving), given the time the system allows it if the app goes to the background meanwhile.
+    /// `done`: whether it was saved (a failure's alert shows).
+    func saveNow(done: (@MainActor (Bool) -> Void)? = nil) {
         // A field being typed in is sent first (its edit queued before the save).
         let typed = typing.map { $0.text != $0.field.value } ?? false
         endTyping()
-        guard let editing, editState.unsaved || typed else { return }
+        guard let editing, editState.unsaved || typed else { done?(true); return }
         let task = BackgroundTask()
         scripts.willSave()
         editing.run({ try editing.save($0) }) { [weak self] r in
@@ -1142,17 +1118,18 @@ final class ReaderSession: Hashable, Identifiable {
                 if s.keptText { self?.keptText = true }
                 self?.saved()
                 self?.scripts.didSave()
-            case .failure: self?.saveFailure = SaveFailure(readOnly: editing.readOnly)
+                done?(true)
+            case .failure:
+                self?.saveFailure = SaveFailure(readOnly: editing.readOnly)
+                done?(false)
             }
             task.end()
         }
     }
 
-    /// Lets go of a session left with its edits unsaved (they stay in its journal, to restore).
-    func letGo() {
-        editing?.end()
-        onClose()
-    }
+    /// The app went to the background: a field being typed in goes in as an edit (journaled, so a
+    /// kill there keeps it). The file isn't written.
+    func backgrounded() { endTyping() }
 
     /// Writes a copy with the edits, for the reader to put somewhere (the file's own place can't
     /// take them); the window then opens it there. `done`: whether it was written.

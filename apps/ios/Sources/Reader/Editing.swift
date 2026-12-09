@@ -2,10 +2,11 @@ import Foundation
 import UIKit
 
 /// A document's editing session, off the main thread: the core's (`DocumentEdit`), begun on
-/// first use (the recovery check once the first page is in, or the first edit), every call on one
-/// queue in order. Its journal is in the app's own folder (Application Support), under the
+/// first use (last time's edits restored once the first page is in, or the first edit), every call
+/// on one queue in order. Its journal is in the app's own folder (Application Support), under the
 /// document's recent-documents entry (stable across launches and updates, where the app's own
-/// folder's path isn't), so edits not saved survive a crash or the system closing the app.
+/// folder's path isn't), so edits not saved survive leaving, a crash or the system closing the app;
+/// only Save writes the file.
 final class Editing: @unchecked Sendable {
     private let queue = DispatchQueue(label: "edit", qos: .userInitiated)
     private let document: FfiDocument
@@ -58,23 +59,28 @@ final class Editing: @unchecked Sendable {
         }
     }
 
-    /// Saves if there's anything to, then ends the session (its journal stays if the save failed;
-    /// `keeping`, the session stays open too, for a copy, until `end`); `done` on the main thread,
-    /// with the failure if there was one.
-    func finish(keeping: Bool = false, _ done: @escaping @MainActor (Error?, _ keptText: Bool) -> Void) {
+    /// Ends the session after the calls queued before it, never writing the file: its unsaved edits
+    /// stay in its journal, back the next time the document opens (`discarding`, dropped first:
+    /// Don't Save). `done` on the main thread.
+    func end(discarding: Bool = false, _ done: @escaping @MainActor () -> Void) {
         queue.async {
-            var failure: Error?, kept = false
-            if let e = self.editor, e.state.unsaved {
-                do { kept = try self.save(e).keptText } catch { failure = error }
-            }
-            if failure == nil || !keeping { self.editor = nil }
-            DispatchQueue.main.async { MainActor.assumeIsolated { done(failure, kept) } }
+            if discarding, let e = self.editor { _ = try? e.discard() }
+            self.editor = nil
+            DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
         }
     }
 
-    /// Ends a session `finish` kept open.
-    func end() {
-        queue.async { self.editor = nil }
+    /// The document of journal folder `folder` has edits not saved in it (a journal, or the
+    /// document's bytes as opened kept beside one: `journal::base_file`).
+    static func holdsEdits(_ folder: URL) -> Bool {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return files.contains { $0.hasSuffix(".journal") || $0.hasSuffix(".base") }
+    }
+
+    /// A journal folder holds the bytes of its document as opened (`journal::base_file`): its edits
+    /// can come back even where the document's gone.
+    static func holdsBase(_ folder: URL) -> Bool {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).contains { $0.hasSuffix(".base") }
     }
 
     /// Writes the edits into the file where it is, coordinated with other readers and writers of

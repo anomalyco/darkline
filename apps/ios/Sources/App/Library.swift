@@ -112,8 +112,11 @@ final class Library {
         e.opened = .now
         entries.removeAll { $0.id == e.id }
         entries.insert(e, at: 0)
-        forgetThumbnails(entries.dropFirst(Self.keep).map(\.id))
-        entries = Array(entries.prefix(Self.keep))
+        // Past the list's length the oldest go, but not one whose document has unsaved edits: its
+        // entry is the only way back to them (its journal's folder is named by it).
+        let past = entries.dropFirst(Self.keep).filter { !Editing.holdsEdits(Editing.journal(for: $0.id.uuidString)) }.map(\.id)
+        forgetThumbnails(past)
+        entries.removeAll { past.contains($0.id) }
         bookmark(e.id, url)
         save()
         return e.id
@@ -210,10 +213,12 @@ final class Library {
         io.async { for id in ids { try? FileManager.default.removeItem(at: Self.thumbnail(id)) } }
     }
 
-    /// Lets go of journals no edit will come back from, a moment after launch, off the main thread:
-    /// those of documents no longer in the list, and those untouched for 30 days (a journal is a
-    /// folder named by its entry). The folders are listed first, so a session begun meanwhile (its
-    /// entry in the list) isn't touched.
+    /// Lets go of journal folders no edit will come back from, a moment after launch, off the main
+    /// thread (a journal is a folder named by its entry). Unsaved edits go only with Don't Save, never
+    /// with age: a folder holding them stays unless its entry's out of the list (no opening reaches
+    /// them) and it has no copy of its document to open them from. One without edits goes once its
+    /// entry's out of the list or it's untouched for 30 days. The folders are listed first, so a
+    /// session begun meanwhile (its entry in the list) isn't touched.
     func pruneJournals() {
         let kept = Set(entries.map(\.id.uuidString))
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
@@ -222,9 +227,11 @@ final class Library {
             guard let items = try? fm.contentsOfDirectory(at: Editing.journal, includingPropertiesForKeys: keys) else { return }
             let old = Date.now.addingTimeInterval(-30 * 24 * 3600)
             for url in items {
-                let v = try? url.resourceValues(forKeys: Set(keys))
-                let stale = (v?.contentModificationDate ?? .distantPast) < old
-                if !kept.contains(url.lastPathComponent) || stale { try? fm.removeItem(at: url) }
+                let listed = kept.contains(url.lastPathComponent)
+                let gone = Editing.holdsEdits(url)
+                    ? !listed && !Editing.holdsBase(url)
+                    : !listed || ((try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate ?? .distantPast) < old
+                if gone { try? fm.removeItem(at: url) }
             }
         }
     }

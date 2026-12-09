@@ -342,8 +342,7 @@ final class DocumentScripts {
     /// Runs `event` with the answers given so far, on the edits' queue (in order with every edit and
     /// save), and shows what it did: its change, its requests, its question in a dialog.
     private func run(_ event: ScriptEvent, answers: [UInt32: ScriptAnswer] = [:], done: (@MainActor (Ran) -> Void)? = nil) {
-        // While last time's unsaved edits are offered back, nothing changes the document (ReaderSession.edit).
-        guard runs, let session, session.recoverable == 0, let editing = session.editing else { done?(.off); return }
+        guard runs, let session, let editing = session.editing else { done?(.off); return }
         let begin = !begun
         begun = true
         editing.run({ e -> Fired in

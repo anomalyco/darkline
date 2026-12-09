@@ -1206,12 +1206,6 @@ mobile-dont-save = 不要儲存
 mobile-discard = 捨棄
 mobile-text = 文字
 mobile-add = 加入
-mobile-recovery-title = 要回復未儲存的變更嗎？
-mobile-recovery-about = { $count ->
-   *[other] 有 { $count } 項變更在 App 關閉前未儲存。回復後會以未儲存狀態打開，供檢視、還原或儲存。
-}
-mobile-recovery-restore = 回復
-mobile-recovery-discard = 捨棄
 mobile-save-read-only = 無法在原位置更改此檔案。請儲存副本以保留變更；在此之前，變更會先保留在這裡。
 mobile-leave-anyway = 仍然離開
 mobile-sign = 簽名

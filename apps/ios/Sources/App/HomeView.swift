@@ -106,24 +106,6 @@ struct HomeView: View {
             if case let .success(url) = result { if pickingFolder { pdfs.add(url) } else { window.open(url: url) } }
             pickingFolder = false
         }
-        // A document left, saved as an update to its signed file: the text replaced is still in it.
-        .alert(Strings.textSavedSigned, isPresented: $window.keptText) {
-            Button(Strings.ok) {}
-        } message: {
-            Text(Strings.textSavedSignedAbout)
-        }
-        // A document left whose edits couldn't be saved where it is: a copy, or later (restored then).
-        .alert(Strings.saveFailed(window.leftUnsaved?.name ?? ""), isPresented: Binding(get: { window.leftUnsaved != nil && !window.copyingLeft }, set: { _ in })) {
-            Button(Strings.saveCopy) { window.saveLeftCopy() }
-            Button(Strings.cancel, role: .cancel) { window.keepLeftForLater() }
-        } message: {
-            Text(window.leftUnsaved?.editing?.readOnly == true ? Strings.saveReadOnly : Strings.saveFailedAbout)
-        }
-        .fileMover(isPresented: Binding(get: { window.leftUnsaved?.copyToPlace != nil }, set: { if !$0 { window.leftUnsaved?.copyToPlace = nil } }), file: window.leftUnsaved?.copyToPlace) { result in
-            if case let .success(placed) = result { window.leftCopyPlaced(placed) } else { window.leftCopyPlaced(nil) }
-        } onCancellation: {
-            window.leftCopyPlaced(nil)
-        }
     }
 
     /// The search field with Settings (and All PDFs' sort and folders, the iPad's Scan and Open) beside

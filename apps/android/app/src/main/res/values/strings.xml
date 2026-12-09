@@ -206,7 +206,7 @@
     <string name="all_pdfs_no_match">No PDFs match “%1$s”.</string>
     <!-- Both apps, the button that opens a menu of more actions (screen reader). -->
     <string name="more">More</string>
-    <!-- Android, the button that goes back (screen reader). -->
+    <!-- Both apps, the button that goes back (screen reader; iOS: the reader's, while the document has unsaved changes). -->
     <string name="back">Back</string>
     <!-- Android, the reader's search button. -->
     <string name="search">Search</string>
@@ -616,23 +616,23 @@
     <string name="stamps_cant_file">Can’t do that: %1$s</string>
     <!-- Both apps, a command in the reader's search when a page number is typed, and an outline entry's long-press menu: goes to that page; $page is its number. -->
     <string name="go_to_page_number">Go to page %1$d</string>
-    <!-- Android, the reader's More menu: saves the changes into the file. -->
+    <!-- Both apps, the reader's More menu (iOS: also ⌘S): saves the changes into the file; also the button of the question on closing a document with unsaved changes. -->
     <string name="save">Save</string>
     <!-- Both apps, the alert's button that saves the document with its changes somewhere else, chosen in Files. -->
     <string name="save_copy">Save a copy…</string>
     <!-- Both apps, the notice when a damaged file was read repaired (Android: under the reader's bar; iOS: over the pages, with Save a copy…), the desktop's words; $app is the app's name. -->
     <string name="repaired_notice">This file was damaged. %1$s repaired it for viewing; the file on disk is unchanged.</string>
-    <!-- Android, the dot after a document's name while it has unsaved changes (screen reader; one word). -->
+    <!-- Both apps, the dot after a document's name while it has unsaved changes (screen reader; one word). -->
     <string name="edited">Edited</string>
     <!-- Both apps, the title of the alert after saving a document's changes failed; $name is its file name. -->
     <string name="save_failed">Couldn’t save “%1$s”</string>
     <!-- Both apps, under that title when the file couldn't be written. -->
     <string name="save_failed_about">The file is as it was, and your changes are still here (and kept in case the app closes). Try again, or save a copy somewhere else.</string>
-    <!-- Android, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its file name. -->
+    <!-- Both apps, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its name. -->
     <string name="save_changes">Save changes to “%1$s”?</string>
-    <!-- Android, under that question. -->
+    <!-- Both apps, under that question. -->
     <string name="save_changes_about">Your changes are lost if you don’t save them.</string>
-    <!-- Android, that question's button: closes without saving. -->
+    <!-- Both apps, that question's button: closes without saving. -->
     <string name="dont_save">Don’t save</string>
     <!-- Android, a scan draft's menu on Home: throws the draft away. -->
     <string name="discard">Discard</string>
