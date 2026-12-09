@@ -40,6 +40,18 @@ pub(crate) fn decode_gray_scale_image(
     params: &GrayScaleParams<'_>,
     ctx: &mut ScratchBuffers,
 ) -> Result<Vec<u32>> {
+    // The grid is declared, not earned: `HGW x HGH` sizes a `u32` a cell (`vec![0; w * h]`)
+    // before a single bit of the segment is decoded, so a tiny segment declaring 65535 x 65535
+    // is a 17 GB zeroed allocation. Refuse a grid past what its data can plausibly fill, as the
+    // text region bounds its instances (32 a data byte); the floor keeps small, uniform
+    // halftones, whose bitplanes compress to almost nothing, working.
+    const MIN_GRID_CELLS: u64 = 1 << 20;
+    let cells = u64::from(params.width) * u64::from(params.height);
+    let earned = (data.len() as u64).saturating_mul(32).max(MIN_GRID_CELLS);
+    if cells > earned {
+        bail!(OverflowError::GridDimension);
+    }
+
     // Table C.1: "GSMMR specifies whether MMR is used."
     if params.use_mmr {
         decode_mmr(data, params)
@@ -188,7 +200,9 @@ fn decode_bitplanes<F>(
 where
     F: FnMut(u32, &mut Bitmap) -> Result<()>,
 {
-    let size = width as usize * height as usize;
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(OverflowError::BitmapDimension)?;
     // `GSVALS` - The decoded gray-scale image array.
     let mut values = vec![0_u32; size];
 

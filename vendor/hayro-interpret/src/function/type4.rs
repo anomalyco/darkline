@@ -244,12 +244,13 @@ fn eval_inner(procedure: &[PostScriptOp], arg_stack: &mut InterpreterStack) -> O
                 one_f!(|n: f32| n.floor());
             }
             PostScriptOp::Idiv => {
-                two_f!(|n1: f32, n2: f32| {
-                    let n1 = n1 as i32;
-                    let n2 = n2 as i32;
-
-                    (n1 / n2) as f32
-                });
+                let n2 = arg_stack.pop()?;
+                let n1 = arg_stack.pop()?;
+                // PostScript `idiv` truncates to integers; a zero divisor is undefined and
+                // `i32::MIN / -1` overflows. Either must refuse the evaluation, not panic: a
+                // function's stream is untrusted.
+                let quotient = (n1.as_f32() as i32).checked_div(n2.as_f32() as i32)?;
+                arg_stack.push(Argument::Float(quotient as f32))?;
             }
             PostScriptOp::Ln => {
                 one_f!(|n: f32| n.ln());
@@ -409,12 +410,23 @@ fn eval_inner(procedure: &[PostScriptOp], arg_stack: &mut InterpreterStack) -> O
     Some(())
 }
 
+/// The deepest nested `{ ... }` procedure a type 4 function may contain. A legitimate
+/// PostScript calculator function never nests anywhere near this.
+const MAX_PROCEDURE_DEPTH: usize = 50;
+
 fn parse_procedure(data: &[u8]) -> Option<Vec<PostScriptOp>> {
     let mut r = Reader::new(data);
-    parse_procedure_inner(&mut r)
+    parse_procedure_inner(&mut r, 0)
 }
 
-fn parse_procedure_inner(r: &mut Reader<'_>) -> Option<Vec<PostScriptOp>> {
+fn parse_procedure_inner(r: &mut Reader<'_>, depth: usize) -> Option<Vec<PostScriptOp>> {
+    // Nested `{ ... }` procedures recurse, and a function's stream is untrusted: past
+    // `MAX_PROCEDURE_DEPTH` the function is refused rather than parsed deeper, so a stream of
+    // nested braces cannot overflow the stack (a `catch_unwind` cannot catch that).
+    if depth >= MAX_PROCEDURE_DEPTH {
+        return None;
+    }
+
     let mut stack = ParseStack::new();
 
     let mut ops = vec![];
@@ -429,7 +441,7 @@ fn parse_procedure_inner(r: &mut Reader<'_>) -> Option<Vec<PostScriptOp>> {
 
             break;
         } else if r.peek_byte()? == b'{' {
-            stack.push(parse_procedure_inner(r)?);
+            stack.push(parse_procedure_inner(r, depth + 1)?);
         } else {
             let op = PostScriptOp::from_reader(r, &mut stack)?;
             ops.push(op);

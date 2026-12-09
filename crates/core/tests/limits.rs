@@ -173,6 +173,116 @@ fn open(bytes: Vec<u8>) -> Document {
     Document::from_bytes(bytes, None).unwrap()
 }
 
+/// A one-page PDF whose page draws `content` with `resources`, followed by `objects` (the
+/// first is object 5).
+fn pdf_with_resources(media: &str, content: &[u8], resources: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut all = vec![
+        b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+        b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec(),
+        format!("<</Type /Page /Parent 2 0 R /MediaBox {media} /Contents 4 0 R /Resources {resources}>>").into_bytes(),
+        stream("", content),
+    ];
+    all.extend(objects);
+    with_xref(all)
+}
+
+/// A one-page PDF filled by an axial shading whose function is the type 4 stream `program`.
+fn type4_shading_pdf(program: &[u8]) -> Vec<u8> {
+    let function = stream("/FunctionType 4 /Domain [0 1] /Range [0 1]", program);
+    let shading = b"<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 100] /Extend [true true] /Function 5 0 R>>".to_vec();
+    pdf_with_resources("[0 0 100 100]", b"q /Sh1 sh Q", "<</Shading <</Sh1 6 0 R>>>>", vec![function, shading])
+}
+
+// T01-F01 (security review): a Type 3 glyph's CharProc is a content stream, so it can show text
+// with the font that defines it: every level re-entered `render_glyph` with no depth check, and
+// enough levels overflowed the stack (an abort, which `catch_unwind` can't catch). The glyph
+// isn't drawn past the 50 levels forms are capped at. It shows with the page's resources (a
+// font's own /Resources naming the font is refused by the object cycle guard).
+fn type3_glyph_showing_itself() {
+    let font = "<</Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs <</g1 5 0 R>> /Encoding <</Type /Encoding /Differences [120 /g1]>> /FirstChar 120 /LastChar 120 /Widths [1]>>";
+    let doc = open(pdf_with_resources(
+        "[0 0 100 100]",
+        b"BT /F1 12 Tf 10 50 Td (x) Tj ET",
+        "<</Font <</F1 6 0 R>>>>",
+        vec![stream("", b"BT /F1 1 Tf (x) Tj ET"), font.as_bytes().to_vec()],
+    ));
+    assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).is_ok());
+}
+
+// T01-F02: a tiling pattern's cell can paint with a tiling pattern; every level allocated a child
+// render context before recursing, so with no depth check 1024 levels overflowed the stack (an
+// abort). A pattern's /Resources can't name its own object (the object cycle guard refuses it),
+// so the cell paints the next of 1024 patterns and the last one paints the first. Past the forms'
+// cap the cell is painted flat.
+fn pattern_ring() {
+    let cell = b"/Pattern cs /P0 scn 0 0 10 10 re f";
+    let objects = (0..1024).map(|i| {
+        let next = 5 + (i + 1) % 1024;
+        let dict = format!("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources <</Pattern <</P0 {next} 0 R>>>>");
+        stream(&dict, cell)
+    }).collect();
+    let doc = open(pdf_with_resources("[0 0 100 100]", cell, "<</Pattern <</P0 5 0 R>>>>", objects));
+    assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).is_ok());
+}
+
+// T01-F03: a type 4 function of nested procedures recursed once a `{` while parsing
+// (`parse_procedure_inner`), with no depth cap: 100000 braces overflowed the stack before a
+// single operator ran. Past 50 levels the function is refused and its shading is skipped.
+fn type4_nested_procedures() {
+    let mut program = vec![b'{'; 100_000];
+    program.resize(200_000, b'}');
+    let doc = open(type4_shading_pdf(&program));
+    assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).is_ok());
+}
+
+// T01-F06: type 4 `idiv` divided with Rust's integer division, which panics on a zero divisor
+// (the panic was caught and surfaced as an engine-bug render error) and on `i32::MIN / -1`. A
+// refused division leaves the shading's samples as they were, so the page draws.
+fn type4_idiv_by_zero_and_overflow() {
+    for program in [&b"{ 1 0 idiv }"[..], b"{ -2147483648 -1 idiv }"] {
+        let doc = open(type4_shading_pdf(program));
+        assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).is_ok());
+    }
+}
+
+// T01-F05: a tiling pattern's copy loop ran over its whole /BBox, so a /BBox of 1e9 with a step
+// of 1 was ~1e18 empty-cell interpretations; with no device call inside the cell nothing charged
+// the drawing budget or checked cancelling, and the render never returned. Only the topmost
+// copies are drawn now, and each charges the budget.
+fn tiling_pattern_with_a_huge_bbox() {
+    let pattern = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1000000000 1000000000] /XStep 1 /YStep 1 /Resources <</ProcSet []>>";
+    let doc = open(pdf_with_resources("[0 0 100 100]", b"/Pattern cs /P0 scn 0 0 100 100 re f", "<</Pattern <</P0 5 0 R>>>>", vec![stream(pattern, b"q Q")]));
+    within(5, move || assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).is_ok()));
+}
+
+// T01-F04: a halftone segment's declared grid sized a `u32` a cell before any data was decoded:
+// a tiny segment declaring 65535 x 65535 asked for 17 GB (the capped allocator aborts the run at
+// that point). The grid is now bounded by what the segment's data can drive (32 cells a byte, as
+// the text region's instances), so the segment is refused and the page decodes white, within the
+// render's allocation. Its one-pattern dictionary is fuzz-14's (a valid arithmetic-coded 1 x 1
+// pattern); the halftone region is 1 x 1 on a 1 x 1 page, so only the grid is oversized.
+fn jbig2_halftone_grid() {
+    // From fuzz-14's pattern dictionary: arithmetic-coded, template 3, one pattern.
+    const PATTERN_DATA: [u8; 89] = [
+        0x00, 0x00, 0xf7, 0xf9, 0xfb, 0xff, 0x08, 0xfe, 0x7d, 0x7d, 0xcd, 0x7d, 0x7d, 0x75, 0x9c, 0x99, 0x99, 0x67, 0x5b, 0x66, 0x10, 0x2d, 0x66, 0x3c, 0x66, 0x41, 0x6e, 0x99, 0x89, 0x99, 0x99, 0x99, 0x98, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x49, 0x7d, 0x9f, 0x6c, 0x7d, 0x7d, 0x7d, 0x00, 0x34, 0x44, 0x65, 0x63, 0xba, 0x01, 0x6f, 0x64, 0x65, 0x00, 0x01, 0x75, 0x9f, 0x6c, 0x7d, 0x7d, 0x7d, 0x00, 0x34, 0x44, 0x65, 0x63, 0xba, 0x01, 0x6f, 0x64, 0x65, 0x00, 0x01, 0x71, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let be = |v: &[u32]| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    let seg = |num: u8, kind: u8, refs: &[u8], body: &[u8]| {
+        let mut s = vec![0, 0, 0, num, kind, (refs.len() as u8) << 5];
+        s.extend_from_slice(refs);
+        s.push(1);
+        s.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        [s, body.to_vec()].concat()
+    };
+    let page = seg(1, 48, &[], &[be(&[1, 1, 0, 0]), vec![0, 0, 0]].concat());
+    let pattern = seg(2, 16, &[], &[&[0x2e, 1, 1, 0, 0, 0, 0][..], &PATTERN_DATA].concat());
+    // Region 1 x 1, its flags, grid 65535 x 65535, offsets and vectors 0, then four data bytes.
+    let halftone = seg(3, 22, &[2], &[be(&[1, 1, 0, 0]), vec![0, 0], be(&[65535, 65535, 0, 0]), vec![0; 4], vec![0; 4]].concat());
+    let jbig2 = [page, pattern, halftone].concat();
+    let most = within(5, move || peak(|| drop(decode_image("/Filter /JBIG2Decode", &jbig2, 1, 1, None))));
+    assert!(most <= 16 << 20, "{} MiB at once", most >> 20);
+}
+
 // FUZZ-01: JPEG 2000 in 25 million tiles (4.5 GB when fuzzed).
 fn fuzz_01_jpx_in_25_million_tiles() {
     within(30, || exercise(regression("fuzz-01-jpx-oom.pdf")));
@@ -543,6 +653,12 @@ fn hostile_files_fail_cleanly() {
         ("huge_image_dims", huge_image_dims),
         ("huge_mediabox", huge_mediabox),
         ("recursive_xobject", recursive_xobject),
+        ("type3_glyph_showing_itself", type3_glyph_showing_itself),
+        ("pattern_ring", pattern_ring),
+        ("type4_nested_procedures", type4_nested_procedures),
+        ("type4_idiv_by_zero_and_overflow", type4_idiv_by_zero_and_overflow),
+        ("tiling_pattern_with_a_huge_bbox", tiling_pattern_with_a_huge_bbox),
+        ("jbig2_halftone_grid", jbig2_halftone_grid),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

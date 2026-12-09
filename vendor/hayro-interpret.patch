@@ -51,6 +51,88 @@ diff -ruN a/src/font/mod.rs b/src/font/mod.rs
  }
  
  /// A type3 glyph.
+diff -ruN a/src/font/type3.rs b/src/font/type3.rs
+--- a/src/font/type3.rs
++++ b/src/font/type3.rs
+@@ -1,4 +1,4 @@
+-use crate::context::Context;
++use crate::context::{Context, MAX_NESTED_INTERPRETATION_DEPTH};
+ use crate::device::Device;
+ use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
+ use crate::interpret::state::TextState;
+@@ -19,6 +19,14 @@
+     paint: &Paint<'a>,
+     device: &mut impl Device<'a>,
+ ) -> Option<()> {
++    // A glyph's program is a full content stream: it can show text with this same font, so it
++    // recurses the way a form does. The cap forms use applies here too; past it the glyph isn't
++    // drawn. The recursion's depth is the document's to choose, and a stack overflow is a process
++    // abort that `catch_unwind` cannot catch.
++    if glyph.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
++        return None;
++    }
++
+     let mut state = glyph.state.clone();
+     let root_transform = transform
+         * glyph_transform
+diff -ruN a/src/function/type4.rs b/src/function/type4.rs
+--- a/src/function/type4.rs
++++ b/src/function/type4.rs
+@@ -244,12 +244,13 @@
+                 one_f!(|n: f32| n.floor());
+             }
+             PostScriptOp::Idiv => {
+-                two_f!(|n1: f32, n2: f32| {
+-                    let n1 = n1 as i32;
+-                    let n2 = n2 as i32;
+-
+-                    (n1 / n2) as f32
+-                });
++                let n2 = arg_stack.pop()?;
++                let n1 = arg_stack.pop()?;
++                // PostScript `idiv` truncates to integers; a zero divisor is undefined and
++                // `i32::MIN / -1` overflows. Either must refuse the evaluation, not panic: a
++                // function's stream is untrusted.
++                let quotient = (n1.as_f32() as i32).checked_div(n2.as_f32() as i32)?;
++                arg_stack.push(Argument::Float(quotient as f32))?;
+             }
+             PostScriptOp::Ln => {
+                 one_f!(|n: f32| n.ln());
+@@ -409,12 +410,23 @@
+     Some(())
+ }
+ 
++/// The deepest nested `{ ... }` procedure a type 4 function may contain. A legitimate
++/// PostScript calculator function never nests anywhere near this.
++const MAX_PROCEDURE_DEPTH: usize = 50;
++
+ fn parse_procedure(data: &[u8]) -> Option<Vec<PostScriptOp>> {
+     let mut r = Reader::new(data);
+-    parse_procedure_inner(&mut r)
++    parse_procedure_inner(&mut r, 0)
+ }
+ 
+-fn parse_procedure_inner(r: &mut Reader<'_>) -> Option<Vec<PostScriptOp>> {
++fn parse_procedure_inner(r: &mut Reader<'_>, depth: usize) -> Option<Vec<PostScriptOp>> {
++    // Nested `{ ... }` procedures recurse, and a function's stream is untrusted: past
++    // `MAX_PROCEDURE_DEPTH` the function is refused rather than parsed deeper, so a stream of
++    // nested braces cannot overflow the stack (a `catch_unwind` cannot catch that).
++    if depth >= MAX_PROCEDURE_DEPTH {
++        return None;
++    }
++
+     let mut stack = ParseStack::new();
+ 
+     let mut ops = vec![];
+@@ -429,7 +441,7 @@
+ 
+             break;
+         } else if r.peek_byte()? == b'{' {
+-            stack.push(parse_procedure_inner(r)?);
++            stack.push(parse_procedure_inner(r, depth + 1)?);
+         } else {
+             let op = PostScriptOp::from_reader(r, &mut stack)?;
+             ops.push(op);
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
@@ -1776,7 +1858,31 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 diff -ruN a/src/pattern.rs b/src/pattern.rs
 --- a/src/pattern.rs
 +++ b/src/pattern.rs
-@@ -272,10 +272,20 @@
+@@ -2,7 +2,7 @@
+ 
+ use crate::cache::Cache;
+ use crate::color::{Color, ColorSpace};
+-use crate::context::{Context, InterpreterCache};
++use crate::context::{Context, InterpreterCache, MAX_NESTED_INTERPRETATION_DEPTH};
+ use crate::device::Device;
+ use crate::font::GlyphRun;
+ use crate::interpret::state::{ActiveTransferFunction, State};
+@@ -221,6 +221,14 @@
+         initial_transform: Affine,
+         is_stroke: bool,
+     ) -> Option<()> {
++        // A pattern cell is a content stream that can paint with this same tiling pattern, so it
++        // recurses the way a form does. Past the cap the cell is painted flat (skipped), as a
++        // too-deep form is; the recursion's depth is the document's to choose, and its stack
++        // overflow aborts the process, which `catch_unwind` cannot catch.
++        if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
++            return None;
++        }
++
+         let state = State::new(initial_transform);
+ 
+         let mut context = Context::new_with(
+@@ -272,10 +280,20 @@
              )
          });
  

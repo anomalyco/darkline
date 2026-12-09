@@ -1,4 +1,4 @@
-use crate::context::Context;
+use crate::context::{Context, MAX_NESTED_INTERPRETATION_DEPTH};
 use crate::device::Device;
 use crate::font::{GlyphRun, Type3Glyph, UNITS_PER_EM};
 use crate::interpret::state::TextState;
@@ -19,6 +19,14 @@ pub(crate) fn render_glyph<'a>(
     paint: &Paint<'a>,
     device: &mut impl Device<'a>,
 ) -> Option<()> {
+    // A glyph's program is a full content stream: it can show text with this same font, so it
+    // recurses the way a form does. The cap forms use applies here too; past it the glyph isn't
+    // drawn. The recursion's depth is the document's to choose, and a stack overflow is a process
+    // abort that `catch_unwind` cannot catch.
+    if glyph.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
+        return None;
+    }
+
     let mut state = glyph.state.clone();
     let root_transform = transform
         * glyph_transform

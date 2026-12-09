@@ -2,7 +2,7 @@
 
 use crate::cache::Cache;
 use crate::color::{Color, ColorSpace};
-use crate::context::{Context, InterpreterCache};
+use crate::context::{Context, InterpreterCache, MAX_NESTED_INTERPRETATION_DEPTH};
 use crate::device::Device;
 use crate::font::GlyphRun;
 use crate::interpret::state::{ActiveTransferFunction, State};
@@ -221,6 +221,14 @@ impl<'a> TilingPattern<'a> {
         initial_transform: Affine,
         is_stroke: bool,
     ) -> Option<()> {
+        // A pattern cell is a content stream that can paint with this same tiling pattern, so it
+        // recurses the way a form does. Past the cap the cell is painted flat (skipped), as a
+        // too-deep form is; the recursion's depth is the document's to choose, and its stack
+        // overflow aborts the process, which `catch_unwind` cannot catch.
+        if self.nesting_depth >= MAX_NESTED_INTERPRETATION_DEPTH {
+            return None;
+        }
+
         let state = State::new(initial_transform);
 
         let mut context = Context::new_with(

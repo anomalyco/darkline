@@ -7,6 +7,13 @@ use std::sync::Arc;
 use vello_cpu::peniko::{ImageQuality, ImageSampler};
 use vello_cpu::{Image, ImageSource, Pixmap, peniko};
 
+/// The most cells drawn per axis. A cell is placed at a multiple of the step, so the topmost
+/// copies (the ones drawn last, over the earlier ones) are all that can be seen; a legitimate
+/// pattern needs a handful. Without the bound a `/BBox` billions of steps wide is billions of
+/// empty-cell interpretations, which neither the drawing budget nor cancelling stop on their
+/// own (both are charged only on device draw calls, and an empty cell makes none).
+const MAX_TILE_COPIES_PER_AXIS: i32 = 32;
+
 impl Renderer<'_> {
     pub(crate) fn tiling_paint(
         &self,
@@ -64,6 +71,10 @@ impl Renderer<'_> {
 
         for j in y.copies.clone() {
             for i in x.copies.clone() {
+                // A cell can draw nothing, so no device call charges the budget or checks the
+                // cancellation token inside the loop: charge a copy here, or a huge `/BBox`
+                // spins with the render never cancelled.
+                let _ = self.global.guard.charge(1);
                 let offset = Affine::translate((f64::from(i) * x.step, f64::from(j) * y.step));
                 t.interpret(&mut renderer, to_texture * offset, is_stroke);
             }
@@ -96,24 +107,31 @@ impl TileAxis {
         let scale = (step * scale).round().max(1.0) / step;
 
         if repeat {
+            let from = (-width / step).floor() as i32 + 1;
             Self {
                 start: cell.start,
                 scale,
-                size: (step * scale).round() as u16,
+                // A cell wider than the u16 texture maximum clamps; wrapping would misrender it.
+                size: (step * scale).round().max(1.0).min(f64::from(u16::MAX)) as u16,
                 step,
-                copies: (-width / step).floor() as i32 + 1..=0,
+                copies: from.max(-(MAX_TILE_COPIES_PER_AXIS - 1))..=0,
                 extend: peniko::Extend::Repeat,
             }
         } else {
             let start = cell.start + ((area.start - cell.start) * scale).floor() / scale;
+            let to = ((area.end - cell.start) / step).floor() as i32;
 
             Self {
                 start,
                 scale,
-                size: ((area.end - start) * scale).ceil().max(1.0) as u16,
+                size: ((area.end - start) * scale)
+                    .ceil()
+                    .max(1.0)
+                    .min(f64::from(u16::MAX)) as u16,
                 step,
-                copies: ((area.start - cell.end) / step).ceil() as i32
-                    ..=((area.end - cell.start) / step).floor() as i32,
+                copies: (((area.start - cell.end) / step).ceil() as i32)
+                    .max(to.saturating_sub(MAX_TILE_COPIES_PER_AXIS - 1))
+                    ..=to,
                 extend: peniko::Extend::Pad,
             }
         }
