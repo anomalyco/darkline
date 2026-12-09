@@ -41,8 +41,9 @@ fn release_build() {
     }
 }
 
-/// `OUT_DIR/ocr_models.rs`: where text recognition's default models come from and their SHA-256,
-/// as crates/ocr/scripts/fetch-models.sh pins them (`src/ocr_models.rs` fetches them on Windows).
+/// `OUT_DIR/ocr_models.rs`: where text recognition's default models come from (the release
+/// service's content-addressed files) and their SHA-256, as crates/ocr/scripts/fetch-models.sh
+/// pins them (`src/ocr_models.rs` fetches them on Windows).
 fn ocr_models() {
     let script = "../../crates/ocr/scripts/fetch-models.sh";
     println!("cargo:rerun-if-changed={script}");
@@ -53,13 +54,13 @@ fn ocr_models() {
         .filter_map(|l| l.strip_prefix("fetch PP-OCRv6_small_"))
         .map(|l| {
             let mut w = l.split_whitespace();
-            let (kind, file, sha) = (w.next().unwrap(), w.next().unwrap(), w.next().unwrap());
-            format!("(\"PP-OCRv6_small_{kind}\", \"{file}\", \"{sha}\")")
+            let (kind, file, sha, remote) = (w.next().unwrap(), w.next().unwrap(), w.next().unwrap(), w.next().unwrap());
+            format!("(\"PP-OCRv6_small_{kind}\", \"{file}\", \"{sha}\", \"{remote}\")")
         })
         .collect();
     assert_eq!(files.len(), 4, "fetch-models.sh pins PP-OCRv6 small's four files");
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("ocr_models.rs");
-    std::fs::write(out, format!("const BASE: &str = \"{base}\";\nconst FILES: [(&str, &str, &str); 4] = [{}];\n", files.join(", "))).unwrap();
+    std::fs::write(out, format!("const BASE: &str = \"{base}\";\nconst FILES: [(&str, &str, &str, &str); 4] = [{}];\n", files.join(", "))).unwrap();
 }
 
 

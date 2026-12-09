@@ -14,6 +14,7 @@ mod layers;
 mod media;
 mod model3d;
 mod presentation;
+mod scan;
 mod stamps;
 
 use reader::*;

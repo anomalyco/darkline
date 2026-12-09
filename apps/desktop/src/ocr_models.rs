@@ -1,7 +1,8 @@
 //! Text recognition's models on Windows (PP-OCRv6 small, 31 MB), fetched by the app the first time
 //! a scanned page needs them, or from Settings, rather than by the setup. Until they're here,
-//! Windows' own recognizer reads the page (reader-ocr's order). Each file comes over Windows' own
-//! `curl.exe`, is checked against the SHA-256 crates/ocr/scripts/fetch-models.sh pins (`build.rs`),
+//! Windows' own recognizer reads the page (reader-ocr's order). Each file comes from Anomaly's
+//! release service over Windows' own `curl.exe`, is checked against the SHA-256
+//! crates/ocr/scripts/fetch-models.sh pins (`build.rs`),
 //! and only then moved into place: beside the app (`ocr-models`, where `ocr::bundled_models` and the
 //! CLI look, and which uninstalling takes), or reader-ocr's own folder when the app's isn't writable.
 
@@ -69,7 +70,7 @@ fn own_folder() -> PathBuf {
 }
 
 fn here(dir: &Path) -> bool {
-    FILES.iter().all(|(model, file, _)| dir.join(model).join(file).is_file())
+    FILES.iter().all(|(model, file, _, _)| dir.join(model).join(file).is_file())
 }
 
 pub fn status() -> Status {
@@ -142,13 +143,13 @@ fn fetch() -> Result<PathBuf, String> {
     let dir = target();
     let curl = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join(r"System32\curl.exe");
     let mut done = 0u64;
-    for (model, file, sha) in FILES {
+    for (model, file, sha, remote) in FILES {
         let to = dir.join(model).join(file);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let part = to.with_file_name(format!("{file}.part"));
-        let url = format!("{BASE}/{model}_onnx/resolve/main/{file}");
+        let url = format!("{BASE}/{sha}/{remote}");
         let mut child = std::process::Command::new(&curl)
             .args(curl_args(&part, &url))
             .creation_flags(CREATE_NO_WINDOW)
@@ -207,6 +208,20 @@ mod tests {
         let has = |flag: &str, value: Option<&str>| a.windows(2).any(|w| w[0] == flag && value.is_none_or(|v| w[1] == v));
         for (flag, value) in [("--proto", Some("=https")), ("--proto-redir", Some("=https")), ("--max-filesize", None), ("--max-time", None), ("--connect-timeout", None)] {
             assert!(has(flag, value), "{flag} {value:?} in {a:?}");
+        }
+    }
+
+    /// The policy's On-device models: each file comes from Anomaly's release service over HTTPS,
+    /// addressed by its SHA-256 (build.rs takes the base and the published names from
+    /// crates/ocr/scripts/fetch-models.sh), never from a third-party model hub.
+    #[test]
+    fn model_urls_are_release_service_urls_by_hash() {
+        for (_, _, sha, remote) in super::FILES {
+            let url = format!("{}/{sha}/{remote}", super::BASE);
+            assert!(url.starts_with("https://anoma.ly/release/"), "{url}");
+            assert!(url.contains("/files/"), "{url}");
+            assert!(!url.contains("huggingface"), "{url}");
+            assert!(url.ends_with(&format!("/{sha}/{remote}")), "{url}");
         }
     }
 }

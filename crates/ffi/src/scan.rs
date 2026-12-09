@@ -1343,7 +1343,8 @@ fn yuv_to_upright_rgb(
 }
 
 /// PP-OCR's files (the four Windows fetches: PP-OCRv6 small's detection and recognition), as
-/// crates/ocr/scripts/fetch-models.sh pins them.
+/// crates/ocr/scripts/fetch-models.sh pins them: folder/file, where the release service serves it
+/// by content hash, and the SHA-256.
 fn models() -> &'static [(CString, CString, CString)] {
     static M: OnceLock<Vec<(CString, CString, CString)>> = OnceLock::new();
     M.get_or_init(|| {
@@ -1353,10 +1354,10 @@ fn models() -> &'static [(CString, CString, CString)] {
             .lines()
             .filter_map(|l| {
                 let mut w = l.strip_prefix("fetch ")?.split_whitespace();
-                let (model, file, sha) = (w.next()?, w.next()?, w.next()?);
+                let (model, file, sha, remote) = (w.next()?, w.next()?, w.next()?, w.next()?);
                 matches!(model, "PP-OCRv6_small_det" | "PP-OCRv6_small_rec").then(|| {
                     let c = |s: String| CString::new(s).unwrap_or_default();
-                    (c(format!("{model}/{file}")), c(format!("{base}/{model}_onnx/resolve/main/{file}")), c(sha.to_string()))
+                    (c(format!("{model}/{file}")), c(format!("{base}/{sha}/{remote}")), c(sha.to_string()))
                 })
             })
             .collect()
