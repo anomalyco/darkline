@@ -838,17 +838,20 @@ pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
 fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<El>) {
     let ok = |label: &str, key: &str, f: fn(&mut App)| Button::new(label.to_string()).variant(ButtonVariant::Submit).shortcut("↩").on_press(f).build(k).key(key.to_string()).default_button();
     let ghost = |label: &str, key: &str, f: fn(&mut App)| Button::new(label.to_string()).variant(ButtonVariant::Ghost).on_press(f).build(k).key(key.to_string());
+    // Autofocus the primary safe control (input for prompts, primary button for alerts) so
+    // `scripts-stop` (first in the footer row) never receives initial focus and Return under
+    // `Cx::press_on_return` never disables the document's scripts.
     let (title, message, buttons, field) = match &p.prompt {
         HostPrompt::Alert { title, message, buttons, .. } => {
             let b: Vec<El> = match buttons {
-                0 => vec![ok(t::close(), "script-ok", |s| answer(s, PromptAnswer::Ok))],
-                1 => vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok))],
-                _ => vec![ghost(t::script_dont_continue(), "script-no", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok))],
+                0 => vec![ok(t::close(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
+                1 => vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
+                _ => vec![ghost(t::script_dont_continue(), "script-no", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
             };
             (title.clone(), message.clone(), b, None)
         }
         HostPrompt::Response { title, question, password, .. } => {
-            let mut input = TextInput::new(&s.js.answer).label(t::script_answer()).width(None).on_edit(|s: &mut App| &mut s.js.answer).on_submit(|s: &mut App, _tx: &mut Tx| answer_text(s));
+            let mut input = TextInput::new(&s.js.answer).label(t::script_answer()).width(None).autofocus().on_edit(|s: &mut App| &mut s.js.answer).on_submit(|s: &mut App, _tx: &mut Tx| answer_text(s));
             // Masked when the script asks (the owner's call): the provenance line says whose question it is.
             if *password {
                 input = input.secure();
@@ -897,13 +900,21 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
         }
         Ask::Reset { .. } => (t::script_reset_title().to_string(), t::script_reset_about().to_string(), t::script_reset(), ButtonVariant::Danger, reset),
     };
+    let danger = matches!(variant, ButtonVariant::Danger);
+    let cancel_btn = Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("script-ask-cancel");
+    let ok_btn = if danger {
+        // Destructive confirmations never bind Return to the destructive verb: focus Cancel.
+        Button::new(verb.to_string()).variant(variant).on_press(go).build(k).key("script-ask-ok")
+    } else {
+        Button::new(verb.to_string()).variant(variant).shortcut("↩").on_press(go).build(k).key("script-ask-ok").default_button().autofocus()
+    };
     let actions = row()
         .w_full()
         .padding(16.0)
         .gap(8.0)
         .justify_end()
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("script-ask-cancel"))
-        .child(Button::new(verb.to_string()).variant(variant).shortcut("↩").on_press(go).build(k).key("script-ask-ok").default_button());
+        .child(if danger { cancel_btn.autofocus() } else { cancel_btn })
+        .child(ok_btn);
     Dialog::new("script-ask", title).close_button(false).description(about).width(440.0).fit().open(true).on_close(cancel).child(actions).build(k, layer);
 }
 
@@ -927,4 +938,79 @@ fn open_link(s: &mut App) {
 fn reset(s: &mut App) {
     let Some(Ask::Reset { fields, exclude }) = s.tab_mut().and_then(|t| t.js.ask.take()) else { return };
     run(s, s.active, Event::Reset { fields, exclude }, PromptAnswers::new());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app_with_dialog(pending: Option<Pending>, ask: Option<Ask>) -> App {
+        let mut app = crate::app::init();
+        app.viewport = [960.0, 760.0];
+        app.canvas = [1200.0, 800.0];
+        app.scale = 1.0;
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.js.pending = pending;
+        tab.js.ask = ask;
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn run_dialog_enter(pending: Option<Pending>, ask: Option<Ask>, type_text: Option<&str>) -> App {
+        fn view(s: &App, cx: &mut rune::Cx<App>) -> El {
+            // Mirrors main.rs on Linux, Windows and Web where Return activates the focused button.
+            cx.press_on_return();
+            let k = crate::chrome::kit(false);
+            let mut layer = Vec::new();
+            dialogs(s, k, &mut layer);
+            rune_kit::root(rune::col().w_full().h_full(), layer)
+        }
+        let mut rt = rune::Runtime::new(test_app_with_dialog(pending, ask), view, (1000.0, 700.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        if let Some(words) = type_text {
+            rt.key(rune::KeyEvent { key: rune::Key::Text(words.into()), mods: rune::Mods::default() });
+            rt.frame(1.0 / 60.0);
+        }
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.state
+    }
+
+    /// Pressing Return on a script alert or prompt must never activate "Stop scripts" (the first
+    /// button in the footer row) and disable the document's scripts, nor trigger a destructive
+    /// form reset confirmation.
+    #[test]
+    fn return_on_script_dialogs_never_stops_scripts_or_resets() {
+        for buttons in [0u8, 1, 2] {
+            let p = Pending {
+                event: Event::Shown,
+                answers: PromptAnswers::new(),
+                id: 1,
+                prompt: HostPrompt::Alert { title: None, message: "Hello".into(), kind: reader_ops::action::AlertKind::Info, buttons },
+                since: Instant::now(),
+            };
+            let app = run_dialog_enter(Some(p), None, None);
+            let tab = app.tab().unwrap();
+            assert!(!tab.js.stopped, "Enter on alert (buttons={buttons}) must not press Stop scripts");
+            assert!(tab.js.pending.is_none(), "Enter on alert (buttons={buttons}) must dismiss it");
+        }
+
+        let p = Pending {
+            event: Event::Shown,
+            answers: PromptAnswers::new(),
+            id: 2,
+            prompt: HostPrompt::Response { title: None, question: "Name?".into(), default: String::new(), password: false },
+            since: Instant::now(),
+        };
+        let app = run_dialog_enter(Some(p), None, Some("Ada"));
+        let tab = app.tab().unwrap();
+        assert!(!tab.js.stopped, "Enter on prompt must not press Stop scripts");
+        assert!(tab.js.pending.is_none(), "Enter on prompt must submit and close it");
+
+        let app = run_dialog_enter(None, Some(Ask::Reset { fields: Vec::new(), exclude: false }), None);
+        let tab = app.tab().unwrap();
+        assert!(tab.js.ask.is_none(), "Enter on destructive Reset confirmation must cancel");
+        assert!(!tab.js.stopped);
+    }
 }
