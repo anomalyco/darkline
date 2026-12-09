@@ -422,6 +422,12 @@ impl EditDoc {
         self.marks.last().copied().unwrap_or(0)
     }
 
+    /// Each history entry's mark (`state_mark`): what a journal compares to tell what was undone and
+    /// what added since it last wrote.
+    pub fn marks(&self) -> &[u64] {
+        &self.marks
+    }
+
     /// Changes with every apply, undo and redo.
     pub fn revision(&self) -> u64 {
         self.rev
@@ -930,10 +936,12 @@ impl EditDoc {
         let base_len = if incremental {
             let base = self.sources[0].data();
             buf.extend_from_slice(base);
-            self.write_incremental(&mut buf, base.len() as u64, &mut report)?;
+            let end = self.write_incremental(&mut buf, base.len() as u64, &mut report)?;
             report.mode = "incremental".into();
             self.warn_appended(&mut report);
-            Some(base.len() as u64)
+            // Nothing changed appends no update: the document's bytes as they are, nothing after
+            // them to check.
+            (end > base.len() as u64).then_some(base.len() as u64)
         } else {
             self.write_full(&mut buf, o, &mut report)?;
             report.mode = "rewrite".into();
@@ -946,6 +954,13 @@ impl EditDoc {
         f.write_all(buf).map_err(io)?;
         f.set_len(buf.len() as u64).map_err(io)?;
         f.sync_all().map_err(io)?;
+        // Read back before it counts as saved: written in place, so the document as it was is only
+        // in the caller's keeping (its journal's copy) until the file holds exactly this.
+        let mut back = Vec::with_capacity(buf.len());
+        f.seek(SeekFrom::Start(0)).and_then(|_| f.read_to_end(&mut back)).map_err(io)?;
+        if back != buf {
+            return Err(Error::new(ErrorKind::Io, "not saved: the file doesn't read back as written"));
+        }
         report.bytes = buf.len() as u64;
         Ok(report)
     }

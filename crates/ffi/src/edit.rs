@@ -3,8 +3,11 @@
 //! both apps edit as the desktop does.
 //!
 //! - A session (`reader_edit_begin`) opens the document's file again for editing, and journals its
-//!   unsaved operations in the app's folder after each change (the desktop's journal format), so a
-//!   crash loses none: the next session on the same file offers them (`reader_edit_recoverable`).
+//!   unsaved operations in the app's folder before each change returns (the desktop's journal
+//!   format, each change appended), with the document's bytes the edits were made on (the base),
+//!   so a crash or a kill loses none: the next session on the document offers them
+//!   (`reader_edit_recoverable`), whatever happened to its file since (`reader_edit_fit`). Only the
+//!   person drops them: `reader_edit_discard`, or a save.
 //! - Every change (an operation, undo, redo, recovery, a save) gives a `ReaderEditState` and what it
 //!   redrew: `reader_edit_dirty` (page rectangles, or whole pages) and, when pages moved or changed
 //!   size, `reader_edit_page_map`. The document as edited is a new document handle
@@ -65,6 +68,17 @@ pub const READER_MARKUP_STAMP: u32 = 10;
 /// the existing kinds' numbers don't move.
 pub const READER_MARKUP_3D: u32 = 11;
 
+/// Whether the document's file is still the one the edits are on (reader_edit_fit). SAME: it is.
+pub const READER_FIT_SAME: u32 = 0;
+/// It's there, with other bytes (another app, a sync or the desktop wrote it): the edits stay on
+/// the bytes they were made on (a recovery replays onto those), and Save refuses
+/// (READER_STATUS_CHANGED). Ask: Save as a Copy (reader_edit_save_as), Replace
+/// (reader_edit_save_over) or Discard (reader_edit_discard).
+pub const READER_FIT_CHANGED: u32 = 1;
+/// It's gone (moved, renamed or deleted; or the session began from its journal,
+/// reader_edit_begin_journal): Save refuses (READER_STATUS_GONE): offer Save As.
+pub const READER_FIT_MISSING: u32 = 2;
+
 /// What can be done to an annotation (`ReaderAnnot::abilities`): move it, resize it (its
 /// rectangle stretched to another), restyle it (colour, opacity, width, a note's or text box's
 /// text). Text marks belong to their text: restyled only. Any annotation can be deleted.
@@ -94,8 +108,10 @@ pub struct ReaderEditState {
     pub can_redo: u32,
     /// 1 while there are edits not saved.
     pub unsaved: u32,
-    /// 1 when the unsaved edits are journaled (not for an encrypted document, whose edits would
-    /// lie in the clear; nor without a journal folder).
+    /// 1 when the unsaved edits are journaled: on disk, synced, with the document's bytes they were
+    /// made on (an encrypted document's sealed with its key). 0 with edits unsaved: the last change
+    /// couldn't be journaled (a full disk, a folder that can't be written; or no journal folder):
+    /// say so at once, until a change journals again. What was journaled before stays.
     pub journaled: u32,
 }
 
@@ -202,6 +218,8 @@ pub struct ReaderReduceTargetReport {
 enum Home {
     Path(PathBuf),
     File(std::fs::File),
+    /// Nowhere: the session began from its journal, the file gone (reader_edit_begin_journal).
+    Gone,
 }
 
 /// One step to undo: operations applied together, what they redrew, whether pages moved.
@@ -223,9 +241,16 @@ pub(crate) struct Session {
     undone: Vec<Step>,
     /// The journal folder and the document's name in it.
     journal: Option<(PathBuf, String)>,
+    /// The journal this session writes, open to append to; none until it first writes (and again
+    /// after a write failed, so the next writes it whole).
+    log: Option<journal::Log>,
     /// The last journal write worked (or there was nothing to write).
     journal_ok: bool,
-    /// A journal of a session that ended without saving, for this file as it is.
+    /// Changes aren't journaled one by one (a recovery replays many): once, after.
+    hold: bool,
+    /// The bytes the edits are on (the document's first source), by the document's key.
+    base_id: Identity,
+    /// A journal of a session that ended without saving, for this document.
     found: Option<Journal>,
     rev: u64,
     dirty: Vec<ReaderDirty>,
@@ -316,12 +341,26 @@ fn finite(v: &[f32]) -> Result<(), Fail> {
 /// The file name of a document's journal: the desktop's (`journal::file_name`) for its key as an
 /// absolute path, so a URI names the same file wherever the app runs from.
 fn journal_file(dir: &Path, key: &str) -> PathBuf {
-    let key = if key.starts_with('/') { key.to_string() } else { format!("/{key}") };
-    dir.join(journal::file_name(Path::new(&key)))
+    dir.join(journal::file_name(&journal_key(key)))
+}
+
+fn journal_key(key: &str) -> PathBuf {
+    PathBuf::from(if key.starts_with('/') { key.to_string() } else { format!("/{key}") })
+}
+
+/// The identity of a document's bytes `data`, named by its key.
+fn identity(key: Option<&str>, data: &[u8]) -> Identity {
+    Identity::from_bytes(Path::new(key.unwrap_or("")), data, 0)
+}
+
+/// A file with no document: the session began from its journal (`Home::Gone`).
+fn gone() -> Fail {
+    Fail(ReaderStatus::Gone, "the document's file is gone (moved, renamed or deleted): save it as a new file".into())
 }
 
 fn open_edit(home: &Home, password: Option<&str>) -> Result<EditDoc, Fail> {
     let (bytes, path) = match home {
+        Home::Gone => return Err(gone()),
         Home::Path(p) => (Bytes::open(p)?, Some(p.as_path())),
         // Its private copy (`private`), never the descriptor's file mapped: a save rewrites that.
         Home::File(f) => (
@@ -339,6 +378,7 @@ fn open_base(home: &Home, password: Option<&str>) -> Result<Document, Fail> {
     match home {
         Home::Path(p) => Document::open_with_password(p, password),
         Home::File(f) => private_document(private(f, "the document")?, "the document", password),
+        Home::Gone => return Err(gone()),
     }
     .map_err(|e| open_error(e, password))
 }
@@ -496,6 +536,7 @@ impl Session {
     /// Pages to insert from a document made in memory (a blank page): a source of the session's
     /// document, journaled with it. Returns its index, for a `Pick`.
     pub(crate) fn add_source(&mut self, bytes: Vec<u8>) -> Result<usize, Fail> {
+        self.writable()?;
         let index = u16::try_from(self.doc.source_count()).map_err(|_| bad("too many inserted documents"))?;
         let src = ops::source(std::sync::Arc::new(Bytes::Owned(bytes)), None, None, index)?;
         Ok(self.doc.add_source(std::sync::Arc::new(src)))
@@ -506,6 +547,7 @@ impl Session {
     /// another app's). Returns its index, for a `Pick`, and how many pages it has. One that wants a
     /// password says whether it was missing or wrong.
     pub(crate) fn add_file(&mut self, bytes: Vec<u8>, password: Option<&str>) -> Result<(usize, usize), Fail> {
+        self.writable()?;
         let index = u16::try_from(self.doc.source_count()).map_err(|_| bad("too many inserted documents"))?;
         let src = ops::source(std::sync::Arc::new(Bytes::Owned(bytes)), password, None, index).map_err(|e| open_error(e, password))?;
         let pages = src.page_refs().len();
@@ -519,7 +561,7 @@ impl Session {
     pub(crate) fn file_stem(&self) -> String {
         match &self.home {
             Home::Path(p) => p.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-            Home::File(_) => String::new(),
+            Home::File(_) | Home::Gone => String::new(),
         }
     }
 
@@ -540,13 +582,13 @@ impl Session {
 
     /// [`Session::apply`], with what each operation produced.
     pub(crate) fn applied(&mut self, ops: Vec<Op>) -> Result<Vec<reader_ops::edit::OpResult>, Fail> {
-        // The first annotation added: the page's ids before, to tell it from them after.
-        let ids = |s: &Self, page: usize| annots::list(&s.doc, page).map(|l| l.iter().map(|a| id_of(a.annot)).collect::<Vec<_>>()).unwrap_or_default();
+        self.writable()?;
+        // The first annotation added: the page's before, to tell it from them after.
         let adds = ops.iter().find_map(|o| match o {
             Op::AddMarkup { page, .. } | Op::AddStamp { page, .. } | Op::AddSignature { page, .. } => Some(*page),
             _ => None,
         });
-        let before = adds.map(|p| ids(self, p));
+        let before = adds.map(|p| annots::refs(&self.doc, p).into_iter().collect::<std::collections::HashSet<_>>());
         let mut damage = Vec::new();
         let mut results = Vec::new();
         for (i, op) in ops.iter().enumerate() {
@@ -561,7 +603,7 @@ impl Session {
                 }
             }
         }
-        self.added = adds.zip(before).and_then(|(p, before)| ids(self, p).into_iter().find(|id| !before.contains(id)).map(|id| (p, id)));
+        self.added = adds.zip(before).and_then(|(p, before)| annots::refs(&self.doc, p).into_iter().find(|r| !before.contains(r) && annots::listed(&self.doc, *r)).map(|r| (p, id_of(r))));
         let resized = ops.iter().any(|o| matches!(o, Op::Rotate { .. }));
         self.steps.push(Step { ops: ops.len(), dirty: damage.clone(), resized });
         self.undone.clear();
@@ -594,35 +636,68 @@ impl Session {
         self.write_journal();
     }
 
-    /// Write the unsaved operations to the journal (none: remove it), when there is one and the
-    /// document allows it (`journal::allowed`: not an encrypted one's, in the clear).
-    fn write_journal(&mut self) {
-        let Some((dir, key)) = &self.journal else { return };
-        if !journal::allowed(&self.doc) {
-            return;
+    /// Refuses a change while a journal found at the start waits to be recovered or discarded: the
+    /// change's journal would replace it.
+    pub(crate) fn writable(&self) -> Result<(), Fail> {
+        if self.found.is_some() {
+            return Err(Fail(ReaderStatus::Unsupported, "the last session's unsaved edits are waiting: recover or discard them first (reader_edit_recover, reader_edit_discard)".into()));
         }
-        let file = journal_file(dir, key);
-        let unsaved = self.unsaved();
-        let history = self.doc.history();
-        self.journal_ok = if !unsaved {
-            !matches!(std::fs::remove_file(&file), Err(e) if e.kind() != std::io::ErrorKind::NotFound)
-        } else {
-            let written = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            // Inserted pages' documents, made in memory (add_source), go with the operations.
-            let sources = (1..self.doc.source_count()).map(|i| Extra::Bytes(self.doc.source(i).data().to_vec())).collect();
-            let j = Journal { file: Identity::from_bytes(Path::new(key), self.doc.source(0).data(), 0), sources, ops: history.to_vec(), written, pid: std::process::id(), path: None, appended: None, disk: None };
-            let mut b = std::fs::DirBuilder::new();
-            b.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-            b.create(dir).is_ok() && reader_ops::pdf::durable::write(&file, &j.encode()).is_ok()
-        };
+        Ok(())
     }
 
+    /// Journal the unsaved operations before the change that made them returns (none left: the
+    /// journal and its base go). The base is kept on the first write; the journal is written whole
+    /// then (and after a write failed, or when it holds mostly undone operations), and each change
+    /// after is appended to it (`journal::Log`). An encrypted document's is sealed with its file key.
+    /// Nothing is written while a journal found at the start waits (`writable`).
+    fn write_journal(&mut self) {
+        if self.hold || self.found.is_some() {
+            return;
+        }
+        let Some((dir, key)) = &self.journal else { return };
+        let file = journal_file(dir, key);
+        if !self.unsaved() {
+            self.log = None;
+            self.journal_ok = journal::remove(dir, &journal_key(key)).is_ok();
+            return;
+        }
+        let whole = self.log.as_ref().is_none_or(journal::Log::worth_rewriting);
+        let mut ok = whole && self.write_whole(&file).is_ok();
+        if !ok && let Some(log) = &mut self.log {
+            ok = log.sync(&self.doc).is_ok();
+            if !ok {
+                self.log = None;
+            }
+        }
+        self.journal_ok = ok;
+    }
+
+    /// Keep the base and write the journal whole, open to append to after.
+    fn write_whole(&mut self, file: &Path) -> std::io::Result<()> {
+        // An encrypted document's is sealed with its file key, and one opened without the key (only
+        // its attachments need the password) isn't journaled; neither is one with pages from an
+        // encrypted document inserted (a recovery couldn't open it: its password isn't kept).
+        let first = self.doc.source(0);
+        let key = first.file_key();
+        if (first.trailer.encrypted && key.is_none()) || (1..self.doc.source_count()).any(|i| self.doc.source(i).trailer.encrypted) {
+            return Err(std::io::Error::other("an encrypted document's edits can't be sealed"));
+        }
+        let from = match &self.home {
+            Home::Path(p) => Some(p.as_path()),
+            Home::File(_) | Home::Gone => None,
+        };
+        journal::keep_base(&journal::base_of(file), first.data(), from)?;
+        let head = Journal::of_edits(&self.doc, self.base_id.clone());
+        self.log = Some(journal::Log::create(file, &head, self.doc.marks(), key)?);
+        Ok(())
+    }
+
+    /// Drop the journal and its base (saved, or discarded).
     fn remove_journal(&mut self) {
         if let Some((dir, key)) = &self.journal {
-            let _ = std::fs::remove_file(journal_file(dir, key));
+            let _ = journal::remove(dir, &journal_key(key));
         }
+        self.log = None;
         self.found = None;
     }
 
@@ -639,9 +714,41 @@ impl Session {
         self.write_journal();
     }
 
+    /// Whether the document's file is still the one the edits are on (READER_FIT_*): the found
+    /// journal's while it waits, else the session's.
+    fn fit(&self) -> u32 {
+        let on = self.found.as_ref().map_or(&self.base_id, |j| &j.file);
+        let now = match &self.home {
+            Home::Path(p) => Identity::of(p),
+            Home::File(f) => Identity::of_open(Path::new(""), f),
+            Home::Gone => return READER_FIT_MISSING,
+        };
+        match now {
+            Ok(id) if id.same(on) => READER_FIT_SAME,
+            Ok(_) => READER_FIT_CHANGED,
+            Err(_) => READER_FIT_MISSING,
+        }
+    }
+
+    /// Saving into the document's file: only while it's the one the edits are on.
+    fn home_fits(&self) -> Result<(), Fail> {
+        match self.fit() {
+            READER_FIT_SAME => Ok(()),
+            READER_FIT_CHANGED => Err(Fail(ReaderStatus::Changed, "the document's file changed since these edits were made: save them as a copy, or replace it".into())),
+            _ => Err(gone()),
+        }
+    }
+
+    /// Keep the base before writing into the document's file through a descriptor, which isn't
+    /// atomic: until the write reads back, the document as it was is only there.
+    fn keep_base(&self) -> Result<(), Fail> {
+        let Some((dir, key)) = &self.journal else { return Ok(()) };
+        journal::keep_base(&journal::base_of(&journal_file(dir, key)), self.doc.source(0).data(), None).map_err(|e| Fail(ReaderStatus::Io, format!("not saved: the document as it was can't be kept first: {e}")))
+    }
+
     pub(crate) fn state(&self) -> ReaderEditState {
         let unsaved = self.unsaved();
-        let journaled = unsaved && self.journal.is_some() && self.journal_ok && journal::allowed(&self.doc);
+        let journaled = unsaved && self.journal.is_some() && self.journal_ok;
         ReaderEditState {
             revision: self.rev,
             page_count: self.doc.page_count() as u32,
@@ -674,6 +781,7 @@ impl Session {
         if let (Some(k), Some((_, old))) = (key, &mut self.journal) {
             *old = k;
         }
+        self.base_id = identity(self.journal.as_ref().map(|j| j.1.as_str()), self.doc.source(0).data());
         self.steps.clear();
         self.undone.clear();
         self.clean = self.doc.state_mark();
@@ -743,25 +851,130 @@ pub unsafe extern "C" fn reader_edit_begin(document: *const ReaderDocument, pass
         let doc = match rd.doc.engine_file() {
             Some(pdf) => ops::open_engine(pdf, pw.as_deref().map(String::as_str), match &home {
                 Home::Path(p) => Some(p.as_path()),
-                Home::File(_) => None,
+                Home::File(_) | Home::Gone => None,
             })
             .map_err(|e| open_error(e, pw.as_deref().map(String::as_str)))?,
             None => open_edit(&home, pw.as_deref().map(String::as_str))?,
         };
         let key = unsafe { text(key) }?.or_else(|| match &home {
             Home::Path(p) => Some(p.display().to_string()),
-            Home::File(_) => None,
+            Home::File(_) | Home::Gone => None,
         });
         let journal = unsafe { text(journal_dir) }?.zip(key).map(|(d, k)| (PathBuf::from(d), k));
-        // A journal of a session that ended unsaved, for this very file.
-        let found = journal.as_ref().and_then(|(dir, key)| Journal::read(&journal_file(dir, key)).ok()).filter(|j| {
-            let now = Identity::from_bytes(Path::new(""), doc.source(0).data(), 0);
-            j.sources.iter().all(|s| matches!(s, Extra::Bytes(_))) && !j.ops.is_empty() && j.file.size == now.size && j.file.hash == now.hash
+        let s = Session::start(rd.doc.clone(), home, pw, doc, journal);
+        unsafe { out(edit, Box::into_raw(Box::new(ReaderEdit { session: Mutex::new(s) }))) }
+    })
+}
+
+/// Begin editing a document whose file can't be opened any more (moved, renamed or deleted; on
+/// Android, a document no longer reachable) from its journal: the document as the edits were made
+/// on it, kept beside the journal, the edits offered by reader_edit_recoverable as for any session,
+/// with the password as reader_edit_begin takes it. reader_edit_document shows it. Its fit is
+/// READER_FIT_MISSING: Save refuses (READER_STATUS_GONE), Save As writes a new file, and
+/// reader_edit_moved points it at the file found again. READER_STATUS_IO when `journal_dir` holds
+/// no journal for `key` with its base.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_begin_journal(journal_dir: *const c_char, key: *const c_char, password: *const u8, password_len: usize, edit: *mut *mut ReaderEdit) -> ReaderStatus {
+    call(|| {
+        let dir = unsafe { text_arg(journal_dir, "the journal folder") }?.map(PathBuf::from).ok_or_else(|| bad("no journal folder"))?;
+        let key = unsafe { text(key) }?.ok_or_else(|| bad("no key"))?;
+        let pw = unsafe { password_arg(password, password_len) }?.map(|p| Zeroizing::new(p.to_string()));
+        let file = journal_file(&dir, &key);
+        let j = Journal::read(&file)?;
+        let base = journal::base_of(&file);
+        if !Identity::of(&base).is_ok_and(|id| id.same(&j.file)) {
+            return Err(Fail(ReaderStatus::Io, format!("{key}: the journal keeps no copy of the document its edits were made on")));
+        }
+        let (shown, doc) = open_at(&base, pw.as_deref().map(String::as_str))?;
+        let s = Session::start(shown, Home::Gone, pw, doc, Some((dir, key)));
+        unsafe { out(edit, Box::into_raw(Box::new(ReaderEdit { session: Mutex::new(s) }))) }
+    })
+}
+
+/// The document in the file at `path` (a journal's base), to show and to edit.
+fn open_at(path: &Path, password: Option<&str>) -> Result<(Document, EditDoc), Fail> {
+    let shown = Document::open_with_password(path, password).map_err(|e| open_error(e, password))?;
+    let doc = match shown.engine_file() {
+        Some(pdf) => ops::open_engine(pdf, password, Some(path)),
+        None => Bytes::open(path).and_then(|b| ops::open(Arc::new(b), password, Some(path))),
+    }
+    .map_err(|e| open_error(e, password))?;
+    Ok((shown, doc))
+}
+
+impl Session {
+    /// A session on `doc` (`shown`: it as read for showing), with the journal a session that ended
+    /// unsaved left for the document, whatever its file holds now (`fit`): opened, when sealed,
+    /// with the key of the bytes its edits were made on.
+    fn start(shown: Document, home: Home, password: Option<Zeroizing<String>>, doc: EditDoc, journal: Option<(PathBuf, String)>) -> Session {
+        let base_id = identity(journal.as_ref().map(|j| j.1.as_str()), doc.source(0).data());
+        let found = journal.as_ref().and_then(|(dir, key)| {
+            let file = journal_file(dir, key);
+            let mut j = Journal::read(&file).ok().filter(|j| j.edits() > 0 && j.sources.iter().all(|s| matches!(s, Extra::Bytes(_))))?;
+            if j.sealed() {
+                // This document's key when it's the same bytes, else the kept base's.
+                let pw = password.as_deref().map(String::as_str);
+                let base = (!j.file.same(&base_id)).then(|| Bytes::open(journal::base_of(&file)).ok().and_then(|b| ops::source(Arc::new(b), pw, None, 0).ok())).flatten();
+                if let Some(k) = base.as_ref().map_or(doc.source(0).file_key(), |b| b.file_key()) {
+                    let _ = j.unseal(k);
+                }
+            }
+            Some(j)
         });
         let picks = doc.picks();
         let n = doc.page_count();
-        let s = Session { base: rd.doc.clone(), home, password: pw, doc, steps: Vec::new(), undone: Vec::new(), journal, journal_ok: true, found, rev: 0, dirty: Vec::new(), map: (0..n as i32).collect(), moved: false, picks, preview: None, pass: None, close_up: None, added: None, fields: Default::default(), js: None, js_enabled: false, clean: 0 };
-        unsafe { out(edit, Box::into_raw(Box::new(ReaderEdit { session: Mutex::new(s) }))) }
+        Session {
+            base: shown,
+            home,
+            password,
+            doc,
+            steps: Vec::new(),
+            undone: Vec::new(),
+            journal,
+            log: None,
+            journal_ok: true,
+            hold: false,
+            base_id,
+            found,
+            rev: 0,
+            dirty: Vec::new(),
+            map: (0..n as i32).collect(),
+            moved: false,
+            picks,
+            preview: None,
+            pass: None,
+            close_up: None,
+            added: None,
+            fields: Default::default(),
+            js: None,
+            js_enabled: false,
+            clean: 0,
+        }
+    }
+}
+
+/// The journals in the folder `journal_dir` (UTF-8; one that isn't there has none), as a JSON array
+/// of `{"key", "edits", "base", "sealed", "written"}`: the document's key (reader_edit_begin's), how
+/// many unsaved edits it holds (a sealed one's records, one at least when it holds any), whether it
+/// keeps the document's bytes they were made on (so they come back even with the document's file
+/// gone: reader_edit_begin_journal), whether it's sealed (an encrypted document's), and when it was
+/// last written (seconds since 1970). A journal with edits is unsaved work: drop it only when the
+/// person discards it, however old (reader_edit_discard). One that doesn't read isn't listed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_journals(journal_dir: *const c_char, json: *mut *mut ReaderString) -> ReaderStatus {
+    call(|| {
+        let dir = unsafe { text_arg(journal_dir, "the journal folder") }?.map(PathBuf::from).ok_or_else(|| bad("no journal folder"))?;
+        let list: Vec<serde_json::Value> = journal::list(&dir)
+            .into_iter()
+            .filter_map(|file| {
+                let j = Journal::read(&file).ok()?;
+                let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                let base = Identity::of(&journal::base_of(&file)).is_ok_and(|id| id.same(&j.file));
+                Some(serde_json::json!({ "key": j.document_path().to_string_lossy(), "edits": j.edits(), "base": base, "sealed": j.seal.is_some(), "written": written }))
+            })
+            .collect();
+        let utf8 = serde_json::to_vec(&list).map_err(|e| Fail(ReaderStatus::Internal, e.to_string()))?;
+        unsafe { out(json, Box::into_raw(Box::new(ReaderString { utf8 }))) }
     })
 }
 
@@ -775,62 +988,90 @@ pub unsafe extern "C" fn reader_edit_end(edit: *mut ReaderEdit) {
     }
 }
 
-/// How many edits a journal holds for the document as it is now, from a session that ended
-/// without saving them (a crash, a kill): offer to restore them (reader_edit_recover) or drop
-/// them (reader_edit_discard). 0 when none, or when the file changed since.
+/// How many edits a journal holds from a session that ended without saving them (a crash, a kill,
+/// or ended with reader_edit_end), whatever the document's file holds now (reader_edit_fit tells):
+/// offer to restore them (reader_edit_recover) or drop them (reader_edit_discard). Until one of
+/// those, a change is refused (it would replace their journal). 0 when there are none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_edit_recoverable(edit: *const ReaderEdit) -> u32 {
     let mut n = 0;
     let _ = call(|| unsafe {
         session(edit, std::ptr::null_mut(), |s| {
-            n = s.found.as_ref().map_or(0, |j| j.ops.len() as u32);
+            n = s.found.as_ref().map_or(0, |j| j.edits() as u32);
             Ok(())
         })
     });
     n
 }
 
-/// Apply the journaled edits (reader_edit_recoverable), each a step to undo. One that no longer
-/// applies stops it there, with its error; those before it stay. The state's pages_moved,
+/// Apply the journaled edits (reader_edit_recoverable), each a step to undo, onto the bytes they
+/// were made on: the file's, or when it changed since (READER_FIT_CHANGED) the base kept with the
+/// journal, which the session then shows and edits (pages_moved 1, every page new in
+/// reader_edit_page_map). One that no longer applies (a journal without its base, onto a file that
+/// changed) stops it there, with its error; those before it stay. The state's pages_moved,
 /// reader_edit_page_map and reader_edit_dirty then tell of the whole restore (where each page was
 /// in the document before it), not only its last step: lay out again from them before any edit.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_edit_recover(edit: *mut ReaderEdit, state: *mut ReaderEditState) -> ReaderStatus {
     call(|| unsafe {
         session(edit, state, |s| {
+            let Some(j) = &s.found else { return Ok(()) };
+            if j.sealed() {
+                return Err(Fail(ReaderStatus::Encrypted, "the journaled edits are sealed with another document's key".into()));
+            }
             // Inserted pages' documents come back at the indices the operations name: only into the
             // document as opened (the offer stays until then).
-            if s.found.as_ref().is_some_and(|j| !j.sources.is_empty()) && s.doc.source_count() != 1 {
+            if !j.sources.is_empty() && s.doc.source_count() != 1 {
                 return Err(Fail(ReaderStatus::Unsupported, "edits with inserted pages are recovered before any other edit".into()));
             }
+            let base = s.journal.as_ref().map(|(dir, key)| journal::base_of(&journal_file(dir, key)));
+            let onto_base = !j.file.same(&s.base_id) && base.as_ref().is_some_and(|b| Identity::of(b).is_ok_and(|id| id.same(&j.file)));
+            if let Some(b) = base.filter(|_| onto_base) {
+                let (shown, doc) = open_at(&b, s.password())?;
+                s.base_id = identity(s.journal.as_ref().map(|j| j.1.as_str()), doc.source(0).data());
+                s.picks = doc.picks();
+                (s.base, s.doc) = (shown, doc);
+                // Measured and offered of the document it showed before; its clean point is the
+                // base as it opens (its marks start again).
+                (s.pass, s.close_up, s.clean) = (None, None, 0);
+            }
             let Some(j) = s.found.take() else { return Ok(()) };
-            for x in j.sources {
-                let Extra::Bytes(b) = x else { return Err(bad("a journal naming another file")) };
-                s.add_source(b)?;
-            }
-            // Each step reports only its own areas and page moves: what all of them redrew, and
-            // where each page came from across all of them (those before one that no longer
-            // applies included), is what the caller draws and lays out again.
-            let before = s.picks.clone();
-            let (mut damage, mut moved) = (Vec::new(), false);
-            let mut done = Ok(());
-            for op in j.ops {
-                if let Err(e) = s.apply(vec![op]) {
-                    done = Err(e);
-                    break;
+            // Journaled once, after: not a write for each.
+            s.hold = true;
+            let r = (|| {
+                for x in j.sources {
+                    let Extra::Bytes(b) = x else { return Err(bad("a journal naming another file")) };
+                    s.add_source(b)?;
                 }
-                damage.extend_from_slice(&s.dirty);
-                moved |= s.moved;
-            }
-            s.map = page_map(&before, &s.picks);
-            s.moved = moved || s.picks != before;
-            s.dirty = if s.moved { (0..s.picks.len()).map(whole).collect() } else { damage };
-            done
+                // Each step reports only its own areas and page moves: what all of them redrew, and
+                // where each page came from across all of them (those before one that no longer
+                // applies included), is what the caller draws and lays out again.
+                let before = s.picks.clone();
+                let (mut damage, mut moved) = (Vec::new(), false);
+                let mut done = Ok(());
+                for op in j.ops {
+                    if let Err(e) = s.apply(vec![op]) {
+                        done = Err(e);
+                        break;
+                    }
+                    damage.extend_from_slice(&s.dirty);
+                    moved |= s.moved;
+                }
+                s.map = if onto_base { vec![-1; s.picks.len()] } else { page_map(&before, &s.picks) };
+                s.moved = onto_base || moved || s.picks != before;
+                s.dirty = if s.moved { (0..s.picks.len()).map(whole).collect() } else { damage };
+                done
+            })();
+            s.hold = false;
+            s.write_journal();
+            r
         })
     })
 }
 
-/// Drop every unsaved edit, and the journal (recovered or not).
+/// Drop every unsaved edit, and the journal and its base (recovered or not): Don't Save, or
+/// Discard when the file changed. When it did (READER_FIT_CHANGED), the session goes on from the
+/// file as it is now (pages_moved 1, every page new in reader_edit_page_map).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_edit_discard(edit: *mut ReaderEdit, state: *mut ReaderEditState) -> ReaderStatus {
     call(|| unsafe {
@@ -844,10 +1085,39 @@ pub unsafe extern "C" fn reader_edit_discard(edit: *mut ReaderEdit, state: *mut 
             s.undone.clear();
             s.clean = s.doc.state_mark();
             s.remove_journal();
+            if s.fit() == READER_FIT_CHANGED {
+                let home = match &s.home {
+                    Home::Path(p) => Home::Path(p.clone()),
+                    Home::File(f) => Home::File(f.try_clone().map_err(|e| Fail(ReaderStatus::Io, e.to_string()))?),
+                    Home::Gone => return Err(gone()),
+                };
+                s.rebase(home, None)?;
+                (s.pass, s.close_up) = (None, None);
+                s.map = vec![-1; s.picks.len()];
+                s.moved = true;
+                s.dirty = (0..s.picks.len()).map(whole).collect();
+                return Ok(());
+            }
             s.changed(damage, resized);
             Ok(())
         })
     })
+}
+
+/// Whether the document's file is still the one the edits are on (READER_FIT_*): while
+/// reader_edit_recoverable offers a journal's edits, the one they were made on. Reads the file's
+/// size and its first and last 64 KiB: ask when the app comes back to the document and before
+/// saving, not every frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_fit(edit: *const ReaderEdit) -> u32 {
+    let mut fit = READER_FIT_SAME;
+    let _ = call(|| unsafe {
+        session(edit, std::ptr::null_mut(), |s| {
+            fit = s.fit();
+            Ok(())
+        })
+    });
+    fit
 }
 
 /// The session's state now.
@@ -1293,18 +1563,30 @@ pub unsafe extern "C" fn reader_edit_delete_annots(edit: *mut ReaderEdit, page: 
 /// descriptor is synced. The policy is the desktop's: appended where the file allows it, written
 /// whole when it was damaged, signed files appended, an encrypted file stays encrypted with the
 /// password it opened with. Then the session goes on from the saved file: no undo past it, the
-/// journal gone.
+/// journal and its base gone (only now: a save that fails leaves the file as it was, or for a
+/// descriptor the document as it was in the journal's base, and the edits journaled).
+/// READER_STATUS_CHANGED when the file holds other bytes than the ones the edits are on, and
+/// READER_STATUS_GONE when it's gone (reader_edit_fit): nothing written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_edit_save(edit: *mut ReaderEdit, fd: c_int, report: *mut ReaderSaveReport, state: *mut ReaderEditState) -> ReaderStatus {
     call(|| unsafe {
         session(edit, state, |s| {
             let o = s.options(false)?;
-            let (r, home) = if fd == -1 {
-                let Home::Path(p) = &s.home else { return Err(bad("it was opened from a file descriptor: save into one (open it read-write)")) };
-                (s.doc.save(p, true, &o)?, Home::Path(p.clone()))
-            } else {
-                let f = dup(fd)?;
-                (s.doc.save_into(&f, true, &o)?, Home::File(f))
+            let (r, home) = match (fd, &s.home) {
+                (-1, Home::Path(p)) => {
+                    s.home_fits()?;
+                    (s.doc.save(p, true, &o)?, Home::Path(p.clone()))
+                }
+                (-1, Home::File(_)) => return Err(bad("it was opened from a file descriptor: save into one (open it read-write)")),
+                (_, Home::Gone) => return Err(gone()),
+                _ => {
+                    let f = dup(fd)?;
+                    if !matches!(Identity::of_open(Path::new(""), &f), Ok(id) if id.same(&s.base_id)) {
+                        return Err(Fail(ReaderStatus::Changed, "the document's file changed since these edits were made: save them as a copy, or replace it".into()));
+                    }
+                    s.keep_base()?;
+                    (s.doc.save_into(&f, true, &o)?, Home::File(f))
+                }
             };
             report_out(&r, texts(&s.doc), report);
             s.rebase(home, None)
@@ -1312,15 +1594,99 @@ pub unsafe extern "C" fn reader_edit_save(edit: *mut ReaderEdit, fd: c_int, repo
     })
 }
 
+/// Replace: save the edits, on the bytes they were made on, over the document's file that changed
+/// since (READER_FIT_CHANGED), as the person chose; written whole as Save writes it, to the path
+/// (`fd` -1) or into `fd` (open read-write on it). Then the session goes on from it, as after a
+/// save. READER_STATUS_GONE when the file is gone.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_save_over(edit: *mut ReaderEdit, fd: c_int, report: *mut ReaderSaveReport, state: *mut ReaderEditState) -> ReaderStatus {
+    call(|| unsafe {
+        session(edit, state, |s| {
+            let mut o = s.options(false)?;
+            let (r, home) = match (fd, &s.home) {
+                (-1, Home::Path(p)) => {
+                    if !p.is_file() {
+                        return Err(gone());
+                    }
+                    // Appended to a copy of the base kept with the journal (the file isn't those
+                    // bytes any more); written whole when there's none to keep (no journal, or its
+                    // folder can't be written): written beside the file and renamed over it either
+                    // way, so the base isn't needed to keep it whole.
+                    let mut d = s.doc.clone();
+                    match s.journal.as_ref().filter(|_| s.keep_base().is_ok()) {
+                        Some((dir, key)) => d.moved(&journal::base_of(&journal_file(dir, key))),
+                        None => o.mode = reader_ops::edit::SaveMode::Rewrite,
+                    }
+                    (d.save(p, false, &o)?, Home::Path(p.clone()))
+                }
+                (-1, Home::File(_)) => return Err(bad("it was opened from a file descriptor: save into one (open it read-write)")),
+                (_, Home::Gone) => return Err(gone()),
+                _ => {
+                    let f = dup(fd)?;
+                    s.keep_base()?;
+                    (s.doc.save_into(&f, false, &o)?, Home::File(f))
+                }
+            };
+            report_out(&r, texts(&s.doc), report);
+            s.rebase(home, None)
+        })
+    })
+}
+
+/// The document's key changed (Android: renaming a document gives it another URI): its journal and
+/// base go under `key` (UTF-8) from now on, so its edits stay journaled without a save. The base is
+/// linked under the new name and the journal written whole for it before the old ones go, so a
+/// crash at any point leaves one whole. READER_STATUS_IO when the journal folder can't be written:
+/// everything stays under the old key. Refused while a journal found at the start waits
+/// (reader_edit_recover or reader_edit_discard first).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_rekey(edit: *mut ReaderEdit, key: *const c_char) -> ReaderStatus {
+    call(|| unsafe {
+        let key = text(key)?.ok_or_else(|| bad("no key"))?;
+        session(edit, std::ptr::null_mut(), |s| s.rekey(key))
+    })
+}
+
+impl Session {
+    fn rekey(&mut self, key: String) -> Result<(), Fail> {
+        self.writable()?;
+        let Some((dir, old)) = self.journal.clone() else { return Err(bad("the session keeps no journal")) };
+        if old == key {
+            return Ok(());
+        }
+        let (from, to) = (journal_file(&dir, &old), journal_file(&dir, &key));
+        let was = self.base_id.clone();
+        (self.journal, self.base_id) = (Some((dir.clone(), key.clone())), identity(Some(&key), self.doc.source(0).data()));
+        if !self.unsaved() {
+            return Ok(());
+        }
+        // The same bytes under the new name, linked rather than copied (a copy where the folder can't
+        // link), then the journal written whole for the new key.
+        let base = journal::base_of(&to);
+        let _ = std::fs::remove_file(&base);
+        let moved = std::fs::hard_link(journal::base_of(&from), &base).or_else(|_| journal::keep_base(&base, self.doc.source(0).data(), None)).and_then(|_| self.write_whole(&to));
+        if let Err(e) = moved {
+            let _ = std::fs::remove_file(&base);
+            (self.journal, self.base_id) = (Some((dir, old)), was);
+            return Err(Fail(ReaderStatus::Io, format!("the journal can't move to its new key: {e}")));
+        }
+        self.journal_ok = true;
+        let _ = journal::remove(&dir, &journal_key(&old));
+        Ok(())
+    }
+}
+
 /// The document's file was renamed or moved to `path` (UTF-8): the same file, so what's open reads
 /// on as it was; saves (reader_edit_save with `fd` -1, a copy's too) go by `path` from now on. For
-/// a session on a document opened from a path: iOS renames a file in place, then says so here.
+/// a session on a document opened from a path: iOS renames a file in place, then says so here; or
+/// one begun from its journal (reader_edit_begin_journal), its file found again (reader_edit_fit
+/// then tells whether it's still the bytes the edits are on).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_edit_moved(edit: *mut ReaderEdit, path: *const c_char) -> ReaderStatus {
     call(|| unsafe {
         let path = text_arg(path, "the path")?.map(PathBuf::from).ok_or_else(|| bad("no path"))?;
         session(edit, std::ptr::null_mut(), |s| {
-            if !matches!(s.home, Home::Path(_)) {
+            if matches!(s.home, Home::File(_)) {
                 return Err(bad("it was opened from a file descriptor: it has no path"));
             }
             if !path.is_file() {

@@ -88,6 +88,15 @@ impl Decryptor {
         matches!(self, Self::Aes256 { owner: true, .. })
     }
 
+    /// Patched (ours): the file encryption key, which the user and the owner password both give.
+    /// None without encryption, or opened without a key (only embedded files need the password).
+    pub(crate) fn file_key(&self) -> Option<&[u8]> {
+        match self {
+            Self::None => None,
+            Self::Rc4 { key } | Self::Aes128 { key, .. } | Self::Aes256 { key, .. } => Some(key).filter(|k| !k.is_empty()).map(Vec::as_slice),
+        }
+    }
+
     pub(crate) fn decrypt(
         &self,
         id: ObjectIdentifier,

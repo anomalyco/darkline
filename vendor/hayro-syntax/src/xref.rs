@@ -471,6 +471,14 @@ impl XRef {
         }
     }
 
+    /// Patched (ours): the file encryption key (`Decryptor::file_key`).
+    pub fn file_key(&self) -> Option<&[u8]> {
+        match &self.0 {
+            Inner::Dummy => None,
+            Inner::Some(r) => r.decryptor.file_key(),
+        }
+    }
+
     /// What reading the file has needed repairing so far (`Repair`).
     pub fn repairs(&self) -> Vec<Repair> {
         let Inner::Some(r) = &self.0 else { return Vec::new() };

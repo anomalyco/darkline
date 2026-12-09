@@ -1,4 +1,5 @@
-//! Saving through the C interface into a descriptor (the security audit's H-6).
+//! Editing through the C interface: saving into a descriptor (the security audit's H-6), and
+//! edits kept through a file that changed under them.
 
 use super::pdf;
 use reader::*;
@@ -84,6 +85,99 @@ fn a_descriptor_save_never_rewrites_under_a_mapping() {
         // The copies were unlinked: nothing left in the folder but the file.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(reader_set_temp_dir(ptr::null()), ReaderStatus::Ok);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn page(widths: &[u32]) -> Vec<u8> {
+    let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+    let kids: Vec<String> = (0..widths.len()).map(|i| format!("{} 0 R", i + 3)).collect();
+    objs.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), widths.len()));
+    objs.extend(widths.iter().map(|w| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} 500] >>")));
+    pdf(&objs)
+}
+
+const RED: ReaderMarkupStyle = ReaderMarkupStyle { color: [1.0, 0.0, 0.0], opacity: 1.0, width: 2.0 };
+
+/// A session ended by a kill whose file another app then rewrote offered nothing (recoverable 0):
+/// the edits were hidden, and the next change replaced their journal. They come back now, onto
+/// the bytes they were made on (kept with the journal), and the changed file is written only when
+/// the person says so (Replace).
+#[test]
+fn edits_on_a_file_another_app_changed_come_back() {
+    let dir = std::env::temp_dir().join(format!("reader-edit-changed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, journals) = (dir.join("doc.pdf"), dir.join("journals"));
+    std::fs::write(&file, page(&[300])).unwrap();
+    let (jc, key) = (c(&journals), c"doc");
+    unsafe {
+        let mut d = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&file).as_ptr(), ptr::null(), 0, &mut d), ReaderStatus::Ok);
+        let mut e = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d, ptr::null(), 0, jc.as_ptr(), key.as_ptr(), &mut e), ReaderStatus::Ok);
+        let mut st = ReaderEditState::default();
+        assert_eq!(reader_edit_add_shape(e, 0, READER_MARKUP_SQUARE, 10.0, 10.0, 90.0, 90.0, &RED, &mut st), ReaderStatus::Ok);
+        assert_eq!(st.journaled, 1);
+        // Killed: the session never ends. Another app writes the file.
+        std::fs::write(dir.join("other.pdf"), page(&[400, 500])).unwrap();
+        std::fs::rename(dir.join("other.pdf"), &file).unwrap();
+        let mut d2 = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&file).as_ptr(), ptr::null(), 0, &mut d2), ReaderStatus::Ok);
+        let mut e2 = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d2, ptr::null(), 0, jc.as_ptr(), key.as_ptr(), &mut e2), ReaderStatus::Ok);
+        assert_eq!(reader_edit_recoverable(e2), 1);
+        assert_eq!(reader_edit_fit(e2), READER_FIT_CHANGED);
+        assert_eq!(reader_edit_recover(e2, &mut st), ReaderStatus::Ok);
+        assert_eq!((st.page_count, st.unsaved, st.journaled), (1, 1, 1));
+        assert_eq!(annots(e2, 0).len(), 1);
+        // Save refuses; Replace writes the edits, on their page, over the other app's file.
+        let mut rep = ReaderSaveReport::default();
+        assert_eq!(reader_edit_save(e2, -1, &mut rep, &mut st), ReaderStatus::Changed);
+        assert_eq!(std::fs::read(&file).unwrap(), page(&[400, 500]));
+        assert_eq!(reader_edit_save_over(e2, -1, &mut rep, &mut st), ReaderStatus::Ok);
+        assert_eq!((st.page_count, st.unsaved, reader_edit_fit(e2)), (1, 0, READER_FIT_SAME));
+        let mut saved = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&file).as_ptr(), ptr::null(), 0, &mut saved), ReaderStatus::Ok);
+        assert_eq!(reader_page_count(saved), 1);
+        assert_eq!(reader_document_annots(saved, 0, ptr::null_mut(), 0), 1);
+        // Saved: its journal and base are gone.
+        assert!(std::fs::read_dir(&journals).unwrap().all(|f| f.unwrap().metadata().unwrap().len() == 0));
+        for x in [saved, d2, d] {
+            reader_close(x);
+        }
+        reader_edit_end(e2);
+        reader_edit_end(e);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A save into a descriptor that appends nothing (no edits: Replace, or Save As of a signed file)
+/// failed its own check ("ends without the update's cross-reference data"): it writes the
+/// document as it is.
+#[cfg(unix)]
+#[test]
+fn a_descriptor_save_with_nothing_to_append_writes_the_document() {
+    use std::os::fd::AsRawFd;
+    let dir = std::env::temp_dir().join(format!("reader-edit-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("doc.pdf");
+    std::fs::write(&file, page(&[300])).unwrap();
+    unsafe {
+        let rw = std::fs::OpenOptions::new().read(true).write(true).open(&file).unwrap();
+        let mut d = ptr::null_mut();
+        assert_eq!(reader_open_fd(rw.as_raw_fd(), ptr::null(), 0, &mut d), ReaderStatus::Ok);
+        let mut e = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d, ptr::null(), 0, c(&dir.join("journals")).as_ptr(), c"doc".as_ptr(), &mut e), ReaderStatus::Ok);
+        // Another app writes it in place.
+        std::fs::write(&file, page(&[400, 500])).unwrap();
+        assert_eq!(reader_edit_fit(e), READER_FIT_CHANGED);
+        let mut st = ReaderEditState::default();
+        assert_eq!(reader_edit_save_over(e, rw.as_raw_fd(), &mut ReaderSaveReport::default(), &mut st), ReaderStatus::Ok);
+        assert_eq!(std::fs::read(&file).unwrap(), page(&[300]));
+        reader_edit_end(e);
+        reader_close(d);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 46;
+pub const READER_ABI_VERSION: u32 = 47;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -114,6 +114,13 @@ pub enum ReaderStatus {
     Truncated = 12,
     /// A count or byte budget was exceeded (a 3D model past its limits; reader_last_error names it).
     Limit = 13,
+    /// Not saved into the document's file: it changed since the edits were made on it (another
+    /// app or a sync wrote it; READER_FIT_CHANGED). Nothing was written: offer Save as a Copy,
+    /// Replace (reader_edit_save_over) or Discard.
+    Changed = 14,
+    /// Not saved into the document's file: it's gone (moved, renamed or deleted;
+    /// READER_FIT_MISSING). Nothing was written: offer Save As.
+    Gone = 15,
 }
 
 /// Selection granularities: a caret between characters, a word, a line.

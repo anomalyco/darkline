@@ -1131,15 +1131,34 @@ pub fn list(d: &EditDoc, page: usize) -> Result<Vec<PageAnnot>> {
     for o in annots(d, pr).1 {
         let Obj::Ref(r) = o else { continue };
         let Some(a) = d.get_dict(r) else { continue };
-        let st = a.name(b"Subtype").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
-        // Media has its own surface: a poster must never be offered as editable markup.
-        if st == "Popup" || reader_core::media::is_media_subtype(&st) {
-            continue;
-        }
-        let Some(rect) = a.get(b"Rect").and_then(|x| rect_of(d, x)) else { continue };
+        let Some((st, rect)) = shown(d, &a) else { continue };
         out.push(PageAnnot { annot: r, subtype: st, rect: g_rect(&g, rect), markup: markup_of(d, &g, &a) });
     }
     Ok(out)
+}
+
+/// An annotation `list` gives: its subtype and rectangle (none for a popup, media, or one without
+/// a rectangle).
+fn shown(d: &EditDoc, a: &Dict) -> Option<(String, [f64; 4])> {
+    let st = a.name(b"Subtype").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
+    // Media has its own surface: a poster must never be offered as editable markup.
+    if st == "Popup" || reader_core::media::is_media_subtype(&st) {
+        return None;
+    }
+    let rect = a.get(b"Rect").and_then(|x| rect_of(d, x))?;
+    Some((st, rect))
+}
+
+/// The objects page `page`'s `/Annots` names, in its order, none of them read: what tells the
+/// annotations an operation added from those before it (a page of hundreds of ink strokes is read
+/// in milliseconds; this, in microseconds).
+pub fn refs(d: &EditDoc, page: usize) -> Vec<Ref> {
+    d.page(page).map(|pr| annots(d, pr).1.into_iter().filter_map(|o| if let Obj::Ref(r) = o { Some(r) } else { None }).collect()).unwrap_or_default()
+}
+
+/// Whether `list` gives annotation `r`.
+pub fn listed(d: &EditDoc, r: Ref) -> bool {
+    d.get_dict(r).is_some_and(|a| shown(d, &a).is_some())
 }
 
 /// The annotation at place `index` of page `page`'s `/Annots`: the one a shown document's

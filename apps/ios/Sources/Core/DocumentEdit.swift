@@ -151,10 +151,58 @@ final class DocumentEdit: @unchecked Sendable {
         latest = document
     }
 
+    /// Begins editing the document journaled in `journal` under `key` from the copy kept with its
+    /// journal, its file gone (moved, renamed or deleted): `fit` is `.missing`, and it saves only to
+    /// a new file (`save(as:)`). Its journaled edits are `recoverable` as for any session.
+    init(journal: URL, key: String, password: [UInt8]?) throws {
+        var e: OpaquePointer?
+        let status = journal.withUnsafeFileSystemRepresentation { dir in
+            key.withCString { k in
+                password.map { p in p.withUnsafeBufferPointer { reader_edit_begin_journal(dir, k, $0.baseAddress, $0.count, &e) } }
+                    ?? reader_edit_begin_journal(dir, k, nil, 0, &e)
+            }
+        }
+        guard status == READER_STATUS_OK, let e else { throw Failure(status: status, detail: FfiDocument.lastError) }
+        var d: OpaquePointer?
+        guard reader_edit_document(e, &d) == READER_STATUS_OK, let d else {
+            reader_edit_end(e)
+            throw Failure(status: READER_STATUS_INTERNAL, detail: FfiDocument.lastError)
+        }
+        handle = e
+        original = FfiDocument(opened: d)
+        latest = original
+    }
+
     deinit { reader_edit_end(handle) }
 
-    /// Edits a session that ended without saving left in the journal (0: none, or the file changed).
+    /// Edits a session that ended without saving left in the journal (0: none), whatever the file
+    /// holds now (`fit`).
     var recoverable: Int { Int(reader_edit_recoverable(handle)) }
+
+    /// Whether the document's file is still the one the edits are on (READER_FIT_*).
+    enum Fit { case same, changed, missing }
+
+    /// `.changed`: save refuses (READER_STATUS_CHANGED): ask Save as a Copy, Replace (`saveOver`) or
+    /// Discard. `.missing`: offer Save As. Reads the file: not every frame.
+    var fit: Fit {
+        switch Int32(reader_edit_fit(handle)) {
+        case READER_FIT_CHANGED: .changed
+        case READER_FIT_MISSING: .missing
+        default: .same
+        }
+    }
+
+    /// The journals in `folder` as JSON (`[{key, edits, base, sealed, written}]`): one with edits
+    /// is unsaved work, never pruned.
+    static func journals(in folder: URL) -> String {
+        var s: OpaquePointer?
+        let status = folder.withUnsafeFileSystemRepresentation { reader_journals($0, &s) }
+        guard status == READER_STATUS_OK, let s else { return "[]" }
+        defer { reader_string_free(s) }
+        var n = 0
+        guard let p = reader_string_utf8(s, &n) else { return "[]" }
+        return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
+    }
 
     var state: State {
         var s = ReaderEditState()
@@ -715,6 +763,17 @@ final class DocumentEdit: @unchecked Sendable {
     func save() throws -> State {
         var report = ReaderSaveReport(), s = ReaderEditState()
         let status = reader_edit_save(handle, -1, &report, &s)
+        guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
+        var state = Self.state(s)
+        state.keptText = report.kept_text != 0
+        return state
+    }
+
+    /// Replace: saves the edits over the document's file that changed since they were made
+    /// (`fit` `.changed`), as the person chose; as `save()` writes it.
+    func saveOver() throws -> State {
+        var report = ReaderSaveReport(), s = ReaderEditState()
+        let status = reader_edit_save_over(handle, -1, &report, &s)
         guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
         var state = Self.state(s)
         state.keptText = report.kept_text != 0

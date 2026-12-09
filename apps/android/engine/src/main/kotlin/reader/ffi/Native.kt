@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 46
+    const val ABI = 47
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -475,6 +475,14 @@ object Native {
     external fun editBegin(doc: Long, password: ByteArray?, journalDir: String?, key: String?): Long
     external fun editEnd(edit: Long)
     external fun editRecoverable(edit: Long): Int
+    // READER_FIT_*: 0 the file is the one the edits are on, 1 it changed since, 2 it's gone.
+    external fun editFit(edit: Long): Int
+    // The journal (and its base) under a new key: the document's new URI after a rename.
+    external fun editRekey(edit: Long, key: String): Int
+    // A session from a journal's base when the document's file is gone (fit 2); 0 on failure (lastStatus).
+    external fun editBeginJournal(journalDir: String, key: String, password: ByteArray?): Long
+    // reader_journals: [{key, edits, base, sealed, written}] as JSON; null on failure (lastStatus).
+    external fun journals(journalDir: String): String?
     external fun editRecover(edit: Long): Int
     external fun editDiscard(edit: Long): Int
     external fun editState(edit: Long, state: LongArray): Int
@@ -535,6 +543,8 @@ object Native {
     /** fd -1: the path it was opened from; else a descriptor open read-write on the same file. report: [incremental, bytes, kept_text]. */
     external fun editSave(edit: Long, fd: Int, report: LongArray?): Int
     external fun editSaveAs(edit: Long, path: String?, fd: Int, key: String?, report: LongArray?): Int
+    // Replace: the edits over the file that changed since (fit 1); report as editSave's.
+    external fun editSaveOver(edit: Long, fd: Int, report: LongArray?): Int
     /** Reduce file size at a level (0 lossless, 1 balanced, 2 smallest) to path, or fd with path null; cancel 0 or from cancelNew. report: [before, after, smaller (0/1), images]. */
     external fun editReduce(edit: Long, level: Int, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
     /** Reduce file size to fit maxBytes (> 0), to path or fd as [editReduce]. report: [before, after, target_bytes, smaller (0/1), images, met (0/1), dpi (0: lossless), quality (0: lossless)]. */

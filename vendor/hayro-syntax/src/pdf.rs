@@ -101,6 +101,12 @@ impl Pdf {
         self.xref.opened_with_owner_password()
     }
 
+    /// Patched (ours): the file encryption key, the same whichever password opened it: what the
+    /// recovery journal of an encrypted document is sealed with. None without encryption.
+    pub fn file_key(&self) -> Option<&[u8]> {
+        self.xref.file_key()
+    }
+
     /// Patched (ours): `opened_with_owner_password`, under the name the media policy reads.
     pub fn is_owner_authenticated(&self) -> bool {
         self.opened_with_owner_password()

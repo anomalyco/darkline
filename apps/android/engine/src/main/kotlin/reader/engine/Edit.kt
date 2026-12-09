@@ -107,6 +107,12 @@ class Edit private constructor(private var handle: Long) : Closeable {
 
     fun discard() = change(Native.editDiscard(handle))
 
+    /** Whether the document's file is still the one the edits are on: [FIT_SAME], [FIT_CHANGED] (save refuses: ask Save as a Copy, [saveOver] or Discard) or [FIT_MISSING] (offer Save As). Reads the file: not every frame. */
+    fun fit(): Int = Native.editFit(handle)
+
+    /** The document was renamed and has a new URI, [key]: its journal follows, so its edits stay journaled without a save. A status: IO when the journal can't move (it stays under the old key). */
+    fun rekey(key: String): Int = Native.editRekey(handle, key)
+
     fun state(): EditState {
         Native.editState(handle, state)
         return EditState(state[0], state[1].toInt(), state[2] != 0L, state[3] != 0L, state[4] != 0L, state[5] != 0L, state[6] != 0L)
@@ -420,6 +426,9 @@ class Edit private constructor(private var handle: Long) : Closeable {
     /** Saves to a new file [fd] (emptied first) and goes on from it, journaled as [key]. */
     fun saveAs(fd: Int, key: String) = change(Native.editSaveAs(handle, null, fd, key, null))
 
+    /** Replace: saves the edits over the file [fd] is open on (read and write) that changed since they were made ([FIT_CHANGED]), as the person chose. */
+    fun saveOver(fd: Int) = change(Native.editSaveOver(handle, fd, null))
+
     /** A reduced copy (Reduce file size): the file's size now and the copy's, whether it's smaller, how many images were replaced. */
     class Reduced(val before: Long, val after: Long, val smaller: Boolean, val images: Int) {
         /** How much smaller, in percent of the file's size. */
@@ -520,6 +529,11 @@ class Edit private constructor(private var handle: Long) : Closeable {
         const val SIGNATURE = 9
         const val STAMP = 10
 
+        // READER_FIT_*.
+        const val FIT_SAME = 0
+        const val FIT_CHANGED = 1
+        const val FIT_MISSING = 2
+
         /** Not the core's: an image the page draws, picked in the app as an annotation is (its id the image's index). */
         const val IMAGE = 100
 
@@ -609,6 +623,23 @@ class Edit private constructor(private var handle: Long) : Closeable {
                 bytes?.fill(0)
             }
         }
+
+        /**
+         * Begins editing the document journaled in [journalDir] under [key] from the copy kept with its journal, when its
+         * file can't be opened any more ([FIT_MISSING]: save it with [saveAs]); null if there's no journal with one.
+         */
+        fun beginJournal(journalDir: String, key: String, password: String?): Edit? {
+            val bytes = password?.encodeToByteArray()
+            try {
+                val h = Native.editBeginJournal(journalDir, key, bytes)
+                return if (h == 0L) null else Edit(h)
+            } finally {
+                bytes?.fill(0)
+            }
+        }
+
+        /** The journals in [journalDir], as JSON: [{key, edits, base, sealed, written}]. One with edits is unsaved work: never pruned. */
+        fun journals(journalDir: String): String = Native.journals(journalDir) ?: "[]"
 
         private fun argb(r: Float, g: Float, b: Float) =
             (0xFF shl 24) or ((r.coerceIn(0f, 1f) * 255 + 0.5f).toInt() shl 16) or ((g.coerceIn(0f, 1f) * 255 + 0.5f).toInt() shl 8) or (b.coerceIn(0f, 1f) * 255 + 0.5f).toInt()

@@ -163,6 +163,11 @@
 //!     external fun editRecoverable(edit: Long): Int
 //!     external fun editRecover(edit: Long): Int
 //!     external fun editDiscard(edit: Long): Int
+//!     external fun editFit(edit: Long): Int   // READER_FIT_*: 0 same, 1 changed, 2 missing
+//!     external fun editRekey(edit: Long, key: String): Int   // the journal under a new key (a new URI)
+//!     // a session from a journal's base, the document's file gone (READER_FIT_MISSING)
+//!     external fun editBeginJournal(journalDir: String, key: String, password: ByteArray?): Long
+//!     external fun journals(journalDir: String): String?   // reader_journals' JSON; null on failure (lastStatus)
 //!     external fun editState(edit: Long, state: LongArray): Int
 //!     external fun editDocument(edit: Long): Long   // a document handle: close it
 //!     external fun editDirty(edit: Long): ByteArray?    // ReaderDirty records, a copy
@@ -202,6 +207,8 @@
 //!     // report: [incremental, bytes]
 //!     external fun editSave(edit: Long, fd: Int, report: LongArray?): Int
 //!     external fun editSaveAs(edit: Long, path: String?, fd: Int, key: String?, report: LongArray?): Int
+//!     // Replace: over the file that changed since (READER_FIT_CHANGED); report as editSave's
+//!     external fun editSaveOver(edit: Long, fd: Int, report: LongArray?): Int
 //!     external fun editReduce(edit: Long, level: Int, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
 //!     // report: [before, after, target_bytes, smaller, images, met, dpi (rounded), quality]
 //!     external fun editReduceToTarget(edit: Long, maxBytes: Long, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
@@ -1018,6 +1025,43 @@ extern "system" fn edit_recoverable(_: *mut JNIEnv, _: jclass, e: jlong) -> jint
     unsafe { reader_edit_recoverable(ed(e)) as jint }
 }
 
+extern "system" fn edit_fit(_: *mut JNIEnv, _: jclass, e: jlong) -> jint {
+    unsafe { reader_edit_fit(ed(e)) as jint }
+}
+
+extern "system" fn edit_rekey(env: *mut JNIEnv, _: jclass, e: jlong, key: jstring) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        let key = opt_c(env, key);
+        status(reader_edit_rekey(ed(e), opt_ptr(&key)))
+    })
+}
+
+extern "system" fn edit_begin_journal(env: *mut JNIEnv, _: jclass, dir: jstring, key: jstring, pass: jbyteArray) -> jlong {
+    guard(0, || unsafe {
+        let pass = password(env, pass);
+        let (pp, pn) = pw(&pass);
+        let (dir, key) = (opt_c(env, dir), opt_c(env, key));
+        let mut e = ptr::null_mut();
+        let s = reader_edit_begin_journal(opt_ptr(&dir), opt_ptr(&key), pp, pn, &mut e);
+        handle(s, e)
+    })
+}
+
+extern "system" fn journals(env: *mut JNIEnv, _: jclass, dir: jstring) -> jstring {
+    guard(ptr::null_mut(), || unsafe {
+        let dir = opt_c(env, dir);
+        let mut t = ptr::null_mut();
+        if handle(reader_journals(opt_ptr(&dir), &mut t), t) == 0 {
+            return ptr::null_mut();
+        }
+        let mut n = 0;
+        let p = reader_string_utf8(t, &mut n);
+        let out = new_string(env, &String::from_utf8_lossy(std::slice::from_raw_parts(p, n)));
+        reader_string_free(t);
+        out
+    })
+}
+
 /// A change's status (its state is read with editState).
 macro_rules! change {
     ($($name:ident => $c:ident;)*) => {$(
@@ -1350,6 +1394,15 @@ extern "system" fn edit_save_as(env: *mut JNIEnv, _: jclass, e: jlong, path: jst
         let (p, k) = (opt_c(env, path), opt_c(env, key));
         let mut r = ReaderSaveReport::default();
         let st = reader_edit_save_as(ed(e), opt_ptr(&p), fd, opt_ptr(&k), &mut r, ptr::null_mut());
+        set_longs(env, report, &[r.incremental as jlong, r.bytes as jlong, r.kept_text as jlong]);
+        status(st)
+    })
+}
+
+extern "system" fn edit_save_over(env: *mut JNIEnv, _: jclass, e: jlong, fd: jint, report: jlongArray) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        let mut r = ReaderSaveReport::default();
+        let st = reader_edit_save_over(ed(e), fd, &mut r, ptr::null_mut());
         set_longs(env, report, &[r.incremental as jlong, r.bytes as jlong, r.kept_text as jlong]);
         status(st)
     })
@@ -2468,6 +2521,10 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"editBegin", c"(J[BLjava/lang/String;Ljava/lang/String;)J", edit_begin as *mut c_void),
             method(c"editEnd", c"(J)V", edit_end as *mut c_void),
             method(c"editRecoverable", c"(J)I", edit_recoverable as *mut c_void),
+            method(c"editFit", c"(J)I", edit_fit as *mut c_void),
+            method(c"editRekey", c"(JLjava/lang/String;)I", edit_rekey as *mut c_void),
+            method(c"editBeginJournal", c"(Ljava/lang/String;Ljava/lang/String;[B)J", edit_begin_journal as *mut c_void),
+            method(c"journals", c"(Ljava/lang/String;)Ljava/lang/String;", journals as *mut c_void),
             method(c"editRecover", c"(J)I", edit_recover as *mut c_void),
             method(c"editDiscard", c"(J)I", edit_discard as *mut c_void),
             method(c"editState", c"(J[J)I", edit_state as *mut c_void),
@@ -2506,6 +2563,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"editDeleteAnnots", c"(JI[J)I", edit_delete_annots as *mut c_void),
             method(c"editSave", c"(JI[J)I", edit_save as *mut c_void),
             method(c"editSaveAs", c"(JLjava/lang/String;ILjava/lang/String;[J)I", edit_save_as as *mut c_void),
+            method(c"editSaveOver", c"(JI[J)I", edit_save_over as *mut c_void),
             method(c"editReduce", c"(JILjava/lang/String;IJ[J)I", edit_reduce as *mut c_void),
             method(c"editReduceToTarget", c"(JJLjava/lang/String;IJ[J)I", edit_reduce_to_target as *mut c_void),
             method(c"editSignatures", c"(J)I", edit_signatures as *mut c_void),

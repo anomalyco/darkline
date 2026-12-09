@@ -278,6 +278,7 @@ pub unsafe extern "C" fn reader_edit_replace(
             if hits.is_empty() || hits.len() > replace::MOST {
                 return Err(bad(&format!("replace needs a match that's found: 1 to {}", replace::MOST)));
             }
+            s.writable()?;
             let before = s.doc.history().len();
             let done = match replace::replace(&mut s.doc, &view, &hits, &with, &CancelToken::new()) {
                 Ok(d) => d,

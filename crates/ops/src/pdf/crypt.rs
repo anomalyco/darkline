@@ -143,6 +143,44 @@ fn cbc(key: &[u8], iv: &[u8; 16], data: &mut [u8]) {
     }
 }
 
+/// AES-256 in counter mode from `iv` (a 128-bit big-endian counter): encrypting and decrypting are
+/// the same.
+pub(crate) fn ctr(key: &[u8; 32], iv: [u8; 16], data: &mut [u8]) {
+    let c = aes::Aes256::new(&Array::from(*key));
+    let mut n = u128::from_be_bytes(iv);
+    for chunk in data.chunks_mut(16) {
+        let mut b = Array::from(n.to_be_bytes());
+        c.encrypt_block(&mut b);
+        for (x, k) in chunk.iter_mut().zip(b.iter()) {
+            *x ^= k;
+        }
+        n = n.wrapping_add(1);
+    }
+}
+
+/// HMAC-SHA-256 (RFC 2104) of `parts` one after another. Ours, as CBC above is: the tree has AES and
+/// SHA-2 and no MAC crate.
+pub(crate) fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut k = Zeroizing::new([0u8; 64]);
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let padded = |b: u8| {
+        let mut h = Sha256::new();
+        h.update(Zeroizing::new(k.map(|x| x ^ b)).as_slice());
+        h
+    };
+    let mut inner = padded(0x36);
+    for p in parts {
+        inner.update(p);
+    }
+    let mut outer = padded(0x5c);
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
 /// AES-CBC with `iv` in front and PKCS#7 padding: how PDF encrypts AES strings and streams.
 fn aes_encrypt(key: &[u8], iv: [u8; 16], data: &[u8]) -> Vec<u8> {
     let pad = 16 - data.len() % 16;

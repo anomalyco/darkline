@@ -66,6 +66,22 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         pageSizes = sizes.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
     }
 
+    /// A document a call opened (an edit session's from its journal), its pages read exactly.
+    init(opened handle: OpaquePointer) {
+        doc = handle
+        sizesExact = true
+        let h = reader_page_hints(handle)
+        layoutHints = LayoutHints(twoPages: h & UInt32(READER_HINT_TWO_PAGES) != 0,
+                                  coverAlone: h & UInt32(READER_HINT_COVER_ALONE) != 0,
+                                  rightToLeft: h & UInt32(READER_HINT_RIGHT_TO_LEFT) != 0)
+        let n = Int(reader_page_count(handle))
+        var sizes = [ReaderSize](repeating: ReaderSize(width: 612, height: 792), count: n)
+        var exact: UInt32 = 0
+        _ = reader_page_sizes(handle, UInt32(READER_PAGE_SIZES_EXACT), nil, 0, &sizes, sizes.count, &exact)
+        pageCount = n
+        pageSizes = sizes.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
+    }
+
     deinit { reader_close(doc) }
 
     func makeSelection() -> TextSelection? { TextSelection(document: doc) }

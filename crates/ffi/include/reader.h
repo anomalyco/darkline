@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 46
+#define READER_ABI_VERSION 47
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -349,6 +349,25 @@
  * the existing kinds' numbers don't move.
  */
 #define READER_MARKUP_3D 11
+
+/**
+ * Whether the document's file is still the one the edits are on (reader_edit_fit). SAME: it is.
+ */
+#define READER_FIT_SAME 0
+
+/**
+ * It's there, with other bytes (another app, a sync or the desktop wrote it): the edits stay on
+ * the bytes they were made on (a recovery replays onto those), and Save refuses
+ * (READER_STATUS_CHANGED). Ask: Save as a Copy (reader_edit_save_as), Replace
+ * (reader_edit_save_over) or Discard (reader_edit_discard).
+ */
+#define READER_FIT_CHANGED 1
+
+/**
+ * It's gone (moved, renamed or deleted; or the session began from its journal,
+ * reader_edit_begin_journal): Save refuses (READER_STATUS_GONE): offer Save As.
+ */
+#define READER_FIT_MISSING 2
 
 /**
  * What can be done to an annotation (`ReaderAnnot::abilities`): move it, resize it (its
@@ -1108,6 +1127,17 @@ typedef enum ReaderStatus {
    * A count or byte budget was exceeded (a 3D model past its limits; reader_last_error names it).
    */
   READER_STATUS_LIMIT = 13,
+  /**
+   * Not saved into the document's file: it changed since the edits were made on it (another
+   * app or a sync wrote it; READER_FIT_CHANGED). Nothing was written: offer Save as a Copy,
+   * Replace (reader_edit_save_over) or Discard.
+   */
+  READER_STATUS_CHANGED = 14,
+  /**
+   * Not saved into the document's file: it's gone (moved, renamed or deleted;
+   * READER_FIT_MISSING). Nothing was written: offer Save As.
+   */
+  READER_STATUS_GONE = 15,
 } ReaderStatus;
 
 /**
@@ -1524,8 +1554,10 @@ typedef struct ReaderEditState {
    */
   uint32_t unsaved;
   /**
-   * 1 when the unsaved edits are journaled (not for an encrypted document, whose edits would
-   * lie in the clear; nor without a journal folder).
+   * 1 when the unsaved edits are journaled: on disk, synced, with the document's bytes they were
+   * made on (an encrypted document's sealed with its key). 0 with edits unsaved: the last change
+   * couldn't be journaled (a full disk, a folder that can't be written; or no journal folder):
+   * say so at once, until a change journals again. What was journaled before stays.
    */
   uint32_t journaled;
 } ReaderEditState;
@@ -3084,30 +3116,70 @@ enum ReaderStatus reader_edit_begin(const struct ReaderDocument *document,
                                     struct ReaderEdit **edit);
 
 /**
+ * Begin editing a document whose file can't be opened any more (moved, renamed or deleted; on
+ * Android, a document no longer reachable) from its journal: the document as the edits were made
+ * on it, kept beside the journal, the edits offered by reader_edit_recoverable as for any session,
+ * with the password as reader_edit_begin takes it. reader_edit_document shows it. Its fit is
+ * READER_FIT_MISSING: Save refuses (READER_STATUS_GONE), Save As writes a new file, and
+ * reader_edit_moved points it at the file found again. READER_STATUS_IO when `journal_dir` holds
+ * no journal for `key` with its base.
+ */
+enum ReaderStatus reader_edit_begin_journal(const char *journal_dir,
+                                            const char *key,
+                                            const uint8_t *password,
+                                            size_t password_len,
+                                            struct ReaderEdit **edit);
+
+/**
+ * The journals in the folder `journal_dir` (UTF-8; one that isn't there has none), as a JSON array
+ * of `{"key", "edits", "base", "sealed", "written"}`: the document's key (reader_edit_begin's), how
+ * many unsaved edits it holds (a sealed one's records, one at least when it holds any), whether it
+ * keeps the document's bytes they were made on (so they come back even with the document's file
+ * gone: reader_edit_begin_journal), whether it's sealed (an encrypted document's), and when it was
+ * last written (seconds since 1970). A journal with edits is unsaved work: drop it only when the
+ * person discards it, however old (reader_edit_discard). One that doesn't read isn't listed.
+ */
+enum ReaderStatus reader_journals(const char *journal_dir, struct ReaderString **json);
+
+/**
  * End a session (null does nothing). Unsaved edits stay journaled for the next session on the
  * file to offer; reader_edit_discard first to drop them.
  */
 void reader_edit_end(struct ReaderEdit *edit);
 
 /**
- * How many edits a journal holds for the document as it is now, from a session that ended
- * without saving them (a crash, a kill): offer to restore them (reader_edit_recover) or drop
- * them (reader_edit_discard). 0 when none, or when the file changed since.
+ * How many edits a journal holds from a session that ended without saving them (a crash, a kill,
+ * or ended with reader_edit_end), whatever the document's file holds now (reader_edit_fit tells):
+ * offer to restore them (reader_edit_recover) or drop them (reader_edit_discard). Until one of
+ * those, a change is refused (it would replace their journal). 0 when there are none.
  */
 uint32_t reader_edit_recoverable(const struct ReaderEdit *edit);
 
 /**
- * Apply the journaled edits (reader_edit_recoverable), each a step to undo. One that no longer
- * applies stops it there, with its error; those before it stay. The state's pages_moved,
+ * Apply the journaled edits (reader_edit_recoverable), each a step to undo, onto the bytes they
+ * were made on: the file's, or when it changed since (READER_FIT_CHANGED) the base kept with the
+ * journal, which the session then shows and edits (pages_moved 1, every page new in
+ * reader_edit_page_map). One that no longer applies (a journal without its base, onto a file that
+ * changed) stops it there, with its error; those before it stay. The state's pages_moved,
  * reader_edit_page_map and reader_edit_dirty then tell of the whole restore (where each page was
  * in the document before it), not only its last step: lay out again from them before any edit.
  */
 enum ReaderStatus reader_edit_recover(struct ReaderEdit *edit, struct ReaderEditState *state);
 
 /**
- * Drop every unsaved edit, and the journal (recovered or not).
+ * Drop every unsaved edit, and the journal and its base (recovered or not): Don't Save, or
+ * Discard when the file changed. When it did (READER_FIT_CHANGED), the session goes on from the
+ * file as it is now (pages_moved 1, every page new in reader_edit_page_map).
  */
 enum ReaderStatus reader_edit_discard(struct ReaderEdit *edit, struct ReaderEditState *state);
+
+/**
+ * Whether the document's file is still the one the edits are on (READER_FIT_*): while
+ * reader_edit_recoverable offers a journal's edits, the one they were made on. Reads the file's
+ * size and its first and last 64 KiB: ask when the app comes back to the document and before
+ * saving, not every frame.
+ */
+uint32_t reader_edit_fit(const struct ReaderEdit *edit);
 
 /**
  * The session's state now.
@@ -3291,7 +3363,10 @@ enum ReaderStatus reader_edit_delete_annots(struct ReaderEdit *edit,
  * descriptor is synced. The policy is the desktop's: appended where the file allows it, written
  * whole when it was damaged, signed files appended, an encrypted file stays encrypted with the
  * password it opened with. Then the session goes on from the saved file: no undo past it, the
- * journal gone.
+ * journal and its base gone (only now: a save that fails leaves the file as it was, or for a
+ * descriptor the document as it was in the journal's base, and the edits journaled).
+ * READER_STATUS_CHANGED when the file holds other bytes than the ones the edits are on, and
+ * READER_STATUS_GONE when it's gone (reader_edit_fit): nothing written.
  */
 enum ReaderStatus reader_edit_save(struct ReaderEdit *edit,
                                    int fd,
@@ -3299,9 +3374,32 @@ enum ReaderStatus reader_edit_save(struct ReaderEdit *edit,
                                    struct ReaderEditState *state);
 
 /**
+ * Replace: save the edits, on the bytes they were made on, over the document's file that changed
+ * since (READER_FIT_CHANGED), as the person chose; written whole as Save writes it, to the path
+ * (`fd` -1) or into `fd` (open read-write on it). Then the session goes on from it, as after a
+ * save. READER_STATUS_GONE when the file is gone.
+ */
+enum ReaderStatus reader_edit_save_over(struct ReaderEdit *edit,
+                                        int fd,
+                                        struct ReaderSaveReport *report,
+                                        struct ReaderEditState *state);
+
+/**
+ * The document's key changed (Android: renaming a document gives it another URI): its journal and
+ * base go under `key` (UTF-8) from now on, so its edits stay journaled without a save. The base is
+ * linked under the new name and the journal written whole for it before the old ones go, so a
+ * crash at any point leaves one whole. READER_STATUS_IO when the journal folder can't be written:
+ * everything stays under the old key. Refused while a journal found at the start waits
+ * (reader_edit_recover or reader_edit_discard first).
+ */
+enum ReaderStatus reader_edit_rekey(struct ReaderEdit *edit, const char *key);
+
+/**
  * The document's file was renamed or moved to `path` (UTF-8): the same file, so what's open reads
  * on as it was; saves (reader_edit_save with `fd` -1, a copy's too) go by `path` from now on. For
- * a session on a document opened from a path: iOS renames a file in place, then says so here.
+ * a session on a document opened from a path: iOS renames a file in place, then says so here; or
+ * one begun from its journal (reader_edit_begin_journal), its file found again (reader_edit_fit
+ * then tells whether it's still the bytes the edits are on).
  */
 enum ReaderStatus reader_edit_moved(struct ReaderEdit *edit, const char *path);
 

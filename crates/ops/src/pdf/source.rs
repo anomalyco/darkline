@@ -213,6 +213,12 @@ impl Source {
         self.pdf.opened_with_owner_password()
     }
 
+    /// Its file encryption key (none when it isn't encrypted): the same whichever password opened
+    /// it, and what nobody without one has.
+    pub fn file_key(&self) -> Option<&[u8]> {
+        self.pdf.file_key()
+    }
+
     /// Whether it opens without a password (an empty user password: encrypted only to restrict).
     pub fn opens_without_password(&self) -> bool {
         Pdf::new_with_password(PdfData::from(self.bytes.clone()), "").is_ok()
