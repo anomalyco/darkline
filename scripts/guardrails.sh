@@ -17,7 +17,7 @@ fail() { printf 'FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed '
 # prints a tree for each (blank-line separated); --no-dedupe, or a dependency an earlier tree
 # showed would hide what it pulls in from the later ones. reader-js is in the list so the engine
 # can never pull Rune, winit or wgpu in behind the core.
-ui=$(cargo tree -q --no-dedupe -p reader-core -p reader-ops -p reader-js -p reader-scan -p reader-ocr -p reader-3d -p "$FFI" -e normal,build --prefix none --target all 2>&1 |
+ui=$(cargo tree -q --no-dedupe -p reader-core -p reader-ops -p reader-js -p reader-scan -p reader-ocr -p reader-ocr-wasm -p reader-3d -p "$FFI" -e normal,build --prefix none --target all 2>&1 |
   awk 'BEGIN { RS = "" } { n = split($0, l, "\n"); root = l[1]; sub(/ .*/, "", root); s = ""
     for (i = 2; i <= n; i++) { split(l[i], w, " "); if (w[1] ~ /^(rune|rune-[a-z-]+|winit|wgpu|wgpu-[a-z-]+)$/ && !seen[root SUBSEP w[1]]++) s = s " " w[1] }
     if (s != "") print root ":" s }') || fail "cargo tree" "$ui"
@@ -134,5 +134,16 @@ done
 # and a precompiled prelude's build must match it).
 ps=$(git grep -h -o -E 'anomalyco/psychoscript"?, rev = "[0-9a-f]+' -- '*Cargo.toml' | sed 's/.*rev = "//' | sort -u)
 [ "$(printf '%s\n' "$ps" | grep -c .)" -le 1 ] || fail "more than one Psychoscript rev" "$ps"
+
+# 12. The browser app never carries OCR: text recognition is its own module (crates/ocr-wasm),
+# fetched when it is asked for, and its models are downloaded from the release service, never
+# tracked. The offline list must leave the module and models to the worker.
+browser_ocr=$(cargo tree -q -p reader-desktop --no-default-features --target wasm32-unknown-unknown -e normal,build --prefix none 2>&1 |
+  grep -E '^(reader-ocr|reader-ocr-wasm|rten|rten-[a-z0-9-]+) ')
+[ -z "$browser_ocr" ] || fail "the browser build depends on OCR" "$browser_ocr"
+models=$(git ls-files | grep -E '\.(onnx|onnx\.br|rten)$')
+[ -z "$models" ] || fail "model binaries tracked" "$models"
+served=$(grep -c 'rel.parts\[0\] in ("ocr", "models")' scripts/web.sh || true)
+[ "$served" -ge 1 ] || fail "scripts/web.sh's offline list doesn't exclude the OCR module and models" "served() in scripts/web.sh"
 
 [ "$fails" -eq 0 ] && echo "guardrails: ok" || { echo "guardrails: $fails failed"; exit 1; }

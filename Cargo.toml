@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/export", "crates/i18n", "crates/js", "crates/log", "crates/mcp", "crates/ocr", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
+members = ["crates/core", "crates/export", "crates/i18n", "crates/js", "crates/log", "crates/mcp", "crates/ocr", "crates/ocr-wasm", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
 exclude = ["vendor", "tear"]
 
 [workspace.package]
@@ -38,6 +38,17 @@ strip = true
 inherits = "release"
 lto = "thin"
 strip = true
+
+# Standalone browser OCR worker (crates/ocr-wasm, built by scripts/web.sh): opt-level 3
+# because rten's SIMD128 GEMM needs full optimisation (26-34x faster than opt-level = "s"),
+# single codegen unit, fat LTO, and abort panics for a small standalone module (~690 KB br).
+# Do not set strip = true here: wasm-bindgen needs the target_features section.
+[profile.ocr-wasm]
+inherits = "release"
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
 
 # Rune vendors patched crates; an app that builds Rune applies the same patches, from the same
 # rev as the `rune` dependency in apps/desktop/Cargo.toml.

@@ -4098,6 +4098,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-ocr-wasm"
+version = "0.1.0"
+dependencies = [
+ "reader-ocr",
+ "serde_json",
+ "sha2",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "reader-ops"
 version = "0.1.0"
 dependencies = [

@@ -70,6 +70,39 @@ ROOT=$PWD
 . scripts/brand.sh
 icons=apps/desktop/assets/icon/png
 web=apps/desktop/assets/web
+# The browser OCR engine: a module of its own (crates/ocr-wasm), fetched only when text
+# recognition is asked for, so app_bg.wasm carries neither OCR nor models. SIMD128 makes rten's
+# GEMM 26-34x faster than without it, and the ocr-wasm profile gives it full optimisation; never
+# relaxed-simd, which a browser may not implement.
+ocr_profile=ocr-wasm
+ocr_dir=$ocr_profile
+if $dev; then
+  ocr_profile=dev
+  # cargo's dev profile lands in debug/, not dev/.
+  ocr_dir=debug
+fi
+mkdir -p "$out/ocr"
+RUSTFLAGS="-C target-feature=+simd128" "$cargo" build -p reader-ocr-wasm --target wasm32-unknown-unknown --profile "$ocr_profile"
+bindgen=(--target web --out-dir "$out/ocr" --out-name ocr --no-typescript)
+$dev || $names || bindgen+=(--remove-name-section)
+wasm-bindgen "${bindgen[@]}" "$TARGET/wasm32-unknown-unknown/$ocr_dir/reader_ocr_wasm.wasm"
+if $opt; then
+  "$wasm_opt" -O3 ${keep[@]+"${keep[@]}"} --enable-simd --enable-bulk-memory \
+    --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types \
+    --enable-exception-handling --enable-multivalue --enable-mutable-globals \
+    "$out/ocr/ocr_bg.wasm" -o "$out/ocr/ocr_bg.wasm.opt"
+  # wasm-bindgen's own output is kept when wasm-opt makes it bigger.
+  if [ "$(wc -c < "$out/ocr/ocr_bg.wasm.opt")" -lt "$(wc -c < "$out/ocr/ocr_bg.wasm")" ]; then
+    mv "$out/ocr/ocr_bg.wasm.opt" "$out/ocr/ocr_bg.wasm"
+  else
+    rm "$out/ocr/ocr_bg.wasm.opt"
+  fi
+fi
+# The worker and its model store beside the module, with the release service models are fetched
+# from (the app's name comes from brand.sh, never written here).
+sed "s|%OCR_MODEL_BASE%|https://anoma.ly/release/$LOWER/files/|g" \
+  "$web/ocr/ocr-storage.js" > "$out/ocr/ocr-storage.js"
+cp "$web/ocr/ocr-worker.js" "$out/ocr/"
 cp "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" "$icons/icon-192.png" "$icons/icon-512.png" \
   "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
 cp "$web/boot.js" "$web/pwa.js" "$out/"
@@ -125,6 +158,10 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".json": "application/json", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 def served(p):
     rel = p.relative_to(out)
+    # The OCR module and its models are fetched by the worker on demand; preinstalling them would
+    # make every visit download them, and the offline cache keeps the app, not the models.
+    if rel.parts[0] in ("ocr", "models") or p.name.endswith((".onnx", ".onnx.br", ".rten")):
+        return False
     return p.is_file() and not any(part.startswith(".") for part in rel.parts) and str(rel) not in ("index.html", "sw.js", "reload.js") \
         and not p.name.endswith(".d.ts")
 files = sorted((str(p.relative_to(out).as_posix()), sha(p.read_bytes())) for p in out.rglob("*") if served(p))
@@ -146,6 +183,8 @@ if os.environ["dev"] == "true":
 limit = 25 * 1024 * 1024
 print(f"{out}/app_bg.wasm: {len(wasm):,} bytes raw, {len(gzip.compress(wasm, mtime=0)):,} bytes gzip"
       f", {len(wasm) * 100 / limit:.0f}% of the 25 MiB a file may have")
+ocr_wasm = (out / "ocr" / "ocr_bg.wasm").read_bytes()
+print(f"{out}/ocr/ocr_bg.wasm: {len(ocr_wasm):,} bytes raw, {len(gzip.compress(ocr_wasm, mtime=0)):,} bytes gzip")
 if len(wasm) > limit:
     sys.exit(f"app_bg.wasm is over the 25 MiB the site's host allows for one file")
 PY

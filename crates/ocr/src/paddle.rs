@@ -300,6 +300,21 @@ impl PaddleEngine {
         self
     }
 
+    /// Add a recogniser for specific languages, in place (`with_recognizer` for a builder).
+    pub fn push_recognizer(&mut self, rec: Recognizer) {
+        self.extra.push(rec);
+    }
+
+    /// Use these models for `Quality::Fast`, in place.
+    pub fn set_fast(&mut self, det: Detector, rec: Recognizer) {
+        self.fast = Some((det, rec));
+    }
+
+    /// Add the page orientation classifier, in place.
+    pub fn set_orientation(&mut self, ori: Orientation) {
+        self.ori = Some(ori);
+    }
+
     fn run_options(&self) -> Option<RunOptions> {
         let pool = self.pool.get_or_init(|| self.config.threads.map(|n| Arc::new(ThreadPool::with_num_threads(n.max(1)))));
         pool.as_ref().map(|p| RunOptions::default().with_thread_pool(Some(p.clone())))
