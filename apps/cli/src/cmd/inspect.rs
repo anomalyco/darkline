@@ -347,7 +347,17 @@ pub struct AttachmentsDoc {
 /// `CON`, `NUL`, `COM1` and the like (with any extension, before Windows 11).
 pub fn safe_name(name: &str, fallback: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let clean: String = base.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    // Cc controls and Windows-reserved chars only aren't enough: bidi format controls (Cf) survive is_control() and flip how a file manager shows the extension.
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     let clean = clean.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_string();
     if clean.is_empty() {
         return fallback.to_string();
@@ -750,4 +760,21 @@ pub fn labels(a: &LabelsArgs, g: &Global) -> Result<(), Fail> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_name;
+
+    /// T08-F01: a bidirectional format control in an attachment's name would survive a check for
+    /// `is_control()` and let a file manager show a harmless name while the file keeps another
+    /// extension; every one is replaced with `_`.
+    #[test]
+    fn attachment_names_carry_no_bidi_format_controls() {
+        let bidi = |c: char| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}');
+        for name in ["a\u{202E}gpj.scr", "a\u{2066}b\u{2069}\u{061C}.pdf"] {
+            let safe = safe_name(name, "x");
+            assert!(!safe.chars().any(bidi), "{safe:?} keeps a bidi control");
+        }
+    }
 }

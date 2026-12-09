@@ -991,6 +991,14 @@ fn drain_samples(gst: &'static Gst, ctx: &StreamCtx) {
     }
 }
 
+/// A decoded frame is copied into RAM at 4 bytes a pixel; the budget keeps 8K and refuses a
+/// container's declared 16K square, which would otherwise allocate 1 GiB per frame.
+const MAX_FRAME_PIXELS: usize = 8192 * 8192;
+
+fn frame_fits(width: usize, height: usize) -> bool {
+    width > 0 && height > 0 && width <= 16384 && height <= 16384 && width.checked_mul(height).is_some_and(|px| px <= MAX_FRAME_PIXELS)
+}
+
 /// One decoded picture from the pipeline, copied as BGRA into the clip's surface.
 ///
 /// SAFETY: `sample` must be a new reference straight from the sink, consumed here.
@@ -1006,7 +1014,7 @@ unsafe fn push_sample(gst: &'static Gst, ctx: &StreamCtx, sample: *mut c_void) {
                 let (mut width, mut height): (c_int, c_int) = (0, 0);
                 (gst.gst_structure_get_int)(structure, c"width".as_ptr(), &mut width);
                 (gst.gst_structure_get_int)(structure, c"height".as_ptr(), &mut height);
-                if width > 0 && height > 0 && width <= 16384 && height <= 16384 {
+                if width > 0 && height > 0 && frame_fits(width as usize, height as usize) {
                     let mut info: GstMapInfo = std::mem::zeroed();
                     if (gst.gst_buffer_map)(buffer, &mut info, GST_MAP_READ) != 0 {
                         let (w, h) = (width as usize, height as usize);
@@ -1043,6 +1051,16 @@ unsafe fn push_sample(gst: &'static Gst, ctx: &StreamCtx, sample: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T03-F02: a container's declared size can't make the copy allocate a gigabyte a frame.
+    /// 8K and 8192 square fit the budget; a 16K square does not.
+    #[test]
+    fn a_declared_frame_cannot_exceed_the_pixel_budget() {
+        assert!(frame_fits(7680, 4320));
+        assert!(frame_fits(8192, 8192));
+        assert!(!frame_fits(16384, 16384));
+        assert!(!frame_fits(0, 100));
+    }
 
     /// Opt-in (`READER_GST_TEST=1`), because it needs the host's GStreamer, an encoder to make a
     /// three-frame clip and a moment of real time. It proves what a screenshot can't: the library

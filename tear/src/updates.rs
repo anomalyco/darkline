@@ -49,6 +49,9 @@ pub struct Release {
     pub sha: String,
     pub required: bool,
     pub rollout: u64,
+    /// The service's ordering, which the client's floor is compared with.
+    #[serde(default)]
+    pub sequence: u64,
 }
 
 /// The build installed first: the service's first dev release (the test publishes it at open).
@@ -152,7 +155,7 @@ pub enum Worker {
     /// Fetching `channel`'s manifest (the channel read as the check began).
     Fetching { restarting: bool, confirmed: Option<String>, channel: String },
     /// Downloading a release, from a check of `channel`.
-    Downloading { restarting: bool, channel: String, build: Build },
+    Downloading { restarting: bool, channel: String, build: Build, sequence: u64 },
 }
 
 /// The updater as the app runs it (updater/mod.rs): its core, the settings it reads, its worker,
@@ -208,11 +211,12 @@ impl Updater {
     /// As `check` goes on from the manifest: decide, then download, or finish.
     fn fetched(&mut self, answer: Answer) -> Result<Reply, Failure> {
         let Worker::Fetching { restarting, confirmed, channel } = std::mem::take(&mut self.worker) else { return Err(Failure::assert("fetched-while-fetching", "no check")) };
-        let decided = match answer {
-            Answer::Down => Err("the service didn't answer".to_string()),
-            Answer::NotFound => Err(format!("there's no {channel} release yet")),
+        let (decided, sequence) = match answer {
+            Answer::Down => (Err("the service didn't answer".to_string()), None),
+            Answer::NotFound => (Err(format!("there's no {channel} release yet")), None),
             Answer::Manifest(text) => {
-                let install = protocol::Install { version: self.running.version.clone(), target: TARGET.into(), distribution: "direct".into(), rollout_bucket: BUCKET, sha256: None, channel: Some(self.home().into()) };
+                let sequence = protocol::parse_manifest(&text).map(|m| m.sequence());
+                let install = protocol::Install { version: self.running.version.clone(), target: TARGET.into(), distribution: "direct".into(), rollout_bucket: BUCKET, sha256: None, channel: Some(self.home().into()), highest_sequence: self.core.floor(&channel) };
                 let decision = protocol::decide(APP, "desktop", &channel, &text, &install);
                 // The channel back on this build drops what's staged.
                 if self.core.drop_rolled_back(&decision).is_some() {
@@ -225,14 +229,15 @@ impl Updater {
                     let sha = sha256.clone();
                     plan = state::plan(decision, self.staged.as_ref(), &channel, None, self.auto, restarting, Some(&sha));
                 }
-                plan
+                (plan, sequence)
             }
         };
         let decided = match decided {
             Ok(Plan::Download { version, target }) => {
+                let Some(sequence) = sequence else { return Err(Failure::assert("download-has-a-sequence", version)) };
                 self.core.start_download(&version);
                 let build = Build { version, sha: target.sha256 };
-                self.worker = Worker::Downloading { restarting, channel, build: build.clone() };
+                self.worker = Worker::Downloading { restarting, channel, build: build.clone(), sequence };
                 Decided::Download(build)
             }
             Ok(Plan::Phase(phase)) => {
@@ -281,7 +286,7 @@ impl Host for UpdaterHost {
     type Snap = Snap;
 
     fn open(&self, ctx: &HostCtx) -> Result<Updater, Failure> {
-        Ok(Updater { core: Core::new(Phase::Idle), staged: None, running: first_build(), setting: None, auto: true, mode: Mode::Quit, unsaved: false, worker: Worker::Waiting, off: false, quit: None, bug: ctx.bug.as_deref() == Some(BUG) })
+        Ok(Updater { core: Core::with_floors(Phase::Idle, BTreeMap::new()), staged: None, running: first_build(), setting: None, auto: true, mode: Mode::Quit, unsaved: false, worker: Worker::Waiting, off: false, quit: None, bug: ctx.bug.as_deref() == Some(BUG) })
     }
 
     fn act(&self, app: &mut Updater, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -299,11 +304,11 @@ impl Host for UpdaterHost {
             }
             Action::Fetched { answer } => app.fetched(answer)?,
             Action::Downloaded { ok } => {
-                let Worker::Downloading { restarting, channel, build } = std::mem::take(&mut app.worker) else { return Err(Failure::assert("downloaded-while-downloading", "no download")) };
+                let Worker::Downloading { restarting, channel, build, sequence } = std::mem::take(&mut app.worker) else { return Err(Failure::assert("downloaded-while-downloading", "no download")) };
                 let mut adopted = true;
                 let result = if !ok {
                     Err("the download failed".to_string())
-                } else if app.core.adopt(StagedUpdate { staged: platform::Staged, sha256: build.sha, version: build.version, channel }) {
+                } else if app.core.adopt(StagedUpdate { staged: platform::Staged, sha256: build.sha, version: build.version, sequence, channel }) {
                     Ok(Phase::Staged)
                 } else {
                     adopted = false;
@@ -375,7 +380,9 @@ impl Host for UpdaterHost {
                 app.quit = None;
                 app.off = off;
                 app.worker = Worker::Waiting;
-                app.core = Core::new(if off { Phase::Off(Off::Disabled) } else { Phase::Idle });
+                // The floors outlive the process, as the app keeps them in its state folder.
+                let floors = std::mem::take(&mut app.core.floors);
+                app.core = Core::with_floors(if off { Phase::Off(Off::Disabled) } else { Phase::Idle }, floors);
                 app.staged = None;
                 Reply::Launched { running: app.running.clone(), off }
             }
@@ -457,7 +464,7 @@ impl State {
         self.releases += 1;
         let n = self.published.get(channel).map_or(0, Vec::len) as u32 + 1;
         let version = if channel == "dev" { format!("0.0.0-dev-{}", 39 + n) } else { format!("0.{n}.0") };
-        let r = Release { channel: channel.into(), version, sha: format!("{:064x}", self.releases), required, rollout };
+        let r = Release { channel: channel.into(), version, sha: format!("{:064x}", self.releases), required, rollout, sequence: u64::from(self.releases) };
         self.published.entry(channel.into()).or_default().push(r.clone());
         r
     }
@@ -476,7 +483,7 @@ fn manifest(channel: &str, r: &Release) -> String {
     let mut targets = serde_json::Map::new();
     targets.insert(TARGET.into(), json!({ "url": format!("/release/{APP}/files/{}/app.zip", r.sha), "sha256": r.sha, "size": 1 }));
     json!({
-        "schema": 1, "app": APP, "artifact": "desktop", "channel": channel, "sequence": 1, "published_at": "2026-12-04T00:00:00Z",
+        "schema": 1, "app": APP, "artifact": "desktop", "channel": channel, "sequence": r.sequence, "published_at": "2026-12-04T00:00:00Z",
         "release": { "version": r.version, "rollout_percent": r.rollout, "required": r.required, "distributions": [{ "kind": "direct" }], "targets": targets }
     })
     .to_string()
@@ -610,7 +617,7 @@ impl Test for UpdatesTest {
                         if r.channel != s.home() && !s.consented.contains(&r.sha) {
                             return Err(Failure::assert("switches-only-when-confirmed", format!("{} {}, {} running", r.channel, b.version, s.running.version)));
                         }
-                        s.worker = Worker::Downloading { restarting, channel, build: b };
+                        s.worker = Worker::Downloading { restarting, channel, build: b, sequence: r.sequence };
                     }
                     Decided::Phase(_) => {
                         let rolled_back = matches!(action, Action::Fetched { answer: Answer::Manifest(_) }) && current.is_some_and(|r| r.sha == s.running.sha);

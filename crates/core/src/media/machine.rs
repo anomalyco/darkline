@@ -885,6 +885,9 @@ impl<C> Playback<C> {
     }
 
     fn execute(&mut self, key: MediaKey, command: &str, args: &[f64], user_gesture: bool, fx: &mut Effects<Effect<C>>) {
+        // Security invariant: a document's /RichMediaExecute may start playback only on a person's
+        // gesture. Pause, stop, seek and volume act on a clip a gesture already started and never
+        // take an idle clip into playback, so they need no gesture of their own.
         match command {
             "play" => {
                 if !user_gesture {
@@ -1528,6 +1531,11 @@ mod tests {
         assert!(step(&mut p, Event::Rendition { key, op: RenditionOp::PlayOrResume, rendition: None, user_gesture: false }).is_empty());
         assert!(step(&mut p, Event::Rendition { key, op: RenditionOp::Resume, rendition: None, user_gesture: false }).is_empty());
         assert!(step(&mut p, Event::Execute { key, command: Arc::from("play"), args: Vec::new(), user_gesture: false }).is_empty());
+        // Commands that only act on a clip a gesture started never take an idle one into playback.
+        for command in ["pause", "stop", "seek", "volume", "unmute", "togglePause"] {
+            let fx = step(&mut p, Event::Execute { key, command: Arc::from(command), args: vec![5.0], user_gesture: false });
+            assert!(!fx.iter().any(|e| matches!(e, Effect::Prepare { .. } | Effect::Play { .. })), "{command} started an idle clip");
+        }
         assert_eq!(p.status(&key), Some(Status::Idle));
 
         // Explicit user gesture prepares, opens, and plays unmuted.

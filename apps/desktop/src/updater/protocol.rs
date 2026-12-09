@@ -44,6 +44,8 @@ pub struct Release {
     pub required: bool,
     pub targets: Vec<(String, Target)>,
     distributions: Vec<Distribution>,
+    /// Versions the service has withdrawn: never installed, whatever a target names.
+    revoked_versions: Vec<String>,
 }
 
 impl Release {
@@ -60,12 +62,23 @@ pub struct Manifest {
     app: String,
     artifact: String,
     channel: String,
+    /// The manifest's own ordering; the release service never reuses one.
+    sequence: u64,
     pub release: Release,
 }
 
-const MAX_TARGETS: usize = 64;
+impl Manifest {
+    /// The manifest's own ordering, which the client compares with the floor it has taken.
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
 
-fn is_name(text: &str) -> bool {
+const MAX_TARGETS: usize = 64;
+/// Withdrawals accumulate for the life of a channel; this is only a bound on one manifest.
+const MAX_REVOKED: usize = 1024;
+
+pub(super) fn is_name(text: &str) -> bool {
     let bytes = text.as_bytes();
     (1..=32).contains(&bytes.len())
         && bytes[0].is_ascii_lowercase()
@@ -195,8 +208,16 @@ pub fn parse_manifest(source: &str) -> Option<Manifest> {
             },
         ));
     }
-    // `revoked_versions` (always empty) and an older manifest's
-    // `minimum_version` are ignored like any unknown field.
+    // Versions the service has withdrawn; absent (an older manifest) means none, and an entry
+    // that isn't a version name makes the whole manifest malformed, as any invalid field does.
+    let revoked_versions = match release.get("revoked_versions") {
+        None => Vec::new(),
+        Some(value) => {
+            let list = value.as_array()?;
+            (list.len() <= MAX_REVOKED).then_some(())?;
+            list.iter().map(version).collect::<Option<_>>()?
+        }
+    };
     let parsed = Release {
         version: version(release.get("version")?)?,
         rollout_percent: integer(release.get("rollout_percent")?, 0, 100)?,
@@ -211,6 +232,7 @@ pub fn parse_manifest(source: &str) -> Option<Manifest> {
             .iter()
             .map(distribution)
             .collect::<Option<_>>()?,
+        revoked_versions,
         notes_url: match release.get("notes_url") {
             None => None,
             Some(value) => Some(https_url(value)?),
@@ -223,14 +245,15 @@ pub fn parse_manifest(source: &str) -> Option<Manifest> {
             .filter(|name| is_name(name))
             .map(str::to_owned)
     };
+    let sequence = integer(raw.get("sequence")?, 1, MAX_SAFE_INTEGER)?;
+    text(raw.get("published_at")?, 2048)?;
     let manifest = Manifest {
         app: name("app")?,
         artifact: name("artifact")?,
         channel: name("channel")?,
+        sequence,
         release: parsed,
     };
-    integer(raw.get("sequence")?, 1, MAX_SAFE_INTEGER)?;
-    text(raw.get("published_at")?, 2048)?;
     Some(manifest)
 }
 
@@ -266,6 +289,10 @@ pub struct Install {
     /// The channel this build was published on; when it differs from the
     /// channel checked, the user chose another channel.
     pub channel: Option<String>,
+    /// The highest manifest `sequence` this install has taken (staged or
+    /// applied), when known: the floor a manifest's own sequence may not go
+    /// under.
+    pub highest_sequence: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -360,6 +387,13 @@ pub fn decide(
         candidate = version.clone();
         distribution = Some(found.clone());
     }
+    // A withdrawn version is refused before anything else looks at it: never install one, whether
+    // the release names it directly or through a package manager's version.
+    if release.revoked_versions.iter().any(|revoked| revoked == &candidate) {
+        return Decision::None {
+            reason: "revoked",
+        };
+    }
     let running = match (&target, &install.sha256) {
         (Some(target), Some(sha256)) => *sha256 == target.sha256,
         _ => candidate == install.version,
@@ -367,6 +401,15 @@ pub fn decide(
     if running {
         return Decision::None {
             reason: "up_to_date",
+        };
+    }
+    // The manifest isn't signed and versions aren't ordered; the highest sequence this install
+    // has taken is the floor. A lower sequence is a rollback and is never installed, whatever its
+    // signature. The running build is answered first, so the service can pull a bad release by
+    // restoring it (which lets the staged update be dropped) without reading as a rollback.
+    if install.highest_sequence.is_some_and(|floor| manifest.sequence < floor) {
+        return Decision::None {
+            reason: "rollback",
         };
     }
     let act = |reason| match &target {
@@ -480,6 +523,7 @@ mod tests {
                 rollout_bucket: input["install"]["rollout_bucket"].as_u64().unwrap(),
                 sha256: input["install"]["sha256"].as_str().map(str::to_owned),
                 channel: input["install"]["channel"].as_str().map(str::to_owned),
+                highest_sequence: input["install"]["highest_sequence"].as_u64(),
             };
             let decision = decide(
                 input["app"].as_str().unwrap(),
@@ -508,6 +552,7 @@ mod tests {
             rollout_bucket: 0,
             sha256: None,
             channel: None,
+            highest_sequence: None,
         };
         for (app, artifact, reason) in [
             ("hex", "desktop", "wrong_app"),

@@ -597,7 +597,7 @@
       }
     },
     {
-      "name": "legacy minimum and revoked versions are ignored",
+      "name": "legacy minimum_version is ignored and its revoked version isn't the candidate",
       "input": {
         "app": "example",
         "artifact": "desktop",
@@ -695,6 +695,118 @@
       "expect": {
         "action": "reject",
         "reason": "wrong_channel"
+      }
+    },
+    {
+      "name": "a sequence below the install's floor is a rollback",
+      "input": {
+        "app": "example",
+        "artifact": "desktop",
+        "channel": "stable",
+        "manifest": "base",
+        "install": {
+          "target": "macos-arm64",
+          "distribution": "direct",
+          "rollout_bucket": 0,
+          "version": "2.3.8",
+          "highest_sequence": 11
+        }
+      },
+      "expect": {
+        "action": "none",
+        "reason": "rollback"
+      }
+    },
+    {
+      "name": "a sequence equal to the install's floor is not a rollback",
+      "input": {
+        "app": "example",
+        "artifact": "desktop",
+        "channel": "stable",
+        "manifest": "base",
+        "install": {
+          "target": "macos-arm64",
+          "distribution": "direct",
+          "rollout_bucket": 0,
+          "version": "2.3.8",
+          "highest_sequence": 10
+        }
+      },
+      "expect": {
+        "action": "install",
+        "reason": "update",
+        "version": "2.4.0",
+        "target": {
+          "url": "/release/example/files/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/example-2.4.0-macos-arm64.zip",
+          "size": 1000,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "a sequence above the install's floor is not a rollback",
+      "input": {
+        "app": "example",
+        "artifact": "desktop",
+        "channel": "stable",
+        "manifest": "base",
+        "install": {
+          "target": "macos-arm64",
+          "distribution": "direct",
+          "rollout_bucket": 0,
+          "version": "2.3.8",
+          "highest_sequence": 9
+        }
+      },
+      "expect": {
+        "action": "install",
+        "reason": "update",
+        "version": "2.4.0",
+        "target": {
+          "url": "/release/example/files/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/example-2.4.0-macos-arm64.zip",
+          "size": 1000,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "name": "a candidate named in revoked_versions is never installed",
+      "input": {
+        "app": "example",
+        "artifact": "desktop",
+        "channel": "stable",
+        "manifest": "revoked",
+        "install": {
+          "target": "macos-arm64",
+          "distribution": "direct",
+          "rollout_bucket": 0,
+          "version": "2.3.8",
+          "highest_sequence": 10
+        }
+      },
+      "expect": {
+        "action": "none",
+        "reason": "revoked"
+      }
+    },
+    {
+      "name": "a lower sequence describing the running build is up to date, not a rollback",
+      "input": {
+        "app": "example",
+        "artifact": "desktop",
+        "channel": "stable",
+        "manifest": "rollback",
+        "install": {
+          "target": "macos-arm64",
+          "distribution": "direct",
+          "rollout_bucket": 0,
+          "version": "2.3.8",
+          "highest_sequence": 13
+        }
+      },
+      "expect": {
+        "action": "none",
+        "reason": "up_to_date"
       }
     }
   ]

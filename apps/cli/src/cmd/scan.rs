@@ -923,16 +923,17 @@ pub static ALLOW_ANY_SCANNER: std::sync::atomic::AtomicBool = std::sync::atomic:
 /// name without `--allow-any-scanner`.
 static DISCOVERED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 
-/// Whether an MCP call may scan with `device`: never one that reads as a flag; an eSCL device
-/// id or an address (where any network service could be named: this machine's own, a cloud's
-/// metadata service, on a prompt's say-so) only when this server found it, or the server allows
-/// any. Names (matched against what discovery finds) and local backends' ids are fine.
+/// Whether an MCP call may scan with `device`: never one that reads as a flag; an id or an
+/// address (where any network service could be named: this machine's own, a cloud's metadata
+/// service, on a prompt's say-so) only when this server found it, or the server allows any. Names
+/// (matched against what discovery finds) are fine.
 fn mcp_device(d: &str) -> Result<(), Fail> {
     if d.starts_with('-') {
         return Err(Fail::usage(format!("not a scanner: {d}")));
     }
     let explicit = match DeviceId::parse(d) {
-        Some(id) => id.backend() == "escl",
+        // Any id this server didn't discover is explicit — a SANE net:/airscan: id names a remote target the same way an escl: address does.
+        Some(_) => true,
         None => d.contains(['.', ':', '/']),
     };
     if explicit && !ALLOW_ANY_SCANNER.load(std::sync::atomic::Ordering::Relaxed) && !DISCOVERED.lock().unwrap_or_else(|e| e.into_inner()).contains(d) {
@@ -1175,4 +1176,25 @@ fn finish_live(id: &str, run: &RunArgs) -> Result<serde_json::Value, Fail> {
     })?;
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     Ok(serde_json::json!({"session": id, "events": events}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALLOW_ANY_SCANNER, mcp_device};
+    use std::sync::atomic::Ordering;
+
+    /// T08-F02: a SANE `net:` host and port or `airscan:` device names a remote target as surely
+    /// as an `escl:` address does; an id this server didn't discover is refused before any
+    /// connection, unless the server was started with `--allow-any-scanner`.
+    #[test]
+    fn an_explicit_sane_id_needs_discovery_or_allow_any_scanner() {
+        let allowed = ALLOW_ANY_SCANNER.swap(false, Ordering::Relaxed);
+        for device in ["sane:net:scanner-tests.invalid:6566", "sane:airscan:e0:evil"] {
+            let refused = mcp_device(device).expect_err(device);
+            assert_eq!(refused.code, "not_discovered", "{device}");
+        }
+        ALLOW_ANY_SCANNER.store(true, Ordering::Relaxed);
+        assert!(mcp_device("sane:net:scanner-tests.invalid:6566").is_ok(), "the server's opt-in is refused");
+        ALLOW_ANY_SCANNER.store(allowed, Ordering::Relaxed);
+    }
 }

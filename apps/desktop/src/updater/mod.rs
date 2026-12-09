@@ -142,7 +142,7 @@ fn shared() -> &'static Arc<Shared> {
         let method = if off.is_some() { Method::DownloadOnly(Why::NotInstalled) } else { platform::method() };
         tracing::info!(?off, ?method, version = VERSION, "updates");
         Arc::new(Shared {
-            core: Mutex::new(Core::new(off.map_or(Phase::Idle, Phase::Off))),
+            core: Mutex::new(Core::with_floors(off.map_or(Phase::Idle, Phase::Off), sequence_floors())),
             signal: Condvar::new(),
             canceled: AtomicBool::new(false),
             progress: (AtomicU64::new(0), AtomicU64::new(0)),
@@ -439,6 +439,7 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
         // reproduce, so it's identified by its exact version.
         sha256: None,
         channel: Some(home.into()),
+        highest_sequence: lock(&shared.core).floor(&channel),
     };
     let decision = protocol::decide(&app(), ARTIFACT, &channel, &manifest, &install);
     tracing::info!(?decision, "update decision");
@@ -489,12 +490,14 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
                 }
             };
             let file = transport::download(&at, &user_agent, &target, &updates, &progress, &shared.canceled)?;
+            let sequence = protocol::parse_manifest(&manifest).map(|m| m.sequence()).ok_or_else(|| "the update manifest was rejected: malformed".to_string())?;
             let staged = platform::stage(&file, &version).map_err(|e| format!("can't stage {} {version}: {e}", crate::brand::NAME))?;
             let kept = staged.clone();
-            if !lock(&shared.core).adopt(StagedUpdate { staged, sha256: target.sha256, version, channel: channel.clone() }) {
+            if !lock(&shared.core).adopt(StagedUpdate { staged, sha256: target.sha256, version, sequence, channel: channel.clone() }) {
                 platform::discard(&kept);
                 return Ok(Phase::Applied);
             }
+            remember_sequence(&channel, sequence)?;
             platform::remove_superseded(&kept);
             Ok(Phase::Staged)
         }
@@ -529,6 +532,36 @@ fn rollout_bucket() -> Result<u64, String> {
     Ok(u64::from(n) % 100)
 }
 
+/// Each channel's highest manifest `sequence` this install has taken, kept in the state folder
+/// beside its rollout bucket. It outlives the process, so a replayed older manifest is still a
+/// rollback after a restart (the manifest isn't signed and its versions aren't ordered).
+fn sequence_floors() -> std::collections::BTreeMap<String, u64> {
+    CHANNELS.iter().filter_map(|channel| sequence_floor(channel).map(|floor| ((*channel).to_owned(), floor))).collect()
+}
+
+fn sequence_floor(channel: &str) -> Option<u64> {
+    if !protocol::is_name(channel) {
+        return None;
+    }
+    let path = crate::app::app_dirs()?.state().join(format!("update-sequence-{channel}"));
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Raises the channel's persisted floor to `sequence`, never lowering it.
+fn remember_sequence(channel: &str, sequence: u64) -> Result<(), String> {
+    if !protocol::is_name(channel) {
+        return Err(format!("not a channel: {channel}"));
+    }
+    let dirs = crate::app::app_dirs().ok_or("there's no folder for the app's state")?;
+    let path = dirs.state().join(format!("update-sequence-{channel}"));
+    if sequence_floor(channel).is_some_and(|floor| floor >= sequence) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dirs.state()).map_err(|e| e.to_string())?;
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, format!("{sequence}\n")).and_then(|()| std::fs::rename(&partial, &path)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,7 +582,7 @@ mod tests {
     }
 
     fn install(version: &str, channel: &str) -> protocol::Install {
-        protocol::Install { version: version.into(), target: "linux-x64".into(), distribution: "direct".into(), rollout_bucket: 50, sha256: None, channel: Some(channel.into()) }
+        protocol::Install { version: version.into(), target: "linux-x64".into(), distribution: "direct".into(), rollout_bucket: 50, sha256: None, channel: Some(channel.into()), highest_sequence: None }
     }
 
     /// The decisions this app acts on: the channel's release when it isn't this version; another
@@ -574,7 +607,7 @@ mod tests {
     }
 
     fn core(phase: Phase) -> Core {
-        Core::new(phase)
+        Core::with_floors(phase, std::collections::BTreeMap::new())
     }
 
     /// A switch, or an update with automatic downloads off, downloads nothing until it's
@@ -596,7 +629,7 @@ mod tests {
 
         let mut c = core(Phase::Idle);
         assert!(!c.request_restart());
-        c.staged = Some(StagedUpdate { staged: platform::Staged::dummy(), sha256: "b".repeat(64), version: "0.0.0-dev-45".into(), channel: "dev".into() });
+        c.staged = Some(StagedUpdate { staged: platform::Staged::dummy(), sha256: "b".repeat(64), version: "0.0.0-dev-45".into(), sequence: 1, channel: "dev".into() });
         c.phase = Phase::Staged;
         assert!(c.request_restart() && c.check_requested && c.restarting());
         assert!(matches!(c.status((0, 0)), Status::Ready { .. }));
@@ -604,7 +637,7 @@ mod tests {
         assert!(matches!(c.restart, Restart::Done(Ok(()))) && matches!(c.phase, Phase::Staged));
         // Installed at quit: nothing staged later replaces it.
         c.phase = Phase::Applied;
-        assert!(!c.adopt(StagedUpdate { staged: platform::Staged::dummy(), sha256: "d".repeat(64), version: "0.0.0-dev-46".into(), channel: "dev".into() }));
+        assert!(!c.adopt(StagedUpdate { staged: platform::Staged::dummy(), sha256: "d".repeat(64), version: "0.0.0-dev-46".into(), sequence: 2, channel: "dev".into() }));
     }
 
     /// A switch confirmed, then gone back on: a dev build staged stable's release, and the setting
@@ -613,7 +646,7 @@ mod tests {
     /// dev update staged before a switch to stable that isn't confirmed yet stays.
     #[test]
     fn a_switch_gone_back_on_is_not_installed() {
-        let update = |version: &str, sha: char, channel: &str| StagedUpdate { staged: platform::Staged::dummy(), sha256: sha.to_string().repeat(64), version: version.into(), channel: channel.into() };
+        let update = |version: &str, sha: char, channel: &str| StagedUpdate { staged: platform::Staged::dummy(), sha256: sha.to_string().repeat(64), version: version.into(), sequence: 1, channel: channel.into() };
         let mut c = core(Phase::Staged);
         c.staged = Some(update("0.0.0-dev-45", 'b', "dev"));
         assert!(c.drop_abandoned_switch("stable", "dev").is_none() && c.staged.is_some());
@@ -641,7 +674,7 @@ mod tests {
     /// the status is up to date. A quit that already installed it isn't undone.
     #[test]
     fn a_release_rolled_back_is_not_installed() {
-        let pulled = StagedUpdate { staged: platform::Staged::dummy(), sha256: "c".repeat(64), version: "0.0.0-dev-46".into(), channel: "dev".into() };
+        let pulled = StagedUpdate { staged: platform::Staged::dummy(), sha256: "c".repeat(64), version: "0.0.0-dev-46".into(), sequence: 1, channel: "dev".into() };
         let rolled_back = || protocol::decide(&app(), "desktop", "dev", &manifest("dev", "0.0.0-dev-45", 'b'), &install("0.0.0-dev-45", "dev"));
         // As `check` goes, then `run`.
         let check = |c: &mut Core| {
@@ -672,5 +705,21 @@ mod tests {
         c.staged = Some(pulled);
         assert!(c.quit(true).is_some());
         assert!(c.drop_rolled_back(&rolled_back()).is_none());
+    }
+
+    /// A version the service withdraws is refused, and dropped from what's staged, so a quit
+    /// never installs it whatever its signature says.
+    #[test]
+    fn a_revoked_release_is_not_installed() {
+        let mut raw: serde_json::Value = serde_json::from_str(&manifest("dev", "0.0.0-dev-46", 'c')).unwrap();
+        raw["release"]["revoked_versions"] = serde_json::json!(["0.0.0-dev-46"]);
+        let revoked = raw.to_string();
+        let decision = protocol::decide(&app(), "desktop", "dev", &revoked, &install("0.0.0-dev-45", "dev"));
+        assert!(matches!(decision, Decision::None { reason: "revoked" }));
+
+        let mut c = core(Phase::Staged);
+        c.staged = Some(StagedUpdate { staged: platform::Staged::dummy(), sha256: "c".repeat(64), version: "0.0.0-dev-46".into(), sequence: 1, channel: "dev".into() });
+        assert!(c.drop_rolled_back(&decision).is_some());
+        assert!(c.quit(true).is_none());
     }
 }

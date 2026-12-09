@@ -50,16 +50,32 @@ if [ -n "$APP" ]; then
   # Cloudflare Workers Assets, which serves the site, refuses a file over 25 MiB.
   big=$(find "$OUT/app" -type f -size +26214400c)
   [ -z "$big" ] || { echo "over the 25 MiB a file may have: $big" >&2; exit 1; }
+  app_path="/${OUT#dist/}/app"
+fi
+
+# Every page the host serves carries a CSP that allows nothing but this build's own files
+# ('wasm-unsafe-eval' is WebAssembly compile, not JS eval) and may not be framed. The app needs
+# WebAssembly compilation and plays embedded clips from blob: object URLs; the pages don't. The
+# host applies matching paths in sorted order and joins a header set twice, so the app's block
+# unsets the pages' policy before setting its own (a second policy would enforce both).
+site_path="/${OUT#dist/}"
+{
+  printf '%s/*\n  Content-Security-Policy: %s\n' "$site_path" "default-src 'self'; script-src 'self'; worker-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+  if [ -n "$APP" ]; then
+    printf '%s/*\n  ! Content-Security-Policy\n  Content-Security-Policy: %s\n' "$app_path" "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https://anoma.ly; frame-ancestors 'none'"
+  fi
+} > "$OUT/_headers"
+
+if [ -n "$APP" ]; then
   # The page and its service worker are asked of the server each time (deploy.yml puts this file
   # at the root of what's served): a worker the browser kept for hours would bring each new build
   # that much later. The rest of the build's files carry their SHA-256 in the worker, which checks
   # what it fetches.
-  app_path="/${OUT#dist/}/app"
   {
     for path in / /index.html /sw.js; do
       printf '%s%s\n  Cache-Control: no-cache\n' "$app_path" "$path"
     done
-  } > "$OUT/_headers"
+  } >> "$OUT/_headers"
 fi
 
 {
@@ -70,3 +86,5 @@ fi
   echo "  <url><loc>$SITE_URL/privacy/</loc></url>"
   echo '</urlset>'
 } > "$OUT/sitemap.xml"
+
+grep -q "frame-ancestors 'none'" "$OUT/_headers" || { echo "no CSP in $OUT/_headers" >&2; exit 1; }

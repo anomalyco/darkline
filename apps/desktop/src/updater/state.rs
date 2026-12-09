@@ -4,6 +4,7 @@
 
 use super::platform;
 use super::protocol::{self, Decision, Target};
+use std::collections::BTreeMap;
 
 /// Why this copy never checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +78,8 @@ pub(super) struct StagedUpdate {
     pub(super) staged: platform::Staged,
     pub(super) sha256: String,
     pub(super) version: String,
+    /// The manifest `sequence` it came from: staging it sets this install's floor.
+    pub(super) sequence: u64,
     /// The channel checked when it was staged.
     pub(super) channel: String,
 }
@@ -117,15 +120,24 @@ pub(super) struct Core {
     /// worker wakes.
     pub(super) check_requested: bool,
     pub(super) stop: bool,
+    /// Each channel's highest manifest `sequence` this install has taken; a manifest under its
+    /// channel's floor is a rollback. Channels count independently (`dev` runs ahead of `stable`).
+    pub(super) floors: BTreeMap<String, u64>,
 }
 
 impl Core {
-    pub(super) fn new(phase: Phase) -> Core {
-        Core { phase, staged: None, last_channel: None, checked: false, restart: Restart::Idle, install_requested: false, check_requested: false, stop: false }
+    /// State that starts with the floors a previous launch persisted.
+    pub(super) fn with_floors(phase: Phase, floors: BTreeMap<String, u64>) -> Core {
+        Core { phase, staged: None, last_channel: None, checked: false, restart: Restart::Idle, install_requested: false, check_requested: false, stop: false, floors }
     }
 
     pub(super) fn restarting(&self) -> bool {
         matches!(self.restart, Restart::Requested)
+    }
+
+    /// The floor the channel being checked may not go under.
+    pub(super) fn floor(&self, channel: &str) -> Option<u64> {
+        self.floors.get(channel).copied()
     }
 
     pub(super) fn status(&self, progress: (u64, u64)) -> Status {
@@ -249,11 +261,11 @@ impl Core {
     }
 
     /// A check found the channel's current release is the running build again (a bad release
-    /// pulled): the staged update is dropped, so neither a quit nor Restart to update installs it.
-    /// One a quit already installed stays (the quit holds the lock until it's done). Returned, to
-    /// be removed.
+    /// pulled) or a version the service withdrew: the staged update is dropped, so neither a quit
+    /// nor Restart to update installs it. One a quit already installed stays (the quit holds the
+    /// lock until it's done). Returned, to be removed.
     pub(super) fn drop_rolled_back(&mut self, decision: &Decision) -> Option<StagedUpdate> {
-        if matches!(self.phase, Phase::Applied | Phase::Off(_)) || !matches!(decision, Decision::None { reason: "up_to_date" }) {
+        if matches!(self.phase, Phase::Applied | Phase::Off(_)) || !matches!(decision, Decision::None { reason: "up_to_date" | "revoked" }) {
             return None;
         }
         self.staged.take()
@@ -271,6 +283,9 @@ impl Core {
         if matches!(self.phase, Phase::Applied | Phase::Off(_)) {
             return false;
         }
+        // Taking a release raises its channel's floor: a later manifest below it is a rollback.
+        let floor = self.floors.entry(update.channel.clone()).or_default();
+        *floor = (*floor).max(update.sequence);
         self.staged = Some(update);
         true
     }
@@ -360,4 +375,60 @@ pub(super) fn plan(decision: Decision, staged: Option<&StagedUpdate>, channel: &
 /// the running build again drops it first (`Core::drop_rolled_back`).
 pub(super) fn replaces_staged(decision: &Decision, staged_sha256: &str) -> bool {
     matches!(decision, Decision::Install { reason: protocol::Reason::Update | protocol::Reason::Required, target, .. } if target.sha256 != staged_sha256)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn staged(version: &str, sequence: u64, channel: &str) -> StagedUpdate {
+        StagedUpdate { staged: platform::Staged::dummy(), sha256: "a".repeat(64), version: version.into(), sequence, channel: channel.into() }
+    }
+
+    fn manifest(channel: &str, version: &str, sequence: u64) -> String {
+        serde_json::json!({
+            "schema": 1, "app": "app", "artifact": "desktop", "channel": channel, "sequence": sequence,
+            "published_at": "2026-12-04T00:00:00Z",
+            "release": {
+                "version": version, "rollout_percent": 100, "distributions": [{ "kind": "direct" }],
+                "targets": { "linux-x64": { "url": "/release/app/files/a/app.zip", "sha256": "a".repeat(64), "size": 1 } }
+            }
+        })
+        .to_string()
+    }
+
+    /// T10-F1: floors are per channel, so a dev build at 50 can still switch to stable at 10.
+    /// A later dev 49 is under dev's own floor and stays a rollback, never downloaded.
+    #[test]
+    fn sequence_floors_are_per_channel_and_only_rise() {
+        let mut c = Core::with_floors(Phase::Idle, BTreeMap::new());
+        assert_eq!(c.floor("dev"), None);
+        assert!(c.adopt(staged("0.0.0-dev-50", 50, "dev")));
+        assert_eq!(c.floor("dev"), Some(50));
+        assert_eq!(c.floor("stable"), None);
+
+        let install = |home: &str, checked: &str, version: &str| protocol::Install {
+            version: version.into(), target: "linux-x64".into(), distribution: "direct".into(),
+            rollout_bucket: 0, sha256: None, channel: Some(home.into()),
+            highest_sequence: c.floor(checked),
+        };
+
+        // stable counts from zero: its sequence 10 is a switch a dev build may take.
+        let stable = manifest("stable", "0.1.0", 10);
+        assert!(matches!(
+            protocol::decide("app", "desktop", "stable", &stable, &install("dev", "stable", "0.0.0-dev-50")),
+            Decision::Install { reason: protocol::Reason::Switch, .. }
+        ));
+
+        // dev 49 is below dev's floor: a rollback, never downloaded.
+        let dev = manifest("dev", "0.0.0-dev-49", 49);
+        assert!(matches!(
+            protocol::decide("app", "desktop", "dev", &dev, &install("dev", "dev", "0.0.0-dev-50")),
+            Decision::None { reason: "rollback" }
+        ));
+
+        // The floor never falls.
+        assert!(c.adopt(staged("0.0.0-dev-49", 49, "dev")));
+        assert_eq!(c.floor("dev"), Some(50));
+    }
 }

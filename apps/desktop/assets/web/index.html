@@ -88,7 +88,8 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-
   </div>
 </div>
 <!-- Two modules, so neither one failing stops the other: the loading screen, and the installed
-     app's service worker and launch queue. -->
+     app's service worker and launch queue. Both are files of their own: the site serves the app
+     under a CSP whose script-src is 'self', which an inline module would not survive. -->
 <script type="module" src="./pwa.js"></script>
-<script type="module">import "./boot.js";</script>
+<script type="module" src="./boot.js"></script>
 </html>
