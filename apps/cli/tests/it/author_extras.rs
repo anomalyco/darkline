@@ -340,3 +340,279 @@ fn mcp_replaces_an_image_and_sets_invisible_text_in_a_layer() {
     let text = json_lines(&["text", s(&shown)])[0]["text"].as_str().unwrap().to_string();
     assert!(text.contains("Layer notes"), "{text}");
 }
+
+/// Every image XObject the pages' resource dictionaries name, drawn or not (`images
+/// --no-placements`), as the dead ones show there.
+fn resource_images(path: &Path) -> Vec<Value> {
+    json(&["images", s(path), "--no-placements"])["images"].as_array().cloned().unwrap_or_default()
+}
+
+/// The stored size of each of `images`, in the order listed.
+fn encoded(images: &[Value]) -> Vec<u64> {
+    images.iter().filter_map(|i| i["encoded_bytes"].as_u64()).collect()
+}
+
+/// A page that draws its images: replacing or removing one leaves the other one's pixels, and
+/// the file's size says which ones it still holds. In place an unsigned document is rewritten,
+/// not appended to a body that would keep the old image.
+#[test]
+fn replacing_or_removing_an_image_leaves_its_pixels_out_of_the_file() {
+    let d = tmp("author-extras-image-gc");
+    let base = d.join("base.pdf");
+    ok(&["create", "-o", s(&base), "--pages", "1", "--size", "300x300"]);
+    let big = d.join("big.jpg");
+    std::fs::write(&big, jpeg_data(300, 95, &grain(300, 31))).unwrap();
+    let tiny = d.join("tiny.jpg");
+    std::fs::write(&tiny, jpeg_data(48, 75, &grain(48, 32))).unwrap();
+    let (big_len, tiny_len) = (std::fs::metadata(&big).unwrap().len(), std::fs::metadata(&tiny).unwrap().len());
+    assert!(big_len > tiny_len * 8, "the fixture is too alike ({big_len} and {tiny_len} bytes)");
+
+    let drawn = d.join("drawn.pdf");
+    json(&["add-image", s(&base), "-p", "1", "--image", s(&big), "--box", "20,20,280,280", "--locked", "-o", s(&drawn)]);
+    assert_eq!(resource_images(&drawn).len(), 1);
+
+    let replaced = d.join("replaced.pdf");
+    json(&["edit-image", s(&drawn), "-p", "1", "-i", "1", "--replace", s(&tiny), "-o", s(&replaced)]);
+    let got = resource_images(&replaced);
+    assert_eq!(got.len(), 1, "the old image's XObject is still in the page: {got:?}");
+    assert_eq!(encoded(&got), [tiny_len], "the new image isn't the only one in the page");
+    assert!(std::fs::metadata(&replaced).unwrap().len() < big_len + tiny_len, "the written file still holds the old image");
+    let shot = d.join("replaced.png");
+    json(&["render", s(&replaced), "-p", "1", "--dpi", "30", "-o", s(&shot)]);
+    assert!(ink(&shot).0 > 500, "the replacement isn't drawn");
+
+    let inplace = d.join("inplace.pdf");
+    std::fs::copy(&drawn, &inplace).unwrap();
+    let rep = json(&["edit-image", s(&inplace), "-p", "1", "-i", "1", "--replace", s(&tiny), "--in-place"]);
+    assert_eq!(rep["outputs"][0]["mode"], "rewrite", "in place: {rep}");
+    assert_eq!(resource_images(&inplace).len(), 1, "in place: the old image's XObject is still there");
+    assert!(std::fs::metadata(&inplace).unwrap().len() < big_len + tiny_len, "in place: the old image is still in the file");
+
+    let removed = d.join("removed.pdf");
+    json(&["edit-image", s(&drawn), "-p", "1", "-i", "1", "--remove", "-o", s(&removed)]);
+    assert!(resource_images(&removed).is_empty(), "the removed image's XObject is still in the page");
+    assert!(std::fs::metadata(&removed).unwrap().len() < 4096, "the removed image's bytes are still in the file");
+
+    let rinplace = d.join("rinplace.pdf");
+    std::fs::copy(&drawn, &rinplace).unwrap();
+    let rep = json(&["edit-image", s(&rinplace), "-p", "1", "-i", "1", "--remove", "--in-place"]);
+    assert_eq!(rep["outputs"][0]["mode"], "rewrite", "in place: {rep}");
+    assert!(resource_images(&rinplace).is_empty(), "in place: the removed image's XObject is still there");
+    assert!(std::fs::metadata(&rinplace).unwrap().len() < 4096, "in place: the removed image's bytes are still in the file");
+}
+
+/// Two pages sharing one resource dictionary: replacing or removing page 1's image leaves page
+/// 2's alone (and does not name the new image in page 2's resources).
+#[test]
+fn a_shared_image_is_kept_for_the_other_page() {
+    let d = tmp("author-extras-shared-image");
+    let big = jpeg_data(300, 95, &grain(300, 41));
+    let tiny = jpeg_data(48, 75, &grain(48, 42));
+    let shared = d.join("shared.pdf");
+    std::fs::write(
+        &shared,
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 8 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources 8 0 R >>".to_vec(),
+            stream_obj("", b"q 100 0 0 100 20 20 cm /Im Do Q"),
+            stream_obj("", b"q 100 0 0 100 180 20 cm /Im Do Q"),
+            jpeg_image(300, 95, &grain(300, 41)),
+            b"<< /XObject << /Im 7 0 R >> >>".to_vec(),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(resource_images(&shared).len(), 1);
+
+    let tiny_file = d.join("tiny.jpg");
+    std::fs::write(&tiny_file, &tiny).unwrap();
+    let replaced = d.join("replaced.pdf");
+    json(&["edit-image", s(&shared), "-p", "1", "-i", "1", "--replace", s(&tiny_file), "-o", s(&replaced)]);
+    let got = resource_images(&replaced);
+    assert_eq!(got.len(), 2, "page 1's replacement is not its own, or page 2's image went: {got:?}");
+    let on = |p: u64| got.iter().find(|i| i["pages"] == serde_json::json!([p])).cloned().unwrap_or_default();
+    assert_eq!(on(1)["encoded_bytes"].as_u64(), Some(tiny.len() as u64), "page 1 isn't drawn with the new image: {got:?}");
+    assert_eq!(on(2)["encoded_bytes"].as_u64(), Some(big.len() as u64), "page 2 lost its image: {got:?}");
+    let shot = d.join("replaced-p2.png");
+    json(&["render", s(&replaced), "-p", "2", "--dpi", "20", "-o", s(&shot)]);
+    assert!(ink(&shot).0 > 100, "page 2's image no longer draws");
+
+    let removed = d.join("removed.pdf");
+    json(&["edit-image", s(&shared), "-p", "1", "-i", "1", "--remove", "-o", s(&removed)]);
+    let got = resource_images(&removed);
+    assert_eq!(got.len(), 1, "page 2's image went with page 1's: {got:?}");
+    assert_eq!(got[0]["pages"], serde_json::json!([2]));
+    assert_eq!(encoded(&got), [big.len() as u64]);
+    let shot = d.join("removed-p2.png");
+    json(&["render", s(&removed), "-p", "2", "--dpi", "20", "-o", s(&shot)]);
+    assert!(ink(&shot).0 > 100, "page 2's image no longer draws");
+}
+
+/// An image drawn inside a form: replacing or removing it changes the page's copy of the form
+/// (the shared one stays), and the old image's name goes with it.
+#[test]
+fn an_image_inside_a_form_is_replaced_or_removed_with_its_name() {
+    let d = tmp("author-extras-form-image");
+    let tiny = jpeg_data(48, 75, &grain(48, 52));
+    let form = d.join("form.pdf");
+    std::fs::write(
+        &form,
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm1 6 0 R >> >> >>".to_vec(),
+            stream_obj("", b"q 1 0 0 1 0 0 cm /Fm1 Do Q"),
+            jpeg_image(300, 95, &grain(300, 51)),
+            stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /Im1 5 0 R >> >>", b"q 200 0 0 200 20 20 cm /Im1 Do Q"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(resource_images(&form).len(), 1);
+
+    let tiny_file = d.join("tiny.jpg");
+    std::fs::write(&tiny_file, &tiny).unwrap();
+    let replaced = d.join("replaced.pdf");
+    json(&["edit-image", s(&form), "-p", "1", "-i", "1", "--replace", s(&tiny_file), "-o", s(&replaced)]);
+    let got = resource_images(&replaced);
+    assert_eq!(got.len(), 1, "the form's old image is still named: {got:?}");
+    assert_eq!(encoded(&got), [tiny.len() as u64]);
+    let shot = d.join("replaced.png");
+    json(&["render", s(&replaced), "-p", "1", "--dpi", "20", "-o", s(&shot)]);
+    assert!(ink(&shot).0 > 200, "the replacement isn't drawn through the form");
+
+    let removed = d.join("removed.pdf");
+    json(&["edit-image", s(&form), "-p", "1", "-i", "1", "--remove", "-o", s(&removed)]);
+    assert!(resource_images(&removed).is_empty(), "the form's removed image is still named");
+    let shot = d.join("removed.png");
+    json(&["render", s(&removed), "-p", "1", "--dpi", "20", "-o", s(&shot)]);
+    assert_eq!(ink(&shot).0, 0, "the form still draws its removed image");
+
+    // Compressing keeps what the form draws, and drops what the page no longer names.
+    let packed = d.join("packed.pdf");
+    json(&["compress", s(&form), "-o", s(&packed)]);
+    assert_eq!(resource_images(&packed).len(), 1, "compressing lost the form's image");
+}
+
+/// Every image XObject stream in a written PDF, as `lopdf` reads them (a page's, a form's and an
+/// annotation's alike), by their raw bytes.
+fn image_streams(path: &Path) -> Vec<Vec<u8>> {
+    let doc = lopdf::Document::load(path).unwrap();
+    doc.objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| s.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()) == Some(b"Image".as_slice()))
+        .map(|s| s.content.clone())
+        .collect()
+}
+
+/// Whether `streams` holds these bytes.
+fn holds(streams: &[Vec<u8>], bytes: &[u8]) -> bool {
+    streams.iter().any(|s| s == bytes)
+}
+
+/// An appearance image belongs to its annotation, not to the page's XObjects. Its `/AP /N` may be
+/// a Form XObject drawing an image or the image XObject itself (a picture button or a poster
+/// stream): neither may stop the page's orphaned XObject from being dropped, and compressing or
+/// replacing the page's own image must keep both.
+#[test]
+fn an_appearance_image_survives_the_page_image_going() {
+    let d = tmp("author-extras-appearance-image");
+    let big = jpeg_data(300, 95, &grain(300, 61));
+    let orphan = jpeg_data(300, 95, &grain(300, 62));
+    let ap = jpeg_data(48, 75, &grain(48, 63));
+    let direct = jpeg_data(48, 75, &grain(48, 65));
+    let ap_pdf = d.join("ap.pdf");
+    std::fs::write(
+        &ap_pdf,
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R /Orphan 6 0 R >> >> /Annots [7 0 R 11 0 R] >>".to_vec(),
+            stream_obj("", b"q 200 0 0 200 20 20 cm /Im1 Do Q"),
+            jpeg_image(300, 95, &grain(300, 61)),
+            jpeg_image(300, 95, &grain(300, 62)),
+            b"<< /Type /Annot /Subtype /Square /Rect [20 20 220 220] /AP << /N 8 0 R >> >>".to_vec(),
+            stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /ApIm 9 0 R >> >>", b"q 200 0 0 200 20 20 cm /ApIm Do Q"),
+            jpeg_image(48, 75, &grain(48, 63)),
+            jpeg_image(48, 75, &grain(48, 65)),
+            b"<< /Type /Annot /Subtype /Stamp /Rect [220 220 280 280] /AP << /N 10 0 R >> >>".to_vec(),
+        ]),
+    )
+    .unwrap();
+    let before = std::fs::metadata(&ap_pdf).unwrap().len();
+    assert_eq!(resource_images(&ap_pdf).len(), 3, "the fixture doesn't name the drawn, orphaned and form appearance images");
+    let all = image_streams(&ap_pdf);
+    assert_eq!(all.len(), 4, "the fixture doesn't hold the drawn, orphaned, form appearance and image appearance streams");
+
+    let packed = d.join("packed.pdf");
+    json(&["compress", s(&ap_pdf), "-o", s(&packed)]);
+    let got = resource_images(&packed);
+    assert_eq!(got.len(), 2, "compressing dropped an appearance image or kept the orphan: {got:?}");
+    assert!(encoded(&got).contains(&(big.len() as u64)) && encoded(&got).contains(&(ap.len() as u64)), "wrong images kept: {got:?}");
+    let streams = image_streams(&packed);
+    assert!(holds(&streams, &big) && holds(&streams, &ap) && holds(&streams, &direct), "an appearance image went: {streams:?}");
+    assert!(!holds(&streams, &orphan), "the orphan's pixels are still in the file");
+    assert!(std::fs::metadata(&packed).unwrap().len() < before - orphan.len() as u64 / 2, "the orphan's pixels are still in the file");
+
+    let shot = d.join("packed.png");
+    json(&["render", s(&packed), "-p", "1", "--dpi", "20", "-o", s(&shot)]);
+    assert!(ink(&shot).0 > 200, "the page's images no longer draw after compressing");
+
+    let tiny = jpeg_data(48, 70, &grain(48, 64));
+    let tiny_file = d.join("tiny.jpg");
+    std::fs::write(&tiny_file, &tiny).unwrap();
+    let replaced = d.join("replaced.pdf");
+    json(&["edit-image", s(&ap_pdf), "-p", "1", "-i", "1", "--replace", s(&tiny_file), "-o", s(&replaced)]);
+    let got = resource_images(&replaced);
+    assert_eq!(got.len(), 2, "an appearance image didn't survive the replacement: {got:?}");
+    assert!(encoded(&got).contains(&(tiny.len() as u64)) && encoded(&got).contains(&(ap.len() as u64)), "wrong images kept: {got:?}");
+    let streams = image_streams(&replaced);
+    assert!(holds(&streams, &tiny) && holds(&streams, &ap) && holds(&streams, &direct), "an appearance image went: {streams:?}");
+    assert!(!holds(&streams, &big) && !holds(&streams, &orphan), "the replaced image or the orphan is still in the file");
+    let shot = d.join("replaced.png");
+    json(&["render", s(&replaced), "-p", "1", "--dpi", "20", "-o", s(&shot)]);
+    assert!(ink(&shot).0 > 200, "the page no longer draws after the replacement");
+
+    let removed = d.join("removed.pdf");
+    json(&["edit-image", s(&ap_pdf), "-p", "1", "-i", "1", "--remove", "-o", s(&removed)]);
+    let got = resource_images(&removed);
+    assert_eq!(encoded(&got), [ap.len() as u64], "an appearance image didn't survive the removal: {got:?}");
+    let streams = image_streams(&removed);
+    assert!(holds(&streams, &ap) && holds(&streams, &direct), "an appearance image went: {streams:?}");
+    assert!(!holds(&streams, &big) && !holds(&streams, &orphan), "the removed image or the orphan is still in the file");
+    let shot = d.join("removed.png");
+    json(&["render", s(&removed), "-p", "1", "--dpi", "20", "-o", s(&shot)]);
+    assert!(ink(&shot).0 > 100, "the appearance image no longer draws");
+}
+
+/// The agent tools' `content replace_image` and `content delete_image` leave the old image's
+/// XObject out of the page too.
+#[test]
+fn mcp_replacing_or_deleting_an_image_drops_the_old_one() {
+    let d = tmp("author-extras-mcp-image-gc");
+    let base = d.join("base.pdf");
+    ok(&["create", "-o", s(&base), "--pages", "1", "--size", "300x300"]);
+    let big = d.join("big.jpg");
+    std::fs::write(&big, jpeg_data(300, 95, &grain(300, 71))).unwrap();
+    let tiny = jpeg_data(48, 75, &grain(48, 72));
+    let tiny_file = d.join("tiny.jpg");
+    std::fs::write(&tiny_file, &tiny).unwrap();
+    let big_len = std::fs::metadata(&big).unwrap().len();
+
+    let drawn = d.join("drawn.pdf");
+    mcp_call(&d, "content", serde_json::json!({"file": s(&base), "op": "add_image", "page": 1, "output": s(&drawn), "path": s(&big), "rect": [20, 20, 280, 280], "locked": true}));
+    assert_eq!(resource_images(&drawn).len(), 1);
+
+    let replaced = d.join("replaced.pdf");
+    mcp_call(&d, "content", serde_json::json!({"file": s(&drawn), "op": "replace_image", "page": 1, "index": 0, "output": s(&replaced), "path": s(&tiny_file)}));
+    let got = resource_images(&replaced);
+    assert_eq!(got.len(), 1, "the old image's XObject is still in the page: {got:?}");
+    assert_eq!(encoded(&got), [tiny.len() as u64]);
+    assert!(std::fs::metadata(&replaced).unwrap().len() < big_len + tiny.len() as u64, "the old image is still in the file");
+
+    let removed = d.join("removed.pdf");
+    mcp_call(&d, "content", serde_json::json!({"file": s(&drawn), "op": "delete_image", "page": 1, "index": 0, "output": s(&removed)}));
+    assert!(resource_images(&removed).is_empty(), "the deleted image's XObject is still in the page");
+    assert!(std::fs::metadata(&removed).unwrap().len() < 4096, "the deleted image's bytes are still in the file");
+}

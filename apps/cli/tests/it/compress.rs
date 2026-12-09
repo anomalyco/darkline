@@ -197,3 +197,44 @@ fn a_target_size_is_met_or_said_not_to_be() {
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     assert_eq!(reply["result"]["structuredContent"]["details"]["target_met"], false, "{reply}");
 }
+
+/// Every image XObject the pages' resource dictionaries name, drawn or not.
+fn resource_images(f: &Path) -> Vec<Value> {
+    json(&["images", s(f), "--no-placements"])["images"].as_array().cloned().unwrap_or_default()
+}
+
+/// An image XObject a page's resources name but its content no longer draws is dropped at every
+/// level, before any re-encoding: the rewrite collects its object.
+#[test]
+fn an_orphaned_image_xobject_is_dropped_at_every_level() {
+    let d = tmp("compress-orphan-image");
+    let drawn = jpeg_data(300, 95, &grain(300, 81));
+    let orphan = jpeg_data(300, 95, &grain(300, 82));
+    let f = d.join("orphan.pdf");
+    std::fs::write(
+        &f,
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /A 5 0 R /Dead 6 0 R >> >> >>".to_vec(),
+            stream_obj("", b"q 200 0 0 200 20 20 cm /A Do Q"),
+            jpeg_image(300, 95, &grain(300, 81)),
+            jpeg_image(300, 95, &grain(300, 82)),
+        ]),
+    )
+    .unwrap();
+    let before = std::fs::metadata(&f).unwrap().len();
+    for (level, flags) in [
+        ("lossless", &[][..]),
+        ("balanced", &["--images", "--max-dpi", "150", "--quality", "75"][..]),
+        ("smallest", &["--images", "--max-dpi", "72", "--quality", "60"][..]),
+        ("custom", &["--images", "--max-dpi", "100", "--quality", "80"][..]),
+    ] {
+        let out = d.join(format!("{level}.pdf"));
+        compress(&f, &out, flags);
+        let got = resource_images(&out);
+        assert_eq!(got.len(), 1, "{level}: the orphaned image is still named: {got:?}");
+        assert!(got[0]["encoded_bytes"].as_u64().is_some_and(|n| n <= drawn.len() as u64), "{level}: wrong image kept");
+        assert!(std::fs::metadata(&out).unwrap().len() < before - orphan.len() as u64 / 2, "{level}: the orphan's pixels are still in the file");
+    }
+}

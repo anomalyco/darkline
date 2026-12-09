@@ -144,6 +144,57 @@ pub fn signed_fixture(dir: &Path) -> PathBuf {
     p
 }
 
+/// A PDF made of these objects in order (1-based), written by the test itself rather than by
+/// the writer it checks.
+pub fn pdf_bytes(objs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// A stream object: `dict` without its `<< >>`, its `/Length` filled in.
+pub fn stream_obj(dict: &str, data: &[u8]) -> Vec<u8> {
+    [format!("<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat()
+}
+
+/// `px` (a `side` x `side` RGB image) as JPEG bytes.
+pub fn jpeg_data(side: u32, quality: u8, px: &[u8]) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, quality).encode(px, side as u16, side as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+    jpeg
+}
+
+/// A JPEG image XObject of `px`, as it sits in a page's resources.
+pub fn jpeg_image(side: u32, quality: u8, px: &[u8]) -> Vec<u8> {
+    let jpeg = jpeg_data(side, quality, px);
+    stream_obj(&format!("/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"), &jpeg)
+}
+
+/// `side` x `side` RGB pixels with a fixed pseudo-random grain of their own `seed`; a high
+/// quality JPEG of them weighs enough for the old and new pixels to show in a file's size.
+pub fn grain(side: u32, seed: u32) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    (0..side * side)
+        .flat_map(|i| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = state >> 24 & 63;
+            [(i % side * 180 / side + n) as u8, (i / side * 180 / side + n) as u8, (100 + n) as u8]
+        })
+        .collect()
+}
+
 /// A password in a file of this user's only, as --password-file takes it.
 pub fn password_file(dir: &std::path::Path, pw: &str) -> String {
     let p = dir.join(format!("pw-{pw}"));

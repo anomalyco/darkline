@@ -48,6 +48,10 @@ pub struct State {
     /// replaced is gone from the file, but a signed document's appended to (its signatures kept,
     /// the text replaced recoverable, as the save report warns).
     pub text_changed: bool,
+    /// An image was replaced or removed (`Op::ReplacePageImage`, `Op::RemovePageImage`,
+    /// `Op::RemoveImage`): saved by rewriting like page text, so the old image's bytes are gone
+    /// from the file; a signed document is appended to instead, as its signatures stay valid.
+    pub images_changed: bool,
 }
 
 /// Cloning is cheap: sources are shared, the overlay holds only what changed.
@@ -652,11 +656,14 @@ impl EditDoc {
 
     // ---- Saving ----
 
-    /// An appended update's warning, after page text edits: the text they replaced is still in the
-    /// file, where anyone can recover it.
+    /// An appended update's warning, after page text edits or an image replacement: what they
+    /// replaced is still in the file, where anyone can recover it.
     fn warn_appended(&self, report: &mut SaveReport) {
         if self.st.text_changed {
             report.warnings.push("the page text replaced is still in the file (appended to, not rewritten): anyone can recover it".into());
+        }
+        if self.st.images_changed {
+            report.warnings.push("the image replaced or removed is still in the file (appended to, not rewritten): anyone can recover it".into());
         }
     }
 
@@ -697,6 +704,13 @@ impl EditDoc {
                 (true, "the document is signed: appending keeps the signatures valid (the page text replaced stays in the file)".into())
             } else {
                 (false, "page text changed: written whole, so the text replaced is gone from the file".into())
+            };
+        }
+        if self.st.images_changed {
+            return if signed {
+                (true, "the document is signed: appending keeps the signatures valid (the image replaced or removed stays in the file)".into())
+            } else {
+                (false, "an image was replaced or removed: written whole, so the old image is gone from the file".into())
             };
         }
         if o.new_file && !signed {

@@ -920,3 +920,28 @@ fn a_ccitt_scan_is_re_encoded_as_jbig2_whichever_sample_it_calls_black() {
     // Were BlackIs1 drawn as the default is, losing it would go unseen here.
     assert_ne!(drawn[0], drawn[2], "BlackIs1 draws as the default does");
 }
+
+/// An image XObject a page's resources name but its content no longer draws is dropped at every
+/// level, before any re-encoding, and the copy is smaller for it.
+#[test]
+fn an_orphaned_image_xobject_is_dropped_at_every_level() {
+    let drawn = jpeg(&grain(240), 240, 92);
+    let orphan = jpeg(&grain(241), 241, 92);
+    let original = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /A 5 0 R /Dead 6 0 R >> >> >>".to_vec(),
+        stream("", b"q 200 0 0 200 20 20 cm /A Do Q"),
+        image(240, "DeviceRGB", "/Filter /DCTDecode", &drawn),
+        image(241, "DeviceRGB", "/Filter /DCTDecode", &orphan),
+    ]);
+    let before = original.len();
+    let doc = open(original, None);
+    for level in [Level::Lossless, Level::Balanced, Level::Smallest, Level::Custom { max_dpi: 100.0, quality: 80 }] {
+        let (bytes, _) = compress::reduce_to_bytes(&doc, level, &go()).unwrap();
+        let insp = Inspector::open(Arc::new(Bytes::Owned(bytes.clone())), None).unwrap();
+        let named = insp.image_objects(&[0]);
+        assert_eq!(named.len(), 1, "{level:?}: the orphaned image is still named in the page");
+        assert!(bytes.len() < before - orphan.len() / 2, "{level:?}: the orphan's pixels are still in the file");
+    }
+}

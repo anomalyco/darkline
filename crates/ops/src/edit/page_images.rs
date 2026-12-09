@@ -489,6 +489,15 @@ fn write(streams: &[Stream], d: &mut EditDoc, pid: Ref, mut s: usize, mut ops: V
                     res.set("XObject", Obj::Dict(xo));
                     ops[child].operands = vec![Obj::Name(name)];
                 }
+                // The copy is this page's own: names its content no longer draws (the image just
+                // replaced or removed, or the old form it was drawn through) go with it, so the
+                // rewrite can collect those objects. Shared forms are never changed.
+                if let Some(used) = used_in(d, &ops, &res, None)
+                    && let Some(xo) = d.dget(&res, b"XObject").and_then(|o| o.as_dict().cloned())
+                    && let Some(pruned) = pruned_res(&res, &xo, &used)
+                {
+                    res = pruned;
+                }
                 let mut dict = form.dict.clone();
                 dict.remove(b"DecodeParms");
                 dict.set("Filter", Obj::name(b"FlateDecode"));
@@ -536,6 +545,264 @@ fn walk(d: &EditDoc, page: usize) -> Result<(Ref, Walk<'_>)> {
     };
     w.stream(0, Gs { ctm: Affine::IDENTITY, clips: Vec::new(), need: usize::MAX, tr: 0 }, 0);
     Ok((pid, w))
+}
+
+/// The XObject names a page's content, and what that content draws, reaches. Counted against
+/// the XObject dictionary in force: the page's own, or a form's when it has one.
+struct NameScan<'a> {
+    d: &'a EditDoc,
+    used: HashSet<Vec<u8>>,
+    /// The streams being walked, so a form that draws itself ends.
+    stack: Vec<Ref>,
+    budget: usize,
+    /// False as soon as something can't be read to its end: nothing may be pruned then.
+    complete: bool,
+}
+
+impl NameScan<'_> {
+    fn ops(&mut self, ops: &[Operation], xo: &Dict, root: bool, depth: usize) {
+        if depth > DEPTH {
+            self.complete = false;
+            return;
+        }
+        for op in ops {
+            if self.budget == 0 {
+                self.complete = false;
+                return;
+            }
+            self.budget -= 1;
+            if op.operator != "Do" {
+                continue;
+            }
+            let Some(name) = op.operands.first().and_then(|o| o.as_name()) else { continue };
+            if root {
+                self.used.insert(name.to_vec());
+            }
+            let Some(v) = xo.get(name) else { continue };
+            let resolved = self.d.resolve(v);
+            let Obj::Stream(st) = resolved else { continue };
+            if st.dict.name(b"Subtype") == Some(b"Form") {
+                self.form(&st, v.as_ref(), xo, root, depth);
+            }
+        }
+    }
+
+    /// A form drawn from a resource dictionary: its own `/Resources` replace the inherited ones,
+    /// but a form without one (or without `/XObject` in it) draws the caller's XObjects.
+    fn form(&mut self, st: &StreamObj, r: Option<Ref>, inherited: &Dict, root: bool, depth: usize) {
+        if r.is_some_and(|r| self.stack.contains(&r)) {
+            return;
+        }
+        if let Some(r) = r {
+            self.stack.push(r);
+        }
+        self.stream(st, inherited, root, depth + 1);
+        if r.is_some() {
+            self.stack.pop();
+        }
+    }
+
+    fn stream(&mut self, st: &StreamObj, inherited: &Dict, root: bool, depth: usize) {
+        let Some(bytes) = self.d.stream_decoded(st) else {
+            self.complete = false;
+            return;
+        };
+        let (ops, complete) = parse_complete(&bytes);
+        if !complete {
+            self.complete = false;
+        }
+        let own = self.d.dget(&st.dict, b"Resources").and_then(|o| o.as_dict().cloned());
+        let (xo, root) = match &own {
+            Some(res) => match self.d.dget(res, b"XObject").and_then(|o| o.as_dict().cloned()) {
+                Some(xo) => (xo, false),
+                None => (inherited.clone(), root),
+            },
+            None => (inherited.clone(), root),
+        };
+        self.ops(&ops, &xo, root, depth);
+        if let Some(res) = &own {
+            self.resources(res, &xo, root, depth);
+        }
+    }
+
+    /// A resource dictionary's other content: tiling patterns (drawn with `scn`), Type 3 glyphs
+    /// (drawn with `Tj`) and soft mask groups (drawn with `gs`), each of which paints through
+    /// content streams of its own.
+    fn resources(&mut self, res: &Dict, xo: &Dict, root: bool, depth: usize) {
+        if depth > DEPTH {
+            self.complete = false;
+            return;
+        }
+        if let Some(patterns) = self.d.dget(res, b"Pattern").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in patterns.iter() {
+                let resolved = self.d.resolve(v);
+                let Obj::Stream(st) = resolved else { continue };
+                if st.dict.get(b"PatternType").and_then(|n| n.as_f64()) != Some(1.0) {
+                    continue;
+                }
+                self.form(&st, v.as_ref(), xo, root, depth);
+            }
+        }
+        if let Some(fonts) = self.d.dget(res, b"Font").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in fonts.iter() {
+                let resolved = self.d.resolve(v);
+                let Obj::Dict(fd) = resolved else { continue };
+                if fd.name(b"Subtype") != Some(b"Type3") {
+                    continue;
+                }
+                // A Type 3 font's resources are its own (`/Resources` in the font dictionary, not
+                // the glyph streams), so its glyphs draw its XObjects, or the caller's when it
+                // has none of its own.
+                let own = self.d.dget(&fd, b"Resources").and_then(|o| o.as_dict().cloned());
+                let (font_xo, font_root) = match &own {
+                    Some(res) => match self.d.dget(res, b"XObject").and_then(|o| o.as_dict().cloned()) {
+                        Some(xo) => (xo, false),
+                        None => (xo.clone(), root),
+                    },
+                    None => (xo.clone(), root),
+                };
+                let Some(procs) = self.d.dget(&fd, b"CharProcs").and_then(|o| o.as_dict().cloned()) else { continue };
+                for (_, g) in procs.iter() {
+                    let resolved = self.d.resolve(g);
+                    let Obj::Stream(st) = resolved else { continue };
+                    self.form(&st, g.as_ref(), &font_xo, font_root, depth);
+                }
+                if let Some(res) = &own {
+                    self.resources(res, &font_xo, font_root, depth);
+                }
+            }
+        }
+        if let Some(states) = self.d.dget(res, b"ExtGState").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in states.iter() {
+                let resolved = self.d.resolve(v);
+                let Obj::Dict(gs) = resolved else { continue };
+                let Some(mask) = self.d.dget(&gs, b"SMask").and_then(|o| o.as_dict().cloned()) else { continue };
+                let Some(g) = mask.get(b"G") else { continue };
+                let resolved = self.d.resolve(g);
+                let Obj::Stream(st) = resolved else { continue };
+                self.form(&st, g.as_ref(), xo, root, depth);
+            }
+        }
+    }
+
+    /// One annotation appearance: a form XObject to walk, or an image XObject drawn as it is.
+    /// An image has no content stream — its bytes decoded as operators would fail the walk — and
+    /// the annotation's `/AP` reference keeps its object alive without a name to count.
+    fn appearance(&mut self, st: &StreamObj, r: Option<Ref>, xo: &Dict) {
+        if st.dict.name(b"Subtype") != Some(b"Image") {
+            self.form(st, r, xo, true, 0);
+        }
+    }
+
+    /// Annotation appearance streams: a form XObject drawn as an annotation's `/AP`, which draws
+    /// the page's XObjects too when it has no `/Resources` (or no `/XObject` in it) of its own.
+    fn annots(&mut self, pd: &Dict, xo: &Dict) {
+        let Some(list) = self.d.dget(pd, b"Annots") else { return };
+        let annots: Vec<Obj> = match list {
+            Obj::Array(a) => a,
+            other => vec![other],
+        };
+        for a in annots {
+            let Obj::Dict(ad) = self.d.resolve(&a) else { continue };
+            let Some(ap) = self.d.dget(&ad, b"AP").and_then(|o| o.as_dict().cloned()) else { continue };
+            for key in [b"N".as_slice(), b"R".as_slice(), b"D".as_slice()] {
+                let Some(entry) = ap.get(key) else { continue };
+                let resolved = self.d.resolve(entry);
+                match resolved {
+                    Obj::Stream(st) => self.appearance(&st, entry.as_ref(), xo),
+                    Obj::Dict(states) => {
+                        for (_, v) in states.iter() {
+                            let resolved = self.d.resolve(v);
+                            let Obj::Stream(st) = resolved else { continue };
+                            self.appearance(&st, v.as_ref(), xo);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// The page's content read to its end, or none when a stream doesn't decode or doesn't parse to
+/// its end (nothing may then be dropped).
+fn page_content(d: &EditDoc, pid: Ref) -> Option<Vec<Operation>> {
+    let pd = d.get_dict(pid)?;
+    let parts: Vec<Obj> = match pd.get(b"Contents").map(|c| d.resolve(c)) {
+        Some(Obj::Array(a)) => a,
+        Some(s @ Obj::Stream(_)) => vec![s],
+        _ => vec![],
+    };
+    let mut content = Vec::new();
+    for part in parts {
+        let Obj::Stream(s) = d.resolve(&part) else { continue };
+        content.extend(d.stream_decoded(&s)?);
+        content.push(b'\n');
+    }
+    let (ops, complete) = parse_complete(&content);
+    complete.then_some(ops)
+}
+
+/// The names in `res`'s `/XObject` that `ops`, and everything they draw, reach. `None` when a
+/// stream can't be read to its end: pruning must not run then.
+fn used_in(d: &EditDoc, ops: &[Operation], res: &Dict, pd: Option<&Dict>) -> Option<HashSet<Vec<u8>>> {
+    let xo = d.dget(res, b"XObject").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let mut s = NameScan { d, used: HashSet::new(), stack: Vec::new(), budget: BUDGET, complete: true };
+    s.ops(ops, &xo, true, 0);
+    s.resources(res, &xo, true, 0);
+    if let Some(pd) = pd {
+        s.annots(pd, &xo);
+    }
+    s.complete.then_some(s.used)
+}
+
+/// `res` with the `xo` names not in `used` dropped, or `None` when there was nothing to drop.
+/// The caller owns `res` (a copy), so this changes no shared dictionary.
+fn pruned_res(res: &Dict, xo: &Dict, used: &HashSet<Vec<u8>>) -> Option<Dict> {
+    let mut kept = Dict::new();
+    let mut dropped = false;
+    for (name, v) in xo.iter() {
+        if used.contains(name) {
+            kept.set(name.clone(), v.clone());
+        } else {
+            dropped = true;
+        }
+    }
+    if !dropped {
+        return None;
+    }
+    let mut res = res.clone();
+    if kept.iter().next().is_none() {
+        res.remove(b"XObject");
+    } else {
+        res.set("XObject", Obj::Dict(kept));
+    }
+    Some(res)
+}
+
+/// Drop XObject names from page `pid`'s resources that nothing on it draws (or that a form it
+/// draws no longer draws), so that a rewritten save garbage-collects their objects. Nothing is
+/// dropped when any content stream can't be read to its end. A resource dictionary shared with
+/// another page (or with the page tree) is copied onto this page before it is changed, so the
+/// other page keeps its own.
+pub(crate) fn prune_page_xobjects(d: &mut EditDoc, pid: Ref) {
+    let Some(pd) = d.get_dict(pid) else { return };
+    let Some(res) = d.inherited(pid, b"Resources").map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()) else { return };
+    let Some(xo) = d.dget(&res, b"XObject").and_then(|o| o.as_dict().cloned()) else { return };
+    let Some(ops) = page_content(d, pid) else { return };
+    let Some(used) = used_in(d, &ops, &res, Some(&pd)) else { return };
+    let Some(res) = pruned_res(&res, &xo, &used) else { return };
+    let mut pd = pd;
+    pd.set("Resources", Obj::Dict(res));
+    d.set(pid, Obj::Dict(pd));
+}
+
+/// [`prune_page_xobjects`] on every page, before compressing images: an image whose XObject name
+/// was already orphaned in a page's resources is then dropped by the rewrite, at every level.
+pub(crate) fn prune_all_pages_xobjects(d: &mut EditDoc) {
+    for pid in d.pages() {
+        prune_page_xobjects(d, pid);
+    }
 }
 
 /// The images page `page` (0-based) draws, in drawing order.
@@ -600,8 +867,11 @@ pub fn change(d: &mut EditDoc, page: usize, index: usize, c: Change) -> Result<(
         if let Some(op) = ops.get_mut(at) {
             op.operands = vec![Obj::Name(name.into_bytes())];
         }
-        return write(&streams, d, pid, stream, ops);
+        write(&streams, d, pid, stream, ops)?;
+        prune_page_xobjects(d, pid);
+        return Ok(());
     }
+    let removing = matches!(&c, Change::Remove);
     let unit = w.unit(p);
     let (s, ops) = match c {
         Change::To(r) => {
@@ -642,5 +912,9 @@ pub fn change(d: &mut EditDoc, page: usize, index: usize, c: Change) -> Result<(
         Change::Replace(_) => unreachable!("replaced above"),
     };
     let streams = w.streams;
-    write(&streams, d, pid, s, ops)
+    write(&streams, d, pid, s, ops)?;
+    if removing {
+        prune_page_xobjects(d, pid);
+    }
+    Ok(())
 }

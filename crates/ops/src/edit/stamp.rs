@@ -203,35 +203,20 @@ pub(crate) fn new_stream(d: &mut EditDoc, data: &[u8]) -> Ref {
     d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(data, 6).into()) })))
 }
 
-/// The page's own resource dictionary, made from the inherited one when it has none. Returns
-/// where it lives: the page dictionary itself (`None`) or a shared referenced object.
-fn resources(d: &EditDoc, page: Ref, pd: &mut Dict) -> Option<Ref> {
-    match pd.get(b"Resources").cloned() {
-        Some(Obj::Ref(r)) => Some(r),
-        Some(Obj::Dict(_)) => None,
-        _ => {
-            let inh = d.inherited(page, b"Resources").map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-            pd.set("Resources", Obj::Dict(inh));
-            None
-        }
-    }
-}
-
 /// Add `value` under a fresh name in resource category `cat` (`Font`, `ExtGState`, `XObject`,
 /// `Properties` for optional content) of the page; changed objects go to the overlay. Returns the
 /// name.
+///
+/// The page's resources are copied onto it before the name is added when they are an indirect
+/// object or inherited from the page tree, so a page that shares them with another page (or with
+/// its parent node) never changes that page's resources.
 pub(crate) fn add_resource(d: &mut EditDoc, page: Ref, pd: &mut Dict, cat: &[u8], prefix: &str, value: Ref) -> String {
-    let res_ref = resources(d, page, pd);
-    let mut res = match res_ref {
-        Some(r) => d.get_dict(r).unwrap_or_default(),
-        None => pd.get(b"Resources").and_then(|o| o.as_dict().cloned()).unwrap_or_default(),
+    let mut res = match pd.get(b"Resources").cloned() {
+        Some(r) => d.resolve(&r).as_dict().cloned().unwrap_or_default(),
+        None => d.inherited(page, b"Resources").map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default(),
     };
-    let cat_ref = res.get(cat).and_then(|o| o.as_ref());
-    let mut cd = match cat_ref {
-        Some(r) => d.get_dict(r).unwrap_or_default(),
-        None => res.get(cat).and_then(|o| o.as_dict().cloned()).unwrap_or_default(),
-    };
-    // Already there (a shared resource dictionary another page added it to)?
+    let mut cd = d.dget(&res, cat).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    // Already there (a resource dictionary another page added it to, inherited here)?
     if let Some((k, _)) = cd.iter().find(|(_, v)| v.as_ref() == Some(value)) {
         return String::from_utf8_lossy(k).into_owned();
     }
@@ -244,18 +229,8 @@ pub(crate) fn add_resource(d: &mut EditDoc, page: Ref, pd: &mut Dict, cat: &[u8]
         n += 1;
     };
     cd.set(name.as_bytes(), value);
-    match cat_ref {
-        Some(r) => d.set(r, Obj::Dict(cd)),
-        None => res.set(cat, Obj::Dict(cd)),
-    }
-    match res_ref {
-        Some(r) => {
-            if cat_ref.is_none() {
-                d.set(r, Obj::Dict(res));
-            }
-        }
-        None => pd.set("Resources", Obj::Dict(res)),
-    }
+    res.set(cat, Obj::Dict(cd));
+    pd.set("Resources", Obj::Dict(res));
     name
 }
 

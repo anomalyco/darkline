@@ -279,5 +279,8 @@ pub fn remove(d: &mut EditDoc, page: usize, id: &str) -> Result<()> {
     let (pid, _, mut ops, found) = sections(d, page)?;
     let s = found.iter().find(|s| s.id == id).ok_or_else(|| invalid(format!("that image isn't on page {}", page + 1)))?;
     ops.drain(s.begin..=s.end);
-    rewrite(d, pid, &ops)
+    rewrite(d, pid, &ops)?;
+    // Its XObject name was the section's `Do`: gone with it, the rewrite can collect the image.
+    super::page_images::prune_page_xobjects(d, pid);
+    Ok(())
 }

@@ -315,6 +315,9 @@ pub fn parse_target_size(s: &str) -> std::result::Result<u64, String> {
 /// A copy of `doc` with its images recompressed for `level`, how many were, and how to save it.
 fn prepare(doc: &EditDoc, level: Level, cancel: &CancelToken) -> std::result::Result<(EditDoc, usize, SaveOptions), Failed> {
     let mut copy = doc.clone();
+    // First, so an image a page's resources no longer draw is gone before any re-encoding and
+    // collected by the rewrite: every level writes the copy whole.
+    super::page_images::prune_all_pages_xobjects(&mut copy);
     let mut images = 0;
     if let Some((dpi, quality)) = level.images() {
         let bytes = copy.source(0).bytes.clone();

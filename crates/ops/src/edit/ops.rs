@@ -252,6 +252,9 @@ impl Op {
         if matches!(self, Op::EditText { .. } | Op::EditBlock { .. }) {
             d.st.text_changed = true;
         }
+        if matches!(self, Op::ReplacePageImage { .. } | Op::RemovePageImage { .. } | Op::RemoveImage { .. }) {
+            d.st.images_changed = true;
+        }
         match self {
             Op::Rotate { pages, degrees, absolute } => super::pages::rotate(d, pages, *degrees, *absolute).map(|_| OpResult::None),
             Op::Crop { boxes } => super::pages::crop(d, boxes).map(OpResult::Boxes),

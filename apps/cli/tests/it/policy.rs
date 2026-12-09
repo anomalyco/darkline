@@ -113,6 +113,16 @@ fn signed_documents_stay_incremental() {
     let out = d.join("o.pdf");
     let v = json(&["metadata", "set", s(&f), "--title", "T", "-o", s(&out)]);
     assert_eq!(mode(&v).0, "incremental");
+    // An image edit is appended too, so the signature stays valid (the old image stays in the
+    // file, as an unsigned edit's rewrite would have removed it).
+    let (img, other) = (d.join("i.jpg"), d.join("o.jpg"));
+    std::fs::write(&img, jpeg_data(48, 75, &grain(48, 91))).unwrap();
+    std::fs::write(&other, jpeg_data(48, 70, &grain(48, 92))).unwrap();
+    let with_image = d.join("with-image.pdf");
+    json(&["add-image", s(&f), "-p", "1", "--image", s(&img), "--box", "20,20,80,80", "-o", s(&with_image)]);
+    let v = json(&["edit-image", s(&with_image), "-p", "1", "-i", "1", "--replace", s(&other), "--in-place"]);
+    assert_eq!(mode(&v).0, "incremental");
+    assert_eq!(v["outputs"][0]["signatures"], 1);
     // Removing data rewrites anyway, with a warning that the signature breaks.
     let v = json(&["redact", s(&f), "--text", "Hello", "-o", s(&d.join("r.pdf"))]);
     assert_eq!(mode(&v).0, "rewrite");
