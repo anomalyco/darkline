@@ -77,12 +77,18 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         /// What its scripts refused, under the field: the warning circle and the words, in the
         /// danger colour (DESIGN.md: errors), on the base surface so they read over the page.
         var error: UIView?
+        /// Where the error is (under the field, else over it or beside it) and whether as wide as
+        /// the view: what brings it into view with the field (bringIntoView).
+        var errorPlace = ErrorPlace.below
+        var errorWide = false
 
         init(entry: FieldEntry, input: UIView & UITextInput) {
             self.entry = entry
             self.input = input
         }
     }
+
+    enum ErrorPlace { case below, above, beside }
 
     /// The core's margin inside a field's box (forms.rs's PAD), in page points.
     private static let pad: CGFloat = 2
@@ -143,19 +149,18 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         showError(session.scripts.error(for: e.entry.field.name), on: e)
     }
 
-    /// `words` under the field (nil: none), its outline in the danger colour while they show; the
-    /// editor stays open with what was typed.
+    /// `words` under the field (nil: none), brought into view with it above the keyboard; the
+    /// field's outline is in the danger colour while they show (the page's, PageView.setFields).
+    /// The editor stays open with what was typed.
     private func showError(_ words: String?, on e: Editor) {
         e.error?.removeFromSuperview()
         e.error = nil
-        e.box.layer.borderWidth = 0
         guard let words else { return }
         let danger = UIColor(resource: .danger)
-        e.box.layer.borderColor = danger.cgColor
-        e.box.layer.borderWidth = 2
         let icon = UIImageView(image: UIImage(systemName: "exclamationmark.circle"))
         icon.tintColor = danger
         icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
         icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
         let label = UILabel()
         label.text = words
@@ -178,18 +183,40 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         e.error = card
         host.addOverPages(card)
         placeError(e)
+        if e === live { bringIntoView() }
         UIAccessibility.post(notification: .announcement, argument: words)
     }
 
-    /// The error under the field's box as it shows on screen, at least 240 points wide, in the view.
+    /// The error 4 points under the field's box as it shows on screen (over it, or 8 after it,
+    /// `errorPlace`), at least 240 points wide (the view's width, `errorWide`), under some of the
+    /// field and 16 from the view's sides where it can be. Its place and width change only in
+    /// bringIntoView, never as the pages scroll or zoom.
     private func placeError(_ e: Editor) {
         guard let card = e.error, let row = card.subviews.first else { return }
-        let r = host.rectInScroll(e.entry.field.rect, page: e.entry.page)
-        let width = max(r.width, 240)
+        let r = host.rectInScroll(e.entry.field.rect, page: e.entry.page), view = visible
+        var width = max(min(e.errorWide ? view.width : max(r.width, 240), view.width), 1)
+        if e.errorPlace == .beside { width = max(view.maxX - r.maxX - 8, 1) }
         let size = row.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-        card.frame = CGRect(x: r.minX, y: r.maxY + 4, width: width, height: size.height)
+        let lo = min(r.minX, r.maxX - width), hi = max(r.minX, r.maxX - width)
+        let x = min(max(min(max(r.minX, view.minX), view.maxX - width), lo), hi)
+        switch e.errorPlace {
+        case .below: card.frame = CGRect(x: x, y: r.maxY + 4, width: width, height: size.height)
+        case .above: card.frame = CGRect(x: x, y: r.minY - 4 - size.height, width: width, height: size.height)
+        case .beside: card.frame = CGRect(x: r.maxX + 8, y: r.minY, width: width, height: size.height)
+        }
         row.frame = card.bounds
     }
+
+    /// The scroll view's bounds within its safe area, 16 in from its sides.
+    private var visible: CGRect {
+        let scroll = host.scrollView
+        return scroll.bounds.inset(by: scroll.safeAreaInsets).insetBy(dx: 16, dy: 0)
+    }
+
+    /// Room for the bar over the keyboard (FieldBar) and some to spare: its items 44 points high,
+    /// or a line of its words where the text is larger, inset 4 in its capsule, 8 over the
+    /// keyboard, and 12 between it and the field.
+    var bar: CGFloat { max(44, UIFont.preferredFont(forTextStyle: .body).lineHeight) + 4 * 2 + 8 + 12 }
 
     /// `entry`'s text was sent, the page's revision `revision` showing it (nil: nothing was, or
     /// it failed: the page shows what it did).
@@ -223,8 +250,9 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         for e in leaving { place(e) }
     }
 
-    /// The field typed in, in view above the keyboard and the bar: zoomed in first (the zoom's own
-    /// motion), once a field, where its text would be under 14 points on screen, to 16.
+    /// The field typed in, and its error, in view above the keyboard and the bar: zoomed in first
+    /// (the zoom's own motion), once a field, where its text would be under 14 points on screen,
+    /// to 16.
     func bringIntoView() {
         guard let e = live, !zooming else { return }
         let f = e.entry.field, scroll = host.scrollView
@@ -235,7 +263,23 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
             host.zoom(to: min(scroll.zoomScale * 16 / onScreen, scroll.maximumZoomScale), showing: f.rect, page: e.entry.page)
             return
         }
-        host.reveal(f.rect, page: e.entry.page)
+        guard let card = e.error else { return host.reveal(f.rect, page: e.entry.page, bar: bar) }
+        // The error under the field where it's on the page and the pages can scroll the two above
+        // the bar, else over it (a field at the page's foot), else as wide as the view (too little
+        // height). Failing all (a phone on its side: the field alone about fills what the keyboard
+        // leaves), beside it where there's room, else over it, the field kept in view.
+        let r = host.rectInScroll(f.rect, page: e.entry.page), page = host.pageInScroll(e.entry.page)
+        for (place, wide) in [(ErrorPlace.below, false), (.above, false), (.below, true), (.above, true)] {
+            e.errorPlace = place
+            e.errorWide = wide
+            placeError(e)
+            if place == .above || card.frame.maxY <= page.maxY, host.canReveal(inScroll: r.union(card.frame), bar: bar) {
+                return host.reveal(inScroll: r.union(card.frame), bar: bar)
+            }
+        }
+        e.errorPlace = visible.maxX - r.maxX - 8 >= 240 ? .beside : .above
+        placeError(e)
+        host.reveal(f.rect, page: e.entry.page, bar: bar)
     }
 
     func zoomEnded() {

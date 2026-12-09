@@ -190,7 +190,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         let perRow = PageLayout.perRow(sizes, view: size, hints: doc.layoutHints)
         let inset = scroll.adjustedContentInset
         scroll.zoomScale = 1
-        let viewHeight = size.height - inset.top - inset.bottom
+        // Without the room made while typing (makeTypingRoom): the pages fit the view, not what the keyboard leaves.
+        let viewHeight = size.height - inset.top - inset.bottom + scroll.contentInset.bottom
         pageLayout = PageLayout(sizes: sizes, zoom: PageLayout.fitZoom(sizes, width: size.width, perRow: perRow, height: fitPage ? viewHeight : nil),
                                 viewport: CGSize(width: size.width, height: viewHeight),
                                 scale: screenScale, arrange: PageLayout.arrange(perRow: perRow, hints: doc.layoutHints))
@@ -956,7 +957,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         v.setSelection(selection.rects[v.page] ?? [])
         let fields = session.fields(on: v.page) ?? []
         let typing = session.typing.flatMap { $0.page == v.page ? $0.field.rect : nil }
-        v.setFields(fields.filter { $0.fillable && $0.kind != .signature }.map(\.rect), focused: typing)
+        let refused = session.typing.flatMap { session.scripts.error(for: $0.field.name) } != nil
+        v.setFields(fields.filter { $0.fillable && $0.kind != .signature }.map(\.rect), focused: typing, refused: refused)
         media.layout(v)
     }
 
@@ -978,13 +980,23 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     /// Typing in a field on the page (FieldEditor), ended, and a field's text sent.
-    func beginTyping(_ entry: FieldEntry) { fieldEditor.begin(entry) }
-    func endTyping() { fieldEditor.end() }
+    func beginTyping(_ entry: FieldEntry) {
+        makeTypingRoom()
+        fieldEditor.begin(entry)
+    }
+    func endTyping() {
+        fieldEditor.end()
+        makeTypingRoom()
+    }
     func fieldSent(_ entry: FieldEntry, revision: Int?) { fieldEditor.sent(entry, revision: revision) }
     /// The field typed in put back as it was (its error's Cancel).
     func revertTyping() { fieldEditor.revert() }
-    /// A field's scripts refused what was typed, or that error went: said under the field.
-    func fieldErrorChanged() { fieldEditor.errorChanged() }
+    /// A field's scripts refused what was typed, or that error went: said under the field, its
+    /// outline in the danger colour.
+    func fieldErrorChanged() {
+        fieldEditor.errorChanged()
+        if let t = session.typing { fieldsChanged(t.page) }
+    }
 
     /// A view over the pages, in the scroll view: right above them (the scroll view keeps views of
     /// its own above).
@@ -993,12 +1005,17 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// `r` (page points) of `page`, in the scroll view.
     func rectInScroll(_ r: CGRect, page: Int) -> CGRect { viewRect(r, page) }
 
+    /// Page `page`, in the scroll view.
+    func pageInScroll(_ page: Int) -> CGRect {
+        frames.indices.contains(page) ? content.convert(frames[page], to: scroll) : .null
+    }
+
     /// Zooms to `scale` (the zoom's own motion) with `rect` (page points) of `page` in the middle
     /// of what shows above the keyboard and the bar over it.
     func zoom(to scale: CGFloat, showing rect: CGRect, page: Int) {
         guard frames.indices.contains(page) else { return }
         let top = scroll.adjustedContentInset.top
-        let bottom = (keyboardTop ?? view.bounds.maxY - scroll.adjustedContentInset.bottom) - 72
+        let bottom = (keyboardTop ?? view.bounds.maxY - scroll.safeAreaInsets.bottom) - 72
         let mid = view.convert(CGPoint(x: view.bounds.midX, y: (top + bottom) / 2), to: scroll)
         let at = CGPoint(x: mid.x - scroll.bounds.minX, y: mid.y - scroll.bounds.minY)
         let c = CGPoint(x: frames[page].minX + rect.midX * fit, y: frames[page].minY + rect.midY * fit)
@@ -1017,6 +1034,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window = view.window else { return }
         let f = view.convert(end, from: window.screen.coordinateSpace)
         keyboardTop = f.minY < view.bounds.maxY ? f.minY : nil
+        makeTypingRoom()
         if session.typing != nil { fieldEditor.bringIntoView() }
         if textEditor.isEditing { textEditor.bringIntoView() }
         if textBox.isEditing { textBox.bringIntoView() }
@@ -1025,13 +1043,47 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// Scrolls so `rect` (page points) of `page` is in view above the keyboard and the input bar.
     func reveal(_ rect: CGRect, page: Int, bar: CGFloat = 72) {
         guard frames.indices.contains(page) else { return }
-        let r = rectInView(rect, page: page)
-        let top = scroll.adjustedContentInset.top + 8
-        let bottom = (keyboardTop ?? view.bounds.maxY - scroll.adjustedContentInset.bottom) - bar
+        reveal(inScroll: viewRect(rect, page), bar: bar)
+    }
+
+    /// Scrolls so `r` (in the scroll view) is in view above the keyboard and the input bar; its
+    /// bottom first where it's taller than the band.
+    func reveal(inScroll r: CGRect, bar: CGFloat = 72) {
+        let r = scroll.convert(r, to: view), band = typingBand(bar)
         var dy: CGFloat = 0
-        if r.maxY > bottom { dy = r.maxY - bottom } else if r.minY < top { dy = r.minY - top }
+        if r.maxY > band.bottom { dy = r.maxY - band.bottom } else if r.minY < band.top { dy = r.minY - band.top }
         guard dy != 0 else { return }
         scroll(by: dy)
+    }
+
+    /// Whether reveal(inScroll:) can bring all of `r` into view: it's no taller than the band,
+    /// and the pages scroll far enough.
+    func canReveal(inScroll r: CGRect, bar: CGFloat = 72) -> Bool {
+        let r = scroll.convert(r, to: view), band = typingBand(bar)
+        guard r.height <= band.bottom - band.top else { return false }
+        let inset = scroll.adjustedContentInset, y = scroll.contentOffset.y
+        let end = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+        if r.maxY > band.bottom { return r.maxY - band.bottom <= end - y + 0.5 }
+        if r.minY < band.top { return band.top - r.minY <= y + inset.top + 0.5 }
+        return true
+    }
+
+    /// While a field is typed in, room under the pages for the keyboard and the bar over it, so
+    /// their end (a field at the last page's foot, its error) can rise above them; without it the
+    /// pages stop at the screen's foot, behind the keyboard. Less room puts the pages back within
+    /// their end (the scroll view doesn't by itself).
+    private func makeTypingRoom() {
+        let foot = view.bounds.maxY - scroll.safeAreaInsets.bottom
+        let room = session.typing == nil ? 0 : foot - min(keyboardTop ?? foot, foot) + fieldEditor.bar
+        guard scroll.contentInset.bottom != room else { return }
+        scroll.contentInset.bottom = room
+        scroll(by: 0)
+    }
+
+    /// What of the view shows the pages while typing: under the top bar, above the keyboard (else
+    /// the screen's foot, not the room under the pages) and the input bar.
+    private func typingBand(_ bar: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        (scroll.adjustedContentInset.top + 8, (keyboardTop ?? view.bounds.maxY - scroll.safeAreaInsets.bottom) - bar)
     }
 
     // MARK: UIScrollViewDelegate

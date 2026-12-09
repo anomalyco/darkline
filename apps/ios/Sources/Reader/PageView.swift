@@ -19,6 +19,8 @@ final class PageView: UIView {
     /// The form's fields to fill, and the one typed in.
     private let fieldsLayer = CAShapeLayer()
     private let focusLayer = CAShapeLayer()
+    /// The field typed in has what's typed refused by its scripts: its outline in the danger colour.
+    private var refused = false
     /// Page points to this view's points.
     private(set) var scale: CGFloat = 1
 
@@ -39,7 +41,7 @@ final class PageView: UIView {
         ThemeColor.observe(self) { [unowned self] in
             selectionLayer.fillColor = Palette.selection.cgColor
             fieldsLayer.fillColor = Palette.field.cgColor
-            focusLayer.strokeColor = Palette.fieldFocus.cgColor
+            focusLayer.strokeColor = focusColour.cgColor
         }
         focusLayer.lineWidth = 2
         for (l, z) in [(fieldsLayer, 9.0), (hitsLayer, 10.0), (currentHitLayer, 11.0), (selectionLayer, 12.0), (focusLayer, 12.5)] as [(CALayer, CGFloat)] {
@@ -340,14 +342,23 @@ final class PageView: UIView {
         }
     }
 
-    /// The fields to fill (page points), tinted, and the one typed in, outlined.
-    func setFields(_ rects: [CGRect], focused: CGRect?) {
+    /// The fields to fill (page points), tinted, and the one typed in, outlined: in the danger
+    /// colour, not the accent, while its scripts refuse what's typed (`refused`).
+    func setFields(_ rects: [CGRect], focused: CGRect?, refused: Bool = false) {
         let p = CGMutablePath()
         for r in rects { p.addRect(r.applying(.init(scaleX: scale, y: scale))) }
+        self.refused = refused
         without {
             fieldsLayer.path = rects.isEmpty ? nil : p
+            focusLayer.strokeColor = focusColour.cgColor
             focusLayer.path = focused.map { CGPath(roundedRect: $0.applying(.init(scaleX: scale, y: scale)).insetBy(dx: -2, dy: -2), cornerWidth: 3, cornerHeight: 3, transform: nil) }
         }
+    }
+
+    /// The outline of the field typed in: the danger colour as the page's paper has it (light), or
+    /// the fields' focus.
+    private var focusColour: UIColor {
+        refused ? UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)) : Palette.fieldFocus
     }
 
     func setSelection(_ rects: [CGRect]) {
