@@ -718,6 +718,11 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         (n, None, done) => format!("{n}{}", if done { "" } else { "+" }),
     };
     let hits = found.total() > 0;
+    // No matches, and scans whose words aren't read yet (the browser build): reading them, the
+    // hits showing as they're found.
+    let recognise = (found.done && found.error.is_none() && !hits && !found.query.trim().is_empty() && crate::ocr::has_unread_scans(s) && crate::ocr::web_prompt(s).is_none()).then(|| {
+        Button::new(t::ocr_web_find()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(crate::ocr::recognize_for_search).build(k).key("find-recognise").preserve_focus_on_press(true)
+    });
     let step = |glyph: &'static Icon, help: &str, keys: String, forward: bool| {
         IconButton::new(glyph)
             .variant(IconButtonVariant::GhostMuted)
@@ -768,6 +773,7 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
                 row().key("find-count").shrink().min_w(room).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate().shrink().min_w(0.0))
             }
         })
+        .children(recognise)
         // Shown once there's a hit to step to (DESIGN.md: no greyed-out buttons).
         .children(hits.then(|| step(&CHEVRON_UP, t::previous_match(), crate::keymap::label("find-previous"), false).key("find-prev").preserve_focus_on_press(true)))
         .children(hits.then(|| step(&ic::CHEVRON_DOWN, t::next_match(), crate::keymap::label("find-next"), true).key("find-next").preserve_focus_on_press(true)))

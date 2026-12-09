@@ -56,9 +56,11 @@ export function packBytes(options = {}) {
   return resolvePack(options).files.reduce((sum, file) => sum + (file.bytes ?? 0), 0);
 }
 
+// Always derived from this module's own URL so the main thread (checkCached) and workers
+// (loadFile) agree on the exact same Cache Storage bucket name.
 const SCOPE = (() => {
   try {
-    return new URL("./", globalThis.location?.href ?? import.meta.url).pathname;
+    return new URL("./", import.meta.url).pathname;
   } catch {
     return "/";
   }
@@ -131,7 +133,7 @@ async function cacheUsable() {
 }
 
 function cacheUrl(key) {
-  return new URL(`.ocr-models/${key}`, globalThis.location?.href ?? import.meta.url).href;
+  return new URL(`.ocr-models/${key}`, import.meta.url).href;
 }
 
 function urlFor(file, baseUrl) {
@@ -296,20 +298,26 @@ async function readCached(file, createHasher) {
   return collect((await handle.getFile()).stream(), createHasher);
 }
 
+// Read-only size lookup: checks OPFS (getFile works on the main thread too, unlike
+// createSyncAccessHandle), then Cache Storage, then memory — so main-thread checkCached() finds
+// models written by a worker to OPFS without spawning a worker.
 async function storedSize(file) {
-  const store = await probeStorage();
-  if (store === "memory") return memory.get(file.key)?.byteLength ?? null;
-  if (store === "cache") {
-    const hit = await (await globalThis.caches.open(CACHE)).match(cacheUrl(file.key));
-    if (!hit) return null;
-    const length = Number(hit.headers.get("content-length"));
-    return Number.isFinite(length) && length > 0 ? length : (await hit.blob()).size;
+  if (globalThis.navigator?.storage?.getDirectory) {
+    try {
+      const directory = await modelsDir();
+      return (await (await directory.getFileHandle(file.key)).getFile()).size;
+    } catch {}
   }
-  try {
-    return (await (await (await modelsDir()).getFileHandle(file.key)).getFile()).size;
-  } catch {
-    return null;
+  if (globalThis.caches) {
+    try {
+      const hit = await (await globalThis.caches.open(CACHE)).match(cacheUrl(file.key));
+      if (hit) {
+        const length = Number(hit.headers.get("content-length"));
+        return Number.isFinite(length) && length > 0 ? length : (await hit.blob()).size;
+      }
+    } catch {}
   }
+  return memory.get(file.key)?.byteLength ?? null;
 }
 
 async function readBytes(key) {

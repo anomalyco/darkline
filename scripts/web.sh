@@ -58,7 +58,9 @@ if $opt; then
   wasm_opt=${WASM_OPT:-$(bash scripts/install-binaryen.sh)/wasm-opt}
   keep=()
   $names && keep=(-g)
-  "$wasm_opt" -Oz ${keep[@]+"${keep[@]}"} --enable-bulk-memory --enable-nontrapping-float-to-int \
+  # --converge repeats -Oz until a pass changes nothing: on this module that is ~29 KB less, at
+  # about half a minute.
+  "$wasm_opt" -Oz --converge ${keep[@]+"${keep[@]}"} --enable-bulk-memory --enable-nontrapping-float-to-int \
     --enable-sign-ext --enable-reference-types --enable-exception-handling --enable-multivalue \
     --enable-mutable-globals "$out/app_bg.wasm" -o "$out/app_bg.wasm.opt"
   mv "$out/app_bg.wasm.opt" "$out/app_bg.wasm"
@@ -102,7 +104,7 @@ fi
 # from (the app's name comes from brand.sh, never written here).
 sed "s|%OCR_MODEL_BASE%|https://anoma.ly/release/$LOWER/files/|g" \
   "$web/ocr/ocr-storage.js" > "$out/ocr/ocr-storage.js"
-cp "$web/ocr/ocr-worker.js" "$out/ocr/"
+cp "$web/ocr/ocr-worker.js" "$web/ocr/ocr-bridge.js" "$out/ocr/"
 cp "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" "$icons/icon-192.png" "$icons/icon-512.png" \
   "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
 cp "$web/boot.js" "$web/pwa.js" "$out/"

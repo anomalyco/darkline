@@ -1147,6 +1147,29 @@ recovery-some-apply = { $all ->
 ocr-preparing = Preparing text recognition (first run)…
 ocr-running = Recognising text…
 ocr-failed = Text in this page couldn’t be recognised
+# The browser: the pill that asks before text recognition first downloads; $size is its size (5.9 MB).
+ocr-web-consent = Download text recognition? Runs on this device. { $size }, once. Nothing from this document is sent.
+ocr-web-download = Download { $size }
+ocr-web-not-now = Not now
+# While it downloads, before its size is known; then with $loaded and $total, sizes (1.2 MB / 5.9 MB).
+ocr-web-downloading = Downloading text recognition
+ocr-web-downloading-size = Downloading text recognition { $loaded } / { $total }
+# Recognising the scanned pages one after another: page $done of $total.
+ocr-web-recognising = Recognising page { $done } of { $total }
+# Recognising pages for a searchable PDF before it's saved: $done of $total pages read.
+ocr-web-preparing = Preparing searchable PDF · { $done } of { $total }
+ocr-web-saving = Saving searchable PDF
+# Error pills: what couldn't be done, and what to do.
+ocr-web-download-failed = Couldn’t download text recognition
+ocr-web-offline = Check your internet connection and try again.
+ocr-web-damaged = A file arrived damaged.
+ocr-web-page-failed = Couldn’t read this page
+ocr-web-save-failed = Couldn’t save searchable PDF
+# The find bar, beside No matches while scanned pages' text isn't recognised yet.
+ocr-web-find = Recognise text
+# File menu items (the browser): recognise every scanned page now; save a copy with the recognised text in it.
+ocr-recognize-all = Recognise all pages
+ocr-save-searchable = Save searchable PDF…
 # A link's address in a pill, when it won't be opened.
 link-not-opened = { $address } (not opened)
 # The open dialog's title.

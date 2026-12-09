@@ -35,6 +35,8 @@ enum Needs {
     /// An app of its own to quit: not a page in the browser, which closes it (Quit would stop
     /// the page's app and leave it frozen).
     Quit,
+    /// The browser's text recognition, asked for (src/ocr_web.rs); a desktop's is automatic.
+    WebOcr,
 }
 
 impl Needs {
@@ -45,6 +47,7 @@ impl Needs {
             Needs::Printing => cfg!(feature = "printing"),
             Needs::Agents => cfg!(feature = "agents"),
             Needs::Quit => !cfg!(target_arch = "wasm32"),
+            Needs::WebOcr => cfg!(all(not(feature = "ocr-native"), target_arch = "wasm32")),
         }
     }
 }
@@ -566,6 +569,9 @@ fn table() -> Vec<Command> {
         item("File", msg::SAVE, same("mod+s"), crate::edit::save_command).doc(),
         item("File", msg::SAVE_AS, same("mod+shift+s"), crate::edit::save_as_dialog).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
+        // The browser's text recognition, which waits to be asked (src/ocr_web.rs).
+        plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).doc().needs(Needs::WebOcr),
+        plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).doc().needs(Needs::WebOcr),
         separator("File"),
         plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).tool("reduce", &crate::tools::REDUCE),
         plain("File", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).tool("encrypt", &ic::LOCK),

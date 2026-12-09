@@ -544,3 +544,28 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
     }
     changed
 }
+
+// -------------------------------------------------------------------------------------------------
+// The browser build's prompt (src/ocr_web.rs). On a desktop, recognition is automatic and there is
+// nothing to ask: these keep the shared view and commands free of cfg branches.
+
+pub use crate::ocr_types::{WebOcrErrorKind, WebOcrPrompt};
+
+pub fn web_prompt(_s: &App) -> Option<WebOcrPrompt> {
+    None
+}
+
+pub fn accept_download(_s: &mut App) {}
+pub fn dismiss_download(_s: &mut App) {}
+pub fn cancel_download(_s: &mut App) {}
+pub fn cancel_batch(_s: &mut App) {}
+pub fn retry_error(_s: &mut App) {}
+pub fn dismiss_error(_s: &mut App) {}
+pub fn toggle_error_details(_s: &mut App) {}
+pub fn recognize_all(_s: &mut App) {}
+pub fn recognize_for_search(_s: &mut App) {}
+pub fn save_searchable_pdf(_s: &mut App, _tx: &mut rune::Tx) {}
+
+pub fn has_unread_scans(_s: &App) -> bool {
+    false
+}

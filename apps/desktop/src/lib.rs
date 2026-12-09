@@ -52,9 +52,17 @@ pub mod offers;
 pub mod open_url;
 #[cfg(feature = "ocr-native")]
 pub mod ocr;
-#[cfg(not(feature = "ocr-native"))]
+// The browser build: text recognition in its own module beside the page (assets/web/ocr),
+// loaded only when a page turns out to be a scan.
+#[cfg(all(not(feature = "ocr-native"), target_arch = "wasm32"))]
+#[path = "ocr_web.rs"]
+pub mod ocr;
+#[cfg(all(not(feature = "ocr-native"), not(target_arch = "wasm32")))]
 #[path = "off/ocr.rs"]
 pub mod ocr;
+// The browser prompt's states, shared by every build (src/ocr_types.rs), and its pill.
+pub mod ocr_types;
+pub mod ocr_view;
 #[cfg(windows)]
 pub mod ocr_models;
 pub mod outline;
