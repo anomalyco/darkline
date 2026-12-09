@@ -140,6 +140,9 @@ pub enum Event {
     /// What became of an [`Effect::Save`] (or the app's own Save).
     Saved { id: u64, ok: bool },
     Move { id: u64, to: usize },
+    /// The tab's document now lives at another reference: renamed, or saved as a copy the tab
+    /// went on with (Save As).
+    Renamed { id: u64, doc: String, title: String },
     Reopen,
     Camera { id: u64, camera: Camera },
     Edited { id: u64, edited: bool },
@@ -451,6 +454,27 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
                     t.tabs.insert(to, tab);
                     o.changed();
                 }
+            }
+        }
+        Event::Renamed { id, doc, title } => {
+            // One document, one tab. Another tab already on `doc` shows the file this one was
+            // just saved over: a clean one closes (its document is stale); one with unsaved
+            // edits refuses the rename, as closing it would orphan its journal. The app asks
+            // before saving over a document that's open elsewhere, so this is a backstop.
+            let other = t.tabs.iter().position(|x| x.doc == doc && x.id != id);
+            if t.index(id).is_some() && other.is_none_or(|j| !t.tabs[j].edited) {
+                if let Some(j) = other {
+                    t.close_now(j, &mut o);
+                }
+                let i = t.index(id).unwrap_or_default();
+                let old = std::mem::replace(&mut t.tabs[i].doc, doc);
+                t.tabs[i].title = title;
+                // Recently Closed follows too, so Reopen finds this tab, not a reference that's gone.
+                let tab = &t.tabs[i];
+                for c in t.closed.iter_mut().filter(|c| c.tab.doc == old) {
+                    (c.tab.doc, c.tab.title) = (tab.doc.clone(), tab.title.clone());
+                }
+                o.changed();
             }
         }
         Event::Reopen => {

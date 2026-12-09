@@ -30,6 +30,8 @@ final class Tabs {
         case answer(Choice)
         case saved(UInt64, ok: Bool)
         case move(UInt64, to: Int)
+        /// The tab's document moved to another reference (Rename, Save As).
+        case renamed(UInt64, doc: String, title: String)
         case reopen
         case camera(UInt64, Camera)
         case edited(UInt64, Bool)
@@ -63,6 +65,10 @@ final class Tabs {
             case let .answer(choice): try type("answer"); try c.encode(choice, forKey: .choice)
             case let .saved(id, ok): try type("saved", id); try c.encode(ok, forKey: .ok)
             case let .move(id, to): try type("move", id); try c.encode(max(to, 0), forKey: .to)
+            case let .renamed(id, doc, title):
+                try type("renamed", id)
+                try c.encode(doc, forKey: .doc)
+                try c.encode(title, forKey: .title)
             case .reopen: try type("reopen")
             case let .camera(id, camera): try type("camera", id); try c.encode(camera, forKey: .camera)
             case let .edited(id, edited): try type("edited", id); try c.encode(edited, forKey: .edited)

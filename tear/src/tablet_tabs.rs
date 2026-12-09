@@ -39,16 +39,21 @@ fn video(doc: usize) -> bool {
     doc % 2 == 1
 }
 
-fn doc_ref(doc: usize) -> String {
-    format!("doc-{doc}")
+/// A document's reference: which fixture, and how many times it was renamed (its file's name).
+fn doc_ref(doc: usize, name: u32) -> String {
+    format!("doc-{doc}.{name}")
 }
 
-fn title(doc: usize) -> String {
-    format!("Document {doc}")
+fn title(doc: usize, name: u32) -> String {
+    format!("Document {doc} ({name})")
 }
 
-fn doc_of(r: &str) -> Result<usize, Failure> {
-    r.strip_prefix("doc-").and_then(|n| n.parse().ok()).filter(|&d| d < DOCS).ok_or_else(|| Failure::assert("doc-ref", r.to_string()))
+fn doc_of(r: &str) -> Result<(usize, u32), Failure> {
+    r.strip_prefix("doc-")
+        .and_then(|n| n.split_once('.'))
+        .and_then(|(d, n)| Some((d.parse().ok()?, n.parse().ok()?)))
+        .filter(|&(d, _)| d < DOCS)
+        .ok_or_else(|| Failure::assert("doc-ref", r.to_string()))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,6 +87,8 @@ pub enum Action {
     CloseWindow,
     /// Another app rewrites a document's file.
     External { doc: usize },
+    /// The person renames a clean tab's document: its file moves, the tab follows.
+    Rename { id: u64, doc: usize },
 }
 
 fn camera_of(page: u32, offset: u8, zoom: u8) -> Camera {
@@ -117,6 +124,8 @@ pub struct State {
     writes: [u32; DOCS],
     /// The file as last read, and the writes it had seen then.
     seen: [Option<(u64, u32)>; DOCS],
+    /// Each document's renames: its reference and its file's name.
+    names: [u32; DOCS],
 }
 
 impl State {
@@ -259,6 +268,8 @@ struct Session {
     doc: *mut ReaderDocument,
     edit: *mut ReaderEdit,
     d: usize,
+    /// The reference it was opened from.
+    r: String,
 }
 
 pub struct Tablet {
@@ -278,6 +289,10 @@ pub struct Tablet {
     /// Each file's hash and its rectangles when last counted.
     counted: [(u64, u32); DOCS],
     externals: u32,
+    names: [u32; DOCS],
+    /// Sessions a kill left behind: never touched again, ended only when the trial closes (a
+    /// dead process's files close with it; here they'd run the host out of descriptors).
+    dead: Vec<Session>,
 }
 
 // SAFETY: the handles are used from one thread at a time (tear calls hooks in turn), which the
@@ -323,7 +338,25 @@ fn squares(list: &[ReaderPageAnnot]) -> u32 {
 
 impl Tablet {
     fn path(&self, doc: usize) -> PathBuf {
-        self.dir.join("docs").join(doc.to_string()).join("doc.pdf")
+        self.file(doc, self.names[doc])
+    }
+
+    fn file(&self, doc: usize, name: u32) -> PathBuf {
+        self.dir.join("docs").join(doc.to_string()).join(format!("{name}.pdf"))
+    }
+
+    /// A document and its edit session from reference `r` (its file, its journal's key), and how
+    /// many journaled edits wait for it. A stale reference's file isn't there: it fails.
+    fn begin(&self, r: &str) -> Result<(Session, u32), Failure> {
+        let (d, name) = doc_of(r)?;
+        let c = cstr(&self.file(d, name).display().to_string())?;
+        let mut document = ptr::null_mut();
+        status("open", unsafe { reader::reader_open_path(c.as_ptr(), ptr::null(), 0, &mut document) })?;
+        let (j, k) = (cstr(&self.journals.display().to_string())?, cstr(r)?);
+        let mut edit = ptr::null_mut();
+        status("edit-begin", unsafe { reader::reader_edit_begin(document, ptr::null(), 0, j.as_ptr(), k.as_ptr(), &mut edit) })?;
+        let n = unsafe { reader::reader_edit_recoverable(edit) };
+        Ok((Session { doc: document, edit, d, r: r.to_string() }, n))
     }
 
     /// One event, then every event its effects lead to (a load's recovery, a save's outcome, a
@@ -360,19 +393,12 @@ impl Tablet {
                 if self.sessions.contains_key(&id) {
                     return Err(Failure::assert("load-once", format!("tab {id} loaded twice")));
                 }
-                let d = doc_of(&doc)?;
-                let c = cstr(&self.path(d).display().to_string())?;
-                let mut document = ptr::null_mut();
-                status("open", unsafe { reader::reader_open_path(c.as_ptr(), ptr::null(), 0, &mut document) })?;
-                let (j, k) = (cstr(&self.journals.display().to_string())?, cstr(&doc)?);
-                let mut edit = ptr::null_mut();
-                status("edit-begin", unsafe { reader::reader_edit_begin(document, ptr::null(), 0, j.as_ptr(), k.as_ptr(), &mut edit) })?;
+                let (session, n) = self.begin(&doc)?;
                 // The journal comes back on its own: no prompt on a tablet's restore.
-                let n = unsafe { reader::reader_edit_recoverable(edit) };
                 if n > 0 {
-                    status("recover", unsafe { reader::reader_edit_recover(edit, ptr::null_mut()) })?;
+                    status("recover", unsafe { reader::reader_edit_recover(session.edit, ptr::null_mut()) })?;
                 }
-                self.sessions.insert(id, Session { doc: document, edit, d });
+                self.sessions.insert(id, session);
                 self.cameras.insert(id, camera);
                 self.players.insert(id, Player::default());
                 queue.push_back(Event::Loaded { id });
@@ -563,7 +589,7 @@ impl Host for TabletHost {
             let folder = dir.join("docs").join(d.to_string());
             common::ok("fixture-dir", std::fs::create_dir_all(&folder))?;
             let widths: Vec<u32> = (0..pages(d)).map(|p| 200 + 40 * d as u32 + 10 * p).collect();
-            common::ok("fixture", std::fs::write(folder.join("doc.pdf"), common::pages_by_width(&widths)))?;
+            common::ok("fixture", std::fs::write(folder.join("0.pdf"), common::pages_by_width(&widths)))?;
         }
         Ok(Tablet {
             tabs: new_tabs(None)?,
@@ -579,6 +605,8 @@ impl Host for TabletHost {
             fail_save: false,
             bug: ctx.bug.as_deref() == Some(BUG),
             counted: [(0, 0); DOCS],
+            names: [0; DOCS],
+            dead: Vec::new(),
             externals: 0,
         })
     }
@@ -586,7 +614,7 @@ impl Host for TabletHost {
     fn act(&self, app: &mut Tablet, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
         let shown = app.shown;
         match action {
-            Action::Open { doc } => app.send(Event::Open { doc: doc_ref(doc), title: title(doc), camera: None })?,
+            Action::Open { doc } => app.send(Event::Open { doc: doc_ref(doc, app.names[doc]), title: title(doc, app.names[doc]), camera: None })?,
             Action::Select { id } => app.send(Event::Select { id })?,
             Action::Step { by } => app.send(Event::Step { by })?,
             Action::Nth { n } => app.send(Event::Nth { n })?,
@@ -646,9 +674,8 @@ impl Host for TabletHost {
             Action::Kill => {
                 // Nothing ends: the sessions, documents and players are left as a dead process
                 // leaves them, and only what was persisted comes back.
-                for (_, s) in std::mem::take(&mut app.sessions) {
-                    let _ = (s.doc, s.edit);
-                }
+                let dead = std::mem::take(&mut app.sessions);
+                app.dead.extend(dead.into_values());
                 app.cameras.clear();
                 app.players.clear();
                 (app.shown, app.prompt, app.strip) = (None, None, None);
@@ -662,8 +689,8 @@ impl Host for TabletHost {
                 unsafe { reader::reader_tabs_free(app.tabs) };
                 app.tabs = new_tabs(None)?;
                 for doc in docs {
-                    let d = doc_of(&doc)?;
-                    app.send(Event::Open { doc, title: title(d), camera: None })?;
+                    let (d, name) = doc_of(&doc)?;
+                    app.send(Event::Open { doc, title: title(d, name), camera: None })?;
                 }
             }
             Action::External { doc } => {
@@ -671,6 +698,34 @@ impl Host for TabletHost {
                 let mut bytes = common::ok("read-file", std::fs::read(app.path(doc)))?;
                 bytes.extend_from_slice(format!("% changed by another app {}\n", app.externals).as_bytes());
                 common::ok("external-write", std::fs::write(app.path(doc), bytes))?;
+            }
+            Action::Rename { id, doc } => {
+                let mut out = ptr::null_mut();
+                status("tabs-saved", unsafe { reader::reader_tabs_saved(app.tabs, &mut out) })?;
+                let v: Value = common::ok("saved-json", serde_json::from_slice(&take(out)))?;
+                let tab = v["tabs"].as_array().into_iter().flatten().find(|t| t["id"].as_u64() == Some(id));
+                let clean = tab.is_some_and(|t| t["edited"] == false && t["doc"].as_str().and_then(|r| doc_of(r).ok()).is_some_and(|(d, _)| d == doc));
+                // A clean document only: an edited one's journal would have to follow the file
+                // (reader_edit_rekey), which this suite takes up when it lands.
+                if clean {
+                    let from = app.path(doc);
+                    app.names[doc] += 1;
+                    common::ok("rename-file", std::fs::rename(&from, app.path(doc)))?;
+                    let r = doc_ref(doc, app.names[doc]);
+                    // A loaded tab's session goes on from the file where it is now.
+                    if let Some(old) = app.sessions.remove(&id) {
+                        unsafe {
+                            reader::reader_edit_end(old.edit);
+                            reader::reader_close(old.doc);
+                        }
+                        let (session, n) = app.begin(&r)?;
+                        if n > 0 {
+                            return Err(Failure::assert("rename-clean", format!("{n} journaled edits under the new name")));
+                        }
+                        app.sessions.insert(id, session);
+                    }
+                    app.send(Event::Renamed { id, doc: r, title: title(doc, app.names[doc]) })?;
+                }
             }
         }
         Ok(Reply { files: app.files()? })
@@ -693,7 +748,7 @@ impl Host for TabletHost {
                 unsafe { reader::reader_annots_free(a) };
                 let camera = app.cameras.get(&id).copied().unwrap_or_default();
                 let player = app.players.get(&id).copied().unwrap_or_default();
-                live.insert(id, Live { doc: doc_ref(s.d), camera, squares: sq, unsaved: st.unsaved == 1, journaled: st.journaled == 1, player });
+                live.insert(id, Live { doc: s.r.clone(), camera, squares: sq, unsaved: st.unsaved == 1, journaled: st.journaled == 1, player });
             }
             Ok(Shown { strip: app.strip.clone(), saved, shown: app.shown, prompt: app.prompt, live })
         })();
@@ -701,7 +756,7 @@ impl Host for TabletHost {
     }
 
     fn close(&self, mut app: Tablet, _ctx: &HostCtx) {
-        for (_, s) in std::mem::take(&mut app.sessions) {
+        for s in std::mem::take(&mut app.sessions).into_values().chain(std::mem::take(&mut app.dead)) {
             unsafe {
                 reader::reader_edit_end(s.edit);
                 reader::reader_close(s.doc);
@@ -781,6 +836,9 @@ impl Test for TabletTabsTest {
             c.push(Choice::exact(Action::Close { id: t.id }).weight(2));
             if s.tabs.len() > 1 {
                 c.push(Choice::exact(Action::Move { id: t.id, to: (i + 1) % s.tabs.len() }));
+            }
+            if !t.edited {
+                c.push(Choice::exact(Action::Rename { id: t.id, doc: t.doc }));
             }
         }
         if s.tabs.len() > 1 {
@@ -928,6 +986,11 @@ impl Test for TabletTabsTest {
                 }
             }
             Action::External { doc } => s.writes[*doc] += 1,
+            Action::Rename { id, doc } => {
+                if s.index(*id).is_some_and(|i| s.tabs[i].doc == *doc && !s.tabs[i].edited) {
+                    s.names[*doc] += 1;
+                }
+            }
         }
         w.send(HOST, action);
         Ok(())
@@ -966,7 +1029,7 @@ impl Test for TabletTabsTest {
 
         // What a relaunch would restore: order, documents, cameras, dots, the active tab, Recently
         // Closed.
-        let tabs: Vec<Value> = s.tabs.iter().map(|t| serde_json::json!([t.id, doc_ref(t.doc), title(t.doc), t.camera.page, t.camera.offset, t.camera.zoom, t.edited])).collect();
+        let tabs: Vec<Value> = s.tabs.iter().map(|t| serde_json::json!([t.id, doc_ref(t.doc, s.names[t.doc]), title(t.doc, s.names[t.doc]), t.camera.page, t.camera.offset, t.camera.zoom, t.edited])).collect();
         let got: Vec<Value> = app.saved["tabs"]
             .as_array()
             .into_iter()
@@ -975,14 +1038,14 @@ impl Test for TabletTabsTest {
             .collect();
         expect_eq!("saved-tabs", got, tabs);
         expect_eq!("saved-active", app.saved["active"].as_u64(), s.active);
-        let closed: Vec<Value> = s.closed.iter().map(|(t, i)| serde_json::json!([t.id, doc_ref(t.doc), i])).collect();
+        let closed: Vec<Value> = s.closed.iter().map(|(t, i)| serde_json::json!([t.id, doc_ref(t.doc, s.names[t.doc]), i])).collect();
         let got: Vec<Value> = app.saved["closed"].as_array().into_iter().flatten().map(|c| serde_json::json!([c["tab"]["id"], c["tab"]["doc"], c["index"]])).collect();
         expect_eq!("recently-closed", got, closed);
 
         // The strip as last drawn from a reply: no change went by without its view.
         let audio = |t: &TabM| if t.muted { Value::from("muted") } else if t.playing { Value::from("playing") } else { Value::Null };
         let strip = serde_json::json!({
-            "tabs": s.tabs.iter().map(|t| serde_json::json!({ "id": t.id, "title": title(t.doc), "edited": t.edited, "audio": audio(t) })).collect::<Vec<_>>(),
+            "tabs": s.tabs.iter().map(|t| serde_json::json!({ "id": t.id, "title": title(t.doc, s.names[t.doc]), "edited": t.edited, "audio": audio(t) })).collect::<Vec<_>>(),
             "active": s.active,
             "closed": s.closed.len(),
         });
@@ -1006,7 +1069,7 @@ impl Test for TabletTabsTest {
         for (id, live) in &app.live {
             let t = &s.tabs[s.index(*id).ok_or_else(|| Failure::assert("loaded-in-strip", format!("tab {id}")))?];
             let d = t.doc;
-            expect_eq!(&format!("tab-{id}-document"), &live.doc, &doc_ref(d));
+            expect_eq!(&format!("tab-{id}-document"), &live.doc, &doc_ref(d, s.names[d]));
             expect_eq!(&format!("tab-{id}-camera"), live.camera, t.camera);
             // No edit lost: the session holds what's saved and every unsaved edit, journaled.
             expect_eq!(&format!("tab-{id}-session-edits"), live.squares, s.saved[d] + s.pending[d]);

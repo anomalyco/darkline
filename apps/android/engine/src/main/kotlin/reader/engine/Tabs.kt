@@ -36,6 +36,8 @@ class Tabs(saved: String? = null) : Closeable {
         class Answer(val choice: Choice) : Event("answer")
         class Saved(val id: Long, val ok: Boolean) : Event("saved")
         class Move(val id: Long, val to: Int) : Event("move")
+        /** The tab's document moved to another reference (Rename, Save As). */
+        class Renamed(val id: Long, val doc: String, val title: String) : Event("renamed")
         object Reopen : Event("reopen")
         class CameraMoved(val id: Long, val camera: Camera) : Event("camera")
         class Edited(val id: Long, val edited: Boolean) : Event("edited")
@@ -60,6 +62,7 @@ class Tabs(saved: String? = null) : Closeable {
                 is Answer -> o.put("choice", choice.json)
                 is Saved -> o.put("id", id).put("ok", ok)
                 is Move -> o.put("id", id).put("to", to.coerceAtLeast(0))
+                is Renamed -> o.put("id", id).put("doc", doc).put("title", title)
                 is CameraMoved -> o.put("id", id).put("camera", camera.json())
                 is Edited -> o.put("id", id).put("edited", edited)
                 is Loaded -> o.put("id", id)
