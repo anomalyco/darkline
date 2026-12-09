@@ -108,8 +108,11 @@ internal fun TabbedReader(tabs: ReaderTabs, onNew: () -> Unit, onEmpty: () -> Un
         val asked = tabs.model(a) ?: return@let
         val edits by asked.edits.collectAsStateWithLifecycle()
         val state by asked.state.collectAsStateWithLifecycle()
+        // The changed file's choice first: Save can't go ahead without it (the tab shows to ask it).
+        val changed by asked.fileChanged.collectAsStateWithLifecycle()
+        LaunchedEffect(a, changed) { if (changed && id != a) tabs.select(a) }
         // Asked once its edits are back (a restored tab loads first): Don't Save has a session to drop them from.
-        if (edits != null || state is ReaderModel.State.Failed) {
+        if (!changed && (edits != null || state is ReaderModel.State.Failed)) {
             SaveChanges(view?.tabs?.firstOrNull { it.id == a }?.title.orEmpty()) { save ->
                 tabs.answer(
                     when (save) {

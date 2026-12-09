@@ -1523,13 +1523,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
      * that can't be written there (another app's, shared for reading) asks for a copy instead.
      * [done] hears whether it was saved, on the main thread. A file that changed since the edits
      * (or is gone) isn't written: the changed file's prompt asks (or Save As), and [done] hears true
-     * once the person's choice is done. [over]: Replace, written over the changed file.
+     * once the person's choice is done. [over]: Replace, written over the changed file. [refused]: a
+     * closing tab's save, told at once that it didn't save (the prompt still asks, the tab shown).
      */
-    fun save(quiet: Boolean = false, over: Boolean = false, done: (Boolean) -> Unit = {}) {
+    fun save(quiet: Boolean = false, over: Boolean = false, refused: (() -> Unit)? = null, done: (Boolean) -> Unit = {}) {
         val u = uri
         val e = edit
         if (e == null || u == null) return done(false)
-        if (_fit.value == Edit.FIT_MISSING) return askFit(Edit.FIT_MISSING) { done(true) }
+        if (_fit.value == Edit.FIT_MISSING) return refuse(Edit.FIT_MISSING, refused, done)
         // The document's Will Save scripts, their change in this save (on the session's thread ahead of it).
         scripts.willSave()
         editScope.launch {
@@ -1538,7 +1539,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             if (pfd == null) {
                 // Gone since it opened: Save As, as for one that opened from its journal.
                 if (runCatching { e.fit() }.getOrNull() == Edit.FIT_MISSING) {
-                    withContext(Dispatchers.Main) { askFit(Edit.FIT_MISSING) { done(true) } }
+                    withContext(Dispatchers.Main) { refuse(Edit.FIT_MISSING, refused, done) }
                     return@launch
                 }
                 withContext(Dispatchers.Main) {
@@ -1550,13 +1551,13 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             }
             val r = pfd.use { runCatching { if (over) e.saveOver(it.fd) to false else e.save(it.fd) }.getOrNull() }
             val c = r?.first
-            val refused = when (c?.status) {
+            val fit = when (c?.status) {
                 Edit.STATUS_CHANGED -> Edit.FIT_CHANGED
                 Edit.STATUS_GONE -> Edit.FIT_MISSING
                 else -> null
             }
-            if (refused != null) {
-                withContext(Dispatchers.Main) { askFit(refused) { done(true) } }
+            if (fit != null) {
+                withContext(Dispatchers.Main) { refuse(fit, refused, done) }
                 return@launch
             }
             // The core's reason, read on the thread that saved.
@@ -1618,6 +1619,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _fit.value = fit
         afterFit = then
         if (fit == Edit.FIT_CHANGED) _fileChanged.value = true else _saveCopy.value = name ?: getApplication<Application>().getString(R.string.document)
+    }
+
+    // A save the file's fit refused: the prompt (or Save As) asks; [done] hears true once the choice is done, or a
+    // closing tab hears at once that it wasn't saved ([refused]).
+    private fun refuse(fit: Int, refused: (() -> Unit)?, done: (Boolean) -> Unit) {
+        if (refused == null) return askFit(fit) { done(true) }
+        askFit(fit, null)
+        refused()
     }
 
     enum class FitAnswer { Copy, Replace, Discard, Cancel }
@@ -1767,9 +1776,12 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
      */
     internal fun rename(to: String, done: (Renamed) -> Unit) {
         val u = uri ?: return
+        val e = edit
         viewModelScope.launch(Dispatchers.IO) {
             val r = renameFile(getApplication(), u, to)
             if (r is Renamed.Done) recents.rename(u, r.uri, r.name)
+            // The journal follows first (in order with the session's changes), then the tab names the new URI.
+            if (r is Renamed.Done && r.uri != u && e != null) withContext(editor) { if (e.rekey(r.uri.toString()) != 0) Log.w(TAG, "rename: the journal stays under the old URI: ${Native.lastError()}") }
             val src = (r as? Renamed.Done)?.let { runCatching { source(it.uri) }.getOrNull() }
             withContext(Dispatchers.Main) {
                 if (r is Renamed.Done && uri == u) {
@@ -1778,7 +1790,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     onMoved?.invoke(r.uri, r.name)
                     pages?.let { _state.value = State.Ready(r.name, it) }
                     if (src != null) _source.value = src
-                    if (r.uri != u) edit?.let { e -> editScope.launch { if (e.rekey(r.uri.toString()) != 0) Log.w(TAG, "rename: the journal stays under the old URI: ${Native.lastError()}") } }
                 }
                 done(r)
             }

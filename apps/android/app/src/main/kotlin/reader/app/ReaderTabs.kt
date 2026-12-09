@@ -186,6 +186,8 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
             is Tabs.Effect.Show -> {
                 shown = fx.id
                 behind.remove(fx.id)
+                // Its file may have changed while it was hidden: asked as it shows.
+                model(fx.id)?.checkFit()
             }
             is Tabs.Effect.Hide -> model(fx.id)?.let { m ->
                 m.savePosition()
@@ -197,7 +199,11 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
                 while (behind.size > SCREENS_KEPT) model(behind.removeLast())?.hideCaches(0)
             }
             is Tabs.Effect.Ask -> asking = fx.id
-            is Tabs.Effect.Save -> model(fx.id)?.save { ok -> send(Tabs.Event.Saved(fx.id, ok)) } ?: send(Tabs.Event.Saved(fx.id, false))
+            // A file changed or gone under the edits refuses: the tab stays, edited, and shows its prompt (or Save As).
+            is Tabs.Effect.Save -> model(fx.id)?.save(refused = {
+                send(Tabs.Event.Saved(fx.id, false))
+                select(fx.id)
+            }) { ok -> send(Tabs.Event.Saved(fx.id, ok)) } ?: send(Tabs.Event.Saved(fx.id, false))
             is Tabs.Effect.Discard -> model(fx.id)?.dropEdits()
             is Tabs.Effect.Release -> held.remove(fx.id)?.let { h ->
                 behind.remove(fx.id)

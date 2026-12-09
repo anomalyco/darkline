@@ -39,8 +39,9 @@ import reader.engine.Tabs
 
 /**
  * A tablet reader's tabs, what tear can't reach: the strip, the close prompt, drag, overflow, leaving and coming
- * back, and a background tab's sound muted from another tab, driven through the real activity. Checked by
- * behaviour (the tab model, each tab's document and player), never sizes, words or timings. A tablet only (it
+ * back, a background tab's sound muted from another tab, and tabs whose files changed or went under their edits,
+ * driven through the real activity. Checked by behaviour (the tab model, each tab's document and player), never
+ * sizes, words or timings. A tablet only (it
  * skips on a phone); opt-in: `./gradlew :app:connectedAndroidTest` on a tablet emulator.
  */
 @RunWith(AndroidJUnit4::class)
@@ -255,6 +256,47 @@ class TabletTabs {
         waitFor { !main { first.playback.playing } }
     }
 
+    @Test
+    fun aTabWhoseFileChangedAsksAndOneWhoseFileWentOpensFromItsJournal() {
+        val a = doc("f-a")
+        val b = doc("f-b")
+        val c = doc("f-c")
+        listOf(a, b, c).forEach(::open)
+        waitFor { strip().tabs.size == 3 }
+        for ((i, f) in listOf(a, b).withIndex()) {
+            tabNodes()[i].performClick()
+            waitFor { active()?.uri == f.uri && active()?.edits?.value != null }
+            ink(active()!!)
+            waitFor { strip().tabs[i].edited }
+        }
+        tabNodes()[2].performClick()
+        waitFor { active()?.uri == c.uri }
+        // Home: every document let go, the edits journaled. Another app rewrites A and deletes B meanwhile.
+        scenario!!.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitFor { scenario!!.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
+        val other = doc("f-other", pages = 3).readBytes()
+        a.writeBytes(other)
+        assertTrue(b.delete())
+        open(c)
+        waitFor { strip().tabs.size == 3 }
+        // A shows as it was left and asks; Replace writes the edits over the other app's file.
+        tabNodes()[0].performClick()
+        waitFor { active()?.uri == a.uri && active()?.fileChanged?.value == true }
+        assertTrue(active()!!.edits.value!!.unsaved)
+        compose.onNode(hasText(context.getString(R.string.replace_file))).performClick()
+        waitFor { active()?.edits?.value?.unsaved == false }
+        assertFalse(other.contentEquals(a.readBytes()))
+        // B's file is gone: its tab stays, open from its journal with the edits, and Save asks for a new file.
+        tabNodes()[1].performClick()
+        waitFor { active()?.uri == b.uri && active()?.fit?.value == reader.engine.Edit.FIT_MISSING }
+        assertEquals(3, strip().tabs.size)
+        assertTrue(active()!!.edits.value!!.unsaved)
+        var refused = false
+        active()!!.let { m -> main { m.save(refused = { refused = true }) {} } }
+        waitFor { refused }
+        assertFalse(b.exists())
+        active()!!.let { m -> main { m.dropEdits() } }
+    }
     private fun ink(m: ReaderModel) = main { m.addInk(0, floatArrayOf(100f, 100f, 1f, 200f, 220f, 1f), Style(1f, 0f, 0f, 1f, 2f)) }
 
     private fun play(m: ReaderModel) {
