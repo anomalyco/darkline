@@ -62,6 +62,8 @@ pub enum Command {
     Form(cmd::form::FormArgs),
     /// The JavaScript a document carries, read statically: never run.
     Scripts(cmd::script::ScriptsArgs),
+    /// Author scripts: document-level names, page open and close, field and button actions, and the calculation order.
+    Script(cmd::script::ScriptArgs),
     /// Embedded files: list them, or extract them with --extract DIR.
     Attachments(cmd::inspect::AttachmentsArgs),
     /// Media annotations (videos, sounds and rich media): page, kind, clip and size; extract them with --extract.
@@ -196,6 +198,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Forms(a) => cmd::inspect::forms(a, g),
         Command::Form(a) => cmd::form::form(a, g),
         Command::Scripts(a) => cmd::script::run(a, g),
+        Command::Script(a) => cmd::script::script(a, g),
         Command::Attachments(a) => cmd::inspect::attachments(a, g),
         Command::Media(a) => cmd::media::run(a, g),
         Command::Fonts(a) => cmd::inspect::fonts(a, g),

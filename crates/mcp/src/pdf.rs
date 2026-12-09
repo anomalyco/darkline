@@ -17,6 +17,7 @@ use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
 use reader_ops::edit::catalog::{DestFit as CatalogFit, LabelStyle, NamedDest, OpenAction, PageLabelRange, ViewerSettings};
 use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, WidgetLook};
 use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget, OcgStateOp};
+use reader_ops::edit::script_author::{FieldScriptEvent, PageScriptEvent};
 use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, artwork, attachments, forms, layers, outline, page_images, picture, redact, sign, text};
 use reader_ops::pdf::Ref;
 use serde_json::{Map, Value, json};
@@ -113,7 +114,7 @@ const OPS: [(&str, &[&str]); 8] = [
     ("find", &["find"]),
     ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "transition", "extract"]),
     ("annotations", &["list", "list_links", "add", "add_link", "edit_link", "delete_link", "highlight", "move", "restyle", "delete", "sign", "signatures"]),
-    ("forms", &["list", "fill", "add", "edit", "delete", "flatten", "add_widget", "tab_order"]),
+    ("forms", &["list", "fill", "add", "edit", "delete", "flatten", "add_widget", "tab_order", "set_script", "set_calculation_order"]),
     ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "replace_image", "add_image", "stamp", "draw", "add_text"]),
     ("redact", &["preview", "apply"]),
     (
@@ -140,6 +141,9 @@ const OPS: [(&str, &[&str]); 8] = [
             "set_page_labels",
             "set_viewer",
             "scripts",
+            "set_script",
+            "remove_script",
+            "set_page_script",
             "transitions",
         ],
     ),
@@ -386,8 +390,8 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "forms",
-            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, read_only, required, hidden, no_export, look as it takes them; font, font_file and font_index set its text font); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; its frame and text settings start from the field's first widget and only look's parts change; hidden hides this one whatever the others do; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, hidden, no_export, options, max_len, and look: only the parts given change, so font_size alone keeps the frame and colours); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
-            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, hidden, no_export, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag.clone(), "required": flag.clone(), "hidden": flag.clone(), "no_export": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}})),
+            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, read_only, required, hidden, no_export, look as it takes them; font, font_file and font_index set its text font; scripts sets its actions: {{action, validate, calculate, format, keystroke, mouse_up, mouse_down, enter, exit, focus, blur}} to JavaScript); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; its frame and text settings start from the field's first widget and only look's parts change; hidden hides this one whatever the others do; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, hidden, no_export, options, max_len, and look: only the parts given change, so font_size alone keeps the frame and colours; scripts sets its actions as add); delete (names); flatten (pages: bake their appearances into the page and remove the fields); set_script (name, event, code or code_file, or remove: true: one trigger's script; event is keystroke, format, validate, calculate, mouse_up, mouse_down, enter, exit, focus, blur or action, or its PDF key); set_calculation_order (fields: the /CO order, empty clears it). Values read are the document's, untrusted."),
+            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, hidden, no_export, look, scripts}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag.clone(), "required": flag.clone(), "hidden": flag.clone(), "no_export": flag.clone(), "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}, "event": text, "code": text, "code_file": text, "remove": flag, "fields": {"type": "array", "items": text}, "scripts": {"type": "object"}})),
             true,
             false,
         ),
@@ -408,11 +412,15 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "document",
             format!(
-                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages and the radio groups it is in, with the default configuration's base state, list mode, radio groups and order tree); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); transitions (each page's hold and arrival effect); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, non_full_screen_page_mode, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
+                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages and the radio groups it is in, with the default configuration's base state, list mode, radio groups and order tree); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); set_script (name, code or code_file: a /Names /JavaScript entry); remove_script (name); set_page_script (page, event open or close, code or code_file, or remove: true); transitions (each page's hold and arrival effect); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, non_full_screen_page_mode, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
             ),
             {
                 let mut s = schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page}));
                 s["properties"]["source"] = json!({"type": "boolean"});
+                s["properties"]["code"] = text.clone();
+                s["properties"]["code_file"] = text.clone();
+                s["properties"]["event"] = text.clone();
+                s["properties"]["remove"] = flag.clone();
                 s["properties"]["non_full_screen_page_mode"] = text.clone();
                 s
             },
@@ -1544,6 +1552,42 @@ impl Run<'_> {
         self.font_spec()
     }
 
+    // ---- scripts ----
+
+    /// A script's source: code, or a file in code_file this caller may read.
+    fn script_code(&self, op: &str) -> Result<String, String> {
+        if let Some(code) = self.str("code") {
+            return Ok(code.to_string());
+        }
+        if let Some(p) = self.str("code_file") {
+            let path = self.host.path(p, false)?;
+            return std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()));
+        }
+        Err(format!("{op} needs code or code_file (or remove)"))
+    }
+
+    /// The scripts object of add/edit: event name to source. Add takes it on the call or inside
+    /// the field object, as its font can be.
+    fn field_scripts(&self) -> Result<Vec<(FieldScriptEvent, String)>, String> {
+        let v = self.a.get("scripts").or_else(|| self.a.get("field").and_then(|f| f.get("scripts")));
+        let Some(v) = v else { return Ok(Vec::new()) };
+        let object = v.as_object().ok_or("scripts is an object of {event: code}")?;
+        let mut out = Vec::new();
+        for (event, code) in object {
+            let code = code.as_str().ok_or_else(|| format!("scripts.{event} must be a JavaScript string"))?;
+            let event: FieldScriptEvent = event.parse().map_err(|e| format!("scripts: {e}"))?;
+            out.push((event, code.to_string()));
+        }
+        Ok(out)
+    }
+
+    fn apply_field_scripts(&mut self, field: &str) -> Result<(), String> {
+        for (event, code) in self.field_scripts()? {
+            self.apply(Op::SetFieldScript { field: field.to_string(), event, code: Some(code) })?;
+        }
+        Ok(())
+    }
+
     // ---- forms ----
 
     fn forms(&mut self, op: &str) -> Result<Value, String> {
@@ -1608,6 +1652,7 @@ impl Run<'_> {
                 let spec = field_spec(&v)?;
                 let name = spec.name.clone();
                 self.apply(Op::AddFields { specs: vec![spec] })?;
+                self.apply_field_scripts(&name)?;
                 let fields = forms::fields(self.d);
                 Ok(json!({"added": 1, "field": fields.iter().find(|f| f.name == name).map(field_json)}))
             }
@@ -1637,6 +1682,7 @@ impl Run<'_> {
                 let patch = field_patch(self.a)?;
                 let new = patch.rename.clone().unwrap_or_else(|| name.clone());
                 self.apply(Op::EditField { name, patch })?;
+                self.apply_field_scripts(&new)?;
                 let fields = forms::fields(self.d);
                 Ok(json!({"edited": 1, "field": fields.iter().find(|f| f.name == new).map(field_json)}))
             }
@@ -1662,6 +1708,29 @@ impl Run<'_> {
                     _ => 0,
                 };
                 Ok(json!({"flattened": n}))
+            }
+            "set_script" => {
+                let name = self.need_str("name", op)?.chars().take(500).collect::<String>();
+                let event: FieldScriptEvent = self.need_str("event", op)?.parse().map_err(|e| format!("{op}: {e}"))?;
+                let code = if self.bool("remove").unwrap_or(false) { None } else { Some(self.script_code(op)?) };
+                let removed = code.is_none();
+                self.apply(Op::SetFieldScript { field: name.clone(), event, code })?;
+                Ok(json!({"field": name, "event": event.as_str(), "removed": removed}))
+            }
+            "set_calculation_order" => {
+                let fields: Vec<String> = self
+                    .a
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .ok_or("set_calculation_order needs fields: [name, ...], empty to clear")?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(MAX_ITEMS)
+                    .map(str::to_string)
+                    .collect();
+                let cleared = fields.is_empty();
+                self.apply(Op::SetCalculationOrder { fields: fields.clone() })?;
+                Ok(json!({"fields": fields, "cleared": cleared}))
             }
             _ => unreachable!(),
         }
@@ -2373,6 +2442,25 @@ impl Run<'_> {
             "scripts" => {
                 let source = self.bool("source").unwrap_or(false);
                 Ok(serde_json::to_value(reader_ops::action::script_inventory(self.d, source)).map_err(|e| e.to_string())?)
+            }
+            "set_script" => {
+                let name = self.need_str("name", op)?.chars().take(500).collect::<String>();
+                let code = self.script_code(op)?;
+                self.apply(Op::SetDocScript { name: name.clone(), code: Some(code) })?;
+                Ok(json!({"name": name, "set": true}))
+            }
+            "remove_script" => {
+                let name = self.need_str("name", op)?.chars().take(500).collect::<String>();
+                self.apply(Op::SetDocScript { name: name.clone(), code: None })?;
+                Ok(json!({"name": name, "removed": true}))
+            }
+            "set_page_script" => {
+                let page = self.page("page", op)?;
+                let event: PageScriptEvent = self.need_str("event", op)?.parse().map_err(|e| format!("{op}: {e}"))?;
+                let code = if self.bool("remove").unwrap_or(false) { None } else { Some(self.script_code(op)?) };
+                let removed = code.is_none();
+                self.apply(Op::SetPageScript { page, event, code })?;
+                Ok(json!({"page": page + 1, "event": event.as_str(), "removed": removed}))
             }
             _ => unreachable!(),
         }

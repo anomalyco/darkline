@@ -191,17 +191,7 @@ fn field_scripts(doc: &EditDoc, source: bool) -> (Vec<Option<String>>, Vec<Field
                 stack.extend(c.next.iter().rev());
             }
         }
-        for w in &f.widgets {
-            let Some(dict) = doc.get_dict(w.annot) else { continue };
-            if let Some(action) = dict.get(b"A").cloned() {
-                let mut scripts = Vec::new();
-                chain_scripts(doc, &action, &mut scripts);
-                for text in scripts {
-                    found.push(TriggerScript { trigger: "A".into(), script: ScriptText::new(&text, source) });
-                }
-            }
-            found.extend(triggers(doc, &dict, source));
-        }
+        // `f.actions` already collects `/A` and `/AA` from the field and every widget, deduplicated.
         if found.is_empty() {
             continue;
         }

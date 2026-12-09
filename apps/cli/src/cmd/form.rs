@@ -9,6 +9,7 @@ use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::Op;
 use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, TabOrder, WidgetLook};
+use reader_ops::edit::script_author::FieldScriptEvent;
 use reader_ops::edit::{FontSpec, SaveMode, SaveOptions, StandardFont};
 use reader_ops::edit::forms;
 use serde_json::json;
@@ -38,6 +39,10 @@ pub enum FormAction {
     TabOrder(TabOrderArgs),
     /// Remove every script (and the calculation order, and XFA) as a rewrite.
     StripScripts(StripScriptsArgs),
+    /// Set or remove a field's or button's script.
+    Script(crate::cmd::script::FieldScriptArgs),
+    /// Set or clear the calculation order (/AcroForm /CO).
+    CalcOrder(crate::cmd::script::CalcOrderArgs),
 }
 
 pub fn form(a: &FormArgs, g: &Global) -> Result<(), Fail> {
@@ -50,6 +55,8 @@ pub fn form(a: &FormArgs, g: &Global) -> Result<(), Fail> {
         FormAction::AddWidget(x) => add_widget(x, g),
         FormAction::TabOrder(x) => tab_order(x, g),
         FormAction::StripScripts(x) => strip_scripts(x, g),
+        FormAction::Script(x) => crate::cmd::script::set_field("form script", x, g),
+        FormAction::CalcOrder(x) => crate::cmd::script::set_calc_order("form calc-order", x, g),
     }
 }
 
@@ -181,6 +188,21 @@ pub struct AddArgs {
     /// The face's index in a collection (0 is the first).
     #[arg(long, default_value_t = 0)]
     pub font_index: u32,
+    /// A script for the field's /A (a push button's action).
+    #[arg(long, value_name = "JS")]
+    pub action_script: Option<String>,
+    /// A script for the field's /AA /V.
+    #[arg(long, value_name = "JS")]
+    pub validate_script: Option<String>,
+    /// A script for the field's /AA /C.
+    #[arg(long, value_name = "JS")]
+    pub calculate_script: Option<String>,
+    /// A script for the field's /AA /F.
+    #[arg(long, value_name = "JS")]
+    pub format_script: Option<String>,
+    /// A script for the field's /AA /K.
+    #[arg(long, value_name = "JS")]
+    pub keystroke_script: Option<String>,
 }
 
 fn box_of(s: &str) -> Result<[f64; 4], Fail> {
@@ -276,6 +298,31 @@ fn check_style(s: CheckStyleArg) -> CheckStyle {
     }
 }
 
+/// Set the script flags on a field just added or edited, in the same edit step.
+fn apply_scripts(
+    doc: &mut reader_ops::edit::EditDoc,
+    field: &str,
+    action: &Option<String>,
+    validate: &Option<String>,
+    calculate: &Option<String>,
+    format: &Option<String>,
+    keystroke: &Option<String>,
+) -> Result<(), Fail> {
+    let flags = [
+        (FieldScriptEvent::Action, action),
+        (FieldScriptEvent::Validate, validate),
+        (FieldScriptEvent::Calculate, calculate),
+        (FieldScriptEvent::Format, format),
+        (FieldScriptEvent::Keystroke, keystroke),
+    ];
+    for (event, code) in flags {
+        if let Some(code) = code {
+            doc.apply(Op::SetFieldScript { field: field.to_string(), event, code: Some(code.clone()) }).map_err(Fail::from)?;
+        }
+    }
+    Ok(())
+}
+
 fn add(a: &AddArgs, g: &Global) -> Result<(), Fail> {
     if a.page == Some(0) {
         return Err(Fail::usage("pages are 1-based"));
@@ -349,6 +396,7 @@ fn add(a: &AddArgs, g: &Global) -> Result<(), Fail> {
     };
     edit_each("form", &a.files, g, |_, doc| {
         doc.apply(Op::AddFields { specs: vec![spec.clone()] }).map_err(Fail::from)?;
+        apply_scripts(doc, &spec.name, &a.action_script, &a.validate_script, &a.calculate_script, &a.format_script, &a.keystroke_script)?;
         Ok((Default::default(), json!({"added": 1, "name": spec.name, "type": format!("{:?}", a.kind).to_lowercase()}), vec![]))
     })
 }
@@ -530,6 +578,21 @@ pub struct EditArgs {
     /// left, center or right.
     #[arg(long, value_enum)]
     pub align: Option<AlignArg>,
+    /// A script for the field's /A (a push button's action).
+    #[arg(long, value_name = "JS")]
+    pub action_script: Option<String>,
+    /// A script for the field's /AA /V.
+    #[arg(long, value_name = "JS")]
+    pub validate_script: Option<String>,
+    /// A script for the field's /AA /C.
+    #[arg(long, value_name = "JS")]
+    pub calculate_script: Option<String>,
+    /// A script for the field's /AA /F.
+    #[arg(long, value_name = "JS")]
+    pub format_script: Option<String>,
+    /// A script for the field's /AA /K.
+    #[arg(long, value_name = "JS")]
+    pub keystroke_script: Option<String>,
 }
 
 fn bool_flag(s: &str, what: &str) -> Result<bool, Fail> {
@@ -595,7 +658,9 @@ fn edit(a: &EditArgs, g: &Global) -> Result<(), Fail> {
     };
     edit_each("form", &a.files, g, |_, doc| {
         doc.apply(Op::EditField { name: a.name.clone(), patch: patch.clone() }).map_err(Fail::from)?;
-        Ok((Default::default(), json!({"edited": 1, "name": patch.rename.clone().unwrap_or_else(|| a.name.clone())}), vec![]))
+        let name = patch.rename.clone().unwrap_or_else(|| a.name.clone());
+        apply_scripts(doc, &name, &a.action_script, &a.validate_script, &a.calculate_script, &a.format_script, &a.keystroke_script)?;
+        Ok((Default::default(), json!({"edited": 1, "name": name}), vec![]))
     })
 }
 

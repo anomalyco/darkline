@@ -158,6 +158,14 @@ pub enum Op {
     /// Remove the document's scripts: `/Names /JavaScript`, JavaScript actions (open, additional
     /// and annotation), the calculation order and the XFA form.
     StripScripts,
+    /// Add, replace (`Some`) or remove (`None`) the document script called `name`.
+    SetDocScript { name: String, code: Option<String> },
+    /// Set (`Some`) or remove (`None`) page `page`'s (0-based) open or close script.
+    SetPageScript { page: usize, event: super::script_author::PageScriptEvent, code: Option<String> },
+    /// Set (`Some`) or remove (`None`) a field's or button's script.
+    SetFieldScript { field: String, event: super::script_author::FieldScriptEvent, code: Option<String> },
+    /// Set the form's calculation order to these field names; empty removes it.
+    SetCalculationOrder { fields: Vec<String> },
     /// Add form fields (see [`super::form_author`]).
     AddFields { specs: Vec<super::form_author::FieldSpec> },
     /// Change a form field's name, label, box, flags, choices or look.
@@ -239,6 +247,10 @@ impl Op {
             Op::DeleteAnnots { .. } | Op::DeleteLinks { .. } => Some("removing annotations"),
             Op::DeleteFields { .. } => Some("removing form fields"),
             Op::StripScripts => Some("removing document scripts"),
+            Op::SetDocScript { code: None, .. } => Some("removing a document script"),
+            Op::SetPageScript { code: None, .. } => Some("removing a page script"),
+            Op::SetFieldScript { code: None, .. } => Some("removing a field script"),
+            Op::SetCalculationOrder { fields } if fields.is_empty() => Some("removing the calculation order"),
             Op::FlattenForm { .. } => Some("flattening form fields"),
             Op::DeleteLayer { .. } => Some("removing layers"),
             Op::RemoveAttachment { .. } => Some("removing attachments"),
@@ -304,6 +316,13 @@ impl Op {
             Op::SetFields { values } => super::forms::set(d, values).map(|_| OpResult::None),
             Op::UpdateForm { changes, clear_need_appearances } => super::forms::update_form(d, changes, *clear_need_appearances).map(|_| OpResult::None),
             Op::StripScripts => super::forms::strip_scripts(d).map(|_| OpResult::None),
+            Op::SetDocScript { name, code } => match code {
+                Some(code) => super::script_author::set_doc_script(d, name, code).map(|_| OpResult::None),
+                None => super::script_author::remove_doc_script(d, name).map(|_| OpResult::None),
+            },
+            Op::SetPageScript { page, event, code } => super::script_author::set_page_script(d, *page, *event, code.as_deref()).map(|_| OpResult::None),
+            Op::SetFieldScript { field, event, code } => super::script_author::set_field_script(d, field, *event, code.as_deref()).map(|_| OpResult::None),
+            Op::SetCalculationOrder { fields } => super::script_author::set_calculation_order(d, fields).map(|_| OpResult::None),
             Op::AddFields { specs } => super::form_author::add_fields(d, specs).map(OpResult::Refs),
             Op::EditField { name, patch } => super::form_author::edit_field(d, name, patch).map(|_| OpResult::None),
             Op::AddFieldWidget { name, page, rect, look, hidden } => super::form_author::add_widget(d, name, *page, *rect, look.as_ref(), *hidden).map(OpResult::Annot),

@@ -41,6 +41,7 @@ pub mod redact;
 mod redact_paths;
 pub mod repair;
 pub mod scan;
+pub mod script_author;
 pub mod page_images;
 pub mod picture;
 pub(crate) mod scripts;

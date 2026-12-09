@@ -8,7 +8,8 @@ use reader_ops::Bytes;
 use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, PromptAnswer};
 use reader_ops::edit::EditDoc;
 use reader_ops::edit::forms::{self, ColorSpec, Value};
-use reader_ops::edit::{self, Op, SaveOptions};
+use reader_ops::edit::script_author::{FieldScriptEvent, PageScriptEvent};
+use reader_ops::edit::{self, Op, SaveMode, SaveOptions};
 
 // ---------- fixtures ----------
 
@@ -935,4 +936,162 @@ fn a_links_script_runs_on_the_document() {
     let o = session.run_script(&doc, r#"this.getField("out").value = event.type + ":" + event.name;"#, &mut host, &answers());
     let Op::UpdateForm { changes, .. } = o.op.expect("a value") else { panic!() };
     assert_eq!(changes[0].value, Some(Value::Text("Link:Mouse Up".into())));
+}
+
+// ---------- authored scripts ----------
+
+/// A one-page form whose scripts are all written by the operations: a document script that sets
+/// the state "S" (and one non-ASCII value), a page's open and close, a validation, a button's
+/// action and mouse events, and three calculations whose order /CO fixes.
+fn authored_form() -> EditDoc {
+    let objects = vec![
+        // 1 catalog
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm 17 0 R >>"#.to_string(),
+        // 2 pages
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        // 3 page
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [9 0 R 16 0 R] >>"#.to_string(),
+        // 4 contents
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        // 5 state
+        r#"<< /FT /Tx /T (state) /V () >>"#.to_string(),
+        // 6 opened
+        r#"<< /FT /Tx /T (opened) /V () >>"#.to_string(),
+        // 7 closed
+        r#"<< /FT /Tx /T (closed) /V () >>"#.to_string(),
+        // 8 clicked
+        r#"<< /FT /Tx /T (clicked) /V () >>"#.to_string(),
+        // 9 validated
+        r#"<< /FT /Tx /T (validated) /V () /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.to_string(),
+        // 10 last (the button's mouse events)
+        r#"<< /FT /Tx /T (last) /V () >>"#.to_string(),
+        // 11 a
+        r#"<< /FT /Tx /T (a) /V () >>"#.to_string(),
+        // 12 b
+        r#"<< /FT /Tx /T (b) /V () >>"#.to_string(),
+        // 13 c
+        r#"<< /FT /Tx /T (c) /V () >>"#.to_string(),
+        // 14 trace
+        r#"<< /FT /Tx /T (trace) /V () >>"#.to_string(),
+        // 15 unicode
+        r#"<< /FT /Tx /T (unicode) /V () >>"#.to_string(),
+        // 16 go: a push button
+        r#"<< /FT /Btn /T (go) /Ff 65536 /Type /Annot /Subtype /Widget /Rect [20 660 120 680] /P 3 0 R >>"#.to_string(),
+        // 17 AcroForm
+        r#"<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 18 0 R >> >> >>"#.to_string(),
+        // 18 Helvetica
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ];
+    let mut doc = open(pdf(&objects));
+    doc.apply(Op::SetDocScript { name: "init".into(), code: Some(r#"this.getField("state").value = "S";"#.into()) }).unwrap();
+    doc.apply(Op::SetDocScript { name: "unicode".into(), code: Some(r#"this.getField("unicode").value = "héllo ☃";"#.into()) }).unwrap();
+    doc.apply(Op::SetPageScript { page: 0, event: PageScriptEvent::Open, code: Some(r#"this.getField("opened").value = this.getField("state").value + "-open";"#.into()) }).unwrap();
+    doc.apply(Op::SetPageScript { page: 0, event: PageScriptEvent::Close, code: Some(r#"this.getField("closed").value = this.getField("state").value + "-close";"#.into()) }).unwrap();
+    doc.apply(Op::SetFieldScript { field: "validated".into(), event: FieldScriptEvent::Keystroke, code: Some(r#"event.rc = /^[0-9]*$/.test(event.change);"#.into()) }).unwrap();
+    doc.apply(Op::SetFieldScript { field: "validated".into(), event: FieldScriptEvent::Validate, code: Some("if (Number(event.value) > 10) { event.rc = false; }".into()) }).unwrap();
+    for (event, code) in [
+        (FieldScriptEvent::MouseUp, r#"this.getField("last").value = "up";"#),
+        (FieldScriptEvent::MouseDown, r#"this.getField("last").value = "down";"#),
+        (FieldScriptEvent::Enter, r#"this.getField("last").value = "enter";"#),
+        (FieldScriptEvent::Exit, r#"this.getField("last").value = "exit";"#),
+    ] {
+        doc.apply(Op::SetFieldScript { field: "go".into(), event, code: Some(code.into()) }).unwrap();
+    }
+    doc.apply(Op::SetFieldScript { field: "go".into(), event: FieldScriptEvent::Action, code: Some(r#"this.getField("clicked").value = this.getField("state").value + "-click";"#.into()) }).unwrap();
+    doc.apply(Op::SetFieldScript { field: "a".into(), event: FieldScriptEvent::Calculate, code: Some(r#"if (event.value !== "A") { event.value = "A"; this.getField("trace").value = this.getField("trace").value + "a"; }"#.into()) }).unwrap();
+    doc.apply(Op::SetFieldScript { field: "b".into(), event: FieldScriptEvent::Calculate, code: Some(r#"var want = this.getField("a").value + "B"; if (event.value !== want) { event.value = want; this.getField("trace").value = this.getField("trace").value + "b"; }"#.into()) }).unwrap();
+    doc.apply(Op::SetFieldScript { field: "c".into(), event: FieldScriptEvent::Calculate, code: Some(r#"var want = this.getField("b").value + "C"; if (event.value !== want) { event.value = want; this.getField("trace").value = this.getField("trace").value + "c"; }"#.into()) }).unwrap();
+    doc.apply(Op::SetCalculationOrder { fields: vec!["a".into(), "b".into(), "c".into()] }).unwrap();
+    doc
+}
+
+fn apply(doc: &mut EditDoc, outcome: reader_js::JsOutcome) {
+    if let Some(op) = outcome.op {
+        doc.apply(op).unwrap();
+    }
+}
+
+#[test]
+fn authored_scripts_round_trip_and_run_in_order() {
+    let doc = authored_form();
+    let saved = doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }).unwrap();
+    let mut doc = open(saved);
+
+    // The inventory reads every authored script back before any of them runs.
+    let inventory = reader_ops::action::inventory::script_inventory(&doc, true);
+    assert!(inventory.names.iter().any(|n| n.name == "init" && n.script.source.as_deref() == Some(r#"this.getField("state").value = "S";"#)), "{inventory:?}");
+    let page: Vec<&str> = inventory.page_aa.iter().map(|p| p.trigger.as_str()).collect();
+    assert!(page.contains(&"O") && page.contains(&"C"), "{page:?}");
+    assert_eq!(inventory.field_actions.calculation_order, vec![Some("a".into()), Some("b".into()), Some("c".into())]);
+    let order: Vec<String> = forms::calculation_order(&doc)
+        .into_iter()
+        .filter_map(|r| forms::fields(&doc).into_iter().find(|f| f.field == r).map(|f| f.name))
+        .collect();
+    assert_eq!(order, vec!["a", "b", "c"]);
+
+    // Opening runs the document script, then the page's open script.
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let opened = session.open(&doc, &mut host, &answers());
+    assert!(opened.complete, "{:?}", opened.diagnostics);
+    apply(&mut doc, opened);
+    assert_eq!(text_value(&doc, "state"), "S");
+    assert_eq!(text_value(&doc, "opened"), "S-open");
+    assert_eq!(text_value(&doc, "unicode"), "héllo ☃");
+
+    // The button's action runs on click, with the state the document script set.
+    let clicked = session.click_pushbutton(&doc, "go", &mut host, &answers());
+    assert!(clicked.complete, "{:?}", clicked.diagnostics);
+    apply(&mut doc, clicked);
+    assert_eq!(text_value(&doc, "clicked"), "S-click");
+
+    // Its mouse events run too, one after the other.
+    for (event, outcome) in [
+        ("enter", session.mouse_enter(&doc, "go", &mut host, &answers())),
+        ("down", session.mouse_down(&doc, "go", &mut host, &answers())),
+        ("up", session.mouse_up(&doc, "go", &mut host, &answers())),
+        ("exit", session.mouse_exit(&doc, "go", &mut host, &answers())),
+    ] {
+        assert!(outcome.complete, "{event}: {:?}", outcome.diagnostics);
+        apply(&mut doc, outcome);
+        assert_eq!(text_value(&doc, "last"), event, "{event}");
+    }
+
+    // Validation refuses 500 and accepts 5, writing nothing when it refuses.
+    let refused = session.commit_text(&doc, "validated", "500", 2, &mut host, &answers());
+    assert!(!refused.accepted);
+    assert!(refused.js.op.is_none());
+    let accepted = session.commit_text(&doc, "validated", "5", 2, &mut host, &answers());
+    assert!(accepted.accepted, "{:?}", accepted.js.diagnostics);
+    if let Some(op) = accepted.js.op {
+        doc.apply(op).unwrap();
+    }
+    assert_eq!(text_value(&doc, "validated"), "5");
+
+    // The /CO cascade runs a, b, c in that order, each seeing the one before it.
+    let calculated = session.calculate_now(&doc, &mut host, &answers());
+    assert!(calculated.complete, "{:?}", calculated.diagnostics);
+    assert!(calculated.converged);
+    apply(&mut doc, calculated);
+    assert_eq!(text_value(&doc, "a"), "A");
+    assert_eq!(text_value(&doc, "b"), "AB");
+    assert_eq!(text_value(&doc, "c"), "ABC");
+    assert_eq!(text_value(&doc, "trace"), "abc", "the /CO order");
+
+    // The page's close script runs last.
+    let closed = session.page_close(&doc, 0, &mut host, &answers());
+    assert!(closed.complete, "{:?}", closed.diagnostics);
+    apply(&mut doc, closed);
+    assert_eq!(text_value(&doc, "closed"), "S-close");
+
+    // Saving and opening again runs the document script on the fresh state.
+    let saved = doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }).unwrap();
+    let mut again = open(saved);
+    let mut session = JsSession::new(&again).unwrap();
+    let opened = session.open(&again, &mut host, &answers());
+    assert!(opened.complete, "{:?}", opened.diagnostics);
+    apply(&mut again, opened);
+    assert_eq!(text_value(&again, "opened"), "S-open");
+    assert_eq!(text_value(&again, "trace"), "abc", "the saved values stay as they were");
+    assert_eq!(text_value(&again, "validated"), "5");
 }

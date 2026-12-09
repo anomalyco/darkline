@@ -426,7 +426,11 @@ impl Session {
                 changes.iter().filter_map(|c| all.iter().find(|x| x.field == c.field)).flat_map(|f| f.widgets.iter().filter_map(|w| w.page.map(|p| dirty(p, w.rect)))).collect()
             }
             // Scripts aren't drawn.
-            Op::StripScripts => Vec::new(),
+            Op::StripScripts
+            | Op::SetDocScript { .. }
+            | Op::SetPageScript { .. }
+            | Op::SetFieldScript { .. }
+            | Op::SetCalculationOrder { .. } => Vec::new(),
             // Authored fields: their boxes (a radio group's on its buttons' pages).
             Op::AddFields { specs } => specs
                 .iter()
