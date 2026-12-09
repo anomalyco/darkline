@@ -2363,3 +2363,14 @@ mobile-gotor-sandboxed-title = البحث عن { $name }
 mobile-gotor-sandboxed-body = يشير هذا المستند إلى ملف PDF آخر غير مفتوح. اختر الملف لفتحه.
 mobile-gotor-sandboxed-pick = اختيار ملف…
 mobile-gotor-blocked = تعذّر فتح { $name }.
+
+settings-active-content = المحتوى النشط
+settings-media = الصوت والفيديو
+settings-media-about = تشغيل الصوت والفيديو المضمّنين في ملف PDF.
+settings-3d = النماذج ثلاثية الأبعاد
+settings-3d-about = فتح النماذج ثلاثية الأبعاد التفاعلية المضمّنة في ملف PDF.
+mobile-settings-active-content = المحتوى النشط
+mobile-settings-media = الصوت والفيديو
+mobile-settings-media-about = تشغيل الصوت والفيديو المضمّنين في ملف PDF.
+mobile-settings-3d = النماذج ثلاثية الأبعاد
+mobile-settings-3d-about = فتح النماذج ثلاثية الأبعاد التفاعلية المضمّنة في ملف PDF.

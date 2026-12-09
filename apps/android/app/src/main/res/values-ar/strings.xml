@@ -746,4 +746,9 @@
     <string name="gotor_sandboxed_body">يشير هذا المستند إلى ملف PDF آخر غير مفتوح. اختر الملف لفتحه.</string>
     <string name="gotor_sandboxed_pick">اختيار ملف…</string>
     <string name="gotor_blocked">تعذّر فتح ⁨%1$s⁩.</string>
+    <string name="settings_active_content">المحتوى النشط</string>
+    <string name="settings_media">الصوت والفيديو</string>
+    <string name="settings_media_about">تشغيل الصوت والفيديو المضمّنين في ملف PDF.</string>
+    <string name="settings_3d">النماذج ثلاثية الأبعاد</string>
+    <string name="settings_3d_about">فتح النماذج ثلاثية الأبعاد التفاعلية المضمّنة في ملف PDF.</string>
 </resources>

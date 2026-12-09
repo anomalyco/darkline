@@ -680,4 +680,9 @@
     <string name="gotor_sandboxed_body">Este documento enlaza con otro PDF que no está abierto. Elige el archivo para abrirlo.</string>
     <string name="gotor_sandboxed_pick">Elegir archivo…</string>
     <string name="gotor_blocked">No se pudo abrir %1$s.</string>
+    <string name="settings_active_content">Contenido activo</string>
+    <string name="settings_media">Audio y vídeo</string>
+    <string name="settings_media_about">Reproducir audio y vídeo incrustados en un PDF.</string>
+    <string name="settings_3d">Modelos 3D</string>
+    <string name="settings_3d_about">Abrir modelos 3D interactivos incrustados en un PDF.</string>
 </resources>

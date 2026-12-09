@@ -636,4 +636,9 @@
     <string name="gotor_sandboxed_body">この書類は開かれていない別の PDF を指しています。開くファイルを選んでください。</string>
     <string name="gotor_sandboxed_pick">ファイルを選択…</string>
     <string name="gotor_blocked">%1$sを開けませんでした。</string>
+    <string name="settings_active_content">アクティブコンテンツ</string>
+    <string name="settings_media">音声とビデオ</string>
+    <string name="settings_media_about">PDFに埋め込まれた音声とビデオを再生します。</string>
+    <string name="settings_3d">3Dモデル</string>
+    <string name="settings_3d_about">PDFに埋め込まれたインタラクティブな3Dモデルを開きます。</string>
 </resources>

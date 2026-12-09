@@ -2153,3 +2153,14 @@ mobile-gotor-sandboxed-title = { $name } bul
 mobile-gotor-sandboxed-body = Bu belge açık olmayan başka bir PDF’ye bağlanıyor. Açmak için dosyayı seçin.
 mobile-gotor-sandboxed-pick = Dosya seç…
 mobile-gotor-blocked = { $name } açılamadı.
+
+settings-active-content = Etkin içerik
+settings-media = Ses ve video
+settings-media-about = PDF içine gömülü ses ve videoları oynat.
+settings-3d = 3D modeller
+settings-3d-about = PDF içine gömülü etkileşimli 3D modelleri aç.
+mobile-settings-active-content = Etkin içerik
+mobile-settings-media = Ses ve video
+mobile-settings-media-about = PDF içine gömülü ses ve videoları oynat.
+mobile-settings-3d = 3D modeller
+mobile-settings-3d-about = PDF içine gömülü etkileşimli 3D modelleri aç.

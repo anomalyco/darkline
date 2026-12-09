@@ -2083,3 +2083,14 @@ mobile-gotor-sandboxed-title = 查找 { $name }
 mobile-gotor-sandboxed-body = 本文稿链接到另一个尚未打开的 PDF。请选择要打开的文件。
 mobile-gotor-sandboxed-pick = 选择文件…
 mobile-gotor-blocked = 无法打开 { $name }。
+
+settings-active-content = 活动内容
+settings-media = 音频和视频
+settings-media-about = 播放 PDF 中嵌入的音频和视频。
+settings-3d = 3D 模型
+settings-3d-about = 打开 PDF 中嵌入的交互式 3D 模型。
+mobile-settings-active-content = 活动内容
+mobile-settings-media = 音频和视频
+mobile-settings-media-about = 播放 PDF 中嵌入的音频和视频。
+mobile-settings-3d = 3D 模型
+mobile-settings-3d-about = 打开 PDF 中嵌入的交互式 3D 模型。

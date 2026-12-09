@@ -2163,3 +2163,14 @@ mobile-gotor-sandboxed-title = { $name } खोजें
 mobile-gotor-sandboxed-body = यह दस्तावेज़ किसी ऐसे दूसरे PDF से जुड़ा है जो खुला नहीं है। इसे खोलने के लिए फ़ाइल चुनें।
 mobile-gotor-sandboxed-pick = फ़ाइल चुनें…
 mobile-gotor-blocked = { $name } नहीं खोला जा सका।
+
+settings-active-content = सक्रिय सामग्री
+settings-media = ऑडियो और वीडियो
+settings-media-about = PDF में एम्बेड किए गए ऑडियो और वीडियो चलाएँ।
+settings-3d = 3D मॉडल
+settings-3d-about = PDF में एम्बेड किए गए इंटरैक्टिव 3D मॉडल खोलें।
+mobile-settings-active-content = सक्रिय सामग्री
+mobile-settings-media = ऑडियो और वीडियो
+mobile-settings-media-about = PDF में एम्बेड किए गए ऑडियो और वीडियो चलाएँ।
+mobile-settings-3d = 3D मॉडल
+mobile-settings-3d-about = PDF में एम्बेड किए गए इंटरैक्टिव 3D मॉडल खोलें।

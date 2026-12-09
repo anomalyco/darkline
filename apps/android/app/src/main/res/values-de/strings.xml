@@ -658,4 +658,9 @@
     <string name="gotor_sandboxed_body">Dieses Dokument verweist auf ein anderes PDF, das nicht geöffnet ist. Wähle die Datei, um sie zu öffnen.</string>
     <string name="gotor_sandboxed_pick">Datei wählen …</string>
     <string name="gotor_blocked">%1$s konnte nicht geöffnet werden.</string>
+    <string name="settings_active_content">Aktive Inhalte</string>
+    <string name="settings_media">Audio und Video</string>
+    <string name="settings_media_about">In ein PDF eingebettete Audio- und Videodateien wiedergeben.</string>
+    <string name="settings_3d">3D-Modelle</string>
+    <string name="settings_3d_about">In ein PDF eingebettete interaktive 3D-Modelle öffnen.</string>
 </resources>

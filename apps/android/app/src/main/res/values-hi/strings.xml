@@ -658,4 +658,9 @@
     <string name="gotor_sandboxed_body">यह दस्तावेज़ किसी ऐसे दूसरे PDF से जुड़ा है जो खुला नहीं है। इसे खोलने के लिए फ़ाइल चुनें।</string>
     <string name="gotor_sandboxed_pick">फ़ाइल चुनें…</string>
     <string name="gotor_blocked">%1$s नहीं खोला जा सका।</string>
+    <string name="settings_active_content">सक्रिय सामग्री</string>
+    <string name="settings_media">ऑडियो और वीडियो</string>
+    <string name="settings_media_about">PDF में एम्बेड किए गए ऑडियो और वीडियो चलाएँ।</string>
+    <string name="settings_3d">3D मॉडल</string>
+    <string name="settings_3d_about">PDF में एम्बेड किए गए इंटरैक्टिव 3D मॉडल खोलें।</string>
 </resources>

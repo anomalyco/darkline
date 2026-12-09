@@ -207,8 +207,21 @@ internal class Playback(private val app: Application, private val scope: Corouti
 
     // ---- Taps ----
 
+    var enabled by mutableStateOf(true)
+        private set
+
+    fun updateEnabled(on: Boolean) {
+        enabled = on
+        if (!on) {
+            close()
+            problem = null
+            remote = null
+        }
+    }
+
     /** A clip's badge tapped: the clip open plays or pauses; another plays, or the pill or the question says why it can't here. */
     fun tap(page: Int, m: PageMedia) {
+        if (!enabled) return
         val c = clip
         if (c != null && c.page == page && c.media.index == m.index) return toggle()
         // Another clip tapped: the one playing stops, whatever this one turns out to be.

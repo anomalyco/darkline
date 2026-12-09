@@ -174,8 +174,17 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** The open 3D viewer's share of onTrimMemory while it shows: out of sight or nearly out of memory, its GL context goes. */
     internal var trim3D: ((Int) -> Unit)? = null
 
+    var models3DEnabled by mutableStateOf(true)
+        private set
+
+    fun updateModels3DEnabled(on: Boolean) {
+        models3DEnabled = on
+        if (!on) close3D()
+    }
+
     /** Opens [page]'s 3D annotation at place [annot] in its /Annots, at the view a link names ([viewKind] MODEL_3D_VIEW_*). */
     fun open3D(page: Int, annot: Int, viewKind: Int = Native.MODEL_3D_VIEW_DEFAULT, viewIndex: Int = 0, view: String? = null) {
+        if (!models3DEnabled) return
         _model3D.value = Model3DOpen(page, annot, viewKind, viewIndex, view)
     }
 

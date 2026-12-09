@@ -636,4 +636,9 @@
     <string name="gotor_sandboxed_body">Dokumen ini menaut ke PDF lain yang belum terbuka. Pilih file untuk membukanya.</string>
     <string name="gotor_sandboxed_pick">Pilih file…</string>
     <string name="gotor_blocked">%1$s tidak dapat dibuka.</string>
+    <string name="settings_active_content">Konten aktif</string>
+    <string name="settings_media">Audio dan video</string>
+    <string name="settings_media_about">Putar audio dan video yang disematkan dalam PDF.</string>
+    <string name="settings_3d">Model 3D</string>
+    <string name="settings_3d_about">Buka model 3D interaktif yang disematkan dalam PDF.</string>
 </resources>

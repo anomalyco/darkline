@@ -1249,4 +1249,14 @@
     <string name="gotor_sandboxed_pick">Choose file…</string>
     <!-- Both apps, a pill: a document link's name is refused. -->
     <string name="gotor_blocked">Couldn’t open %1$s.</string>
+    <!-- Both apps, Settings ▸ General, section heading grouping document scripts, embedded audio/video, and 3D models. -->
+    <string name="settings_active_content">Active content</string>
+    <!-- Both apps, Settings ▸ General ▸ Active content, a switch: whether embedded audio and video play. -->
+    <string name="settings_media">Audio and video</string>
+    <!-- Both apps, under that switch. -->
+    <string name="settings_media_about">Play audio and video embedded in a PDF.</string>
+    <!-- Both apps, Settings ▸ General ▸ Active content, a switch: whether embedded interactive 3D models open. -->
+    <string name="settings_3d">3D models</string>
+    <!-- Both apps, under that switch. -->
+    <string name="settings_3d_about">Open interactive 3D models embedded in a PDF.</string>
 </resources>

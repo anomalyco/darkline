@@ -393,9 +393,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     LaunchedEffect(annot) { if (annot != null && filling == null) focus = null }
     // The document's scripts (Scripts.kt): nothing runs for a document without them.
     val scripts = model.scripts
-    // Back in front: Settings may have switched them on or off.
-    LifecycleResumeEffect(scripts) {
+    // Back in front: Settings may have switched active-content options on or off.
+    LifecycleResumeEffect(scripts, playback, model) {
         scripts.refresh()
+        val appPrefs = Prefs.prefs(context, Prefs.APP)
+        playback.updateEnabled(appPrefs.getBoolean(Prefs.MEDIA, true))
+        model.updateModels3DEnabled(appPrefs.getBoolean(Prefs.MODELS_3D, true))
         onPauseOrDispose {}
     }
     // Words the field's scripts took already (Done, Next, a tap elsewhere): not put in a second time.
@@ -1277,6 +1280,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.selectedStampName = annot?.takeIf { it.turnable }?.let { frame.context.getString(R.string.stamps_named, it.text.orEmpty().replace(" · ", ", ")) }
                         v.forms = edits != null
                         v.pushButtons = scripts.runs
+                        v.mediaEnabled = playback.enabled
+                        v.models3DEnabled = model.models3DEnabled
                         v.fieldError = filling?.takeIf { it.turn == 0 }?.let { scripts.error(it.name) }
                         v.errorBackground = t.bgBase.toArgb()
                         if (v.errorIcon == null) v.errorIcon = ContextCompat.getDrawable(frame.context, R.drawable.ic_r_error)?.mutate()

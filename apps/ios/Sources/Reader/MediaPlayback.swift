@@ -80,9 +80,15 @@ final class MediaPlayback: AudioRouteClient {
     /// When Play was tapped (a perf line for the clip's open and its first frame).
     @ObservationIgnored private var tappedAt: CFTimeInterval = 0
 
+    /// Settings ▸ General ▸ Active content: Audio and video (on by default).
+    nonisolated static let enabledKey = "media"
+    nonisolated static var enabled: Bool {
+        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+    }
+
     init(entry: UUID) {
         self.entry = entry
-        let obs = NotificationCenter.default.addObserver(forName: Self.globalMuteChanged, object: nil, queue: .main) { [weak self] _ in
+        let muteObs = NotificationCenter.default.addObserver(forName: Self.globalMuteChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let m = Self.globalMuted
@@ -93,7 +99,17 @@ final class MediaPlayback: AudioRouteClient {
                 }
             }
         }
-        observers.append(obs)
+        let prefsObs = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !Self.enabled {
+                    self.stop()
+                    self.dismissProblem()
+                }
+                self.bump()
+            }
+        }
+        observers.append(contentsOf: [muteObs, prefsObs])
     }
 
     private var ffi: FfiDocument? { document?() as? FfiDocument }
@@ -101,6 +117,7 @@ final class MediaPlayback: AudioRouteClient {
     /// Page `page`'s media at revision `rev`. A page with none asks the core once a call and keeps
     /// nothing (the core's answer is cached and allocates nothing): the scroll path may ask.
     func items(_ page: Int, rev: Int) -> [PageMedia] {
+        guard Self.enabled else { return [] }
         if let l = lists[page], l.rev == rev { return l.items }
         guard let doc = ffi, doc.mediaFlags(page: page) != 0 else { return [] }
         let items = doc.media(page: page)
@@ -117,6 +134,7 @@ final class MediaPlayback: AudioRouteClient {
     /// A clip's badge tapped: it plays (or pauses, if it's the one playing); a clip that can't play
     /// says why under it; one on the web asks first.
     func tap(_ item: PageMedia, page: Int) {
+        guard Self.enabled else { return }
         if let c = clip, c.page == page, c.item.index == item.index { return toggle() }
         if problem != nil { problem = nil }
         if item.isExternal {

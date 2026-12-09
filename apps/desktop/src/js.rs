@@ -185,7 +185,15 @@ impl ActionHost for Host {
 }
 
 fn read() -> bool {
-    rune::prefs::Prefs::open(crate::brand::BUNDLE_ID).get(PREF).unwrap_or(true)
+    if let Some(on) = crate::config::switch(PREF) {
+        return on;
+    }
+    // One-time migration from Rune Prefs into config.rs (settings.toml / browser localStorage).
+    if let Some(on) = rune::prefs::Prefs::open(crate::brand::BUNDLE_ID).get::<bool>(PREF) {
+        crate::config::set(PREF, Some(on));
+        return on;
+    }
+    true
 }
 
 /// Whether tab `i`'s scripts run now.
@@ -649,10 +657,8 @@ pub fn error_for<'a>(s: &'a App, name: &str) -> Option<&'a str> {
 
 // ---- Turning them on and off ----
 
-fn set_enabled(s: &mut App, on: bool) {
-    if let Err(e) = rune::prefs::Prefs::open(crate::brand::BUNDLE_ID).set(PREF, &on) {
-        tracing::warn!("couldn't keep {PREF}: {e:?}");
-    }
+pub fn reread(s: &mut App) {
+    let on = read();
     s.js.enabled = Some(on);
     if !on {
         // Off: no session is kept (a tab turned on by itself keeps its own).
@@ -661,6 +667,11 @@ fn set_enabled(s: &mut App, on: bool) {
             (sc.session, sc.opened, sc.pending, sc.ask, sc.error, sc.timer) = (None, false, None, None, None, None);
         }
     }
+}
+
+fn set_enabled(s: &mut App, on: bool) {
+    crate::config::set(PREF, Some(on));
+    reread(s);
 }
 
 /// The notice's Turn on and the pill's Resume: this tab's scripts run (its open scripts too, if
@@ -683,9 +694,13 @@ fn stop(s: &mut App) {
     (sc.stopped, sc.pending, sc.ask, sc.timer, sc.dismissed) = (true, None, None, None, false);
 }
 
-/// Settings ▸ General: Run document scripts.
+pub fn enabled(s: &App) -> bool {
+    s.js.enabled.unwrap_or_else(read)
+}
+
+/// Settings ▸ General ▸ Active content: Run document scripts.
 pub fn setting(s: &App, k: &Kit) -> El {
-    let on = s.js.enabled.unwrap_or_else(read);
+    let on = enabled(s);
     let switch = Switch::new(on)
         .label(t::scripts_setting())
         .hide_label()

@@ -83,6 +83,8 @@ private struct PaneSection: View {
     @AppStorage(Feedback.pageAddedSoundKey) private var pageAddedSound = true
     @AppStorage(DocumentScripts.beepKey) private var scriptBeeps = true
     @AppStorage(DocumentScripts.key) private var scripts = true
+    @AppStorage(MediaPlayback.enabledKey) private var media = true
+    @AppStorage(Model3DDriver.enabledKey) private var models3D = true
     @AppStorage(Feedback.hapticsKey) private var haptics = true
     @AppStorage(DebugLog.key) private var debugLogs = false
     @State private var nothingLogged = false
@@ -98,12 +100,6 @@ private struct PaneSection: View {
                     Text(Strings.appearanceDark).tag(2)
                 }
                 ThemeColorRow()
-                Toggle(isOn: $scripts) {
-                    Text(Strings.scriptsSetting)
-                    Text(Strings.scriptsSettingAbout)
-                }
-                .controlTint()
-                .accessibilityIdentifier("scripts-switch")
                 // iOS keeps the app's language on its page in the system's Settings.
                 Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -116,6 +112,26 @@ private struct PaneSection: View {
                     }
                 }
                 .foregroundStyle(.primary)
+            }
+            Section(Strings.settingsActiveContent) {
+                Toggle(isOn: $scripts) {
+                    Text(Strings.scriptsSetting)
+                    Text(Strings.scriptsSettingAbout)
+                }
+                .controlTint()
+                .accessibilityIdentifier("scripts-switch")
+                Toggle(isOn: $media) {
+                    Text(Strings.settingsMedia)
+                    Text(Strings.settingsMediaAbout)
+                }
+                .controlTint()
+                .accessibilityIdentifier("media-switch")
+                Toggle(isOn: $models3D) {
+                    Text(Strings.settings3d)
+                    Text(Strings.settings3dAbout)
+                }
+                .controlTint()
+                .accessibilityIdentifier("models-3d-switch")
             }
         case .reading:
             Section(pane.title) {

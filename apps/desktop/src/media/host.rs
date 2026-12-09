@@ -288,6 +288,18 @@ impl MediaHost {
         self.run(Event::Close { key });
     }
 
+    /// Stop and release every active clip across all open documents (when Audio and video is
+    /// switched off in Settings). Keeps the open document map so re-enabling works at once.
+    pub fn stop_all(&mut self) {
+        self.ask = None;
+        self.open = None;
+        self.dismissed.clear();
+        let keys: Vec<MediaKey> = self.playback.keys().collect();
+        for key in keys {
+            self.run(Event::Close { key });
+        }
+    }
+
     /// The person accepted the remote-media prompt ("Open in browser"): the host is remembered
     /// for this session and the URI handed back for the system's browser. The clip stays
     /// blocked in the machine: this app never streams it.

@@ -129,6 +129,8 @@ private data class Values(
     val soundPageAdded: Boolean,
     val soundBeep: Boolean,
     val scripts: Boolean,
+    val media: Boolean,
+    val models3d: Boolean,
     val haptics: Boolean,
     val cacheBytes: Long,
     val debugLogs: Boolean,
@@ -154,8 +156,10 @@ private fun read(context: Context): Values {
         sounds = feedback.getBoolean(Feedback.SOUNDS, false),
         soundPageAdded = feedback.getBoolean(Feedback.SOUND_PAGE_ADDED, true),
         soundBeep = feedback.getBoolean(Feedback.SOUND_BEEP, true),
-        // Documents' scripts run unless switched off (the desktop's and iOS's default).
+        // Active content is on unless switched off (matching desktop/web and iOS).
         scripts = app.getBoolean(Prefs.SCRIPTS, true),
+        media = app.getBoolean(Prefs.MEDIA, true),
+        models3d = app.getBoolean(Prefs.MODELS_3D, true),
         haptics = feedback.getBoolean(Feedback.HAPTICS, true),
         cacheBytes = cacheSize(context),
         debugLogs = app.getBoolean(Prefs.DEBUG_LOGS, false),
@@ -274,9 +278,6 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
                 if (Build.VERSION.SDK_INT < 31) (context as? ComponentActivity)?.recreate()
             }
             ThemeColorRow()
-            SwitchRow(stringResource(R.string.scripts_setting), stringResource(R.string.scripts_setting_about), v.scripts) { on ->
-                change(v.copy(scripts = on)) { c -> Prefs.prefs(c, Prefs.APP).edit { putBoolean(Prefs.SCRIPTS, on) } }
-            }
             // The app's language is the system's per-app setting (Android 13 and up, from locales_config).
             if (Build.VERSION.SDK_INT >= 33) {
                 ValueRow(stringResource(R.string.language), v.language) {
@@ -289,6 +290,16 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
                 is PdfReader.Other -> stringResource(R.string.default_reader_other) to r.pkg
             }
             ActionRow(stringResource(R.string.default_reader), about, stringResource(R.string.open)) { PdfReader.openDefaults(context, pkg) }
+            Header(stringResource(R.string.settings_active_content))
+            SwitchRow(stringResource(R.string.scripts_setting), stringResource(R.string.scripts_setting_about), v.scripts) { on ->
+                change(v.copy(scripts = on)) { c -> Prefs.prefs(c, Prefs.APP).edit { putBoolean(Prefs.SCRIPTS, on) } }
+            }
+            SwitchRow(stringResource(R.string.settings_media), stringResource(R.string.settings_media_about), v.media) { on ->
+                change(v.copy(media = on)) { c -> Prefs.prefs(c, Prefs.APP).edit { putBoolean(Prefs.MEDIA, on) } }
+            }
+            SwitchRow(stringResource(R.string.settings_3d), stringResource(R.string.settings_3d_about), v.models3d) { on ->
+                change(v.copy(models3d = on)) { c -> Prefs.prefs(c, Prefs.APP).edit { putBoolean(Prefs.MODELS_3D, on) } }
+            }
         }
         Group.READING -> {
             SwitchRow(stringResource(R.string.dim_pages_dark), stringResource(R.string.dim_pages_about), v.dim) { on -> change(v.copy(dim = on)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.DIM, on) } } }

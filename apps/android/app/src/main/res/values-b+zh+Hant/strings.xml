@@ -636,4 +636,9 @@
     <string name="gotor_sandboxed_body">此文件連結到另一個尚未打開的 PDF。請選擇要打開的檔案。</string>
     <string name="gotor_sandboxed_pick">選擇檔案…</string>
     <string name="gotor_blocked">無法打開 %1$s。</string>
+    <string name="settings_active_content">主動內容</string>
+    <string name="settings_media">音訊與視訊</string>
+    <string name="settings_media_about">播放 PDF 中嵌入的音訊與視訊。</string>
+    <string name="settings_3d">3D 模型</string>
+    <string name="settings_3d_about">開啟 PDF 中嵌入的互動式 3D 模型。</string>
 </resources>

@@ -1531,4 +1531,14 @@ enum Strings {
     static func gotorBlocked(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-gotor-blocked", comment: ""), locale: locale, name)
     }
+    /// Both apps, Settings ▸ General, section heading grouping document scripts, embedded audio/video, and 3D models.
+    static var settingsActiveContent: String { NSLocalizedString("mobile-settings-active-content", comment: "") }
+    /// Both apps, Settings ▸ General ▸ Active content, a switch: whether embedded audio and video play.
+    static var settingsMedia: String { NSLocalizedString("mobile-settings-media", comment: "") }
+    /// Both apps, under that switch.
+    static var settingsMediaAbout: String { NSLocalizedString("mobile-settings-media-about", comment: "") }
+    /// Both apps, Settings ▸ General ▸ Active content, a switch: whether embedded interactive 3D models open.
+    static var settings3d: String { NSLocalizedString("mobile-settings-3d", comment: "") }
+    /// Both apps, under that switch.
+    static var settings3dAbout: String { NSLocalizedString("mobile-settings-3d-about", comment: "") }
 }

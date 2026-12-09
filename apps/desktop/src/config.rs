@@ -41,6 +41,9 @@ const KNOWN: &[(&str, Kind)] = &[
     ("language", Kind::Text),
     ("theme-color", Kind::Text),
     ("show-notes", Kind::Switch),
+    ("scripts", Kind::Switch),
+    ("media", Kind::Switch),
+    ("models-3d", Kind::Switch),
     // Off by default: models marked to open with their page wait for a click (src/scene3d).
     ("open-3d-automatically", Kind::Switch),
     ("reading.size", Kind::Integer),
@@ -132,7 +135,25 @@ fn config() -> &'static RwLock<Config> {
     CONFIG.get_or_init(|| RwLock::new(read()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIG: std::cell::RefCell<Option<Config>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub fn with_test<R>(text: &str, f: impl FnOnce() -> R) -> R {
+    let doc = parse(text).expect("valid test config");
+    let prev = TEST_CONFIG.with(|cell| cell.borrow_mut().replace(Config { doc, broken: None, stamp: None }));
+    let res = f();
+    TEST_CONFIG.with(|cell| *cell.borrow_mut() = prev);
+    res
+}
+
 fn with<R>(f: impl FnOnce(&Config) -> R) -> R {
+    #[cfg(test)]
+    if TEST_CONFIG.with(|cell| cell.borrow().is_some()) {
+        return TEST_CONFIG.with(|cell| f(cell.borrow().as_ref().expect("test config")));
+    }
     f(&config().read().unwrap_or_else(|e| e.into_inner()))
 }
 

@@ -273,10 +273,58 @@ fn at_view_point(tab: &Tab, x: f32, y: f32) -> Option<MediaKey> {
 
 // ---- What the person does ---------------------------------------------------
 
+/// Settings ▸ General ▸ Active content: Audio and video (on by default).
+const PREF: &str = "media";
+
+pub fn enabled() -> bool {
+    crate::config::switch(PREF) != Some(false)
+}
+
+pub fn set_enabled(s: &mut App, on: bool) {
+    crate::config::set(PREF, Some(on));
+    if !on {
+        stop_all(s);
+    }
+    s.mark_dirty();
+}
+
+pub fn reread(s: &mut App) {
+    if !enabled() {
+        stop_all(s);
+    }
+}
+
+fn stop_all(s: &mut App) {
+    s.media.host.stop_all();
+    s.media.hover = None;
+    s.media.picked = None;
+    s.media.focused = None;
+    s.media.seeking = None;
+    s.media.refused = None;
+    s.media.details = None;
+    s.media.busy = None;
+    s.media.seconds.clear();
+}
+
+/// Settings ▸ General ▸ Active content: Audio and video.
+pub fn setting(_s: &App, k: &Kit) -> El {
+    let on = enabled();
+    let switch = rune_kit::Switch::new(on)
+        .label(t::settings_media())
+        .hide_label()
+        .on_toggle(move |s: &mut App| set_enabled(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("media-switch");
+    crate::settings::setting(k, "media", t::settings_media(), Some(t::settings_media_about()), Some(switch))
+}
+
 /// The person pressed a clip (its pill, its poster, its picture, Space on it): it plays, or
 /// pauses, or asks about its host first. A clip whose own click action names another clip
 /// drives that one, as the PDF says.
 fn activate(s: &mut App, key: MediaKey) {
+    if !enabled() {
+        return;
+    }
     let Some(doc) = doc_of(s, key.doc) else { return };
     let Some(m) = item(s, key) else { return };
     s.media.host.add_document(doc.clone());
@@ -346,6 +394,9 @@ fn target_of(doc: &Document, page: usize, owner: Option<MediaKey>, action: &Medi
 /// A link's media action (`LinkTarget::Media`), followed from page `page`: the clip it names
 /// plays, pauses or stops. Whether it named one.
 pub fn follow(s: &mut App, page: usize, action: &MediaAction) -> bool {
+    if !enabled() {
+        return false;
+    }
     let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return false };
     let Some(target) = target_of(&doc, page, None, action) else { return false };
     s.media.host.add_document(doc.clone());
@@ -358,7 +409,7 @@ pub fn follow(s: &mut App, page: usize, action: &MediaAction) -> bool {
 /// A click on the pages at page point `pt` of `page` (`viewer::on_drag`, before markup picks
 /// what's there): the clip under it, pressed. Whether there was one.
 pub fn click(s: &mut App, page: usize, pt: [f32; 2]) -> bool {
-    if crate::edit::markup::busy(s) || s.edit.cr.on {
+    if !enabled() || crate::edit::markup::busy(s) || s.edit.cr.on {
         return false;
     }
     let Some(key) = s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| hit(d, page, pt)) else { return false };
@@ -369,7 +420,7 @@ pub fn click(s: &mut App, page: usize, pt: [f32; 2]) -> bool {
 /// The pointer over the pages (`nav::hover`): the clip under it, for its disc and bar. Whether
 /// that changed (the view is built again only then).
 pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
-    let over = if crate::edit::markup::busy(s) || s.edit.cr.on { None } else { s.tab().and_then(|t| at_view_point(t, x, y)) };
+    let over = if !enabled() || crate::edit::markup::busy(s) || s.edit.cr.on { None } else { s.tab().and_then(|t| at_view_point(t, x, y)) };
     if over == s.media.hover {
         return false;
     }
@@ -466,6 +517,9 @@ pub fn toggle_global_mute(s: &mut App) {
 /// Global mute button for the toolbar's trailing group: shown while any embedded clip is playing
 /// or while global mute is on, so the muted state is always visible and one click toggles it.
 pub fn toolbar_mute(s: &App, k: &Kit) -> Option<El> {
+    if !enabled() {
+        return None;
+    }
     let muted = s.media.host.global_muted();
     if !muted && !s.media.host.any_playing() {
         return None;
@@ -846,7 +900,7 @@ fn state(s: &App, key: MediaKey) -> State {
 /// the grid): a playing video's picture over its rect, and a card where the PDF has no poster.
 /// The page's flips, pinch and clipping carry them.
 pub fn page_content(s: &App, doc: &Document, i: usize, z: f32, size: (f32, f32), e: El) -> El {
-    if s.edit.cr.on || !doc.has_media_on_page(i) {
+    if !enabled() || s.edit.cr.on || !doc.has_media_on_page(i) {
         return e;
     }
     let paper = crate::chrome::kit(false);
@@ -908,7 +962,7 @@ pub fn page_content(s: &App, doc: &Document, i: usize, z: f32, size: (f32, f32),
 /// markers are): the play pill, the disc, the transport bar, and what a clip that won't play
 /// says. Pushed onto `out`; nothing on a page without media.
 pub fn layer(s: &App, v: &View, doc: &Document, i: usize, focused: bool, out: &mut Vec<El>) {
-    if !focused || s.edit.cr.on || !doc.has_media_on_page(i) {
+    if !enabled() || !focused || s.edit.cr.on || !doc.has_media_on_page(i) {
         return;
     }
     let page = v.layout.page_rect(i);

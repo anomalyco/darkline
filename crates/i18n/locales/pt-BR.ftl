@@ -2228,3 +2228,14 @@ mobile-gotor-sandboxed-title = Localizar { $name }
 mobile-gotor-sandboxed-body = Este documento aponta para outro PDF que não está aberto. Escolha o arquivo para abri-lo.
 mobile-gotor-sandboxed-pick = Escolher arquivo…
 mobile-gotor-blocked = Não foi possível abrir { $name }.
+
+settings-active-content = Conteúdo ativo
+settings-media = Áudio e vídeo
+settings-media-about = Reproduzir áudio e vídeo incorporados em um PDF.
+settings-3d = Modelos 3D
+settings-3d-about = Abrir modelos 3D interativos incorporados em um PDF.
+mobile-settings-active-content = Conteúdo ativo
+mobile-settings-media = Áudio e vídeo
+mobile-settings-media-about = Reproduzir áudio e vídeo incorporados em um PDF.
+mobile-settings-3d = Modelos 3D
+mobile-settings-3d-about = Abrir modelos 3D interativos incorporados em um PDF.

@@ -2074,3 +2074,14 @@ mobile-gotor-sandboxed-title = Cari { $name }
 mobile-gotor-sandboxed-body = Dokumen ini menaut ke PDF lain yang belum terbuka. Pilih file untuk membukanya.
 mobile-gotor-sandboxed-pick = Pilih file…
 mobile-gotor-blocked = { $name } tidak dapat dibuka.
+
+settings-active-content = Konten aktif
+settings-media = Audio dan video
+settings-media-about = Putar audio dan video yang disematkan dalam PDF.
+settings-3d = Model 3D
+settings-3d-about = Buka model 3D interaktif yang disematkan dalam PDF.
+mobile-settings-active-content = Konten aktif
+mobile-settings-media = Audio dan video
+mobile-settings-media-about = Putar audio dan video yang disematkan dalam PDF.
+mobile-settings-3d = Model 3D
+mobile-settings-3d-about = Buka model 3D interaktif yang disematkan dalam PDF.

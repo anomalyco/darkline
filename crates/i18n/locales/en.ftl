@@ -3702,3 +3702,24 @@ mobile-gotor-sandboxed-body = This document links to another PDF that isn’t op
 mobile-gotor-sandboxed-pick = Choose file…
 # Both apps, a pill: a document link's name is refused.
 mobile-gotor-blocked = Couldn’t open { $name }.
+
+# Settings ▸ General, section heading grouping document scripts, embedded audio/video, and 3D models.
+settings-active-content = Active content
+# Settings ▸ General ▸ Active content, a switch: whether embedded audio and video play.
+settings-media = Audio and video
+# Under that switch.
+settings-media-about = Play audio and video embedded in a PDF.
+# Settings ▸ General ▸ Active content, a switch: whether embedded interactive 3D models open.
+settings-3d = 3D models
+# Under that switch.
+settings-3d-about = Open interactive 3D models embedded in a PDF.
+# Both apps, Settings ▸ General, section heading grouping document scripts, embedded audio/video, and 3D models.
+mobile-settings-active-content = Active content
+# Both apps, Settings ▸ General ▸ Active content, a switch: whether embedded audio and video play.
+mobile-settings-media = Audio and video
+# Both apps, under that switch.
+mobile-settings-media-about = Play audio and video embedded in a PDF.
+# Both apps, Settings ▸ General ▸ Active content, a switch: whether embedded interactive 3D models open.
+mobile-settings-3d = 3D models
+# Both apps, under that switch.
+mobile-settings-3d-about = Open interactive 3D models embedded in a PDF.

@@ -2083,3 +2083,14 @@ mobile-gotor-sandboxed-title = { $name } 찾기
 mobile-gotor-sandboxed-body = 이 문서가 열려 있지 않은 다른 PDF를 가리킵니다. 열 파일을 선택하세요.
 mobile-gotor-sandboxed-pick = 파일 선택…
 mobile-gotor-blocked = { $name } 파일을 열지 못했습니다.
+
+settings-active-content = 활성 콘텐츠
+settings-media = 오디오 및 비디오
+settings-media-about = PDF에 포함된 오디오와 비디오를 재생합니다.
+settings-3d = 3D 모델
+settings-3d-about = PDF에 포함된 대화형 3D 모델을 엽니다.
+mobile-settings-active-content = 활성 콘텐츠
+mobile-settings-media = 오디오 및 비디오
+mobile-settings-media-about = PDF에 포함된 오디오와 비디오를 재생합니다.
+mobile-settings-3d = 3D 모델
+mobile-settings-3d-about = PDF에 포함된 대화형 3D 모델을 엽니다.

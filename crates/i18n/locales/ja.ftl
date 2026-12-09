@@ -2083,3 +2083,14 @@ mobile-gotor-sandboxed-title = { $name }を探す
 mobile-gotor-sandboxed-body = この書類は開かれていない別の PDF を指しています。開くファイルを選んでください。
 mobile-gotor-sandboxed-pick = ファイルを選択…
 mobile-gotor-blocked = { $name }を開けませんでした。
+
+settings-active-content = アクティブコンテンツ
+settings-media = 音声とビデオ
+settings-media-about = PDFに埋め込まれた音声とビデオを再生します。
+settings-3d = 3Dモデル
+settings-3d-about = PDFに埋め込まれたインタラクティブな3Dモデルを開きます。
+mobile-settings-active-content = アクティブコンテンツ
+mobile-settings-media = 音声とビデオ
+mobile-settings-media-about = PDFに埋め込まれた音声とビデオを再生します。
+mobile-settings-3d = 3Dモデル
+mobile-settings-3d-about = PDFに埋め込まれたインタラクティブな3Dモデルを開きます。

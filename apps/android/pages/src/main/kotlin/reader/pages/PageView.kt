@@ -1294,8 +1294,24 @@ class PageView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
     }
 
+    /** Active-content toggles from Settings ▸ General ▸ Active content (both on by default). */
+    var mediaEnabled = true
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+            if (a11yOn()) a11y.invalidateRoot()
+        }
+    var models3DEnabled = true
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+            if (a11yOn()) a11y.invalidateRoot()
+        }
+
     /** Whether a clip or a 3D model has a badge (a tap, a TalkBack button). */
-    private fun badged(m: PageMedia) = !m.hidden
+    private fun badged(m: PageMedia) = !m.hidden && if (m.kind == Native.MEDIA_3D) models3DEnabled else mediaEnabled
 
     /** [m]'s box on [page] in the view, into [out]. */
     private fun mediaBox(page: Int, m: PageMedia, out: RectF): RectF {

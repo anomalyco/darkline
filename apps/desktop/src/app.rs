@@ -231,6 +231,9 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::i18n::reread();
     crate::theme_color::reread();
     crate::reading::reread(s);
+    crate::js::reread(s);
+    crate::media::reread(s);
+    crate::scene3d::reread(s);
     crate::tools::load(s);
     crate::keymap::reread();
     let [opencode, local] = agents_prefs();

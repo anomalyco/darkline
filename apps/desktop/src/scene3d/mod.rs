@@ -263,6 +263,9 @@ pub fn resolve(tab: &Tab, page: usize, annot: Option<u32>) -> Option<usize> {
 /// Show the 3D annotation at `annot` (its place in the page's `/Annots`) on `page`, decoding
 /// it on a worker. False when the page has no such model: the poster stays.
 pub fn activate(s: &mut App, page: usize, annot: usize) -> bool {
+    if !enabled() {
+        return false;
+    }
     let waker = s.waker.clone();
     let Some(tab) = s.tabs.get_mut(s.active) else { return false };
     let Some(doc) = tab.doc.clone() else { return false };
@@ -535,9 +538,48 @@ pub fn close_popover(s: &mut App) {
     }
 }
 
+/// Settings ▸ General ▸ Active content: 3D models (on by default).
+const ENABLED: &str = "models-3d";
+
+pub fn enabled() -> bool {
+    crate::config::switch(ENABLED) != Some(false)
+}
+
+pub fn set_enabled(s: &mut App, on: bool) {
+    crate::config::set(ENABLED, Some(on));
+    if !on {
+        deactivate_all(s);
+    }
+    s.mark_dirty();
+}
+
+pub fn reread(s: &mut App) {
+    if !enabled() {
+        deactivate_all(s);
+    }
+}
+
+fn deactivate_all(s: &mut App) {
+    for tab in &mut s.tabs {
+        tab.scene3d.deactivate();
+    }
+}
+
+/// Settings ▸ General ▸ Active content: 3D models.
+pub fn setting(_s: &App, k: &rune_kit::Kit) -> rune::El {
+    let on = enabled();
+    let switch = rune_kit::Switch::new(on)
+        .label(reader_i18n::t::settings_3d())
+        .hide_label()
+        .on_toggle(move |s: &mut App| set_enabled(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("models-3d-switch");
+    crate::settings::setting(k, "models-3d", reader_i18n::t::settings_3d(), Some(reader_i18n::t::settings_3d_about()), Some(switch))
+}
+
 /// Whether Settings ▸ General's switch lets models marked to open with their page do so.
 pub fn opens_automatically() -> bool {
-    crate::config::switch(AUTO) == Some(true)
+    enabled() && crate::config::switch(AUTO) == Some(true)
 }
 
 pub fn set_opens_automatically(on: bool) {
@@ -552,6 +594,9 @@ fn ordered(r: [f32; 4]) -> [f32; 4] {
 /// A click on page `page` at page point `at`, before an annotation is picked there: on a model
 /// at rest, it opens. True when it did.
 pub fn click(s: &mut App, page: usize, at: [f32; 2]) -> bool {
+    if !enabled() {
+        return false;
+    }
     let Some(tab) = s.tab() else { return false };
     let models = models_on_page(tab, page);
     let Some(annot) = models

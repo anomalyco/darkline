@@ -70,6 +70,9 @@ fn placed(info: &Model3DInfo, z: f32) -> [f32; 4] {
 /// the page in view, top to bottom in its own points (a box taller than the window keeps its
 /// toolbar and notices where they can be seen).
 pub fn page(tab: &Tab, i: usize, z: f32, page_w: f32, seen: [f32; 2], k: &Kit, mut e: El) -> El {
+    if !super::enabled() {
+        return e;
+    }
     let models = super::models_on_page(tab, i);
     if models.is_empty() {
         return e;

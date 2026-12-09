@@ -658,4 +658,9 @@
     <string name="gotor_sandboxed_body">Bu belge açık olmayan başka bir PDF’ye bağlanıyor. Açmak için dosyayı seçin.</string>
     <string name="gotor_sandboxed_pick">Dosya seç…</string>
     <string name="gotor_blocked">%1$s açılamadı.</string>
+    <string name="settings_active_content">Etkin içerik</string>
+    <string name="settings_media">Ses ve video</string>
+    <string name="settings_media_about">PDF içine gömülü ses ve videoları oynat.</string>
+    <string name="settings_3d">3D modeller</string>
+    <string name="settings_3d_about">PDF içine gömülü etkileşimli 3D modelleri aç.</string>
 </resources>

@@ -94,19 +94,28 @@ fn general(s: &App, k: &Kit) -> El {
         .on_press_tx(crate::i18n::menu)
         .build(k)
         .key("language");
-    let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language)), crate::theme_color::setting(k), crate::js::setting(s, k)];
+    let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language)), crate::theme_color::setting(k)];
     #[cfg(feature = "fs")]
     rows.extend(default_app(k));
-    // Applies at once (DESIGN.md: a switch applies at once).
-    let models = Switch::new(crate::scene3d::opens_automatically())
-        .label(t::settings_3d_open())
-        .hide_label()
-        .on_toggle(|_: &mut App| crate::scene3d::set_opens_automatically(!crate::scene3d::opens_automatically()))
-        .build(crate::chrome::switch_kit(k.dark))
-        .key("open-3d-switch");
-    rows.push(setting(k, "open-3d", t::settings_3d_open(), Some(t::settings_3d_open_about()), Some(models)));
     rows.push(settings_file(s, k));
-    col().w_full().gap(24.0).child(section(k, "general", None, rows)).children(crate::updater::view::settings(s, k)).child(crate::edit::stamping::settings(s, k))
+    // Active content: document scripts, embedded audio/video, and interactive 3D (all on by default).
+    let mut active = vec![crate::js::setting(s, k), crate::media::setting(s, k), crate::scene3d::setting(s, k)];
+    if crate::scene3d::enabled() {
+        let auto_3d = Switch::new(crate::scene3d::opens_automatically())
+            .label(t::settings_3d_open())
+            .hide_label()
+            .on_toggle(|_: &mut App| crate::scene3d::set_opens_automatically(!crate::scene3d::opens_automatically()))
+            .build(crate::chrome::switch_kit(k.dark))
+            .key("open-3d-switch");
+        active.push(setting(k, "open-3d", t::settings_3d_open(), Some(t::settings_3d_open_about()), Some(auto_3d)));
+    }
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(section(k, "general", None, rows))
+        .child(section(k, "active-content", Some(t::settings_active_content()), active))
+        .children(crate::updater::view::settings(s, k))
+        .child(crate::edit::stamping::settings(s, k))
 }
 
 /// The settings file: where it is, Show, Import… and Export…, and under it what in the file is
@@ -202,4 +211,47 @@ fn text_recognition(_: &App, k: &Kit) -> El {
 /// The About card's front, laid out for the page (`about::page`).
 fn about(s: &App, k: &Kit) -> El {
     crate::about::page(s, k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Active-content switches (document scripts, audio/video, 3D models) are grouped in Settings
+    /// ▸ General, default to on, persist through `config.rs`, and gate active features cleanly.
+    #[test]
+    fn active_content_settings_default_on_and_gate_features() {
+        let mut app = crate::app::init();
+        crate::config::with_test("version = 1\n", || {
+            crate::js::reread(&mut app);
+            assert!(crate::js::enabled(&app), "scripts default on");
+            assert!(crate::media::enabled(), "media defaults on");
+            assert!(crate::scene3d::enabled(), "3D models default on");
+            assert!(!crate::scene3d::opens_automatically(), "3D auto-open defaults off");
+        });
+
+        // Turning each off through config disables it and suppresses 3D auto-open.
+        crate::config::with_test("version = 1\nscripts = false\nmedia = false\nmodels-3d = false\nopen-3d-automatically = true\n", || {
+            crate::js::reread(&mut app);
+            crate::media::reread(&mut app);
+            crate::scene3d::reread(&mut app);
+            assert!(!crate::js::enabled(&app));
+            assert!(!crate::media::enabled());
+            assert!(!crate::scene3d::enabled());
+            assert!(!crate::scene3d::opens_automatically(), "3D auto-open must stay off while 3D models are off");
+            assert!(!crate::media::click(&mut app, 0, [0.0, 0.0]));
+            assert!(!crate::scene3d::click(&mut app, 0, [0.0, 0.0]));
+
+            // Settings ▸ General mounts all three active-content switches.
+            fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+                general(s, crate::chrome::kit(false))
+            }
+            let mut rt = rune::Runtime::new(app, view, (900.0, 800.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert!(rt.find("scripts-switch").is_some());
+            assert!(rt.find("media-switch").is_some());
+            assert!(rt.find("models-3d-switch").is_some());
+            assert!(rt.find("open-3d-switch").is_none(), "auto-open hidden while 3D models are off");
+        });
+    }
 }

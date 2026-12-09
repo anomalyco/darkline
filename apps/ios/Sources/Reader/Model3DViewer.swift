@@ -25,8 +25,15 @@ final class Model3DDriver {
         self.host = host
     }
 
+    /// Settings ▸ General ▸ Active content: 3D models (on by default).
+    nonisolated static let enabledKey = "models-3d"
+    nonisolated static var enabled: Bool {
+        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+    }
+
     /// Page `page`'s models (the document as edited: an annotation's place can change).
     func models(_ page: Int) -> [Model3DInfo] {
+        guard Self.enabled else { return [] }
         let rev = session.revision(of: page)
         if let c = cache[page], c.rev == rev { return c.models }
         let m = session.pagesDocument.models3D(page: page)
@@ -55,7 +62,7 @@ final class Model3DDriver {
 
     /// Opens model `annotIndex` of page `page`, at `view` (a link's) else the file's default view.
     func open(page: Int, annotIndex: Int, view link: Model3DLink?) {
-        guard viewer == nil else { return }
+        guard Self.enabled, viewer == nil else { return }
         pending?.close()
         let v = Model3DViewerController(document: session.pagesDocument, page: page, annotIndex: annotIndex, view: link)
         pending = v
