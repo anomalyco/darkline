@@ -12,6 +12,7 @@ use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
 use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget, OcgStateOp};
 use reader_ops::edit::{EditDoc, FontSpec, Op, OpResult, SaveOptions, StandardFont, layers, sign};
 use reader_ops::pdf::Ref;
+use std::sync::Arc;
 
 fn nums(s: &str, what: &str) -> Result<Vec<f64>, Fail> {
     s.split(',').map(|p| p.trim().parse::<f64>().map_err(|_| ()).and_then(|v| if v.is_finite() { Ok(v) } else { Err(()) })).collect::<Result<_, _>>().map_err(|_| Fail::usage(format!("{what} `{s}` is not a list of numbers")))
@@ -159,6 +160,61 @@ pub struct TargetArgs {
     /// With --layer-on, --layer-off or --layer-toggle: `/PreserveRB` (default true).
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub preserve_rb: Option<bool>,
+    /// Play a WAV file (`/A << /S /Sound >>`).
+    #[arg(long, value_name = "PATH")]
+    pub sound: Option<String>,
+    /// Run a rendition action on an existing /Screen annotation, by its id.
+    #[arg(long, value_name = "ID")]
+    pub rendition: Option<String>,
+    /// Play an audio file through a hidden /Screen + rendition made beside the link.
+    #[arg(long, value_name = "PATH")]
+    pub rendition_file: Option<String>,
+    /// With --rendition or --rendition-file: play (default), stop, pause, resume or play-or-resume.
+    #[arg(long, value_enum, default_value = "play")]
+    pub rendition_op: RenditionOp,
+    /// With --rendition-file: the hidden screen's title.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// With --sound or --rendition-file: 0 (silent) to 1.
+    #[arg(long)]
+    pub volume: Option<f64>,
+    /// With --sound or --rendition-file: play it again and again.
+    #[arg(long)]
+    pub repeat: bool,
+    /// With --sound: play before the viewer continues.
+    #[arg(long)]
+    pub synchronous: bool,
+    /// With --sound: play alongside other sounds.
+    #[arg(long)]
+    pub mix: bool,
+}
+
+/// A Rendition action's `/OP` (ISO 32000-1 Table 214).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum RenditionOp {
+    /// 0: play, replacing the associated rendition, from its start.
+    #[default]
+    Play,
+    /// 1.
+    Stop,
+    /// 2.
+    Pause,
+    /// 3.
+    Resume,
+    /// 4: play unless one is associated (then resume).
+    PlayOrResume,
+}
+
+impl RenditionOp {
+    fn code(self) -> i32 {
+        match self {
+            Self::Play => 0,
+            Self::Stop => 1,
+            Self::Pause => 2,
+            Self::Resume => 3,
+            Self::PlayOrResume => 4,
+        }
+    }
 }
 
 impl TargetArgs {
@@ -191,13 +247,51 @@ impl TargetArgs {
 
     /// The target these flags name, when they name one (none: leave an edited link's as it is).
     fn target(&self, rect: Option<[f64; 4]>) -> Result<Option<LinkTarget>, Fail> {
+        let media = [self.sound.is_some(), self.rendition.is_some(), self.rendition_file.is_some()].iter().filter(|x| **x).count();
         if self.switches_layers() {
-            if self.uri.is_some() || self.goto_page.is_some() || self.dest.is_some() || self.gotor.is_some() || self.launch.is_some() || self.named.is_some() {
-                return Err(Fail::usage("--layer-on, --layer-off and --layer-toggle switch layers: they can't be mixed with --uri, --goto-page, --dest, --gotor, --launch or --named"));
+            if media > 0 || self.uri.is_some() || self.goto_page.is_some() || self.dest.is_some() || self.gotor.is_some() || self.launch.is_some() || self.named.is_some() {
+                return Err(Fail::usage("--layer-on, --layer-off and --layer-toggle switch layers: they can't be mixed with --uri, --goto-page, --dest, --gotor, --launch, --named, --sound or --rendition"));
             }
             return Ok(None);
         }
-        Ok(if let Some(u) = &self.uri {
+        if media > 1 {
+            return Err(Fail::usage("give one of --sound, --rendition or --rendition-file"));
+        }
+        if media == 1 && [self.uri.is_some(), self.goto_page.is_some(), self.dest.is_some(), self.gotor.is_some(), self.launch.is_some(), self.named.is_some()].iter().any(|x| *x) {
+            return Err(Fail::usage("--sound, --rendition and --rendition-file replace the link's other target flags"));
+        }
+        if self.sound.is_none() && (self.synchronous || self.mix) {
+            return Err(Fail::usage("--synchronous and --mix are for --sound"));
+        }
+        if self.sound.is_none() && self.rendition_file.is_none() && (self.volume.is_some() || self.repeat) {
+            return Err(Fail::usage("--volume and --repeat are for --sound or --rendition-file"));
+        }
+        if self.rendition_file.is_none() && self.title.is_some() {
+            return Err(Fail::usage("--title is for --rendition-file"));
+        }
+        if let Some(v) = self.volume
+            && !(0.0..=1.0).contains(&v)
+        {
+            return Err(Fail::usage("--volume is 0 (silent) to 1"));
+        }
+        Ok(if let Some(path) = &self.sound {
+            crate::confine::read(path)?;
+            let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+            if bytes.is_empty() {
+                return Err(Fail::usage(format!("{path} is empty")));
+            }
+            Some(LinkTarget::Sound { bytes: Arc::new(bytes), volume: self.volume, synchronous: self.synchronous, repeat: self.repeat, mix: self.mix })
+        } else if let Some(id) = &self.rendition {
+            Some(LinkTarget::Rendition { screen: obj_id(id)?, op: self.rendition_op.code() })
+        } else if let Some(path) = &self.rendition_file {
+            crate::confine::read(path)?;
+            let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+            if bytes.is_empty() {
+                return Err(Fail::usage(format!("{path} is empty")));
+            }
+            let file_name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
+            Some(LinkTarget::RenditionAudio { file_name, bytes: Arc::new(bytes), title: self.title.clone(), op: self.rendition_op.code(), show_controls: false, volume: self.volume, repeat: self.repeat })
+        } else if let Some(u) = &self.uri {
             Some(LinkTarget::Uri(u.clone()))
         } else if let Some(file) = &self.gotor {
             // Remote destinations number pages from 0 (ISO 32000-1 12.3.2.2); the flag is 1-based.
@@ -223,7 +317,6 @@ impl TargetArgs {
         })
     }
 }
-
 fn highlight_of(s: &Option<String>) -> Result<Option<String>, Fail> {
     let Some(h) = s else { return Ok(None) };
     let h = h.to_ascii_lowercase();

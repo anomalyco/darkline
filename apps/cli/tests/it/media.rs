@@ -146,3 +146,245 @@ fn mcp_document_media_is_structured_and_untrusted() {
     assert_eq!(v["items"][0]["kind"], "screen");
     let _ = s(&d);
 }
+// ---- Adding media: /Sound and /Screen annotations, through the CLI, the ops API and MCP ----
+
+fn pcm16(frames: &[i16]) -> Vec<u8> {
+    frames.iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+/// A RIFF/WAVE file with `fmt ` and `data` (a `LIST` chunk in between when `extra`).
+fn wav_file(tag: u16, bits: u16, rate: u32, channels: u16, samples: &[u8], extra: bool) -> Vec<u8> {
+    let mut body = b"WAVE".to_vec();
+    body.extend_from_slice(b"fmt ");
+    body.extend_from_slice(&16u32.to_le_bytes());
+    body.extend_from_slice(&tag.to_le_bytes());
+    body.extend_from_slice(&channels.to_le_bytes());
+    body.extend_from_slice(&rate.to_le_bytes());
+    let block = channels as u32 * u32::from(bits / 8);
+    body.extend_from_slice(&(rate * block).to_le_bytes());
+    body.extend_from_slice(&(block as u16).to_le_bytes());
+    body.extend_from_slice(&bits.to_le_bytes());
+    if extra {
+        body.extend_from_slice(b"LIST");
+        body.extend_from_slice(&3u32.to_le_bytes());
+        body.extend_from_slice(b"INF\0");
+    }
+    body.extend_from_slice(b"data");
+    body.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    body.extend_from_slice(samples);
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+fn mp3() -> Vec<u8> {
+    let mut b = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+    b.extend_from_slice(b"\xFF\xFB\x90\x00");
+    b.extend((0..300u32).map(|i| (i * 11) as u8));
+    b
+}
+
+fn blank(d: &Path, name: &str) -> PathBuf {
+    let p = d.join(name);
+    std::fs::write(&p, reader_ops::edit::blank_pdf(300.0, 400.0)).unwrap();
+    p
+}
+
+fn tiny_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut out, 2, 2);
+        e.set_color(png::ColorType::Rgb);
+        e.set_depth(png::BitDepth::Eight);
+        let mut w = e.write_header().unwrap();
+        w.write_image_data(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0]).unwrap();
+    }
+    out
+}
+
+fn core_media_bytes(path: &Path, index: usize) -> Vec<u8> {
+    let doc = reader_core::Document::from_bytes(std::fs::read(path).unwrap(), None).unwrap();
+    let mut out = Vec::new();
+    doc.open_page_media(0, index, doc.rights()).unwrap().write_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn media_add_sound_and_screen_round_trip() {
+    let d = tmp("media-add");
+    let base = blank(&d, "base.pdf");
+    let frames: Vec<i16> = (0..48).map(|i| ((i as f64 * 0.5).sin() * 8000.0) as i16).collect();
+    let wav = d.join("tone.wav");
+    std::fs::write(&wav, wav_file(1, 16, 22050, 2, &pcm16(&frames), true)).unwrap();
+
+    // A /Sound annotation from a WAV: listed with its exact rate, channels, bits and encoding.
+    let sound_pdf = d.join("sound.pdf");
+    let v = json(&["media", "add", &s(&base), "-p", "1", "--file", &s(&wav), "--kind", "sound", "--box", "20,20,40,20", "--title", "Tone", "-o", &s(&sound_pdf)]);
+    assert_eq!(v["details"]["kind"], "sound", "{v}");
+    let list = json(&["media", &s(&sound_pdf)]);
+    assert_eq!(list["count"], 1, "{list}");
+    let item = &list["items"][0];
+    assert_eq!(item["kind"], "sound");
+    assert_eq!(item["title"], "Tone");
+    let snd = &item["action"]["sound"];
+    assert_eq!((snd["rate"].as_u64(), snd["channels"].as_u64(), snd["bits"].as_u64()), (Some(22050), Some(2), Some(16)), "{snd}");
+    assert_eq!(snd["encoding"], "Signed");
+
+    // --extract writes a WAV of the same samples.
+    let dir = d.join("extracted-sound");
+    ok(&["media", &s(&sound_pdf), "--extract", "-o", &s(&dir)]);
+    let extracted = std::fs::read(dir.join("sound-media1.wav")).unwrap();
+    assert_eq!(&extracted[..4], b"RIFF");
+    let got: Vec<i16> = extracted[44..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    assert_eq!(got, frames);
+    let bytes = core_media_bytes(&sound_pdf, 0);
+    assert_eq!(bytes[44..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>(), frames);
+
+    // A hidden /Screen playing an MP3, with a poster; then one playing a WAV.
+    let clip = mp3();
+    let mp3_path = d.join("tone.mp3");
+    std::fs::write(&mp3_path, &clip).unwrap();
+    let poster = d.join("poster.png");
+    std::fs::write(&poster, tiny_png()).unwrap();
+    let screen_pdf = d.join("screen.pdf");
+    let v = json(&["media", "add", &s(&base), "-p", "1", "--file", &s(&mp3_path), "--kind", "screen", "--hidden", "--poster", &s(&poster), "--volume", "0.5", "--repeat", "-o", &s(&screen_pdf)]);
+    assert_eq!(v["details"]["kind"], "screen", "{v}");
+    let list = json(&["media", &s(&screen_pdf)]);
+    assert_eq!(list["items"][0]["kind"], "screen");
+    assert_eq!(list["items"][0]["clip"]["mime"], "audio/mpeg");
+    assert!(list["items"][0]["flags"].as_array().unwrap().iter().any(|f| f == "hidden"), "{list}");
+    assert_eq!(list["items"][0]["poster"], true, "{list}");
+    let dir = d.join("extracted-screen");
+    ok(&["media", &s(&screen_pdf), "--extract", "-o", &s(&dir)]);
+    assert_eq!(std::fs::read(dir.join("screen-media1.mp3")).unwrap(), clip);
+    assert_eq!(core_media_bytes(&screen_pdf, 0), clip);
+    let doc = reader_core::Document::from_bytes(std::fs::read(&screen_pdf).unwrap(), None).unwrap();
+    assert!(doc.media(0)[0].hidden);
+
+    let wav_screen = d.join("wav-screen.pdf");
+    json(&["media", "add", &s(&base), "-p", "1", "--file", &s(&wav), "--kind", "screen", "--box", "10,10,50,30", "-o", &s(&wav_screen)]);
+    let wav_bytes = std::fs::read(&wav).unwrap();
+    let list = json(&["media", &s(&wav_screen)]);
+    assert_eq!(list["items"][0]["clip"]["mime"], "audio/wav", "{list}");
+    assert_eq!(core_media_bytes(&wav_screen, 0), wav_bytes, "a WAV screen reads back as the file it embedded");
+
+    // Active content is refused, whatever the extension says.
+    let evil = d.join("evil.mp3");
+    std::fs::write(&evil, b"FWS\x0a\x00\x00\x00not audio").unwrap();
+    let o = run(&["media", "add", &s(&base), "-p", "1", "--file", &s(&evil), "--kind", "screen", "--box", "10,10,10,10", "-o", &s(&d.join("evil.pdf"))]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not audio"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn media_links_report_and_edit() {
+    let d = tmp("media-links");
+    let base = blank(&d, "base.pdf");
+    let frames: Vec<i16> = (0..32).map(|i| (i as i16 - 16) * 400).collect();
+    let wav = d.join("tone.wav");
+    std::fs::write(&wav, wav_file(1, 16, 16000, 1, &pcm16(&frames), false)).unwrap();
+    let clip = mp3();
+    let mp3_path = d.join("bed.mp3");
+    std::fs::write(&mp3_path, &clip).unwrap();
+
+    // A hidden screen, so a link can name it.
+    let with_screen = d.join("with-screen.pdf");
+    let v = json(&["media", "add", &s(&base), "-p", "1", "--file", &s(&mp3_path), "--kind", "screen", "--hidden", "-o", &s(&with_screen)]);
+    assert_eq!(v["details"]["kind"], "screen");
+    // The id to name in a link is the one the saved file lists (a new object is renumbered on save).
+    let screen_id = json(&["media", &s(&with_screen)])["items"][0]["id"].as_str().unwrap().to_string();
+
+    // Three links: a /Sound action, a rendition on that screen, and a one-step rendition file.
+    let one = d.join("one.pdf");
+    let v = json(&["link", "add", &s(&with_screen), "-p", "1", "--box", "10,300,80,20", "--sound", &s(&wav), "--volume", "0.4", "--synchronous", "--repeat", "--mix", "-o", &s(&one)]);
+    assert!(v["details"]["id"].as_str().is_some(), "{v}");
+    let two = d.join("two.pdf");
+    json(&["link", "add", &s(&one), "-p", "1", "--box", "90,300,80,20", "--rendition", &screen_id, "--rendition-op", "play", "-o", &s(&two)]);
+    let three = d.join("three.pdf");
+    json(&["link", "add", &s(&two), "-p", "1", "--box", "170,300,80,20", "--rendition-file", &s(&mp3_path), "--title", "One", "--rendition-op", "play-or-resume", "--volume", "0.8", "-o", &s(&three)]);
+
+    // links reports both kinds, and reader-core decodes each into an action with a playable clip.
+    let listed = json(&["links", &s(&three), "--no-text"]);
+    let kinds: Vec<&str> = listed["links"].as_array().unwrap().iter().filter_map(|l| l["kind"].as_str()).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == "sound").count(), 1, "{listed}");
+    assert_eq!(kinds.iter().filter(|k| **k == "rendition").count(), 2, "{listed}");
+
+    let doc = reader_core::Document::from_bytes(std::fs::read(&three).unwrap(), None).unwrap();
+    let page_links = doc.links(0);
+    let actions: Vec<&reader_core::media::MediaAction> = page_links
+        .iter()
+        .filter_map(|l| match &l.target {
+            reader_core::outline::LinkTarget::Media(a) => Some(a.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actions.len(), 3, "{actions:?}");
+    let sound = actions.iter().find(|a| matches!(a, reader_core::media::MediaAction::Sound { .. })).unwrap();
+    let reader_core::media::MediaAction::Sound { params, volume, repeat, mix, .. } = sound else { unreachable!() };
+    assert_eq!((params.rate, params.channels, params.bits), (16000, 1, 16));
+    assert_eq!(*volume, 0.4);
+    assert!(*repeat && *mix);
+    let rendition = actions.iter().find(|a| matches!(a, reader_core::media::MediaAction::Rendition { .. })).unwrap();
+    let reader_core::media::MediaAction::Rendition { op, rendition, .. } = rendition else { unreachable!() };
+    assert_eq!(*op, Some(reader_core::media::RenditionOp::Play));
+    assert!(rendition.as_ref().unwrap().source.is_playable());
+
+    // Editing a sound link's area keeps its action.
+    let sound_id = listed["links"].as_array().unwrap().iter().find(|l| l["kind"] == "sound").unwrap()["id"].as_str().unwrap().to_string();
+    let four = d.join("four.pdf");
+    let v = json(&["link", "edit", &s(&three), "-p", "1", "--id", &sound_id, "--box", "12,302,82,20", "-o", &s(&four)]);
+    assert_eq!(v["details"]["rect"][0], 12.0, "{v}");
+    let listed = json(&["links", &s(&four), "--no-text"]);
+    assert!(listed["links"].as_array().unwrap().iter().any(|l| l["kind"] == "sound"), "{listed}");
+    let doc = reader_core::Document::from_bytes(std::fs::read(&four).unwrap(), None).unwrap();
+    assert_eq!(doc.links(0).iter().filter(|l| matches!(l.target, reader_core::outline::LinkTarget::Media(_))).count(), 3, "an edit dropped a media action");
+}
+
+fn mcp_call(dir: &Path, name: &str, args: serde_json::Value) -> serde_json::Value {
+    let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let o = run_stdin(&["mcp", "--root", &s(dir)], format!("{call}\n").as_bytes());
+    let out = String::from_utf8(o.stdout).unwrap();
+    let line = out.lines().find(|l| !l.trim().is_empty()).unwrap_or_else(|| panic!("no reply: {out}"));
+    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    v["result"]["structuredContent"].clone()
+}
+
+#[test]
+fn mcp_adds_sound_and_screen_media() {
+    let d = tmp("media-add-mcp");
+    let base = blank(&d, "base.pdf");
+    let frames: Vec<i16> = (0..24).map(|i| (i as i16 - 12) * 700).collect();
+    let wav = d.join("tone.wav");
+    std::fs::write(&wav, wav_file(1, 16, 11025, 1, &pcm16(&frames), false)).unwrap();
+    let clip = mp3();
+    let mp3_path = d.join("bed.mp3");
+    std::fs::write(&mp3_path, &clip).unwrap();
+
+    let sound_pdf = d.join("mcp-sound.pdf");
+    let v = mcp_call(&d, "document", serde_json::json!({"file": s(&base), "op": "add_media", "page": 1, "path": s(&wav), "kind": "sound", "rect": [10.0, 10.0, 40.0, 30.0], "title": "Tone", "output": s(&sound_pdf)}));
+    assert_eq!(v["kind"], "sound", "{v}");
+    let list = mcp_call(&d, "document", serde_json::json!({"file": s(&sound_pdf), "op": "media"}));
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["items"][0]["action"]["sound"]["rate"], 11025);
+
+    let screen_pdf = d.join("mcp-screen.pdf");
+    let v = mcp_call(&d, "document", serde_json::json!({"file": s(&base), "op": "add_media", "page": 1, "path": s(&mp3_path), "kind": "screen", "hidden": true, "volume": 0.3, "repeat": true, "output": s(&screen_pdf)}));
+    assert_eq!(v["kind"], "screen", "{v}");
+    let list = mcp_call(&d, "document", serde_json::json!({"file": s(&screen_pdf), "op": "media"}));
+    assert_eq!(list["items"][0]["clip"]["mime"], "audio/mpeg");
+    assert!(list["items"][0]["flags"].as_array().unwrap().iter().any(|f| f == "hidden"), "{list}");
+    assert_eq!(core_media_bytes(&screen_pdf, 0), clip);
+
+    // Annotations' add_link takes a sound path and a rendition target.
+    let screen_id = mcp_call(&d, "annotations", serde_json::json!({"file": s(&screen_pdf), "op": "list_links"}));
+    assert!(screen_id["links"].as_array().unwrap().is_empty(), "{screen_id}");
+    let link_pdf = d.join("mcp-link.pdf");
+    let v = mcp_call(&d, "annotations", serde_json::json!({"file": s(&screen_pdf), "op": "add_link", "page": 1, "rect": [10.0, 100.0, 80.0, 120.0], "sound": s(&wav), "volume": 0.6, "repeat": true, "mix": true, "output": s(&link_pdf)}));
+    assert_eq!(v["page"], 1, "{v}");
+    let listed = mcp_call(&d, "annotations", serde_json::json!({"file": s(&link_pdf), "op": "list_links"}));
+    assert!(listed["links"].as_array().unwrap().iter().any(|l| l["kind"] == "sound"), "{listed}");
+    let doc = reader_core::Document::from_bytes(std::fs::read(&link_pdf).unwrap(), None).unwrap();
+    assert!(doc.links(0).iter().any(|l| matches!(&l.target, reader_core::outline::LinkTarget::Media(a) if matches!(a.as_ref(), reader_core::media::MediaAction::Sound { .. }))));
+}

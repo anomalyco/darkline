@@ -5,11 +5,13 @@
 //! editor.
 
 use super::annots;
+use super::media_author;
 use super::{EditDoc, PageGeom, real, rect_obj};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::util::{decode_text, encode_text, invalid};
 use kurbo::Point;
 use reader_core::Result;
+use std::sync::Arc;
 
 /// How a viewer fits the target page when a link goes to it. The coordinates are page space
 /// (points from the displayed page's top-left); writing converts them to PDF user space.
@@ -75,6 +77,60 @@ pub enum LinkTarget {
         ops: Vec<OcgStateOp>,
         #[serde(default = "default_true")]
         preserve_rb: bool,
+    },
+    /// Play a WAV file (`/A << /S /Sound /Sound ref >>`, Table 208). The file's samples become a
+    /// `/Sound` stream each time the link is written.
+    Sound {
+        #[serde(with = "crate::util::b64_arc")]
+        bytes: Arc<Vec<u8>>,
+        /// `/Volume`, -1 to 1 (% of the default); left out at 1.
+        #[serde(default)]
+        volume: Option<f64>,
+        /// `/Synchronous`: play before the viewer continues.
+        #[serde(default)]
+        synchronous: bool,
+        /// `/Repeat`: play on every activation.
+        #[serde(default)]
+        repeat: bool,
+        /// `/Mix`: play alongside other sounds.
+        #[serde(default)]
+        mix: bool,
+    },
+    /// A `/Sound` action over a stream that's already in the document (read back from a link,
+    /// so changing its area or border keeps its samples).
+    SoundRef {
+        sound: Ref,
+        #[serde(default)]
+        volume: Option<f64>,
+        #[serde(default)]
+        synchronous: bool,
+        #[serde(default)]
+        repeat: bool,
+        #[serde(default)]
+        mix: bool,
+    },
+    /// Run a rendition action on an existing `/Screen` annotation (`/A << /S /Rendition >>`).
+    Rendition {
+        screen: Ref,
+        /// `/OP`: 0 play, 1 stop, 2 pause, 3 resume, 4 play or resume.
+        #[serde(default)]
+        op: i32,
+    },
+    /// An audio file the link plays through a hidden `/Screen` + rendition made beside it.
+    RenditionAudio {
+        file_name: String,
+        #[serde(with = "crate::util::b64_arc")]
+        bytes: Arc<Vec<u8>>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        op: i32,
+        #[serde(default)]
+        show_controls: bool,
+        #[serde(default)]
+        volume: Option<f64>,
+        #[serde(default)]
+        repeat: bool,
     },
 }
 
@@ -261,8 +317,10 @@ pub fn dest_array(d: &EditDoc, page: usize, fit: &DestFit) -> Result<Obj> {
     Ok(Obj::Array(a))
 }
 
-/// The `/Dest` or action for `target`, set on `dict` (its old one already removed).
-fn put_target(d: &EditDoc, dict: &mut Dict, target: &LinkTarget) -> Result<()> {
+/// The `/Dest` or action for `target`, set on `dict` (its old one already removed). A sound or
+/// rendition target writes objects of its own (a `/Sound` stream, a hidden Screen), so this
+/// needs the document and the page the link is on.
+fn put_target(d: &mut EditDoc, page: usize, dict: &mut Dict, target: &LinkTarget) -> Result<()> {
     match target {
         LinkTarget::Uri(u) => {
             let mut a = action(b"URI");
@@ -314,6 +372,57 @@ fn put_target(d: &EditDoc, dict: &mut Dict, target: &LinkTarget) -> Result<()> {
             a.set("PreserveRB", Obj::Bool(*preserve_rb));
             dict.set("A", Obj::Dict(a));
         }
+        LinkTarget::Sound { bytes, volume, synchronous, repeat, mix } => {
+            let sound = media_author::write_sound_stream(d, bytes)?;
+            let mut a = action(b"Sound");
+            a.set("Sound", Obj::Ref(sound));
+            put_sound_settings(&mut a, *volume, *synchronous, *repeat, *mix);
+            dict.set("A", Obj::Dict(a));
+        }
+        LinkTarget::SoundRef { sound, volume, synchronous, repeat, mix } => {
+            let mut a = action(b"Sound");
+            a.set("Sound", Obj::Ref(*sound));
+            put_sound_settings(&mut a, *volume, *synchronous, *repeat, *mix);
+            dict.set("A", Obj::Dict(a));
+        }
+        LinkTarget::Rendition { screen, op } => {
+            if !(0..=4).contains(op) {
+                return Err(invalid("a rendition's op is 0 (play), 1 (stop), 2 (pause), 3 (resume) or 4 (play or resume)"));
+            }
+            let rend = screen_rendition(d, *screen)?;
+            let mut a = action(b"Rendition");
+            a.set("OP", Obj::Int(*op as i64));
+            a.set("AN", Obj::Ref(*screen));
+            a.set("R", Obj::Ref(rend));
+            dict.set("A", Obj::Dict(a));
+        }
+        LinkTarget::RenditionAudio { file_name, bytes, title, op, show_controls, volume, repeat } => {
+            if !(0..=4).contains(op) {
+                return Err(invalid("a rendition's op is 0 (play), 1 (stop), 2 (pause), 3 (resume) or 4 (play or resume)"));
+            }
+            let spec = media_author::ScreenMediaSpec {
+                page,
+                // A hidden screen needs a box to exist in; it is never drawn.
+                rect: [2.0, 2.0, 3.0, 3.0],
+                file_name: file_name.clone(),
+                bytes: bytes.clone(),
+                title: title.clone().or_else(|| Some(file_name.clone())),
+                hidden: true,
+                show_controls: *show_controls,
+                volume: *volume,
+                repeat: *repeat,
+                auto_play: false,
+                ocg: None,
+                poster: None,
+            };
+            let screen = media_author::add_screen_media(d, &spec)?;
+            let rend = screen_rendition(d, screen)?;
+            let mut a = action(b"Rendition");
+            a.set("OP", Obj::Int(*op as i64));
+            a.set("AN", Obj::Ref(screen));
+            a.set("R", Obj::Ref(rend));
+            dict.set("A", Obj::Dict(a));
+        }
     }
     Ok(())
 }
@@ -358,6 +467,39 @@ fn ocg_name(d: &EditDoc, r: Ref) -> String {
     }
 }
 
+/// `/Volume`, `/Synchronous`, `/Repeat` and `/Mix` of a Sound action (Table 208).
+fn put_sound_settings(a: &mut Dict, volume: Option<f64>, synchronous: bool, repeat: bool, mix: bool) {
+    if let Some(v) = volume {
+        a.set("Volume", real(v.clamp(-1.0, 1.0)));
+    }
+    if synchronous {
+        a.set("Synchronous", Obj::Bool(true));
+    }
+    if repeat {
+        a.set("Repeat", Obj::Bool(true));
+    }
+    if mix {
+        a.set("Mix", Obj::Bool(true));
+    }
+}
+
+/// The rendition a Screen annotation's own `/A` names, refusing anything else.
+fn screen_rendition(d: &EditDoc, screen: Ref) -> Result<Ref> {
+    let a = d.get_dict(screen).ok_or_else(|| invalid(format!("there is no object {} {}", screen.num, screen.gn)))?;
+    if a.name(b"Subtype") != Some(b"Screen") {
+        return Err(invalid(format!("annotation {} is not a screen", screen.num)));
+    }
+    let action = match a.get(b"A") {
+        Some(Obj::Ref(r)) => d.get_dict(*r),
+        Some(Obj::Dict(x)) => Some(x.clone()),
+        _ => None,
+    }
+    .ok_or_else(|| invalid(format!("screen {} has no action", screen.num)))?;
+    if action.name(b"S") != Some(b"Rendition") {
+        return Err(invalid(format!("screen {} does not run a rendition", screen.num)));
+    }
+    action.get(b"R").and_then(|o| o.as_ref()).ok_or_else(|| invalid(format!("screen {} names no rendition", screen.num)))
+}
 /// `/H`'s value for a highlight name (`none`, `invert`, `outline`, `push`, or the letter).
 fn highlight_name(s: &str) -> Option<&'static [u8]> {
     Some(match s.to_ascii_lowercase().as_str() {
@@ -415,7 +557,7 @@ pub fn add(d: &mut EditDoc, page: usize, spec: &LinkSpec) -> Result<Ref> {
     let (id, _) = annots::stamp();
     a.set("NM", Obj::Str(encode_text(&id)));
     put_style(spec, &mut a)?;
-    put_target(d, &mut a, &spec.target)?;
+    put_target(d, page, &mut a, &spec.target)?;
     let r = d.add(Obj::Dict(a));
     annots::append(d, pr, r)?;
     Ok(r)
@@ -448,7 +590,7 @@ pub fn edit(d: &mut EditDoc, page: usize, annot: Ref, spec: &LinkSpec) -> Result
         a.set("F", Obj::Int(4));
     }
     put_style(spec, &mut a)?;
-    put_target(d, &mut a, &spec.target)?;
+    put_target(d, page, &mut a, &spec.target)?;
     d.set(annot, Obj::Dict(a));
     Ok(())
 }
@@ -598,6 +740,20 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
                     _ => true,
                 },
             },
+            // The samples stay where they are: an edit keeps the stream's ref rather than
+            // turning the action back into a WAV file it can no longer see.
+            b"Sound" => LinkTarget::SoundRef {
+                sound: act.get(b"Sound").and_then(|o| o.as_ref()).ok_or_else(|| invalid("that link's sound action names no sound stream"))?,
+                volume: act.get(b"Volume").and_then(|o| o.as_f64()),
+                synchronous: matches!(act.get(b"Synchronous"), Some(Obj::Bool(true))),
+                repeat: matches!(act.get(b"Repeat"), Some(Obj::Bool(true))),
+                mix: matches!(act.get(b"Mix"), Some(Obj::Bool(true))),
+            },
+            b"Rendition" => {
+                let screen = act.get(b"AN").and_then(|o| o.as_ref()).ok_or_else(|| invalid("that rendition action names no screen"))?;
+                let op = act.get(b"OP").and_then(|o| o.as_f64()).unwrap_or(0.0) as i32;
+                LinkTarget::Rendition { screen, op }
+            }
             _ => return Err(invalid("that link runs an action this editor doesn't change (a script or a form action)")),
         },
         (_, Some(dest)) => dest_target(d, &g, &pages, Some(dest))?,

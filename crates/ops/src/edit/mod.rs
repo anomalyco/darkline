@@ -34,6 +34,7 @@ pub(crate) mod images;
 pub mod journal;
 pub mod layers;
 pub mod links;
+pub mod media_author;
 pub mod ops;
 pub mod outline;
 mod pages;

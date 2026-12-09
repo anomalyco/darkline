@@ -412,6 +412,8 @@ impl Session {
             Op::EditMarkup { page, annot, markup, .. } => old(*page, *annot).into_iter().chain([dirty(*page, annots::bounds(markup))]).collect(),
             Op::DeleteAnnots { items } | Op::DeleteLinks { items } => items.iter().filter_map(|&(p, a)| old(p, a)).collect(),
             Op::AddLink { page, spec } => vec![dirty(*page, spec.rect)],
+            Op::AddSound { spec } => if spec.hidden { Vec::new() } else { vec![dirty(spec.page, spec.rect)] },
+            Op::AddScreenMedia { spec } => if spec.hidden { Vec::new() } else { vec![dirty(spec.page, spec.rect)] },
             Op::EditLink { page, annot, spec } => old(*page, *annot).into_iter().chain([dirty(*page, spec.rect)]).collect(),
             Op::AddSignature { page, rect, .. } => vec![dirty(*page, *rect)],
             Op::SetAnnotRect { page, annot, rect, .. } => old(*page, *annot).into_iter().chain([dirty(*page, *rect)]).collect(),

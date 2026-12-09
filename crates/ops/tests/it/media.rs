@@ -374,3 +374,261 @@ fn actions_naming_a_removed_media_annotation_go() {
     assert!(link.action.is_none(), "the link still plays the removed screen: {link:?}");
     assert!(link.raw.get("A").is_none());
 }
+// ---- Authoring: sound and screen media through reader-ops ----
+
+use reader_ops::edit::links::{self, LinkSpec, LinkTarget};
+use reader_ops::edit::OpResult;
+use reader_ops::edit::media_author::{ScreenMediaSpec, SoundAnnotSpec};
+use reader_core::media::{MediaAction, MediaOrigin, MediaRepeat, MediaSource};
+use reader_core::outline::LinkTarget as CoreLinkTarget;
+
+/// A RIFF/WAVE file: `fmt ` and `data`, with `extra` chunks before `data` to walk past.
+fn wav(tag: u16, bits: u16, rate: u32, channels: u16, samples: &[u8], extra: bool) -> Vec<u8> {
+    let mut out = b"RIFF".to_vec();
+    let mut body = b"WAVE".to_vec();
+    body.extend_from_slice(b"fmt ");
+    body.extend_from_slice(&16u32.to_le_bytes());
+    body.extend_from_slice(&tag.to_le_bytes());
+    body.extend_from_slice(&channels.to_le_bytes());
+    body.extend_from_slice(&rate.to_le_bytes());
+    let block = channels as u32 * u32::from(bits / 8);
+    body.extend_from_slice(&(rate * block).to_le_bytes());
+    body.extend_from_slice(&(block as u16).to_le_bytes());
+    body.extend_from_slice(&bits.to_le_bytes());
+    if extra {
+        // A LIST chunk with an odd length, padded: the reader must skip the pad byte.
+        body.extend_from_slice(b"LIST");
+        body.extend_from_slice(&5u32.to_le_bytes());
+        body.extend_from_slice(b"INFOx\0");
+    }
+    body.extend_from_slice(b"data");
+    body.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    body.extend_from_slice(samples);
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+fn pcm16(frames: &[i16]) -> Vec<u8> {
+    frames.iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+/// A minimal MPEG audio file: an ID3v2 header and a frame header, which is what sniffing reads.
+fn mp3() -> Vec<u8> {
+    let mut b = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+    b.extend_from_slice(b"\xFF\xFB\x90\x00");
+    b.extend((0..300u32).map(|i| (i * 11) as u8));
+    b
+}
+
+#[test]
+fn authored_sound_and_screen_annotations_round_trip() {
+    let base = edit::blank_pdf(300.0, 400.0);
+    let mut d = open(&base);
+    let frames: Vec<i16> = (0..64).map(|i| ((i as f64 * 0.4).sin() * 9000.0) as i16).collect();
+    let wav16 = wav(1, 16, 22050, 2, &pcm16(&frames), true);
+    let OpResult::Annot(_) = d
+        .apply(Op::AddSound {
+            spec: SoundAnnotSpec { page: 0, rect: [20.0, 20.0, 60.0, 60.0], bytes: Arc::new(wav16.clone()), title: Some("Tone".into()), icon: None, hidden: false, color: None, ocg: None, poster: None },
+        })
+        .unwrap()
+    else {
+        panic!("not an annotation");
+    };
+    let clip = mp3();
+    let OpResult::Annot(_screen) = d
+        .apply(Op::AddScreenMedia {
+            spec: ScreenMediaSpec {
+                page: 0,
+                rect: [100.0, 100.0, 200.0, 160.0],
+                file_name: "tone.mp3".into(),
+                bytes: Arc::new(clip.clone()),
+                title: Some("Tone".into()),
+                hidden: true,
+                show_controls: true,
+                volume: Some(0.5),
+                repeat: true,
+                auto_play: true,
+                ocg: None,
+                poster: None,
+            },
+        })
+        .unwrap()
+    else {
+        panic!("not an annotation");
+    };
+    let mut out = Vec::new();
+    d.save_to(&mut out, &SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+
+    // The listing says what each is, and a hidden screen says so in its flags.
+    let insp = inspect(&out);
+    let report = insp.media(&[]).unwrap();
+    assert_eq!(report.count, 2, "{report:?}");
+    let sound = report.items.iter().find(|i| i.kind == "sound").unwrap();
+    let snd = sound.action.as_ref().unwrap().sound.as_ref().unwrap();
+    assert_eq!((snd.rate, snd.channels, snd.bits), (Some(22050), Some(2), Some(16)));
+    assert_eq!(snd.encoding.as_deref(), Some("Signed"));
+    let screen_item = report.items.iter().find(|i| i.kind == "screen").unwrap();
+    assert!(screen_item.flags.iter().any(|f| f == "hidden"), "{screen_item:?}");
+    assert_eq!(screen_item.clip.as_ref().and_then(|c| c.mime.as_deref()), Some("audio/mpeg"));
+
+    // A legacy sound comes out of extraction as a WAV of the same samples.
+    let (meta, extracted) = insp.media_bytes(sound.index).unwrap();
+    assert_eq!(meta.extension, "wav");
+    assert_eq!(&extracted[..4], b"RIFF");
+    let got: Vec<i16> = extracted[44..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    assert_eq!(got, frames);
+
+    // reader-core plays both: the sound decodes to those samples, the screen reads the file.
+    let doc = Document::from_bytes(out, None).unwrap();
+    let media = doc.media(0);
+    let sound_at = media.iter().position(|m| m.origin == MediaOrigin::Sound).unwrap();
+    let MediaSource::LegacySound { params, .. } = &media[sound_at].source else { panic!("not a legacy sound") };
+    assert_eq!((params.rate, params.channels, params.bits), (22050, 2, 16));
+    let mut bytes = Vec::new();
+    doc.open_page_media(0, sound_at, doc.rights()).unwrap().write_to(&mut bytes).unwrap();
+    let played: Vec<i16> = bytes[44..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    assert_eq!(played, frames);
+
+    let screen_at = media.iter().position(|m| m.origin == MediaOrigin::Screen).unwrap();
+    let screen_entry = &media[screen_at];
+    assert!(screen_entry.hidden);
+    if screen_entry.activate.is_none() {
+        panic!("no activation: {screen_entry:?}");
+    }
+    let MediaAction::Rendition { op, rendition, .. } = screen_entry.activate.as_deref().unwrap() else { panic!("not a rendition") };
+    assert_eq!(*op, Some(reader_core::media::RenditionOp::Play));
+    let r = rendition.as_ref().unwrap();
+    assert_eq!((r.play.volume, r.play.repeat), (0.5, MediaRepeat::Forever));
+    assert!(r.play.show_controls && r.play.auto_play);
+    let mut bytes = Vec::new();
+    doc.open_page_media(0, screen_at, doc.rights()).unwrap().write_to(&mut bytes).unwrap();
+    assert_eq!(bytes, clip);
+}
+
+#[test]
+fn eight_bit_pcm_is_raw_and_round_trips() {
+    let samples: Vec<u8> = (0..40u32).map(|i| (i * 5) as u8).collect();
+    let wav8 = wav(1, 8, 8000, 1, &samples, false);
+    let (params, raw) = reader_ops::edit::media_author::parse_wav(&wav8).unwrap();
+    assert_eq!((params.rate, params.channels, params.bits), (8000, 1, 8));
+    assert_eq!(params.encoding, reader_core::sound::SoundEncoding::Raw);
+    assert_eq!(raw, samples, "8-bit PCM stays as it came");
+
+    let base = edit::blank_pdf(200.0, 200.0);
+    let mut d = open(&base);
+    d.apply(Op::AddSound { spec: SoundAnnotSpec { page: 0, rect: [10.0, 10.0, 30.0, 30.0], bytes: Arc::new(wav8), title: None, icon: None, hidden: false, color: None, ocg: None, poster: None } }).unwrap();
+    let mut out = Vec::new();
+    d.save_to(&mut out, &SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+    let doc = Document::from_bytes(out, None).unwrap();
+    let mut bytes = Vec::new();
+    doc.open_page_media(0, 0, doc.rights()).unwrap().write_to(&mut bytes).unwrap();
+    let played: Vec<i16> = bytes[44..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    let expected: Vec<i16> = samples.iter().map(|&b| ((b as i16) - 128) << 8).collect();
+    assert_eq!(played, expected);
+}
+
+#[test]
+fn authored_media_links_report_and_edit() {
+    let base = edit::blank_pdf(300.0, 400.0);
+    let mut d = open(&base);
+    // A hidden screen a link can point at.
+    let clip = mp3();
+    let OpResult::Annot(screen) = d
+        .apply(Op::AddScreenMedia {
+            spec: ScreenMediaSpec {
+                page: 0,
+                rect: [2.0, 2.0, 3.0, 3.0],
+                file_name: "bed.mp3".into(),
+                bytes: Arc::new(clip.clone()),
+                title: Some("Bed".into()),
+                hidden: true,
+                show_controls: false,
+                volume: None,
+                repeat: false,
+                auto_play: false,
+                ocg: None,
+                poster: None,
+            },
+        })
+        .unwrap()
+    else {
+        panic!("not a screen");
+    };
+    let frames: Vec<i16> = (0..32).map(|i| (i as i16 - 16) * 500).collect();
+    let wav8 = wav(1, 16, 16000, 1, &pcm16(&frames), false);
+    let _sound_link = d
+        .apply(Op::AddLink {
+            page: 0,
+            spec: LinkSpec::new([10.0, 300.0, 80.0, 320.0], LinkTarget::Sound { bytes: Arc::new(wav8.clone()), volume: Some(0.4), synchronous: true, repeat: true, mix: true }),
+        })
+        .unwrap();
+    d.apply(Op::AddLink { page: 0, spec: LinkSpec::new([90.0, 300.0, 160.0, 320.0], LinkTarget::Rendition { screen, op: 0 }) }).unwrap();
+    d.apply(Op::AddLink {
+        page: 0,
+        spec: LinkSpec::new([170.0, 300.0, 240.0, 320.0], LinkTarget::RenditionAudio { file_name: "one.mp3".into(), bytes: Arc::new(mp3()), title: Some("One".into()), op: 0, show_controls: false, volume: Some(0.8), repeat: false }),
+    })
+    .unwrap();
+    let mut out = Vec::new();
+    d.save_to(&mut out, &SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+
+    // reader-core decodes each action and opens its clip.
+    let doc = Document::from_bytes(out.clone(), None).unwrap();
+    let links = doc.links(0);
+    let media_links: Vec<&CoreLinkTarget> = links.iter().map(|l| &l.target).filter(|t| matches!(t, CoreLinkTarget::Media(_))).collect();
+    assert_eq!(media_links.len(), 3, "{links:?}");
+    let mut saw_sound = false;
+    let mut saw_rendition = false;
+    for t in media_links {
+        let CoreLinkTarget::Media(action) = t else { continue };
+        match action.as_ref() {
+            MediaAction::Sound { sound, params, volume, repeat, mix } => {
+                saw_sound = true;
+                assert_eq!((params.rate, params.channels, params.bits), (16000, 1, 16));
+                assert_eq!(*volume, 0.4);
+                assert!(*repeat && *mix);
+                let source = MediaSource::LegacySound { obj: *sound, params: *params };
+                let mut bytes = Vec::new();
+                doc.open_media_stream(&source, doc.rights(), reader_core::media::TempFile::Never).unwrap().write_to(&mut bytes).unwrap();
+                let played: Vec<i16> = bytes[44..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+                assert_eq!(played, frames);
+            }
+            MediaAction::Rendition { op, rendition, .. } => {
+                saw_rendition = true;
+                assert!(op.is_some());
+                let r = rendition.as_ref().expect("a viable rendition the reader can play");
+                let mut bytes = Vec::new();
+                doc.open_media_stream(&r.source, doc.rights(), r.temp_file).unwrap().write_to(&mut bytes).unwrap();
+                assert_eq!(&bytes[..3], b"ID3", "the rendition's clip opens as the MP3 it embedded");
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
+    }
+    assert!(saw_sound && saw_rendition);
+
+    // links::list reports the kinds; editing the area and border keeps the action.
+    let mut d = open(&out);
+    let listed = links::list(&d, 0).unwrap();
+    assert!(listed.iter().any(|l| l.kind == "sound"), "{listed:?}");
+    assert!(listed.iter().any(|l| l.kind == "rendition"), "{listed:?}");
+    let sound_view = listed.iter().find(|l| l.kind == "sound").unwrap();
+    let sound_ref = sound_view.annot;
+    let mut spec = links::spec_of(&d, 0, sound_ref).unwrap();
+    assert!(matches!(spec.target, LinkTarget::SoundRef { .. }), "{spec:?}");
+    spec.rect = [12.0, 302.0, 82.0, 322.0];
+    spec.border_width = 2.0;
+    links::edit(&mut d, 0, sound_ref, &spec).unwrap();
+    let rend_view = listed.iter().find(|l| l.kind == "rendition").unwrap();
+    let mut rspec = links::spec_of(&d, 0, rend_view.annot).unwrap();
+    rspec.border_width = 1.5;
+    links::edit(&mut d, 0, rend_view.annot, &rspec).unwrap();
+    let mut out2 = Vec::new();
+    d.save_to(&mut out2, &SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+
+    let doc = Document::from_bytes(out2, None).unwrap();
+    let still: Vec<_> = doc.links(0).into_iter().filter(|l| matches!(l.target, CoreLinkTarget::Media(_))).collect();
+    assert_eq!(still.len(), 3, "an edit dropped a media action: {still:?}");
+    let link = doc.links(0).into_iter().find(|l| (l.rect[1] - 302.0).abs() < 1.0 && matches!(l.target, CoreLinkTarget::Media(_))).expect("the moved sound link");
+    let CoreLinkTarget::Media(action) = &link.target else { unreachable!() };
+    assert!(matches!(action.as_ref(), MediaAction::Sound { .. }));
+}

@@ -62,6 +62,10 @@ pub enum Op {
     DeleteAnnots { items: Vec<(usize, Ref)> },
     /// Add a link annotation to a page (see [`super::links`]).
     AddLink { page: usize, spec: super::links::LinkSpec },
+    /// Add a sound annotation playing a WAV file (see [`super::media_author`]).
+    AddSound { spec: super::media_author::SoundAnnotSpec },
+    /// Add a screen annotation playing an embedded audio file (see [`super::media_author`]).
+    AddScreenMedia { spec: super::media_author::ScreenMediaSpec },
     /// Change a link's area and what it does.
     EditLink { page: usize, annot: Ref, spec: super::links::LinkSpec },
     /// Remove links from their pages.
@@ -311,6 +315,8 @@ impl Op {
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
             Op::DeleteAnnots { items } => super::annots::delete(d, items).map(|_| OpResult::None),
             Op::AddLink { page, spec } => super::links::add(d, *page, spec).map(OpResult::Annot),
+            Op::AddSound { spec } => super::media_author::add_sound(d, spec).map(OpResult::Annot),
+            Op::AddScreenMedia { spec } => super::media_author::add_screen_media(d, spec).map(OpResult::Annot),
             Op::EditLink { page, annot, spec } => super::links::edit(d, *page, *annot, spec).map(|_| OpResult::None),
             Op::DeleteLinks { items } => super::links::delete(d, items).map(|_| OpResult::None),
             Op::SetFields { values } => super::forms::set(d, values).map(|_| OpResult::None),
