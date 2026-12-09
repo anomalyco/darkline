@@ -519,6 +519,16 @@ impl Session {
         self.applied(ops).map(|_| ())
     }
 
+    /// Apply an operation to the live document without pushing an undo step or clearing redo
+    /// (document script timer ticks).
+    pub(crate) fn apply_unrecorded(&mut self, op: Op) -> Result<(), Fail> {
+        let damage = self.damage(&op);
+        self.doc.apply_unrecorded(op)?;
+        self.added = None;
+        self.changed(damage, false);
+        Ok(())
+    }
+
     /// [`Session::apply`], with what each operation produced.
     pub(crate) fn applied(&mut self, ops: Vec<Op>) -> Result<Vec<reader_ops::edit::OpResult>, Fail> {
         // The first annotation added: the page's ids before, to tell it from them after.

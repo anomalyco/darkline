@@ -463,6 +463,23 @@ pub(crate) fn apply_at(s: &mut App, i: usize, op: Op) -> bool {
     }
 }
 
+/// Apply an operation to tab `i` without recording an undo step or clearing redo (a document
+/// script timer tick updating a live field), and show it.
+pub(crate) fn apply_unrecorded_at(s: &mut App, i: usize, op: Op) -> bool {
+    let Some(ed) = editor_at(s, i) else { return false };
+    match ed.doc.apply_unrecorded(op) {
+        Ok(_) => {
+            s.edit.error = None;
+            show(s, i);
+            true
+        }
+        Err(e) => {
+            s.edit.error = Some(e.to_string());
+            false
+        }
+    }
+}
+
 /// Tab `i`'s document as it is now is its clean point: what its open scripts drew into its form
 /// as it opened isn't a change to save (closing doesn't ask about it).
 pub(crate) fn settle_clean(s: &mut App, i: usize) {

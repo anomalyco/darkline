@@ -284,6 +284,23 @@ impl EditDoc {
         }
     }
 
+    /// Apply `op` to the live document without pushing an undo step, advancing the clean-state
+    /// mark, or clearing redo (for document script timer ticks updating live fields such as
+    /// clocks).
+    pub fn apply_unrecorded(&mut self, op: Op) -> Result<crate::edit::OpResult> {
+        let saved = self.st.clone();
+        match op.apply(self) {
+            Ok(r) => {
+                self.rev += 1;
+                Ok(r)
+            }
+            Err(e) => {
+                self.st = saved;
+                Err(e)
+            }
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.history.is_empty()
     }

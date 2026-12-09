@@ -331,10 +331,15 @@ fn run(s: &mut App, i: usize, event: Event, mut answers: PromptAnswers) -> Ran {
         eprintln!("trace: scripts: {event:?} changed {changes} fields, asked {} things", outcome.effects.len());
     }
     if let Some(op) = outcome.op {
-        // The open scripts' formatting is the document as it opens, not an edit to save.
-        let clean = matches!(event, Event::Open) && !s.tabs[i].edit.dirty();
-        if crate::edit::apply_at(s, i, op) && clean {
-            crate::edit::settle_clean(s, i);
+        if matches!(event, Event::Timer(_)) {
+            // Timer ticks update live fields without burying the user's undo history.
+            crate::edit::apply_unrecorded_at(s, i, op);
+        } else {
+            // The open scripts' formatting is the document as it opens, not an edit to save.
+            let clean = matches!(event, Event::Open) && !s.tabs[i].edit.dirty();
+            if crate::edit::apply_at(s, i, op) && clean {
+                crate::edit::settle_clean(s, i);
+            }
         }
     }
     let (accepted, text) = value.map_or((true, None), |(a, t)| (a, Some(t)));

@@ -423,3 +423,64 @@ fn a_reset_puts_a_field_back_and_the_print_copy_keeps_no_scripts() {
         reader_close(d);
     }
 }
+
+fn ticking_clock() -> Vec<u8> {
+    pdf(&[
+        r#"<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 8 0 R >> /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.into(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.into(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        r#"<< /FT /Tx /T (clock) /V (0) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.into(),
+        r#"<< /FT /Tx /T (note) /V () /Type /Annot /Subtype /Widget /Rect [20 670 220 690] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.into(),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.into(),
+        r#"<< /Names [(init) 9 0 R] >>"#.into(),
+        action(r#"var ticks = 0; app.setInterval(function () { ticks++; var f = getField("clock"); if (f) f.value = String(ticks); }, 500);"#),
+    ])
+}
+
+#[test]
+fn timer_ticks_update_fields_without_creating_undo_steps() {
+    let fixture = Fixture::new("timer-undo", &ticking_clock());
+    unsafe {
+        let d = fixture.open();
+        let e = edit(d);
+        assert_eq!(reader_js_begin(e, true), 0);
+        let opened = fire(e, r#"{"schema":"reader.js_event/1","kind":"open"}"#, None);
+        assert!(complete(&opened), "{opened}");
+        let timer_id = opened["timers"][0]["id"].as_u64().expect("armed interval timer");
+
+        // Firing the timer several times updates the live field without creating undo steps.
+        let mut st = std::mem::zeroed::<ReaderEditState>();
+        for expected in 1..=3 {
+            let ticked = fire(e, &format!(r#"{{"schema":"reader.js_event/1","kind":"timer","id":{timer_id}}}"#), None);
+            assert!(complete(&ticked), "{ticked}");
+            assert_eq!(field(e, "clock").0, expected.to_string());
+            assert_eq!(reader_edit_state(e, &mut st), ReaderStatus::Ok);
+            assert_eq!(st.can_undo, 0, "timer tick {expected} must not push an undo step");
+        }
+
+        // One user edit, followed by more timer ticks, must still undo in a single step and keep redo intact.
+        let typed = fire(e, r#"{"schema":"reader.js_event/1","kind":"keystroke","name":"note","value":"hi","commit":true}"#, None);
+        assert!(complete(&typed), "{typed}");
+        assert_eq!(field(e, "note").0, "hi");
+        for expected in 4..=5 {
+            let ticked = fire(e, &format!(r#"{{"schema":"reader.js_event/1","kind":"timer","id":{timer_id}}}"#), None);
+            assert!(complete(&ticked), "{ticked}");
+            assert_eq!(field(e, "clock").0, expected.to_string());
+        }
+        assert_eq!(reader_edit_undo(e, &mut st), ReaderStatus::Ok);
+        assert_eq!(field(e, "note").0, "", "one undo must take back the user edit directly");
+        assert_eq!(reader_edit_state(e, &mut st), ReaderStatus::Ok);
+        assert_eq!(st.can_undo, 0, "no extra undo steps left from timer ticks");
+        assert_ne!(st.can_redo, 0);
+
+        // A timer tick while redo is available must not wipe the redo stack.
+        let ticked = fire(e, &format!(r#"{{"schema":"reader.js_event/1","kind":"timer","id":{timer_id}}}"#), None);
+        assert!(complete(&ticked), "{ticked}");
+        assert_eq!(reader_edit_state(e, &mut st), ReaderStatus::Ok);
+        assert_ne!(st.can_redo, 0, "timer tick must not clear redo");
+
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}

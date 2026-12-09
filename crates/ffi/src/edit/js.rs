@@ -320,7 +320,11 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
             };
             let mut dirty = Vec::new();
             if outcome.complete && let Some(op) = outcome.op.take() {
-                s.apply(vec![op])?;
+                if event.kind == "timer" {
+                    s.apply_unrecorded(op)?;
+                } else {
+                    s.apply(vec![op])?;
+                }
                 dirty = s.dirty.clone();
             }
             outcome_json(&outcome, key.as_ref(), &dirty, &timers)
