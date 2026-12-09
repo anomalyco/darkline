@@ -190,6 +190,8 @@ pub struct Shadow {
     pub order: Vec<usize>,
     /// Fields written since the snapshot.
     pub touched: Vec<bool>,
+    /// A field value (not merely a visual property) was written since the snapshot.
+    pub value_touched: bool,
     /// The document is certified read-only (`/DocMDP /P = 1`).
     pub readonly: bool,
 }
@@ -329,6 +331,7 @@ impl Shadow {
 
     pub fn clear_touched(&mut self) {
         self.touched.iter_mut().for_each(|t| *t = false);
+        self.value_touched = false;
     }
 
     /// Write a value; true when it changed.
@@ -342,6 +345,7 @@ impl Shadow {
         field.value = value;
         field.formatted = None;
         self.touched[index] = true;
+        self.value_touched = true;
         true
     }
 

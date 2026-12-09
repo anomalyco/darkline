@@ -1413,6 +1413,7 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             let mut host = AutoHost::auto();
             let out = app.session.focus(&app.doc, &field, &mut host, &answers());
             let applied = apply_op(&mut app.doc, out.op.clone())?;
+            after_event(app, applied)?;
             app.last_converged = out.converged;
             let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
@@ -1422,6 +1423,7 @@ fn act(app: &mut Session, action: Action) -> Result<Reply, Failure> {
             let mut host = AutoHost::auto();
             let out = app.session.blur(&app.doc, &field, &mut host, &answers());
             let applied = apply_op(&mut app.doc, out.op.clone())?;
+            after_event(app, applied)?;
             app.last_converged = out.converged;
             let mut outcome = outcome_of(&out, true);
             outcome.op = applied;
@@ -1850,11 +1852,15 @@ fn transition(boot: &BootModel, model: &Model, action: &Action) -> Expected {
         Action::Focus { .. } => {
             if !m.stripped {
                 m.fields.get_mut("active").unwrap().value = Value::Text("in".into());
+                // `/AA /Fo` assigns `active.value`, which triggers the `/CO` cascade.
+                converged = calculate(boot, &mut m);
             }
         }
         Action::Blur { .. } => {
             if !m.stripped {
                 m.fields.get_mut("active").unwrap().value = Value::Text("out".into());
+                // `/AA /Bl` assigns `active.value`, which triggers the `/CO` cascade.
+                converged = calculate(boot, &mut m);
             }
         }
         Action::CalculateNow => {

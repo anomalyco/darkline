@@ -286,9 +286,14 @@ impl JsSession {
         let source = source.to_string();
         self.run(doc, host, answers, move |rt| {
             dispatch::run_source(rt.ctx, rt.state, &source)?;
-            let touched = rt.state.borrow().shadow.touched.iter().any(|t| *t);
-            if touched {
+            let (touched, value_touched) = {
+                let st = rt.state.borrow();
+                (st.shadow.touched.iter().any(|t| *t), st.shadow.value_touched)
+            };
+            if value_touched {
                 dispatch::calculate(rt.ctx, rt.state);
+            }
+            if touched {
                 dispatch::format_touched(rt.ctx, rt.state);
             }
             Ok(())
@@ -729,9 +734,14 @@ impl JsSession {
                     &Spec::new("Mouse Up", Target::Field(name)).value(value),
                 );
             }
-            let touched = rt.state.borrow().shadow.touched.iter().any(|t| *t);
-            if touched {
+            let (touched, value_touched) = {
+                let st = rt.state.borrow();
+                (st.shadow.touched.iter().any(|t| *t), st.shadow.value_touched)
+            };
+            if value_touched {
                 dispatch::calculate(rt.ctx, rt.state);
+            }
+            if touched {
                 dispatch::format_touched(rt.ctx, rt.state);
             }
             Ok(())

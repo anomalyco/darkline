@@ -1216,3 +1216,43 @@ fn a_script_shows_and_hides_a_picture_button() {
     assert_eq!(red_inside(&hidden), 0, "the script didn't hide the picture");
     still_has_its_picture(&hidden, true);
 }
+/// Writing `field.value` from any widget event (including focus, blur or hover) runs the `/CO`
+/// calculation cascade whenever `this.calculate` is true; changing only a visual property (such as
+/// `fillColor` on hover) updates the widget without triggering `/CO`.
+#[test]
+fn widget_value_write_runs_calculation_while_style_write_does_not() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /CO [7 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!(
+            "<< /FT /Tx /T (note) /V () /Type /Annot /Subtype /Widget /Rect [20 240 120 260] /P 3 0 R /AA << /E {} /Bl {} >> >>",
+            action(r#"this.getField("note").fillColor = color.red;"#),
+            action(r#"this.getField("base").value = "7";"#)
+        ),
+        r#"<< /FT /Tx /T (base) /V (3) >>"#.to_string(),
+        format!(
+            "<< /FT /Tx /T (out) /V (0) /AA << /C {} >> >>",
+            action(r#"event.value = String(Number(this.getField("base").value) + 1);"#)
+        ),
+    ];
+    let mut doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+
+    // Hovering changes only `fillColor`, not any field value: `/CO` does not run, so `out` stays 0.
+    let enter = session.mouse_enter(&doc, "note", &mut host, &answers());
+    assert!(enter.complete, "{:?}", enter.diagnostics);
+    assert!(enter.converged);
+    doc.apply(enter.op.expect("hover styled the widget")).unwrap();
+    assert_eq!(text_value(&doc, "out"), "0", "style-only write must not trigger /CO");
+
+    // Blurring writes `base.value = "7"`: `/CO` runs and updates `out` to "8".
+    let blur = session.blur(&doc, "note", &mut host, &answers());
+    assert!(blur.complete, "{:?}", blur.diagnostics);
+    assert!(blur.converged);
+    doc.apply(blur.op.expect("blur wrote base and calculated out")).unwrap();
+    assert_eq!(text_value(&doc, "base"), "7");
+    assert_eq!(text_value(&doc, "out"), "8", "blur value write must run /CO");
+}

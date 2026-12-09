@@ -472,6 +472,7 @@ fn set_field<'a>(
             field.value = converted;
             field.formatted = None;
             st.shadow.touched[index] = true;
+            st.shadow.value_touched = true;
         }
         1 => {
             let text = loose_text(ctx, value);
@@ -1503,11 +1504,17 @@ pub(crate) fn widget_event(
         key,
         &Spec::new(name, Target::Field(field_name)).value(value),
     );
-    // A mouse, focus or blur script that wrote a field is calculated and formatted like any
-    // other: the widget event's outcome is one `Op::UpdateForm` with clean appearances.
-    let touched = state.borrow().shadow.touched.iter().any(|t| *t);
-    if touched {
+    // Any widget script (focus, blur, hover or click) that wrote a field's value triggers the
+    // `/CO` cascade (subject to `this.calculate` and `calc_running`). Visual-only changes such
+    // as hover `fillColor` still format and commit without recalculating the form.
+    let (touched, value_touched) = {
+        let st = state.borrow();
+        (st.shadow.touched.iter().any(|t| *t), st.shadow.value_touched)
+    };
+    if value_touched {
         calculate(ctx, state);
+    }
+    if touched {
         format_touched(ctx, state);
     }
 }
