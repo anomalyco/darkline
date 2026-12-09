@@ -33,6 +33,10 @@ final class DocumentEdit: @unchecked Sendable {
         let document: PdfDocument
         /// Pages moved: for each page now, the page it was (nil: new).
         var pageMap: [Int?]?
+        /// It only appended a markup annotation (an ink stroke, a rectangle, an arrow) to its page's:
+        /// no note, link, form field, media or 3D model came or went, and none moved, so what's
+        /// read from the page's annotations stays (`ReaderSession.annotationsRevision`).
+        var appendedMarkup = false
     }
 
     enum Kind: UInt32, Sendable {
@@ -226,7 +230,9 @@ final class DocumentEdit: @unchecked Sendable {
         let points = strokes.flatMap { $0 }.map { ReaderInkPoint(x: Float($0.0.x), y: Float($0.0.y), pressure: Float($0.1)) }
         let lengths = strokes.map { UInt32($0.count) }
         var st = style.ffi
-        return try change { s in reader_edit_add_ink(handle, UInt32(page), points, lengths, lengths.count, &st, &s) }
+        var c = try change { s in reader_edit_add_ink(handle, UInt32(page), points, lengths, lengths.count, &st, &s) }
+        c.appendedMarkup = true
+        return c
     }
 
     func addNote(page: Int, at p: CGPoint, text: String, style: Style) throws -> Change {
@@ -237,7 +243,9 @@ final class DocumentEdit: @unchecked Sendable {
     /// A rectangle (`from`, `to` its corners) or an arrow (from its tail to its head).
     func addShape(page: Int, _ kind: Kind, from a: CGPoint, to b: CGPoint, style: Style) throws -> Change {
         var st = style.ffi
-        return try change { s in reader_edit_add_shape(handle, UInt32(page), kind.rawValue, Float(a.x), Float(a.y), Float(b.x), Float(b.y), &st, &s) }
+        var c = try change { s in reader_edit_add_shape(handle, UInt32(page), kind.rawValue, Float(a.x), Float(a.y), Float(b.x), Float(b.y), &st, &s) }
+        c.appendedMarkup = true
+        return c
     }
 
     func addTextBox(page: Int, rect: CGRect, text: String, style: Style) throws -> Change {

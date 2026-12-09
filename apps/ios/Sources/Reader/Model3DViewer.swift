@@ -34,7 +34,7 @@ final class Model3DDriver {
     /// Page `page`'s models (the document as edited: an annotation's place can change).
     func models(_ page: Int) -> [Model3DInfo] {
         guard Self.enabled else { return [] }
-        let rev = session.revision(of: page)
+        let rev = session.annotationsRevision(of: page)
         if let c = cache[page], c.rev == rev { return c.models }
         let m = session.pagesDocument.models3D(page: page)
         cache[page] = (rev, m)
@@ -45,7 +45,7 @@ final class Model3DDriver {
     func layout(_ v: PageView, zoom: CGFloat) {
         let list = models(v.page)
         guard !list.isEmpty || v.hasModelBadges else { return }
-        let key = PageView.ModelLayoutKey(page: v.page, rev: session.revision(of: v.page), scaleQ: Int((v.scale * 1000).rounded()), zoomQ: Int((zoom * 1000).rounded()))
+        let key = PageView.ModelLayoutKey(page: v.page, rev: session.annotationsRevision(of: v.page), scaleQ: Int((v.scale * 1000).rounded()), zoomQ: Int((zoom * 1000).rounded()))
         guard v.modelLayoutKey != key else { return }
         v.modelLayoutKey = key
         let s = v.scale

@@ -63,7 +63,7 @@ final class MediaDriver: NSObject, AVPlayerViewControllerDelegate {
     /// couldn't play. A page with no media makes nothing (one cheap core call, no host).
     func layout(_ v: PageView) {
         let page = v.page
-        let rev = host.session.revision(of: page)
+        let rev = host.session.annotationsRevision(of: page)
         let items = playback.items(page, rev: rev)
         guard !items.isEmpty else {
             if v.hasMediaHost { v.clearMedia() }

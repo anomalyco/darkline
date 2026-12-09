@@ -20,6 +20,8 @@
 
 use super::*;
 use reader_js::{JsOutcome, JsSession, KeystrokeOutcome, PromptAnswers};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc;
 use reader_ops::action::{ActionEffect, ActionHost, AlertKind, DocViewState, HostPrompt, PromptAnswer};
 use reader_ops::edit::EditDoc;
 use serde_json::{Map, Value, json};
@@ -49,6 +51,76 @@ pub const READER_JS_PENDING_TIMERS: u32 = 1 << 4;
 // so a NUL-terminated string carries the whole value, and no result needs freeing.
 thread_local! {
     static JS_JSON: RefCell<CString> = RefCell::new(CString::default());
+}
+
+/// A session's document scripts, on a thread of their own. The engine's VM belongs to the thread
+/// that made it (`LiveSession` is `!Send`: its native functions are kept in that thread's storage),
+/// while a session's calls come from whatever thread runs the app's queue: a serial GCD queue or a
+/// Kotlin dispatcher moves between threads, and on another thread none of the prelude's functions
+/// were found, so a keystroke failed to build its event and the typing was refused ("the prelude
+/// could not build the event"). Every call is handed to this thread and waited for; the VM is
+/// made and dropped there too.
+pub(crate) struct Scripts {
+    jobs: Option<mpsc::Sender<Job<'static>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Work for the scripts' thread, with its session; `'static` once it's sent (`Scripts::run`).
+type Job<'a> = Box<dyn FnOnce(&mut Option<JsSession>) + Send + 'a>;
+
+/// A main thread's stack, not a queue's (512 KiB): the engine budgets 512 KiB from each entry.
+const SCRIPTS_STACK: usize = 8 << 20;
+
+impl Scripts {
+    pub(crate) fn new(doc: &EditDoc) -> Result<Scripts, Fail> {
+        let (jobs, rx) = mpsc::channel::<Job<'static>>();
+        let thread = std::thread::Builder::new()
+            .name("document scripts".into())
+            .stack_size(SCRIPTS_STACK)
+            .spawn(move || {
+                let mut js = None;
+                while let Ok(job) = rx.recv() {
+                    job(&mut js);
+                }
+            })
+            .map_err(|e| Fail(ReaderStatus::Internal, format!("no thread for the document's scripts: {e}")))?;
+        let s = Scripts { jobs: Some(jobs), thread: Some(thread) };
+        s.run(|js| JsSession::new(doc).map(|made| *js = Some(made)))??;
+        Ok(s)
+    }
+
+    /// `f` run on the scripts' thread with its session, waited for.
+    pub(crate) fn with<R: Send>(&self, f: impl FnOnce(&mut JsSession) -> R + Send) -> Result<R, Fail> {
+        self.run(|js| js.as_mut().map(f))?.ok_or_else(|| Fail(ReaderStatus::Internal, "the document's scripts never started".into()))
+    }
+
+    fn run<R: Send>(&self, f: impl FnOnce(&mut Option<JsSession>) -> R + Send) -> Result<R, Fail> {
+        let (back, answer) = mpsc::sync_channel(1);
+        let job: Job<'_> = Box::new(move |js| {
+            let _ = back.send(catch_unwind(AssertUnwindSafe(|| f(js))));
+        });
+        // SAFETY: the job borrows from this call's caller, and this call returns only once the job
+        // has run (its answer is what's waited for) or can never run (refused, or its thread gone,
+        // when it's dropped unrun): nothing it borrows is used after.
+        let job = unsafe { std::mem::transmute::<Job<'_>, Job<'static>>(job) };
+        let gone = || Fail(ReaderStatus::Internal, "the document's scripts' thread has ended".into());
+        self.jobs.as_ref().ok_or_else(gone)?.send(job).map_err(|_| gone())?;
+        match answer.recv() {
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(_) => Err(gone()),
+        }
+    }
+}
+
+impl Drop for Scripts {
+    /// The VM is dropped on its own thread (its native functions are that thread's to let go).
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 /// The host a run sees: its prompts come only from the answers the caller gave (a prompt without
@@ -310,16 +382,15 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
                 return Err(bad("scripts are off for this session: reader_js_begin with enabled"));
             }
             if s.js.is_none() {
-                s.js = Some(JsSession::new(&s.doc)?);
+                s.js = Some(Scripts::new(&s.doc)?);
             }
             let (title, unsaved) = (s.file_stem(), s.unsaved());
             let (mut outcome, key, timers) = {
                 let Session { doc, js, .. } = &mut *s;
-                // SAFETY: made just above.
-                let js = js.as_mut().expect("a JavaScript session");
+                let js = js.as_ref().expect("made just above");
+                let doc = &*doc;
                 let mut host = JsHost { pages: doc.page_count(), title, unsaved };
-                let (outcome, key) = run_event(js, doc, &event, &answers, &mut host)?;
-                (outcome, key, js.pending_timers())
+                js.with(|js| run_event(js, doc, &event, &answers, &mut host).map(|(outcome, key)| (outcome, key, js.pending_timers())))??
             };
             let mut dirty = Vec::new();
             if outcome.complete && let Some(op) = outcome.op.take() {
@@ -376,7 +447,7 @@ pub unsafe extern "C" fn reader_js_begin(edit: *const ReaderEdit, enabled: bool)
             if !enabled {
                 s.js = None;
             } else if s.js.is_none() {
-                s.js = Some(JsSession::new(&s.doc)?);
+                s.js = Some(Scripts::new(&s.doc)?);
             }
             Ok(())
         })
@@ -392,9 +463,10 @@ pub unsafe extern "C" fn reader_js_end(edit: *mut ReaderEdit) {
     }
     let _ = call(|| unsafe {
         session(edit, std::ptr::null_mut(), |s| {
-            if let Some(mut js) = s.js.take() {
+            if let Some(js) = s.js.take() {
                 let mut host = JsHost { pages: s.doc.page_count(), title: s.file_stem(), unsaved: s.unsaved() };
-                let _ = js.will_close(&s.doc, &mut host, &PromptAnswers::new());
+                let doc = &s.doc;
+                let _ = js.with(|js| drop(js.will_close(doc, &mut host, &PromptAnswers::new())));
             }
             s.js_enabled = false;
             Ok(())
@@ -412,17 +484,21 @@ pub unsafe extern "C" fn reader_js_state(edit: *const ReaderEdit) -> u32 {
             if s.js_enabled {
                 bits |= READER_JS_ENABLED;
             }
-            if let Some(js) = s.js.as_mut() {
+            if let Some(js) = s.js.as_ref() {
                 bits |= READER_JS_ACTIVE;
-                if js.is_poisoned() {
-                    bits |= READER_JS_POISONED;
-                }
-                if js.is_read_only() {
-                    bits |= READER_JS_READONLY;
-                }
-                if !js.pending_timers().is_empty() {
-                    bits |= READER_JS_PENDING_TIMERS;
-                }
+                bits |= js.with(|js| {
+                    let mut bits = 0;
+                    if js.is_poisoned() {
+                        bits |= READER_JS_POISONED;
+                    }
+                    if js.is_read_only() {
+                        bits |= READER_JS_READONLY;
+                    }
+                    if !js.pending_timers().is_empty() {
+                        bits |= READER_JS_PENDING_TIMERS;
+                    }
+                    bits
+                })?;
             }
             Ok(bits)
         })

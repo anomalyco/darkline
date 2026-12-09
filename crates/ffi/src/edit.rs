@@ -267,10 +267,9 @@ pub(crate) struct Session {
     added: Option<(usize, u64)>,
     /// The document's form fields (`fields`), with the revision and history length they were read at.
     fields: std::cell::RefCell<Option<((u64, usize), Fields)>>,
-    /// The session's document scripts (`reader_js_begin`), built on first use. A VM belongs to the
-    /// thread that runs it; a session's calls are serialised by its mutex, so only one thread
-    /// enters it at a time.
-    js: Option<reader_js::JsSession>,
+    /// The session's document scripts (`reader_js_begin`), built on first use, on a thread of
+    /// their own (`Scripts`).
+    js: Option<js::Scripts>,
     /// Whether `reader_js_begin` gave the session its scripts.
     js_enabled: bool,
     /// The document's state (`EditDoc::state_mark`) that is the file as it is: as opened or saved,

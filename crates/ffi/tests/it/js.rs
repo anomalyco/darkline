@@ -795,3 +795,35 @@ fn an_open_uri_effect_names_the_host_in_punycode() {
         reader_close(d);
     }
 }
+
+/// A session's events come from whatever thread runs the app's queue (a serial GCD queue or a
+/// Kotlin dispatcher moves between threads), and the script engine's VM belongs to the thread that
+/// made it: on another, a keystroke couldn't build its event and the typing was refused (the field
+/// went back to what it held, keystroke after keystroke, on the phones).
+#[test]
+fn a_sessions_scripts_run_whichever_thread_calls() {
+    struct Edit(*mut ReaderEdit);
+    // SAFETY: one call at a time, as the interface allows from any thread.
+    unsafe impl Send for Edit {}
+    let fixture = Fixture::new("threads", &invoice());
+    unsafe {
+        let d = fixture.open();
+        let e = edit(d);
+        assert_eq!(reader_js_begin(e, true), 0);
+        let mut typed = String::new();
+        for c in ["1", "2", "3"] {
+            let event = format!(r#"{{"schema":"reader.js_event/1","kind":"keystroke","name":"qty","value":"{typed}","change":"{c}","sel_start":{n},"sel_end":{n}}}"#, n = typed.len());
+            let call = Edit(e);
+            let out = std::thread::spawn(move || {
+                let call = call;
+                fire(call.0, &event, None)
+            })
+            .join()
+            .unwrap();
+            typed.push_str(c);
+            assert_eq!((out["accepted"].as_bool(), out["text"].as_str()), (Some(true), Some(typed.as_str())), "{out}");
+        }
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}

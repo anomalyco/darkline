@@ -17,6 +17,8 @@ final class ReaderSession: Hashable, Identifiable {
     /// Each page's revision: an edit that redraws a page moves it on (its old images go as the new
     /// ones arrive).
     @ObservationIgnored private var revisions: [Int: Int] = [:]
+    /// Each page's `annotationsRevision(of:)`.
+    @ObservationIgnored private var annotationRevisions: [Int: Int] = [:]
     /// Its editing session (none for a document that isn't the core's).
     @ObservationIgnored let editing: Editing?
     private(set) var editState = DocumentEdit.State() {
@@ -591,6 +593,11 @@ final class ReaderSession: Hashable, Identifiable {
 
     func revision(of page: Int) -> Int { revisions[page] ?? 0 }
 
+    /// The revision of what's read from page `page`'s annotations (its notes, media and 3D models):
+    /// `revision(of:)`'s, held over a change that only appended markup (`Change.appendedMarkup`),
+    /// so an ink stroke doesn't read every annotation of its page again: that grew with each stroke.
+    func annotationsRevision(of page: Int) -> Int { annotationRevisions[page] ?? 0 }
+
     /// Makes an edit on the edits' queue, then shows it: the pages it redrew are drawn again, what
     /// they showed staying until the new tiles are in.
     ///
@@ -624,12 +631,17 @@ final class ReaderSession: Hashable, Identifiable {
     private func show(_ c: DocumentEdit.Change) {
         if let map = c.pageMap { return pagesMoved(c, map) }
         let pages = Set(c.dirty.map(\.page))
-        for p in pages where fieldsByPage[p] != nil { reloadFields(p) }
-        for p in pages { revisions[p, default: 0] += 1 }
+        if !c.appendedMarkup {
+            for p in pages where fieldsByPage[p] != nil { reloadFields(p) }
+        }
+        for p in pages {
+            revisions[p, default: 0] += 1
+            if !c.appendedMarkup { annotationRevisions[p] = revisions[p] }
+        }
         carryLayers(to: c.document)
         pagesDocument = c.document
         hasMedia = c.document.hasMedia
-        media.documentUpdated(dirtyPages: pages)
+        if !c.appendedMarkup { media.documentUpdated(dirtyPages: pages) }
         editState = c.state
         surface?.redraw(c.dirty)
         NotificationCenter.default.post(name: .pagesRedrawn, object: self, userInfo: ["pages": pages])
@@ -647,6 +659,7 @@ final class ReaderSession: Hashable, Identifiable {
         endTyping()
         let base = (revisions.values.max() ?? 0) + 1
         revisions = Dictionary(uniqueKeysWithValues: map.indices.map { ($0, base) })
+        annotationRevisions = revisions
         let was = currentPage
         carryLayers(to: c.document)
         document = c.document
@@ -1289,7 +1302,10 @@ final class ReaderSession: Hashable, Identifiable {
         layerSnapshot = snapshot
         layerGeneration = pagesDocument.layerGeneration
         let pages = Set(0..<pagesDocument.pageCount)
-        for p in pages { revisions[p, default: 0] += 1 }
+        for p in pages {
+            revisions[p, default: 0] += 1
+            annotationRevisions[p] = revisions[p]
+        }
         surface?.layersChanged()
         if searched, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { runSearch(reveal: false) }
         NotificationCenter.default.post(name: .pagesRedrawn, object: self, userInfo: ["pages": pages])

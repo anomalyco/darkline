@@ -48,7 +48,7 @@ final class NoteDriver: NSObject, UIPopoverPresentationControllerDelegate {
 
     /// Page `page`'s notes as edited now (the open one though it has no words yet).
     func notes(_ page: Int) -> [PageNote] {
-        let rev = session.revision(of: page), also = open.flatMap { $0.page == page ? $0.index : nil }
+        let rev = session.annotationsRevision(of: page), also = open.flatMap { $0.page == page ? $0.index : nil }
         if also == nil, let c = cache[page], c.rev == rev { return c.notes }
         let n = session.pagesDocument.notes(page: page, also: also)
         if also == nil { cache[page] = (rev, n) }
@@ -66,7 +66,7 @@ final class NoteDriver: NSObject, UIPopoverPresentationControllerDelegate {
     /// screen points a page point, `room` screen points free beside the page.
     func layout(_ v: PageView, zoom: CGFloat, screen: CGFloat, room: CGFloat) {
         let page = v.page
-        let rev = session.revision(of: page)
+        let rev = session.annotationsRevision(of: page)
         let openIndex = open.flatMap { $0.page == page ? $0.index : nil }
         let zoomQ = Int((screen * 100).rounded())
         let roomQ = Int(room.rounded())
