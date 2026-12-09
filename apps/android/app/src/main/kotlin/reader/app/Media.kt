@@ -456,6 +456,35 @@ internal class Playback(private val app: Application, private val scope: Corouti
         noisy(false)
     }
 
+    private fun matchingClip(old: PageMedia, items: List<PageMedia>): PageMedia? {
+        val playable = items.filter { it.playable && it.kind == old.kind && it.size == old.size && it.ext == old.ext && it.title == old.title }
+        return playable.firstOrNull { it.index == old.index } ?: playable.firstOrNull()
+    }
+
+    /** Same-page edit (form fill, annotation, script, timer): keep playing unless the active clip was removed/replaced. */
+    fun onDocumentChanged(dirtyPages: Collection<Int>) {
+        val c = clip ?: return
+        if (c.page !in dirtyPages) return
+        val matched = doc()?.media(c.page)?.let { matchingClip(c.media, it) }
+        if (matched != null) {
+            clip = c.copy(media = matched)
+        } else {
+            close()
+        }
+    }
+
+    /** Pages added, removed, reordered, or resized: remap the active clip and stop only if removed. */
+    fun onPagesMoved(map: IntArray) {
+        val c = clip ?: return
+        val newPage = map.indexOf(c.page)
+        val matched = if (newPage >= 0) doc()?.media(newPage)?.let { matchingClip(c.media, it) } else null
+        if (newPage >= 0 && matched != null) {
+            clip = c.copy(page = newPage, media = matched)
+        } else {
+            close()
+        }
+    }
+
     /** The clip closes: the player, the stream and the controls go. */
     fun close() {
         opens++

@@ -1024,7 +1024,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 val p = pages
                 if (shown.isNotEmpty()) _edits.value = shown.last().state
                 if (edited != null && p != null) {
-                    p.swap(edited, shown.flatMap { it.dirty })
+                    val dirty = shown.flatMap { it.dirty }
+                    p.swap(edited, dirty)
+                    _hasMedia.value = edited.hasMedia()
+                    if (map != null) playback.onPagesMoved(map) else playback.onDocumentChanged(dirty.map { it.page })
                     rereadLayers()
                     if (shown.any { it.state.pagesMoved }) p.useSizes(edited.pageSizes)
                     onChanged?.invoke()
@@ -2133,6 +2136,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val p = pages
         if (edited != null && p != null) {
             p.swap(edited, c.dirty)
+            _hasMedia.value = edited.hasMedia()
+            playback.onDocumentChanged(c.dirty.map { it.page })
             rereadLayers()
             onChanged?.invoke()
         } else {

@@ -81,6 +81,8 @@ pub struct MediaHost {
     wake_at: Option<u64>,
     /// Global mute across every embedded audio/video clip (not per sound).
     global_muted: bool,
+    /// In-flight `Prepare` rekeys across document overlay swaps (old key -> current key).
+    rekeys: BTreeMap<MediaKey, MediaKey>,
 }
 
 impl Default for MediaHost {
@@ -103,6 +105,7 @@ impl MediaHost {
             waker: None,
             wake_at: None,
             global_muted: false,
+            rekeys: BTreeMap::new(),
         }
     }
 
@@ -362,6 +365,35 @@ impl MediaHost {
     pub fn on_document_closed(&mut self, doc: u64) {
         self.run(Event::DocumentClosed { doc });
         self.docs.remove(&doc);
+        self.rekeys.retain(|old_k, new_k| old_k.doc != doc && new_k.doc != doc);
+    }
+
+    /// Replace `old`'s document handle with `new` after an edit/overlay swap: surviving clips in
+    /// `remap` keep playing under their new keys, while removed or replaced clips stop cleanly.
+    pub fn on_document_replaced(&mut self, old: &Document, new: &Document, remap: &[(MediaKey, MediaKey)]) {
+        self.docs.insert(new.id(), new.clone());
+        let map: BTreeMap<MediaKey, MediaKey> = remap.iter().copied().collect();
+        self.run(Event::DocumentReplaced { old_doc: old.id(), new_doc: new.id(), remap: remap.to_vec() });
+        let mut moved = Vec::new();
+        for (&old_key, &new_key) in &map {
+            if let Some(mut live) = self.live.remove(&old_key) {
+                live.ticket = Ticket { key: new_key, generation: live.ticket.generation };
+                moved.push((new_key, live));
+            }
+            self.rekeys.insert(old_key, new_key);
+        }
+        for (new_key, live) in moved {
+            self.live.insert(new_key, live);
+        }
+        if let Ok(mut prepared) = self.prepared.lock() {
+            for p in prepared.iter_mut() {
+                if let Some(&new_key) = map.get(&p.key) {
+                    p.key = new_key;
+                    p.ticket.key = new_key;
+                }
+            }
+        }
+        self.docs.remove(&old.id());
     }
 
     /// A click action the core decoded for this clip (`/S /Rendition`, `/S /Movie`, `/S /Sound`,
@@ -455,9 +487,14 @@ impl MediaHost {
     }
 
     /// Take one `Prepare`'s answer: a player to keep, or a sentence for the clip's card.
-    fn accept(&mut self, prepared: Prepared) {
-        // A generation that moved on (a second click, a close, an edit) makes this answer stale:
-        // the player drops here and releases its stream.
+    fn accept(&mut self, mut prepared: Prepared) {
+        // Resolve any overlay rekeys that landed while this clip was preparing off-thread.
+        while let Some(&next) = self.rekeys.get(&prepared.key) {
+            prepared.key = next;
+            prepared.ticket.key = next;
+        }
+        // A generation that moved on (a second click, a close, or clip removal) makes this answer
+        // stale: the player drops here and releases its stream.
         if self.playback.ticket(&prepared.key) != Some(prepared.ticket) {
             return;
         }

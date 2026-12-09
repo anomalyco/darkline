@@ -646,11 +646,74 @@ pub fn opened(s: &mut Media, doc: &Document) {
     s.host.add_document(doc.clone());
 }
 
-/// A tab's document was replaced (an edit, a save, a repair): the old one's clips stop, the new
-/// one's can play.
+/// Match a previously registered clip on `old` to its surviving counterpart on `new`.
+fn match_clip_after_edit(old: &Document, new: &Document, key: MediaKey) -> Option<MediaKey> {
+    if key.annot >= SOUND_SLOT {
+        // Sound action link: keep playing while the document still carries media and the page exists.
+        return (new.has_media() && (key.page as usize) < new.page_count()).then(|| MediaKey::new(new.id(), key.page, key.annot));
+    }
+    let old_page = key.page as usize;
+    let old_list = old.media(old_page);
+    let old_m = old_list.iter().find(|m| m.index == key.annot as usize)?;
+    let matches = |m: &PageMedia, same_page: bool| -> bool {
+        if !m.playable() || m.source != old_m.source {
+            return false;
+        }
+        if old_m.obj != reader_core::media::ObjId::default() && m.obj == old_m.obj {
+            return true;
+        }
+        same_page && m.index == old_m.index
+    };
+    if old_page < new.page_count()
+        && new.has_media_on_page(old_page)
+        && let Some(found) = new.media(old_page).iter().find(|m| matches(m, true))
+    {
+        return Some(MediaKey::new(new.id(), old_page as u32, found.index as u32));
+    }
+    // Pages may have been reordered or inserted/deleted: locate the clip by object + source.
+    if old_m.obj != reader_core::media::ObjId::default() {
+        for p in 0..new.page_count() {
+            if p == old_page || !new.has_media_on_page(p) {
+                continue;
+            }
+            if let Some(found) = new.media(p).iter().find(|m| matches(m, false)) {
+                return Some(MediaKey::new(new.id(), p as u32, found.index as u32));
+            }
+        }
+    }
+    None
+}
+
+/// A tab's document was replaced (an edit, form fill, annotation, timer script, or save): carry
+/// every clip that still exists in `new` across the new `Document::id` without interrupting
+/// playback, and stop only clips that the edit removed or replaced.
 pub fn replaced(s: &mut Media, old: Option<&Document>, new: &Document) {
     if let Some(old) = old.filter(|o| o.id() != new.id()) {
-        closed(s, old.id());
+        let old_id = old.id();
+        let keys: Vec<MediaKey> = s.host.playback().keys().filter(|k| k.doc == old_id).collect();
+        if keys.is_empty() {
+            closed(s, old_id);
+            opened(s, new);
+            return;
+        }
+        let remap: Vec<(MediaKey, MediaKey)> = keys.iter().filter_map(|&k| match_clip_after_edit(old, new, k).map(|nk| (k, nk))).collect();
+        let remap_key = |k: MediaKey| -> Option<MediaKey> {
+            if k.doc != old_id {
+                Some(k)
+            } else {
+                remap.iter().find_map(|&(o, n)| (o == k).then_some(n))
+            }
+        };
+        s.host.on_document_replaced(old, new, &remap);
+        s.hover = s.hover.and_then(remap_key);
+        s.picked = s.picked.and_then(remap_key);
+        s.focused = s.focused.and_then(remap_key);
+        s.seeking = s.seeking.and_then(|(k, v)| remap_key(k).map(|nk| (nk, v)));
+        s.busy = s.busy.and_then(|(k, t, b)| remap_key(k).map(|nk| (nk, t, b)));
+        s.refused = s.refused.and_then(remap_key);
+        s.details = s.details.and_then(remap_key);
+        s.seconds = s.seconds.drain(..).filter_map(|(k, sec)| remap_key(k).map(|nk| (nk, sec))).collect();
+        return;
     }
     opened(s, new);
 }
@@ -1741,6 +1804,45 @@ mod tests {
             rt2.pointer_up(x, y);
             rt2.frame(1.0 / 60.0);
             assert_eq!(rt2.state.media.host.status(&key), Some(Status::Playing), "pressing ended pill must replay");
+        });
+    }
+
+    /// G45: replacing a tab's document with an edited overlay (new `Document::id`, as happens on
+    /// form fills, annotations, scripts, and timer ticks) must keep playing clips uninterrupted as
+    /// long as the clip survives in the new document, and stop them when the clip is removed.
+    #[test]
+    fn playing_media_survives_document_edits_and_stops_when_removed() {
+        crate::config::with_test("version = 1\n", || {
+            let doc1 = doc_with_sound_annot();
+            let item = doc1.media(0)[0].clone();
+            let key1 = key_of(&doc1, &item);
+
+            let mut media = Media::default();
+            media.host.add_document(doc1.clone());
+            let mut r = (*rendition_of(&item)).clone();
+            r.window = reader_core::media::MediaWindow::Hidden;
+            let stream = Arc::new(doc1.open_page_media(0, 0, doc1.rights()).expect("sound stream"));
+            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream, false)).expect("open clip");
+            let _ = media.host.drive_test_open(key1, Arc::new(r), clip);
+            assert_eq!(media.host.status(&key1), Some(Status::Playing));
+            media.picked = Some(key1);
+
+            // Simulate an edit overlay (new Document::id containing the same Sound annotation).
+            let doc2 = doc_with_sound_annot();
+            assert_ne!(doc1.id(), doc2.id(), "overlay always gets a fresh Document::id");
+            replaced(&mut media, Some(&doc1), &doc2);
+
+            let key2 = MediaKey::new(doc2.id(), key1.page, key1.annot);
+            assert_eq!(media.host.status(&key1), None, "old doc id must be rekeyed");
+            assert_eq!(media.host.status(&key2), Some(Status::Playing), "clip must stay Playing across edits");
+            assert_eq!(media.picked, Some(key2), "UI key references must follow the rekeyed clip");
+
+            // Now replace with a document where the clip was removed: playback must stop.
+            let doc_plain = doc_plain();
+            replaced(&mut media, Some(&doc2), &doc_plain);
+            assert_eq!(media.host.status(&key2), None, "removed clip must stop");
+            assert!(media.host.playback().is_empty(), "no lingering slots after clip removal");
+            assert_eq!(media.picked, None);
         });
     }
 }

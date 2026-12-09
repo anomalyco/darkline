@@ -209,7 +209,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         textEditor.placeLeaving()
         markup.unpick()
         selection.reset(document: doc)
-        session.media.pagesMoved()
+        session.media.pagesMoved(map)
         store.purge { _ in false }
         for v in views.values { recycle(v) }
         views = [:]

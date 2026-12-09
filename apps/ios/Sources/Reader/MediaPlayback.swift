@@ -407,11 +407,41 @@ final class MediaPlayback: AudioRouteClient {
     /// The app went to the background (it has no background audio): what plays pauses.
     func backgrounded() { pause() }
 
-    /// Pages moved (an edit or its undo): their media are read again, and what played stops.
-    func pagesMoved() {
-        stop()
+    /// Match an existing playing clip against the updated items on `page`.
+    private func matching(_ old: PageMedia, in items: [PageMedia]) -> PageMedia? {
+        let playable = items.filter { $0.isPlayable && $0.kind == old.kind && $0.size == old.size && $0.ext == old.ext && $0.title == old.title }
+        return playable.first(where: { $0.index == old.index }) ?? playable.first
+    }
+
+    /// Same-page edit (form fill, annotation, script, timer): keep playing unless the edit removed
+    /// or replaced the active clip on one of `dirtyPages`.
+    func documentUpdated(dirtyPages: Set<Int>) {
+        for p in dirtyPages { lists.removeValue(forKey: p) }
+        if let c = clip, dirtyPages.contains(c.page) {
+            let updated = ffi?.media(page: c.page) ?? []
+            if let matched = matching(c.item, in: updated) {
+                clip = Clip(page: c.page, item: matched)
+            } else {
+                stop()
+            }
+        }
+        bump()
+    }
+
+    /// Pages moved, resized, or rotated: remap the active clip through `map` and keep playing if
+    /// its page and clip survive; stop only if its page was deleted or the clip was removed.
+    func pagesMoved(_ map: [Int?]) {
         lists = [:]
+        if let c = clip {
+            if let newPage = map.firstIndex(where: { $0 == c.page }),
+               let matched = matching(c.item, in: ffi?.media(page: newPage) ?? []) {
+                clip = Clip(page: newPage, item: matched)
+            } else {
+                stop()
+            }
+        }
         if problem != nil { dismissProblem() }
+        bump()
     }
 
     /// Memory is short: the lists not shown go, and files written out unless one is being shared.

@@ -297,6 +297,9 @@ pub enum Event<C> {
     ConfirmExternal { key: MediaKey },
     /// Every slot of a closed document, in key order.
     DocumentClosed { doc: u64 },
+    /// An open document was replaced by an edited overlay (new `Document::id`): clips listed in
+    /// `remap` are rekeyed in place without stopping playback; all other slots of `old_doc` stop.
+    DocumentReplaced { old_doc: u64, new_doc: u64, remap: Vec<(MediaKey, MediaKey)> },
     /// An annotation or clip was removed (an edit).
     Close { key: MediaKey },
     /// Virtual time advanced, for the off-screen dwell.
@@ -1131,8 +1134,60 @@ impl<C> Playback<C> {
         for key in keys {
             self.stop(key, fx);
         }
+        self.visible.remove(&doc);
         if self.pending_url.is_some_and(|k| k.doc == doc) {
             self.pending_url = None;
+        }
+    }
+
+    /// Rekey surviving clips from an edited document's old overlay id to its new id, stopping only
+    /// clips that were removed or replaced by the edit.
+    fn document_replaced(&mut self, old_doc: u64, new_doc: u64, remap: &[(MediaKey, MediaKey)], fx: &mut Effects<Effect<C>>) {
+        let map: BTreeMap<MediaKey, MediaKey> = remap.iter().copied().filter(|(o, n)| o.doc == old_doc && n.doc == new_doc).collect();
+        let old_keys: Vec<MediaKey> = self.slots.keys().copied().filter(|k| k.doc == old_doc).collect();
+        let mut changed = false;
+        for key in &old_keys {
+            if !map.contains_key(key) {
+                self.stop(*key, fx);
+                changed = true;
+            }
+        }
+        let mut moved = Vec::new();
+        for key in old_keys {
+            if let Some(&new_key) = map.get(&key)
+                && let Some(mut slot) = self.slots.remove(&key)
+            {
+                if let Phase::Preparing { ticket } = &mut slot.phase {
+                    ticket.key = new_key;
+                }
+                moved.push((new_key, slot));
+                changed = true;
+            }
+        }
+        for (new_key, slot) in moved {
+            self.slots.insert(new_key, slot);
+        }
+        if let Some(f) = self.focus
+            && f.doc == old_doc
+        {
+            self.focus = map.get(&f).copied();
+            changed = true;
+        }
+        if let Some(p) = self.pending_url
+            && p.doc == old_doc
+        {
+            self.pending_url = map.get(&p).copied();
+            changed = true;
+        }
+        if let Some(vis) = self.visible.remove(&old_doc) {
+            let keys: Vec<MediaKey> = vis.keys[..vis.n as usize].iter().filter_map(|k| map.get(k).copied()).collect();
+            let remapped = OnScreen::new(&keys);
+            if remapped.n > 0 {
+                self.visible.insert(new_doc, remapped);
+            }
+        }
+        if changed {
+            self.touch();
         }
     }
 }
@@ -1303,6 +1358,7 @@ pub fn step<C>(p: &mut Playback<C>, event: Event<C>) -> Effects<Effect<C>> {
             }
         }
         Event::DocumentClosed { doc } => p.document_closed(doc, &mut fx),
+        Event::DocumentReplaced { old_doc, new_doc, remap } => p.document_replaced(old_doc, new_doc, &remap, &mut fx),
         Event::Close { key } => p.stop(key, &mut fx),
         Event::Tick { now_ms } => p.tick(now_ms, &mut fx),
     }

@@ -632,6 +632,8 @@ final class ReaderSession: Hashable, Identifiable {
         for p in pages { revisions[p, default: 0] += 1 }
         carryLayers(to: c.document)
         pagesDocument = c.document
+        hasMedia = c.document.hasMedia
+        media.documentUpdated(dirtyPages: pages)
         editState = c.state
         surface?.redraw(c.dirty)
         NotificationCenter.default.post(name: .pagesRedrawn, object: self, userInfo: ["pages": pages])
