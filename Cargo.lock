@@ -4053,6 +4053,7 @@ dependencies = [
  "reader-ops",
  "serde_json",
  "wasm-bindgen",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

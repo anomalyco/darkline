@@ -17,7 +17,7 @@
 //! Nothing here opens a window, shows a dialog or reaches the network: prompts go to the host as
 //! data and effects leave as values.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod compat;
 pub mod fill;
@@ -26,6 +26,9 @@ pub mod limits;
 pub mod session;
 pub mod shadow;
 pub mod web_providers;
+
+#[cfg(windows)]
+mod win_clock;
 
 mod bundle;
 mod dispatch;
@@ -71,6 +74,9 @@ pub fn runtime() -> &'static Runtime {
         let rt = rt
             .clock(web_providers::WebClock)
             .locale(web_providers::WebLocale);
+        // Windows' time zone comes from the OS: the engine's own fallback reads UTC off Unix.
+        #[cfg(windows)]
+        let rt = rt.clock(win_clock::WindowsClock);
         rt
     })
 }

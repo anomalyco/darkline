@@ -31,6 +31,11 @@ oxc_span = "0.159"
 # ScopeFlags is the type the parser's and visitor's scope callbacks take.
 oxc_syntax = "0.159"
 
+# The system's own time zone rules for `Date` (win_clock.rs): Windows is the one host whose
+# engine fallback reads UTC, since tz-rs's `local()` does off Unix. The version Rune already uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Time"] }
+
 # The browser's clock and locale data: the page's `Date` and `Intl`, which know the user's time
 # zone and the browser's own locale data, rather than std's (none on wasm32) or ICU4X's many
 # megabytes. js-sys and wasm-bindgen are the page's already (apps/desktop).
