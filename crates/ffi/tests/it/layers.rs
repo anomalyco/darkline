@@ -329,3 +329,52 @@ fn links_and_outline_items_carry_their_set_ocg_state_action() {
         reader_close(d);
     }
 }
+
+/// G74: committing an edit overlay must preserve the reader's OCG layer visibility state across
+/// previews rather than resetting every layer back to its default visibility.
+#[test]
+fn layer_visibility_survives_edit_overlays() {
+    let d = opened();
+    unsafe {
+        let mut e = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d, ptr::null(), 0, ptr::null(), ptr::null(), &mut e), ReaderStatus::Ok);
+
+        // Hide Layer A (default ON) and show Layer B (default OFF) on the base document.
+        let mut generation = 0u64;
+        assert_eq!(reader_layer_set_visible(d, layer_id(10), false, &mut generation), ReaderLayerToggle::Changed as u32);
+        assert_eq!(reader_layer_set_visible(d, layer_id(11), true, &mut generation), ReaderLayerToggle::Changed as u32);
+
+        // Commit an edit so `reader_edit_document` produces an overlay document.
+        let style = ReaderMarkupStyle { color: [1.0, 0.8, 0.0], opacity: 1.0, width: 1.0 };
+        let mut st = ReaderEditState::default();
+        assert_eq!(reader_edit_add_note(e, 0, 50.0, 50.0, c"note".as_ptr(), &style, &mut st), ReaderStatus::Ok);
+        let mut edited = ptr::null_mut();
+        assert_eq!(reader_edit_document(e, &mut edited), ReaderStatus::Ok);
+
+        let (list, state) = snapshot(edited);
+        assert_eq!(state.is_default, 0, "edited preview must keep non-default layer state");
+        let r = rows(list);
+        assert_eq!(r[1].flags & READER_LAYER_FLAG_VISIBLE, 0, "hidden Layer A must stay hidden after edit");
+        assert_ne!(r[2].flags & READER_LAYER_FLAG_VISIBLE, 0, "shown Layer B must stay visible after edit");
+        reader_layers_free(list);
+        assert!(links_of(edited, 0).iter().any(|(l, s)| l.kind == READER_LINK_URI && s.ends_with("/hidden")));
+
+        // Toggle Layer B back off on the edited preview, then commit another edit: the toggle made
+        // on the preview must survive into the next overlay too.
+        assert_eq!(reader_layer_set_visible(edited, layer_id(11), false, &mut generation), ReaderLayerToggle::Changed as u32);
+        assert_eq!(reader_edit_add_note(e, 0, 80.0, 80.0, c"note 2".as_ptr(), &style, &mut st), ReaderStatus::Ok);
+        let mut edited2 = ptr::null_mut();
+        assert_eq!(reader_edit_document(e, &mut edited2), ReaderStatus::Ok);
+
+        let (list2, _state2) = snapshot(edited2);
+        let r2 = rows(list2);
+        assert_eq!(r2[2].flags & READER_LAYER_FLAG_VISIBLE, 0, "Layer B toggled on preview must stay off after next edit");
+        reader_layers_free(list2);
+        assert!(!links_of(edited2, 0).iter().any(|(l, s)| l.kind == READER_LINK_URI && s.ends_with("/hidden")));
+
+        reader_close(edited2);
+        reader_close(edited);
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}

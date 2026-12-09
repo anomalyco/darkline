@@ -522,7 +522,15 @@ impl Backend for HayroBackend {
         let objects = o.objects.into_iter().map(|(n, g, at)| (ObjectIdentifier::new(n, g as i32), at)).collect();
         let overlay = hayro_interpret::hayro_syntax::xref::Overlay { data: o.data, objects };
         Some(match self.pdf.with_overlay(overlay) {
-            Ok(pdf) => Self::from_pdf(Arc::new(pdf), true).map(|b| Box::new(b) as Box<dyn Backend>),
+            Ok(pdf) => Self::from_pdf(Arc::new(pdf), true).map(|mut b| {
+                // Switching a layer is view state, not an edit: share the open document's layer
+                // runtime across edit overlays so form fills, scripts, and edits keep OCG state.
+                if let Some(layers) = &self.layers {
+                    b.layers = Some(layers.clone());
+                    b.settings.ocg_visibility = None;
+                }
+                Box::new(b) as Box<dyn Backend>
+            }),
             Err(_) => Err(Error::new(ErrorKind::InvalidPdf, "the edited document can't be read")),
         })
     }
