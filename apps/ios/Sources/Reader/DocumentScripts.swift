@@ -64,12 +64,14 @@ final class DocumentScripts {
 
     /// A link to open or a reset to make, asked first.
     enum Ask: Identifiable {
-        case link(String)
+        /// `host` is the punycode name the dialog shows (the core's `display_host`), never the
+        /// link's native-script form.
+        case link(uri: String, host: String)
         case reset(fields: [String], exclude: Bool)
 
         var id: String {
             switch self {
-            case let .link(u): "link " + u
+            case let .link(uri, _): "link " + uri
             case let .reset(f, e): "reset \(e) " + f.joined(separator: ",")
             }
         }
@@ -332,7 +334,7 @@ final class DocumentScripts {
         guard let a = ask else { return }
         ask = nil
         switch a {
-        case let .link(uri): if LinkPolicy.allowed(uri), let url = URL(string: uri) { UIApplication.shared.open(url) }
+        case let .link(uri, _): if LinkPolicy.allowed(uri), let url = URL(string: uri) { UIApplication.shared.open(url) }
         case let .reset(fields, exclude): run(.reset(fields: fields, exclude: exclude))
         }
     }
@@ -471,7 +473,9 @@ final class DocumentScripts {
             case "open_uri":
                 guard let uri = e.uri else { break }
                 if LinkPolicy.allowed(uri) {
-                    if mayAsk() { ask = .link(uri) }
+                    // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
+                    let host = e.displayHost ?? Self.host(uri)
+                    if mayAsk() { ask = .link(uri: uri, host: host) }
                 } else {
                     said = .link
                 }
@@ -539,14 +543,16 @@ final class DocumentScripts {
         s.count > n ? String(s.prefix(n)) + "…" : s
     }
 
-    /// A link's host, or a mail link's address (the desktop's `host_of`).
+    /// A link's host, or a mail link's address (the desktop's `host_of`), as the resolver sees it:
+    /// an international name in its ASCII (`xn--`) form, never the look-alike's native script.
     static func host(_ link: String) -> String {
         var rest = Substring(link)
         let web = link.range(of: "://") != nil
         if let r = link.range(of: "://") { rest = link[r.upperBound...] }
         if rest.lowercased().hasPrefix("mailto:") { rest = rest.dropFirst(7) }
-        let host = rest.prefix { !"/?#".contains($0) }
+        let host = rest.prefix { !"/?#\\".contains($0) }
         // A web link's user name (…@) isn't its host; a mail address is shown whole.
-        return web ? String(host.split(separator: "@").last ?? host) : String(host)
+        let named = web ? String(host.split(separator: "@").last ?? host) : String(host)
+        return HostText.ascii(named) ?? ""
     }
 }

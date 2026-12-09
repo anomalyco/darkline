@@ -263,7 +263,8 @@ fn ocg_json(changes: &[reader_core::OcgStateChange]) -> Value {
 fn effect_json(effect: &ActionEffect) -> Value {
     match effect {
         ActionEffect::GoTo { page, top } => json!({"kind": "goto", "page": page, "top": top}),
-        ActionEffect::OpenUri { uri } => json!({"kind": "open_uri", "uri": uri}),
+        // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
+        ActionEffect::OpenUri { uri } => json!({"kind": "open_uri", "uri": uri, "display_host": reader_core::url::display_host_of(uri)}),
         ActionEffect::Beep => json!({"kind": "beep"}),
         ActionEffect::Print => json!({"kind": "print"}),
         ActionEffect::ResetForm { fields, exclude } => json!({"kind": "reset_form", "fields": fields, "exclude": exclude}),

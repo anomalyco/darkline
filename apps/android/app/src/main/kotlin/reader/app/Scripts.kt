@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.net.IDN
 import org.json.JSONArray
 import org.json.JSONObject
 import reader.engine.Change
@@ -49,7 +50,8 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
 
     /** A link to open or a reset to make, asked first. */
     sealed interface Ask {
-        data class Link(val uri: String) : Ask
+        /** `host` is the punycode name the dialog shows (the core's `display_host`), never the link's native-script form. */
+        data class Link(val uri: String, val host: String) : Ask
         data class Reset(val fields: List<String>, val exclude: Boolean) : Ask
     }
 
@@ -473,7 +475,8 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
                 "open_uri" -> {
                     val uri = e.optString("uri")
                     if (linkAllowed(uri)) {
-                        if (mayAsk()) ask = Ask.Link(uri)
+                        // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
+                        if (mayAsk()) ask = Ask.Link(uri, dialogHost(e, uri))
                     } else {
                         said = Said.Link
                     }
@@ -527,14 +530,49 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
 
         private fun cut(s: String, n: Int) = if (s.codePointCount(0, s.length) > n) s.substring(0, s.offsetByCodePoints(0, n)) + "…" else s
 
-        /** A link's host, or a mail link's address (the desktop's host_of). */
+        /**
+         * The host a link's consent dialog names: the core's `display_host` (punycode, port kept), or the same
+         * computed here for a core older than the field. Never the native-script form a homograph uses.
+         */
+        fun dialogHost(e: JSONObject, uri: String): String {
+            val given = e.optString("display_host")
+            return if (given.isEmpty() || given == "null") host(uri) else given
+        }
+
+        /** A link's host, or a mail link's address (the desktop's host_of), as a resolver reads it: an international name in its ASCII (xn--) form, never the look-alike's native script. */
         fun host(link: String): String {
             val web = link.contains("://")
             var rest = if (web) link.substringAfter("://") else link
             if (rest.startsWith("mailto:", ignoreCase = true)) rest = rest.substring(7)
-            val host = rest.takeWhile { it != '/' && it != '?' && it != '#' }
-            // A web link's user name (…@) isn't its host; a mail address is shown whole.
-            return if (web) host.substringAfterLast('@') else host
+            // A raw '\' ends the authority for a browser too (it reads it as '/').
+            val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' && it != '\\' }
+            // A web link's user name (…@) isn't its host; a mail address names a host after its '@'.
+            val named = if (web) authority.substringAfterLast('@') else authority
+            val at = named.lastIndexOf('@')
+            if (at >= 0) return named.substring(0, at + 1) + asciiHost(named.substring(at + 1))
+            return asciiHost(named)
+        }
+
+        /** `host[:port]` with its DNS labels in ASCII; an IPv6 literal has no labels to convert. */
+        private fun asciiHost(input: String): String {
+            if (input.isEmpty()) return ""
+            if (input.startsWith("[")) return input.lowercase()
+            var host = input
+            var port = ""
+            val colon = host.lastIndexOf(':')
+            if (colon >= 0 && !host.substring(0, colon).contains(':')) {
+                val digits = host.substring(colon + 1)
+                if (digits.isNotEmpty() && digits.all { it in '0'..'9' }) {
+                    port = ":$digits"
+                    host = host.substring(0, colon)
+                }
+            }
+            if (host.contains(':')) return if (port.isEmpty()) host.lowercase() else ""
+            val labels = host.split('.').map { label ->
+                if (label.all { it.code < 128 }) label.lowercase()
+                else runCatching { IDN.toASCII(label.lowercase()) }.getOrNull() ?: return ""
+            }
+            return labels.joinToString(".") + port
         }
     }
 }

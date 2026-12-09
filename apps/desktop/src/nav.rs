@@ -333,7 +333,9 @@ fn gotor_pill_text(file: &reader_core::gotor::FileSpec) -> String {
 /// A character safe to show in a pill: no control, no bidi or zero-width one that could reorder
 /// the line (the parser refuses such names, so this only ever shows what was refused).
 fn safe_name_char(c: char) -> bool {
-    !c.is_control() && !matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF)
+    // ALM (U+061C) is a bidi format control too: it orders an Arabic run and can move the name's
+    // apparent start, so it must not reach a pill like the overrides beside it.
+    !c.is_control() && !matches!(c as u32, 0x61C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF)
 }
 
 /// What the pill says for link `u`: where it really goes (`open_url::display`).
@@ -705,4 +707,11 @@ mod tests {
         assert!(pill_text("https://\u{430}pple.com/").contains("xn--pple-43d.com"), "{}", pill_text("https://\u{430}pple.com/"));
     }
 
+    /// T05-F03: ALM (U+061C) orders an Arabic run and can move a name's apparent start; a remote
+    /// file's pill drops it as it drops the overrides.
+    #[test]
+    fn a_remote_name_pill_drops_alm() {
+        assert!(!safe_name_char('\u{61C}'));
+        assert!(safe_name_char('\u{627}'));
+    }
 }

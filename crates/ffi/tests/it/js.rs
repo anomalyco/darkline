@@ -765,3 +765,33 @@ fn this_dirty_reads_the_persons_unsaved_changes() {
         reader_close(d);
     }
 }
+
+/// A document whose open action asks to open an international link.
+fn idn_link() -> Vec<u8> {
+    pdf(&[
+        r#"<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>"#.into(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.into(),
+        r#"<< /Type /Page /Parent 2 0 R >>"#.into(),
+        action(r#"app.launchURL("https://" + String.fromCharCode(0x430) + "pple.com/");"#),
+    ])
+}
+
+/// T05-F02: a phone's consent dialog takes the host from the wire already in its resolver form, so
+/// a Cyrillic look-alike is named `xn--pple-43d.com` and never shown as itself.
+#[test]
+fn an_open_uri_effect_names_the_host_in_punycode() {
+    let fixture = Fixture::new("idn-link", &idn_link());
+    unsafe {
+        let d = fixture.open();
+        let e = edit(d);
+        assert_eq!(reader_js_begin(e, true), 0);
+        let opened = fire(e, &event("open"), None);
+        assert!(complete(&opened), "{opened}");
+        let effects = opened["effects"].as_array().unwrap_or_else(|| panic!("{opened}"));
+        let link = effects.iter().find(|x| x["kind"] == "open_uri").unwrap_or_else(|| panic!("{opened}"));
+        assert_eq!(link["uri"], "https://\u{0430}pple.com/", "{opened}");
+        assert_eq!(link["display_host"], "xn--pple-43d.com", "{opened}");
+        reader_js_end(e);
+        reader_close(d);
+    }
+}

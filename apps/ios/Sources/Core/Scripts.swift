@@ -109,6 +109,9 @@ struct ScriptOutcome: Decodable, Sendable {
         let page: Int?
         let top: Double?
         let uri: String?
+        /// The `open_uri` target's host the way the resolver sees it (punycode); nil from a core
+        /// older than the field.
+        let displayHost: String?
         let url: String?
         let field: String?
         let message: String?
@@ -118,6 +121,11 @@ struct ScriptOutcome: Decodable, Sendable {
         /// radio-button groups keep one on (`preserve`).
         let changes: [[String: [String]]]?
         let preserve: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case kind, page, top, uri, url, field, message, fields, exclude, changes, preserve
+            case displayHost = "display_host"
+        }
     }
 
     struct Timer: Decodable, Sendable {

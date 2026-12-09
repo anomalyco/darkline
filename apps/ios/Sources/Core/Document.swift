@@ -297,7 +297,9 @@ enum LinkPolicy {
         let lower = uri.lowercased()
         guard uri.utf8.count <= 8192,
               !uri.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || $0.properties.generalCategory == .format || $0.properties.isWhitespace }),
-              let scheme = schemes.first(where: { lower.hasPrefix($0) }), lower.count > scheme.count else { return false }
+              let scheme = schemes.first(where: { lower.hasPrefix($0) }), lower.count > scheme.count,
+              // A raw '\' ends the host for every browser (WHATWG treats it as '/'), so a URI carrying one can open a different host than the pill shows; refuse it (writers encode it as %5C).
+              scheme == "mailto:" || !uri.contains("\\") else { return false }
         return scheme != "mailto:" || mailHeadersOK(uri)
     }
 

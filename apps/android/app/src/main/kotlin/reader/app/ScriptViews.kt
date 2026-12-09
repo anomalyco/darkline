@@ -155,7 +155,7 @@ internal fun ScriptConfirm(a: DocumentScripts.Ask, onConfirm: () -> Unit, onCanc
     val t = LocalTokens.current
     val (title, about, verb) = when (a) {
         is DocumentScripts.Ask.Link -> Triple(
-            stringResource(R.string.script_link_title, DocumentScripts.host(a.uri)),
+            stringResource(R.string.script_link_title, a.host),
             stringResource(R.string.script_link_about, if (a.uri.length > 300) a.uri.take(300) + "…" else a.uri),
             stringResource(R.string.script_open_link),
         )

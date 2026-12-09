@@ -17,6 +17,7 @@
 //! committing) is said under the field instead (DESIGN.md: errors), never in a dialog.
 
 use crate::app::App;
+use reader_core::url::host_of;
 use reader_i18n::t;
 use reader_js::{JsOutcome, JsSession, PromptAnswers};
 use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, OcgViewState, PromptAnswer};
@@ -1011,16 +1012,6 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
         .child(if danger { cancel_btn.autofocus() } else { cancel_btn })
         .child(ok_btn);
     Dialog::new("script-ask", title).close_button(false).description(about).width(440.0).fit().open(true).on_close(cancel).child(actions).build(k, layer);
-}
-
-/// A shown link's host (`open_url::display`'s), or the address of a mail link.
-fn host_of(shown: &str) -> String {
-    let rest = shown.split_once("://").map_or(shown, |(_, r)| r);
-    let rest = rest.strip_prefix("mailto:").unwrap_or(rest);
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = &rest[..end];
-    // A web link's user name (`…@`) isn't its host; a mail address is shown whole.
-    if shown.contains("://") { host.rsplit('@').next().unwrap_or(host).to_string() } else { host.to_string() }
 }
 
 /// Open link, from the confirmation's button (the press a browser needs for a new tab).

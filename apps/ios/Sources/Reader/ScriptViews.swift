@@ -234,7 +234,7 @@ struct ScriptsLayer: ViewModifier {
                 Button(Strings.cancel, role: .cancel) { scripts.ask = nil }
             } message: { a in
                 switch a {
-                case let .link(uri): Text(Strings.scriptLinkAbout(uri.count > 300 ? String(uri.prefix(300)) + "…" : uri))
+                case let .link(uri, _): Text(Strings.scriptLinkAbout(uri.count > 300 ? String(uri.prefix(300)) + "…" : uri))
                 case .reset: Text(Strings.scriptResetAbout)
                 }
             }
@@ -242,7 +242,7 @@ struct ScriptsLayer: ViewModifier {
 
     private func scriptAskTitle(_ a: DocumentScripts.Ask?) -> String {
         switch a {
-        case let .link(uri): Strings.scriptLinkTitle(DocumentScripts.host(uri))
+        case let .link(_, host): Strings.scriptLinkTitle(host)
         case .reset: Strings.scriptResetTitle
         case nil: ""
         }

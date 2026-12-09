@@ -13,6 +13,8 @@ internal fun linkAllowed(uri: String): Boolean {
     return uri.length <= 8192 &&
         uri.codePoints().noneMatch { Character.isISOControl(it) || Character.isWhitespace(it) || Character.isSpaceChar(it) || Character.getType(it) == Character.FORMAT.toInt() } &&
         SCHEMES.any { lower.startsWith(it) && lower.length > it.length } &&
+        // A raw '\' ends the host for every browser (WHATWG treats it as '/'), so a URI carrying one can open a different host than the pill shows; refuse it (writers encode it as %5C).
+        (lower.startsWith("mailto:") || !uri.contains('\\')) &&
         (!lower.startsWith("mailto:") || mailHeadersAllowed(uri))
 }
 

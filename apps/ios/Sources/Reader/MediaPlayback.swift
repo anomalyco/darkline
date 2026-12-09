@@ -490,7 +490,9 @@ final class MediaPlayback: AudioRouteClient {
     static func remote(_ uri: String) -> Remote? {
         let lower = uri.lowercased()
         guard lower.hasPrefix("http://") || lower.hasPrefix("https://"), LinkPolicy.allowed(uri),
-              let url = URL(string: uri), let host = url.host(percentEncoded: false), !host.isEmpty else { return nil }
+              let url = URL(string: uri), let named = url.host(percentEncoded: false), !named.isEmpty else { return nil }
+        // The dialog names a host as the browser resolves it (ASCII/punycode); a non-ASCII label is never shown raw as a look-alike.
+        guard let host = HostText.ascii(named) else { return nil }
         return Remote(url: url, host: host.lowercased())
     }
 

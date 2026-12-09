@@ -71,6 +71,7 @@ androidComponents.onVariants { it.sources.assets?.addGeneratedSourceDirectory(sa
 
 dependencies {
     implementation(project(":pages"))
+    testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(platform(libs.compose.bom))
