@@ -73,9 +73,10 @@ function toCmyk(value) {
   return ["CMYK", (1 - r - k) / (1 - k), (1 - g - k) / (1 - k), (1 - b - k) / (1 - k), k];
 }
 
-function ColorConvert(source, target) {
-  const from = correctColor(source);
-  const to = String(target);
+function ColorConvert() {
+  const o = __namedArgs(arguments, ["colorArray", "cColorspace"]);
+  const from = correctColor(o.colorArray);
+  const to = String(o.cColorspace);
   if (!colorSpace(to)) return color.black;
   if (from[0] === to) return from;
   if (to === "T") return color.transparent;
@@ -84,9 +85,10 @@ function ColorConvert(source, target) {
   return toCmyk(from);
 }
 
-function ColorEqual(a, b) {
-  const left = correctColor(a);
-  const right = ColorConvert(b, left[0]);
+function ColorEqual() {
+  const o = __namedArgs(arguments, ["colorArray1", "colorArray2"]);
+  const left = correctColor(o.colorArray1);
+  const right = ColorConvert(o.colorArray2, left[0]);
   if (left.length !== right.length) return false;
   for (let i = 0; i < left.length; i++) {
     if (left[i] !== right[i]) {

@@ -239,3 +239,34 @@ if (typeof console !== "undefined" && typeof console.log === "function" && typeo
     console.log.apply(console, arguments);
   };
 }
+
+// Named-parameter dispatch for the PDF scripting API: most methods accept either positional
+// arguments or a single plain object carrying named keys (e.g. `{ cQuestion, cTitle, bPassword }`,
+// `{ cMsg, nIcon, nType, cTitle }`, `{ cURL, cSubmitAs }`). Arrays, Dates, RegExps, Errors and
+// non-empty objects carrying none of the method's keys stay positional so calls like
+// `app.alert(err)` and `this.resetForm(["a", "b"])` keep working.
+function __isNamedArgs(args, keys) {
+  if (args.length !== 1) return false;
+  const first = args[0];
+  if (first === null || typeof first !== "object" || Array.isArray(first)) return false;
+  if (first instanceof Date || first instanceof RegExp || first instanceof Error) return false;
+  let hasAny = false;
+  for (const k in first) {
+    hasAny = true;
+    break;
+  }
+  if (!hasAny) return true;
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i] in first) return true;
+  }
+  return false;
+}
+
+function __namedArgs(args, keys) {
+  if (__isNamedArgs(args, keys)) return args[0];
+  const out = Object.create(null);
+  for (let i = 0; i < keys.length; i++) {
+    if (i < args.length) out[keys[i]] = args[i];
+  }
+  return out;
+}

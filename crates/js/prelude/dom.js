@@ -319,41 +319,59 @@ class Field {
     return out.length === 0 ? null : out;
   }
 
-  isBoxChecked(index) {
-    return __pdf_is_checked(FID.get(this), toNumber(index));
+  isBoxChecked() {
+    const o = __namedArgs(arguments, ["nWidget"]);
+    return __pdf_is_checked(FID.get(this), toNumber(o.nWidget));
   }
 
-  defaultIsChecked(index) {
-    return __pdf_default_checked(FID.get(this), toNumber(index));
+  defaultIsChecked() {
+    const o = __namedArgs(arguments, ["nWidget"]);
+    return __pdf_default_checked(FID.get(this), toNumber(o.nWidget));
   }
 
-  checkThisBox(index, checked) {
-    must(__pdf_check(FID.get(this), toNumber(index), !!checked), "This document is certified read-only; its fields cannot change.");
+  checkThisBox() {
+    const o = __namedArgs(arguments, ["nWidget", "bCheckIt"]);
+    const checked = o.bCheckIt === undefined ? true : !!o.bCheckIt;
+    must(__pdf_check(FID.get(this), toNumber(o.nWidget), checked), "This document is certified read-only; its fields cannot change.");
   }
 
-  getItemAt(index, exportValue) {
+  getItemAt() {
+    const o = __namedArgs(arguments, ["nIdx", "bExportValue"]);
+    const index = toNumber(o.nIdx);
     const options = read(this, K_OPTIONS);
     if (!options || index < 0 || index >= options.length) return "";
-    return exportValue ? options[index][0] : options[index][1];
+    return o.bExportValue ? options[index][0] : options[index][1];
   }
 
-  setItems(items) {
-    must(write(this, K_OPTIONS, items), "This document is certified read-only; its fields cannot change.");
+  setItems() {
+    const o = __namedArgs(arguments, ["oArray"]);
+    must(write(this, K_OPTIONS, o.oArray), "This document is certified read-only; its fields cannot change.");
   }
 
   insertItemAt(index, item) {
     const options = read(this, K_OPTIONS);
     const list = options ? options.slice(0) : [];
-    const pair = item !== null && item.length !== undefined ? [String(item[0]), String(item[1])] : [String(item), String(item)];
-    list.splice(index, 0, pair);
+    let at = index;
+    let pair;
+    if (__isNamedArgs(arguments, ["cName", "cExport", "nIdx"])) {
+      const o = arguments[0];
+      at = o.nIdx === undefined ? 0 : toNumber(o.nIdx);
+      const name = o.cName === undefined || o.cName === null ? "" : String(o.cName);
+      const exp = o.cExport === undefined || o.cExport === null ? name : String(o.cExport);
+      pair = [exp, name];
+    } else {
+      pair = item !== null && item !== undefined && item.length !== undefined ? [String(item[0]), String(item[1])] : [String(item), String(item)];
+    }
+    list.splice(at, 0, pair);
     must(write(this, K_OPTIONS, list), "This document is certified read-only; its fields cannot change.");
   }
 
-  deleteItemAt(index) {
+  deleteItemAt() {
+    const o = __namedArgs(arguments, ["nIdx"]);
     const options = read(this, K_OPTIONS);
     if (!options) return;
     const list = options.slice(0);
-    list.splice(index, 1);
+    list.splice(toNumber(o.nIdx), 1);
     must(write(this, K_OPTIONS, list), "This document is certified read-only; its fields cannot change.");
   }
 
@@ -361,13 +379,15 @@ class Field {
     must(write(this, K_OPTIONS, []), "This document is certified read-only; its fields cannot change.");
   }
 
-  buttonGetCaption(index) {
-    return index === undefined || index === 0 ? read(this, K_CAPTION) : "";
+  buttonGetCaption() {
+    const o = __namedArgs(arguments, ["nFace"]);
+    return o.nFace === undefined || toNumber(o.nFace) === 0 ? read(this, K_CAPTION) : "";
   }
 
-  buttonSetCaption(caption, index) {
-    if (index === undefined || index === 0) {
-      must(write(this, K_CAPTION, caption === undefined || caption === null ? "" : String(caption)), "This document is certified read-only; its fields cannot change.");
+  buttonSetCaption() {
+    const o = __namedArgs(arguments, ["cCaption", "nFace"]);
+    if (o.nFace === undefined || toNumber(o.nFace) === 0) {
+      must(write(this, K_CAPTION, o.cCaption === undefined || o.cCaption === null ? "" : String(o.cCaption)), "This document is certified read-only; its fields cannot change.");
     }
   }
 
@@ -375,11 +395,12 @@ class Field {
     __pdf_focus(this._name);
   }
 
-  setAction(trigger, script) {
+  setAction() {
+    const o = __namedArgs(arguments, ["cTrigger", "cScript"]);
     // In-memory only: a document cannot add behaviour to itself. Kept so a form that registers
     // its own handler does not fail.
     this._actions = this._actions || [];
-    this._actions.push([String(trigger), String(script)]);
+    this._actions.push([String(o.cTrigger), String(o.cScript)]);
   }
 
   browseForFileToSubmit() {
@@ -460,15 +481,16 @@ class Doc {
     return __pdf_num_fields();
   }
 
-  getNthFieldName(index) {
-    const n = toNumber(index);
+  getNthFieldName() {
+    const o = __namedArgs(arguments, ["nIndex"]);
+    const n = toNumber(o.nIndex);
     if (n < 0 || n >= __pdf_num_fields()) return null;
     return __pdf_nth_field(n);
   }
 
-  getField(name) {
-    let key = name;
-    if (key !== null && typeof key === "object") key = key.cName;
+  getField() {
+    const o = __namedArgs(arguments, ["cName"]);
+    const key = o.cName;
     if (typeof key !== "string") throw new TypeError("getField's name must be a string.");
     let field = this._fields[key];
     if (field !== undefined) return field;
@@ -484,7 +506,9 @@ class Doc {
     __pdf_calculate_now();
   }
 
-  resetForm(fields) {
+  resetForm() {
+    const o = __namedArgs(arguments, ["aFields"]);
+    const fields = o.aFields;
     let list = null;
     if (fields !== undefined && fields !== null) {
       if (typeof fields === "string") list = [fields];
@@ -502,14 +526,45 @@ class Doc {
     __pdf_reset(list);
   }
 
-  print(bUI, nStart, nEnd, bSilent, bShrinkToFit, bPrintAsImage, bReverse, bAnnotations, printParams) {
-    __pdf_print(toNumber(nStart), toNumber(nEnd));
+  print() {
+    const o = __namedArgs(arguments, [
+      "bUI",
+      "nStart",
+      "nEnd",
+      "bSilent",
+      "bShrinkToFit",
+      "bPrintAsImage",
+      "bReverse",
+      "bAnnotations",
+      "printParams",
+    ]);
+    const pp = o.printParams && typeof o.printParams === "object" ? o.printParams : o;
+    __pdf_print(toNumber(pp.nStart), toNumber(pp.nEnd));
   }
 
-  submitForm(url, bFDF, bEmpty, fields) {
-    // Both signatures: the positional (url, bFDF, bEmpty, fields) and the canonical object
+  submitForm() {
+    // Positional (url, bFDF, bEmpty, fields, ...) or named-parameter object
     // ({ cURL, cSubmitAs, aFields, bEmpty, bGet, ... }), mapped into Table 237's flags.
-    const o = url && typeof url === "object" ? url : { cURL: url, bFDF: bFDF, bEmpty: bEmpty, aFields: fields };
+    const o = __namedArgs(arguments, [
+      "cURL",
+      "bFDF",
+      "bEmpty",
+      "aFields",
+      "bGet",
+      "bAnnotations",
+      "bXML",
+      "bIncrChanges",
+      "bPDF",
+      "bCanonical",
+      "bExclNonUserAnnots",
+      "bExclFKey",
+      "cPassword",
+      "bEmbedForm",
+      "oJavaScript",
+      "cSubmitAs",
+      "bInclRmStore",
+      "cCharset",
+    ]);
     const list = [];
     if (o.aFields && o.aFields.length !== undefined) {
       for (let i = 0; i < o.aFields.length; i++) list.push(String(o.aFields[i]));
@@ -519,6 +574,8 @@ class Doc {
     if (o.bEmpty) flags |= 2;
     if (o.bGet) flags |= 8;
     if (o.bIncrChanges) flags |= 16;
+    if (o.bXML) flags |= 32;
+    if (o.bPDF) flags |= 256;
     const as = String(o.cSubmitAs || "").toUpperCase();
     if (as === "HTML") flags |= 4;
     else if (as === "XFDF") flags |= 32;
@@ -528,19 +585,23 @@ class Doc {
     if (o.bExclNonUserAnnots) flags |= 512;
     if (o.bExclFKey) flags |= 1024;
     if (o.bEmbedForm) flags |= 2048;
-    __pdf_submit(String(o.cURL), list, flags);
+    const target = o.cURL === undefined || o.cURL === null ? "" : String(o.cURL);
+    __pdf_submit(target, list, flags);
   }
 
   mailDoc() {
+    __namedArgs(arguments, ["bUI", "cTo", "cCc", "cBcc", "cSubject", "cMsg"]);
     throw denied("A script cannot send mail.");
   }
 
   mailForm() {
+    __namedArgs(arguments, ["bUI", "cTo", "cCc", "cBcc", "cSubject", "cMsg"]);
     throw denied("A script cannot send mail.");
   }
 
-  gotoNamedDest(name) {
-    __pdf_goto(String(name));
+  gotoNamedDest() {
+    const o = __namedArgs(arguments, ["cName"]);
+    __pdf_goto(o.cName === undefined || o.cName === null ? "" : String(o.cName));
   }
 
   getPrintParams() {
@@ -642,10 +703,12 @@ class Doc {
   syncAnnotScan() {}
 
   getPageBox() {
+    __namedArgs(arguments, ["cBox", "nPage"]);
     return [0, 0, __pdf_doc_get(5) || 0, __pdf_doc_get(6) || 0];
   }
 
-  getOCGs(nPage) {
+  getOCGs() {
+    __namedArgs(arguments, ["nPage"]);
     const n = __pdf_ocg_count();
     if (n === 0) return null;
     const out = [];
@@ -654,14 +717,17 @@ class Doc {
   }
 
   getPageRotation() {
+    __namedArgs(arguments, ["nPage"]);
     return 0;
   }
 
   getPageNumWords() {
+    __namedArgs(arguments, ["nPage"]);
     return 0;
   }
 
   getPageNthWord() {
+    __namedArgs(arguments, ["nPage", "nWord", "bStrip"]);
     return "";
   }
 
@@ -674,50 +740,62 @@ class Doc {
   removeField() {}
 
   addScript() {
+    __namedArgs(arguments, ["cName", "cScript"]);
     throw denied("A script cannot add scripts to its document.");
   }
 
   removeScript() {
+    __namedArgs(arguments, ["cName"]);
     throw denied("A script cannot change its document's scripts.");
   }
 
   saveAs() {
+    __namedArgs(arguments, ["cPath", "cConvID", "cFS", "bCopy", "bPromptToOverwrite"]);
     throw denied("A script cannot save a document.");
   }
 
   closeDoc() {
+    __namedArgs(arguments, ["bNoSave"]);
     throw denied("A script cannot close its document.");
   }
 
   getURL() {
+    __namedArgs(arguments, ["cURL", "bAppend"]);
     throw denied("A script cannot read a file by URL.");
   }
 
   importAnFDF() {
+    __namedArgs(arguments, ["cPath"]);
     throw denied("A script cannot import data.");
   }
 
   importAnXFDF() {
+    __namedArgs(arguments, ["cPath"]);
     throw denied("A script cannot import data.");
   }
 
   importTextData() {
+    __namedArgs(arguments, ["cPath", "nRow"]);
     throw denied("A script cannot import data.");
   }
 
   exportAsFDF() {
+    __namedArgs(arguments, ["bAllFields", "bNoAP", "aFields", "bFlags", "cPath", "bAnnotations"]);
     throw denied("A script cannot export data.");
   }
 
   exportAsXFDF() {
+    __namedArgs(arguments, ["bAllFields", "bNoAP", "aFields", "cPath", "bAnnotations"]);
     throw denied("A script cannot export data.");
   }
 
   exportAsText() {
+    __namedArgs(arguments, ["bNoHeadline", "aFields", "cPath"]);
     throw denied("A script cannot export data.");
   }
 
   exportDataObject() {
+    __namedArgs(arguments, ["cName", "cDIPath", "bAllowAuth", "nLaunch"]);
     throw denied("A script cannot export data.");
   }
 
@@ -797,22 +875,28 @@ class App {
     doc.calculate = !!value;
   }
 
-  alert(message, icon, type, title) {
+  alert() {
+    const o = __namedArgs(arguments, ["cMsg", "nIcon", "nType", "cTitle", "oDoc", "oCheckbox"]);
+    const message = o.cMsg;
     if (message === undefined || message === null || message === "") return 0;
     const text = typeof message === "string" ? message : String(message);
-    let shown = title === undefined || title === null ? "" : String(title);
-    const answer = __pdf_alert(shown, text, toNumber(icon), toNumber(type));
+    const shown = o.cTitle === undefined || o.cTitle === null ? "" : String(o.cTitle);
+    const kind = toNumber(o.nIcon);
+    const buttons = toNumber(o.nType);
+    const answer = __pdf_alert(shown, text, kind, buttons);
     // A confirmation reports Yes/No (4/3); a plain alert reports OK/Cancel.
-    if (toNumber(type) >= 2) return answer === 2 ? 3 : 4;
+    if (buttons >= 2) return answer === 2 ? 3 : 4;
     return answer;
   }
 
-  response(question, title, defaultValue, password) {
+  response() {
+    const o = __namedArgs(arguments, ["cQuestion", "cTitle", "cDefault", "bPassword", "cLabel"]);
+    const q = o.cQuestion !== undefined && o.cQuestion !== null ? o.cQuestion : o.cLabel;
     const answer = __pdf_response(
-      question === undefined ? "" : String(question),
-      title === undefined ? "" : String(title),
-      defaultValue === undefined ? "" : String(defaultValue),
-      !!password,
+      q === undefined || q === null ? "" : String(q),
+      o.cTitle === undefined || o.cTitle === null ? "" : String(o.cTitle),
+      o.cDefault === undefined || o.cDefault === null ? "" : String(o.cDefault),
+      !!o.bPassword,
     );
     if (answer === null || answer === undefined) return null;
     return String(answer);
@@ -822,47 +906,57 @@ class App {
     __pdf_beep();
   }
 
-  launchURL(url) {
-    __pdf_launch(String(url));
+  launchURL() {
+    const o = __namedArgs(arguments, ["cURL", "bNewFrame"]);
+    __pdf_launch(o.cURL === undefined || o.cURL === null ? "" : String(o.cURL));
   }
 
-  execMenuItem(name) {
-    return __pdf_menu(String(name));
+  execMenuItem() {
+    const o = __namedArgs(arguments, ["cMenuItem", "oDoc"]);
+    return __pdf_menu(o.cMenuItem === undefined || o.cMenuItem === null ? "" : String(o.cMenuItem));
   }
 
-  setTimeOut(expression, delay) {
-    return timerArm("timeout", expression, delay, false);
+  setTimeOut() {
+    const o = __namedArgs(arguments, ["cExpr", "nMilliseconds"]);
+    return timerArm("timeout", o.cExpr, o.nMilliseconds, false);
   }
 
-  clearTimeOut(id) {
-    const key = typeof id === "object" && id !== null ? id.id : id;
+  clearTimeOut() {
+    const o = __namedArgs(arguments, ["oTime"]);
+    const raw = o.oTime;
+    const key = typeof raw === "object" && raw !== null ? raw.id : raw;
     if (timerTable[key]) {
       delete timerTable[key];
       timerLive--;
     }
   }
 
-  setInterval(expression, delay) {
-    return timerArm("interval", expression, delay, true);
+  setInterval() {
+    const o = __namedArgs(arguments, ["cExpr", "nMilliseconds"]);
+    return timerArm("interval", o.cExpr, o.nMilliseconds, true);
   }
 
-  clearInterval(id) {
-    this.clearTimeOut(id);
+  clearInterval() {
+    this.clearTimeOut.apply(this, arguments);
   }
 
   openDoc() {
+    __namedArgs(arguments, ["cPath", "oDoc", "cFS", "bHidden", "bUseConv", "cDest"]);
     throw denied("A script cannot open another document.");
   }
 
   newDoc() {
+    __namedArgs(arguments, ["nWidth", "nHeight"]);
     throw denied("A script cannot create documents.");
   }
 
   openFDF() {
+    __namedArgs(arguments, ["cPath"]);
     throw denied("A script cannot open FDF data.");
   }
 
   browseForDoc() {
+    __namedArgs(arguments, ["bSave", "cFilenameInit", "cFSInit"]);
     throw denied("A script cannot browse the file system.");
   }
 
@@ -879,6 +973,7 @@ class App {
   }
 
   mailMsg() {
+    __namedArgs(arguments, ["bUI", "cTo", "cCc", "cBcc", "cSubject", "cMsg"]);
     throw denied("A script cannot send mail.");
   }
 
@@ -969,8 +1064,8 @@ globalScope.setPersistent = function () {
 
 // ---- exports ----
 
-const docGetField = function (name) {
-  return doc.getField(name);
+const docGetField = function () {
+  return doc.getField.apply(doc, arguments);
 };
 
 return {
@@ -1000,20 +1095,20 @@ return {
   numFields: function () {
     return doc.numFields;
   },
-  getNthFieldName: function (index) {
-    return doc.getNthFieldName(index);
+  getNthFieldName: function () {
+    return doc.getNthFieldName.apply(doc, arguments);
   },
   calculateNow: function () {
     doc.calculateNow();
   },
-  resetForm: function (fields) {
-    doc.resetForm(fields);
+  resetForm: function () {
+    doc.resetForm.apply(doc, arguments);
   },
   printDoc: function () {
-    doc.print();
+    doc.print.apply(doc, arguments);
   },
-  gotoNamedDest: function (name) {
-    doc.gotoNamedDest(name);
+  gotoNamedDest: function () {
+    doc.gotoNamedDest.apply(doc, arguments);
   },
   AFMergeChange: AFMergeChange,
   AFMakeNumber: AFMakeNumber,

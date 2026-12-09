@@ -1381,3 +1381,204 @@ fn clicks_are_user_initiated_and_submit_form_takes_the_object_form() {
     assert!(script.user_initiated);
     assert!(script.effects.iter().any(|e| matches!(e, ActionEffect::SubmitForm { flags, .. } if *flags == 3)), "{:?}", script.effects);
 }
+/// Named-parameter objects work across the PDF scripting API through the shared `__namedArgs`
+/// helper (`app.alert`, `app.response`, `app.launchURL`, `app.execMenuItem`, timers, `this.getField`,
+/// `this.getNthFieldName`, `this.resetForm`, `this.print`, `this.submitForm`, `this.gotoNamedDest`,
+/// refused mail/export sinks, `Field` methods, `util`, and `color`), while non-parameter objects
+/// such as `Error` still stringify positionally.
+#[test]
+fn named_parameter_objects_work_across_the_api() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /Dests << /sec1 [4 0 R /Fit] >> /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R >>"#.to_string(),
+        r#"<< /FT /Tx /T (name) /V (Ada) /DV (DefaultName) /Type /Annot /Subtype /Widget /Rect [20 240 120 260] /P 3 0 R >>"#.to_string(),
+        r#"<< /FT /Tx /T (other) /V (Keep) /DV (DefaultOther) /Type /Annot /Subtype /Widget /Rect [20 210 120 230] /P 3 0 R >>"#.to_string(),
+        r#"<< /FT /Btn /T (agree) /V /Off /AS /Off /AP << /N << /Yes 10 0 R /Off 10 0 R >> >> /Type /Annot /Subtype /Widget /Rect [20 180 40 200] /P 3 0 R >>"#.to_string(),
+        r#"<< /FT /Btn /Ff 65536 /T (go) /MK << /CA (Old) >> /Type /Annot /Subtype /Widget /Rect [20 150 120 170] /P 3 0 R >>"#.to_string(),
+        r#"<< /FT /Ch /Ff 131072 /T (pick) /Opt [(a) (b)] /Type /Annot /Subtype /Widget /Rect [20 120 120 140] /P 3 0 R >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ];
+    let mut doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+
+    // 1. app.alert({ cMsg, cTitle, nIcon, nType })
+    let out = session.run_script(
+        &doc,
+        r#"var r = app.alert({ cMsg: "Proceed?", cTitle: "Check", nIcon: 2, nType: 2 }); this.getField({ cName: "other" }).value = String(r);"#,
+        &mut host,
+        &answers(),
+    );
+    assert!(!out.complete);
+    assert_eq!(out.pending.len(), 1);
+    assert_eq!(
+        out.pending[0].1,
+        HostPrompt::Alert {
+            title: Some("Check".into()),
+            message: "Proceed?".into(),
+            kind: reader_ops::action::AlertKind::Info,
+            buttons: 2,
+        }
+    );
+    let mut ans = PromptAnswers::new();
+    ans.insert(out.pending[0].0, PromptAnswer::Ok);
+    let resumed = session.run_script(
+        &doc,
+        r#"var r = app.alert({ cMsg: "Proceed?", cTitle: "Check", nIcon: 2, nType: 2 }); this.getField({ cName: "other" }).value = String(r);"#,
+        &mut host,
+        &ans,
+    );
+    assert!(resumed.complete, "{:?}", resumed.diagnostics);
+    apply(&mut doc, resumed);
+    assert_eq!(text_value(&doc, "other"), "4");
+
+    // 1b. app.alert(new Error(...)) stays positional (never dropped as an empty named-arg object)
+    let err_alert = session.run_script(&doc, r#"app.alert(new Error("boom"));"#, &mut host, &answers());
+    assert!(!err_alert.complete);
+    assert_eq!(
+        err_alert.pending[0].1,
+        HostPrompt::Alert {
+            title: None,
+            message: "Error: boom".into(),
+            kind: reader_ops::action::AlertKind::Error,
+            buttons: 0,
+        }
+    );
+
+    // 2. app.response({ cQuestion, cTitle, cDefault, bPassword }) and cLabel fallback
+    let resp = session.run_script(
+        &doc,
+        r#"var pw = app.response({ cQuestion: "Enter password:", cTitle: "Account Security", cDefault: "init", bPassword: true }); this.getField({ cName: "other" }).value = String(pw);"#,
+        &mut host,
+        &answers(),
+    );
+    assert!(!resp.complete);
+    assert_eq!(
+        resp.pending[0].1,
+        HostPrompt::Response {
+            title: Some("Account Security".into()),
+            question: "Enter password:".into(),
+            default: "init".into(),
+            password: true,
+        }
+    );
+    let mut resp_ans = PromptAnswers::new();
+    resp_ans.insert(resp.pending[0].0, PromptAnswer::Text("s3cr3t".into()));
+    let resp_done = session.run_script(
+        &doc,
+        r#"var pw = app.response({ cQuestion: "Enter password:", cTitle: "Account Security", cDefault: "init", bPassword: true }); this.getField({ cName: "other" }).value = String(pw);"#,
+        &mut host,
+        &resp_ans,
+    );
+    assert!(resp_done.complete, "{:?}", resp_done.diagnostics);
+    apply(&mut doc, resp_done);
+    assert_eq!(text_value(&doc, "other"), "s3cr3t");
+
+    let label_resp = session.run_script(
+        &doc,
+        r#"app.response({ cLabel: "PIN:", bPassword: true });"#,
+        &mut host,
+        &answers(),
+    );
+    assert_eq!(
+        label_resp.pending[0].1,
+        HostPrompt::Response {
+            title: None,
+            question: "PIN:".into(),
+            default: String::new(),
+            password: true,
+        }
+    );
+
+    // 3. app.launchURL({ cURL, bNewFrame }), app.execMenuItem({ cMenuItem }), timers
+    let url_out = session.run_script(
+        &doc,
+        r#"app.launchURL({ cURL: "https://example.org/docs?a=1", bNewFrame: true }); app.execMenuItem({ cMenuItem: "FirstPage" }); var tid = app.setTimeOut({ cExpr: function () {}, nMilliseconds: 100 }); app.clearTimeOut({ oTime: tid });"#,
+        &mut host,
+        &answers(),
+    );
+    assert!(url_out.complete, "{:?}", url_out.diagnostics);
+    assert!(url_out.effects.iter().any(|e| matches!(e, ActionEffect::OpenUri { uri } if uri == "https://example.org/docs?a=1")));
+    assert!(session.pending_timers().is_empty(), "cleared timer must not remain scheduled");
+
+    // 4. this.getField({ cName }), this.getNthFieldName({ nIndex }), this.resetForm({ aFields }),
+    //    this.print({ ... }), this.gotoNamedDest({ cName }), this.submitForm({ bPDF: true, ... })
+    let doc_out = session.run_script(
+        &doc,
+        r#"
+        var n0 = this.getNthFieldName({ nIndex: 0 });
+        this.getField({ cName: "other" }).value = String(n0);
+        this.resetForm({ aFields: ["name"] });
+        this.print({ bUI: false, nStart: 0, nEnd: 0 });
+        this.print({ printParams: this.getPrintParams() });
+        this.gotoNamedDest({ cName: "sec1" });
+        this.submitForm({ cURL: "https://forms.example.org/doc.pdf", bPDF: true });
+        "#,
+        &mut host,
+        &answers(),
+    );
+    assert!(doc_out.complete, "{:?}", doc_out.diagnostics);
+    assert_eq!(doc_out.effects.iter().filter(|e| matches!(e, ActionEffect::Print)).count(), 2);
+    assert!(doc_out.effects.iter().any(|e| matches!(e, ActionEffect::GoTo { page: 1, .. })), "{:?}", doc_out.effects);
+    assert!(doc_out.effects.iter().any(|e| matches!(e, ActionEffect::SubmitForm { url, flags, .. } if url == "https://forms.example.org/doc.pdf" && (*flags & 256) != 0)));
+    apply(&mut doc, doc_out);
+    assert_eq!(text_value(&doc, "name"), "DefaultName", "resetForm with named aFields resets only that field");
+    assert_eq!(text_value(&doc, "other"), "name", "getNthFieldName with named nIndex returned first field");
+
+    // 5. Refused sinks parse object form cleanly and still throw NotAllowedError (never TypeError)
+    let refused = session.run_script(
+        &doc,
+        r#"
+        var errs = [];
+        var calls = [
+          function () { this.mailDoc({ bUI: false, cTo: "a@example.org", cSubject: "Hi" }); },
+          function () { this.mailForm({ bUI: false, cTo: "a@example.org" }); },
+          function () { app.mailMsg({ cTo: "a@example.org", cMsg: "Hi" }); },
+          function () { this.exportAsFDF({ bAllFields: true, aFields: ["name"], cPath: "/tmp/x.fdf" }); },
+          function () { this.exportAsXFDF({ bAllFields: true, cPath: "/tmp/x.xfdf" }); },
+        ];
+        for (var i = 0; i < calls.length; i++) {
+          try { calls[i].call(this); errs.push("allowed"); } catch (e) { errs.push(e.name); }
+        }
+        this.getField({ cName: "other" }).value = errs.join(",");
+        "#,
+        &mut host,
+        &answers(),
+    );
+    assert!(refused.complete, "{:?}", refused.diagnostics);
+    apply(&mut doc, refused);
+    assert_eq!(text_value(&doc, "other"), "NotAllowedError,NotAllowedError,NotAllowedError,NotAllowedError,NotAllowedError");
+
+    // 6. Field, util, and color methods with named-parameter objects
+    let helpers = session.run_script(
+        &doc,
+        r#"
+        var cb = this.getField({ cName: "agree" });
+        cb.checkThisBox({ nWidget: 0, bCheckIt: true });
+        var checked = cb.isBoxChecked({ nWidget: 0 });
+        var btn = this.getField({ cName: "go" });
+        btn.buttonSetCaption({ cCaption: "Send", nFace: 0 });
+        var cap = btn.buttonGetCaption({ nFace: 0 });
+        var ch = this.getField({ cName: "pick" });
+        ch.setItems({ oArray: [["One", "1"], ["Three", "3"]] });
+        ch.insertItemAt({ cName: "Two", cExport: "2", nIdx: 1 });
+        var mid = ch.getItemAt({ nIdx: 1, bExportValue: true });
+        ch.deleteItemAt({ nIdx: 0 });
+        var d = util.scand({ cFormat: "yyyy-mm-dd", cDate: "2026-12-09" });
+        var ds = util.printd({ cFormat: "yyyy-mm-dd", oDate: d });
+        var px = util.printx({ cFormat: "999-9999", cSource: "5551234" });
+        var u = util.crackURL({ cURL: "https://example.org/p?q=1" });
+        var chA = util.byteToChar({ nByte: 65 }) + util.charToByte({ cChar: "A" });
+        var g = color.convert({ colorArray: color.white, cColorspace: "G" });
+        var eq = color.equal({ colorArray1: color.black, colorArray2: ["RGB", 0, 0, 0] });
+        this.getField({ cName: "other" }).value = [checked, cap, mid, ds, px, u.cHost, chA, g[0], eq].join("|");
+        "#,
+        &mut host,
+        &answers(),
+    );
+    assert!(helpers.complete, "{:?}", helpers.diagnostics);
+    apply(&mut doc, helpers);
+    assert_eq!(text_value(&doc, "other"), "true|Send|2|2026-12-09|555-1234|example.org|A65|G|true");
+}

@@ -255,15 +255,16 @@ const util = {};
     return ((h + 11) % 12) + 1;
   }
 
-  function printd(format, date) {
-    let fmt = format;
+  function printd() {
+    const o = __namedArgs(arguments, ["cFormat", "oDate", "bXFAPicture"]);
+    let fmt = o.cFormat;
     if (typeof fmt === "number") {
       const numeric = ["D:yyyymmddHHMMss", "yyyy.mm.dd HH:MM:ss", "m/d/yy h:MM:ss tt"];
       fmt = numeric[fmt] !== undefined ? numeric[fmt] : String(fmt);
     } else {
       fmt = String(fmt);
     }
-    let d = date;
+    let d = o.oDate;
     if (!(d instanceof Date)) d = d === undefined || d === null ? new Date() : new Date(d);
     if (isNaN(d.getTime())) return "";
     const tokens = ["yyyy", "mmmm", "dddd", "mmm", "ddd", "yy", "mm", "dd", "HH", "hh", "MM", "ss", "tt", "m", "d", "H", "h", "M", "s", "t"];
@@ -357,11 +358,12 @@ const util = {};
     return out;
   }
 
-  function printx(format, value) {
-    let mask = format;
+  function printx() {
+    const o = __namedArgs(arguments, ["cFormat", "cSource"]);
+    let mask = o.cFormat;
     if (typeof mask === "number") mask = String(mask);
     else mask = String(mask);
-    const source = value === undefined || value === null ? "" : String(value);
+    const source = o.cSource === undefined || o.cSource === null ? "" : String(o.cSource);
     let out = "";
     let s = 0;
     let mode = 0; // 0 as-is, 1 upper, -1 lower
@@ -416,15 +418,16 @@ const util = {};
     return -1;
   }
 
-  function scand(format, value) {
-    let fmt = format;
+  function scand() {
+    const o = __namedArgs(arguments, ["cFormat", "cDate"]);
+    let fmt = o.cFormat;
     if (typeof fmt === "number") {
       const numeric = ["D:yyyymmddHHMMss", "yyyy.mm.dd HH:MM:ss", "m/d/yy h:MM:ss tt"];
       fmt = numeric[fmt] !== undefined ? numeric[fmt] : String(fmt);
     } else {
       fmt = String(fmt);
     }
-    const text = String(value);
+    const text = String(o.cDate);
     const tokens = ["yyyy", "mmmm", "dddd", "mmm", "ddd", "yy", "mm", "dd", "HH", "hh", "MM", "ss", "tt", "m", "d", "H", "h", "M", "s", "t"];
     let pattern = "^\\s*";
     const order = [];
@@ -559,20 +562,23 @@ const util = {};
     return d;
   }
 
-  function byteToChar(value) {
-    const n = Number(value);
+  function byteToChar() {
+    const o = __namedArgs(arguments, ["nByte"]);
+    const n = Number(o.nByte);
     if (!isFinite(n) || n < 0 || n > 255) return "";
     return String.fromCharCode(Math.trunc(n));
   }
 
-  function charToByte(value) {
-    const s = String(value);
+  function charToByte() {
+    const o = __namedArgs(arguments, ["cChar"]);
+    const s = String(o.cChar);
     if (s.length === 0) return 0;
     return s.charCodeAt(0) & 0xff;
   }
 
-  function crackURL(value) {
-    const url = String(value);
+  function crackURL() {
+    const o = __namedArgs(arguments, ["cURL"]);
+    const url = o.cURL === undefined || o.cURL === null ? "" : String(o.cURL);
     const out = { cScheme: "", cHost: "", nPort: 0, cPath: "", cQuery: "", cFragment: "", cUser: "", cPassword: "", cURL: url, bSecure: false };
     let rest = url;
     const scheme = rest.match(/^([A-Za-z][A-Za-z0-9+.-]*):/);
