@@ -2372,6 +2372,20 @@ mobile-save-changes = Save changes to “{ $name }”?
 mobile-save-changes-about = Your changes are lost if you don’t save them.
 # Both apps, that question's button: closes without saving.
 mobile-dont-save = Don’t save
+# Both apps, the title of the prompt when the document's file changed (another app, a sync) since the unsaved edits on it; $name is its file name.
+mobile-file-changed = “{ $name }” changed since your unsaved edits
+# Both apps, under that title.
+mobile-file-changed-about = Another app changed this file. Your edits are kept: save them as a copy, replace the file with your version, or discard them.
+# Both apps, that prompt's button: saves the edits to a new file, chosen in the system's picker (Save As); the changed file stays as it is.
+mobile-save-as-copy = Save as Copy
+# Both apps, that prompt's button: writes the version with the edits over the changed file.
+mobile-replace-file = Replace
+# Both apps, that prompt's button: drops the edits and shows the file as it is now.
+mobile-discard-edits = Discard Edits
+# Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved edits (they're shown, kept with their journal); $name is its file name.
+mobile-file-missing = “{ $name }” was moved or deleted. Your edits are kept: save them to a new file.
+# Both apps, the warning under the bar while unsaved edits can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works.
+mobile-journal-failed = Unsaved edits can’t be kept safe: the device is out of storage.
 # Android, a scan draft's menu on Home: throws the draft away.
 mobile-discard = Discard
 # iOS, the menu over selected text: strikes it through.

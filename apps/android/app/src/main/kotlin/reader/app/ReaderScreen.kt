@@ -329,6 +329,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val leaveFailed by model.leaveFailed.collectAsStateWithLifecycle()
     // A damaged file read repaired: asked at once, and again as tiles land (some repairs are found reading a page).
     val repaired by model.repaired.collectAsStateWithLifecycle()
+    // The file moved or deleted under unsaved edits, or their journal unwritable: said under the bar while it lasts.
+    val fit by model.fit.collectAsStateWithLifecycle()
+    val fileChanged by model.fileChanged.collectAsStateWithLifecycle()
+    val missing = fit == Edit.FIT_MISSING && edits?.unsaved == true
+    val unkept = edits?.let { it.unsaved && !it.journaled } == true
     DisposableEffect(pages) {
         model.checkRepairs()
         val l: () -> Unit = { model.checkRepairs() }
@@ -1414,7 +1419,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 model3D?.let { o -> Model3DViewer(pages.doc, o, setTrim = { model.trim3D = it }, onClose = model::close3D) }
                 // While reading, the bars in the reading theme.
                 val scriptsNotice = scripts.notice
-                if (chrome || searching || repaired || scriptsNotice != null || offerPresent) ReadingChrome(reading, window) {
+                if (chrome || searching || repaired || missing || unkept || scriptsNotice != null || offerPresent) ReadingChrome(reading, window) {
                     Column(Modifier.fillMaxWidth().background(LocalTokens.current.bgBase)) {
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
                         // The top bar stays while searching, as on iOS: the field floats under it, the steps over the bottom.
@@ -1518,6 +1523,14 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             }
                         }
                         if (chrome || searching) HorizontalDivider(color = t.border, thickness = 1.dp)
+                        if (unkept) {
+                            JournalFailedBanner()
+                            HorizontalDivider(color = t.border, thickness = 1.dp)
+                        }
+                        if (missing) {
+                            FileMissingBanner(name, onSaveCopy = model::askSaveCopy)
+                            HorizontalDivider(color = t.border, thickness = 1.dp)
+                        }
                         if (repaired) {
                             RepairedBanner(onClose = model::closeRepaired)
                             HorizontalDivider(color = t.border, thickness = 1.dp)
@@ -1774,6 +1787,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
     if (keptText) KeptTextNotice(onDismiss = model::dismissKeptText)
     if (closing) SaveChanges(name, onAnswer = model::answerClose)
+    if (fileChanged) FileChanged(name, onAnswer = model::answerFit)
     leaveFailed?.let { readOnly ->
         LeaveFailed(name, readOnly, onSaveCopy = {
             model.dismissLeaveFailed()

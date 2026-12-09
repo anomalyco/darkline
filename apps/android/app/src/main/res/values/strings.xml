@@ -634,6 +634,20 @@
     <string name="save_changes_about">Your changes are lost if you don’t save them.</string>
     <!-- Both apps, that question's button: closes without saving. -->
     <string name="dont_save">Don’t save</string>
+    <!-- Both apps, the title of the prompt when the document's file changed (another app, a sync) since the unsaved edits on it; $name is its file name. -->
+    <string name="file_changed">“%1$s” changed since your unsaved edits</string>
+    <!-- Both apps, under that title. -->
+    <string name="file_changed_about">Another app changed this file. Your edits are kept: save them as a copy, replace the file with your version, or discard them.</string>
+    <!-- Both apps, that prompt's button: saves the edits to a new file, chosen in the system's picker (Save As); the changed file stays as it is. -->
+    <string name="save_as_copy">Save as Copy</string>
+    <!-- Both apps, that prompt's button: writes the version with the edits over the changed file. -->
+    <string name="replace_file">Replace</string>
+    <!-- Both apps, that prompt's button: drops the edits and shows the file as it is now. -->
+    <string name="discard_edits">Discard Edits</string>
+    <!-- Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved edits (they're shown, kept with their journal); $name is its file name. -->
+    <string name="file_missing">“%1$s” was moved or deleted. Your edits are kept: save them to a new file.</string>
+    <!-- Both apps, the warning under the bar while unsaved edits can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works. -->
+    <string name="journal_failed">Unsaved edits can’t be kept safe: the device is out of storage.</string>
     <!-- Android, a scan draft's menu on Home: throws the draft away. -->
     <string name="discard">Discard</string>
     <!-- Both apps, the reader's Add (iOS's bar, Android's dock), its menu of what can be put on a page; on iOS also the button that puts a note or text box on the page once its text is typed. -->

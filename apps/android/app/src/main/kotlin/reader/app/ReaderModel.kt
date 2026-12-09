@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import reader.engine.Annot
 import reader.engine.Cancel
 import reader.engine.Change
@@ -341,6 +342,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             try {
                 // Where reading stopped: this URI's recent, else (a URI not seen before) the same file's through another.
                 val last = recents.find(uri) ?: recents.find(Recent(uri, named.await(), 0, 0, 0, file = file.await()?.first, size = file.await()?.second ?: -1))
+                var kept: Edit? = null
                 // The synchronous part, traced: nothing in it suspends.
                 val p = trace("open document") {
                     // Read before the document shows, so dimmed pages never show undimmed first.
@@ -351,7 +353,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     // A save into the document's descriptor never changes bytes a page being drawn reads.
                     Document.setTempDir(app.cacheDir.path)
                     val camera = at
+                    // The file out of reach with unsaved edits on it: their session, from the copy their journal
+                    // keeps, shown with them from its first frame (recovered before any page is drawn).
                     val d = openDocument(uri, password, camera?.page ?: last?.page ?: 0)
+                        ?: Edit.beginJournal(journalDir().path, uri.toString(), password)?.let { e ->
+                            e.recover()
+                            e.document()?.also { kept = e } ?: null.also { e.close() }
+                        }
+                        ?: throw java.io.FileNotFoundException(app.getString(R.string.gone))
                     val metrics = app.resources.displayMetrics
                     val previewWidth = min(480, min(metrics.widthPixels, metrics.heightPixels) / 3)
                     val p = Pages(d, previewWidth, tileBudget())
@@ -378,7 +387,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 encrypted = password != null
                 _offerPresent.value = d.isFullScreen && !settings.getBoolean(presentKey(uri), false)
                 _state.value = State.Ready(name, p)
-                beginEditing(d, uri, password)
+                beginEditing(d, uri, password, kept)
                 // Cheap (nothing is built): only a document with layers reads its rows, after it shows.
                 val layered = d.hasLayers()
                 _layerSnapshot.value = if (layered) d.layers() else null
@@ -417,7 +426,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
      * app (VIEW or SEND) ends with the activity it was given to, so the recent list can't reopen
      * the URI later; the copy is taken now, while the grant lives, unless the grant was persisted.
      */
-    private fun openDocument(uri: Uri, password: String?, startPage: Int): Document {
+    private fun openDocument(uri: Uri, password: String?, startPage: Int): Document? {
         val app = getApplication<Application>()
         val pfd = try {
             app.contentResolver.openFileDescriptor(uri, "r")
@@ -427,6 +436,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             null
         }
         if (pfd == null) {
+            // Unsaved edits on it: the document as they were made on it, kept with their journal.
+            if (keptInJournal(uri)) return null
             val copy = recents.copy(uri)
             if (!copy.exists()) throw java.io.FileNotFoundException(app.getString(R.string.gone))
             return Document.open(copy.path, password, startPage)
@@ -816,6 +827,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _saveError.value = null
         _closing.value = false
         afterClose = null
+        _fit.value = Edit.FIT_SAME
+        _fileChanged.value = false
+        afterFit = null
         _leaveFailed.value = null
         exportCancel?.cancel()
         _export.value = null
@@ -971,6 +985,15 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     // it stops), in order with the changes before them, on the editor's thread.
     private val editScope = CoroutineScope(SupervisorJob() + editor)
 
+    /** The app's own folder of edit journals (never the cache: they're the person's unsaved work). */
+    private fun journalDir() = File(getApplication<Application>().filesDir, "journals").apply { mkdirs() }
+
+    /** Whether [uri]'s journal holds unsaved edits and the document's bytes they were made on (Edit.journals: its real count). */
+    private fun keptInJournal(uri: Uri): Boolean = runCatching {
+        val list = JSONArray(Edit.journals(journalDir().path))
+        (0 until list.length()).map(list::getJSONObject).any { it.optString("key") == uri.toString() && it.optInt("edits") > 0 && it.optBoolean("base") }
+    }.getOrDefault(false)
+
     private fun endEdit(e: Edit) {
         editScope.launch { e.close() }
     }
@@ -986,10 +1009,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     var onMoved: ((Uri, String) -> Unit)? = null
 
     // The password goes straight to the session (which keeps its own copy, wiped with it), not kept here.
-    private fun beginEditing(d: Document, key: Uri, password: String?) {
+    private fun beginEditing(d: Document, key: Uri, password: String?, kept: Edit? = null) {
         viewModelScope.launch(editor) {
-            val dir = File(getApplication<Application>().filesDir, "journals").apply { mkdirs() }
-            val e = runCatching { Edit.begin(d, password, dir.path, key.toString()) }.getOrNull() ?: return@launch
+            val e = kept ?: runCatching { Edit.begin(d, password, journalDir().path, key.toString()) }.getOrNull() ?: return@launch
             val n = e.recoverable()
             val s = e.state()
             val cert = e.certified()
@@ -999,16 +1021,25 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 // Another document opened meanwhile: this session ends unused.
                 if (uri != key || pages?.doc !== d) return@withContext false
                 edit = e
-                // The edits left unsaved last time come back, unsaved: ahead of any change or
-                // script on the session's thread, so they run on the document as edited.
-                // Its state is said once they're back (never clean first: a tab's dot would blink).
-                if (n > 0) change({ it.recover() }) { c -> if (_edits.value == null) _edits.value = c?.state ?: s } else _edits.value = s
+                // The edits left unsaved last time come back, unsaved, ahead of any change on the
+                // session's thread; then whether the file is still theirs, and only then the open
+                // scripts (the core refuses their changes while the edits wait). Its state is said
+                // once they're back (never clean first: a tab's dot would blink).
+                if (n > 0) {
+                    change({ it.recover() }) { c ->
+                        if (_edits.value == null) _edits.value = c?.state ?: s
+                        checkFit { scripts.begun(hints) }
+                    }
+                } else {
+                    _edits.value = s
+                    if (kept != null) checkFit { scripts.begun(hints) }
+                }
                 waitingScans?.let {
                     waitingScans = null
                     addScans(it)
                 }
                 _certified.value = cert
-                scripts.begun(hints)
+                if (n == 0 && kept == null) scripts.begun(hints)
                 true
             }
             if (!current) e.close()
@@ -1490,18 +1521,26 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /**
      * Saves into the file where it is (a "rw" descriptor, closed once the core has synced it); a file
      * that can't be written there (another app's, shared for reading) asks for a copy instead.
-     * [done] hears whether it was saved, on the main thread.
+     * [done] hears whether it was saved, on the main thread. A file that changed since the edits
+     * (or is gone) isn't written: the changed file's prompt asks (or Save As), and [done] hears true
+     * once the person's choice is done. [over]: Replace, written over the changed file.
      */
-    fun save(quiet: Boolean = false, done: (Boolean) -> Unit = {}) {
+    fun save(quiet: Boolean = false, over: Boolean = false, done: (Boolean) -> Unit = {}) {
         val u = uri
         val e = edit
         if (e == null || u == null) return done(false)
+        if (_fit.value == Edit.FIT_MISSING) return askFit(Edit.FIT_MISSING) { done(true) }
         // The document's Will Save scripts, their change in this save (on the session's thread ahead of it).
         scripts.willSave()
         editScope.launch {
             val app = getApplication<Application>()
             val pfd = runCatching { app.contentResolver.openFileDescriptor(u, "rw") }.getOrNull()
             if (pfd == null) {
+                // Gone since it opened: Save As, as for one that opened from its journal.
+                if (runCatching { e.fit() }.getOrNull() == Edit.FIT_MISSING) {
+                    withContext(Dispatchers.Main) { askFit(Edit.FIT_MISSING) { done(true) } }
+                    return@launch
+                }
                 withContext(Dispatchers.Main) {
                     readOnly = true
                     if (!quiet) _saveCopy.value = name ?: app.getString(R.string.document)
@@ -1509,8 +1548,17 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 }
                 return@launch
             }
-            val r = pfd.use { runCatching { e.save(it.fd) }.getOrNull() }
+            val r = pfd.use { runCatching { if (over) e.saveOver(it.fd) to false else e.save(it.fd) }.getOrNull() }
             val c = r?.first
+            val refused = when (c?.status) {
+                Edit.STATUS_CHANGED -> Edit.FIT_CHANGED
+                Edit.STATUS_GONE -> Edit.FIT_MISSING
+                else -> null
+            }
+            if (refused != null) {
+                withContext(Dispatchers.Main) { askFit(refused) { done(true) } }
+                return@launch
+            }
             // The core's reason, read on the thread that saved.
             val error = if (c != null && c.ok) null else Native.lastError().ifEmpty { app.getString(R.string.error_io) }
             if (error != null) Log.w(TAG, "save: status ${c?.status}: $error")
@@ -1521,6 +1569,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 if (c != null && c.ok) {
                     drawSaved(saved, c)
                     _edits.value = c.state
+                    _fit.value = Edit.FIT_SAME
                     if (r.second) _keptText.value = true
                     _saveError.value = null
                     savedScans()
@@ -1530,6 +1579,68 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 }
                 done(c != null && c.ok)
             }
+        }
+    }
+
+    // ---- The file changed, moved or deleted under unsaved edits ----
+
+    private val _fit = MutableStateFlow(Edit.FIT_SAME)
+    /** Whether the file is still the one the edits are on (Edit.FIT_*): MISSING says so over the pages, and Save goes to Save As. */
+    val fit: StateFlow<Int> = _fit
+
+    private val _fileChanged = MutableStateFlow(false)
+    /** The file changed since the unsaved edits: the prompt's (Save as Copy, Replace, Discard Edits, Cancel). */
+    val fileChanged: StateFlow<Boolean> = _fileChanged
+    // What asked (Save, Back's Save): carried on once the person's choice is done.
+    private var afterFit: (() -> Unit)? = null
+
+    /**
+     * Whether the file is still the one the session's edits are on, asked on the session's thread
+     * (it reads the file): as a session opens with edits back from the journal, and for a tab
+     * shown again. Changed with edits unsaved: the prompt asks. [checked] once it's known.
+     */
+    fun checkFit(checked: () -> Unit = {}) {
+        val e = edit ?: return checked()
+        viewModelScope.launch(editor) {
+            val f = runCatching { e.fit() }.getOrDefault(Edit.FIT_SAME)
+            withContext(Dispatchers.Main) {
+                if (edit === e) {
+                    _fit.value = f
+                    if (f == Edit.FIT_CHANGED && _edits.value?.unsaved == true) askFit(f, null)
+                }
+                checked()
+            }
+        }
+    }
+
+    /** The file isn't the edits' any more ([fit]): changed, the prompt; gone, Save As. [then] once it's done. */
+    private fun askFit(fit: Int, then: (() -> Unit)?) {
+        _fit.value = fit
+        afterFit = then
+        if (fit == Edit.FIT_CHANGED) _fileChanged.value = true else _saveCopy.value = name ?: getApplication<Application>().getString(R.string.document)
+    }
+
+    enum class FitAnswer { Copy, Replace, Discard, Cancel }
+
+    /**
+     * The changed file's prompt answered: Save as Copy asks where (Save As); Replace writes the
+     * edits over the changed file; Discard Edits drops them and shows the file as it is now; Cancel
+     * keeps them, journaled. Nothing is written or dropped but by the answer.
+     */
+    fun answerFit(a: FitAnswer) {
+        _fileChanged.value = false
+        val then = afterFit
+        if (a != FitAnswer.Copy) afterFit = null
+        when (a) {
+            FitAnswer.Copy -> askSaveCopy()
+            FitAnswer.Replace -> save(over = true) { ok -> if (ok) then?.invoke() }
+            FitAnswer.Discard -> change({ it.discard() }) { c ->
+                if (c != null && c.ok) {
+                    _fit.value = Edit.FIT_SAME
+                    then?.invoke()
+                }
+            }
+            FitAnswer.Cancel -> Unit
         }
     }
 
@@ -1638,9 +1749,12 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 onMoved?.invoke(target, newName)
                 readOnly = false
                 _edits.value = c.state
+                _fit.value = Edit.FIT_SAME
                 _saveError.value = null
                 _state.value = State.Ready(newName, p)
                 _source.value = src
+                afterFit?.invoke()
+                afterFit = null
             }
             recents.put(Recent(target, newName, page, pages?.doc?.pageCount ?: 0, System.currentTimeMillis(), offset, src?.place, file, size))
         }
@@ -1648,8 +1762,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Renames the file where it is to [to] (".pdf" added): the session reads on from it, its recent renamed in place;
-     * edits not saved yet go into it at once when its URI changed (the journal is the old one's). [done] hears how it
-     * went, on the main thread.
+     * when its URI changed, the journal follows it (edits not saved yet stay unsaved, and come back under the new
+     * URI). [done] hears how it went, on the main thread.
      */
     internal fun rename(to: String, done: (Renamed) -> Unit) {
         val u = uri ?: return
@@ -1664,7 +1778,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     onMoved?.invoke(r.uri, r.name)
                     pages?.let { _state.value = State.Ready(r.name, it) }
                     if (src != null) _source.value = src
-                    if (r.uri != u && _edits.value?.unsaved == true) save(quiet = true)
+                    if (r.uri != u) edit?.let { e -> editScope.launch { if (e.rekey(r.uri.toString()) != 0) Log.w(TAG, "rename: the journal stays under the old URI: ${Native.lastError()}") } }
                 }
                 done(r)
             }
@@ -1697,6 +1811,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissSaveCopy() {
         _saveCopy.value = null
+        afterFit = null
     }
 
     /** Save a copy… in the More menu: the screen asks where. */

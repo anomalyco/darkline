@@ -350,6 +350,13 @@
     <string name="save_changes">Salvare le modifiche apportate a “%1$s”?</string>
     <string name="save_changes_about">Se non le salvi, le modifiche andranno perse.</string>
     <string name="dont_save">Non salvare</string>
+    <string name="file_changed">“%1$s” è cambiato dopo le tue modifiche non salvate</string>
+    <string name="file_changed_about">Un\'altra app ha modificato questo file. Le tue modifiche sono conservate: salvale come copia, sostituisci il file con la tua versione o ignorale.</string>
+    <string name="save_as_copy">Salva come copia</string>
+    <string name="replace_file">Sostituisci</string>
+    <string name="discard_edits">Ignora modifiche</string>
+    <string name="file_missing">“%1$s” è stato spostato o eliminato. Le tue modifiche sono conservate: salvale in un nuovo file.</string>
+    <string name="journal_failed">Le modifiche non salvate non possono essere protette: lo spazio di archiviazione del dispositivo è esaurito.</string>
     <string name="discard">Ignora</string>
     <string name="add">Aggiungi</string>
     <string name="save_read_only">Non può essere modificato dove si trova. Salva una copia per mantenere le modifiche; nel frattempo vengono conservate qui.</string>

@@ -363,6 +363,13 @@
     <string name="save_changes">Сохранить изменения в «%1$s»?</string>
     <string name="save_changes_about">Если не сохранить изменения, они будут потеряны.</string>
     <string name="dont_save">Не сохранять</string>
+    <string name="file_changed">«%1$s» изменён после ваших несохранённых правок</string>
+    <string name="file_changed_about">Другое приложение изменило этот файл. Ваши правки сохранены здесь: сохраните их как копию, замените файл своей версией или отмените их.</string>
+    <string name="save_as_copy">Сохранить как копию</string>
+    <string name="replace_file">Заменить</string>
+    <string name="discard_edits">Отменить правки</string>
+    <string name="file_missing">«%1$s» перемещён или удалён. Ваши правки сохранены здесь: сохраните их в новый файл.</string>
+    <string name="journal_failed">Несохранённые правки нельзя надёжно сохранить: на устройстве закончилось место.</string>
     <string name="discard">Отменить</string>
     <string name="add">Добавить</string>
     <string name="save_read_only">Файл нельзя изменить там, где он хранится. Сохраните копию, чтобы не потерять изменения, — до тех пор они хранятся здесь.</string>

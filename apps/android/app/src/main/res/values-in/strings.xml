@@ -324,6 +324,13 @@
     <string name="save_changes">Simpan perubahan pada “%1$s”?</string>
     <string name="save_changes_about">Perubahan akan hilang jika tidak disimpan.</string>
     <string name="dont_save">Jangan simpan</string>
+    <string name="file_changed">“%1$s” berubah sejak perubahan Anda yang belum disimpan</string>
+    <string name="file_changed_about">Aplikasi lain mengubah file ini. Perubahan Anda tetap ada: simpan sebagai salinan, ganti file dengan versi Anda, atau buang perubahan.</string>
+    <string name="save_as_copy">Simpan sebagai Salinan</string>
+    <string name="replace_file">Ganti</string>
+    <string name="discard_edits">Buang Perubahan</string>
+    <string name="file_missing">“%1$s” telah dipindahkan atau dihapus. Perubahan Anda tetap ada: simpan ke file baru.</string>
+    <string name="journal_failed">Perubahan yang belum disimpan tidak dapat diamankan: penyimpanan perangkat penuh.</string>
     <string name="discard">Buang</string>
     <string name="add">Tambahkan</string>
     <string name="save_read_only">File tidak dapat diubah di lokasinya. Simpan salinan agar perubahan tidak hilang; sementara itu, perubahan tetap tersimpan di sini.</string>

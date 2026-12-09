@@ -534,6 +534,10 @@ class Edit private constructor(private var handle: Long) : Closeable {
         const val FIT_CHANGED = 1
         const val FIT_MISSING = 2
 
+        // A save's READER_STATUS_* when the file isn't the edits' any more: CHANGED (ask), GONE (Save As).
+        const val STATUS_CHANGED = 14
+        const val STATUS_GONE = 15
+
         /** Not the core's: an image the page draws, picked in the app as an annotation is (its id the image's index). */
         const val IMAGE = 100
 

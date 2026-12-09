@@ -218,6 +218,26 @@ private fun TextSize(size: Float, onSize: (Float) -> Unit) {
     }
 }
 
+/** The document's file was moved or deleted under unsaved edits (shown from their journal): saving them goes to a new file. */
+@Composable
+internal fun FileMissingBanner(name: String, onSaveCopy: () -> Unit) {
+    val t = LocalTokens.current
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.file_missing, name), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
+        TextButton(onClick = onSaveCopy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy), color = t.text) }
+    }
+}
+
+/** Unsaved edits that couldn't be written to the journal (a full device): said under the bar until a write works; editing goes on. */
+@Composable
+internal fun JournalFailedBanner() {
+    val t = LocalTokens.current
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_r_error), null, Modifier.size(20.dp), tint = t.danger)
+        Text(stringResource(R.string.journal_failed), Modifier.weight(1f).padding(start = 12.dp).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
+    }
+}
+
 /** A damaged file read repaired (the desktop's notice, under the bar), until it's closed. */
 @Composable
 internal fun RepairedBanner(onClose: () -> Unit) {
@@ -304,6 +324,30 @@ internal fun SaveChanges(name: String, onAnswer: (Boolean?) -> Unit) {
             Row {
                 TextButton(onClick = { onAnswer(false) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.dont_save), color = t.danger) }
                 TextButton(onClick = { onAnswer(null) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+            }
+        },
+    )
+}
+
+/**
+ * The file changed (another app, a sync) since the unsaved edits on it: they're never applied to it
+ * or dropped unasked. Save as Copy, Replace (the edits' version over it), Discard Edits, or Cancel
+ * (dismissing it too: they stay journaled). Stacked, as there are more than two.
+ */
+@Composable
+internal fun FileChanged(name: String, onAnswer: (ReaderModel.FitAnswer) -> Unit) {
+    val t = LocalTokens.current
+    AlertDialog(
+        onDismissRequest = { onAnswer(ReaderModel.FitAnswer.Cancel) },
+        containerColor = t.bgBase,
+        title = { Text(stringResource(R.string.file_changed, name), color = t.text) },
+        text = { Text(stringResource(R.string.file_changed_about), color = t.textMuted) },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Copy) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_as_copy)) }
+                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Replace) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.replace_file)) }
+                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Discard) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard_edits), color = t.danger) }
+                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Cancel) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
             }
         },
     )

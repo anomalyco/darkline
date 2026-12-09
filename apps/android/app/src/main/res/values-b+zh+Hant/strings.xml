@@ -324,6 +324,13 @@
     <string name="save_changes">要儲存對「%1$s」所做的更改嗎？</string>
     <string name="save_changes_about">如果不儲存，更改將會遺失。</string>
     <string name="dont_save">不要儲存</string>
+    <string name="file_changed">「%1$s」在你未儲存的編輯之後已變更</string>
+    <string name="file_changed_about">另一個應用程式變更了此檔案。你的編輯已保留：可將其儲存為副本、以你的版本取代檔案，或捨棄編輯。</string>
+    <string name="save_as_copy">儲存為副本</string>
+    <string name="replace_file">取代</string>
+    <string name="discard_edits">捨棄編輯</string>
+    <string name="file_missing">「%1$s」已被移動或刪除。你的編輯已保留：請將其儲存到新檔案。</string>
+    <string name="journal_failed">無法妥善保留未儲存的編輯：裝置儲存空間已滿。</string>
     <string name="discard">捨棄</string>
     <string name="add">加入</string>
     <string name="save_read_only">無法在原位置更改此檔案。請儲存副本以保留變更；在此之前，變更會先保留在這裡。</string>

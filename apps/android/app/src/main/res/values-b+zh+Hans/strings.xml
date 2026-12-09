@@ -324,6 +324,13 @@
     <string name="save_changes">要存储对“%1$s”所做的更改吗？</string>
     <string name="save_changes_about">如果不存储，您的更改将丢失。</string>
     <string name="dont_save">不存储</string>
+    <string name="file_changed">“%1$s”在您未存储的编辑之后已更改</string>
+    <string name="file_changed_about">另一个应用更改了此文件。您的编辑已保留：可将其存储为副本、用您的版本替换文件，或丢弃编辑。</string>
+    <string name="save_as_copy">存储为副本</string>
+    <string name="replace_file">替换</string>
+    <string name="discard_edits">丢弃编辑</string>
+    <string name="file_missing">“%1$s”已被移动或删除。您的编辑已保留：请将其存储到新文件。</string>
+    <string name="journal_failed">无法妥善保留未存储的编辑：设备存储空间已满。</string>
     <string name="discard">丢弃</string>
     <string name="add">添加</string>
     <string name="save_read_only">无法在当前位置更改此文件。存储副本即可保留您的更改；在此期间，更改会保留在这里。</string>

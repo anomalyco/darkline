@@ -337,6 +337,13 @@
     <string name="save_changes">क्या “%1$s” में किए गए परिवर्तन सहेजें?</string>
     <string name="save_changes_about">अगर आप उन्हें नहीं सहेजते, तो आपके परिवर्तन खो जाएँगे।</string>
     <string name="dont_save">सहेजें नहीं</string>
+    <string name="file_changed">आपके बिना सहेजे बदलावों के बाद “%1$s” बदल गई है</string>
+    <string name="file_changed_about">किसी दूसरे ऐप ने यह फ़ाइल बदल दी है। आपके बदलाव सुरक्षित हैं: उन्हें प्रति के रूप में सहेजें, फ़ाइल को अपने संस्करण से बदलें, या उन्हें खारिज करें।</string>
+    <string name="save_as_copy">प्रति के रूप में सहेजें</string>
+    <string name="replace_file">बदलें</string>
+    <string name="discard_edits">बदलाव खारिज करें</string>
+    <string name="file_missing">“%1$s” को ले जाया गया या हटा दिया गया। आपके बदलाव सुरक्षित हैं: उन्हें नई फ़ाइल में सहेजें।</string>
+    <string name="journal_failed">बिना सहेजे बदलाव सुरक्षित नहीं रखे जा सकते: डिवाइस में जगह नहीं बची है।</string>
     <string name="discard">खारिज करें</string>
     <string name="add">जोड़ें</string>
     <string name="save_read_only">इसे इसकी मौजूदा जगह पर बदला नहीं जा सकता। अपने बदलाव रखने के लिए एक प्रति सहेजें; तब तक वे यहाँ रखे जाते हैं।</string>

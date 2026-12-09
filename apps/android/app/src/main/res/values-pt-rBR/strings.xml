@@ -350,6 +350,13 @@
     <string name="save_changes">Salvar alterações em “%1$s”?</string>
     <string name="save_changes_about">As alterações serão perdidas se não forem salvas.</string>
     <string name="dont_save">Não salvar</string>
+    <string name="file_changed">“%1$s” mudou desde suas edições não salvas</string>
+    <string name="file_changed_about">Outro aplicativo alterou este arquivo. Suas edições estão mantidas: salve-as como cópia, substitua o arquivo pela sua versão ou descarte-as.</string>
+    <string name="save_as_copy">Salvar como cópia</string>
+    <string name="replace_file">Substituir</string>
+    <string name="discard_edits">Descartar edições</string>
+    <string name="file_missing">“%1$s” foi movido ou excluído. Suas edições estão mantidas: salve-as em um novo arquivo.</string>
+    <string name="journal_failed">As edições não salvas não podem ser mantidas em segurança: o dispositivo está sem espaço.</string>
     <string name="discard">Descartar</string>
     <string name="add">Adicionar</string>
     <string name="save_read_only">Não é possível alterá-lo nesse local. Salve uma cópia para manter suas alterações; enquanto isso, elas ficam guardadas aqui.</string>

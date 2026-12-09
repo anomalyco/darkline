@@ -757,6 +757,24 @@ enum Strings {
     static var saveChangesAbout: String { NSLocalizedString("mobile-save-changes-about", comment: "") }
     /// Both apps, that question's button: closes without saving.
     static var dontSave: String { NSLocalizedString("mobile-dont-save", comment: "") }
+    /// Both apps, the title of the prompt when the document's file changed (another app, a sync) since the unsaved edits on it; $name is its file name.
+    static func fileChanged(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-file-changed", comment: ""), locale: locale, name)
+    }
+    /// Both apps, under that title.
+    static var fileChangedAbout: String { NSLocalizedString("mobile-file-changed-about", comment: "") }
+    /// Both apps, that prompt's button: saves the edits to a new file, chosen in the system's picker (Save As); the changed file stays as it is.
+    static var saveAsCopy: String { NSLocalizedString("mobile-save-as-copy", comment: "") }
+    /// Both apps, that prompt's button: writes the version with the edits over the changed file.
+    static var replaceFile: String { NSLocalizedString("mobile-replace-file", comment: "") }
+    /// Both apps, that prompt's button: drops the edits and shows the file as it is now.
+    static var discardEdits: String { NSLocalizedString("mobile-discard-edits", comment: "") }
+    /// Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved edits (they're shown, kept with their journal); $name is its file name.
+    static func fileMissing(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-file-missing", comment: ""), locale: locale, name)
+    }
+    /// Both apps, the warning under the bar while unsaved edits can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works.
+    static var journalFailed: String { NSLocalizedString("mobile-journal-failed", comment: "") }
     /// Android, a scan draft's menu on Home: throws the draft away.
     static var discard: String { NSLocalizedString("mobile-discard", comment: "") }
     /// iOS, the menu over selected text: strikes it through.

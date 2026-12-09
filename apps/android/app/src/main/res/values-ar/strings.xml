@@ -389,6 +389,13 @@
     <string name="save_changes">هل تريد حفظ التغييرات في “⁨%1$s⁩”؟</string>
     <string name="save_changes_about">ستفقد تغييراتك إن لم تحفظها.</string>
     <string name="dont_save">لا تحفظ</string>
+    <string name="file_changed">تغيّر “⁨%1$s⁩” منذ تعديلاتك غير المحفوظة</string>
+    <string name="file_changed_about">غيّر تطبيق آخر هذا الملف. تعديلاتك محفوظة هنا: احفظها كنسخة، أو استبدل الملف بنسختك، أو تجاهلها.</string>
+    <string name="save_as_copy">حفظ كنسخة</string>
+    <string name="replace_file">استبدال</string>
+    <string name="discard_edits">تجاهل التعديلات</string>
+    <string name="file_missing">نُقل “⁨%1$s⁩” أو حُذف. تعديلاتك محفوظة هنا: احفظها في ملف جديد.</string>
+    <string name="journal_failed">لا يمكن الاحتفاظ بالتعديلات غير المحفوظة بأمان: مساحة التخزين في الجهاز ممتلئة.</string>
     <string name="discard">تجاهل</string>
     <string name="add">إضافة</string>
     <string name="save_read_only">لا يمكن تغييره في مكانه. احفظ نسخة للاحتفاظ بالتغييرات، ويُحتفظ بها هنا إلى ذلك الحين.</string>
