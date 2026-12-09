@@ -912,6 +912,19 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     if crate::scan::wait_to_save(s, i, &to) {
         return false;
     }
+    // One file, one tab: Save As over a file another tab shows closes that tab once it's written
+    // (its document is the file replaced); one with unsaved changes isn't saved over, which would
+    // leave its changes on a file that's gone (the tablet tabs' rename keeps the same rule).
+    let other = to.as_ref().and_then(|p| {
+        let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        s.tabs.iter().enumerate().find(|&(j, t)| j != i && t.path == p).map(|(_, t)| (t.id, t.edit.dirty()))
+    });
+    if let Some((_, true)) = other {
+        let why = t::cant_save(to.as_deref().unwrap_or(Path::new("")).display(), t::save_as_open_elsewhere());
+        crate::recovery::save_failed(s, i, &why);
+        s.edit.error = Some(why);
+        return false;
+    }
     let Some(tab) = s.tabs.get_mut(i) else { return false };
     let path = to.clone().unwrap_or_else(|| tab.path.clone());
     let in_place = to.as_ref().is_none_or(|p| *p == tab.path);
@@ -962,6 +975,10 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         }
     };
     s.edit.error = None;
+    if let Some((other, _)) = other {
+        s.close_tab_id(other);
+    }
+    let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return true };
     // (A signed file is appended to: text replaced stays in it, and that's said.)
     text_edit::saved(s, id, texts, mode == "incremental");
     crate::recovery::saved(s, i);
@@ -1240,6 +1257,40 @@ mod tests {
         let base = doc.engine_document(0).unwrap();
         let (keys, ckeys) = (doc.page_keys(), doc.content_keys());
         TabEdit { editor: Some(Editor { doc, base, saved: 0, rebased: false, saved_file: None, keys, ckeys, groups: Vec::new() }), ..Default::default() }
+    }
+
+    /// Save As over a file another tab shows: that tab closes when it's clean (one file, one tab;
+    /// two tabs were left on one file), and the save is refused while it has unsaved changes.
+    #[test]
+    fn save_as_over_a_file_another_tab_shows() {
+        let dir = std::env::temp_dir().join(format!("reader-save-as-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p, b) = (dir.join("p.pdf"), dir.join("b.pdf"));
+        std::fs::write(&p, edit::blank_pdf(200.0, 300.0)).unwrap();
+        std::fs::write(&b, edit::blank_pdf(300.0, 200.0)).unwrap();
+        let p = std::fs::canonicalize(&p).unwrap();
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.open_path(p.clone());
+        s.open_path(b.clone());
+        let at = |s: &App, path: &Path| s.tabs.iter().position(|t| t.path == path);
+        let bi = at(&s, &std::fs::canonicalize(&b).unwrap()).unwrap();
+        assert!(save(&mut s, bi, Some(p.clone())));
+        assert_eq!(s.tabs.len(), 1, "the tab that showed the file replaced closed");
+        assert_eq!(s.tabs[0].path, p);
+
+        // An edited tab on the file: not saved over.
+        s.open_path(b.clone());
+        s.activate(at(&s, &p).unwrap());
+        super::editor(&mut s).unwrap().doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        let before = std::fs::read(&p).unwrap();
+        let bi = at(&s, &std::fs::canonicalize(&b).unwrap()).unwrap();
+        assert!(!save(&mut s, bi, Some(p.clone())));
+        assert_eq!(std::fs::read(&p).unwrap(), before, "the edited tab's file stays as it was");
+        assert_eq!(s.tabs.len(), 2);
+        assert!(s.tabs[at(&s, &p).unwrap()].edit.dirty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn turn(te: &mut TabEdit) {

@@ -702,6 +702,8 @@ cant-show-edit = Can’t show the edit: { $error }
 needs-a-page = A document needs at least one page
 cant-insert = Can’t insert { $name }: { $error }
 cant-save = Can’t save { $name }: { $error }
+# Desktop, why Save As over a file didn't save: another tab shows that file with unsaved changes (after cant-save's colon, lowercase).
+save-as-open-elsewhere = it’s open in another tab with unsaved changes
 not-saved-appended = Not saved: { $name } would have been appended to, not rewritten
 not-saved-doesnt-open = Not saved: the result doesn’t open ({ $error })
 # $got is how many pages the saved result has, $want how many it should have.
