@@ -1,6 +1,7 @@
 //! `link` (add, edit and delete links: a URI, a page here, a named destination, another file, a
-//! named action) and `annotate` (add, edit and delete markup annotations: text marks, notes, ink,
-//! shapes, lines, polygons, carets and text boxes). Both write through `edit_each`: an
+//! named action, or layers switched on, off or toggled) and `annotate` (add, edit and delete
+//! markup annotations: text marks, notes, ink, shapes, lines, polygons, carets and text boxes).
+//! Both write through `edit_each`: an
 //! incremental update in place, atomically, encrypted as the input is.
 
 use crate::Global;
@@ -8,7 +9,7 @@ use crate::cmd::edit::{EditFiles, edit_each};
 use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
-use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget};
+use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget, OcgStateOp};
 use reader_ops::edit::{EditDoc, FontSpec, Op, OpResult, SaveOptions, StandardFont, layers, sign};
 use reader_ops::pdf::Ref;
 
@@ -146,11 +147,56 @@ pub struct TargetArgs {
     /// With --gotor: open the other file in a new window.
     #[arg(long)]
     pub new_window: bool,
+    /// Switch a layer on (`/S /SetOCGState`), by id (`"12 0"`) or exact name.
+    #[arg(long, value_name = "ID|NAME", action = clap::ArgAction::Append)]
+    pub layer_on: Vec<String>,
+    /// Switch a layer off.
+    #[arg(long, value_name = "ID|NAME", action = clap::ArgAction::Append)]
+    pub layer_off: Vec<String>,
+    /// Toggle a layer.
+    #[arg(long, value_name = "ID|NAME", action = clap::ArgAction::Append)]
+    pub layer_toggle: Vec<String>,
+    /// With --layer-on, --layer-off or --layer-toggle: `/PreserveRB` (default true).
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    pub preserve_rb: Option<bool>,
 }
 
 impl TargetArgs {
+    /// Whether these flags switch layers rather than name a navigation target.
+    fn switches_layers(&self) -> bool {
+        !self.layer_on.is_empty() || !self.layer_off.is_empty() || !self.layer_toggle.is_empty()
+    }
+
+    /// The layer steps these flags name, each resolved in `doc`, or none.
+    fn ocg_ops(&self, doc: &EditDoc) -> Result<Option<Vec<OcgStateOp>>, Fail> {
+        if !self.switches_layers() {
+            return Ok(None);
+        }
+        let resolve = |names: &[String]| -> Result<Vec<Ref>, Fail> { names.iter().map(|s| layers::find_layer(doc, s).map_err(Fail::from)).collect() };
+        let mut ops = Vec::new();
+        let on = resolve(&self.layer_on)?;
+        if !on.is_empty() {
+            ops.push(OcgStateOp::On(on));
+        }
+        let off = resolve(&self.layer_off)?;
+        if !off.is_empty() {
+            ops.push(OcgStateOp::Off(off));
+        }
+        let toggle = resolve(&self.layer_toggle)?;
+        if !toggle.is_empty() {
+            ops.push(OcgStateOp::Toggle(toggle));
+        }
+        Ok(Some(ops))
+    }
+
     /// The target these flags name, when they name one (none: leave an edited link's as it is).
     fn target(&self, rect: Option<[f64; 4]>) -> Result<Option<LinkTarget>, Fail> {
+        if self.switches_layers() {
+            if self.uri.is_some() || self.goto_page.is_some() || self.dest.is_some() || self.gotor.is_some() || self.launch.is_some() || self.named.is_some() {
+                return Err(Fail::usage("--layer-on, --layer-off and --layer-toggle switch layers: they can't be mixed with --uri, --goto-page, --dest, --gotor, --launch or --named"));
+            }
+            return Ok(None);
+        }
         Ok(if let Some(u) = &self.uri {
             Some(LinkTarget::Uri(u.clone()))
         } else if let Some(file) = &self.gotor {
@@ -192,7 +238,8 @@ fn highlight_of(s: &Option<String>) -> Result<Option<String>, Fail> {
 #[derive(Subcommand, Debug)]
 pub enum LinkAction {
     /// Add a link: --uri URL, --goto-page P (with --fit, --left, --top, --zoom), --dest NAME,
-    /// --gotor FILE (with its own --goto-page or --dest), --launch FILE, or --named ACTION.
+    /// --gotor FILE (with its own --goto-page or --dest), --launch FILE, --named ACTION, or
+    /// --layer-on/--layer-off/--layer-toggle (with --preserve-rb).
     Add(LinkAddArgs),
     /// Change a link's area and what it does (its name and flags stay).
     Edit(LinkEditArgs),
@@ -281,15 +328,26 @@ pub fn link(a: &LinkArgs, g: &Global) -> Result<(), Fail> {
 
 fn link_add(a: &LinkAddArgs, g: &Global) -> Result<(), Fail> {
     let rect = box_of(&a.rect, "--box")?;
-    let target = a.target.target(Some(rect))?
-        .ok_or_else(|| Fail::usage("say what the link does: --uri URL, --goto-page P, --dest NAME, --gotor FILE, --launch FILE or --named ACTION"))?;
-    let mut spec = LinkSpec::new(rect, target);
-    spec.border_width = a.border_width;
-    spec.border_color = a.border_color.as_deref().map(rgb).transpose()?.flatten();
-    spec.highlight = highlight_of(&a.highlight)?;
+    let nav = a.target.target(Some(rect))?;
+    if nav.is_none() && !a.target.switches_layers() {
+        return Err(Fail::usage("say what the link does: --uri URL, --goto-page P, --dest NAME, --gotor FILE, --launch FILE, --named ACTION or --layer-on/--layer-off/--layer-toggle"));
+    }
+    if a.target.preserve_rb.is_some() && !a.target.switches_layers() {
+        return Err(Fail::usage("--preserve-rb goes with --layer-on, --layer-off or --layer-toggle"));
+    }
+    let border_color = a.border_color.as_deref().map(rgb).transpose()?.flatten();
+    let highlight = highlight_of(&a.highlight)?;
     edit_each("link add", &a.files, g, |_, doc| {
         let page = page_of(doc.page_count(), a.page)?;
-        let mut spec = spec.clone();
+        let target = match (&nav, a.target.ocg_ops(doc)?) {
+            (Some(t), _) => t.clone(),
+            (None, Some(ops)) => LinkTarget::SetOcgState { ops, preserve_rb: a.target.preserve_rb.unwrap_or(true) },
+            (None, None) => return Err(Fail::usage("say what the link does")),
+        };
+        let mut spec = LinkSpec::new(rect, target);
+        spec.border_width = a.border_width;
+        spec.border_color = border_color;
+        spec.highlight = highlight.clone();
         if let Some(layer) = &a.layer {
             spec.ocg = Some(layers::find_layer(doc, layer).map_err(Fail::from)?);
         }
@@ -302,15 +360,32 @@ fn link_add(a: &LinkAddArgs, g: &Global) -> Result<(), Fail> {
 
 fn link_edit(a: &LinkEditArgs, g: &Global) -> Result<(), Fail> {
     let annot = obj_id(&a.id)?;
-    let target = a.target.target(a.rect.as_deref().map(|r| box_of(r, "--box")).transpose()?)?;
+    let nav = a.target.target(a.rect.as_deref().map(|r| box_of(r, "--box")).transpose()?)?;
     edit_each("link edit", &a.files, g, |_, doc| {
         let page = page_of(doc.page_count(), a.page)?;
         let mut spec = links::spec_of(doc, page, annot).map_err(Fail::from)?;
         if let Some(r) = &a.rect {
             spec.rect = box_of(r, "--box")?;
         }
-        if let Some(t) = &target {
+        if let Some(t) = &nav {
             spec.target = t.clone();
+        }
+        if let Some(ops) = a.target.ocg_ops(doc)? {
+            // A layer switch keeps the link's `/PreserveRB` unless this call says otherwise.
+            let preserve_rb = a
+                .target
+                .preserve_rb
+                .or(match &spec.target {
+                    LinkTarget::SetOcgState { preserve_rb, .. } => Some(*preserve_rb),
+                    _ => None,
+                })
+                .unwrap_or(true);
+            spec.target = LinkTarget::SetOcgState { ops, preserve_rb };
+        } else if let Some(rb) = a.target.preserve_rb {
+            match &mut spec.target {
+                LinkTarget::SetOcgState { preserve_rb, .. } => *preserve_rb = rb,
+                _ => return Err(Fail::usage("--preserve-rb changes a layer switch; this link doesn't set the layers")),
+            }
         }
         if let Some(w) = a.border_width {
             spec.border_width = w;

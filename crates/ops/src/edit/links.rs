@@ -69,6 +69,53 @@ pub enum LinkTarget {
     /// Run a named action (`NextPage`, `PrevPage`, `FirstPage`, `LastPage`, `Print`...):
     /// `/A << /S /Named /N /<name> >>`.
     Named(String),
+    /// Switch optional content groups (layers) on, off or toggle them
+    /// (`/A << /S /SetOCGState /State [...] >>`).
+    SetOcgState {
+        ops: Vec<OcgStateOp>,
+        #[serde(default = "default_true")]
+        preserve_rb: bool,
+    },
+}
+
+/// Switch layers: each step names the groups it turns on, off or toggles, and steps run left to
+/// right (`/State`, ISO 32000-1 12.6.4.12 Table 216).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OcgStateOp {
+    On(Vec<Ref>),
+    Off(Vec<Ref>),
+    Toggle(Vec<Ref>),
+}
+
+impl OcgStateOp {
+    fn refs(&self) -> &[Ref] {
+        match self {
+            Self::On(v) | Self::Off(v) | Self::Toggle(v) => v,
+        }
+    }
+
+    /// Its name in `/State` (`/ON`, `/OFF`, `/Toggle`).
+    fn name(&self) -> &'static [u8] {
+        match self {
+            Self::On(_) => b"ON",
+            Self::Off(_) => b"OFF",
+            Self::Toggle(_) => b"Toggle",
+        }
+    }
+
+    /// Its name in a report (`on`, `off`, `toggle`).
+    fn view_op(&self) -> &'static str {
+        match self {
+            Self::On(_) => "on",
+            Self::Off(_) => "off",
+            Self::Toggle(_) => "toggle",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A link to add or change: its page-space area (top-left origin, y down) and what it does.
@@ -125,6 +172,21 @@ pub struct LinkView {
     pub highlight: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub border_width: Option<f64>,
+    /// A `set_ocg_state` link's steps, left to right.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocg_state: Option<Vec<OcgStateStepView>>,
+    /// A `set_ocg_state` link's `/PreserveRB`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserve_rb: Option<bool>,
+}
+
+/// One step of a link's layer switch, as `links` reports it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct OcgStateStepView {
+    /// `on`, `off` or `toggle`.
+    pub op: String,
+    /// Each group's `/Name`, or its id (`"12 0"`) when it has none.
+    pub layers: Vec<String>,
 }
 
 /// A rectangle made non-empty and ordered top-left to bottom-right.
@@ -232,8 +294,68 @@ fn put_target(d: &EditDoc, dict: &mut Dict, target: &LinkTarget) -> Result<()> {
             a.set("N", Obj::name(name.as_bytes()));
             dict.set("A", Obj::Dict(a));
         }
+        LinkTarget::SetOcgState { ops, preserve_rb } => {
+            if ops.iter().all(|op| op.refs().is_empty()) {
+                return Err(invalid("a layer-switch link needs at least one layer: --layer-on, --layer-off or --layer-toggle"));
+            }
+            let mut state = Vec::new();
+            for op in ops.iter().filter(|op| !op.refs().is_empty()) {
+                for r in op.refs() {
+                    if d.get_dict(*r).is_none() {
+                        return Err(invalid(format!("the link switches layer {} {}, which isn't in the document", r.num, r.gn)));
+                    }
+                }
+                state.push(Obj::name(op.name()));
+                state.extend(op.refs().iter().map(|r| Obj::Ref(*r)));
+            }
+            let mut a = action(b"SetOCGState");
+            a.set("State", Obj::Array(state));
+            // ISO 32000-1's default is true; written either way so an edit says what it means.
+            a.set("PreserveRB", Obj::Bool(*preserve_rb));
+            dict.set("A", Obj::Dict(a));
+        }
     }
     Ok(())
+}
+
+/// A `/SetOCGState` action's `/State`: operation names each followed by the groups they apply
+/// to (a flat array; a nested array is read too).
+fn read_state(d: &EditDoc, act: &Dict) -> Vec<OcgStateOp> {
+    fn push(ops: &mut [OcgStateOp], r: Ref) {
+        match ops.last_mut() {
+            Some(OcgStateOp::On(v)) | Some(OcgStateOp::Off(v)) | Some(OcgStateOp::Toggle(v)) => v.push(r),
+            None => {}
+        }
+    }
+    fn walk(ops: &mut Vec<OcgStateOp>, items: &[Obj]) {
+        for item in items {
+            match item {
+                Obj::Name(n) => match n.as_slice() {
+                    b"ON" => ops.push(OcgStateOp::On(Vec::new())),
+                    b"OFF" => ops.push(OcgStateOp::Off(Vec::new())),
+                    b"Toggle" => ops.push(OcgStateOp::Toggle(Vec::new())),
+                    _ => {}
+                },
+                Obj::Ref(r) => push(ops, *r),
+                Obj::Array(inner) => walk(ops, inner),
+                _ => {}
+            }
+        }
+    }
+    let mut ops = Vec::new();
+    if let Some(Obj::Array(items)) = d.dget(act, b"State") {
+        walk(&mut ops, &items);
+    }
+    ops.retain(|op| !op.refs().is_empty());
+    ops
+}
+
+/// A group's `/Name`, or its id when it has none.
+fn ocg_name(d: &EditDoc, r: Ref) -> String {
+    match d.get_dict(r).and_then(|g| d.dget(&g, b"Name")) {
+        Some(Obj::Str(s)) => decode_text(&s),
+        _ => format!("{} {}", r.num, r.gn),
+    }
 }
 
 /// `/H`'s value for a highlight name (`none`, `invert`, `outline`, `push`, or the letter).
@@ -358,7 +480,7 @@ pub fn list(d: &EditDoc, page: usize) -> Result<Vec<LinkView>> {
             continue;
         }
         let rect = a.get(b"Rect").and_then(|x| super::rect_of(d, x)).map(|x| annots::page_rect(&g, x)).unwrap_or_default();
-        let mut v = LinkView { annot: r, rect, kind: "none".into(), uri: None, page: None, dest: None, file: None, name: None, highlight: None, border_width: None };
+        let mut v = LinkView { annot: r, rect, kind: "none".into(), uri: None, page: None, dest: None, file: None, name: None, highlight: None, border_width: None, ocg_state: None, preserve_rb: None };
         v.highlight = a.name(b"H").map(|h| match h {
             b"I" => "invert",
             b"O" => "outline",
@@ -379,8 +501,21 @@ pub fn list(d: &EditDoc, page: usize) -> Result<Vec<LinkView>> {
                     "GoToR" | "GoToE" => "goto_remote".into(),
                     "Launch" => "launch".into(),
                     "Named" => "named".into(),
+                    "SetOCGState" => "set_ocg_state".into(),
                     other => other.to_lowercase(),
                 };
+                if s == "SetOCGState" {
+                    v.ocg_state = Some(
+                        read_state(d, &act)
+                            .iter()
+                            .map(|op| OcgStateStepView { op: op.view_op().into(), layers: op.refs().iter().map(|r| ocg_name(d, *r)).collect() })
+                            .collect(),
+                    );
+                    v.preserve_rb = Some(match d.dget(&act, b"PreserveRB") {
+                        Some(Obj::Bool(b)) => b,
+                        _ => true,
+                    });
+                }
                 if let Some(Obj::Str(u)) = d.dget(&act, b"URI") {
                     v.uri = Some(String::from_utf8_lossy(&u).into_owned());
                 }
@@ -456,6 +591,13 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
             }
             b"Launch" => LinkTarget::Launch { file: read_file_spec_name(d, d.dget(&act, b"F")).unwrap_or_default() },
             b"Named" => LinkTarget::Named(act.name(b"N").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default()),
+            b"SetOCGState" => LinkTarget::SetOcgState {
+                ops: read_state(d, &act),
+                preserve_rb: match d.dget(&act, b"PreserveRB") {
+                    Some(Obj::Bool(b)) => b,
+                    _ => true,
+                },
+            },
             _ => return Err(invalid("that link runs an action this editor doesn't change (a script or a form action)")),
         },
         (_, Some(dest)) => dest_target(d, &g, &pages, Some(dest))?,

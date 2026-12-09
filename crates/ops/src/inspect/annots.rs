@@ -3,7 +3,7 @@
 use super::media::{MediaClip, MoviePlay, SoundInfo, command_args, movie_activation, movie_action_target, rendition_clip, sound_action_info};
 use super::{Inspector, ModelMeta, apply, date, dict_json, id_str, name, page_transform, quads_of, rect_of, text, user_rect};
 use crate::util::{r2, rect4};
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, ObjRef};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -79,6 +79,24 @@ pub struct Action {
     /// `goto_3d_view`: the view `/V` selects.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewName>,
+    /// A `SetOCGState` action's steps, left to right.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocg_state: Option<Vec<OcgStateStep>>,
+    /// A `SetOCGState` action's `/PreserveRB` (true when absent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserve_rb: Option<bool>,
+}
+
+/// One step of a `SetOCGState` action: the layers it turns on, off or toggles.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+pub struct OcgStateStep {
+    /// `on`, `off` or `toggle`.
+    pub op: String,
+    /// Each group's name (its id when it has none).
+    pub layers: Vec<String>,
+    /// Each group's object id (`"12 0"`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
 }
 
 /// A `GoTo3DView` action's `/V` (Table 220).
@@ -457,6 +475,15 @@ impl Inspector {
                 let target = a.get::<Array<'_>>(b"H").and_then(|h| h.raw_iter().find_map(|m| m.as_obj_ref())).map(|r| id_str(ObjectIdentifier::from(r)));
                 Action { kind: "hide".into(), target, ..Default::default() }
             }
+            "SetOCGState" => {
+                let (steps, preserve_rb) = self.ocg_state(a);
+                Action {
+                    kind: "set_ocg_state".into(),
+                    ocg_state: (!steps.is_empty()).then_some(steps),
+                    preserve_rb: Some(preserve_rb),
+                    ..Default::default()
+                }
+            }
             "GoTo3DView" => {
                 let annot = super::media::ref_id(a, b"TA").map(id_str);
                 let view = match a.get::<Object<'_>>(b"V") {
@@ -480,6 +507,54 @@ impl Inspector {
             }
             other => Action { kind: other.to_lowercase(), ..Default::default() },
         })
+    }
+
+    /// A `SetOCGState` action's steps and `/PreserveRB` (ISO 32000-1 12.6.4.12 Table 216):
+    /// `/State` is operation names each followed by indirect group references.
+    fn ocg_state(&self, a: &Dict<'_>) -> (Vec<OcgStateStep>, bool) {
+        let mut steps: Vec<OcgStateStep> = Vec::new();
+        if let Some(state) = a.get::<Array<'_>>(b"State") {
+            for m in state.raw_iter() {
+                match m {
+                    MaybeRef::NotRef(Object::Name(n)) => {
+                        if let Some(op) = match n.as_str() {
+                            "ON" => Some("on"),
+                            "OFF" => Some("off"),
+                            "Toggle" => Some("toggle"),
+                            _ => None,
+                        } {
+                            steps.push(OcgStateStep { op: op.into(), layers: Vec::new(), ids: Vec::new() });
+                        }
+                    }
+                    MaybeRef::Ref(r) => self.push_ocg(r, &mut steps),
+                    MaybeRef::NotRef(Object::Array(inner)) => {
+                        for sub in inner.raw_iter() {
+                            if let MaybeRef::Ref(r) = sub {
+                                self.push_ocg(r, &mut steps);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        steps.retain(|s| !s.ids.is_empty());
+        (steps, a.get::<bool>(b"PreserveRB").unwrap_or(true))
+    }
+
+    /// Add group `r` to the last step: its `/Name` (or id), and its id.
+    fn push_ocg(&self, r: ObjRef, steps: &mut [OcgStateStep]) {
+        let Some(step) = steps.last_mut() else { return };
+        let id = id_str(ObjectIdentifier::from(r));
+        let name = self
+            .get(MaybeRef::Ref(r))
+            .and_then(|o| match o {
+                Object::Dict(g) => text(&g, b"Name"),
+                _ => None,
+            })
+            .unwrap_or_else(|| id.clone());
+        step.layers.push(name);
+        step.ids.push(id);
     }
 
     /// The page's annotations, in the page's order. Popups are listed too (they are

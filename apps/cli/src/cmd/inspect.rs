@@ -145,6 +145,12 @@ pub fn links(a: &LinksArgs, g: &Global) -> Result<(), Fail> {
                 (Some(u), _, _) => u.clone(),
                 (_, Some(d), None) => d.page.map(|p| format!("page {p}")).or_else(|| d.name.clone()).unwrap_or_else(|| "?".into()),
                 (_, _, Some(f)) => format!("{f} ({})", l.action.kind),
+                _ if l.action.kind == "set_ocg_state" => l
+                    .action
+                    .ocg_state
+                    .as_ref()
+                    .map(|steps| steps.iter().map(|s| format!("{} {}", s.op, s.layers.join(", "))).collect::<Vec<_>>().join("; "))
+                    .unwrap_or_else(|| "set layers".into()),
                 _ => l.action.kind.clone(),
             };
             line(format!("page {}: {} -> {target}", l.page, l.text.as_deref().unwrap_or("")))?;

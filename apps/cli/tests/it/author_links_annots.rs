@@ -275,3 +275,111 @@ fn mcp_links_and_annotations_round_trip() {
     assert_eq!(c["author"], "MCP", "{c}");
     assert_eq!(c["raw"]["IC"], serde_json::json!([1, 0.933, 0.867]), "{c}");
 }
+/// The steps a link's layer switch reports, without the groups' object ids.
+fn ocg_steps(l: &Value) -> Vec<(String, Vec<String>)> {
+    l["ocg_state"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["op"].as_str().unwrap().to_string(), s["layers"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect()))
+        .collect()
+}
+
+/// A link that switches layers: `--layer-toggle/--layer-on --preserve-rb --layer` on `link add`,
+/// read back by `links` and applied by the reader; `link edit` keeps the switch when only the
+/// box changes, changes the layers, and updates `/PreserveRB` alone. The MCP tool does the same.
+#[test]
+fn links_switch_layers_through_the_cli_and_the_reader() {
+    let d = tmp("author-link-ocg");
+    let f0 = fixture(&d);
+    let sea = d.join("sea.pdf");
+    ok(&["layer", "add", s(&f0), "--name", "Sea", "-o", s(&sea)]);
+    let fog = d.join("fog.pdf");
+    ok(&["layer", "add", s(&sea), "--name", "Fog", "--hidden", "-o", s(&fog)]);
+    let link = d.join("link.pdf");
+    let rep = json(&["link", "add", s(&fog), "-p", "1", "--box", "70,20,150,20", "--layer-toggle", "Sea", "--layer-on", "Fog", "--preserve-rb", "false", "--layer", "Sea", "-o", s(&link)]);
+    assert_eq!(rep["details"]["page"], 1, "{rep}");
+    let list = links(&link);
+    let l = list["links"].as_array().unwrap().iter().find(|l| l["kind"] == "set_ocg_state").unwrap_or_else(|| panic!("no layer switch in {list}"));
+    assert_eq!(ocg_steps(l), vec![("on".into(), vec!["Fog".into()]), ("toggle".into(), vec!["Sea".into()])], "{l}");
+    assert_eq!(l["preserve_rb"], false, "{l}");
+    let id = l["id"].as_str().unwrap().to_string();
+
+    // The reader sees the same switch, applies it, and hides the link with the layer it's in.
+    let doc = reader_core::Document::from_bytes(std::fs::read(&link).unwrap(), None).unwrap();
+    let snap = doc.layer_snapshot().expect("layers");
+    let sea_id = snap.catalog.resolve_name_or_id("Sea").unwrap();
+    let fog_id = snap.catalog.resolve_name_or_id("Fog").unwrap();
+    assert!(snap.is_visible(sea_id) && !snap.is_visible(fog_id), "Sea starts shown and Fog hidden");
+    let action = doc
+        .links(0)
+        .into_iter()
+        .find_map(|l| match l.target {
+            reader_core::outline::LinkTarget::SetOcgState(a) => Some(a),
+            _ => None,
+        })
+        .expect("a layer switch");
+    assert!(!action.preserve_rb);
+    assert!(doc.apply_set_ocg_state(&action));
+    let snap = doc.layer_snapshot().unwrap();
+    assert!(!snap.is_visible(sea_id) && snap.is_visible(fog_id), "toggle Sea hides it and on Fog shows it");
+    assert!(doc.links(0).iter().all(|l| !matches!(l.target, reader_core::outline::LinkTarget::SetOcgState(_))), "the link in the layer that turned off is hidden");
+
+    // A box edit keeps the switch.
+    let boxed = d.join("boxed.pdf");
+    ok(&["link", "edit", s(&link), "-p", "1", "--id", &id, "--box", "80,30,200,60", "-o", s(&boxed)]);
+    let list = links(&boxed);
+    let l = list["links"].as_array().unwrap().iter().find(|l| l["id"] == id.as_str()).unwrap();
+    assert_eq!(l["kind"], "set_ocg_state", "{l}");
+    assert_eq!(ocg_steps(l), vec![("on".into(), vec!["Fog".into()]), ("toggle".into(), vec!["Sea".into()])], "{l}");
+    assert_eq!(l["preserve_rb"], false, "{l}");
+    assert_eq!(l["rect"], serde_json::json!([80.0, 30.0, 280.0, 90.0]), "{l}");
+
+    // New layer targets keep the switch's `/PreserveRB`; one flag alone updates it.
+    let switched = d.join("switched.pdf");
+    ok(&["link", "edit", s(&boxed), "-p", "1", "--id", &id, "--layer-on", "Sea", "--layer-off", "Fog", "-o", s(&switched)]);
+    let list = links(&switched);
+    let l = list["links"].as_array().unwrap().iter().find(|l| l["id"] == id.as_str()).unwrap();
+    assert_eq!(ocg_steps(l), vec![("on".into(), vec!["Sea".into()]), ("off".into(), vec!["Fog".into()])], "{l}");
+    assert_eq!(l["preserve_rb"], false, "the switch keeps its /PreserveRB: {l}");
+    let kept = d.join("kept.pdf");
+    ok(&["link", "edit", s(&switched), "-p", "1", "--id", &id, "--preserve-rb", "true", "-o", s(&kept)]);
+    let list = links(&kept);
+    let l = list["links"].as_array().unwrap().iter().find(|l| l["id"] == id.as_str()).unwrap();
+    assert_eq!(l["preserve_rb"], true, "{l}");
+
+    // `--preserve-rb` on a link that doesn't switch layers is refused, as is mixing a switch
+    // with a navigation target.
+    let uri = d.join("uri.pdf");
+    ok(&["link", "add", s(&fog), "-p", "1", "--box", "70,20,150,20", "--uri", "https://example.com/x", "-o", s(&uri)]);
+    let uri_id = link_id(&links(&uri), "uri", Some("https://example.com/x"));
+    let bad = run(&["link", "edit", s(&uri), "-p", "1", "--id", &uri_id, "--preserve-rb", "false", "-o", s(&d.join("bad.pdf"))]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("preserve-rb"), "{}", String::from_utf8_lossy(&bad.stderr));
+    let bad = run(&["link", "add", s(&fog), "-p", "1", "--box", "70,20,150,20", "--layer-on", "Sea", "--uri", "https://example.com/x", "-o", s(&d.join("bad2.pdf"))]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("can't be mixed"), "{}", String::from_utf8_lossy(&bad.stderr));
+
+    // The MCP `annotations` tool adds, lists and edits one too.
+    let m1 = d.join("m1.pdf");
+    mcp_op(&d, "add_link", serde_json::json!({"file": s(&fog), "page": 1, "rect": [70.0, 20.0, 220.0, 40.0], "layer_toggle": ["Sea"], "layer_on": ["Fog"], "preserve_rb": false, "layer": "Sea", "output": s(&m1)}));
+    let list = mcp_op(&d, "list_links", serde_json::json!({"file": s(&m1)}));
+    let l = list["links"].as_array().unwrap().iter().find(|l| l["kind"] == "set_ocg_state").unwrap_or_else(|| panic!("no layer switch in {list}"));
+    let m_id = l["id"].as_str().unwrap().to_string();
+    assert_eq!(l["kind"], "set_ocg_state", "{l}");
+    assert_eq!(ocg_steps(l), vec![("on".into(), vec!["Fog".into()]), ("toggle".into(), vec!["Sea".into()])], "{l}");
+    assert_eq!(l["preserve_rb"], false, "{l}");
+    let m2 = d.join("m2.pdf");
+    mcp_op(&d, "edit_link", serde_json::json!({"file": s(&m1), "id": m_id, "rect": [80.0, 30.0, 230.0, 50.0], "output": s(&m2)}));
+    let list = mcp_op(&d, "list_links", serde_json::json!({"file": s(&m2)}));
+    let l = list["links"].as_array().unwrap().iter().find(|l| l["id"] == m_id.as_str()).unwrap();
+    assert_eq!(l["kind"], "set_ocg_state", "a box edit keeps the switch: {l}");
+    assert_eq!(l["rect"], serde_json::json!([80.0, 30.0, 230.0, 50.0]), "{l}");
+    let m3 = d.join("m3.pdf");
+    mcp_op(&d, "edit_link", serde_json::json!({"file": s(&m2), "id": m_id, "layer_on": ["Sea"], "layer_off": ["Fog"], "preserve_rb": true, "output": s(&m3)}));
+    let list = mcp_op(&d, "list_links", serde_json::json!({"file": s(&m3)}));
+    let l = list["links"].as_array().unwrap().iter().find(|l| l["id"] == m_id.as_str()).unwrap();
+    assert_eq!(ocg_steps(l), vec![("on".into(), vec!["Sea".into()]), ("off".into(), vec!["Fog".into()])], "{l}");
+    assert_eq!(l["preserve_rb"], true, "{l}");
+}
+
