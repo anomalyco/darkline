@@ -11,7 +11,8 @@ mobile_sum() {
     for f in crates/i18n/locales/*.ftl; do
       echo "== $f"
       # A message from its id to the next entry; the comment lines just above it go with it.
-      awk -v ids="$ids" 'BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) app[a[i]] = 1 }
+      # Through the environment: macOS's awk refuses a -v value with newlines in it.
+      IDS="$ids" awk 'BEGIN { n = split(ENVIRON["IDS"], a, "\n"); for (i = 1; i <= n; i++) app[a[i]] = 1 }
         /^#/ { buf = buf $0 "\n"; next } /^$/ { buf = ""; next }
         /^[a-zA-Z]/ { on = ($1 in app); if (on) printf "%s%s\n", buf, $0; buf = ""; next }
         on { print }' "$f"
