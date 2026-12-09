@@ -655,11 +655,20 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             self.focus()
             then?()
         }, then: { [weak self] c in
-            guard let self else { return }
+            // Not presenting any more (dismissPresentation): its document closed while it got ready.
+            guard let self, self.presenting else { return }
             self.presenting = false
             guard self.view.window != nil, self.presentedViewController == nil else { return }
             self.present(c, animated: false)
         })
+    }
+
+    /// The presentation ended at once, without landing anywhere: its document is closing.
+    func dismissPresentation() {
+        presenting = false
+        guard let p = presentedViewController as? PresentationController else { return }
+        p.end()
+        dismiss(animated: false)
     }
 
     /// The page read: the one at the line under the top bar, or the next once less than half of it

@@ -2,6 +2,7 @@ package reader.app
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import java.io.File
@@ -15,6 +16,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import kotlin.concurrent.thread
@@ -26,6 +30,8 @@ class ReaderActivity : ComponentActivity() {
     private val model: ReaderModel by viewModels()
     private var drawn = false
     private val keys = Keys()
+    // No Home below in this task: Back goes there instead of to the app that opened the document.
+    private var needsHome by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The core's library loads beside the window's first frame and the file's opening.
@@ -40,6 +46,7 @@ class ReaderActivity : ComponentActivity() {
         }
         model.open(uris.first())
         model.queue(uris.drop(1))
+        needsHome = computeNeedsHome()
         // Settings ▸ Keep the screen on: read beside the opening, the flag set once it's known.
         thread(name = "keep screen on") {
             if (Prefs.prefs(this, Prefs.READER).getBoolean(Prefs.KEEP_ON, false)) runOnUiThread { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
@@ -48,7 +55,8 @@ class ReaderActivity : ComponentActivity() {
             ReaderTheme {
                 ReaderScreen(
                     model = model,
-                    onBack = ::finish,
+                    onBack = ::leaveToHome,
+                    interceptBack = needsHome,
                     onSharp = ::fullyDrawn,
                     onUri = ::openLink,
                     onOpen = { open(it) },
@@ -72,6 +80,27 @@ class ReaderActivity : ComponentActivity() {
         setIntent(intent)
         model.switchTo(uris.first())
         model.queue(uris.drop(1))
+        needsHome = computeNeedsHome()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        needsHome = computeNeedsHome()
+    }
+
+    private fun homeIntent(): Intent = Intent.makeMainActivity(ComponentName(this, HomeActivity::class.java))
+
+    /** Opened by another app: this reader roots its own task, or sits in the other app's. */
+    private fun computeNeedsHome(): Boolean = isTaskRoot || shouldUpRecreateTask(homeIntent())
+
+    /**
+     * Back to Home. With Home below, finishing keeps its scroll, tab and search. Else Home starts as the
+     * root of the app's own task (a launcher's: Recents and the icon resume Home, not a reader left behind),
+     * and the reader leaves the task it was in, the other app's left as it was.
+     */
+    private fun leaveToHome() {
+        if (computeNeedsHome()) startActivity(homeIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        finish()
     }
 
     /** The PDFs an intent hands over (VIEW's data, SEND's stream, SEND_MULTIPLE's streams or clip data) that may be opened. */
@@ -129,8 +158,10 @@ class ReaderActivity : ComponentActivity() {
     private fun open(uri: Uri) {
         // Picked here: kept across restarts, so the recent list can open it again (as Home's picks are).
         keepAccess(contentResolver, uri)
-        startActivity(Intent(this, ReaderActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        finish()
+        // Read in this reader: starting another (singleTop, it'd be this one again) and finishing closed it.
+        // The same file chosen again reads again.
+        setIntent(Intent(this, ReaderActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        model.reopen(uri)
     }
 
     /**

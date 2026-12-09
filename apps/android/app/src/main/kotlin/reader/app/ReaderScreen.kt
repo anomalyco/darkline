@@ -221,10 +221,13 @@ private fun barHeight(): Dp {
 }
 
 @Composable
-fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys) {
+fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, interceptBack: Boolean = false) {
     val state by model.state.collectAsStateWithLifecycle()
     val t = LocalTokens.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
+    // Opened by another app, system Back goes to Home too. Declared before the reading's, which take Back first;
+    // off otherwise, so Back to Home below keeps the system's predictive animation.
+    BackHandler(enabled = interceptBack) { onBack() }
     CompositionLocalProvider(LocalBar provides barHeight(), LocalBarRow provides barRow()) {
         // The pages draw their own surround (each pixel once); the other states sit on it.
         // Behind the password prompt the theme's surface (the grey around pages is for pages).

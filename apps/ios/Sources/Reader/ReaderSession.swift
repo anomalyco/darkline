@@ -559,6 +559,8 @@ final class ReaderSession: Hashable, Identifiable {
     }
 
     func close() {
+        // Its presentation goes with it, not left over the document that replaces it.
+        surface?.dismissPresentation()
         if Self.open(entry) === self { Self.live.removeObject(forKey: entry as NSUUID) }
         // What plays stops, its player, stream and files gone, before the document's access ends.
         media.teardown()

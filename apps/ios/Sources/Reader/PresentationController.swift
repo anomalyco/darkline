@@ -665,6 +665,16 @@ final class PresentationController: UIViewController {
 
     // MARK: Leaving
 
+    /// Its work stopped at once, landing nowhere: the document is closing (the reader dismisses it).
+    func end() {
+        guard !leaving else { return }
+        leaving = true
+        stopLink()
+        stopAuto()
+        for r in renders.values { r.cancel.cancel() }
+        renders = [:]
+    }
+
     /// Back to the reader at the page reached, with a short fade; the bitmaps let go. `then`: what
     /// the reader does once it's back.
     private func exit(then: (@MainActor () -> Void)? = nil) {

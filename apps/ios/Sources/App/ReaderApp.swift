@@ -91,7 +91,7 @@ struct WindowRoot: View {
         .fullScreenCover(item: $window.scan) { ScanScreen(model: $0) }
         .alert(Strings.scanWriteFailed, isPresented: $window.scanFailed) { Button(Strings.ok) {} }
         // Files, the share sheet's "Open in", and other apps hand documents over here.
-        .onOpenURL { window.open(url: $0, animated: false) }
+        .onOpenURL { window.openExternal(url: $0) }
         // The pages fill the window, under its bars too.
         .onGeometryChange(for: CGSize.self) { g in
             CGSize(width: g.size.width + g.safeAreaInsets.leading + g.safeAreaInsets.trailing, height: g.size.height + g.safeAreaInsets.top + g.safeAreaInsets.bottom)
@@ -103,10 +103,10 @@ struct WindowRoot: View {
         .onAppear {
             guard !started else { return }
             started = true
-            // A document asked for at launch wins over the one the window had.
+            // A document asked for at launch (or handed over before this) wins over the one the window had.
             if let url = library.takeLaunchDocument() {
                 window.open(url: url, page: 0, animated: false)
-            } else if let ref {
+            } else if !window.openedExternal, let ref {
                 window.open(entry: ref.entry, animated: false)
             }
             #if DEBUG

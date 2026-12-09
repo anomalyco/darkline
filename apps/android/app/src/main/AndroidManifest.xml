@@ -100,6 +100,7 @@
              panned. -->
         <activity
             android:name=".ReaderActivity"
+            android:parentActivityName=".HomeActivity"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"

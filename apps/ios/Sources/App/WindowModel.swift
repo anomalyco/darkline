@@ -74,6 +74,8 @@ final class WindowModel {
 
     @ObservationIgnored private var opens = 0
     @ObservationIgnored private var pendingOpen: Int?
+    /// A document was handed over by another app: the scene's own document doesn't replace it.
+    @ObservationIgnored private(set) var openedExternal = false
 
     init(library: Library) {
         self.library = library
@@ -95,6 +97,15 @@ final class WindowModel {
         let a = Attempt(url: url, name: url.deletingPathExtension().lastPathComponent, page: page, offset: offset, animated: animated,
                         scoped: url.startAccessingSecurityScopedResource(), started: .now)
         attempt(a, password: nil)
+    }
+
+    /// A document handed over (Files, "Open in", another app): it shows at once, the scanner closed
+    /// (its pages kept for Resume) so it never opens behind the scanner's cover.
+    func openExternal(url: URL) {
+        openedExternal = true
+        pendingInsert = nil
+        scan?.close()
+        open(url: url, animated: false)
     }
 
     /// Opens the file a document link names (`remote`), chosen in the picker, straight at the
@@ -119,6 +130,9 @@ final class WindowModel {
     }
 
     func cancel(_ p: PasswordPrompt) {
+        opens += 1
+        pendingOpen = nil
+        opening = nil
         p.password = ""
         if p.attempt.scoped { p.attempt.url.stopAccessingSecurityScopedResource() }
         prompt = nil
@@ -167,9 +181,19 @@ final class WindowModel {
             pendingOpen = nil
             opening = nil
         }
+        // Superseded by a later open (a document handed over while this one opened): dropped, not shown over it.
+        guard token == opens else {
+            if case let .success((_, store, _, _)) = result { store.shutdown() }
+            if password == nil {
+                if a.scoped { a.url.stopAccessingSecurityScopedResource() }
+            } else if let p = prompt, p.attempt.id == a.id {
+                p.trying = false
+            }
+            return
+        }
         switch result {
         case let .success((doc, store, start, offset)):
-            prompt = nil
+            clearPrompt(keeping: a)
             let id = library.remember(url: a.url, name: a.name, pages: doc.pageCount, page: start)
             library.shown(id, locked: password != nil, document: doc, scale: displayScale)
             let scoped = a.scoped, url = a.url
@@ -198,15 +222,16 @@ final class WindowModel {
                 p.insert(s)
             }
         case let .failure(error as FfiError) where error.wantsPassword:
-            if let p = prompt, p.attempt.url == a.url {
+            if let p = prompt, p.attempt.id == a.id {
                 p.trying = false
                 p.problem = Strings.passwordWrong
             } else {
+                clearPrompt(keeping: a)
                 prompt = PasswordPrompt(attempt: a)
             }
         case let .failure(error):
             if a.scoped { a.url.stopAccessingSecurityScopedResource() }
-            prompt = nil
+            clearPrompt(keeping: a)
             failure = Self.failure(error, a, entry: library.entryID(a.name))
             DebugLog.write("open failed: \(error)")
             if let p = pendingInsert {
@@ -214,6 +239,12 @@ final class WindowModel {
                 p.failed(false)
             }
         }
+    }
+
+    /// The password prompt goes, and its file's access with it, unless it was asking for `a` (which keeps it).
+    private func clearPrompt(keeping a: Attempt) {
+        if let p = prompt, p.attempt.id != a.id, p.attempt.scoped { p.attempt.url.stopAccessingSecurityScopedResource() }
+        prompt = nil
     }
 }
 
@@ -404,6 +435,7 @@ enum ScreenOn {
 
 /// A document being opened.
 struct Attempt {
+    let id = UUID()
     let url: URL
     let name: String
     let page: Int?
