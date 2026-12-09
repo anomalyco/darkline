@@ -4,12 +4,9 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.ColorFilter
 import android.graphics.Paint
-import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
-import android.graphics.drawable.Drawable
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -22,6 +19,9 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -47,16 +47,17 @@ uniform mat4 uProjection;
 uniform mat4 uModel;
 uniform vec3 uEye;
 uniform vec4 uMode;
+out vec3 vWorld;
 out vec3 vRel;
 out vec3 vNormal;
 out vec2 vUv;
 out vec4 vColor;
 void main() {
-    vec4 scene = uModel * vec4(aPos, 1.0);
-    // Camera-relative, as the desktop renderer's model matrices are: the lights and the /SA
-    // planes arrive in that space.
-    vRel = scene.xyz - uEye;
-    vec4 clip = uProjection * (uView * scene);
+    vec4 world = uModel * vec4(aPos, 1.0);
+    // Model matrices and /SA clip planes are in scene space; uView carries the camera translation.
+    vWorld = world.xyz;
+    vRel = world.xyz - uEye;
+    vec4 clip = uProjection * (uView * world);
     // Outlines sit on the faces they trace; the w multiply applies the bias after the divide.
     clip.z -= uMode.z * clip.w;
     // The core's projection is 0..1 in depth (WebGPU's convention); GL wants -1..1.
@@ -81,6 +82,7 @@ uniform vec4 uParams;
 uniform vec4 uPlanes[2];
 uniform vec4 uLightDir[4];
 uniform vec4 uLightColor[4];
+in vec3 vWorld;
 in vec3 vRel;
 in vec3 vNormal;
 in vec2 vUv;
@@ -101,7 +103,7 @@ vec3 toSrgb(vec3 c) {
     return mix(l * 12.92, hi, step(vec3(0.0031308), l));
 }
 
-// Inside the kept side of every /SA half-space? The planes are camera-relative.
+// Inside the kept side of every /SA half-space? The planes arrive in scene space.
 bool cut(vec3 p) {
     for (int i = 0; i < 2; i++) {
         if (float(i) >= uParams.y) break;
@@ -131,7 +133,7 @@ vec3 shade(vec3 n, vec3 view, vec3 albedo, vec3 specular, float shininess) {
 void main() {
     // Sampled before any discard so the sample stays in uniform control flow.
     vec4 texel = texture(uTexture, vUv);
-    if (cut(vRel)) discard;
+    if (cut(vWorld)) discard;
     vec3 albedo = toLinear(uDiffuse.rgb) * toLinear(vColor.rgb) * toLinear(texel.rgb);
     float alpha = uDiffuse.a * vColor.a * texel.a;
     if (uParams.z > 0.0) alpha = uParams.z;
@@ -161,6 +163,7 @@ uniform vec4 uParams;
 uniform vec4 uPlanes[2];
 uniform vec4 uLightDir[4];
 uniform vec4 uLightColor[4];
+in vec3 vWorld;
 in vec3 vRel;
 in vec3 vNormal;
 in vec2 vUv;
@@ -206,7 +209,7 @@ vec3 shade(vec3 n, vec3 view, vec3 albedo, vec3 specular, float shininess) {
 }
 
 void main() {
-    if (cut(vRel)) discard;
+    if (cut(vWorld)) discard;
     vec3 albedo = uAux.rgb;
     float alpha = uAux.a;
     if (uMode.y > 0.5) {
@@ -225,13 +228,17 @@ void main() {
 """
 
 /**
- * A 3D annotation's viewport: a TextureView whose own GL thread draws the decoded scene with
- * OpenGL ES 3.0, one frame per [requestRender] and none while nobody touches it.
+ * A 3D annotation's viewport: a FrameLayout holding a child TextureView whose own GL thread draws
+ * the decoded scene with OpenGL ES 3.0, one frame per [requestRender] and none while nobody
+ * touches it, plus a sibling View that takes over when the software fallback draws.
  *
  * TextureView, not SurfaceView: the page view and Compose draw over the pages in one window, and
  * a SurfaceView punches its own layer through them (it lags a pinch that transforms the page, is
  * missing from a Bitmap capture, and sits unreliably inside a Dialog). TextureView composites in
  * order and can be transformed with the page at the cost of one extra GPU copy of this region.
+ *
+ * The fallback is a sibling View, never the TextureView's background: TextureView forbids
+ * setBackground* on Android API 24+ and throws UnsupportedOperationException (AND-01).
  *
  * Lifetimes, so nothing outlives its context:
  * - the GL thread and its EGL display/context start with [attach] (the first activation) and end
@@ -242,7 +249,7 @@ void main() {
  *   [detach] (the view never closes it).
  *
  * If EGL 3.0 can't be had (an old driver, a lost context) the viewport falls back to the core's
- * software rasteriser into a Bitmap drawn behind the view, and says so through [onReady] and
+ * software rasteriser into a Bitmap drawn by the sibling View, and says so through [onReady] and
  * [software]; [onSoftwareFrame] hands the same frame to a host that wants to place it itself.
  *
  * Threading: [attach], [detach], [release] and the surface callbacks run on the main thread;
@@ -250,15 +257,19 @@ void main() {
  * A gesture mutates the scene (scene.orbit) and calls [requestRender]: the camera is read on the
  * GL thread, so no GL state is shared with the UI.
  */
-class Gl3DViewportView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
+class Gl3DViewportView(context: Context) : FrameLayout(context) {
     private val main = Handler(Looper.getMainLooper())
     private val pending = AtomicBoolean(false)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val softwareDrawable = SoftwareDrawable()
 
-    /** The frame's software fallback, when the GPU couldn't draw (otherwise null). */
-    @Volatile
-    private var softwareFrame: Bitmap? = null
+    /**
+     * The EGL target. Never set a background or foreground drawable on it: TextureView forbids
+     * setBackground* on Android API 24+ and throws UnsupportedOperationException (AND-01).
+     */
+    private val texture = TextureView(context)
+
+    /** The software fallback, a sibling View over [texture] (GONE while GLES draws). */
+    private val fallback = SoftwareLayer(context)
 
     /** The GL thread accepts work and owns the surface (null between [detach] and the next [attach]). */
     @Volatile
@@ -271,6 +282,7 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
     private var surfaceW = 0
     private var surfaceH = 0
     private var released = false
+    @Volatile
     private var generation = 0
     private var readyDelivered = false
 
@@ -293,9 +305,55 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
     private var softwareBitmap: Bitmap? = null
 
     init {
-        surfaceTextureListener = this
-        // Behind the surface: the software fallback, and the background under a transparent model.
-        background = softwareDrawable
+        // The Compose gesture overlay in Model3DViewer.kt owns every touch; no child consumes one.
+        isClickable = false
+        isFocusable = false
+        texture.isClickable = false
+        texture.isFocusable = false
+        fallback.isClickable = false
+        fallback.isFocusable = false
+        addView(texture, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(fallback, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        fallback.visibility = GONE
+        texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                surface = st
+                surfaceW = width
+                surfaceH = height
+                st.setDefaultBufferSize(width, height)
+                if (attached != null) ensureThread().post { setSurface(st, width, height) }
+            }
+
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                if (st !== surface) return
+                surfaceW = width
+                surfaceH = height
+                handler?.post { setSurface(st, width, height) }
+            }
+
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                if (st === surface) {
+                    surface = null
+                    surfaceW = 0
+                    surfaceH = 0
+                }
+                // The EGLSurface goes first, on the GL thread; the SurfaceTexture is then released
+                // from there (returning false keeps the window from freeing it first). A thread
+                // that already quit has destroyed its EGLSurface in its teardown, so the window
+                // may free it at once.
+                val h = handler
+                if (h != null && h.post {
+                        gpu?.dropSurface(st)
+                        main.post { runCatching { st.release() } }
+                    }
+                ) {
+                    return false
+                }
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
     }
 
     // ---- What the host drives ----
@@ -326,19 +384,26 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
     fun detach() {
         attached = null
         generation++
+        software = false
+        fallback.frame = null
+        fallback.visibility = GONE
+        texture.visibility = VISIBLE
+        fallback.invalidate()
         val h = handler ?: return
         handler = null
-        software = false
-        softwareFrame = null
-        softwareDrawable.frame = null
-        invalidate()
         // Waited for, not posted: the EGLSurface must be gone before the window may release the
         // SurfaceTexture (a few milliseconds of GL deletion; 500 ms is a stuck driver's cap).
         val done = CountDownLatch(1)
         h.post {
             gpu?.close()
             gpu = null
-            softwareBitmap?.let { bmp -> softwareBitmap = null; main.post { bmp.recycle() } }
+            softwareBitmap?.let { bmp ->
+                softwareBitmap = null
+                main.post {
+                    if (fallback.frame === bmp) fallback.frame = null
+                    bmp.recycle()
+                }
+            }
             done.countDown()
             Looper.myLooper()?.quitSafely()
         }
@@ -377,45 +442,6 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
         if (!h.post { frame() }) pending.set(false)
     }
 
-    // ---- The surface ----
-
-    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-        surface = st
-        surfaceW = width
-        surfaceH = height
-        st.setDefaultBufferSize(width, height)
-        if (attached != null) ensureThread().post { setSurface(st, width, height) }
-    }
-
-    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-        if (st !== surface) return
-        surfaceW = width
-        surfaceH = height
-        handler?.post { setSurface(st, width, height) }
-    }
-
-    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-        if (st === surface) {
-            surface = null
-            surfaceW = 0
-            surfaceH = 0
-        }
-        // The EGLSurface goes first, on the GL thread; the SurfaceTexture is then released from
-        // there (returning false keeps the window from freeing it first). A thread that already
-        // quit has destroyed its EGLSurface in its teardown, so the window may free it at once.
-        val h = handler
-        if (h != null && h.post {
-                gpu?.dropSurface(st)
-                main.post { runCatching { st.release() } }
-            }
-        ) {
-            return false
-        }
-        return true
-    }
-
-    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-
     override fun onDetachedFromWindow() {
         release()
         super.onDetachedFromWindow()
@@ -439,18 +465,21 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
         if (generation != this.generation) return
         gpu?.close()
         software = false
-        softwareFrame = null
+        main.post {
+            if (!released && generation == this.generation) {
+                fallback.frame = null
+                fallback.visibility = GONE
+                texture.visibility = VISIBLE
+            }
+        }
         val g = Gpu(scene, generation)
         gpu = g
         g.surfaceTexture = st
         g.width = width
         g.height = height
-        try {
-            g.upload()
-        } catch (t: Throwable) {
-            Log.i(TAG, "3D scene upload failed: " + t.message)
-            g.fail("the scene couldn't be uploaded")
-        }
+        // Geometry buffers are uploaded inside prepare() once an EGL context is current: calling
+        // glGenBuffers/glBufferData before ensureContext() leaves buffer names 0 and SIGSEGVs in
+        // glDrawElements.
     }
 
     private fun setSurface(st: SurfaceTexture, width: Int, height: Int) {
@@ -470,28 +499,26 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
     }
 
     private fun showSoftware(bmp: Bitmap) {
-        softwareFrame = bmp
-        softwareDrawable.frame = bmp
-        invalidate()
+        fallback.frame = bmp
+        fallback.invalidate()
+        if (fallback.visibility != VISIBLE) fallback.visibility = VISIBLE
+        // INVISIBLE, not GONE: the TextureView keeps its SurfaceTexture, so a resize or rotation
+        // still delivers onSurfaceTextureSizeChanged and teardown order is unchanged.
+        texture.visibility = INVISIBLE
         onSoftwareFrame?.invoke(bmp)
     }
 
-    /** Behind the view: the software frame, scaled into the viewport. */
-    private inner class SoftwareDrawable : Drawable() {
+    /** Sibling layer shown in place of [texture] when the software fallback draws. */
+    private inner class SoftwareLayer(context: Context) : View(context) {
         var frame: Bitmap? = null
+        private val dst = Rect()
 
-        override fun draw(canvas: Canvas) {
+        override fun onDraw(canvas: Canvas) {
             val b = frame ?: return
             if (b.isRecycled) return
-            canvas.drawBitmap(b, null, Rect(bounds), paint)
+            dst.set(0, 0, width, height)
+            canvas.drawBitmap(b, null, dst, paint)
         }
-
-        override fun setAlpha(alpha: Int) {}
-
-        override fun setColorFilter(colorFilter: ColorFilter?) {}
-
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int = PixelFormat.OPAQUE
     }
 
     /**
@@ -508,9 +535,8 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
         private var context: EGLContext = EGL14.EGL_NO_CONTEXT
         private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
 
-        private var depthBuffer = 0
-        private var depthW = -1
-        private var depthH = -1
+        private var viewportW = -1
+        private var viewportH = -1
         private var resizeW = -1
         private var resizeH = -1
         private var swapFailures = 0
@@ -777,6 +803,7 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
         private fun uploadBuffer(target: Int, data: Buffer): Int {
             val ids = IntArray(1)
             GLES30.glGenBuffers(1, ids, 0)
+            check(ids[0] != 0) { "glGenBuffers returned 0 (no current GL context)" }
             GLES30.glBindBuffer(target, ids[0])
             data.position(0)
             GLES30.glBufferData(target, data.remaining(), data, GLES30.GL_STATIC_DRAW)
@@ -797,21 +824,28 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
             if (display == EGL14.EGL_NO_DISPLAY) return false
             val version = IntArray(2)
             if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
-            val attrs = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-                EGL14.EGL_RED_SIZE, 8,
-                EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_ALPHA_SIZE, 8,
-                // Depth is ours: the TextureView's default framebuffer has none.
-                EGL14.EGL_DEPTH_SIZE, 0,
-                EGL14.EGL_NONE,
-            )
+            // Default framebuffer FBO 0 cannot take glFramebufferRenderbuffer attachments in GLES
+            // 3.0, so request depth directly from the EGL config (24-bit, falling back to 16-bit).
             val configs = arrayOfNulls<EGLConfig>(1)
             val count = IntArray(1)
-            if (!EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, count, 0) || count[0] == 0) return false
-            config = configs[0] ?: return false
+            var chosen: EGLConfig? = null
+            for (depthBits in intArrayOf(24, 16)) {
+                val attrs = intArrayOf(
+                    EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_DEPTH_SIZE, depthBits,
+                    EGL14.EGL_NONE,
+                )
+                if (EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, count, 0) && count[0] > 0) {
+                    chosen = configs[0]
+                    break
+                }
+            }
+            config = chosen ?: return false
             val contextAttrs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
             context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, contextAttrs, 0)
             return context != EGL14.EGL_NO_CONTEXT
@@ -828,9 +862,8 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
             surfaceTexture = st
             if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) return false
             EGL14.eglSwapInterval(display, 1)
-            // A new surface starts with no depth attachment of ours.
-            depthW = -1
-            depthH = -1
+            viewportW = -1
+            viewportH = -1
             return true
         }
 
@@ -865,7 +898,8 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
                 EGL14.eglTerminate(display)
                 display = EGL14.EGL_NO_DISPLAY
             }
-            depthBuffer = 0
+            viewportW = -1
+            viewportH = -1
             prepared = false
         }
 
@@ -882,15 +916,20 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
             if (lineProgram != 0) GLES30.glDeleteProgram(lineProgram)
             if (sceneVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(sceneVao), 0)
             if (boxVao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(boxVao), 0)
-            if (depthBuffer != 0) GLES30.glDeleteRenderbuffers(1, intArrayOf(depthBuffer), 0)
             vertices = 0; triangles = 0; edgeBuffer = 0; creaseBuffer = 0; lineBuffer = 0; pointBuffer = 0
             boxVertices = 0; boxEdges = 0; boxFaces = 0; whiteTexture = 0
-            surfaceProgram = 0; lineProgram = 0; sceneVao = 0; boxVao = 0; depthBuffer = 0
+            surfaceProgram = 0; lineProgram = 0; sceneVao = 0; boxVao = 0
         }
 
         // ---- programs and buffers ----
 
         private fun prepare(): Boolean {
+            try {
+                upload()
+            } catch (t: Throwable) {
+                Log.i(TAG, "3D scene upload failed: " + t.message)
+                return false
+            }
             surfaceProgram = link(VERTEX_SHADER, SURFACE_SHADER)
             lineProgram = link(VERTEX_SHADER, LINE_SHADER)
             if (surfaceProgram == 0 || lineProgram == 0) return false
@@ -1011,10 +1050,7 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
                 fail("shaders")
                 return
             }
-            if (!ensureDepth()) {
-                fail("depth buffer")
-                return
-            }
+            ensureViewport()
             val s = scene
             if (resizeW != width || resizeH != height) {
                 s.resize(width, height)
@@ -1039,27 +1075,13 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
             }
         }
 
-        /**
-         * FBO 0 has no depth of its own, so a depth renderbuffer is attached to it (TextureView's
-         * surface has no depth buffer). No MSAA: 4x at a megapixel costs more than these models'
-         * silhouette shows, and the software fallback is the answer to a driver that struggles.
-         */
-        private fun ensureDepth(): Boolean {
-            if (depthBuffer != 0 && depthW == width && depthH == height) return true
+        /** Updates GL viewport on surface creation or resize. */
+        private fun ensureViewport() {
+            if (viewportW == width && viewportH == height) return
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            if (depthBuffer == 0) {
-                val ids = IntArray(1)
-                GLES30.glGenRenderbuffers(1, ids, 0)
-                depthBuffer = ids[0]
-            }
-            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, depthBuffer)
-            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT24, width, height)
-            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, depthBuffer)
-            if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) return false
             GLES30.glViewport(0, 0, width, height)
-            depthW = width
-            depthH = height
-            return true
+            viewportW = width
+            viewportH = height
         }
 
         private fun buildCommands() {
@@ -1090,9 +1112,6 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
                 val dx = w[12] - eye[0]
                 val dy = w[13] - eye[1]
                 val dz = w[14] - eye[2]
-                models[at + 12] = dx
-                models[at + 13] = dy
-                models[at + 14] = dz
                 batchDepth[i] = dx * fx + dy * fy + dz * fz
                 batchOpacity[i] = opacity
                 val d = batchDepth[i].coerceIn(-1e9f, 1e9f)
@@ -1428,12 +1447,17 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
                 bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                 bmp.setHasAlpha(false)
                 softwareBitmap = bmp
-                if (old != null) main.post { old.recycle() }
+                if (old != null) main.post {
+                    if (fallback.frame === old) fallback.frame = null
+                    old.recycle()
+                }
             }
             if (!s.renderSoftware(bmp, null)) return
             val frameBitmap = bmp
             main.post {
-                if (!released && handler != null) showSoftware(frameBitmap)
+                if (!released && handler != null && this@Gl3DViewportView.generation == this@Gpu.generation) {
+                    showSoftware(frameBitmap)
+                }
             }
             if (!readySent) {
                 readySent = true
@@ -1450,7 +1474,10 @@ class Gl3DViewportView(context: Context) : TextureView(context), TextureView.Sur
             releaseEgl()
             val bmp = softwareBitmap
             softwareBitmap = null
-            if (bmp != null) main.post { bmp.recycle() }
+            if (bmp != null) main.post {
+                if (fallback.frame === bmp) fallback.frame = null
+                bmp.recycle()
+            }
         }
 
         private fun nodesAt(index: Int): Node3DInfo = scene.nodes[index]
