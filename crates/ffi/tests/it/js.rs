@@ -163,6 +163,28 @@ unsafe fn field(e: *const ReaderEdit, name: &str) -> (String, u32) {
     found.unwrap_or_else(|| panic!("no field {name}"))
 }
 
+/// Page 0 at 1x, as RGBX pixels (612x792).
+unsafe fn page0(d: *const ReaderDocument) -> Vec<u8> {
+    let (w, h) = (612u32, 792u32);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    assert_eq!(unsafe { reader_render(d, 0, 1.0, 0, 0, w, h, px.as_mut_ptr(), (w * 4) as usize, px.len(), ptr::null(), READER_RENDER_RGBX, ptr::null_mut()) }, ReaderStatus::Ok);
+    px
+}
+
+/// How many pixels inside `rect` ([x0 y0 x1 y1], page space) differ between two page renders.
+fn differing(a: &[u8], b: &[u8], rect: [f32; 4]) -> usize {
+    let mut n = 0;
+    for y in rect[1] as usize..rect[3] as usize {
+        for x in rect[0] as usize..rect[2] as usize {
+            let at = (y * 612 + x) * 4;
+            if a[at..at + 4] != b[at..at + 4] {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 fn complete(v: &Value) -> bool {
     v["complete"].as_bool().unwrap_or(false)
 }
@@ -458,6 +480,17 @@ fn timer_ticks_update_fields_without_creating_undo_steps() {
             assert_eq!(reader_edit_state(e, &mut st), ReaderStatus::Ok);
             assert_eq!(st.can_undo, 0, "timer tick {expected} must not push an undo step");
         }
+
+        // The ticks are drawn before any user edit: the document as edited draws the value the
+        // timer wrote (3) in the clock's box, where the document opened draws 0, and nothing else
+        // on the page moved.
+        let mut shown = ptr::null_mut();
+        assert_eq!(reader_edit_document(e, &mut shown), ReaderStatus::Ok);
+        let (opened, edited) = (page0(d), page0(shown));
+        let clock = [20.0, 72.0, 120.0, 92.0];
+        assert!(differing(&opened, &edited, clock) > 20, "the timer's write must be drawn without a recorded edit");
+        assert_eq!(differing(&opened, &edited, [20.0, 102.0, 220.0, 122.0]), 0, "only the field the timer wrote changed");
+        reader_close(shown);
 
         // One user edit, followed by more timer ticks, must still undo in a single step and keep redo intact.
         let typed = fire(e, r#"{"schema":"reader.js_event/1","kind":"keystroke","name":"note","value":"hi","commit":true}"#, None);

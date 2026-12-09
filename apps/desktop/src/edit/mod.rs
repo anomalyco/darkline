@@ -543,7 +543,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
     let Some(tab) = s.tabs.get_mut(i) else { return };
     let Some(ed) = tab.edit.editor.as_mut() else { return };
     let t0 = rune::time::now();
-    let doc = if ed.doc.history().is_empty() && ed.doc.source_count() == 1 {
+    let doc = if !ed.doc.has_overlay() {
         Ok(ed.base.clone())
     } else {
         ed.doc.overlay().and_then(|o| ed.base.with_overlay(o))

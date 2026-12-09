@@ -69,6 +69,9 @@ pub struct EditDoc {
     pub(crate) st: State,
     /// Counts changes to the history (apply, undo, redo), so a journal knows when to write.
     rev: u64,
+    /// A change was applied without a history entry (a script's timer tick), so the overlay is
+    /// not empty even though the history is: what previews draw over the source.
+    unrecorded: bool,
     /// The document's fonts by face, for text edits (shared by its copies: `crate::edit::faces`).
     pub(crate) faces: Arc<std::sync::Mutex<crate::edit::faces::Index>>,
 }
@@ -199,14 +202,14 @@ enum Prepared<'a> {
 
 impl EditDoc {
     pub fn open(source: Arc<Source>) -> EditDoc {
-        let mut d = EditDoc { sources: vec![source], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, faces: Default::default() };
+        let mut d = EditDoc { sources: vec![source], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, unrecorded: false, faces: Default::default() };
         d.st = d.fresh_state();
         d
     }
 
     /// A document with no source (built from new objects only).
     pub fn blank() -> EditDoc {
-        EditDoc { sources: vec![], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, faces: Default::default() }
+        EditDoc { sources: vec![], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, unrecorded: false, faces: Default::default() }
     }
 
     fn fresh_state(&self) -> State {
@@ -309,6 +312,7 @@ impl EditDoc {
         match op.apply(self) {
             Ok(r) => {
                 self.rev += 1;
+                self.unrecorded = true;
                 Ok(r)
             }
             Err(e) => {
@@ -320,6 +324,12 @@ impl EditDoc {
 
     pub fn can_undo(&self) -> bool {
         !self.history.is_empty()
+    }
+
+    /// Whether showing the document needs its overlay: recorded operations, an unrecorded write
+    /// (a timer tick's), or pages from another document.
+    pub fn has_overlay(&self) -> bool {
+        !self.history.is_empty() || self.unrecorded || self.sources.len() > 1
     }
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
@@ -339,6 +349,7 @@ impl EditDoc {
             next_mark: 0,
             st,
             rev: 0,
+            unrecorded: false,
             faces: self.faces.clone(),
         };
         for op in ops {
@@ -359,6 +370,8 @@ impl EditDoc {
         }
         self.st = st;
         self.rev += 1;
+        // The state was replayed from the history: the unrecorded writes are gone.
+        self.unrecorded = false;
         Ok(())
     }
 
@@ -375,6 +388,8 @@ impl EditDoc {
         self.redo.extend(taken);
         self.st = st;
         self.rev += 1;
+        // The state was replayed from the history: the unrecorded writes are gone.
+        self.unrecorded = false;
         Ok(())
     }
 

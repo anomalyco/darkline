@@ -642,7 +642,7 @@ impl Session {
         {
             return Ok(d.clone());
         }
-        let d = if self.doc.history().is_empty() { self.base.clone() } else { self.base.with_overlay(self.doc.overlay()?)? };
+        let d = if !self.doc.has_overlay() { self.base.clone() } else { self.base.with_overlay(self.doc.overlay()?)? };
         self.preview = Some((self.rev, d.clone()));
         Ok(d)
     }

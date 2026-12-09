@@ -136,7 +136,7 @@ pub fn run(s: &mut App, all: bool) {
 /// error.
 fn replace_in(doc: &mut EditDoc, base: &Document, which: &Which, with: &str) -> Result<(usize, Vec<(Refused, usize)>), String> {
     // The document as it reads now (its edits shown).
-    let view = if doc.history().is_empty() && doc.source_count() == 1 { base.clone() } else { doc.overlay().and_then(|o| base.with_overlay(o)).map_err(|e| e.to_string())? };
+    let view = if !doc.has_overlay() { base.clone() } else { doc.overlay().and_then(|o| base.with_overlay(o)).map_err(|e| e.to_string())? };
     let rect64 = |r: &reader_core::Rect| [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64];
     let mut hits = Vec::new();
     match which {
