@@ -51,6 +51,45 @@ struct Appearance: UIViewRepresentable {
     }
 }
 
+/// The reader over Home: the phone's one document, or the iPad's tabs.
+private struct Reader: ViewModifier {
+    @Bindable var window: WindowModel
+
+    func body(content: Content) -> some View {
+        if let tabs = window.tabs {
+            content.navigationDestination(isPresented: Binding(get: { tabs.shown }, set: { tabs.shown = $0 })) { TabbedReader(tabs: tabs, window: window) }
+        } else {
+            // One screen a session: a document opened in its place (a document link's file, a copy
+            // reopened) gets its own pages, and the one it replaces closes.
+            content.navigationDestination(item: $window.session) { ReaderScreen(session: $0).id($0) }
+        }
+    }
+}
+
+/// The window's scene, once the window has one.
+private struct SceneHook: UIViewRepresentable {
+    let found: (UIWindowScene) -> Void
+
+    func makeUIView(context: Context) -> Hook { Hook(found: found) }
+    func updateUIView(_ v: Hook, context: Context) {}
+
+    final class Hook: UIView {
+        let found: (UIWindowScene) -> Void
+
+        init(found: @escaping (UIWindowScene) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let s = window?.windowScene { found(s) }
+        }
+    }
+}
+
 /// What a window has open: a recent document's entry.
 struct DocumentRef: Codable, Hashable {
     var entry: UUID
@@ -66,6 +105,8 @@ struct WindowRoot: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var sizeClass
     @SceneStorage("sidebar") private var sidebarShown = true
+    /// The iPad's tabs, as the core's model saves them.
+    @SceneStorage("tabs") private var savedTabs: Data?
     @AppStorage(Appearance.key) private var appearance = 0
     @AppStorage(ThemeColor.key) private var themeColor: String?
     @Environment(\.scenePhase) private var phase
@@ -80,13 +121,12 @@ struct WindowRoot: View {
     var body: some View {
         NavigationStack {
             HomeView(library: library, pdfs: pdfs, window: window)
-                // One screen a session: a document opened in its place (a document link's file, a
-                // copy reopened) gets its own pages, and the one it replaces closes.
-                .navigationDestination(item: $window.session) { ReaderScreen(session: $0).id($0) }
+                .modifier(Reader(window: window))
                 // A document that can't be opened: in its place, as one that opens would be.
                 .navigationDestination(item: $window.failure) { f in CantOpenView(failure: f) { window.open(url: $0) } }
         }
         .background(Appearance(choice: appearance))
+        .background { if let tabs = window.tabs { SceneHook { tabs.scene = $0 } } }
         .sheet(item: $window.prompt) { PasswordSheet(prompt: $0, window: window) }
         .fullScreenCover(item: $window.scan) { ScanScreen(model: $0) }
         .alert(Strings.scanWriteFailed, isPresented: $window.scanFailed) { Button(Strings.ok) {} }
@@ -103,11 +143,18 @@ struct WindowRoot: View {
         .onAppear {
             guard !started else { return }
             started = true
+            let launch = library.takeLaunchDocuments()
+            if let tabs = window.tabs {
+                tabs.persist = { savedTabs = $0 }
+                // Documents asked for at launch (measuring, the smoke tests) open in tabs of their own.
+                if launch.isEmpty { tabs.restore(savedTabs) }
+            }
             // A document asked for at launch (or handed over before this) wins over the one the window had.
-            if let url = library.takeLaunchDocument() {
-                window.open(url: url, page: 0, animated: false)
+            if !launch.isEmpty {
+                window.open(urls: launch)
             } else if !window.openedExternal, let ref {
-                window.open(entry: ref.entry, animated: false)
+                // The iPad's tabs come back as they were (at Home, kept, when the window was left there).
+                if let tabs = window.tabs, !tabs.isEmpty { tabs.start() } else { window.open(entry: ref.entry, animated: false) }
             }
             #if DEBUG
             // The device checks (no UI test runner there): the scanner, as Scan a document opens it, once
@@ -118,8 +165,12 @@ struct WindowRoot: View {
             #endif
         }
         .onChange(of: window.session?.entry) { _, entry in ref = entry.map { DocumentRef(entry: $0) } }
+        // The iPad's window remembers whether its reader showed (its tabs are saved on their own).
+        .onChange(of: window.tabs?.shown) { _, shown in ref = shown == true ? window.tabs?.activeEntry.map { DocumentRef(entry: $0) } : nil }
         .onChange(of: phase) { _, p in
-            if p == .background { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Perf.memory("window-background") } }
+            guard p == .background else { return }
+            window.tabs?.backgrounded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Perf.memory("window-background") }
         }
         // Outermost, so its sheets and covers have it too.
         .environment(\.themeColor, ThemeColor.from(themeColor))

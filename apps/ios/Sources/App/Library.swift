@@ -33,7 +33,7 @@ final class Library {
     /// them; the next open draws them again).
     private(set) var thumbs: [Entry.ID: UIImage] = [:]
     @ObservationIgnored private var thumbsRead = false
-    @ObservationIgnored private var launchDocument: URL?
+    @ObservationIgnored private var launchDocuments: [URL] = []
     @ObservationIgnored private let io = DispatchQueue(label: "recents", qos: .utility)
     @ObservationIgnored private var saveQueued = false
 
@@ -42,7 +42,7 @@ final class Library {
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.key), let e = try? JSONDecoder().decode([Entry].self, from: data) { entries = e }
-        launchDocument = Self.launchArgument()
+        launchDocuments = Self.launchArguments()
         #if DEBUG
         // The smoke test's sample opens in its pages every time (a killed run can leave it in reading
         // mode).
@@ -112,9 +112,10 @@ final class Library {
         e.opened = .now
         entries.removeAll { $0.id == e.id }
         entries.insert(e, at: 0)
-        // Past the list's length the oldest go, but not one whose document has unsaved edits: its
-        // entry is the only way back to them (its journal's folder is named by it).
-        let past = entries.dropFirst(Self.keep).filter { !Editing.holdsEdits(Editing.journal(for: $0.id.uuidString)) }.map(\.id)
+        // Past the list's length the oldest go, but not one whose document has unsaved edits (its
+        // entry is the only way back to them: its journal's folder is named by it), nor one open in
+        // an iPad tab (it's how the tab opens it).
+        let past = entries.dropFirst(Self.keep).filter { !Editing.holdsEdits(Editing.journal(for: $0.id.uuidString)) && !WindowTabs.holds($0.id) }.map(\.id)
         forgetThumbnails(past)
         entries.removeAll { past.contains($0.id) }
         bookmark(e.id, url)
@@ -236,24 +237,22 @@ final class Library {
         }
     }
 
-    /// The document asked for at launch, for the first window to open (once).
-    func takeLaunchDocument() -> URL? {
-        defer { launchDocument = nil }
-        return launchDocument
+    /// The documents asked for at launch, for the first window to open (once).
+    func takeLaunchDocuments() -> [URL] {
+        defer { launchDocuments = [] }
+        return launchDocuments
     }
 
     /// `-ReaderOpen PATH` (absolute, or in the app's Documents) opens a document at launch, as Files
-    /// would, for measuring; `-ReaderSample` (debug builds) opens a made-up one for the smoke test,
-    /// in its pages.
-    private static func launchArgument() -> URL? {
+    /// would, for measuring (repeated, the iPad opens each in a tab); `-ReaderSample` (debug builds) opens
+    /// a made-up one for the smoke test, in its pages.
+    private static func launchArguments() -> [URL] {
         let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "-ReaderOpen"), i + 1 < args.count {
-            let p = args[i + 1]
-            return p.hasPrefix("/") ? URL(fileURLWithPath: p) : URL.documentsDirectory.appending(path: p)
-        }
+        let paths = args.indices.dropLast().filter { args[$0] == "-ReaderOpen" }.map { args[$0 + 1] }
+        if !paths.isEmpty { return paths.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : URL.documentsDirectory.appending(path: $0) } }
         #if DEBUG
-        if args.contains("-ReaderSample") { return Sample.make() }
+        if args.contains("-ReaderSample") { return [Sample.make()] }
         #endif
-        return nil
+        return []
     }
 }

@@ -19,7 +19,14 @@ final class ReaderSession: Hashable, Identifiable {
     @ObservationIgnored private var revisions: [Int: Int] = [:]
     /// Its editing session (none for a document that isn't the core's).
     @ObservationIgnored let editing: Editing?
-    private(set) var editState = DocumentEdit.State()
+    private(set) var editState = DocumentEdit.State() {
+        didSet { if editState.unsaved != oldValue.unsaved { onEdited?(editState.unsaved) } }
+    }
+    /// The iPad's tab hears whether its edits are saved (its dot), where its pages settle (its
+    /// place, saved with the tabs), and ⌃Tab from the pages (the next tab, or by -1 the previous).
+    @ObservationIgnored var onEdited: ((Bool) -> Void)?
+    @ObservationIgnored var onSettled: (() -> Void)?
+    @ObservationIgnored var onStepTab: ((Int) -> Void)?
     /// ⌘+ and ⌘− while reading: the text a step larger or smaller (Aa's size), for the screen to apply.
     struct SizeNudge: Equatable { var id = 0; var by = 0 }
     var readingSizeNudge = SizeNudge()
@@ -389,12 +396,14 @@ final class ReaderSession: Hashable, Identifiable {
     /// The pages' video and sound playing (nothing made until a clip's Play).
     let media: MediaPlayback
     @ObservationIgnored private var searchCancel: Cancel?
-    /// Where the reader opened it: the page point under the top bar on the first page shown.
-    let startOffset: Double?
+    /// Where the reader opened it: the page point under the top bar on the first page shown, and the
+    /// zoom (1: fit; the iPad's tabs keep it).
+    @ObservationIgnored private(set) var startOffset: Double?
+    @ObservationIgnored private(set) var startZoom: Double?
     @ObservationIgnored private let onPosition: (Int, Double?, Int) -> Void
     @ObservationIgnored private let onClose: () -> Void
 
-    init(document: PdfDocument, password: [UInt8]? = nil, store: TileStore, entry: UUID, url: URL, name: String, page: Int, offset: Double? = nil, opened: ContinuousClock.Instant, onPosition: @escaping (Int, Double?, Int) -> Void, onClose: @escaping () -> Void) {
+    init(document: PdfDocument, password: [UInt8]? = nil, store: TileStore, entry: UUID, url: URL, name: String, page: Int, offset: Double? = nil, zoom: Double? = nil, opened: ContinuousClock.Instant, onPosition: @escaping (Int, Double?, Int) -> Void, onClose: @escaping () -> Void) {
         self.document = document
         pagesDocument = document
         hasLayers = document.hasLayers
@@ -413,6 +422,7 @@ final class ReaderSession: Hashable, Identifiable {
         currentPage = min(max(page, 0), document.pageCount - 1)
         self.onPosition = onPosition
         startOffset = offset
+        startZoom = zoom
         self.onClose = onClose
         media = MediaPlayback(entry: entry)
         readingText = remembersText()
@@ -1152,7 +1162,15 @@ final class ReaderSession: Hashable, Identifiable {
     /// The pages stopped moving: where the reader is, remembered for the next opening.
     func pageSettled() { settle() }
 
+    /// Pages made again for this session (Move to New Window) open at `c`, where its old ones were.
+    func resume(at c: Tabs.Camera) {
+        currentPage = min(Int(c.page), document.pageCount - 1)
+        startOffset = Double(c.offset) * Double(sizes[currentPage].height)
+        startZoom = Double(c.zoom)
+    }
+
     private func settle() {
+        defer { onSettled?() }
         // Where it opens again (the line under the top bar), and the page the reader names: at a
         // page's edge the first is still the page before, and Home says the second.
         if readingText, let p = flow?.pagePlace() { return onPosition(p.page, Double(p.point.y), currentPage) }
@@ -1502,6 +1520,47 @@ struct PageSurface: UIViewControllerRepresentable {
         controller.setDimmed(dimmed)
         controller.setFitPage(fitPage)
         controller.notes.setShown(showNotes)
+    }
+}
+
+/// The iPad's pages: the active tab's, kept (their place, zoom and images) while the tab is
+/// loaded, put back in as it's shown again; the strip's height over them (0: none).
+struct TabSurface: UIViewControllerRepresentable {
+    let session: ReaderSession
+    let tabs: WindowTabs
+    let dimmed: Bool
+    let fitPage: Bool
+    var showNotes = true
+    let strip: CGFloat
+
+    func makeUIViewController(context: Context) -> Host { Host() }
+    func updateUIViewController(_ host: Host, context: Context) {
+        let c = tabs.surface(for: session)
+        host.show(c)
+        c.setStrip(strip)
+        c.setDimmed(dimmed)
+        c.setFitPage(fitPage)
+        c.notes.setShown(showNotes)
+    }
+
+    /// Holds the shown tab's pages.
+    final class Host: UIViewController {
+        private weak var shown: ReaderController?
+
+        func show(_ c: ReaderController) {
+            guard c !== shown else { return }
+            if let old = shown {
+                old.willMove(toParent: nil)
+                old.view.removeFromSuperview()
+                old.removeFromParent()
+            }
+            addChild(c)
+            c.view.frame = view.bounds
+            c.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(c.view)
+            c.didMove(toParent: self)
+            shown = c
+        }
     }
 }
 

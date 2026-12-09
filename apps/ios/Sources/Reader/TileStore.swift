@@ -6,7 +6,8 @@ import os
 /// budget (least recently used out first). Its owner says once a frame what it wants (`sync`, one
 /// lock), and gets what finished in batches on the main thread (`onReady`, one hop however many
 /// finished meanwhile). Its owner calls `shutdown()` when done with it: the workers hold the
-/// store until then.
+/// store until then. `park()` lets the workers end once nothing's left to render (an iPad tab
+/// out of sight), and none start again until `unpark()` (it's shown).
 final class TileStore: @unchecked Sendable {
     struct Key: Hashable, Sendable {
         let page: Int
@@ -62,13 +63,43 @@ final class TileStore: @unchecked Sendable {
     private var tick: UInt64 = 0
     private let budget: Int
     private var stopped = false
+    private var parked = false
+    /// Workers running, of `workers` at most.
+    private var alive = 0
+    private let workers: Int
+    private let name: String
     private let signposter = OSSignposter(subsystem: Perf.subsystem, category: "render")
 
     init(budget: Int, workers: Int, name: String) {
         self.budget = budget
-        for i in 0..<workers {
+        self.workers = workers
+        self.name = name
+        cond.lock()
+        start()
+        cond.unlock()
+    }
+
+    /// The workers end as the work asked for runs out, and none start until `unpark()`.
+    func park() {
+        cond.lock()
+        defer { cond.unlock() }
+        parked = true
+        cond.broadcast()
+    }
+
+    func unpark() {
+        cond.lock()
+        defer { cond.unlock() }
+        parked = false
+        if !pending.isEmpty { start() }
+    }
+
+    /// Under the lock: every worker runs (work was asked for), unless parked.
+    private func start() {
+        while alive < workers, !stopped, !parked {
+            alive += 1
             let t = Thread { [weak self] in self?.loop() }
-            t.name = "\(name) \(i)"
+            t.name = "\(name) \(alive - 1)"
             t.qualityOfService = .userInitiated
             t.start()
         }
@@ -106,6 +137,7 @@ final class TileStore: @unchecked Sendable {
         }
         for k in pending.keys where !wanted.contains(k) { pending[k] = nil }
         for (k, c) in running where !wanted.contains(k) { c.cancel() }
+        if added > 0 { start() }
         if added > 1 { cond.broadcast() } else if added == 1 { cond.signal() }
         return hits
     }
@@ -120,6 +152,7 @@ final class TileStore: @unchecked Sendable {
         } else {
             tick += 1
             pending[key] = Job(priority: priority, seq: tick, work: work)
+            start()
             cond.signal()
         }
     }
@@ -222,8 +255,9 @@ final class TileStore: @unchecked Sendable {
     private func loop() {
         while true {
             cond.lock()
-            while pending.isEmpty, !stopped { cond.wait() }
-            if stopped {
+            while pending.isEmpty, !stopped, !parked { cond.wait() }
+            if stopped || pending.isEmpty {
+                alive -= 1
                 cond.unlock()
                 return
             }

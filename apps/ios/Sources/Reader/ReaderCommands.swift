@@ -11,6 +11,7 @@ extension FocusedValues {
 /// (`ReaderController.keyCommands`).
 struct ReaderCommands: Commands {
     @FocusedValue(\.reader) private var session
+    @FocusedValue(\.tabs) private var tabs
 
     var body: some Commands {
         // Save, the only thing that writes the file (leaving keeps the edits in the journal).
@@ -70,6 +71,35 @@ struct ReaderCommands: Commands {
                     .keyboardShortcut("0")
             }
             .disabled(session == nil)
+        }
+        // The iPad's tabs, a group of the View menu (so ⌘'s list shows them), the desktop's keys;
+        // ⌃Tab and ⌃⇧Tab are the pages' (ReaderController.keyCommands).
+        CommandGroup(before: .toolbar) {
+            if let tabs {
+                Section {
+                    Button(Strings.newTab) { tabs.picking = true }
+                        .keyboardShortcut("t")
+                    Button(Strings.closeTab) { tabs.closeActive() }
+                        .keyboardShortcut("w")
+                    if tabs.closedCount > 0 {
+                        Button(Strings.reopenClosedTab) { tabs.reopen() }
+                            .keyboardShortcut("t", modifiers: [.command, .shift])
+                    }
+                    Button(Strings.showNextTab) { tabs.step(1) }
+                        .keyboardShortcut("]", modifiers: [.command, .shift])
+                    Button(Strings.showPreviousTab) { tabs.step(-1) }
+                        .keyboardShortcut("[", modifiers: [.command, .shift])
+                }
+                // ⌘1–8 a tab by its place, ⌘9 the last.
+                Section {
+                    ForEach(0..<min(tabs.count, 8), id: \.self) { i in
+                        Button(Strings.showTabN((i + 1).formatted(.number.locale(Strings.locale)))) { tabs.nth(i) }
+                            .keyboardShortcut(KeyEquivalent(Character(String(i + 1))))
+                    }
+                    Button(Strings.showLastTab) { tabs.nth(8) }
+                        .keyboardShortcut("9")
+                }
+            }
         }
     }
 }

@@ -2066,6 +2066,12 @@ mobile-show-sidebar = Show sidebar
 mobile-hide-sidebar = Hide sidebar
 # iOS (iPad), a recent document's menu item: opens it in a window of its own.
 mobile-open-in-new-window = Open in new window
+# iOS (iPad), a tab's menu: moves the tab, as it is, into a window of its own.
+mobile-move-to-new-window = Move to new window
+# iOS (iPad), a screen reader's action on a tab: moves it one place towards the start of the strip.
+mobile-move-tab-left = Move left
+# iOS (iPad), a screen reader's action on a tab: moves it one place towards the end of the strip.
+mobile-move-tab-right = Move right
 # iOS, the menu over selected text: shows the dictionary's entry for it (Apple's “Look Up”).
 mobile-look-up = Look up
 # Both apps, the menu over selected text: selects the whole document's text; the Pages sheet's header in Select mode: picks every page.
@@ -3754,36 +3760,36 @@ mobile-settings-3d = 3D models
 # Both apps, under that switch.
 mobile-settings-3d-about = Open interactive 3D models embedded in a PDF.
 
-## Android tablet tabs: the reader's tab strip, its menus and keys.
-# Android, a tablet reader's tab strip as the keyboard shortcuts list heads its group.
+## Tablet tabs (Android and the iPad): the reader's tab strip, its menus and keys.
+# Both apps, a tablet reader's tab strip: as Android's keyboard shortcuts list heads its group, and as a screen reader names it on the iPad.
 mobile-tabs = Tabs
-# Android, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T).
+# Both apps, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T, ⌘T in the iPad's View menu).
 mobile-new-tab = New tab
-# Android, a tablet reader's tab menu and the × on the active tab (Ctrl+W).
+# Both apps, a tablet reader's tab menu and the × on the active tab (Ctrl+W, ⌘W in the iPad's View menu).
 mobile-close-tab = Close tab
-# Android, a tablet reader's tab menu: closes every tab but this one, asking about each with unsaved changes.
+# Both apps, a tablet reader's tab menu: closes every tab but this one, asking about each with unsaved changes.
 mobile-close-other-tabs = Close other tabs
-# Android, a tablet reader's tab menu, and its speaker: silences that tab's video or sound.
+# Both apps, a tablet reader's tab menu, and its speaker: silences that tab's video or sound.
 mobile-mute-tab = Mute tab
-# Android, a tablet reader's tab menu, and its speaker: turns that tab's sound back on.
+# Both apps, a tablet reader's tab menu, and its speaker: turns that tab's sound back on.
 mobile-unmute-tab = Unmute tab
-# Android, the button at the end of a tablet reader's tab strip when the tabs don't fit: lists every tab.
+# Both apps, the button at the end of a tablet reader's tab strip when the tabs don't fit: lists every tab.
 mobile-all-tabs = All tabs
-# Android, touch and hold the + of a tablet reader's tab strip: the tabs closed lately.
+# Both apps, touch and hold the + of a tablet reader's tab strip: the tabs closed lately.
 mobile-recently-closed = Recently closed
-# Android, the keyboard shortcuts list: opens the tab closed last again (Ctrl+Shift+T).
+# Both apps, Android's keyboard shortcuts list and the iPad's View menu: opens the tab closed last again (Ctrl+Shift+T, ⇧⌘T).
 mobile-reopen-closed-tab = Reopen closed tab
-# Android, the keyboard shortcuts list (Ctrl+Tab).
+# Both apps, Android's keyboard shortcuts list and the iPad's View menu (Ctrl+Tab, ⇧⌘] and ⌃Tab).
 mobile-show-next-tab = Show next tab
-# Android, the keyboard shortcuts list (Ctrl+Shift+Tab).
+# Both apps, Android's keyboard shortcuts list and the iPad's View menu (Ctrl+Shift+Tab, ⇧⌘[ and ⌃⇧Tab).
 mobile-show-previous-tab = Show previous tab
-# Android, the keyboard shortcuts list: Ctrl+1 to Ctrl+8; $n is the tab's place.
+# Both apps, Android's keyboard shortcuts list and the iPad's View menu: Ctrl+1 to Ctrl+8, ⌘1 to ⌘8; $n is the tab's place.
 mobile-show-tab-n = Show tab { $n }
-# Android, the keyboard shortcuts list (Ctrl+9).
+# Both apps, Android's keyboard shortcuts list and the iPad's View menu (Ctrl+9, ⌘9).
 mobile-show-last-tab = Show last tab
-# Android, a tablet reader's tab, to a screen reader: its place in the strip.
+# Both apps, a tablet reader's tab, to a screen reader: its place in the strip.
 mobile-tab-of = Tab { $current } of { $count }
-# Android, a tablet reader's tab, to a screen reader: its video or sound is playing.
+# Both apps, a tablet reader's tab, to a screen reader: its video or sound is playing.
 mobile-tab-playing = Playing
-# Android, a tablet reader's tab, to a screen reader: its sound is off.
+# Both apps, a tablet reader's tab, to a screen reader: its sound is off.
 mobile-tab-muted = Muted

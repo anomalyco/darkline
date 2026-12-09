@@ -427,6 +427,12 @@ enum Strings {
     static var hideSidebar: String { NSLocalizedString("mobile-hide-sidebar", comment: "") }
     /// iOS (iPad), a recent document's menu item: opens it in a window of its own.
     static var openInNewWindow: String { NSLocalizedString("mobile-open-in-new-window", comment: "") }
+    /// iOS (iPad), a tab's menu: moves the tab, as it is, into a window of its own.
+    static var moveToNewWindow: String { NSLocalizedString("mobile-move-to-new-window", comment: "") }
+    /// iOS (iPad), a screen reader's action on a tab: moves it one place towards the start of the strip.
+    static var moveTabLeft: String { NSLocalizedString("mobile-move-tab-left", comment: "") }
+    /// iOS (iPad), a screen reader's action on a tab: moves it one place towards the end of the strip.
+    static var moveTabRight: String { NSLocalizedString("mobile-move-tab-right", comment: "") }
     /// iOS, the menu over selected text: shows the dictionary's entry for it (Apple's “Look Up”).
     static var lookUp: String { NSLocalizedString("mobile-look-up", comment: "") }
     /// Both apps, the menu over selected text: selects the whole document's text; the Pages sheet's header in Select mode: picks every page.
@@ -1549,40 +1555,40 @@ enum Strings {
     static var settings3d: String { NSLocalizedString("mobile-settings-3d", comment: "") }
     /// Both apps, under that switch.
     static var settings3dAbout: String { NSLocalizedString("mobile-settings-3d-about", comment: "") }
-    /// Android, a tablet reader's tab strip as the keyboard shortcuts list heads its group.
+    /// Both apps, a tablet reader's tab strip: as Android's keyboard shortcuts list heads its group, and as a screen reader names it on the iPad.
     static var tabs: String { NSLocalizedString("mobile-tabs", comment: "") }
-    /// Android, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T).
+    /// Both apps, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T, ⌘T in the iPad's View menu).
     static var newTab: String { NSLocalizedString("mobile-new-tab", comment: "") }
-    /// Android, a tablet reader's tab menu and the × on the active tab (Ctrl+W).
+    /// Both apps, a tablet reader's tab menu and the × on the active tab (Ctrl+W, ⌘W in the iPad's View menu).
     static var closeTab: String { NSLocalizedString("mobile-close-tab", comment: "") }
-    /// Android, a tablet reader's tab menu: closes every tab but this one, asking about each with unsaved changes.
+    /// Both apps, a tablet reader's tab menu: closes every tab but this one, asking about each with unsaved changes.
     static var closeOtherTabs: String { NSLocalizedString("mobile-close-other-tabs", comment: "") }
-    /// Android, a tablet reader's tab menu, and its speaker: silences that tab's video or sound.
+    /// Both apps, a tablet reader's tab menu, and its speaker: silences that tab's video or sound.
     static var muteTab: String { NSLocalizedString("mobile-mute-tab", comment: "") }
-    /// Android, a tablet reader's tab menu, and its speaker: turns that tab's sound back on.
+    /// Both apps, a tablet reader's tab menu, and its speaker: turns that tab's sound back on.
     static var unmuteTab: String { NSLocalizedString("mobile-unmute-tab", comment: "") }
-    /// Android, the button at the end of a tablet reader's tab strip when the tabs don't fit: lists every tab.
+    /// Both apps, the button at the end of a tablet reader's tab strip when the tabs don't fit: lists every tab.
     static var allTabs: String { NSLocalizedString("mobile-all-tabs", comment: "") }
-    /// Android, touch and hold the + of a tablet reader's tab strip: the tabs closed lately.
+    /// Both apps, touch and hold the + of a tablet reader's tab strip: the tabs closed lately.
     static var recentlyClosed: String { NSLocalizedString("mobile-recently-closed", comment: "") }
-    /// Android, the keyboard shortcuts list: opens the tab closed last again (Ctrl+Shift+T).
+    /// Both apps, Android's keyboard shortcuts list and the iPad's View menu: opens the tab closed last again (Ctrl+Shift+T, ⇧⌘T).
     static var reopenClosedTab: String { NSLocalizedString("mobile-reopen-closed-tab", comment: "") }
-    /// Android, the keyboard shortcuts list (Ctrl+Tab).
+    /// Both apps, Android's keyboard shortcuts list and the iPad's View menu (Ctrl+Tab, ⇧⌘] and ⌃Tab).
     static var showNextTab: String { NSLocalizedString("mobile-show-next-tab", comment: "") }
-    /// Android, the keyboard shortcuts list (Ctrl+Shift+Tab).
+    /// Both apps, Android's keyboard shortcuts list and the iPad's View menu (Ctrl+Shift+Tab, ⇧⌘[ and ⌃⇧Tab).
     static var showPreviousTab: String { NSLocalizedString("mobile-show-previous-tab", comment: "") }
-    /// Android, the keyboard shortcuts list: Ctrl+1 to Ctrl+8; $n is the tab's place.
+    /// Both apps, Android's keyboard shortcuts list and the iPad's View menu: Ctrl+1 to Ctrl+8, ⌘1 to ⌘8; $n is the tab's place.
     static func showTabN(_ n: String) -> String {
         String(format: NSLocalizedString("mobile-show-tab-n", comment: ""), locale: locale, n)
     }
-    /// Android, the keyboard shortcuts list (Ctrl+9).
+    /// Both apps, Android's keyboard shortcuts list and the iPad's View menu (Ctrl+9, ⌘9).
     static var showLastTab: String { NSLocalizedString("mobile-show-last-tab", comment: "") }
-    /// Android, a tablet reader's tab, to a screen reader: its place in the strip.
+    /// Both apps, a tablet reader's tab, to a screen reader: its place in the strip.
     static func tabOf(_ current: Int, _ count: Int) -> String {
         String(format: NSLocalizedString("mobile-tab-of", comment: ""), locale: locale, current, count)
     }
-    /// Android, a tablet reader's tab, to a screen reader: its video or sound is playing.
+    /// Both apps, a tablet reader's tab, to a screen reader: its video or sound is playing.
     static var tabPlaying: String { NSLocalizedString("mobile-tab-playing", comment: "") }
-    /// Android, a tablet reader's tab, to a screen reader: its sound is off.
+    /// Both apps, a tablet reader's tab, to a screen reader: its sound is off.
     static var tabMuted: String { NSLocalizedString("mobile-tab-muted", comment: "") }
 }

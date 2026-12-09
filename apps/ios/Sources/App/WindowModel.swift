@@ -34,11 +34,13 @@ final class WindowModel {
     }
 
     let library: Library
+    /// The iPad's tabs (the device's, whatever the window's width): the documents open in the
+    /// window, each in a tab. The phone has none, its one document `session`.
+    let tabs: WindowTabs?
     var session: ReaderSession? {
         didSet {
             guard oldValue !== session else { return }
-            // Left: its first page drawn again, as it is now (edited).
-            if let old = oldValue, let e = library.entry(old.entry) { library.shown(e.id, locked: e.locked == true, document: old.pagesDocument, scale: displayScale) }
+            if let old = oldValue { left(old) }
             ScreenOn.update()
         }
     }
@@ -71,13 +73,32 @@ final class WindowModel {
     @ObservationIgnored private var pendingOpen: Int?
     /// A document was handed over by another app: the scene's own document doesn't replace it.
     @ObservationIgnored private(set) var openedExternal = false
+    /// Documents to open one after another (launch's, on the iPad each in a tab).
+    @ObservationIgnored private var queued: [URL] = []
 
     init(library: Library) {
         self.library = library
+        tabs = UIDevice.current.userInterfaceIdiom == .pad ? WindowTabs() : nil
         ScreenOn.windows.add(self)
+        tabs?.load = { [weak self] id, entry, camera in self?.open(entry: entry, tab: id, camera: camera) }
+        tabs?.released = { [weak self] s in self?.left(s) }
+    }
+
+    /// Left: its first page drawn again, as it is now (edited).
+    private func left(_ s: ReaderSession) {
+        if let e = library.entry(s.entry) { library.shown(e.id, locked: e.locked == true, document: s.pagesDocument, scale: displayScale) }
     }
 
     func open(entry id: Library.Entry.ID, animated: Bool = true) {
+        // The iPad's one tab a document lives in: brought forward wherever it is (or it comes as it
+        // is from the window it was moved out of).
+        if let tabs {
+            if let h = WindowTabs.take(id) {
+                if let s = h.session { wire(s) }
+                return withTransaction(Transaction(animation: nil)) { tabs.adopt(h, entry: id) }
+            }
+            if let held = WindowTabs.holding(id) { return held.tabs.reveal(held.id) }
+        }
         guard let e = library.entry(id) else { return }
         guard let url = library.url(of: e) else {
             failure = Failure(name: e.name, reason: Strings.moved, kind: .moved, entry: e.id)
@@ -91,6 +112,29 @@ final class WindowModel {
     func open(url: URL, page: Int? = nil, offset: Double? = nil, animated: Bool = true) {
         let a = Attempt(url: url, name: url.deletingPathExtension().lastPathComponent, page: page, offset: offset, animated: animated,
                         scoped: url.startAccessingSecurityScopedResource(), started: .now)
+        attempt(a, password: nil)
+    }
+
+    /// Opens `urls` one after another, at once (the iPad: each in a tab of its own).
+    func open(urls: [URL]) {
+        guard let first = urls.first else { return }
+        queued = Array(urls.dropFirst())
+        open(url: first, page: 0, animated: false)
+    }
+
+    /// The iPad's tab `tab`'s document (its recent entry `id`), opened at its place.
+    private func open(entry id: Library.Entry.ID, tab: UInt64, camera: Tabs.Camera) {
+        guard let e = library.entry(id), let url = library.url(of: e) else {
+            tabs?.failed(tab, Failure(name: library.entry(id)?.name ?? "", reason: Strings.moved, kind: .moved, entry: id))
+            return
+        }
+        open(url: url, tab: tab, camera: camera)
+    }
+
+    /// The document picked again for the iPad's tab `tab` (its file had moved), opened in it.
+    func open(url: URL, tab: UInt64, camera: Tabs.Camera? = nil) {
+        let a = Attempt(url: url, name: url.deletingPathExtension().lastPathComponent, page: camera.map { Int($0.page) } ?? 0, offset: nil, animated: false,
+                        scoped: url.startAccessingSecurityScopedResource(), started: .now, tab: tab, camera: camera)
         attempt(a, password: nil)
     }
 
@@ -125,6 +169,7 @@ final class WindowModel {
     }
 
     func cancel(_ p: PasswordPrompt) {
+        if let tab = p.attempt.tab { tabs?.failed(tab, nil) }
         opens += 1
         pendingOpen = nil
         opening = nil
@@ -155,6 +200,11 @@ final class WindowModel {
                 // A document link's file opens at its destination, resolved in it (a name it
                 // doesn't have, or a page past its end: its first page).
                 var start = start, offset = offset
+                // A tab's place: how far down its page as a share of its height.
+                if let c = a.camera, doc.pageCount > 0 {
+                    start = min(Int(c.page), doc.pageCount - 1)
+                    offset = Double(c.offset) * Double(doc.pageSizes[start].height)
+                }
                 if let r = a.remote {
                     let land = doc.resolveRemoteDest(page: r.destPage ?? 0, top: r.destTop, destName: r.destName)
                     start = land?.page ?? 0
@@ -176,8 +226,10 @@ final class WindowModel {
             pendingOpen = nil
             opening = nil
         }
-        // Superseded by a later open (a document handed over while this one opened): dropped, not shown over it.
-        guard token == opens else {
+        defer { if token == opens, !queued.isEmpty { open(url: queued.removeFirst(), page: 0, animated: false) } }
+        // Superseded by a later open (a document handed over while this one opened): dropped, not shown
+        // over it. A tab's own document isn't: it shows in its tab.
+        guard token == opens || a.tab != nil else {
             if case let .success((_, store, _, _)) = result { store.shutdown() }
             if password == nil {
                 if a.scoped { a.url.stopAccessingSecurityScopedResource() }
@@ -190,25 +242,34 @@ final class WindowModel {
         case let .success((doc, store, start, offset)):
             clearPrompt(keeping: a)
             let id = library.remember(url: a.url, name: a.name, pages: doc.pageCount, page: start)
+            // On the iPad a document already in a tab shows there: never two editing sessions on its journal.
+            if a.tab == nil, a.replacing == nil, let held = WindowTabs.holding(id) {
+                store.shutdown()
+                if a.scoped { a.url.stopAccessingSecurityScopedResource() }
+                return held.tabs.reveal(held.id)
+            }
             library.shown(id, locked: password != nil, document: doc, scale: displayScale)
             let scoped = a.scoped, url = a.url
-            let s = ReaderSession(document: doc, password: password, store: store, entry: id, url: url, name: a.name, page: start, offset: offset, opened: a.started,
+            let s = ReaderSession(document: doc, password: password, store: store, entry: id, url: url, name: a.name, page: start, offset: offset,
+                                  zoom: a.camera.map { Double($0.zoom) }, opened: a.started,
                                   onPosition: library.positionRecorder(id),
                                   onClose: { if scoped { url.stopAccessingSecurityScopedResource() } })
-            s.onReopen = { [weak self] url in self?.open(url: url, page: 0, animated: false) }
-            s.onOpenRemote = { [weak self] url, remote in self?.open(url: url, remote: remote) }
-            s.onRenamed = { [weak self] url, name in self?.library.renamed(id, url: url, name: name) }
-            s.onScan = { [weak self, weak s] in
-                guard let s else { return }
-                let after = s.scanAfter ?? s.currentPage
-                s.scanAfter = nil
-                self?.scan(ScanTarget(entry: s.entry, name: s.url.lastPathComponent, after: after))
-            }
+            wire(s)
             var t = Transaction()
             t.disablesAnimations = !a.animated
             withTransaction(t) {
                 failure = nil
-                session = s
+                if let tabs {
+                    if let tab = a.tab {
+                        tabs.loaded(s, tab)
+                    } else if let old = a.replacing {
+                        tabs.replace(old, with: s)
+                    } else {
+                        tabs.open(s)
+                    }
+                } else {
+                    session = s
+                }
             }
             if let p = pendingInsert, p.entry == id {
                 pendingInsert = nil
@@ -225,12 +286,38 @@ final class WindowModel {
         case let .failure(error):
             if a.scoped { a.url.stopAccessingSecurityScopedResource() }
             clearPrompt(keeping: a)
-            failure = Self.failure(error, a, entry: library.entryID(a.name))
+            if let tab = a.tab {
+                tabs?.failed(tab, Self.failure(error, a, entry: library.entryID(a.name)))
+            } else {
+                failure = Self.failure(error, a, entry: library.entryID(a.name))
+            }
             DebugLog.write("open failed: \(error)")
             if let p = pendingInsert {
                 pendingInsert = nil
                 p.failed(false)
             }
+        }
+    }
+
+    /// What a session asks of its window: its file opened again in its place (reduced, or a copy put
+    /// somewhere), a linked file, a rename kept, a scan.
+    private func wire(_ s: ReaderSession) {
+        let id = s.entry
+        s.onReopen = { [weak self, weak s] url in
+            let a = Attempt(url: url, name: url.deletingPathExtension().lastPathComponent, page: 0, offset: nil, animated: false,
+                            scoped: url.startAccessingSecurityScopedResource(), started: .now, replacing: s)
+            self?.attempt(a, password: nil)
+        }
+        s.onOpenRemote = { [weak self] url, remote in self?.open(url: url, remote: remote) }
+        s.onRenamed = { [weak self, weak s] url, name in
+            self?.library.renamed(id, url: url, name: name)
+            if let s { self?.tabs?.renamed(s) }
+        }
+        s.onScan = { [weak self, weak s] in
+            guard let s else { return }
+            let after = s.scanAfter ?? s.currentPage
+            s.scanAfter = nil
+            self?.scan(ScanTarget(entry: s.entry, name: s.url.lastPathComponent, after: after))
         }
     }
 
@@ -303,7 +390,7 @@ extension WindowModel {
                 self.scan = nil
             }
         }
-        if let s = session, s.entry == entry { return insert(s) }
+        if let s = session ?? tabs?.sessions.values.first(where: { $0.entry == entry }), s.entry == entry { return insert(s) }
         pendingInsert = (entry, insert, done)
         open(entry: entry)
     }
@@ -365,7 +452,11 @@ extension WindowModel {
             if scoped { url.stopAccessingSecurityScopedResource() }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if moved { library.renamed(id, url: target, name: name) }
+                    if moved {
+                        library.renamed(id, url: target, name: name)
+                        // A tab not loaded yet takes the new name too.
+                        if let held = WindowTabs.holding(id) { held.tabs.renamed(held.id, entry: id, title: name) }
+                    }
                     done(moved)
                 }
             }
@@ -402,7 +493,7 @@ enum ScreenOn {
     static let windows = NSHashTable<WindowModel>.weakObjects()
 
     static func update() {
-        UIApplication.shared.isIdleTimerDisabled = UserDefaults.standard.bool(forKey: key) && windows.allObjects.contains { $0.session != nil }
+        UIApplication.shared.isIdleTimerDisabled = UserDefaults.standard.bool(forKey: key) && windows.allObjects.contains { $0.session != nil || $0.tabs?.shown == true }
     }
 }
 
@@ -420,6 +511,11 @@ struct Attempt {
     let started: ContinuousClock.Instant
     /// A document link's destination, resolved in the file once it's open.
     var remote: RemoteDestination? = nil
+    /// The iPad's tab it opens in, at its place.
+    var tab: UInt64? = nil
+    var camera: Tabs.Camera? = nil
+    /// The document it opens in place of (its file reopened: reduced, or a copy put somewhere).
+    weak var replacing: ReaderSession? = nil
 }
 
 /// The password prompt's state: what's typed, whether a try is running, and what's wrong.

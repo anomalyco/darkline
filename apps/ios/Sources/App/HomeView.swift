@@ -170,7 +170,10 @@ struct HomeView: View {
                         Button { window.open(entry: e.id) } label: { RecentRow(entry: e, thumb: library.thumbs[e.id]) }
                             .contextMenu {
                                 if UIApplication.shared.supportsMultipleScenes {
-                                    Button(Strings.openInNewWindow, systemImage: "macwindow.badge.plus") { openWindow(value: DocumentRef(entry: e.id)) }
+                                    // A document in an iPad tab lives there: its window comes forward instead.
+                                    Button(Strings.openInNewWindow, systemImage: "macwindow.badge.plus") {
+                                        if let held = WindowTabs.holding(e.id) { held.tabs.reveal(held.id) } else { openWindow(value: DocumentRef(entry: e.id)) }
+                                    }
                                     Divider()
                                 }
                                 Button(Strings.rename, systemImage: "pencil") { rename(e) }

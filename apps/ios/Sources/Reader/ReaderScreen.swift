@@ -10,6 +10,10 @@ import SwiftUI
 /// (under the pages on the iPad).
 struct ReaderScreen: View {
     @Bindable var session: ReaderSession
+    /// The iPad's tabs, whose document this is (nil on the phone): Back with one tab closes it as
+    /// they decide, with two or more goes Home keeping them; with their strip, a tab mutes its own
+    /// sound.
+    var tabs: WindowTabs?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
@@ -42,6 +46,8 @@ struct ReaderScreen: View {
     @State private var width: CGFloat = 0
 
     private var regular: Bool { sizeClass == .regular }
+    /// Back asks first: edited, and the only document (with more tabs it goes Home, the edits kept).
+    private var asksOnBack: Bool { session.editState.unsaved && !(tabs?.stripShown ?? false) }
     /// The phone at the accessibility text sizes: the bar drops its title (its own, or one put in its
     /// middle) for its buttons, so the title shows under it.
     private var ownTitle: Bool { !regular && typeSize.isAccessibilitySize }
@@ -62,15 +68,22 @@ struct ReaderScreen: View {
         // width re-lays them out instead of making them again.
         HStack(spacing: 0) {
             if regular, sidebarShown {
+                // Its thumbnails are its document's (the iPad's screen goes on from tab to tab).
                 DocumentSidebar(session: session)
+                    .id(session)
                     .frame(width: DocumentSidebar.width)
                 Divider().ignoresSafeArea()
             }
             // Reading mode's flow lies over the pages, which keep their place under it.
             ZStack {
-                PageSurface(session: session, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes)
+                if let tabs {
+                    TabSurface(session: session, tabs: tabs, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, strip: tabs.stripShown ? TabStrip.height : 0)
+                } else {
+                    PageSurface(session: session, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes)
+                }
                 if session.readingText {
                     FlowSurface(session: session, style: readingStyle)
+                        .id(session)
                         // Aa's sheet leaves the flow live, to see each change; a tap on it closes the sheet.
                         .simultaneousGesture(TapGesture().onEnded { if readingPanelShown { readingPanelShown = false } })
                 }
@@ -90,11 +103,11 @@ struct ReaderScreen: View {
         .statusBarHidden(session.chromeHidden)
         // Edited, Back closes the document by asking first: the system's Back (and its swipe, which
         // goes with it) gives way to one that asks.
-        .navigationBarBackButtonHidden(session.editState.unsaved)
+        .navigationBarBackButtonHidden(asksOnBack)
         .toolbar {
-            if session.editState.unsaved {
+            if asksOnBack {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(Strings.back, systemImage: "chevron.backward") { asking = true }
+                    Button(Strings.back, systemImage: "chevron.backward") { if let tabs { tabs.closeActive() } else { asking = true } }
                         .accessibilityIdentifier("reader-back")
                 }
             }
@@ -155,7 +168,8 @@ struct ReaderScreen: View {
                         }
                 }
             }
-            if session.media.enabled, session.hasMedia {
+            // With the iPad's strip, each tab's speaker mutes it instead.
+            if session.media.enabled, session.hasMedia, !(tabs?.stripShown ?? false) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(
                         session.media.muted ? Strings.mediaUnmute : Strings.mediaMute,
@@ -214,7 +228,10 @@ struct ReaderScreen: View {
         }
         .sheet(item: $session.textEntry) { TextEntrySheet(entry: $0, session: session) }
         .alert(Strings.textSavedSigned, isPresented: $session.keptText) {
-            Button(Strings.ok) { if leaving { dismiss() } }
+            Button(Strings.ok) {
+                if leaving { dismiss() }
+                tabs?.signedAlertRead()
+            }
         } message: {
             Text(Strings.textSavedSignedAbout)
         }
@@ -334,8 +351,14 @@ struct ReaderScreen: View {
             Task { if let data = try? await item.loadTransferable(type: Data.self) { session.addImage(data) } }
         }
         .onChange(of: readingStyle) { _, s in s.save() }
-        .onChange(of: session.readingSizeNudge) { _, n in
-            readingStyle.step = min(max(readingStyle.step + n.by, ReadingStyle.steps.lowerBound), ReadingStyle.steps.upperBound)
+        // Another tab's document: what this screen had open over the last one goes.
+        .onChange(of: ObjectIdentifier(session)) {
+            (asking, renaming, pagesShown, readingPanelShown, contentsShown, exportShown, goToText) = (false, false, false, false, false, false, "")
+        }
+        // The iPad's screen goes on from tab to tab: only a nudge of the same document's counts.
+        .onChange(of: Nudge(session: ObjectIdentifier(session), nudge: session.readingSizeNudge)) { old, n in
+            guard old.session == n.session else { return }
+            readingStyle.step = min(max(readingStyle.step + n.nudge.by, ReadingStyle.steps.lowerBound), ReadingStyle.steps.upperBound)
         }
 
         // A reading theme other than Auto: the bars over the flow take its light or dark, so their
@@ -343,7 +366,15 @@ struct ReaderScreen: View {
         // with the iPad's sidebar, whose paper (the app's) is under the title.
         .toolbarColorScheme(session.readingText && readingStyle.theme != .auto && !(regular && sidebarShown) ? (readingStyle.theme == .dark ? .dark : .light) : nil, for: .navigationBar)
         .focusedSceneValue(\.reader, session)
-        .onDisappear { session.close() }
+        // With the document, in one go: the menu bar is made once as the reader shows.
+        .focusedSceneValue(\.tabs, tabs)
+        // A tab's document lives as long as its tab.
+        .onDisappear { if tabs == nil { session.close() } }
+    }
+
+    private struct Nudge: Equatable {
+        let session: ObjectIdentifier
+        let nudge: ReaderSession.SizeNudge
     }
 
     /// The iPad's tools fit the top bar with their words: what's left between its ends (about 380

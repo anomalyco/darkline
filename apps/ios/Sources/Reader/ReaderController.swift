@@ -141,6 +141,9 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// Fit page rather than fit width.
     private var fitPage = PageLayout.fitsPage
 
+    /// The zoom an iPad tab opens at (its own, kept with it), until the pages are moved.
+    private lazy var startZoom: CGFloat? = session.startZoom.flatMap { $0 > 1.01 ? min(CGFloat($0), scroll.maximumZoomScale) : nil }
+
     /// Fit width or Fit page: laid out again at once, the reading place kept.
     func setFitPage(_ on: Bool) {
         guard on != fitPage else { return }
@@ -164,6 +167,11 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         // A new size (rotation, Split View, Stage Manager) keeps the line under the bars where it was.
         let anchor = laidOut.width > 0 ? readingAnchor() : nil
         layout()
+        // A tab's zoom, kept with its place through the first layouts, until the pages are moved.
+        if let z = startZoom {
+            scroll.zoomScale = z
+            level = levelFor(zoom: z)
+        }
         if let anchor {
             restore(anchor)
         } else if let page = initialPage, let y = session.startOffset {
@@ -275,9 +283,36 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     private func restore(_ a: Anchor) {
         guard frames.indices.contains(a.page) else { return }
-        let inset = scroll.adjustedContentInset
-        let y = frames[a.page].minY + a.y * fit - inset.top
-        scroll.contentOffset = CGPoint(x: 0, y: min(max(y, -inset.top), max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)))
+        let inset = scroll.adjustedContentInset, z = scroll.zoomScale
+        let y = (frames[a.page].minY + a.y * fit) * z - inset.top
+        // Zoomed in (a tab's zoom), the page's middle.
+        let x = z > 1.01 ? max(0, (frames[a.page].midX * z - scroll.bounds.width / 2)) : 0
+        scroll.contentOffset = CGPoint(x: min(x, max(0, scroll.contentSize.width - scroll.bounds.width)), y: min(max(y, -inset.top), max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)))
+        update()
+    }
+
+    /// Where the pages are, for the iPad's tabs: the page under the top bar, how far down it
+    /// (0..1), and the zoom (1: fit).
+    var camera: Tabs.Camera? {
+        guard let a = readingAnchor(), sizes.indices.contains(a.page) else { return nil }
+        let share = min(max(a.y / max(sizes[a.page].height, 1), 0), 1)
+        return Tabs.Camera(page: UInt32(a.page), offset: Float(share), zoom: Float(scroll.zoomScale))
+    }
+
+    /// Every page in view has its image (a tab shown again: its first frame is right).
+    var drawn: Bool {
+        !frames.isEmpty && pages(meeting: visibleRect).allSatisfy { views[$0]?.hasPreview == true }
+    }
+
+    /// The iPad's tab strip under the top bar (its height; 0 without it): the pages start under it,
+    /// the line read under the bars staying where it was as it comes and goes.
+    func setStrip(_ height: CGFloat) {
+        let delta = height - additionalSafeAreaInsets.top
+        guard delta != 0 else { return }
+        additionalSafeAreaInsets.top = height
+        guard laidOut.width > 0 else { return }
+        view.layoutIfNeeded()
+        scroll.contentOffset.y -= delta
         update()
     }
 
@@ -552,8 +587,29 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     @objc private func memoryWarning() {
+        // A tab out of sight trims as its tabs say (`trimHidden`).
+        guard !hiddenTab else { return }
         trim()
         Perf.memory("warning")
+    }
+
+    /// The iPad's tab these pages are is out of sight (its pages kept for showing it again).
+    var hiddenTab = false {
+        didSet { if !hiddenTab, oldValue { update() } }
+    }
+
+    /// Memory is short and this tab is out of sight: every sharp tile goes, with the text and links
+    /// read; the pages in view keep their previews (in their views), so showing it again is never
+    /// blank. Its document and edits stay.
+    func trimHidden() {
+        for v in views.values { v.removeTiles { _ in true } }
+        store.purge { _ in false }
+        texts = [:]
+        textOrder = []
+        links = [:]
+        linkOrder = []
+        session.media.trim(keeping: shownPages)
+        models.trim(keeping: shownPages)
     }
 
     /// In the background only what's on screen stays (the system's snapshot shows it).
@@ -564,8 +620,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Perf.memory("background") }
     }
 
-    /// Lets go of every tile not on screen, the text and links read, and the core's caches.
-    private func trim() {
+    /// Lets go of every tile not on screen, the text and links read, and (`core`) the core's caches.
+    func trim(core: Bool = true) {
         let shown = Set(views.flatMap { $0.value.tiles.keys })
         store.purge { shown.contains($0) }
         texts = [:]
@@ -574,7 +630,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         linkOrder = []
         session.media.trim(keeping: shownPages)
         models.trim(keeping: shownPages)
-        Core.trim()
+        if core { Core.trim() }
     }
 
     // MARK: Moving
@@ -724,12 +780,26 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             ("=", .command, #selector(zoomInKey)),
             (UIKeyCommand.inputEscape, [], #selector(escape)),
         ]
-        return keys.map { input, flags, action in
+        var commands = keys.map { input, flags, action in
             let k = UIKeyCommand(input: input, modifierFlags: flags, action: action)
             k.wantsPriorityOverSystemBehavior = true
             return k
         }
+        // The iPad's tabs: ⌃Tab and ⌃⇧Tab, as well as the View menu's ⇧⌘] and ⇧⌘[ (Tab moves the focus,
+        // so these keys need the pages' priority over it).
+        if session.onStepTab != nil {
+            let tabKeys: [(UIKeyModifierFlags, String, Selector)] = [(.control, Strings.showNextTab, #selector(nextTab)), ([.control, .shift], Strings.showPreviousTab, #selector(previousTab))]
+            for (flags, title, action) in tabKeys {
+                let k = UIKeyCommand(title: title, action: action, input: "\t", modifierFlags: flags)
+                k.wantsPriorityOverSystemBehavior = true
+                commands.append(k)
+            }
+        }
+        return commands
     }
+
+    @objc private func nextTab() { session.onStepTab?(1) }
+    @objc private func previousTab() { session.onStepTab?(-1) }
 
     @objc private func nextPage() { turn(1) }
     @objc private func previousPage() { turn(-1) }
@@ -984,6 +1054,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        startZoom = nil
         zooming = true
         selection.hideMenu()
         media.zoomBegan()
@@ -993,6 +1064,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         zooming = false
         level = levelFor(zoom: scale)
         update()
+        // An iPad tab keeps its zoom.
+        session.onSettled?()
         fieldEditor.zoomEnded()
         textBox.zoomEnded()
         textEditor.zoomEnded()
@@ -1000,6 +1073,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        startZoom = nil
         hitches.start()
         selection.hideMenu()
     }

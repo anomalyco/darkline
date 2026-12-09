@@ -38,7 +38,11 @@ final class MediaPlayback: AudioRouteClient {
     private(set) var clip: Clip?
     private(set) var playing = false {
         // A sound's badge says Pause while it plays: the page lays its badges out again.
-        didSet { if playing != oldValue, clip?.isVideo == false { bump() } }
+        didSet {
+            guard playing != oldValue else { return }
+            if clip?.isVideo == false { bump() }
+            onAudio?(playing, muted)
+        }
     }
     private(set) var ended = false {
         didSet { if ended != oldValue, clip?.isVideo == false { bump() } }
@@ -66,6 +70,8 @@ final class MediaPlayback: AudioRouteClient {
     /// The page surface hears of each change, and of each tick of the time.
     @ObservationIgnored var changed: (@MainActor () -> Void)?
     @ObservationIgnored var ticked: (@MainActor () -> Void)?
+    /// The iPad's tab hears whether it plays and whether it's muted (its speaker).
+    @ObservationIgnored var onAudio: (@MainActor (Bool, Bool) -> Void)?
     /// The document clips come from (the one the pages render, as edited).
     @ObservationIgnored var document: (@MainActor () -> PdfDocument?)?
 
@@ -185,6 +191,7 @@ final class MediaPlayback: AudioRouteClient {
         muted = on
         player?.isMuted = on
         ticked?()
+        onAudio?(playing, muted)
     }
 
     func toggleMute() {
