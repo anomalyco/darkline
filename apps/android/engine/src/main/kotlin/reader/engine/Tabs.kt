@@ -48,6 +48,8 @@ class Tabs(saved: String? = null) : Closeable {
         class Gone(val id: Long) : Event("gone")
         class Playing(val id: Long, val playing: Boolean) : Event("playing")
         class Mute(val id: Long, val muted: Boolean) : Event("mute")
+        /** A clip started in another window (its reply's [Reply.others] says so already: rarely sent). */
+        object Silence : Event("silence")
         object Background : Event("background")
         object Memory : Event("memory")
         object Leave : Event("leave")
@@ -72,7 +74,7 @@ class Tabs(saved: String? = null) : Closeable {
                 is Gone -> o.put("id", id)
                 is Playing -> o.put("id", id).put("playing", playing)
                 is Mute -> o.put("id", id).put("muted", muted)
-                Start, Reopen, Background, Memory, Leave -> {}
+                Start, Reopen, Silence, Background, Memory, Leave -> {}
             }
             return o.toString()
         }
@@ -128,12 +130,26 @@ class Tabs(saved: String? = null) : Closeable {
     class View(val tabs: List<Row>, val active: Long?, val closed: Int)
 
     /** [view] is null when nothing the strip shows changed. */
-    class Reply(val effects: List<Effect>, val view: View?)
+    class Reply(val effects: List<Effect>, val view: View?, val others: List<Other> = emptyList())
+
+    /** Another window a clip starting here paused (one clip heard in the app): hand it [effects] and [view]. */
+    class Other(val window: Long, val effects: List<Effect>, val view: View?)
+
+    /** This window's id, as other windows' replies name it in [Reply.others]. */
+    val window: Long get() = Native.tabsWindow(handle)
 
     /** One event's effects and, when it changed, the strip. An event the core refuses does nothing. */
     fun step(event: Event): Reply {
         val json = Native.tabsStep(handle, event.json()) ?: return Reply(emptyList(), null)
         val o = JSONObject(json)
+        val (effects, view) = parse(o)
+        val others = o.optJSONArray("others")?.let { a ->
+            (0 until a.length()).map { i -> a.getJSONObject(i).let { x -> parse(x).let { (fx, v) -> Other(x.getLong("window"), fx, v) } } }
+        } ?: emptyList()
+        return Reply(effects, view, others)
+    }
+
+    private fun parse(o: JSONObject): Pair<List<Effect>, View?> {
         val fx = o.getJSONArray("effects")
         val effects = (0 until fx.length()).mapNotNull { Effect.of(fx.getJSONObject(it)) }
         val view = o.optJSONObject("view")?.let { v ->
@@ -152,7 +168,7 @@ class Tabs(saved: String? = null) : Closeable {
                 v.getInt("closed"),
             )
         }
-        return Reply(effects, view)
+        return effects to view
     }
 
     /** The tabs to save (preferences), after a [Effect.Persist]. */

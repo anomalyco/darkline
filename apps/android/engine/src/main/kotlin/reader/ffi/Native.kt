@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 47
+    const val ABI = 48
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -294,6 +294,8 @@ object Native {
     external fun tabsStep(tabs: Long, event: String): String?
     /** The JSON to persist, after a "persist" effect. */
     external fun tabsSaved(tabs: Long): String?
+    /** The window's id in a step's "others" (one clip heard in the app across windows). */
+    external fun tabsWindow(tabs: Long): Long
     external fun tabsFree(tabs: Long)
     /** Shared tab audio indicator state (TAB_AUDIO_*) from playing and muted flags. */
     external fun tabAudioState(playing: Boolean, muted: Boolean): Int

@@ -2473,6 +2473,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"tabsNew", c"(Ljava/lang/String;)J", tabs::tabs_new as *mut c_void),
             method(c"tabsStep", c"(JLjava/lang/String;)Ljava/lang/String;", tabs::tabs_step as *mut c_void),
             method(c"tabsSaved", c"(J)Ljava/lang/String;", tabs::tabs_saved as *mut c_void),
+            method(c"tabsWindow", c"(J)J", tabs::tabs_window as *mut c_void),
             method(c"tabsFree", c"(J)V", tabs::tabs_free as *mut c_void),
             method(c"tabAudioState", c"(ZZ)I", tab_audio_state as *mut c_void),
             method(c"documentHasMedia", c"(J)Z", document_has_media as *mut c_void),

@@ -15,8 +15,9 @@
 //!   opens from the journal's base instead.
 //! * **Lazy restore.** A restored list loads nothing but the active tab ([`Event::Start`]); the
 //!   others load when first shown, at their saved camera.
-//! * **At most one tab plays** ([`Event::Playing`] pauses every other), only a loaded one, and
-//!   none after background, leave or close. Mute is the tab's: it survives edits and the
+//! * **At most one tab plays in the app** ([`Event::Playing`] pauses every other here, and
+//!   [`Step::started`] tells the other windows, which [`Event::Silence`] pauses), only a loaded
+//!   one, and none after background, leave or close. Mute is the tab's: it survives edits and the
 //!   document loading again in the same tab, is cleared on close and isn't saved.
 //! * **One prompt at a time.** Close Others asks about each edited tab in strip order through
 //!   the asking queue; Cancel clears it, a failed save clears it and keeps the tab.
@@ -155,6 +156,8 @@ pub enum Event {
     /// From the native player.
     Playing { id: u64, playing: bool },
     Mute { id: u64, muted: bool },
+    /// A tab in another window of the app started playing: every tab here pauses.
+    Silence,
     Background,
     Memory,
     /// The reader goes to Home with tabs open, or the system closes the window.
@@ -194,6 +197,9 @@ pub struct Step {
     /// Recently Closed's count), so an app redraws it, and the C interface writes it, only then:
     /// a camera report, the most frequent event, changes none of it.
     pub view: bool,
+    /// A tab here started playing: every other window of the app gets [`Event::Silence`], so at
+    /// most one clip is heard in the app, not only in the window.
+    pub started: bool,
 }
 
 #[derive(Default)]
@@ -201,6 +207,7 @@ struct Out {
     fx: Vec<Effect>,
     view: bool,
     persist: bool,
+    started: bool,
 }
 
 impl Out {
@@ -548,6 +555,7 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
                 if t.tabs[i].playing != playing {
                     t.tabs[i].playing = playing;
                     o.view = true;
+                    o.started = playing;
                 }
                 if playing {
                     for x in t.tabs.iter_mut().filter(|x| x.playing && x.id != id) {
@@ -568,6 +576,7 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
                 o.fx.push(Effect::Mute { id, muted });
             }
         }
+        Event::Silence => t.pause_all(&mut o),
         Event::Background => {
             t.pause_all(&mut o);
             o.persist = true;
@@ -592,7 +601,7 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
     if o.persist {
         o.fx.push(Effect::Persist);
     }
-    Step { effects: o.fx, view: o.view }
+    Step { effects: o.fx, view: o.view, started: o.started }
 }
 
 /// What the strip shows, written as the C interface's `view`: each tab's id, title, dot and

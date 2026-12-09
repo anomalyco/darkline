@@ -10,7 +10,9 @@
 //! edits come back onto the bytes they were made on, the changed file is written only by Replace,
 //! a copy leaves it as it was, and a tab with journaled edits is never dropped as gone. A tab moves
 //! to a second window and back (Move to New Window) with its live session: nothing is released,
-//! discarded or paused on the way, and the other window shows it with its edits.
+//! discarded or paused on the way, and the other window shows it with its edits. At most one clip
+//! is heard in the app across both windows: the host hands each reply's \`others\` to the window
+//! it names, as the apps do.
 
 use reader::{READER_FIT_CHANGED, READER_FIT_MISSING, READER_FIT_SAME, READER_MARKUP_SQUARE, ReaderDocument, ReaderEdit, ReaderEditState, ReaderMarkupStyle, ReaderPageAnnot, ReaderSaveReport, ReaderStatus, ReaderTabs};
 use reader_core::tabs::{Camera, Choice as Answer, Effect, Event};
@@ -341,7 +343,7 @@ impl State {
         self.swap();
         let to = self.open_at(t.doc, t.camera);
         if t.playing {
-            self.tabs.iter_mut().for_each(|x| x.playing = false);
+            self.tabs.iter_mut().chain(self.other.tabs.iter_mut()).for_each(|x| x.playing = false);
         }
         if let Some(j) = self.index(to) {
             let n = &mut self.tabs[j];
@@ -380,6 +382,16 @@ impl State {
 struct StepReply {
     effects: Vec<Effect>,
     view: Option<Value>,
+    /// Other windows a clip starting here paused.
+    #[serde(default)]
+    others: Vec<OtherReply>,
+}
+
+#[derive(Deserialize)]
+struct OtherReply {
+    window: u64,
+    effects: Vec<Effect>,
+    view: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -398,6 +410,8 @@ struct Session {
 
 pub struct Tablet {
     tabs: *mut ReaderTabs,
+    /// Its id among the app's windows (reader_tabs_window).
+    window: u64,
     dir: PathBuf,
     journals: PathBuf,
     sessions: BTreeMap<u64, Session>,
@@ -435,6 +449,7 @@ pub struct Tablet {
 /// (\`Tablet::swap\`).
 pub struct WinHost {
     tabs: *mut ReaderTabs,
+    window: u64,
     sessions: BTreeMap<u64, Session>,
     cameras: BTreeMap<u64, Camera>,
     players: BTreeMap<u64, Player>,
@@ -479,11 +494,12 @@ fn take(s: *mut reader::ReaderString) -> Vec<u8> {
     out
 }
 
-fn new_tabs(saved: Option<&[u8]>) -> Result<*mut ReaderTabs, Failure> {
+/// A window's tabs, and its id among the app's windows.
+fn new_tabs(saved: Option<&[u8]>) -> Result<(*mut ReaderTabs, u64), Failure> {
     let mut t = ptr::null_mut();
     let (p, n) = saved.map_or((ptr::null(), 0), |s| (s.as_ptr(), s.len()));
     status("tabs-new", unsafe { reader::reader_tabs_new(p, n, &mut t) })?;
-    Ok(t)
+    Ok((t, unsafe { reader::reader_tabs_window(t) }))
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -499,6 +515,7 @@ impl Tablet {
     fn swap(&mut self) {
         let o = &mut self.other;
         std::mem::swap(&mut self.tabs, &mut o.tabs);
+        std::mem::swap(&mut self.window, &mut o.window);
         std::mem::swap(&mut self.sessions, &mut o.sessions);
         std::mem::swap(&mut self.cameras, &mut o.cameras);
         std::mem::swap(&mut self.players, &mut o.players);
@@ -524,7 +541,9 @@ impl Tablet {
         self.players.clear();
         self.failed.clear();
         (self.shown, self.prompt, self.strip) = (None, None, None);
-        self.tabs = new_tabs(self.persisted.as_deref())?;
+        // The dead process's window is gone with it: it leaves the app's windows.
+        unsafe { reader::reader_tabs_free(self.tabs) };
+        (self.tabs, self.window) = new_tabs(self.persisted.as_deref())?;
         self.send(Event::Start)
     }
 
@@ -639,8 +658,34 @@ impl Tablet {
             for e in reply.effects {
                 self.execute(e, &mut queue)?;
             }
+            for other in reply.others {
+                self.route(other)?;
+            }
         }
         Ok(())
+    }
+
+    /// What a clip starting here did to another window: to that window's performer, as an app
+    /// hands it on.
+    fn route(&mut self, other: OtherReply) -> Result<(), Failure> {
+        if other.window != self.other.window {
+            return Err(Failure::assert("others-window", format!("window {} isn't the app's other window", other.window)));
+        }
+        let leaving = self.leaving.take();
+        self.swap();
+        let routed = (|| {
+            if let Some(v) = other.view {
+                self.strip = Some(v);
+            }
+            let mut queue = VecDeque::new();
+            for e in other.effects {
+                self.execute(e, &mut queue)?;
+            }
+            queue.into_iter().try_for_each(|e| self.send(e))
+        })();
+        self.swap();
+        self.leaving = leaving;
+        routed
     }
 
     fn session(&self, id: u64, what: &str) -> Result<&Session, Failure> {
@@ -947,8 +992,11 @@ impl Host for TabletHost {
             let widths: Vec<u32> = (0..pages(d)).map(|p| 200 + 40 * d as u32 + 10 * p).collect();
             common::ok("fixture", std::fs::write(folder.join("0.pdf"), common::pages_by_width(&widths)))?;
         }
+        let (tabs, window) = new_tabs(None)?;
+        let (second, second_window) = new_tabs(None)?;
         Ok(Tablet {
-            tabs: new_tabs(None)?,
+            tabs,
+            window,
             journals: dir.join("journals"),
             dir,
             sessions: BTreeMap::new(),
@@ -963,7 +1011,7 @@ impl Host for TabletHost {
             counted: [(0, 0); DOCS],
             names: [0; DOCS],
             dead: Vec::new(),
-            other: WinHost { tabs: new_tabs(None)?, sessions: BTreeMap::new(), cameras: BTreeMap::new(), players: BTreeMap::new(), shown: None, prompt: None, strip: None, persisted: None, failed: BTreeSet::new() },
+            other: WinHost { tabs: second, window: second_window, sessions: BTreeMap::new(), cameras: BTreeMap::new(), players: BTreeMap::new(), shown: None, prompt: None, strip: None, persisted: None, failed: BTreeSet::new() },
             leaving: None,
             handoff: None,
             failed: BTreeSet::new(),
@@ -1071,7 +1119,7 @@ impl Host for TabletHost {
                 app.send(Event::Leave)?;
                 (app.shown, app.prompt, app.strip, app.persisted) = (None, None, None, None);
                 unsafe { reader::reader_tabs_free(app.tabs) };
-                app.tabs = new_tabs(None)?;
+                (app.tabs, app.window) = new_tabs(None)?;
                 for doc in docs {
                     let (d, name) = doc_of(&doc)?;
                     app.send(Event::Open { doc, title: title(d, name), camera: None })?;
@@ -1405,7 +1453,8 @@ impl Test for TabletTabsTest {
             }
             Action::Play => {
                 if let Some(i) = visible {
-                    for t in &mut s.tabs {
+                    // One clip heard in the app: the other window's stop too.
+                    for t in s.tabs.iter_mut().chain(s.other.tabs.iter_mut()) {
                         t.playing = false;
                     }
                     s.tabs[i].playing = true;
@@ -1528,6 +1577,11 @@ impl Test for TabletTabsTest {
                 return Err(Failure::mismatch(format!("model-edited-{}", t.doc), s.pending[t.doc] > 0, t.edited));
             }
         }
+        // One clip heard in the app, whichever window it's in.
+        let heard = app.first.live.values().chain(app.second.live.values()).filter(|l| l.player.playing).count();
+        if heard > 1 {
+            return Err(Failure::assert("one-clip-app-wide", format!("{heard} clips play across the windows")));
+        }
         check_win(s, &s.view(), &app.first, "")?;
         check_win(s, &s.other_view(), &app.second, "second-")?;
         Ok(())
@@ -1575,7 +1629,6 @@ fn check_win(s: &State, w: &WinView<'_>, app: &ShownWin, p: &str) -> Result<(), 
         l.sort();
         l
     });
-    let mut playing = 0;
     for (id, live) in &app.live {
         let t = &w.tabs[w.index(*id).ok_or_else(|| Failure::assert(format!("{p}loaded-in-strip"), format!("tab {id}")))?];
         let d = t.doc;
@@ -1587,10 +1640,6 @@ fn check_win(s: &State, w: &WinView<'_>, app: &ShownWin, p: &str) -> Result<(), 
         expect_eq!(&format!("{p}tab-{id}-journaled"), live.journaled, s.pending[d] > 0);
         expect_eq!(&format!("{p}tab-{id}-fit"), live.fit, s.fit(d));
         expect_eq!(&format!("{p}tab-{id}-player"), live.player, Player { playing: t.playing, muted: t.muted });
-        playing += live.player.playing as usize;
-    }
-    if playing > 1 {
-        return Err(Failure::assert(format!("{p}one-tab-plays"), format!("{playing} tabs play")));
     }
     Ok(())
 }

@@ -49,6 +49,11 @@ pub(super) extern "system" fn tabs_saved(env: *mut JNIEnv, _: jclass, tabs: jlon
     })
 }
 
+/// The window's id in a reply's `others`.
+pub(super) extern "system" fn tabs_window(_: *mut JNIEnv, _: jclass, tabs: jlong) -> jlong {
+    guard(0, || unsafe { reader_tabs_window(tabs as *const ReaderTabs) as jlong })
+}
+
 pub(super) extern "system" fn tabs_free(_: *mut JNIEnv, _: jclass, tabs: jlong) {
     guard((), || unsafe {
         reader_tabs_free(tabs as *mut ReaderTabs);

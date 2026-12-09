@@ -43,6 +43,8 @@ final class Tabs {
         case gone(UInt64)
         case playing(UInt64, Bool)
         case mute(UInt64, Bool)
+        /// A clip started in another window (its reply's `others` says so already: rarely sent).
+        case silence
         case background, memory, leave
 
         private enum Key: String, CodingKey { case type, doc, title, camera, id, by, n, choice, ok, to, edited, playing, muted }
@@ -80,6 +82,7 @@ final class Tabs {
             case let .gone(id): try type("gone", id)
             case let .playing(id, playing): try type("playing", id); try c.encode(playing, forKey: .playing)
             case let .mute(id, muted): try type("mute", id); try c.encode(muted, forKey: .muted)
+            case .silence: try type("silence")
             case .background: try type("background")
             case .memory: try type("memory")
             case .leave: try type("leave")
@@ -155,6 +158,28 @@ final class Tabs {
         let effects: [Effect]
         /// Nil when nothing the strip shows changed.
         let view: View?
+        /// Other windows a clip starting here paused (one clip heard in the app): hand each its
+        /// effects and view; `window` is theirs.
+        let others: [Other]
+
+        struct Other: Decodable, Sendable {
+            let window: UInt64
+            let effects: [Effect]
+            let view: View?
+        }
+
+        private enum Key: String, CodingKey { case effects, view, others }
+
+        init(effects: [Effect] = [], view: View? = nil, others: [Other] = []) {
+            (self.effects, self.view, self.others) = (effects, view, others)
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Key.self)
+            effects = try c.decode([Effect].self, forKey: .effects)
+            view = try c.decodeIfPresent(View.self, forKey: .view)
+            others = try c.decodeIfPresent([Other].self, forKey: .others) ?? []
+        }
     }
 
     private let handle: OpaquePointer
@@ -169,13 +194,16 @@ final class Tabs {
 
     deinit { reader_tabs_free(handle) }
 
+    /// This window's id, as other windows' replies name it in `others`.
+    var window: UInt64 { reader_tabs_window(handle) }
+
     /// One event's effects and, when it changed, the strip. An event the core refuses does nothing.
     func step(_ event: Event) -> Reply {
-        guard let json = try? JSONEncoder().encode(event) else { return Reply(effects: [], view: nil) }
+        guard let json = try? JSONEncoder().encode(event) else { return Reply() }
         var out: OpaquePointer?
         let s = json.withUnsafeBytes { reader_tabs_step(handle, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &out) }
         guard s == READER_STATUS_OK, let reply = Self.data(out).flatMap({ try? JSONDecoder().decode(Reply.self, from: $0) }) else {
-            return Reply(effects: [], view: nil)
+            return Reply()
         }
         return reply
     }

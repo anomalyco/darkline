@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 47
+#define READER_ABI_VERSION 48
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -4872,13 +4872,20 @@ enum ReaderStatus reader_ocr_set_models(const char *dir);
 /**
  * A window's tabs from the `len` bytes of saved JSON at `saved` (reader_tabs_saved's), or none
  * (null or empty): an empty strip. Saved JSON that doesn't read also starts empty, and says so
- * on stderr: a launch never fails over a lost tab list. Free it with reader_tabs_free.
+ * on stderr: a launch never fails over a lost tab list. The window joins the app's (one clip
+ * heard among them) until reader_tabs_free.
  */
 enum ReaderStatus reader_tabs_new(const uint8_t *saved, size_t len, struct ReaderTabs **out_tabs);
 
 /**
+ * The window's id in a reply's `others` (0 for null): unique in the process, never reused.
+ */
+uint64_t reader_tabs_window(const struct ReaderTabs *tabs);
+
+/**
  * Step the tabs by one event, `len` bytes of JSON (`{"type": "open", ...}`); `out_json` gets
- * `{"effects": [...], "view": {...} | null}` to free with reader_string_free. An event that
+ * `{"effects": [...], "view": {...} | null, "others": [...]}` (others only when the step started
+ * a clip and that paused another window's) to free with reader_string_free. An event that
  * doesn't read is READER_STATUS_INVALID_ARGUMENT and changes nothing.
  */
 enum ReaderStatus reader_tabs_step(struct ReaderTabs *tabs,
@@ -4892,6 +4899,9 @@ enum ReaderStatus reader_tabs_step(struct ReaderTabs *tabs,
  */
 enum ReaderStatus reader_tabs_saved(const struct ReaderTabs *tabs, struct ReaderString **out_json);
 
+/**
+ * Free a window's tabs; it leaves the app's windows.
+ */
 void reader_tabs_free(struct ReaderTabs *tabs);
 
 #ifdef __cplusplus
