@@ -5078,7 +5078,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Speicherort erlaubt kein Umbenennen. Stattdessen eine Kopie unter neuem Namen sichern."
+            "value" : "Der Speicherort erlaubt kein Umbenennen. Stattdessen eine Kopie unter neuem Namen speichern."
           }
         },
         "en" : {
@@ -5150,7 +5150,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件的存储位置不允许重新命名。请改用新名称存储副本。"
+            "value" : "此文件的存储位置不允许重新命名。请改用新名称保存副本。"
           }
         },
         "zh-Hant" : {
@@ -8438,7 +8438,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Seiten konnten nicht gesichert werden"
+            "value" : "Die Seiten konnten nicht gespeichert werden"
           }
         },
         "en" : {
@@ -8510,7 +8510,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法存储页面"
+            "value" : "无法保存页面"
           }
         },
         "zh-Hant" : {
@@ -11102,7 +11102,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nicht sichern"
+            "value" : "Nicht speichern"
           }
         },
         "en" : {
@@ -11174,7 +11174,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "不存储"
+            "value" : "不保存"
           }
         },
         "zh-Hant" : {
@@ -13502,7 +13502,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„%1$@“ gesichert"
+            "value" : "„%1$@“ gespeichert"
           }
         },
         "en" : {
@@ -13574,7 +13574,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已存储“%1$@”"
+            "value" : "已保存“%1$@”"
           }
         },
         "zh-Hant" : {
@@ -14246,7 +14246,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„%1$@“ wurde seit Ihren nicht gesicherten Änderungen geändert"
+            "value" : "„%1$@“ wurde seit Ihren nicht gespeicherten Änderungen geändert"
           }
         },
         "en" : {
@@ -14318,7 +14318,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%1$@”在您未存储的编辑之后已更改"
+            "value" : "“%1$@”在您未保存的编辑之后已更改"
           }
         },
         "zh-Hant" : {
@@ -14342,7 +14342,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eine andere App hat diese Datei geändert. Ihre Änderungen bleiben erhalten: Sichern Sie sie als Kopie, ersetzen Sie die Datei durch Ihre Version oder verwerfen Sie sie."
+            "value" : "Eine andere App hat diese Datei geändert. Ihre Änderungen bleiben erhalten: Speichern Sie sie als Kopie, ersetzen Sie die Datei durch Ihre Version oder verwerfen Sie sie."
           }
         },
         "en" : {
@@ -14414,7 +14414,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "另一个应用更改了此文件。您的编辑已保留：可将其存储为副本、用您的版本替换文件，或丢弃编辑。"
+            "value" : "另一个应用更改了此文件。您的编辑已保留：可将其保存为副本、用您的版本替换文件，或丢弃编辑。"
           }
         },
         "zh-Hant" : {
@@ -14438,7 +14438,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„%1$@“ wurde verschoben oder gelöscht. Ihre Änderungen bleiben erhalten: Sichern Sie sie in einer neuen Datei."
+            "value" : "„%1$@“ wurde verschoben oder gelöscht. Ihre Änderungen bleiben erhalten: Speichern Sie sie in einer neuen Datei."
           }
         },
         "en" : {
@@ -14510,7 +14510,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%1$@”已被移动或删除。您的编辑已保留：请将其存储到新文件。"
+            "value" : "“%1$@”已被移动或删除。您的编辑已保留：请将其保存到新文件。"
           }
         },
         "zh-Hant" : {
@@ -18374,7 +18374,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bild sichern …"
+            "value" : "Bild speichern …"
           }
         },
         "en" : {
@@ -18446,7 +18446,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储图像…"
+            "value" : "保存图像…"
           }
         },
         "zh-Hant" : {
@@ -18470,7 +18470,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Das Bild konnte nicht gesichert werden"
+            "value" : "Das Bild konnte nicht gespeichert werden"
           }
         },
         "en" : {
@@ -18542,7 +18542,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法存储图像"
+            "value" : "无法保存图像"
           }
         },
         "zh-Hant" : {
@@ -19142,7 +19142,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nicht gesicherte Änderungen können nicht geschützt werden: Der Gerätespeicher ist voll."
+            "value" : "Nicht gespeicherte Änderungen können nicht geschützt werden: Der Gerätespeicher ist voll."
           }
         },
         "en" : {
@@ -19214,7 +19214,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法妥善保留未存储的编辑：设备存储空间已满。"
+            "value" : "无法妥善保留未保存的编辑：设备存储空间已满。"
           }
         },
         "zh-Hant" : {
@@ -23342,7 +23342,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Medium sichern …"
+            "value" : "Medium speichern …"
           }
         },
         "en" : {
@@ -23414,7 +23414,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储媒体…"
+            "value" : "保存媒体…"
           }
         },
         "zh-Hant" : {
@@ -33758,7 +33758,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此外：高于 150 dpi 的图像会缩小并以 JPEG 存储，适合阅读和打印。"
+            "value" : "此外：高于 150 dpi 的图像会缩小并以 JPEG 保存，适合阅读和打印。"
           }
         },
         "zh-Hant" : {
@@ -34742,7 +34742,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kopie sichern …"
+            "value" : "Kopie speichern …"
           }
         },
         "en" : {
@@ -34814,7 +34814,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储副本…"
+            "value" : "保存副本…"
           }
         },
         "zh-Hant" : {
@@ -34838,7 +34838,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Das Reduzieren entfernt die digitale Signatur; „Kopie sichern“ behält die signierte Datei."
+            "value" : "Das Reduzieren entfernt die digitale Signatur; „Kopie speichern“ behält die signierte Datei."
           }
         },
         "en" : {
@@ -34910,7 +34910,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "缩小会移除数字签名；“存储副本”会保留已签名的文件。"
+            "value" : "缩小会移除数字签名；“保存副本”会保留已签名的文件。"
           }
         },
         "zh-Hant" : {
@@ -35390,7 +35390,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此外：高于 72 dpi 的图像会缩小，并以较低质量存储为 JPEG，适合屏幕显示。"
+            "value" : "此外：高于 72 dpi 的图像会缩小，并以较低质量保存为 JPEG，适合屏幕显示。"
           }
         },
         "zh-Hant" : {
@@ -35510,7 +35510,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die feinste Kopie, die unter die gewählte Größe passt: Bilder werden nur so weit wie nötig verkleinert und als JPEG gesichert, nie unter 72 dpi."
+            "value" : "Die feinste Kopie, die unter die gewählte Größe passt: Bilder werden nur so weit wie nötig verkleinert und als JPEG gespeichert, nie unter 72 dpi."
           }
         },
         "en" : {
@@ -36278,7 +36278,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ungesicherte Änderungen werden mit der Kopie gesichert."
+            "value" : "Nicht gespeicherte Änderungen werden mit der Kopie gespeichert."
           }
         },
         "en" : {
@@ -36350,7 +36350,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未存储的更改会一并存储。"
+            "value" : "未保存的更改会一并保存。"
           }
         },
         "zh-Hant" : {
@@ -41870,7 +41870,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sichern"
+            "value" : "Speichern"
           }
         },
         "en" : {
@@ -41942,7 +41942,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储"
+            "value" : "保存"
           }
         },
         "zh-Hant" : {
@@ -41966,7 +41966,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Als Kopie sichern"
+            "value" : "Als Kopie speichern"
           }
         },
         "en" : {
@@ -42038,7 +42038,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储为副本"
+            "value" : "保存为副本"
           }
         },
         "zh-Hant" : {
@@ -42062,7 +42062,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Als PDF sichern"
+            "value" : "Als PDF speichern"
           }
         },
         "en" : {
@@ -42134,7 +42134,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储为 PDF"
+            "value" : "保存为 PDF"
           }
         },
         "zh-Hant" : {
@@ -42158,7 +42158,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Änderungen an „%1$@“ sichern?"
+            "value" : "Änderungen an „%1$@“ speichern?"
           }
         },
         "en" : {
@@ -42230,7 +42230,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要存储对“%1$@”所做的更改吗？"
+            "value" : "要保存对“%1$@”所做的更改吗？"
           }
         },
         "zh-Hant" : {
@@ -42254,7 +42254,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ohne Sichern gehen die Änderungen verloren."
+            "value" : "Ohne Speichern gehen die Änderungen verloren."
           }
         },
         "en" : {
@@ -42326,7 +42326,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果不存储，您的更改将丢失。"
+            "value" : "如果不保存，您的更改将丢失。"
           }
         },
         "zh-Hant" : {
@@ -42350,7 +42350,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kopie sichern …"
+            "value" : "Kopie speichern …"
           }
         },
         "en" : {
@@ -42422,7 +42422,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储副本…"
+            "value" : "保存副本…"
           }
         },
         "zh-Hant" : {
@@ -42446,7 +42446,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„%1$@“ konnte nicht gesichert werden"
+            "value" : "„%1$@“ konnte nicht gespeichert werden"
           }
         },
         "en" : {
@@ -42518,7 +42518,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法存储“%1$@”"
+            "value" : "无法保存“%1$@”"
           }
         },
         "zh-Hant" : {
@@ -42542,7 +42542,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Datei ist unverändert, und die Änderungen sind weiterhin vorhanden (und bleiben erhalten, falls die App beendet wird). Erneut versuchen oder eine Kopie an einem anderen Ort sichern."
+            "value" : "Die Datei ist unverändert, und die Änderungen sind weiterhin vorhanden (und bleiben erhalten, falls die App beendet wird). Erneut versuchen oder eine Kopie an einem anderen Ort speichern."
           }
         },
         "en" : {
@@ -42614,7 +42614,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "文件保持原样，您的更改仍在此处（即使应用关闭也会保留）。请重试，或将副本存储到其他位置。"
+            "value" : "文件保持原样，您的更改仍在此处（即使应用关闭也会保留）。请重试，或将副本保存到其他位置。"
           }
         },
         "zh-Hant" : {
@@ -42638,7 +42638,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Datei kann an ihrem Ort nicht geändert werden. Zum Behalten der Änderungen eine Kopie sichern. Bis dahin bleiben sie hier erhalten."
+            "value" : "Die Datei kann an ihrem Ort nicht geändert werden. Zum Behalten der Änderungen eine Kopie speichern. Bis dahin bleiben sie hier erhalten."
           }
         },
         "en" : {
@@ -42710,7 +42710,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法在当前位置更改此文件。存储副本即可保留您的更改；在此期间，更改会保留在这里。"
+            "value" : "无法在当前位置更改此文件。保存副本即可保留您的更改；在此期间，更改会保留在这里。"
           }
         },
         "zh-Hant" : {
@@ -42734,7 +42734,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Signatur sichern"
+            "value" : "Signatur speichern"
           }
         },
         "en" : {
@@ -42806,7 +42806,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储签名"
+            "value" : "保存签名"
           }
         },
         "zh-Hant" : {
@@ -42830,7 +42830,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In Dateien sichern …"
+            "value" : "In Dateien speichern …"
           }
         },
         "en" : {
@@ -42902,7 +42902,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储到“文件”…"
+            "value" : "保存到“文件”…"
           }
         },
         "zh-Hant" : {
@@ -43919,13 +43919,13 @@
                   "one" : {
                     "stringUnit" : {
                       "state" : "translated",
-                      "value" : "Sichern fehlgeschlagen. Die Seite bleibt erhalten."
+                      "value" : "Speichern fehlgeschlagen. Die Seite bleibt erhalten."
                     }
                   },
                   "other" : {
                     "stringUnit" : {
                       "state" : "translated",
-                      "value" : "Sichern fehlgeschlagen. Die %arg Seiten bleiben erhalten."
+                      "value" : "Speichern fehlgeschlagen. Die %arg Seiten bleiben erhalten."
                     }
                   }
                 }
@@ -44273,7 +44273,7 @@
                   "other" : {
                     "stringUnit" : {
                       "state" : "translated",
-                      "value" : "无法存储。已保留您的 %arg 页。"
+                      "value" : "无法保存。已保留您的 %arg 页。"
                     }
                   }
                 }
@@ -45254,7 +45254,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你扫描并存储为 PDF 的文稿会列在这里。"
+            "value" : "你扫描并保存为 PDF 的文稿会列在这里。"
           }
         },
         "zh-Hant" : {
@@ -57446,7 +57446,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Signatur sichern"
+            "value" : "Signatur speichern"
           }
         },
         "en" : {
@@ -57518,7 +57518,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储签名"
+            "value" : "保存签名"
           }
         },
         "zh-Hant" : {
@@ -65222,7 +65222,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储图章"
+            "value" : "保存图章"
           }
         },
         "zh-Hant" : {
@@ -65318,7 +65318,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储到我的图章"
+            "value" : "保存到我的图章"
           }
         },
         "zh-Hant" : {
@@ -65414,7 +65414,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已存储到您的图章"
+            "value" : "已保存到您的图章"
           }
         },
         "zh-Hant" : {

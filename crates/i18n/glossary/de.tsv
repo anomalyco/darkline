@@ -2,8 +2,8 @@ Konventionen	Menübefehle im Infinitiv ohne Schlusspunkt; nur erstes Wort groß 
 English	Apple	Microsoft (if different)	Note
 Open…	Öffnen …		Ellipse: Apple mit Leerzeichen; MS oft Öffnen...
 Close Tab	Tab schließen	Registerkarte schließen	Apple: Tab; MS: Registerkarte.
-Save	Sichern	Speichern	Apple verwendet Sichern für Save.
-Save As…	Sichern unter …	Speichern unter...	MS oft ohne Leerzeichen vor der Ellipse.
+Save	Sichern	Speichern	Darkline: Speichern überall, wie Microsoft und Android (Apple: Sichern).
+Save As…	Sichern unter …	Speichern unter...	Darkline: Speichern unter …; MS oft ohne Leerzeichen vor der Ellipse.
 Print…	Drucken …		Drucken ... bei MS oft ohne Leerzeichen.
 Settings…	Einstellungen …	Einstellungen	Klassische Windows-Desktop-Apps oft Optionen ….
 Undo	Widerrufen	Rückgängig	Apple: Widerrufen; MS: Rückgängig.
@@ -96,7 +96,7 @@ Cancel	Abbrechen		Abbrechen.
 Done	Fertig		Fertig.
 Apply	Anwenden		Anwenden.
 OK	OK		OK.
-Don't Save	Nicht sichern	Nicht speichern	Apple: sichern; MS: speichern.
+Don't Save	Nicht sichern	Nicht speichern	Darkline: Nicht speichern, wie Save.
 Restore	Wiederherstellen		Wiederherstellen.
 Discard	Verwerfen		Verwerfen.
 Debug logs	Debug-Protokolle	Debugprotokolle	Apple mit Bindestrich; MS oft ohne.

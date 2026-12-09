@@ -2,8 +2,8 @@ English	Apple	Microsoft (if different)	Note
 Conventions			菜单命令用“动词+宾语”的祈使/不定式短语，不加“请”；省略号用“…”(U+2026)紧贴文字，句末不加句号；中文无大小写，英文专名保留原大小写；引号用“…”；Apple 偏正式并用“您”，Microsoft 偏中性/口语并用“你”。
 Open…	打开…		省略号紧贴
 Close Tab	关闭标签页	关闭选项卡	Apple 用“标签页”，Microsoft 用“选项卡”
-Save	存储	保存	Apple macOS 用“存储”
-Save As…	存储为…	另存为…	
+Save	保存		现行 macOS 与 Microsoft、Android 一致用“保存”；“存储”只指存储空间、存储位置
+Save As…	保存为…	另存为…	
 Print…	打印…		
 Settings…	设置…	设置	Ventura 起为“设置…”；旧版为“偏好设置…”
 Undo	撤销	撤消	Microsoft 传统用“撤消”，新版部分产品用“撤销”
@@ -96,7 +96,7 @@ Cancel	取消
 Done	完成		
 Apply	应用		
 OK	好	确定	Apple 按钮常用“好”
-Don't Save	不存储	不保存	
+Don't Save	不保存		
 Restore	恢复	还原	
 Discard	丢弃	放弃	
 Debug logs	调试日志		

@@ -81,7 +81,7 @@
     <string name="replace">Ersetzen</string>
     <string name="keep_both">Beide behalten</string>
     <string name="cant_rename">Diese Datei kann nicht umbenannt werden</string>
-    <string name="cant_rename_about">Der Speicherort erlaubt kein Umbenennen. Stattdessen eine Kopie unter neuem Namen sichern.</string>
+    <string name="cant_rename_about">Der Speicherort erlaubt kein Umbenennen. Stattdessen eine Kopie unter neuem Namen speichern.</string>
     <string name="remove">Entfernen</string>
     <string name="tab_recents">Zuletzt verwendet</string>
     <string name="tab_all_pdfs">Alle PDFs</string>
@@ -328,25 +328,25 @@
     </plurals>
     <string name="stamps_cant_file">Nicht möglich: %1$s</string>
     <string name="go_to_page_number">Gehe zu Seite %1$d</string>
-    <string name="save">Sichern</string>
-    <string name="save_copy">Kopie sichern …</string>
+    <string name="save">Speichern</string>
+    <string name="save_copy">Kopie speichern …</string>
     <string name="repaired_notice">Diese Datei war beschädigt. %1$s hat sie für die Anzeige repariert; die Datei auf dem Datenträger ist unverändert.</string>
     <string name="edited">Bearbeitet</string>
-    <string name="save_failed">„%1$s“ konnte nicht gesichert werden</string>
-    <string name="save_failed_about">Die Datei ist unverändert, und die Änderungen sind weiterhin vorhanden (und bleiben erhalten, falls die App beendet wird). Erneut versuchen oder eine Kopie an einem anderen Ort sichern.</string>
-    <string name="save_changes">Änderungen an „%1$s“ sichern?</string>
-    <string name="save_changes_about">Ohne Sichern gehen die Änderungen verloren.</string>
-    <string name="dont_save">Nicht sichern</string>
-    <string name="file_changed">„%1$s“ wurde seit Ihren nicht gesicherten Änderungen geändert</string>
-    <string name="file_changed_about">Eine andere App hat diese Datei geändert. Ihre Änderungen bleiben erhalten: Sichern Sie sie als Kopie, ersetzen Sie die Datei durch Ihre Version oder verwerfen Sie sie.</string>
-    <string name="save_as_copy">Als Kopie sichern</string>
+    <string name="save_failed">„%1$s“ konnte nicht gespeichert werden</string>
+    <string name="save_failed_about">Die Datei ist unverändert, und die Änderungen sind weiterhin vorhanden (und bleiben erhalten, falls die App beendet wird). Erneut versuchen oder eine Kopie an einem anderen Ort speichern.</string>
+    <string name="save_changes">Änderungen an „%1$s“ speichern?</string>
+    <string name="save_changes_about">Ohne Speichern gehen die Änderungen verloren.</string>
+    <string name="dont_save">Nicht speichern</string>
+    <string name="file_changed">„%1$s“ wurde seit Ihren nicht gespeicherten Änderungen geändert</string>
+    <string name="file_changed_about">Eine andere App hat diese Datei geändert. Ihre Änderungen bleiben erhalten: Speichern Sie sie als Kopie, ersetzen Sie die Datei durch Ihre Version oder verwerfen Sie sie.</string>
+    <string name="save_as_copy">Als Kopie speichern</string>
     <string name="replace_file">Ersetzen</string>
     <string name="discard_edits">Änderungen verwerfen</string>
-    <string name="file_missing">„%1$s“ wurde verschoben oder gelöscht. Ihre Änderungen bleiben erhalten: Sichern Sie sie in einer neuen Datei.</string>
-    <string name="journal_failed">Nicht gesicherte Änderungen können nicht geschützt werden: Der Gerätespeicher ist voll.</string>
+    <string name="file_missing">„%1$s“ wurde verschoben oder gelöscht. Ihre Änderungen bleiben erhalten: Speichern Sie sie in einer neuen Datei.</string>
+    <string name="journal_failed">Nicht gespeicherte Änderungen können nicht geschützt werden: Der Gerätespeicher ist voll.</string>
     <string name="discard">Verwerfen</string>
     <string name="add">Hinzufügen</string>
-    <string name="save_read_only">Die Datei kann an ihrem Ort nicht geändert werden. Zum Behalten der Änderungen eine Kopie sichern. Bis dahin bleiben sie hier erhalten.</string>
+    <string name="save_read_only">Die Datei kann an ihrem Ort nicht geändert werden. Zum Behalten der Änderungen eine Kopie speichern. Bis dahin bleiben sie hier erhalten.</string>
     <string name="leave_anyway">Trotzdem verlassen</string>
     <string name="sign">Signieren</string>
     <string name="signatures">Signaturen</string>
@@ -374,7 +374,7 @@
     <string name="image_empty">Ein Foto oder Scan der Signatur auf hellem Papier</string>
     <string name="image_note">Das Papier wird entfernt; nur die Tinte wird platziert.</string>
     <string name="choose_image">Bild auswählen …</string>
-    <string name="save_signature">Signatur sichern</string>
+    <string name="save_signature">Signatur speichern</string>
     <string name="not_a_picture">Dieses Bild kann nicht gelesen werden. Ein anderes versuchen.</string>
     <string name="scan_document">Dokument scannen</string>
     <string name="scan_pages">Seiten scannen</string>
@@ -403,7 +403,7 @@
         <item quantity="one">%1$d Seite zu %2$s hinzufügen</item>
         <item quantity="other">%1$d Seiten zu %2$s hinzufügen</item>
     </plurals>
-    <string name="save_as_pdf">Als PDF sichern</string>
+    <string name="save_as_pdf">Als PDF speichern</string>
     <string name="scanned_page">Seite %1$d, gescannt, %2$s</string>
     <string name="reset">Zurücksetzen</string>
     <plurals name="pages_added">
@@ -420,8 +420,8 @@
     <string name="open_settings">Einstellungen öffnen</string>
     <string name="camera_failed">Kamera konnte nicht verwendet werden. Erneut versuchen.</string>
     <plurals name="scan_not_saved">
-        <item quantity="one">Sichern fehlgeschlagen. Die Seite bleibt erhalten.</item>
-        <item quantity="other">Sichern fehlgeschlagen. Die %1$d Seiten bleiben erhalten.</item>
+        <item quantity="one">Speichern fehlgeschlagen. Die Seite bleibt erhalten.</item>
+        <item quantity="other">Speichern fehlgeschlagen. Die %1$d Seiten bleiben erhalten.</item>
     </plurals>
     <string name="getting_ocr">Texterkennung wird geladen · %1$s %%</string>
     <string name="scan_untitled">Scan %1$s %2$s</string>
@@ -485,7 +485,7 @@
         <item quantity="one">%2$s, Seite %3$s</item>
         <item quantity="other">%2$s, Seiten %3$s</item>
     </plurals>
-    <string name="extracted">„%1$s“ gesichert</string>
+    <string name="extracted">„%1$s“ gespeichert</string>
     <string name="keep_one_page">Ein Dokument behält mindestens eine Seite</string>
     <string name="tool_options">Optionen für %1$s</string>
     <string name="insert_failed">Seiten aus „%1$s“ konnten nicht hinzugefügt werden</string>
@@ -496,7 +496,7 @@
     <string name="export_word_about">Überschriften, Listen, Tabellen und Abbildungen, bereit zum Bearbeiten.</string>
     <string name="export_excel">Excel</string>
     <string name="export_excel_about">Jede Tabelle auf einem eigenen Blatt.</string>
-    <string name="save_to_files">In Dateien sichern …</string>
+    <string name="save_to_files">In Dateien speichern …</string>
     <string name="exporting">Wird exportiert …</string>
     <string name="export_failed">Export fehlgeschlagen: %1$s</string>
     <string name="export_cant_write">Export fehlgeschlagen: Die Datei konnte nicht geschrieben werden.</string>
@@ -505,11 +505,11 @@
     <string name="image_position">Bild %1$s von %2$d · Seite %3$d</string>
     <string name="image_next">Nächstes Bild</string>
     <string name="image_previous">Vorheriges Bild</string>
-    <string name="image_save">Bild sichern …</string>
+    <string name="image_save">Bild speichern …</string>
     <string name="image_copy">Bild kopieren</string>
     <string name="image_file_name">%1$s Bild %2$s</string>
     <string name="image_copied">Kopiert</string>
-    <string name="image_save_failed">Das Bild konnte nicht gesichert werden</string>
+    <string name="image_save_failed">Das Bild konnte nicht gespeichert werden</string>
     <string name="scene3d_badge">3D</string>
     <string name="scene3d_open">3D-Modell öffnen</string>
     <string name="scene3d_model">3D-Modell</string>
@@ -586,16 +586,16 @@
     <string name="reduce_no_smaller">Aktuell %1$s; Komprimieren würde es nicht kleiner machen.</string>
     <string name="reduce_smaller">Von %1$s auf %2$s, %3$s %% kleiner</string>
     <string name="reduce_target">Zielgröße</string>
-    <string name="reduce_target_about">Die feinste Kopie, die unter die gewählte Größe passt: Bilder werden nur so weit wie nötig verkleinert und als JPEG gesichert, nie unter 72 dpi.</string>
+    <string name="reduce_target_about">Die feinste Kopie, die unter die gewählte Größe passt: Bilder werden nur so weit wie nötig verkleinert und als JPEG gespeichert, nie unter 72 dpi.</string>
     <string name="reduce_target_sizes">Höchstgröße</string>
     <string name="reduce_target_other">Andere</string>
     <string name="reduce_target_invalid">Eine Größe wie 2 MB oder 500 KB eingeben</string>
     <string name="reduce_target_met">Von %1$s auf %2$s, %3$s %% kleiner, unter %4$s</string>
     <string name="reduce_target_already">Aktuell %1$s; schon unter %2$s.</string>
     <string name="reduce_target_missed">Die kleinste lesbare Kopie hat %1$s, noch über %2$s</string>
-    <string name="reduce_signed">Das Reduzieren entfernt die digitale Signatur; „Kopie sichern“ behält die signierte Datei.</string>
-    <string name="reduce_unsaved_kept">Ungesicherte Änderungen werden mit der Kopie gesichert.</string>
-    <string name="reduce_save_copy">Kopie sichern …</string>
+    <string name="reduce_signed">Das Reduzieren entfernt die digitale Signatur; „Kopie speichern“ behält die signierte Datei.</string>
+    <string name="reduce_unsaved_kept">Nicht gespeicherte Änderungen werden mit der Kopie gespeichert.</string>
+    <string name="reduce_save_copy">Kopie speichern …</string>
     <string name="reduce_file_name">%1$s (reduziert).pdf</string>
     <string name="reduce_replace">Original ersetzen …</string>
     <string name="reduce_replace_question">„%1$s“ durch die kleinere Kopie ersetzen?</string>
@@ -612,7 +612,7 @@
     <string name="media_close">Schließen</string>
     <string name="media_video">Video</string>
     <string name="media_audio">Audio</string>
-    <string name="media_share">Medium sichern …</string>
+    <string name="media_share">Medium speichern …</string>
     <string name="media_unsupported">Dieses Medium konnte nicht abgespielt werden</string>
     <string name="media_unsupported_detail">Dieses Format wird auf diesem Gerät nicht unterstützt.</string>
     <string name="media_flash">Dieses Medium verwendet Flash, das nicht unterstützt wird</string>
