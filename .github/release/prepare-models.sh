@@ -6,8 +6,8 @@
 #
 # Runs in the unprivileged prepare job. Upstream files come from
 # MODELS_CACHE_DIR when it holds one with the pinned SHA-256, and from
-# their manifest HTTPS URL otherwise. A Python with onnx and onnxconverter-common
-# is needed only when the manifest has fp16 rows (PYTHON selects it; the
+# their manifest URL (a release asset of anomalyco/darkline) otherwise. A
+# Python with onnx and onnxconverter-common is needed only when the manifest has fp16 rows (PYTHON selects it; the
 # default is python3). Every file, whatever its kind, is checked against its
 # pinned SHA-256 before it is written to <out-dir>; an fp16 file is converted
 # twice and the two runs must be bit-identical (the conversion is
@@ -40,21 +40,13 @@ check_hash() { # file expected what
 
 # find_cached <url> <filename> <sha256>: prints a cache file with exactly that
 # SHA-256, in either of the layouts the OCR code already uses under
-# MODELS_CACHE_DIR, or nothing.
+# MODELS_CACHE_DIR (<filename>, or <model>/inference.<ext>), or nothing.
 find_cached() {
-  local url=$1 filename=$2 want=$3 base rest model ext dir
+  local filename=$2 want=$3 model ext dir
   [ -n "${MODELS_CACHE_DIR:-}" ] || return 0
-  base=${url##*/}
-  ext=${base##*.}
-  local candidates=("$MODELS_CACHE_DIR/$filename")
-  case "$url" in
-    https://huggingface.co/PaddlePaddle/*)
-      rest=${url#https://huggingface.co/PaddlePaddle/}
-      model=${rest%%/*}
-      model=${model%_onnx}
-      candidates=("$MODELS_CACHE_DIR/$model/inference.$ext" "$MODELS_CACHE_DIR/${model}_onnx/inference.$ext" "${candidates[@]}")
-      ;;
-  esac
+  ext=${filename##*.}
+  model=${filename%.*}
+  local candidates=("$MODELS_CACHE_DIR/$model/inference.$ext" "$MODELS_CACHE_DIR/${model}_onnx/inference.$ext" "$MODELS_CACHE_DIR/$filename")
   for dir in "${candidates[@]}"; do
     [ -f "$dir" ] || continue
     if [ "$(hash_of "$dir")" = "$want" ]; then
@@ -100,7 +92,8 @@ PY
 
 # ---- the manifest ---------------------------------------------------------
 
-https_re='^https://[A-Za-z0-9.-]+/[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$'
+# Upstream files come only from releases of this repository, never a third party.
+https_re='^https://github\.com/anomalyco/darkline/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._+-]+$'
 targets=() filenames=() kinds=() shas=() sources=() source_shas=()
 declare -A seen_target=() seen_filename=()
 while IFS=$'\t' read -r target filename kind sha256 source source_sha256 || [ -n "${target:-}" ]; do
@@ -122,7 +115,7 @@ while IFS=$'\t' read -r target filename kind sha256 source source_sha256 || [ -n
   case "$kind" in
     upstream)
       [[ "$source" =~ $https_re ]] && [[ "$source" != *".."* ]] ||
-        die "$subdir/manifest.tsv: $target: source is not a valid HTTPS URL: $source"
+        die "$subdir/manifest.tsv: $target: source is not a release asset of anomalyco/darkline: $source"
       ;;
     fp16)
       [[ "$source" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$ ]] && [[ "$source" != *".."* ]] ||
