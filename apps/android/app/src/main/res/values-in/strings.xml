@@ -639,4 +639,20 @@
     <string name="settings_media_about">Putar audio dan video yang disematkan dalam PDF.</string>
     <string name="settings_3d">Model 3D</string>
     <string name="settings_3d_about">Buka model 3D interaktif yang disematkan dalam PDF.</string>
+    <string name="tabs">Tab</string>
+    <string name="new_tab">Tab baru</string>
+    <string name="close_tab">Tutup tab</string>
+    <string name="close_other_tabs">Tutup tab lainnya</string>
+    <string name="mute_tab">Bisukan tab</string>
+    <string name="unmute_tab">Bunyikan tab</string>
+    <string name="all_tabs">Semua tab</string>
+    <string name="recently_closed">Baru ditutup</string>
+    <string name="reopen_closed_tab">Buka lagi tab yang ditutup</string>
+    <string name="show_next_tab">Tampilkan tab berikutnya</string>
+    <string name="show_previous_tab">Tampilkan tab sebelumnya</string>
+    <string name="show_tab_n">Tampilkan tab %1$s</string>
+    <string name="show_last_tab">Tampilkan tab terakhir</string>
+    <string name="tab_of">Tab %1$d dari %2$d</string>
+    <string name="tab_playing">Diputar</string>
+    <string name="tab_muted">Dibisukan</string>
 </resources>

@@ -478,6 +478,22 @@ class PageView(context: Context) : View(context) {
         return rowAt(probe)
     }
 
+    /** The zoom over the fit (1 to 8) and how far across the pages are scrolled (pixels): with [position], a view to put back. */
+    val zoomed get() = zoom
+    val across get() = sx
+
+    /** The pages on screen at the last frame. */
+    val shownPages get() = visFirst..visLast
+
+    /** [goTo] at [zoom] over the fit, [across] pixels to the side: a tab's view as it was left. */
+    fun goTo(page: Int, offset: Float, zoom: Float, across: Float) {
+        this.zoom = zoom.coerceIn(1f, 8f)
+        targetQ = levelQ()
+        fallbackQ = targetQ
+        sx = across
+        goTo(page, offset)
+    }
+
     /** Scrolls so [page]'s point [offset] (from its top, in points) is just under the chrome. */
     fun goTo(page: Int, offset: Float = 0f) {
         if (width == 0 || height == 0 || sizes.isEmpty()) {

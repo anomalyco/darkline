@@ -155,6 +155,32 @@ class Tabs(saved: String? = null) : Closeable {
     /** The tabs to save (preferences), after a [Effect.Persist]. */
     fun saved(): String? = Native.tabsSaved(handle)
 
+    /**
+     * The strip of a list just restored, before any step: a reply has a view only when the strip changed, and opening
+     * the tab that was active changes nothing. Nothing plays yet.
+     */
+    fun view(): View? {
+        val o = saved()?.let(::JSONObject) ?: return null
+        val list = o.optJSONArray("tabs") ?: return null
+        val rows = (0 until list.length()).map { i ->
+            val t = list.getJSONObject(i)
+            Row(t.getLong("id"), t.getString("title"), t.getBoolean("edited"), null)
+        }
+        return View(rows, if (o.isNull("active")) null else o.getLong("active"), o.optJSONArray("closed")?.length() ?: 0)
+    }
+
+    /** A tab on Recently Closed: what [Event.Open] takes to bring it back. */
+    class ClosedTab(val doc: String, val title: String, val camera: Camera)
+
+    /** Recently Closed, newest first, from the saved form (the strip's [View] only counts them). */
+    fun closed(): List<ClosedTab> {
+        val list = saved()?.let { JSONObject(it).optJSONArray("closed") } ?: return emptyList()
+        return (list.length() - 1 downTo 0).map { i ->
+            val t = list.getJSONObject(i).getJSONObject("tab")
+            ClosedTab(t.getString("doc"), t.getString("title"), Camera.of(t.getJSONObject("camera")))
+        }
+    }
+
     override fun close() {
         if (handle != 0L) Native.tabsFree(handle)
         handle = 0L

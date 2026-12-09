@@ -28,6 +28,9 @@ object Prefs {
     const val FIT_PAGE = "fit_page"
     const val KEEP_ON = "keep_on"
 
+    /** A tablet reader's tabs (the core's saved form), in a file of their own: written on every change. */
+    const val TABS = "tabs"
+
     const val APP = "app"
     const val APPEARANCE = "appearance"
     const val THEME_COLOR = "theme_color"

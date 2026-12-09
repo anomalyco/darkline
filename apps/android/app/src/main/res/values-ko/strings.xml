@@ -639,4 +639,20 @@
     <string name="settings_media_about">PDF에 포함된 오디오와 비디오를 재생합니다.</string>
     <string name="settings_3d">3D 모델</string>
     <string name="settings_3d_about">PDF에 포함된 대화형 3D 모델을 엽니다.</string>
+    <string name="tabs">탭</string>
+    <string name="new_tab">새 탭</string>
+    <string name="close_tab">탭 닫기</string>
+    <string name="close_other_tabs">다른 탭 닫기</string>
+    <string name="mute_tab">탭 음소거</string>
+    <string name="unmute_tab">탭 음소거 해제</string>
+    <string name="all_tabs">모든 탭</string>
+    <string name="recently_closed">최근에 닫은 탭</string>
+    <string name="reopen_closed_tab">닫은 탭 다시 열기</string>
+    <string name="show_next_tab">다음 탭 보기</string>
+    <string name="show_previous_tab">이전 탭 보기</string>
+    <string name="show_tab_n">탭 %1$s 보기</string>
+    <string name="show_last_tab">마지막 탭 보기</string>
+    <string name="tab_of">탭 %1$d/%2$d</string>
+    <string name="tab_playing">재생 중</string>
+    <string name="tab_muted">음소거됨</string>
 </resources>

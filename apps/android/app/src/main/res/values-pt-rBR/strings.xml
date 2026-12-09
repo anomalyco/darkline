@@ -683,4 +683,20 @@
     <string name="settings_media_about">Reproduzir áudio e vídeo incorporados em um PDF.</string>
     <string name="settings_3d">Modelos 3D</string>
     <string name="settings_3d_about">Abrir modelos 3D interativos incorporados em um PDF.</string>
+    <string name="tabs">Abas</string>
+    <string name="new_tab">Nova aba</string>
+    <string name="close_tab">Fechar aba</string>
+    <string name="close_other_tabs">Fechar outras abas</string>
+    <string name="mute_tab">Silenciar aba</string>
+    <string name="unmute_tab">Reativar som da aba</string>
+    <string name="all_tabs">Todas as abas</string>
+    <string name="recently_closed">Fechadas recentemente</string>
+    <string name="reopen_closed_tab">Reabrir aba fechada</string>
+    <string name="show_next_tab">Mostrar próxima aba</string>
+    <string name="show_previous_tab">Mostrar aba anterior</string>
+    <string name="show_tab_n">Mostrar aba %1$s</string>
+    <string name="show_last_tab">Mostrar última aba</string>
+    <string name="tab_of">Aba %1$d de %2$d</string>
+    <string name="tab_playing">Reproduzindo</string>
+    <string name="tab_muted">Sem som</string>
 </resources>

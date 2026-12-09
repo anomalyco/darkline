@@ -443,6 +443,17 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
         strings.evictAll()
     }
 
+    /**
+     * Behind another tab: only what it showed stays, the tiles of [shown] (the last drawn, at most [tileBytes]) and
+     * their previews, so it draws its page at once when it's shown again; the rest goes.
+     */
+    fun hide(shown: IntRange, tileBytes: Int) {
+        for (k in tiles.snapshot().keys) if (k.page !in shown) tiles.remove(k)
+        tiles.trimToSize(tileBytes)
+        for (k in previews.snapshot().keys) if (k.page !in shown) previews.remove(k)
+        strings.evictAll()
+    }
+
     fun close() {
         lock.withLock {
             running = false

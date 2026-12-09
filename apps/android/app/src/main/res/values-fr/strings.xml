@@ -683,4 +683,20 @@
     <string name="settings_media_about">Lire l’audio et la vidéo intégrés dans un PDF.</string>
     <string name="settings_3d">Modèles 3D</string>
     <string name="settings_3d_about">Ouvrir les modèles 3D interactifs intégrés dans un PDF.</string>
+    <string name="tabs">Onglets</string>
+    <string name="new_tab">Nouvel onglet</string>
+    <string name="close_tab">Fermer l’onglet</string>
+    <string name="close_other_tabs">Fermer les autres onglets</string>
+    <string name="mute_tab">Couper le son de l’onglet</string>
+    <string name="unmute_tab">Réactiver le son de l’onglet</string>
+    <string name="all_tabs">Tous les onglets</string>
+    <string name="recently_closed">Fermés récemment</string>
+    <string name="reopen_closed_tab">Rouvrir l’onglet fermé</string>
+    <string name="show_next_tab">Afficher l’onglet suivant</string>
+    <string name="show_previous_tab">Afficher l’onglet précédent</string>
+    <string name="show_tab_n">Afficher l’onglet %1$s</string>
+    <string name="show_last_tab">Afficher le dernier onglet</string>
+    <string name="tab_of">Onglet %1$d sur %2$d</string>
+    <string name="tab_playing">Lecture en cours</string>
+    <string name="tab_muted">Son coupé</string>
 </resources>

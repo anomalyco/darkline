@@ -424,9 +424,17 @@ internal class Playback(private val app: Application, private val scope: Corouti
         player?.takeIf { ready }?.seekTo(ms.toLong(), if (dragging) MediaPlayer.SEEK_PREVIOUS_SYNC else MediaPlayer.SEEK_CLOSEST)
     }
 
-    fun toggleMute() {
-        muted = !muted
+    fun toggleMute() = mute(!muted)
+
+    /** The tab's mute (its speaker in the tab strip, or the bar's). */
+    fun mute(on: Boolean) {
+        muted = on
         player?.let(::volume)
+    }
+
+    /** Its tab went behind another: a video pauses, a sound plays on. */
+    fun hidden() {
+        if (clip?.video == true) pause()
     }
 
     private fun volume(p: MediaPlayer) {

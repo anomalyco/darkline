@@ -220,15 +220,19 @@ private fun barHeight(): Dp {
     return barRow() + if (titleUnder()) ((24 + 16) * scale + 8).dp else 0.dp
 }
 
+/**
+ * [strip]: a tablet's tab strip, under the top bar (null: none, as on a phone, the bar's mute then the document's);
+ * [onClose]: Back and the bar's arrow, where the tabs decide (a phone's close, asking about unsaved edits, otherwise).
+ */
 @Composable
-fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, interceptBack: Boolean = false) {
+fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, interceptBack: Boolean = false, strip: (@Composable () -> Unit)? = null, onClose: (() -> Unit)? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     val t = LocalTokens.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
     // Opened by another app, system Back goes to Home too. Declared before the reading's, which take Back first;
     // off otherwise, so Back to Home below keeps the system's predictive animation.
     BackHandler(enabled = interceptBack) { onBack() }
-    CompositionLocalProvider(LocalBar provides barHeight(), LocalBarRow provides barRow()) {
+    CompositionLocalProvider(LocalBar provides barHeight() + if (strip != null) STRIP else 0.dp, LocalBarRow provides barRow()) {
         // The pages draw their own surround (each pixel once); the other states sit on it.
         // Behind the password prompt the theme's surface (the grey around pages is for pages).
         Box(if (state is ReaderModel.State.Ready) Modifier.fillMaxSize() else Modifier.fillMaxSize().background(if (state is ReaderModel.State.Password) t.bgBase else t.surround)) {
@@ -240,7 +244,14 @@ fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, on
                     pick.launch(arrayOf("application/pdf"))
                 }, onRetry = model::retry)
                 // A new document (a share into the open reader) is a new reading: its own page view and state.
-                is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onOpenRemote, onShare, window, keys) }
+                is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onOpenRemote, onShare, window, keys, strip, onClose) }
+            }
+            // Opening, the password or a document that can't be shown: the other tabs are still there, where they show over pages.
+            if (strip != null && state !is ReaderModel.State.Ready) {
+                Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
+                    Spacer(Modifier.height(LocalBarRow.current))
+                    strip()
+                }
             }
         }
     }
@@ -297,7 +308,7 @@ private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnothe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys) {
+private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, strip: (@Composable () -> Unit)?, onClose: (() -> Unit)?) {
     val t = LocalTokens.current
     val density = LocalDensity.current
     val context = LocalContext.current
@@ -325,7 +336,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         onDispose { pages.removeListener(l) }
     }
     // Back and the bar's arrow close the document: with unsaved edits, once the close prompt is answered.
-    val leave = { model.leave(onBack) }
+    val leave = onClose ?: { model.leave(onBack) }
     val closing by model.closing.collectAsStateWithLifecycle()
     var chrome by rememberSaveable { mutableStateOf(true) }
     // A page's video or sound playing (the model's, one at a time). Full screen hides the chrome
@@ -960,6 +971,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     DisposableEffect(Unit) {
         onDispose {
             model.where = null
+            model.lens = null
             model.onEditFailed = null
             model.onChanged = null
             model.onFields = null
@@ -989,7 +1001,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         if (step != s.step) reading.restyle(s.copy(step = step))
     }
     // Where reading is, saved with the document: the flow's place while reading.
-    SideEffect { model.where = if (reading.on) ({ reading.flow?.pagePlace() ?: (model.page to 0f) }) else view?.let { v -> v::position } }
+    SideEffect {
+        model.where = if (reading.on) ({ reading.flow?.pagePlace() ?: (model.page to 0f) }) else view?.let { v -> v::position }
+        model.lens = if (reading.on) null else view?.let { v -> { ReaderModel.Lens(v.zoomed, v.across, v.shownPages) } }
+    }
 
     // A keyboard: the activity hands every key here first. Reading mode as off the Mac on the desktop:
     // Ctrl+H toggles it (Ctrl+Alt+R is AltGr+R on most layouts), Esc goes back
@@ -1236,9 +1251,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (now >= 0 && now != p) goTo(now, o)
                             }
                             setPages(pages)
-                            goTo(model.page, model.offset)
+                            // A tab shown again: as it was left, its zoom too (1, and the left edge, otherwise).
+                            goTo(model.page, model.offset, model.zoom, model.across)
                             view = this
                             model.where = ::position
+                            model.lens = { ReaderModel.Lens(zoomed, across, shownPages) }
                         }
                         // The clip playing, over its page's box: after the pages (drawn just after them, the
                         // same frame), under the editors; full screen, the black between it and the pages.
@@ -1339,9 +1356,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                         }
                     },
-                    // The reader's view goes (another document, leaving): the clip stops before its surface goes.
+                    // The reader's view goes (another document, leaving): the clip stops before its surface goes. A
+                    // tab's view goes with another tab shown, the tab staying: its sound plays on, its video (paused
+                    // as it was hidden) waits for the next surface.
                     onRelease = { frame ->
-                        playback.close()
+                        if (onClose == null) playback.close() else playback.setSurface(null)
                         (frame.getChildAt(2) as MediaOverlay).onSurface = null
                         (frame.getChildAt(0) as PageView).detachAnchor()
                     },
@@ -1407,7 +1426,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             }
                             TopBar(
                                 name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { edits != null && !reading.on },
-                                muted = playback.muted, onMute = if (playback.enabled && hasMedia) playback::toggleMute else null,
+                                // With the tab strip, the tab's speaker is the mute.
+                                muted = playback.muted, onMute = if (strip == null && playback.enabled && hasMedia) playback::toggleMute else null,
                                 onSearch = {
                                     // Pressed again, it closes the search, as the field's ✕.
                                     if (searching) {
@@ -1425,6 +1445,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 },
                                 subtitle = if (reading.on) ({ ReadingSubtitle(pageState, count) }) else null,
                                 onRename = { renaming = true },
+                                strip = strip,
                                 tools = if (!toolRow || reading.on) null else ({ labels ->
                                     ToolRow(
                                         mode, labels, markKind, markColour, tool, colour,
@@ -1945,7 +1966,7 @@ internal fun BarIcon(icon: Int, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: (() -> Unit)?, muted: Boolean = false, onMute: (() -> Unit)? = null, onSearch: () -> Unit, onContents: (() -> Unit)?, reading: @Composable () -> Unit = {}, subtitle: (@Composable () -> Unit)? = null, tools: (@Composable (labels: Boolean) -> Unit)? = null, onRename: (() -> Unit)? = null, menu: @Composable (close: () -> Unit) -> Unit) {
+private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: (() -> Unit)?, muted: Boolean = false, onMute: (() -> Unit)? = null, onSearch: () -> Unit, onContents: (() -> Unit)?, reading: @Composable () -> Unit = {}, subtitle: (@Composable () -> Unit)? = null, tools: (@Composable (labels: Boolean) -> Unit)? = null, onRename: (() -> Unit)? = null, strip: (@Composable () -> Unit)? = null, menu: @Composable (close: () -> Unit) -> Unit) {
     val t = LocalTokens.current
     var more by remember { mutableStateOf(false) }
     // The name tapped or long-pressed: Rename.
@@ -1997,6 +2018,8 @@ private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: ((
         }
     }
     if (under) title(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+    // A tablet's tabs, the bar above where it was.
+    strip?.invoke()
     }
     }
 }

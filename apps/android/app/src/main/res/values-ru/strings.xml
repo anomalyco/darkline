@@ -705,4 +705,20 @@
     <string name="settings_media_about">Воспроизводить аудио и видео, встроенные в PDF.</string>
     <string name="settings_3d">3D-модели</string>
     <string name="settings_3d_about">Открывать интерактивные 3D-модели, встроенные в PDF.</string>
+    <string name="tabs">Вкладки</string>
+    <string name="new_tab">Новая вкладка</string>
+    <string name="close_tab">Закрыть вкладку</string>
+    <string name="close_other_tabs">Закрыть остальные вкладки</string>
+    <string name="mute_tab">Отключить звук вкладки</string>
+    <string name="unmute_tab">Включить звук вкладки</string>
+    <string name="all_tabs">Все вкладки</string>
+    <string name="recently_closed">Недавно закрытые</string>
+    <string name="reopen_closed_tab">Открыть закрытую вкладку</string>
+    <string name="show_next_tab">Показать следующую вкладку</string>
+    <string name="show_previous_tab">Показать предыдущую вкладку</string>
+    <string name="show_tab_n">Показать вкладку %1$s</string>
+    <string name="show_last_tab">Показать последнюю вкладку</string>
+    <string name="tab_of">Вкладка %1$d из %2$d</string>
+    <string name="tab_playing">Воспроизводится</string>
+    <string name="tab_muted">Звук выключен</string>
 </resources>

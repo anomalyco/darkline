@@ -639,4 +639,20 @@
     <string name="settings_media_about">播放 PDF 中嵌入的音訊與視訊。</string>
     <string name="settings_3d">3D 模型</string>
     <string name="settings_3d_about">開啟 PDF 中嵌入的互動式 3D 模型。</string>
+    <string name="tabs">標籤頁</string>
+    <string name="new_tab">新標籤頁</string>
+    <string name="close_tab">關閉標籤頁</string>
+    <string name="close_other_tabs">關閉其他標籤頁</string>
+    <string name="mute_tab">靜音分頁</string>
+    <string name="unmute_tab">取消靜音分頁</string>
+    <string name="all_tabs">所有標籤頁</string>
+    <string name="recently_closed">最近關閉</string>
+    <string name="reopen_closed_tab">重新打開關閉的標籤頁</string>
+    <string name="show_next_tab">顯示下一個標籤頁</string>
+    <string name="show_previous_tab">顯示上一個標籤頁</string>
+    <string name="show_tab_n">顯示標籤頁 %1$s</string>
+    <string name="show_last_tab">顯示最後一個標籤頁</string>
+    <string name="tab_of">第 %1$d 個標籤頁，共 %2$d 個</string>
+    <string name="tab_playing">正在播放</string>
+    <string name="tab_muted">已靜音</string>
 </resources>

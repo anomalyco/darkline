@@ -3739,3 +3739,37 @@ mobile-settings-media-about = Play audio and video embedded in a PDF.
 mobile-settings-3d = 3D models
 # Both apps, under that switch.
 mobile-settings-3d-about = Open interactive 3D models embedded in a PDF.
+
+## Android tablet tabs: the reader's tab strip, its menus and keys.
+# Android, a tablet reader's tab strip as the keyboard shortcuts list heads its group.
+mobile-tabs = Tabs
+# Android, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T).
+mobile-new-tab = New tab
+# Android, a tablet reader's tab menu and the × on the active tab (Ctrl+W).
+mobile-close-tab = Close tab
+# Android, a tablet reader's tab menu: closes every tab but this one, asking about each with unsaved changes.
+mobile-close-other-tabs = Close other tabs
+# Android, a tablet reader's tab menu, and its speaker: silences that tab's video or sound.
+mobile-mute-tab = Mute tab
+# Android, a tablet reader's tab menu, and its speaker: turns that tab's sound back on.
+mobile-unmute-tab = Unmute tab
+# Android, the button at the end of a tablet reader's tab strip when the tabs don't fit: lists every tab.
+mobile-all-tabs = All tabs
+# Android, touch and hold the + of a tablet reader's tab strip: the tabs closed lately.
+mobile-recently-closed = Recently closed
+# Android, the keyboard shortcuts list: opens the tab closed last again (Ctrl+Shift+T).
+mobile-reopen-closed-tab = Reopen closed tab
+# Android, the keyboard shortcuts list (Ctrl+Tab).
+mobile-show-next-tab = Show next tab
+# Android, the keyboard shortcuts list (Ctrl+Shift+Tab).
+mobile-show-previous-tab = Show previous tab
+# Android, the keyboard shortcuts list: Ctrl+1 to Ctrl+8; $n is the tab's place.
+mobile-show-tab-n = Show tab { $n }
+# Android, the keyboard shortcuts list (Ctrl+9).
+mobile-show-last-tab = Show last tab
+# Android, a tablet reader's tab, to a screen reader: its place in the strip.
+mobile-tab-of = Tab { $current } of { $count }
+# Android, a tablet reader's tab, to a screen reader: its video or sound is playing.
+mobile-tab-playing = Playing
+# Android, a tablet reader's tab, to a screen reader: its sound is off.
+mobile-tab-muted = Muted

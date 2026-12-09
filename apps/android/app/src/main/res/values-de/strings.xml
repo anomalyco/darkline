@@ -661,4 +661,20 @@
     <string name="settings_media_about">In ein PDF eingebettete Audio- und Videodateien wiedergeben.</string>
     <string name="settings_3d">3D-Modelle</string>
     <string name="settings_3d_about">In ein PDF eingebettete interaktive 3D-Modelle öffnen.</string>
+    <string name="tabs">Tabs</string>
+    <string name="new_tab">Neuer Tab</string>
+    <string name="close_tab">Tab schließen</string>
+    <string name="close_other_tabs">Andere Tabs schließen</string>
+    <string name="mute_tab">Tab stummschalten</string>
+    <string name="unmute_tab">Tab-Stummschaltung aufheben</string>
+    <string name="all_tabs">Alle Tabs</string>
+    <string name="recently_closed">Zuletzt geschlossen</string>
+    <string name="reopen_closed_tab">Geschlossenen Tab wieder öffnen</string>
+    <string name="show_next_tab">Nächsten Tab anzeigen</string>
+    <string name="show_previous_tab">Vorherigen Tab anzeigen</string>
+    <string name="show_tab_n">Tab %1$s anzeigen</string>
+    <string name="show_last_tab">Letzten Tab anzeigen</string>
+    <string name="tab_of">Tab %1$d von %2$d</string>
+    <string name="tab_playing">Wird abgespielt</string>
+    <string name="tab_muted">Stumm</string>
 </resources>

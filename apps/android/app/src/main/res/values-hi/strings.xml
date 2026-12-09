@@ -661,4 +661,20 @@
     <string name="settings_media_about">PDF में एम्बेड किए गए ऑडियो और वीडियो चलाएँ।</string>
     <string name="settings_3d">3D मॉडल</string>
     <string name="settings_3d_about">PDF में एम्बेड किए गए इंटरैक्टिव 3D मॉडल खोलें।</string>
+    <string name="tabs">टैब</string>
+    <string name="new_tab">नया टैब</string>
+    <string name="close_tab">टैब बंद करें</string>
+    <string name="close_other_tabs">अन्य टैब बंद करें</string>
+    <string name="mute_tab">टैब म्यूट करें</string>
+    <string name="unmute_tab">टैब अनम्यूट करें</string>
+    <string name="all_tabs">सभी टैब</string>
+    <string name="recently_closed">हाल ही में बंद किए गए</string>
+    <string name="reopen_closed_tab">बंद टैब फिर से खोलें</string>
+    <string name="show_next_tab">अगला टैब दिखाएँ</string>
+    <string name="show_previous_tab">पिछला टैब दिखाएँ</string>
+    <string name="show_tab_n">टैब %1$s दिखाएँ</string>
+    <string name="show_last_tab">अंतिम टैब दिखाएँ</string>
+    <string name="tab_of">टैब %1$d / %2$d</string>
+    <string name="tab_playing">चल रहा है</string>
+    <string name="tab_muted">म्यूट</string>
 </resources>

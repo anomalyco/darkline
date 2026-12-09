@@ -661,4 +661,20 @@
     <string name="settings_media_about">PDF içine gömülü ses ve videoları oynat.</string>
     <string name="settings_3d">3D modeller</string>
     <string name="settings_3d_about">PDF içine gömülü etkileşimli 3D modelleri aç.</string>
+    <string name="tabs">Sekmeler</string>
+    <string name="new_tab">Yeni Sekme</string>
+    <string name="close_tab">Sekmeyi Kapat</string>
+    <string name="close_other_tabs">Diğer Sekmeleri Kapat</string>
+    <string name="mute_tab">Sekmenin sesini kapat</string>
+    <string name="unmute_tab">Sekmenin sesini aç</string>
+    <string name="all_tabs">Tüm Sekmeler</string>
+    <string name="recently_closed">Son Kapatılanlar</string>
+    <string name="reopen_closed_tab">Kapatılan Sekmeyi Yeniden Aç</string>
+    <string name="show_next_tab">Sonraki Sekmeyi Göster</string>
+    <string name="show_previous_tab">Önceki Sekmeyi Göster</string>
+    <string name="show_tab_n">%1$s. Sekmeyi Göster</string>
+    <string name="show_last_tab">Son Sekmeyi Göster</string>
+    <string name="tab_of">Sekme %1$d/%2$d</string>
+    <string name="tab_playing">Oynatılıyor</string>
+    <string name="tab_muted">Sessiz</string>
 </resources>

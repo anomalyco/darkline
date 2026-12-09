@@ -69,6 +69,7 @@ import reader.engine.Snippet
 import reader.engine.StampInfo
 import reader.engine.StampLibrary
 import reader.engine.Style
+import reader.engine.Tabs
 import reader.engine.TextBoxSet
 import reader.engine.TextBlock
 import reader.engine.TextRun
@@ -157,6 +158,15 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     var offset = 0f
     /** The page view's position (page, points down it), while one shows. */
     var where: (() -> Pair<Int, Float>)? = null
+    /** A tab's zoom over the fit, how far across (pixels) and the pages it shows, kept while it's hidden; the page view's while one shows. */
+    var zoom = 1f
+    var across = 0f
+    var shown = IntRange.EMPTY
+    var lens: (() -> Lens)? = null
+
+    class Lens(val zoom: Float, val across: Float, val pages: IntRange)
+    // A tab's camera to open at, instead of where the recent list says reading stopped.
+    private var at: Tabs.Camera? = null
 
     // Lazy: shared preferences read the disk, and the model is made on the main thread.
     private val recents by lazy { Recents(app) }
@@ -269,6 +279,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _jump.value = null
     }
 
+    /** The place a /GoToR link names, handed to the tab its file opens in (a tablet opens it beside this one). */
+    fun takeRemote(): GoToRTarget? = (_remote.value as? Remote.Pick)?.target.also { _remote.value = null }
+
     private val _offerPresent = MutableStateFlow(false)
     /** The document asks to open full screen (/PageMode /FullScreen): its notice offers Present until it's closed. */
     val offerPresent: StateFlow<Boolean> = _offerPresent
@@ -288,6 +301,29 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         if (this.uri != null) return
         this.uri = uri
         load(uri, null)
+    }
+
+    /** A tab's document, at [camera] (a restored or reopened tab's), else where reading stopped; [remote]: a /GoToR link's place in it. */
+    fun open(uri: Uri, camera: Tabs.Camera?, remote: GoToRTarget? = null) {
+        at = camera
+        pendingRemote = remote
+        open(uri)
+    }
+
+    /** Where the tab stands, kept for showing it again: its page, how far down it (0..1) and its zoom. Null before it shows. */
+    fun camera(): Tabs.Camera? {
+        val d = doc ?: return null
+        where?.invoke()?.let { (p, o) ->
+            page = p
+            offset = o
+        }
+        lens?.invoke()?.let {
+            zoom = it.zoom
+            across = it.across
+            shown = it.pages
+        }
+        val h = d.pageSizes.getOrNull(page)?.height?.takeIf { it > 0f } ?: return null
+        return Tabs.Camera(page, (offset / h).coerceIn(0f, 1f), zoom)
     }
 
     /** Tries [password] on the encrypted document; the prompt stays up, saying so, while it's wrong. */
@@ -314,7 +350,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     Document.setMemoryBudget(coreBudget(app))
                     // A save into the document's descriptor never changes bytes a page being drawn reads.
                     Document.setTempDir(app.cacheDir.path)
-                    val d = openDocument(uri, password, last?.page ?: 0)
+                    val camera = at
+                    val d = openDocument(uri, password, camera?.page ?: last?.page ?: 0)
                     val metrics = app.resources.displayMetrics
                     val previewWidth = min(480, min(metrics.widthPixels, metrics.heightPixels) / 3)
                     val p = Pages(d, previewWidth, tileBudget())
@@ -323,14 +360,16 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     // it, or a page and a top), not where it was read last.
                     val remote = pendingRemote?.let { t -> d.resolveRemoteDest(t.destPage, t.destTop, t.destName) }
                     pendingRemote = null
-                    startPage = (remote?.page ?: last?.page ?: 0).coerceIn(0, d.pageCount - 1)
+                    startPage = (remote?.page ?: camera?.page ?: last?.page ?: 0).coerceIn(0, d.pageCount - 1)
                     page = startPage
                     // The exact spot, not just the page: points down the page where reading stopped.
                     offset = when {
                         remote != null -> max(0f, remote.topOrNull ?: 0f)
+                        camera != null && camera.page == startPage -> camera.offset * (d.pageSizes.getOrNull(startPage)?.height ?: 0f)
                         last != null && last.page == startPage -> last.offset
                         else -> 0f
                     }
+                    if (camera != null && remote == null) zoom = camera.zoom
                     firstTiles(p, startPage, offset)
                     p
                 }
@@ -534,15 +573,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         bmp.recycle()
     }
 
-    /** The provider's name for the file; once its grant has gone, the name the recent list kept. */
-    private fun displayName(uri: Uri): String {
-        val app = getApplication<Application>()
-        return runCatching {
-            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        }.getOrNull() ?: recents.find(uri)?.name ?: uri.lastPathSegment ?: app.getString(R.string.document)
-    }
+    private fun displayName(uri: Uri): String = displayName(getApplication(), recents, uri)
 
     fun loadOutline() {
         if (_outline.value != null) return
@@ -808,6 +839,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         tries = 0
         encrypted = false
         offset = 0f
+        at = null
+        zoom = 1f
+        across = 0f
         snippets.clear()
         _search.value = Search()
         _outline.value = null
@@ -948,6 +982,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     var onChanged: (() -> Unit)? = null
     /** The page view's: pages added, removed or moved (for each page now, the page it was; -1: new), to stay on the page it showed. */
     var onPagesMoved: ((IntArray) -> Unit)? = null
+    /** A tablet tab's: the document now lives at another URI (renamed, or a copy saved that the session reads on from), with its name. */
+    var onMoved: ((Uri, String) -> Unit)? = null
 
     // The password goes straight to the session (which keeps its own copy, wiped with it), not kept here.
     private fun beginEditing(d: Document, key: Uri, password: String?) {
@@ -965,13 +1001,13 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 edit = e
                 // The edits left unsaved last time come back, unsaved: ahead of any change or
                 // script on the session's thread, so they run on the document as edited.
-                if (n > 0) change({ it.recover() })
+                // Its state is said once they're back (never clean first: a tab's dot would blink).
+                if (n > 0) change({ it.recover() }) { c -> if (_edits.value == null) _edits.value = c?.state ?: s } else _edits.value = s
                 waitingScans?.let {
                     waitingScans = null
                     addScans(it)
                 }
                 _certified.value = cert
-                _edits.value = s
                 scripts.begun(hints)
                 true
             }
@@ -1457,8 +1493,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
      * [done] hears whether it was saved, on the main thread.
      */
     fun save(quiet: Boolean = false, done: (Boolean) -> Unit = {}) {
-        val e = edit ?: return
-        val u = uri ?: return
+        val u = uri
+        val e = edit
+        if (e == null || u == null) return done(false)
         // The document's Will Save scripts, their change in this save (on the session's thread ahead of it).
         scripts.willSave()
         editScope.launch {
@@ -1557,6 +1594,20 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _leaveFailed.value = null
     }
 
+    /**
+     * A closing tab's Don't Save: its edits and their journal go, on the session's own thread, so
+     * the tab released right after (its model cleared) ends the session only once they have.
+     */
+    fun dropEdits() {
+        val e = edit ?: return
+        editScope.launch { e.discard() }
+    }
+
+    /** A hidden tab's render caches cut to what it showed, at most [tileBytes] of tiles (0: its previews alone); its document, session and place stay. */
+    fun hideCaches(tileBytes: Int) {
+        pages?.hide(shown, tileBytes)
+    }
+
     /** Saves the document as edited to [target] (chosen in the system's picker), and reads on from it. */
     fun saveCopyTo(target: Uri) {
         _saveCopy.value = null
@@ -1584,6 +1635,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 val p = pages ?: return@withContext
                 uri = target
                 name = newName
+                onMoved?.invoke(target, newName)
                 readOnly = false
                 _edits.value = c.state
                 _saveError.value = null
@@ -1609,6 +1661,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 if (r is Renamed.Done && uri == u) {
                     uri = r.uri
                     name = r.name
+                    onMoved?.invoke(r.uri, r.name)
                     pages?.let { _state.value = State.Ready(r.name, it) }
                     if (src != null) _source.value = src
                     if (r.uri != u && _edits.value?.unsaved == true) save(quiet = true)
@@ -2328,3 +2381,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         const val CHUNK = 8
     }
 }
+
+/** The provider's name for the file; once its grant has gone, the name the recent list kept. */
+internal fun displayName(app: Application, recents: Recents, uri: Uri): String = runCatching {
+    app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+}.getOrNull() ?: recents.find(uri)?.name ?: uri.lastPathSegment ?: app.getString(R.string.document)

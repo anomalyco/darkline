@@ -683,4 +683,20 @@
     <string name="settings_media_about">Riproduci audio e video incorporati in un PDF.</string>
     <string name="settings_3d">Modelli 3D</string>
     <string name="settings_3d_about">Apri modelli 3D interattivi incorporati in un PDF.</string>
+    <string name="tabs">Schede</string>
+    <string name="new_tab">Nuova scheda</string>
+    <string name="close_tab">Chiudi scheda</string>
+    <string name="close_other_tabs">Chiudi altre schede</string>
+    <string name="mute_tab">Disattiva audio scheda</string>
+    <string name="unmute_tab">Riattiva audio scheda</string>
+    <string name="all_tabs">Tutte le schede</string>
+    <string name="recently_closed">Chiuse di recente</string>
+    <string name="reopen_closed_tab">Riapri scheda chiusa</string>
+    <string name="show_next_tab">Mostra scheda successiva</string>
+    <string name="show_previous_tab">Mostra scheda precedente</string>
+    <string name="show_tab_n">Mostra scheda %1$s</string>
+    <string name="show_last_tab">Mostra ultima scheda</string>
+    <string name="tab_of">Scheda %1$d di %2$d</string>
+    <string name="tab_playing">In riproduzione</string>
+    <string name="tab_muted">Audio disattivato</string>
 </resources>

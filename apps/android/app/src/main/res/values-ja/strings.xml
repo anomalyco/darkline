@@ -639,4 +639,20 @@
     <string name="settings_media_about">PDFに埋め込まれた音声とビデオを再生します。</string>
     <string name="settings_3d">3Dモデル</string>
     <string name="settings_3d_about">PDFに埋め込まれたインタラクティブな3Dモデルを開きます。</string>
+    <string name="tabs">タブ</string>
+    <string name="new_tab">新しいタブ</string>
+    <string name="close_tab">タブを閉じる</string>
+    <string name="close_other_tabs">ほかのタブを閉じる</string>
+    <string name="mute_tab">タブをミュート</string>
+    <string name="unmute_tab">タブのミュートを解除</string>
+    <string name="all_tabs">すべてのタブ</string>
+    <string name="recently_closed">最近閉じたタブ</string>
+    <string name="reopen_closed_tab">閉じたタブを開き直す</string>
+    <string name="show_next_tab">次のタブを表示</string>
+    <string name="show_previous_tab">前のタブを表示</string>
+    <string name="show_tab_n">タブ%1$sを表示</string>
+    <string name="show_last_tab">最後のタブを表示</string>
+    <string name="tab_of">タブ %1$d/%2$d</string>
+    <string name="tab_playing">再生中</string>
+    <string name="tab_muted">ミュート中</string>
 </resources>

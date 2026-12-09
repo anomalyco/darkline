@@ -683,4 +683,20 @@
     <string name="settings_media_about">Reproducir audio y vídeo incrustados en un PDF.</string>
     <string name="settings_3d">Modelos 3D</string>
     <string name="settings_3d_about">Abrir modelos 3D interactivos incrustados en un PDF.</string>
+    <string name="tabs">Pestañas</string>
+    <string name="new_tab">Nueva pestaña</string>
+    <string name="close_tab">Cerrar pestaña</string>
+    <string name="close_other_tabs">Cerrar otras pestañas</string>
+    <string name="mute_tab">Silenciar pestaña</string>
+    <string name="unmute_tab">Activar sonido de pestaña</string>
+    <string name="all_tabs">Todas las pestañas</string>
+    <string name="recently_closed">Cerradas recientemente</string>
+    <string name="reopen_closed_tab">Reabrir pestaña cerrada</string>
+    <string name="show_next_tab">Mostrar pestaña siguiente</string>
+    <string name="show_previous_tab">Mostrar pestaña anterior</string>
+    <string name="show_tab_n">Mostrar pestaña %1$s</string>
+    <string name="show_last_tab">Mostrar última pestaña</string>
+    <string name="tab_of">Pestaña %1$d de %2$d</string>
+    <string name="tab_playing">Reproduciendo</string>
+    <string name="tab_muted">Silenciada</string>
 </resources>
