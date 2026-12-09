@@ -657,6 +657,7 @@ fn table() -> Vec<Command> {
         item("View", msg::FIT_WIDTH, per("mod+0", "ctrl+2", "ctrl+0"), |s, _| s.fit(Fit::Width)).doc(),
         item("View", msg::FIT_PAGE, per("mod+alt+0", "ctrl+0", "ctrl+alt+0"), |s, _| s.fit(Fit::Page)).doc(),
         separator("View"),
+        item("View", msg::AUTOMATIC_LAYOUT, per("ctrl+cmd+0", "ctrl+5", "ctrl+shift+0"), |s, _| crate::arrange::set_auto(s)).doc(),
         item("View", msg::SINGLE_PAGE, per("ctrl+cmd+1", "ctrl+6", "ctrl+shift+1"), |s, _| crate::arrange::set(s, 1)).tool("single-page", &crate::arrange::SINGLE),
         item("View", msg::TWO_PAGES, per("ctrl+cmd+2", "ctrl+7", "ctrl+shift+2"), |s, _| crate::arrange::set(s, 2)).tool("two-pages", &crate::arrange::TWO),
         item("View", msg::PAGE_GRID, per("ctrl+cmd+3", "ctrl+8", "ctrl+shift+3"), |s, _| crate::arrange::set(s, crate::arrange::per_row(s).max(4))).tool("page-grid", &crate::arrange::GRID),

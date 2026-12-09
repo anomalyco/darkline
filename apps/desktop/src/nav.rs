@@ -26,9 +26,11 @@ pub struct Spot {
     pub at: [f32; 2],
     pub zoom: f32,
     pub fit: Fit,
-    /// Pages per row and the spread's options: going back from a page opened in the grid shows
-    /// the grid, its ring on the page that was opened (`current`).
+    /// Pages per row (and whether the reader locked it) and the spread's options: going back
+    /// from a page opened in the grid shows the grid, its ring on the page that was opened
+    /// (`current`).
     pub arrange: Arrange,
+    pub per_row_locked: bool,
     pub current: Option<usize>,
 }
 
@@ -136,7 +138,7 @@ impl Tab {
             return None;
         }
         let page = l.page_at(self.view.scroll[1]);
-        Some(Spot { page, at: [(self.view.scroll[0] - l.lefts[page]) / l.zoom, (self.view.scroll[1] - l.tops[page]) / l.zoom], zoom: l.zoom, fit: self.view.fit, arrange: l.arrange, current: self.view.current.filter(|_| l.arrange.grid()) })
+        Some(Spot { page, at: [(self.view.scroll[0] - l.lefts[page]) / l.zoom, (self.view.scroll[1] - l.tops[page]) / l.zoom], zoom: l.zoom, fit: self.view.fit, arrange: l.arrange, per_row_locked: self.view.per_row_locked, current: self.view.current.filter(|_| l.arrange.grid()) })
     }
 
     /// Back to view `to`: its zoom (a fit worked out again for the window now), then where it was.
@@ -152,8 +154,9 @@ impl Tab {
         self.view.fit = to.fit;
         let from = self.view.layout.arrange;
         if to.arrange.grid() && !from.grid() {
-            self.view.back = Some((from, self.view.layout.zoom, self.view.fit));
+            self.view.back = Some((from, self.view.layout.zoom, self.view.fit, self.view.per_row_locked));
         }
+        self.view.per_row_locked = to.per_row_locked;
         if (zoom - self.view.layout.zoom).abs() > 1e-4 || to.arrange != from {
             self.view.layout = Layout::arranged(self.view.layout.sizes.clone(), zoom, viewport, scale, to.arrange);
         }
@@ -603,7 +606,7 @@ fn replace_tab(s: &mut App, path: std::path::PathBuf, dest: Option<reader_core::
     tab.path = path.clone();
     tab.pending_remote_dest = dest;
     tab.hints = None;
-    tab.view.restore = Some(crate::tab::Restore { page: 0, page_offset: 0.0, zoom: 1.0, per_row: 1, cover: None, r2l: None });
+    tab.view.restore = Some(crate::tab::Restore { page: 0, page_offset: 0.0, zoom: 1.0, per_row: 1, per_row_locked: false, cover: None, r2l: None });
     tab.view.nav.clear_links();
     tab.view.selection = None;
     tab.error = None;

@@ -18,6 +18,9 @@ pub struct SavedTab {
     /// the file asks).
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub per_row: u8,
+    /// Whether the reader locked `per_row` (false: Auto, zooming steps between counts).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub per_row_locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,7 +57,7 @@ fn is_one(n: &u8) -> bool {
 impl SavedTab {
     pub fn restore(&self) -> crate::tab::Restore {
         let per_row = if crate::layout::Arrange::COUNTS.contains(&self.per_row) { self.per_row } else { 1 };
-        crate::tab::Restore { page: self.page, page_offset: self.page_offset, zoom: self.zoom, per_row, cover: self.cover, r2l: self.r2l }
+        crate::tab::Restore { page: self.page, page_offset: self.page_offset, zoom: self.zoom, per_row, per_row_locked: self.per_row_locked, cover: self.cover, r2l: self.r2l }
     }
 }
 
@@ -199,4 +202,29 @@ mod layout_tests {
         assert_eq!(back, Some(s));
     }
 
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+
+    fn tab(per_row: u8, per_row_locked: bool) -> SavedTab {
+        SavedTab { per_row, per_row_locked, zoom: 0.25, ..Default::default() }
+    }
+
+    /// A locked count survives a round trip, and a session written before it existed reads as
+    /// Auto (one page per row, unlocked).
+    #[test]
+    fn a_locked_count_round_trips_and_older_sessions_read_as_auto() {
+        for (n, locked) in [(1, true), (2, true), (1, false), (8, true)] {
+            let s = Session { version: VERSION, tabs: vec![tab(n, locked)], ..Default::default() };
+            let bytes = serde_json::to_vec(&s).unwrap();
+            let back: Session = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(back, s);
+            assert_eq!((back.tabs[0].per_row, back.tabs[0].per_row_locked), (n, locked));
+            assert_eq!(back.tabs[0].restore().per_row_locked, locked);
+        }
+        let older: Session = serde_json::from_slice(br#"{"version":1,"active":0,"sidebar":false,"tabs":[{"path":"a.pdf","page":0,"page_offset":0.0,"zoom":1.0,"fit":"width"}]}"#).unwrap();
+        assert_eq!((older.tabs[0].per_row, older.tabs[0].per_row_locked), (1, false));
+    }
 }

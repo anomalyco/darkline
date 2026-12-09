@@ -18,7 +18,7 @@ use reader_core::layers::FlatLayerKind;
 use reader_core::Document;
 use reader_desktop::app::App;
 use reader_desktop::edit::{self, Closing, Panel};
-use reader_desktop::rune::{Env, Key, KeyEvent, Mods, Runtime};
+use reader_desktop::rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 use reader_desktop::tab::Fit;
 use reader_desktop::{js, layers as layers_ui, nav};
 use serde::{Deserialize, Serialize};
@@ -265,6 +265,9 @@ pub struct TabSnap {
     pub layers: Option<LayerSnap>,
     pub links_cached: usize,
     pub outline: usize,
+    /// Pages per row, and whether the reader locked the count (Auto otherwise).
+    pub per_row: u8,
+    pub per_row_locked: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -379,6 +382,8 @@ fn tab_snap(s: &App, t: &reader_desktop::tab::Tab) -> TabSnap {
         layers: t.doc.as_ref().and_then(layer_snap),
         links_cached: t.view.nav.links_cached(),
         outline: t.outline.len(),
+        per_row: t.view.layout.arrange.per_row,
+        per_row_locked: t.view.per_row_locked,
     }
 }
 
@@ -396,7 +401,7 @@ fn snap(rt: &Runtime<App>) -> Snap {
         form_focus: s.edit.fm.focus.filter(|f| s.tabs.get(s.active).is_some_and(|t| t.id == f.0)).map(|f| [f.0, f.1 as u64, f.2 as u64]),
         form_focus_raw: s.edit.fm.focus.map(|f| [f.0, f.1 as u64, f.2 as u64]),
         form_error: s.tab().and_then(|t| t.js.error.as_ref()).map(|e| format!("{}: {}", e.field, e.words)),
-        popup: s.popup.is_some() || s.own_menu.is_some() || s.custom.menu.is_some(),
+        popup: s.popup.is_some() || s.own_menu.is_some() || s.custom.menu.is_some() || s.layout_open,
         ui: None,
     }
 }
@@ -552,6 +557,8 @@ pub enum Action {
     GoTo { page: u8 },
     /// Next, previous, first, last: the document's keys.
     Page { which: u8 },
+    /// The page layout's count: Auto (`None`) or a locked 1, 2, 4, 8 or 16.
+    PagesPerRow { count: Option<u8> },
     /// A jump through nav (a link or an outline entry): where the view was is kept for Back.
     Jump { page: u8 },
     /// A click on one of multi.pdf's first page real links: 0 the internal /GoTo to page 4,
@@ -678,6 +685,13 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             rt.state.fit(if *page { Fit::Page } else { Fit::Width });
             settle(rt);
         }
+        Action::PagesPerRow { count } => {
+            match count {
+                Some(n) => reader_desktop::arrange::set(&mut rt.state, *n),
+                None => reader_desktop::arrange::set_auto(&mut rt.state),
+            }
+            settle(rt);
+        }
         Action::Wheel { dy } => {
             rt.wheel(600.0, 430.0, *dy);
             rt.wheel_ended();
@@ -720,7 +734,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             rt.state.go_to_page(0, None);
             settle(rt);
             let (x, y) = link_point(rt, *kind)?;
-            let followed = nav::follow(&mut rt.state, x, y);
+            let followed = nav::follow(&mut rt.state, &mut Tx::default(), x, y);
             if *kind == 0 && !followed {
                 return Err("the /GoTo link was not followed".into());
             }
@@ -899,6 +913,9 @@ pub struct Model {
     pub page_expect: Option<usize>,
     pub zoom_dir: i8,
     pub fit_expect: Option<String>,
+    /// Pages per row the app must show after the step, and whether it is locked.
+    pub per_row_expect: Option<u8>,
+    pub lock_expect: Option<bool>,
     pub steps: u32,
     pub last: Snap,
 }
@@ -1030,6 +1047,8 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
     m.zoom_dir = 0;
     m.fit_expect = None;
     m.link_expect = None;
+    m.per_row_expect = None;
+    m.lock_expect = None;
     match a {
         Action::Open { fixture } => {
             let f = *fixture;
@@ -1225,7 +1244,14 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
                     t.forward.clear();
                     m.page_expect = Some(3);
                 }
-                // A /Named action and a /GoToR are read but not yet acted on: the page stays.
+                1 => {
+                    // /Named /NextPage from page 0 jumps to page 1 and leaves page 0 for Back.
+                    let t = m.tabs.get_mut(m.active).ok_or_else(|| Failure::assert("link", "no tab"))?;
+                    t.back.push(0);
+                    t.forward.clear();
+                    m.page_expect = Some(1);
+                }
+                // A /GoToR opens the target document only after confirmation: page stays at 0.
                 _ => m.page_expect = Some(0),
             }
         }
@@ -1243,7 +1269,37 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             t.back.push(now);
             m.page_expect = Some(p);
         }
-        Action::Zoom { up } => m.zoom_dir = if *up { 1 } else { -1 },
+        Action::Zoom { up } => {
+            if let Some(t) = m.last.tabs.get(m.active).filter(|t| t.per_row_locked) {
+                // The reader's count: a zoom never changes it. A locked grid keeps its zoom too,
+                // so only a locked column or spread has a direction to check.
+                m.per_row_expect = Some(t.per_row);
+                m.lock_expect = Some(true);
+                if t.per_row < 4 {
+                    // At 0.25, the last step, a zoom out has nowhere to go: no direction, and
+                    // it must never spring back up to fit page.
+                    m.zoom_dir = match (*up, t.zoom > 0.26) {
+                        (true, _) => 1,
+                        (false, true) => -1,
+                        (false, false) => 0,
+                    };
+                }
+            } else if *up || !m.last.tabs.get(m.active).is_some_and(|t| t.per_row == 16) {
+                // Auto: a zoom out at 16 per row has no larger count to step to and does nothing.
+                m.zoom_dir = if *up { 1 } else { -1 };
+            }
+        }
+        Action::PagesPerRow { count } => match count {
+            Some(n) => {
+                if !reader_desktop::layout::Arrange::COUNTS.contains(n) {
+                    return Err(Failure::assert("pages-per-row", format!("no such count: {n}")));
+                }
+                m.per_row_expect = Some(*n);
+                m.lock_expect = Some(true);
+            }
+            // Auto keeps the count it shows; only the lock lifts.
+            None => m.lock_expect = Some(false),
+        },
         Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
         Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui => {}
     }
@@ -1382,6 +1438,16 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
     {
         return Err(fail("fit", format!("{:?}, the model expected {f}", s.tabs.get(s.active).map(|t| t.fit.clone()))));
     }
+    if let Some(n) = m.per_row_expect
+        && s.tabs.get(s.active).map(|t| t.per_row) != Some(n)
+    {
+        return Err(fail("pages-per-row", format!("{:?} per row, the model expected {n}", s.tabs.get(s.active).map(|t| t.per_row))));
+    }
+    if let Some(locked) = m.lock_expect
+        && s.tabs.get(s.active).map(|t| t.per_row_locked) != Some(locked)
+    {
+        return Err(fail("pages-per-row", format!("locked {:?}, the model expected {locked}", s.tabs.get(s.active).map(|t| t.per_row_locked))));
+    }
     if let Some(n) = m.link_expect
         && s.tabs.get(s.active).map(|t| t.links_cached) != Some(n)
     {
@@ -1413,6 +1479,8 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
     m.zoom_dir = 0;
     m.fit_expect = None;
     m.link_expect = None;
+    m.per_row_expect = None;
+    m.lock_expect = None;
     Ok(())
 }
 
@@ -1516,22 +1584,30 @@ impl Test for DesktopUi {
         c.push(Choice::exact(Ui).weight(5));
         if active == Some(LAYERS) {
             c.push(Choice::exact(Panel { panel: 2 }).weight(5));
-            let rows = m.layers.as_ref().map(|l| l.rows.as_slice()).unwrap_or(&[]);
-            for (i, row) in rows.iter().enumerate() {
-                if row.id.is_some() {
-                    c.push(Choice::exact(Layer { row: i as u8 }).weight(if row.locked { 3 } else { 8 }));
+            if m.last.tabs.get(m.active).is_some_and(|t| t.per_row == 1) {
+                let rows = m.layers.as_ref().map(|l| l.rows.as_slice()).unwrap_or(&[]);
+                for (i, row) in rows.iter().enumerate() {
+                    if row.id.is_some() {
+                        c.push(Choice::exact(Layer { row: i as u8 }).weight(if row.locked { 3 } else { 8 }));
+                    }
                 }
+                c.push(Choice::exact(LayersReset).weight(4));
             }
-            c.push(Choice::exact(LayersReset).weight(4));
         }
         if let Some(t) = m.last.tabs.get(m.active) {
             let n = t.pages.max(1);
             if t.zoom < 8.0 {
                 c.push(Choice::exact(Zoom { up: true }).weight(3));
             }
-            // Out at fit page lands back on fit page: only ask when a step can go down.
-            if t.zoom > 0.3 && t.fit != "page" {
+            // Out at fit page lands back on fit page: only ask when a step can go down. A
+            // locked column or spread zooms below its fit page.
+            if t.zoom > 0.3 && (t.fit != "page" || (t.per_row_locked && t.per_row <= 2)) {
                 c.push(Choice::exact(Zoom { up: false }).weight(3));
+            }
+            // The page layout's count: Auto, or a count the reader locks.
+            c.push(Choice::exact(PagesPerRow { count: None }).weight(2));
+            for count in [1u8, 2, 4, 8, 16] {
+                c.push(Choice::exact(PagesPerRow { count: Some(count) }).weight(3));
             }
             c.push(Choice::exact(Fit { page: false }).weight(2));
             c.push(Choice::exact(Fit { page: true }).weight(2));
@@ -1543,7 +1619,7 @@ impl Test for DesktopUi {
             // Pages shorter than the view can't be scrolled to the top one by one: Fit Page, or
             // a narrow column of small pages, shows several at once and Go to Page stays put.
             let movable = active.is_some_and(|f| t.zoom * SHORTEST[f as usize] > m.last.viewport[1]);
-            if t.fit != "page" && movable {
+            if t.fit != "page" && movable && t.per_row == 1 {
                 c.push(Choice::exact(GoTo { page: target }).weight(4));
                 for which in 0..4u8 {
                     c.push(Choice::exact(Page { which }).weight(3));
@@ -1566,7 +1642,7 @@ impl Test for DesktopUi {
         }
         // The form.
         if active == Some(FORMS) {
-            if m.last.tabs.get(m.active).is_some_and(|t| !t.fields.is_empty()) {
+            if m.last.tabs.get(m.active).is_some_and(|t| !t.fields.is_empty() && t.per_row < 4) {
                 c.push(Choice::exact(Field { name: "qty".into() }).weight(6));
                 c.push(Choice::exact(Check).weight(4));
                 if m.script_count < 3 {

@@ -421,6 +421,8 @@ find-previous = Find previous
 zoom-in = Zoom in
 # View menu item.
 zoom-out = Zoom out
+# View menu item: page layout: automatic pages per row as you zoom.
+automatic-layout = Automatic layout
 # View menu item: page layout: one page per row.
 single-page = Single page
 # View menu item: page layout: two pages side by side, as a book spread.
@@ -533,8 +535,10 @@ pages-selected = { $count ->
 rotate = Rotate
 # Tooltip of the toolbar's page layout button, and its popover's name.
 page-layout = Page layout
-# Over the 1 · 2 · 4 · 8 · 16 choice in the page layout popover.
+# Over the Auto · 1 · 2 · 4 · 8 · 16 choice in the page layout popover.
 pages-per-row = Pages per row
+# First option in the pages per row control: zooming out switches to more pages per row automatically.
+pages-per-row-auto = Auto
 ## Markup mode: its row of annotation tools (each a tooltip; short), colours and notes.
 
 # Tooltip of the colour swatch, and its popover's name.

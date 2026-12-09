@@ -1,6 +1,7 @@
 //! Page layouts: pages per row, 1 (a column), 2 (a spread) or 4, 8 and 16 (a grid), with the
-//! spread's Cover Page Alone and Right to Left. Moving between them is a zoom: ⌘− and pinching in
-//! past fit page step down through them, ⌘+ and pinching out come back. The
+//! spread's Cover Page Alone and Right to Left. Auto (the default) lets the zoom choose the
+//! count; the reader can lock one (1, 2, 4, 8 or 16) instead. Moving between them is a zoom: ⌘−
+//! and pinching in past fit page step down through them, ⌘+ and pinching out come back. The
 //! layout math is `Layout::arranged`; the move between two is `Tab::rearrange`.
 
 use reader_i18n::t;
@@ -23,8 +24,6 @@ pub static COVER: Icon = Icon { name: "page-cover", view: 16.0, body: r#"<rect x
 /// Two pages read from the right.
 pub static R2L: Icon = Icon { name: "page-r2l", view: 16.0, body: r#"<rect x="1.5" y="6.5" width="6" height="8" rx="1" fill="none" stroke="currentColor"/><rect x="8.5" y="6.5" width="6" height="8" rx="1" fill="none" stroke="currentColor"/><path d="M12.5 3H3.5M5.5 1L3.5 3L5.5 5" fill="none" stroke="currentColor" stroke-linejoin="round"/>"# };
 
-const LABELS: [&str; 5] = ["1", "2", "4", "8", "16"];
-
 /// The active tab's pages per row (1 without a document).
 pub fn per_row(s: &App) -> u8 {
     s.tab().map_or(1, |t| t.view.layout.arrange.per_row)
@@ -34,27 +33,92 @@ pub fn grid(s: &App) -> bool {
     s.tab().is_some_and(|t| t.view.layout.arrange.grid())
 }
 
-/// The menu, keys and toolbar: `n` per row, keeping the current page where it is on screen.
-/// One per row comes back to the zoom the grid left (or fits the width), two fits the spread.
+/// Auto: pages per row follow the zoom (the default), rather than a count the reader locked.
+pub fn auto(s: &App) -> bool {
+    s.tab().is_none_or(|t| !t.view.per_row_locked)
+}
+
+/// The count `n` comes nearest to, from `n` at `scale` of its size: in halvings and doublings,
+/// as Photos' grid.
+fn nearest(n: u8, scale: f32) -> u8 {
+    (n as f32 / scale.max(1e-3)).log2().round().clamp(0.0, 4.0).exp2() as u8
+}
+
+/// The menu, keys and toolbar: `n` per row, locked from now on, keeping the current page where
+/// it is on screen. One per row comes back to the zoom the grid left (or fits the width), two
+/// fits the spread. Locking the count already shown moves nothing.
 pub fn set(s: &mut App, n: u8) {
     let Some(tab) = s.tab_mut() else { return };
-    if tab.view.layout.arrange.per_row == n || tab.view.layout.is_empty() {
+    if tab.view.layout.is_empty() || (tab.view.layout.arrange.per_row == n && tab.view.per_row_locked) {
         return;
     }
-    let (zoom, fit) = match (n, tab.view.back) {
-        (1, Some((b, z, f))) if b.per_row == 1 => (z, f),
-        (1, _) => (0.0, Fit::Width),
-        _ => (0.0, Fit::Page),
-    };
-    to(s, n, zoom, fit, None, None);
+    tab.view.zoomed_from = None;
+    if tab.view.layout.arrange.per_row == n {
+        // The count in view, locked: no jump and no flicker.
+        tab.view.per_row_locked = true;
+        s.mark_dirty();
+    } else {
+        let (zoom, fit) = match (n, tab.view.back) {
+            (1, Some((b, z, f, _))) if b.per_row == 1 => (z, f),
+            (1, _) => (0.0, Fit::Width),
+            _ => (0.0, Fit::Page),
+        };
+        to(s, n, zoom, fit, None, None, Some(true));
+    }
     // Split and synced: the other pane too.
     crate::split::also(s, |s| set(s, n));
+}
+
+/// Auto again: a locked count starts following the zoom, keeping what's in view when it was
+/// zoomed in past fit page (the count the pinch would land on) rather than snapping back to it.
+pub fn set_auto(s: &mut App) {
+    let viewport = s.viewport;
+    let Some(tab) = s.tab_mut() else { return };
+    if tab.view.layout.is_empty() || !tab.view.per_row_locked {
+        return;
+    }
+    let (n, z) = (tab.view.layout.arrange.per_row, tab.view.zoom());
+    let target = if n <= 2 {
+        tab.view
+            .fit_zoom_in(tab.view.layout.arrange, Fit::Page, viewport)
+            .filter(|&fit| z < fit * 0.85)
+            .map(|fit| nearest(n, z / fit))
+            .filter(|&t| t > n)
+    } else {
+        None
+    };
+    tab.view.zoomed_from = None;
+    if let Some(target) = target {
+        to(s, target, 0.0, Fit::Page, None, None, Some(false));
+    } else {
+        // The count stays; only the lock lifts, so nothing moves.
+        tab.view.per_row_locked = false;
+        s.mark_dirty();
+    }
+    crate::split::also(s, set_auto);
+}
+
+/// Out of the grid (a set zoom or a fit): one page per row, keeping Auto untouched.
+/// A grid the reader locked comes back to the lock the layout before it had.
+pub fn leave_grid(s: &mut App) {
+    let Some(tab) = s.tab_mut() else { return };
+    if !tab.view.layout.arrange.grid() || tab.view.layout.is_empty() {
+        return;
+    }
+    let (zoom, fit, back_locked) = match tab.view.back {
+        Some((b, z, f, locked)) if b.per_row == 1 => (z, f, locked),
+        _ => (0.0, Fit::Width, false),
+    };
+    let next_locked = if tab.view.per_row_locked { Some(back_locked) } else { None };
+    tab.view.zoomed_from = None;
+    to(s, 1, zoom, fit, None, None, next_locked);
+    crate::split::also(s, leave_grid);
 }
 
 /// `n` per row at `zoom` (or, for a fit, the zoom it gives), keeping the content point at
 /// `anchor` (view points; the current page's when unset) where it is, or showing `page` from
 /// its top.
-fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: Option<usize>) {
+fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: Option<usize>, lock: Option<bool>) {
     let (viewport, scale) = (s.viewport, s.scale);
     let Some(tab) = s.tab_mut() else { return };
     if tab.view.layout.is_empty() {
@@ -70,7 +134,10 @@ fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: O
         [(viewport[0] * 0.5).clamp(x0, x0 + r.width()), (viewport[1] * 0.5).clamp(y0, y0 + r.height())]
     });
     if a.grid() && !from.grid() {
-        tab.view.back = Some((from, tab.view.layout.zoom, tab.view.fit));
+        tab.view.back = Some((from, tab.view.layout.zoom, tab.view.fit, tab.view.per_row_locked));
+    }
+    if let Some(locked) = lock {
+        tab.view.per_row_locked = locked;
     }
     let zoom = crate::tab::fit_zoom_of(&tab.view.layout.sizes, page.unwrap_or(current), a, fit, viewport).unwrap_or(zoom);
     // A fit, or a page opened from the grid, shows whole across, whatever wider page there is.
@@ -104,7 +171,7 @@ fn toggle(s: &mut App, choice: fn(&mut crate::tab::Tab) -> &mut Option<bool>, no
     *choice(tab) = Some(!on);
     if n > 1 {
         let (zoom, fit) = (tab.view.layout.zoom, tab.view.fit);
-        to(s, n, zoom, fit, None, None);
+        to(s, n, zoom, fit, None, None, None);
     } else {
         s.mark_dirty();
     }
@@ -117,24 +184,30 @@ pub fn zoom_step(s: &mut App, up: bool) -> bool {
     let viewport = s.viewport;
     let Some(tab) = s.tab() else { return false };
     let (n, z) = (tab.view.layout.arrange.per_row, tab.view.zoom());
+    // A locked grid keeps its count and its zoom; a locked column or spread zooms as one.
+    if tab.view.per_row_locked {
+        return n >= 4;
+    }
     let fits = |a: Arrange| tab.view.fit_zoom_in(a, Fit::Page, viewport).unwrap_or(z);
     let single = fits(Arrange::default());
     match n {
-        1 if !up && z <= single * 1.01 => to(s, 2, 0.0, Fit::Page, None, None),
+        1 if !up && z <= single * 1.01 => to(s, 2, 0.0, Fit::Page, None, None, None),
         1 => return false,
         2 if z > fits(Arrange { per_row: 2, ..Arrange::default() }) * 1.01 => return false,
         2 if up => back_or_to(s, 1, None),
-        2 => to(s, 4, 0.0, Fit::Page, None, None),
+        2 => to(s, 4, 0.0, Fit::Page, None, None, None),
         16 if !up => {}
         _ if up => back_or_to(s, n / 2, None),
-        _ => to(s, n * 2, 0.0, Fit::Page, None, None),
+        _ => to(s, n * 2, 0.0, Fit::Page, None, None, None),
     }
     true
 }
 
 /// The smallest zoom ⌘− takes the column or spread to before the next layout: its fit page.
-pub fn floor(s: &App) -> f32 {
-    s.tab().and_then(|t| t.view.fit_zoom_in(t.view.layout.arrange, Fit::Page, s.viewport)).unwrap_or(0.0)
+/// None when the reader locked the count (so ⌘− zooms freely below fit page and stops at the
+/// bottom of the ladder).
+pub fn floor(s: &App) -> Option<f32> {
+    s.tab().filter(|t| !t.view.per_row_locked).and_then(|t| t.view.fit_zoom_in(t.view.layout.arrange, Fit::Page, s.viewport))
 }
 
 /// A pinch ended about `anchor`: past fit page it lands on the nearest count (in halvings and
@@ -144,11 +217,17 @@ pub fn land_pinch(s: &mut App, anchor: [f32; 2]) -> bool {
     let viewport = s.viewport;
     let Some(tab) = s.tab() else { return false };
     let (n, f) = (tab.view.layout.arrange.per_row, tab.view.pinch);
+    // A locked grid springs back to its count; a locked column or spread zooms freely.
+    if tab.view.per_row_locked {
+        if n >= 4 {
+            to(s, n, 0.0, Fit::Page, Some(anchor), None, None);
+            return true;
+        }
+        return false;
+    }
     let z = tab.view.zoom() * f;
     let fits = |a: Arrange| tab.view.fit_zoom_in(a, Fit::Page, viewport).unwrap_or(z);
     let spread = fits(Arrange { per_row: 2, ..Arrange::default() });
-    // The count the pinched size comes nearest to, from `n` at `scale` of its size.
-    let nearest = |n: u8, scale: f32| -> u8 { (n as f32 / scale.max(1e-3)).log2().round().clamp(0.0, 4.0).exp2() as u8 };
     let target = match n {
         1 => {
             let single = fits(Arrange::default());
@@ -164,7 +243,7 @@ pub fn land_pinch(s: &mut App, anchor: [f32; 2]) -> bool {
     if f > 1.0 {
         back_or_to(s, target, Some(anchor));
     } else {
-        to(s, target, 0.0, Fit::Page, Some(anchor), None);
+        to(s, target, 0.0, Fit::Page, Some(anchor), None, None);
     }
     true
 }
@@ -174,6 +253,11 @@ pub fn land_pinch(s: &mut App, anchor: [f32; 2]) -> bool {
 /// that layout; anything else forgets it.
 pub fn zoomed(s: &mut App, before: Place, out: bool) {
     let Some(tab) = s.tab_mut() else { return };
+    // A locked count has no step between layouts to come back to.
+    if tab.view.per_row_locked {
+        tab.view.zoomed_from = None;
+        return;
+    }
     let now = tab.view.place();
     let from = tab.view.zoomed_from.filter(|(_, left)| *left == before).map(|(from, _)| from);
     tab.view.zoomed_from = match from {
@@ -190,7 +274,7 @@ fn back_or_to(s: &mut App, n: u8, anchor: Option<[f32; 2]>) {
     let Some(tab) = s.tab_mut() else { return };
     let now = tab.view.place();
     let Some((from, _)) = tab.view.zoomed_from.filter(|(from, left)| from.arrange.per_row == n && *left == now) else {
-        return to(s, n, 0.0, Fit::Page, anchor, None);
+        return to(s, n, 0.0, Fit::Page, anchor, None, None);
     };
     tab.view.rearrange(from.arrange, from.zoom, [viewport[0] * 0.5, viewport[1] * 0.5], None, Some(from.scroll), false, viewport, scale);
     (tab.view.fit, tab.view.current) = (from.fit, from.current);
@@ -209,10 +293,11 @@ pub fn open(s: &mut App, page: usize) {
 
 fn open_now(s: &mut App, page: usize) {
     let Some(tab) = s.tab_mut() else { return };
-    let (b, zoom, fit) = tab.view.back.take().unwrap_or((Arrange::default(), 0.0, Fit::Width));
+    let (b, zoom, fit, locked) = tab.view.back.take().unwrap_or((Arrange::default(), 0.0, Fit::Width, false));
     let r = tab.view.layout.page_rect(page);
     let anchor = [r.x0 - tab.view.scroll[0] + r.width() * 0.5, r.y0 - tab.view.scroll[1] + r.height() * 0.5];
-    to(s, b.per_row, zoom, fit, Some(anchor), Some(page));
+    tab.view.zoomed_from = None;
+    to(s, b.per_row, zoom, fit, Some(anchor), Some(page), Some(locked));
 }
 
 /// The grid's arrows: the current page a cell across (`dx`, mirrored right to left) or a row
@@ -268,19 +353,27 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     }
     let a = tab.view.layout.arrange;
-    let at = Arrange::COUNTS.iter().position(|c| *c == a.per_row).unwrap_or(0);
+    // Auto stays picked whatever count the zoom shows; a locked count picks its own.
+    let at = if auto(s) { 0 } else { 1 + Arrange::COUNTS.iter().position(|c| *c == a.per_row).unwrap_or(0) };
     // The options as they stand: the layout's, or outside it the reader's choice (the file's
     // say is read only once a layout needs it).
     let h = tab.hints.unwrap_or((false, false));
     let (cover, r2l) = if a.per_row > 1 { (a.cover, a.r2l) } else { (tab.view.cover.unwrap_or(h.0), tab.view.r2l.unwrap_or(h.1)) };
     // Both work in a spread and in the grid; one page per row has no pairs and no row to read.
     let single = a.per_row == 1;
-    let pick = SegmentedControl::new(&LABELS, Some(at)).width(Some(220.0)).label(t::pages_per_row()).on_pick(|s: &mut App, i, _tx: &mut Tx| set(s, Arrange::COUNTS[i]));
+    let labels = [t::pages_per_row_auto(), "1", "2", "4", "8", "16"];
+    // As wide as the words need, from 220 points (German's "Automatisch" beside five counts).
+    let w = (0..=12).map(|n| 220.0 + 16.0 * n as f32).find(|&w| SegmentedControl::new(&labels, None).width(Some(w)).labels_fit(k)).unwrap_or(412.0);
+    let pick = SegmentedControl::new(&labels, Some(at)).width(Some(w)).label(t::pages_per_row()).on_pick(|s: &mut App, i, _tx: &mut Tx| match i {
+        0 => set_auto(s),
+        _ => set(s, Arrange::COUNTS[i - 1]),
+    });
     let body = col()
         .gap(8.0)
         .child(text(t::pages_per_row()).font(k.ty.small).color(k.c.text_muted))
         .child(pick.build(k))
-        .child(el().h(2.0))
+        // A little more room above the options; none under the counts when there are none.
+        .children((!single).then(|| el().h(2.0)))
         .children((!single).then(|| Checkbox::new(cover).label(t::cover_page_alone()).on_toggle(toggle_cover).build(k).key("layout-cover")))
         .children((!single).then(|| Checkbox::new(r2l).label(t::right_to_left()).on_toggle(toggle_r2l).build(k).key("layout-r2l")))
         // A press no control takes (a heading) stays in the popover: the scrim
@@ -288,4 +381,59 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .on_press(|_: &mut App| {})
         .role("group");
     let _ = popover(s, k).padding(12.0).child(row().child(body)).build(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{Arrange, Layout};
+    use crate::tab::Fit;
+    use reader_core::Size;
+
+    const VP: [f32; 2] = [960.0, 760.0];
+
+    /// An app with one tab laid out `per_row` across, its count locked.
+    fn locked(per_row: u8) -> App {
+        let mut app = crate::app::init_headless();
+        (app.viewport, app.canvas, app.scale) = (VP, VP, 1.0);
+        let sizes = std::sync::Arc::new(vec![Size::new(600.0, 800.0); 8]);
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.hints = Some((false, false));
+        tab.view.per_row_locked = true;
+        tab.view.fit = Fit::Page;
+        tab.view.layout = Layout::arranged(sizes, 1.0, VP, 1.0, Arrange { per_row, ..Arrange::default() });
+        (tab.view.placed, tab.view.viewport) = (true, VP);
+        (app.tabs, app.active) = (vec![tab], 0);
+        app
+    }
+
+    /// ⌘− from a locked 1 or 2 goes under fit page to the bottom of the ladder (0.25) and stays
+    /// there: the count stays locked and the zoom never jumps back up to fit page. Auto takes
+    /// over again when asked.
+    #[test]
+    fn a_locked_count_zooms_out_past_the_ladder_and_never_jumps_back_up() {
+        for n in [1u8, 2] {
+            let mut app = locked(n);
+            app.fit(Fit::Page);
+            let mut last = app.tab().unwrap().view.zoom();
+            assert!(last > 0.5, "{n} per row fits at {last}");
+            for _ in 0..12 {
+                app.zoom_step(false);
+                let view = &app.tab().unwrap().view;
+                assert!(view.zoom() <= last, "{n} per row zoomed up from {last} to {}", view.zoom());
+                assert!(view.zoom() >= 0.24, "{n} per row went under the bottom: {}", view.zoom());
+                assert!((view.layout.arrange.per_row, view.per_row_locked) == (n, true), "{n} per row became {} locked {}", view.layout.arrange.per_row, view.per_row_locked);
+                last = view.zoom();
+            }
+            assert!(last <= 0.26, "{n} per row stopped at {last}");
+        }
+        // Auto again: the lock lifts without moving, and the next ⌘− steps down a layout (1 → 2).
+        let mut app = locked(1);
+        app.fit(Fit::Page);
+        let fit = app.tab().unwrap().view.zoom();
+        set_auto(&mut app);
+        assert!(auto(&app) && app.tab().unwrap().view.zoom() == fit, "Auto moved the view");
+        app.zoom_step(false);
+        assert_eq!(app.tab().unwrap().view.layout.arrange.per_row, 2);
+    }
 }

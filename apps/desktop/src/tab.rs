@@ -237,8 +237,10 @@ pub struct Restore {
     pub page: usize,
     pub page_offset: f32,
     pub zoom: f32,
-    /// Pages per row, and the spread options the reader chose (unset: as the file asks).
+    /// Pages per row, whether the reader locked it, and the spread options the reader chose
+    /// (unset: as the file asks).
     pub per_row: u8,
+    pub per_row_locked: bool,
     pub cover: Option<bool>,
     pub r2l: Option<bool>,
 }
@@ -358,8 +360,11 @@ pub struct View {
     pub r2l: Option<bool>,
     /// The grid's current page (ringed), while it's on screen; otherwise the one in view is.
     pub current: Option<usize>,
-    /// The layout before the grid (with its zoom and fit), where opening a page goes back to.
-    pub back: Option<(Arrange, f32, Fit)>,
+    /// Pages per row the reader locked (unset: Auto, zooming steps between counts).
+    pub per_row_locked: bool,
+    /// The layout before the grid (with its zoom, fit and locked count), where opening a page
+    /// goes back to.
+    pub back: Option<(Arrange, f32, Fit, bool)>,
     /// Where a zoom out began, and where it has left the view since: zoomed back into that
     /// layout, untouched meanwhile, the view lands there again (`arrange::back_or_to`).
     pub zoomed_from: Option<(Place, Place)>,
@@ -500,6 +505,7 @@ impl View {
             cover: None,
             r2l: None,
             current: None,
+            per_row_locked: false,
             back: None,
             zoomed_from: None,
             flips: Vec::new(),

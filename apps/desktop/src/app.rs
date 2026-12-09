@@ -882,10 +882,12 @@ impl App {
         let (layout, scroll) = crate::tab::initial_view(tab.view.layout.sizes.clone(), tab.view.fit, restore, arrange, viewport, scale);
         tab.view.layout = layout;
         tab.view.scroll = scroll;
+        // Auto unless the reader had locked the count when it was saved.
+        tab.view.per_row_locked = restore.is_some_and(|r| r.per_row_locked);
         // A restored grid rings its page and goes back to the column it was saved with.
         if let Some(r) = restore.filter(|_| arrange.grid()) {
             tab.view.current = Some(r.page);
-            tab.view.back = Some((crate::layout::Arrange::default(), r.zoom, tab.view.fit));
+            tab.view.back = Some((crate::layout::Arrange::default(), r.zoom, tab.view.fit, false));
             tab.view.fit = Fit::None;
         }
         tab.view.placed = true;
@@ -1116,7 +1118,11 @@ impl App {
                 (0, Some(r)) => (r.per_row, r.cover, r.r2l),
                 _ => (v.layout.arrange.per_row, v.cover, v.r2l),
             };
-            SavedTab { path: path.to_path_buf(), page, page_offset, zoom: if zoom > 0.0 { zoom } else { 1.0 }, fit: fit.as_str().into(), per_row, cover, r2l, second: None }
+            let per_row_locked = match (v.layout.len(), v.restore) {
+                (0, Some(r)) => r.per_row_locked,
+                _ => v.per_row_locked,
+            };
+            SavedTab { path: path.to_path_buf(), page, page_offset, zoom: if zoom > 0.0 { zoom } else { 1.0 }, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, second: None }
         };
         // Untitled documents live in the cache until saved: not brought back.
         let kept = || self.tabs.iter().filter(|t| !t.edit.untitled);
@@ -1211,7 +1217,7 @@ impl App {
         let (viewport, scale) = (self.viewport, self.scale);
         // A set zoom is a column's (or a spread's): the grid's is its own.
         if crate::arrange::grid(self) {
-            crate::arrange::set(self, 1);
+            crate::arrange::leave_grid(self);
         }
         let Some(tab) = self.tab_mut() else { return };
         tab.view.fit = Fit::None;
@@ -1237,12 +1243,13 @@ impl App {
         }
         const STEPS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0];
         let next = if up { STEPS.iter().copied().find(|s| *s > z * 1.01) } else { STEPS.iter().rev().copied().find(|s| *s < z * 0.99) };
-        // Out, it stops at fit page; the next ⌘− goes on to the next layout.
+        // Out, it stops at fit page; the next ⌘− goes on to the next layout. A count the reader
+        // locked has no floor: it zooms to the bottom of the ladder and stays there.
         let floor = crate::arrange::floor(self);
         match next {
-            Some(n) if !up && n < floor => self.fit(Fit::Page),
+            Some(n) if !up && floor.is_some_and(|f| n < f) => self.fit(Fit::Page),
             Some(n) => self.set_zoom(n, None),
-            None if !up && z > floor * 1.01 => self.fit(Fit::Page),
+            None if !up && floor.is_some_and(|f| z > f * 1.01) => self.fit(Fit::Page),
             None => {}
         }
         crate::arrange::zoomed(self, before, !up);
@@ -1251,7 +1258,7 @@ impl App {
     pub fn fit(&mut self, fit: Fit) {
         let (viewport, scale) = (self.viewport, self.scale);
         if crate::arrange::grid(self) {
-            crate::arrange::set(self, 1);
+            crate::arrange::leave_grid(self);
         }
         let Some(tab) = self.tab_mut() else { return };
         tab.view.fit = fit;
@@ -1276,6 +1283,10 @@ impl App {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return };
         if tab.view.layout.is_empty() {
+            return;
+        }
+        // A locked count keeps the pinch to its own zoom; the grid's count is fixed.
+        if tab.view.per_row_locked && tab.view.layout.arrange.grid() {
             return;
         }
         let z = tab.view.layout.zoom;
