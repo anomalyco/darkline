@@ -46,6 +46,9 @@ const FRAME_BUDGET_US: u128 = 8_000;
 const SETTLE: Duration = Duration::from_millis(80);
 /// How long a page either side of the view waits before it is recognised (desktop only).
 const NEIGHBOUR_DWELL: Duration = Duration::from_millis(500);
+/// The machine's state (`config::state`, `state:v1` in the browser): the download offer was
+/// dismissed, so passive viewing stays quiet across reloads (an explicit action asks again).
+const DISMISSED: &str = "ocr-download-dismissed";
 
 pub struct Ocr {
     state: HashMap<(u64, usize), State>,
@@ -230,6 +233,9 @@ struct Web {
     bridge: Bridge,
     profile: Profile,
     consent: Consent,
+    /// `config::state`'s dismissal was read (`load_dismissed`): a reload's first ask reads it
+    /// once, and from then the in-memory consent rules.
+    dismissed_loaded: bool,
     bytes: u64,
     download: Option<(u64, u64)>,
     prepare_started: bool,
@@ -259,6 +265,7 @@ impl Default for Web {
             bridge: Bridge::Idle,
             profile: Profile::desktop(),
             consent: Consent::Unknown,
+            dismissed_loaded: false,
             bytes: 0,
             download: None,
             prepare_started: false,
@@ -339,7 +346,20 @@ impl Web {
 
 
 impl Ocr {
+    /// Read the persisted dismissal once. A consent still unknown after a reload becomes the one
+    /// that was dismissed, so a scanned page met by scrolling doesn't ask again.
+    fn load_dismissed(&mut self) {
+        if self.web.dismissed_loaded {
+            return;
+        }
+        self.web.dismissed_loaded = true;
+        if self.web.consent == Consent::Unknown && crate::config::state().get::<bool>(DISMISSED) == Some(true) {
+            self.web.consent = Consent::Dismissed;
+        }
+    }
+
     fn ensure_bridge(&mut self) {
+        self.load_dismissed();
         match self.web.bridge {
             Bridge::Idle => {
                 self.web.bridge = Bridge::Loading;
@@ -538,6 +558,7 @@ impl Ocr {
 
 /// Ask for the pages on screen (the centre first), then, after a dwell, the ones either side.
 pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
+    s.ocr.load_dismissed();
     if vis.is_empty() {
         return;
     }
@@ -923,6 +944,7 @@ impl Ocr {
         self.web.saving = false;
     }
     fn begin_save(&mut self, doc: Document, source: PathBuf, target: crate::files::Target) {
+        self.load_dismissed();
         self.web.error = None;
         let pages: Vec<usize> = (0..doc.page_count())
             .filter(|&page| doc.ocr_regions(page).is_ok_and(|regions| !regions.is_empty()) && doc.ocr_page(page).is_none())
@@ -932,7 +954,9 @@ impl Ocr {
             return;
         }
         if self.web.consent == Consent::Dismissed {
-            self.web.consent = Consent::Ask;
+            // Asked again, from the person's own action: with the size already known, else let
+            // `ensure_bridge` check the cache and fetch the estimate (never a made-up "0 B").
+            self.web.consent = if self.web.bytes > 0 { Consent::Ask } else { Consent::Unknown };
         }
         self.web.pending_save = Some(PendingSave { doc: doc.clone(), source, target, pages: pages.clone() });
         self.start_batch(doc, pages, true);
@@ -1058,6 +1082,9 @@ pub fn accept_download(s: &mut App) {
     if s.ocr.web.consent == Consent::Ask {
         s.ocr.web.consent = Consent::Granted;
     }
+    if let Err(e) = crate::config::state().set(DISMISSED, &false) {
+        tracing::warn!("can't clear the dismissed ocr offer: {e:?}");
+    }
     s.ocr.web.error = None;
     s.ocr.ensure_bridge();
     s.ocr.drive();
@@ -1067,6 +1094,10 @@ pub fn accept_download(s: &mut App) {
 pub fn dismiss_download(s: &mut App) {
     if s.ocr.web.consent == Consent::Ask {
         s.ocr.web.consent = Consent::Dismissed;
+    }
+    s.ocr.web.dismissed_loaded = true;
+    if let Err(e) = crate::config::state().set(DISMISSED, &true) {
+        tracing::warn!("can't keep the dismissed ocr offer: {e:?}");
     }
     reader_ocr_cancel_download();
     s.ocr.web.prepare_started = false;
@@ -1081,6 +1112,10 @@ pub fn cancel_download(s: &mut App) {
     s.ocr.web.download = None;
     if matches!(s.ocr.web.consent, Consent::Ask | Consent::Granted) {
         s.ocr.web.consent = Consent::Dismissed;
+    }
+    s.ocr.web.dismissed_loaded = true;
+    if let Err(e) = crate::config::state().set(DISMISSED, &true) {
+        tracing::warn!("can't keep the dismissed ocr offer: {e:?}");
     }
     s.ocr.cancel_work(true);
     wake();
@@ -1125,6 +1160,7 @@ pub fn recognize_for_search(s: &mut App) {
     begin_recognize(s, false);
 }
 fn begin_recognize(s: &mut App, saving: bool) {
+    s.ocr.load_dismissed();
     let Some(doc) = s.tab().and_then(|tab| tab.doc.clone()) else { return };
     let pages: Vec<usize> = (0..doc.page_count())
         .filter(|&page| doc.ocr_page(page).is_none() && doc.ocr_regions(page).is_ok_and(|regions| !regions.is_empty()))
@@ -1133,7 +1169,9 @@ fn begin_recognize(s: &mut App, saving: bool) {
         return;
     }
     if s.ocr.web.consent == Consent::Dismissed {
-        s.ocr.web.consent = Consent::Ask;
+        // Asked again, from the person's own action: with the size already known, else let
+        // `ensure_bridge` check the cache and fetch the estimate (never a made-up "0 B").
+        s.ocr.web.consent = if s.ocr.web.bytes > 0 { Consent::Ask } else { Consent::Unknown };
     }
     s.ocr.web.error = None;
     s.ocr.start_batch(doc, pages, saving);
