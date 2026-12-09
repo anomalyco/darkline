@@ -1245,33 +1245,42 @@ pub fn step<C>(p: &mut Playback<C>, event: Event<C>) -> Effects<Effect<C>> {
             }
             match op {
                 RenditionOp::Play => {
-                    // OP 0 replaces any association on the target and starts from its beginning.
-                    let bound = provided.or_else(|| p.slots.get(&key).map(|s| s.rendition.clone()));
-                    p.stop(key, &mut fx);
-                    if let Some(rendition) = bound {
-                        p.insert(key, rendition);
-                    }
-                    if p.slots.get(&key).is_some_and(|s| s.rendition.source.is_playable()) {
-                        if user_gesture {
-                            p.prepare(key, true, false, &mut fx);
+                    // OP 0 replaces any association on the target and starts from its beginning —
+                    // except the target itself, paused on the rendition the action names: there
+                    // the person's press resumes where it stopped (a link that names the rendition,
+                    // pressed again, must not throw away the place they were at). A different
+                    // rendition's source, or any state but paused, binds anew and starts from 0.
+                    let same = provided.as_ref().is_none_or(|r| p.slots.get(&key).is_some_and(|s| s.rendition.source == r.source));
+                    if same && p.status(&key) == Some(Status::Paused) {
+                        p.resume(key, &mut fx);
+                    } else {
+                        let bound = provided.or_else(|| p.slots.get(&key).map(|s| s.rendition.clone()));
+                        p.stop(key, &mut fx);
+                        if let Some(rendition) = bound {
+                            p.insert(key, rendition);
                         }
-                    } else if let Some(slot) = p.slots.get(&key)
-                        && let MediaSource::ExternalUrl { uri, .. } = &slot.rendition.source
-                    {
-                        let uri: Arc<str> = Arc::from(uri.as_str());
-                        p.fail(key, Status::BlockedExternal { uri }, &mut fx);
-                    } else if let Some(slot) = p.slots.get(&key) {
-                        let reason: Arc<str> = match &slot.rendition.source {
-                            MediaSource::Unsupported { reason } => Arc::from(reason.as_str()),
-                            MediaSource::ExternalFile { .. } => Arc::from("a clip outside the document isn't opened"),
-                            _ => Arc::from("this clip isn't playable"),
-                        };
-                        p.fail(key, Status::Unsupported { reason }, &mut fx);
-                    }
-                    if let Some(slot) = p.slots.get(&key)
-                        && matches!(slot.rendition.window, MediaWindow::Fullscreen)
-                    {
-                        p.enter_fullscreen(key, &mut fx);
+                        if p.slots.get(&key).is_some_and(|s| s.rendition.source.is_playable()) {
+                            if user_gesture {
+                                p.prepare(key, true, false, &mut fx);
+                            }
+                        } else if let Some(slot) = p.slots.get(&key)
+                            && let MediaSource::ExternalUrl { uri, .. } = &slot.rendition.source
+                        {
+                            let uri: Arc<str> = Arc::from(uri.as_str());
+                            p.fail(key, Status::BlockedExternal { uri }, &mut fx);
+                        } else if let Some(slot) = p.slots.get(&key) {
+                            let reason: Arc<str> = match &slot.rendition.source {
+                                MediaSource::Unsupported { reason } => Arc::from(reason.as_str()),
+                                MediaSource::ExternalFile { .. } => Arc::from("a clip outside the document isn't opened"),
+                                _ => Arc::from("this clip isn't playable"),
+                            };
+                            p.fail(key, Status::Unsupported { reason }, &mut fx);
+                        }
+                        if let Some(slot) = p.slots.get(&key)
+                            && matches!(slot.rendition.window, MediaWindow::Fullscreen)
+                        {
+                            p.enter_fullscreen(key, &mut fx);
+                        }
                     }
                 }
                 RenditionOp::Stop => p.stop(key, &mut fx),
@@ -1424,5 +1433,46 @@ mod tests {
         let fx = step(&mut p, Event::ToggleMute { key });
         assert_eq!(p.is_muted(&key), Some(false));
         assert!(fx.iter().any(|e| matches!(e, Effect::SetMuted { muted: false, .. })));
+    }
+
+    /// A rendition action's `/OP 0` on the clip that is paused on that same rendition resumes it
+    /// where it stopped (a clip's own link, pressed again); another rendition's source, or any
+    /// other state, still binds anew and starts from the beginning.
+    #[test]
+    fn op_play_resumes_a_paused_rendition_and_restarts_any_other() {
+        let mut p: Playback<u8> = Playback::new(Caps::default());
+        let key = MediaKey::new(1, 0, 0);
+        let rendition = clip_rendition(MediaKind::Video, false);
+        step(&mut p, Event::Media { key, rendition: rendition.clone() });
+        let fx = step(&mut p, Event::Activate { key, user_gesture: true });
+        let ticket = fx.iter().find_map(Effect::ticket).expect("a prepare");
+        step(&mut p, Event::Opened { ticket, clip: 1, duration: Some(20.0) });
+        step(&mut p, Event::Execute { key, command: Arc::from("pause"), args: Vec::new(), user_gesture: true });
+        step(&mut p, Event::Seek { key, seconds: 7.0 });
+        assert_eq!(p.status(&key), Some(Status::Paused));
+
+        let fx = step(&mut p, Event::Rendition { key, op: RenditionOp::Play, rendition: Some(rendition.clone()), user_gesture: true });
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Prepare { .. } | Effect::StopAndRelease { .. } | Effect::Seek { .. })), "a resume keeps the player and its place");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Play { .. })));
+        assert_eq!(p.status(&key), Some(Status::Playing));
+        assert_eq!(p.position(&key), Some(7.0));
+
+        // The same target, a different rendition: the association is replaced and starts at 0.
+        let other = Arc::new(MediaRendition { source: MediaSource::Embedded { obj: ObjId::new(99, 0), filename: Some("other.mp4".into()), mime: Some("video/mp4".into()), size: Some(64) }, ..(*rendition).clone() });
+        step(&mut p, Event::Execute { key, command: Arc::from("pause"), args: Vec::new(), user_gesture: true });
+        let fx = step(&mut p, Event::Rendition { key, op: RenditionOp::Play, rendition: Some(other), user_gesture: true });
+        assert!(fx.iter().any(|e| matches!(e, Effect::StopAndRelease { .. })));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Prepare { .. })));
+        assert_eq!(p.position(&key), Some(0.0));
+        let ticket = fx.iter().find_map(Effect::ticket).expect("a prepare");
+        step(&mut p, Event::Opened { ticket, clip: 2, duration: Some(20.0) });
+
+        // At the end, the same press starts from the beginning rather than resuming.
+        let ended = p.ticket(&key).expect("a ticket");
+        step(&mut p, Event::Ended { ticket: ended });
+        assert_eq!(p.status(&key), Some(Status::Ended));
+        let fx = step(&mut p, Event::Rendition { key, op: RenditionOp::Play, rendition: None, user_gesture: true });
+        assert!(fx.iter().any(|e| matches!(e, Effect::Prepare { .. })));
+        assert_eq!(p.position(&key), Some(0.0));
     }
 }
