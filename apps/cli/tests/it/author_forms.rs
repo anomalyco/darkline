@@ -58,6 +58,31 @@ fn render(f: &Path, page: &str, out: &Path) {
     ok(&["render", s(f), "-p", page, "-o", s(out)]);
 }
 
+/// A document tool's call, its structured answer.
+fn mcp_call(dir: &Path, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    let msg = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+    let o = run_stdin(&["mcp", "--root", s(dir)], format!("{msg}\n").as_bytes());
+    let out = String::from_utf8(o.stdout).unwrap();
+    let line = out.lines().find(|l| !l.trim().is_empty()).unwrap_or_else(|| panic!("no reply: {out}"));
+    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    v["result"]["structuredContent"].clone()
+}
+
+/// Every widget's own look, as the file holds it (its `/MK`, `/DA` and `/F`).
+fn widget_looks(f: &Path) -> Vec<(u64, serde_json::Value)> {
+    let j = json(&["annotations", s(f)]);
+    let mut v: Vec<(u64, serde_json::Value)> = j["annotations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["subtype"] == "Widget")
+        .map(|a| (a["page"].as_u64().unwrap(), a["raw"].clone()))
+        .collect();
+    v.sort_by_key(|(p, _)| *p);
+    v
+}
+
 #[test]
 fn fields_of_every_kind_are_listed_and_drawn() {
     let d = tmp("author-forms-all");
@@ -254,4 +279,121 @@ fn mcp_forms_round_trip() {
     assert_eq!(r["fields"][0]["type"], "radio", "{r}");
     assert_eq!(r["fields"][0]["value"], "B", "{r}");
     assert_eq!(r["fields"][0]["widgets"].as_array().unwrap().len(), 2, "{r}");
+}
+
+/// A font-size edit changes the text size on every widget, including one `form add-widget` made,
+/// and leaves the frame (`--bg`, `--border none`) each widget already had. Each appearance is
+/// redrawn too: flattened, the text reads at the new size on both pages.
+#[test]
+fn font_size_edit_keeps_the_frame_on_every_widget() {
+    let d = tmp("author-forms-font-size-edit");
+    let f = two_page(&d);
+    ok(&["form", "add", s(&f), "--in-place", "-p", "1", "--name", "f", "--type", "text", "--box", "72,600,200,24", "--bg", "0.9,0.9,0.9", "--border", "none", "--font-size", "8", "--default", "Hello"]);
+    let widget = json(&["form", "add-widget", s(&f), "--in-place", "--name", "f", "-p", "2", "--box", "72,300,200,24"]);
+    let added = widget["details"]["widget"].as_str().unwrap().to_string();
+    // The id it answered is the object the saved file has.
+    assert!(json(&["annotations", s(&f)])["annotations"].as_array().unwrap().iter().any(|a| a["id"] == added.as_str()), "{widget}");
+    ok(&["form", "edit", s(&f), "--in-place", "--name", "f", "--font-size", "20"]);
+    let looks = widget_looks(&f);
+    assert_eq!(looks.len(), 2, "{looks:?}");
+    for (page, raw) in &looks {
+        assert_eq!(raw["MK"]["BG"], serde_json::json!([0.9, 0.9, 0.9]), "page {page}: {raw}");
+        assert!(raw["MK"].get("BC").is_none(), "page {page} gained a border: {raw}");
+        assert!(raw["DA"].as_str().unwrap().contains("20.00 Tf"), "page {page}: {raw}");
+    }
+    // The appearances were redrawn at 20 pt, on both pages.
+    ok(&["form", "flatten", s(&f), "--in-place"]);
+    for page in ["1", "2"] {
+        let chars = json(&["chars", s(&f), "-p", page]);
+        let sizes: Vec<f64> = chars["chars"].as_array().unwrap().iter().filter_map(|c| c["size"].as_f64()).collect();
+        assert!(sizes.iter().filter(|s| (**s - 20.0).abs() < 0.01).count() >= 5, "page {page} isn't at 20 pt: {chars}");
+        assert!(!sizes.iter().any(|s| (*s - 8.0).abs() < 0.01), "page {page} still has 8 pt text: {chars}");
+    }
+}
+
+/// `--hidden` sets the widget's /F hidden bit and `--no-export` the field's /Ff no-export bit;
+/// an edit clears both, and `form add-widget --hidden` hides only the widget it adds.
+#[test]
+fn hidden_and_no_export_flags_round_trip() {
+    let d = tmp("author-forms-hidden-no-export");
+    let f = two_page(&d);
+    ok(&["form", "add", s(&f), "--in-place", "-p", "1", "--name", "f", "--type", "text", "--box", "72,600,200,24", "--hidden", "--no-export"]);
+    let j = json(&["forms", s(&f)]);
+    assert_eq!(field(&j, "f")["no_export"], true, "{j}");
+    let w = json(&["annotations", s(&f)]);
+    let first = w["annotations"].as_array().unwrap().iter().find(|a| a["subtype"] == "Widget").unwrap();
+    assert_eq!(first["flags"], serde_json::json!(["hidden"]), "{first}");
+    // An edit clears them cleanly.
+    ok(&["form", "edit", s(&f), "--in-place", "--name", "f", "--hidden", "false", "--no-export", "false"]);
+    let j = json(&["forms", s(&f)]);
+    assert!(field(&j, "f")["no_export"].is_null(), "{j}");
+    let w = json(&["annotations", s(&f)]);
+    let first = w["annotations"].as_array().unwrap().iter().find(|a| a["subtype"] == "Widget").unwrap();
+    assert_eq!(first["flags"], serde_json::json!(["print"]), "{first}");
+    // One added widget hides alone.
+    let widget = json(&["form", "add-widget", s(&f), "--in-place", "--name", "f", "-p", "2", "--box", "72,300,200,24", "--hidden"]);
+    let added = widget["details"]["widget"].as_str().unwrap().to_string();
+    let w = json(&["annotations", s(&f)]);
+    let widgets: Vec<&serde_json::Value> = w["annotations"].as_array().unwrap().iter().filter(|a| a["subtype"] == "Widget").collect();
+    assert_eq!(widgets.len(), 2, "{w}");
+    let hidden = widgets.iter().find(|a| a["id"] == added.as_str()).unwrap();
+    let shown = widgets.iter().find(|a| a["id"] != added.as_str()).unwrap();
+    assert_eq!(hidden["flags"], serde_json::json!(["hidden"]), "{hidden}");
+    assert_eq!(shown["flags"], serde_json::json!(["print"]), "{shown}");
+}
+
+/// The MCP `forms` tool: a `look` with only `font_size` keeps every widget's `/MK`, sets the size
+/// on all of them, and `hidden`/`no_export` read back as the CLI's.
+#[test]
+fn mcp_forms_edit_keeps_the_frame_and_sets_flags() {
+    let d = tmp("author-forms-mcp-look");
+    let f = two_page(&d);
+    let at = |name: &str| d.join(name).to_str().unwrap().to_string();
+    let added = mcp_call(&d, "forms", serde_json::json!({
+        "op": "add", "file": s(&f), "output": at("a.pdf"),
+        "field": {"name": "f", "page": 1, "rect": [72, 600, 272, 624], "kind": "text", "value": "Hello",
+                  "look": {"background": [0.9, 0.9, 0.9], "border_color": null, "font_size": 8}}
+    }));
+    assert_eq!(added["added"], 1, "{added}");
+    let widget = mcp_call(&d, "forms", serde_json::json!({"op": "add_widget", "file": at("a.pdf"), "output": at("b.pdf"), "name": "f", "page": 2, "rect": [72, 300, 272, 324]}));
+    assert!(widget["widget"].as_str().is_some(), "{widget}");
+    let edited = mcp_call(&d, "forms", serde_json::json!({"op": "edit", "file": at("b.pdf"), "output": at("c.pdf"), "name": "f", "look": {"font_size": 20}}));
+    assert_eq!(edited["edited"], 1, "{edited}");
+    let looks = widget_looks(&d.join("c.pdf"));
+    assert_eq!(looks.len(), 2, "{looks:?}");
+    for (page, raw) in &looks {
+        assert_eq!(raw["MK"]["BG"], serde_json::json!([0.9, 0.9, 0.9]), "page {page}: {raw}");
+        assert!(raw["MK"].get("BC").is_none(), "page {page}: {raw}");
+        assert!(raw["DA"].as_str().unwrap().contains("20.00 Tf"), "page {page}: {raw}");
+    }
+    // hidden and no_export through the tool, and an edit that clears them.
+    let hidden = mcp_call(&d, "forms", serde_json::json!({"op": "add", "file": at("c.pdf"), "output": at("d.pdf"),
+        "field": {"name": "h", "page": 1, "rect": [72, 500, 272, 524], "kind": "text", "hidden": true, "no_export": true}}));
+    assert_eq!(hidden["field"]["no_export"], true, "{hidden}");
+    assert_eq!(hidden["field"]["widgets"][0]["hidden"], true, "{hidden}");
+    let cleared = mcp_call(&d, "forms", serde_json::json!({"op": "edit", "file": at("d.pdf"), "output": at("e.pdf"), "name": "h", "hidden": false, "no_export": false}));
+    assert!(cleared["field"]["no_export"].is_null(), "{cleared}");
+    assert!(cleared["field"]["widgets"][0].get("hidden").is_none(), "{cleared}");
+    let w = json(&["annotations", &at("e.pdf")]);
+    let h = w["annotations"].as_array().unwrap().iter().find(|a| a["subtype"] == "Widget" && a["field"] == "h").unwrap();
+    assert_eq!(h["flags"], serde_json::json!(["print"]), "{h}");
+}
+
+/// `forms -p/--pages/--page` keeps the fields with a widget on the chosen pages, and only those
+/// pages' widgets, in plain and JSON output.
+#[test]
+fn forms_page_filter() {
+    let d = tmp("author-forms-pages");
+    let f = two_page(&d);
+    ok(&["form", "add", s(&f), "--in-place", "-p", "1", "--name", "one", "--type", "text", "--box", "72,600,200,24"]);
+    ok(&["form", "add", s(&f), "--in-place", "-p", "2", "--name", "two", "--type", "text", "--box", "72,600,200,24"]);
+    for args in [vec!["forms", "-p", "2", s(&f)], vec!["forms", "--page", "2", s(&f)], vec!["forms", "--pages", "2", s(&f)]] {
+        let j = json(&args);
+        assert_eq!(j["count"], 1, "{args:?}: {j}");
+        assert_eq!(j["fields"][0]["name"], "two", "{args:?}: {j}");
+        assert_eq!(j["fields"][0]["widgets"][0]["page"], 2, "{args:?}: {j}");
+    }
+    let plain = ok(&["forms", "-p", "1", s(&f)]);
+    assert!(plain.contains("one") && !plain.contains("two ("), "{plain}");
+    assert_eq!(json(&["forms", "--pages", "1-2", s(&f)])["count"], 2);
 }

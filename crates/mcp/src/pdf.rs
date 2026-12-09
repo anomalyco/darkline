@@ -15,7 +15,7 @@ use reader_export::replace;
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
 use reader_ops::edit::catalog::{DestFit as CatalogFit, LabelStyle, NamedDest, OpenAction, PageLabelRange, ViewerSettings};
-use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, RadioOption, WidgetLook};
+use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, WidgetLook};
 use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget, OcgStateOp};
 use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, artwork, attachments, forms, layers, outline, page_images, picture, redact, sign, text};
 use reader_ops::pdf::Ref;
@@ -386,8 +386,8 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "forms",
-            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, look as it takes them; font, font_file and font_index set its text font); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, options, max_len, look); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
-            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag, "required": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}})),
+            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, read_only, required, hidden, no_export, look as it takes them; font, font_file and font_index set its text font); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; its frame and text settings start from the field's first widget and only look's parts change; hidden hides this one whatever the others do; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, hidden, no_export, options, max_len, and look: only the parts given change, so font_size alone keeps the frame and colours); delete (names); flatten (pages: bake their appearances into the page and remove the fields). Values read are the document's, untrusted."),
+            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, hidden, no_export, look}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag.clone(), "required": flag.clone(), "hidden": flag.clone(), "no_export": flag, "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}})),
             true,
             false,
         ),
@@ -1615,8 +1615,9 @@ impl Run<'_> {
                 let name = self.need_str("name", op)?.to_string();
                 let page = self.page("page", op)?;
                 let rect = self.a.get("rect").and_then(rect).ok_or("add_widget needs rect [x0, y0, x1, y1]")?;
-                let look = self.a.get("look").map(|v| mcp_look(Some(v))).transpose()?;
-                let OpResult::Annot(r) = self.apply(Op::AddFieldWidget { name: name.clone(), page, rect, look })? else { return Ok(json!({})) };
+                let look = mcp_look_patch(self.a.get("look"))?;
+                let hidden = self.bool("hidden");
+                let OpResult::Annot(r) = self.apply(Op::AddFieldWidget { name: name.clone(), page, rect, look, hidden })? else { return Ok(json!({})) };
                 let fields = forms::fields(self.d);
                 Ok(json!({"added": 1, "widget": ref_id(r), "page": page + 1, "field": fields.iter().find(|f| f.name == name).map(field_json)}))
             }
@@ -2979,6 +2980,63 @@ fn mcp_look(v: Option<&Value>) -> Result<WidgetLook, String> {
     Ok(l)
 }
 
+/// A look edit: only the parts the object names, so a size alone keeps the frame and colours.
+fn mcp_look_patch(v: Option<&Value>) -> Result<Option<LookPatch>, String> {
+    let Some(v) = v else { return Ok(None) };
+    let o = v.as_object().ok_or("look is an object")?;
+    let mut l = LookPatch::default();
+    let mut any = false;
+    if let Some(c) = o.get("border_color") {
+        l.border_color = Some(mcp_color(c)?);
+        any = true;
+    }
+    if let Some(c) = o.get("background") {
+        l.background = Some(mcp_color(c)?);
+        any = true;
+    }
+    if let Some(c) = o.get("text_color") {
+        l.text_color = Some(mcp_color(c)?.ok_or("text_color can't be none")?);
+        any = true;
+    }
+    if let Some(w) = o.get("border_width").and_then(Value::as_f64) {
+        l.border_width = Some(w.clamp(0.0, 24.0));
+        any = true;
+    }
+    if let Some(s) = o.get("font_size").and_then(Value::as_f64) {
+        l.font_size = Some(s.max(0.0));
+        any = true;
+    }
+    if let Some(a) = o.get("align") {
+        l.align = Some(match a {
+            Value::Number(n) => n.as_u64().unwrap_or(0).min(2) as u8,
+            Value::String(s) => match s.as_str() {
+                "left" => 0,
+                "center" | "centre" => 1,
+                "right" => 2,
+                _ => return Err("align is 0, 1, 2, left, center or right".into()),
+            },
+            _ => 0,
+        });
+        any = true;
+    }
+    if let Some(r) = o.get("rotate").and_then(Value::as_i64) {
+        l.rotate = Some((r.rem_euclid(360) / 90 * 90) as i32);
+        any = true;
+    }
+    if let Some(f) = o.get("font") {
+        if let Some(s) = f.as_str().filter(|s| !s.is_empty()) {
+            l.font = Some(match reader_ops::edit::StandardFont::from_name(s) {
+                Some(std) => reader_ops::edit::FontSpec::Standard(std),
+                None => reader_ops::edit::FontSpec::System(s.to_string()),
+            });
+        } else if f.is_object() {
+            l.font = Some(serde_json::from_value(f.clone()).map_err(|e| format!("look's font isn't a font: {e}"))?);
+        }
+        any = true;
+    }
+    Ok(any.then_some(l))
+}
+
 fn mcp_options(v: Option<&Value>) -> Result<Vec<ChoiceOption>, String> {
     let Some(v) = v else { return Ok(Vec::new()) };
     let a = v.as_array().ok_or("options is an array of strings or {value, text}")?;
@@ -3077,6 +3135,8 @@ fn field_spec(v: &Value) -> Result<FieldSpec, String> {
         kind,
         read_only: flag("read_only"),
         required: flag("required"),
+        hidden: flag("hidden"),
+        no_export: flag("no_export"),
         look: mcp_look(o.get("look"))?,
     })
 }
@@ -3090,9 +3150,11 @@ fn field_patch(a: &Map<String, Value>) -> Result<FieldPatch, String> {
         rect,
         read_only: a.get("read_only").and_then(Value::as_bool),
         required: a.get("required").and_then(Value::as_bool),
+        hidden: a.get("hidden").and_then(Value::as_bool),
+        no_export: a.get("no_export").and_then(Value::as_bool),
         options,
         max_len: a.get("max_len").and_then(Value::as_u64).map(|n| n as usize),
-        look: a.get("look").map(|v| mcp_look(Some(v))).transpose()?,
+        look: mcp_look_patch(a.get("look"))?,
     })
 }
 fn field_json(f: &forms::FormField) -> Value {
@@ -3118,6 +3180,9 @@ fn field_json(f: &forms::FormField) -> Value {
         if let Some(on) = &w.on {
             v["on"] = json!(on);
         }
+        if w.annot_flags & forms::F_HIDDEN != 0 {
+            v["hidden"] = json!(true);
+        }
         v
     }).collect::<Vec<_>>()});
     if let Some(l) = &f.label {
@@ -3128,6 +3193,9 @@ fn field_json(f: &forms::FormField) -> Value {
     }
     if f.read_only {
         v["read_only"] = json!(true);
+    }
+    if f.no_export {
+        v["no_export"] = json!(true);
     }
     v
 }

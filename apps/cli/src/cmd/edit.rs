@@ -122,9 +122,22 @@ pub fn edit_each(
     command: &str,
     e: &EditFiles,
     g: &Global,
-    mut f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>), Fail>,
+    f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>), Fail>,
 ) -> Result<(), Fail> {
-    edit_each_with(command, e, g, |input, doc| f(input, doc).map(|(save, details, warnings)| (save, details, warnings, None)))
+    edit_each_saved(command, e, g, f, |_, _| {})
+}
+
+/// [`edit_each`], with `after` run on each saved document: a command that made an object
+/// resolves the reference it got to the number the save wrote it under (`SaveReport::saved_ref`),
+/// so its JSON names an object the file on disk has.
+pub fn edit_each_saved(
+    command: &str,
+    e: &EditFiles,
+    g: &Global,
+    mut f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>), Fail>,
+    after: impl FnMut(&SaveReport, &mut serde_json::Value),
+) -> Result<(), Fail> {
+    edit_each_inner(command, e, g, |input, doc| f(input, doc).map(|(save, details, warnings)| (save, details, warnings, None)), after)
 }
 
 /// [`edit_each`], with a line for people about what it did (plain output prints it under the
@@ -133,7 +146,20 @@ pub fn edit_each_with(
     command: &str,
     e: &EditFiles,
     g: &Global,
+    f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>, Option<String>), Fail>,
+) -> Result<(), Fail> {
+    edit_each_inner(command, e, g, f, |_, _| {})
+}
+
+/// What every editing command shares: apply `f`'s operations, save, then resolve saved object
+/// ids (`after`) and keep `f`'s summary line for plain output. Both are no-ops when a caller
+/// doesn't use them, so no command carries another's work.
+fn edit_each_inner(
+    command: &str,
+    e: &EditFiles,
+    g: &Global,
     mut f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>, Option<String>), Fail>,
+    mut after: impl FnMut(&SaveReport, &mut serde_json::Value),
 ) -> Result<(), Fail> {
     let files = expand(&e.files)?;
     let many = files.len() > 1;
@@ -142,12 +168,13 @@ pub fn edit_each_with(
         let r = (|| -> Result<(), Fail> {
             let input = Input::open(name, e.password.get()?)?;
             let mut doc = open(&input, e.password.get()?)?;
-            let (mut o, details, mut warnings, summary) = f(&input, &mut doc)?;
+            let (mut o, mut details, mut warnings, summary) = f(&input, &mut doc)?;
             if command != "decrypt" && o.encrypt.is_none() && doc.source_count() > 0 {
                 o.encrypt = crypt::kept(doc.source(0)).map_err(Fail::from)?;
             }
             let (out, in_place) = target(&e.write, name, &files, many)?;
             let (written, saved) = save_doc_report(&doc, &out, in_place, &e.write, o, doc.page_count())?;
+            after(&saved, &mut details);
             warnings.extend(saved.warnings);
             if written.mode.as_deref() == Some("rewrite") && written.signatures.is_some() {
                 warnings.push("the document was signed; rewriting it invalidates the signatures".into());

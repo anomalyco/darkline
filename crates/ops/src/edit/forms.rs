@@ -182,6 +182,8 @@ pub struct FormField {
     pub options: Vec<(String, String)>,
     pub read_only: bool,
     pub required: bool,
+    /// `/Ff` bit 4: a submit doesn't send its value.
+    pub no_export: bool,
     /// `/MaxLen`, inherited: the characters a text field takes.
     pub max_len: Option<usize>,
     /// `/DA`, inherited: the font, size and colour its text is drawn in.
@@ -443,6 +445,7 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
         options,
         read_only: ff & 1 != 0,
         required: ff & 2 != 0,
+        no_export: ff & 4 != 0,
         max_len: inherited(d, r, b"MaxLen").and_then(|m| m.as_f64()).map(|m| m.max(0.0) as usize),
         default_appearance: inherited(d, r, b"DA").and_then(|x| text_of(d, &x)),
         align: inherited(d, r, b"Q").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64,
@@ -521,7 +524,7 @@ impl Da {
     }
 
     /// The `/DA` string these settings make.
-    fn string(&self) -> String {
+    pub(crate) fn string(&self) -> String {
         let mut s = format!("/{} {:.2} Tf", String::from_utf8_lossy(&self.font), self.size);
         let state = self.text_state();
         if !state.is_empty() {
@@ -529,6 +532,24 @@ impl Da {
             s.push_str(&state);
         }
         s
+    }
+
+    /// This appearance with a different font resource name, size or colour: each left as it is
+    /// when none is given, so setting one part of a `/DA` keeps the others.
+    pub(crate) fn patched(&self, font: Option<&str>, size: Option<f64>, color: Option<[f64; 3]>) -> String {
+        let mut da = self.clone();
+        if let Some(f) = font {
+            da.font = f.trim_start_matches('/').as_bytes().to_vec();
+        }
+        if let Some(s) = size {
+            da.size = s.max(0.0);
+        }
+        if let Some(c) = color {
+            let c = c.map(|v| v.clamp(0.0, 1.0));
+            da.color = format!("{:.3} {:.3} {:.3} rg", c[0], c[1], c[2]);
+            da.space = None;
+        }
+        da.string()
     }
 }
 

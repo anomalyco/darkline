@@ -465,3 +465,27 @@ fn mcp_in_place_calls_at_once_each_land() {
     }
     assert_eq!(json(&["info", s(&f)])["page_count"], 11);
 }
+
+/// `render FILE.pdf out.png` takes the trailing image path as -o, a lone image path says how to
+/// call it, and the top-level help names edit-image's --replace and points forms and form at
+/// each other.
+#[test]
+fn render_trailing_output_and_help_discovery() {
+    let d = tmp("render-trailing");
+    let f = fixture(&d);
+    let f = s(&f);
+    let out = d.join("out.png");
+    ok(&["render", "-p", "1", f, s(&out)]);
+    assert!(std::fs::read(&out).unwrap().starts_with(b"\x89PNG"));
+    // -o still works, and a sheet with no -o still renders to it.
+    let explicit = d.join("explicit.png");
+    ok(&["render", "-p", "1", f, "-o", s(&explicit)]);
+    assert!(explicit.exists());
+    let o = run(&["render", "-p", "1", "missing.png"]);
+    assert!(!o.status.success(), "a lone image path was read as a PDF");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("give the input first"), "{err}");
+    let help = ok(&["--help"]).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("--replace"), "edit-image's --replace isn't in the help: {help}");
+    assert!(help.contains("use `form` to add") && help.contains("use `forms` to inspect"), "{help}");
+}

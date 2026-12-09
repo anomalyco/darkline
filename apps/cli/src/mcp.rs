@@ -330,11 +330,48 @@ fn document_tool(name: &str, a: &Map<String, Value>) -> Result<Value, Fail> {
         // An encrypted file stays encrypted, as the commands keep it (and the strictest of them
         // when encrypted files' pages were inserted).
         let encrypt = crate::cmd::edit::kept(&doc)?.0;
-        let written = crate::cmd::edit::save_doc(&doc, &out, in_place, &w, reader_ops::edit::SaveOptions { encrypt, ..Default::default() }, doc.page_count())?;
+        let (written, saved) = crate::cmd::edit::save_doc_report(&doc, &out, in_place, &w, reader_ops::edit::SaveOptions { encrypt, ..Default::default() }, doc.page_count())?;
+        // The answer named objects by the references the edits made; a file-mode call ends here,
+        // so say the numbers the save wrote (`"12 0 new"` -> `"10 0"`), which the next call,
+        // opening the file, will find.
+        map_new_ids(&mut v, &saved);
         v["written"] = json!(written);
         v["dry_run"] = json!(w.dry_run);
     }
     Ok(v)
+}
+
+/// The reference an answer gave for an object it made (`"12 0 new"`), if that's what it is.
+fn new_ref_of(s: &str) -> Option<reader_ops::pdf::Ref> {
+    let mut it = s.split_whitespace();
+    let (num, gn, tag) = (it.next()?, it.next()?, it.next()?);
+    if tag != "new" || it.next().is_some() {
+        return None;
+    }
+    let num = num.parse::<u32>().ok()?;
+    let gn = gn.parse::<u16>().ok()?;
+    Some(reader_ops::pdf::Ref { src: reader_ops::pdf::Ref::NEW, num, gn })
+}
+
+/// Point the ids a document tool's answer gives for the objects it made at the numbers the save
+/// wrote, so they name an object in the file a later call opens.
+fn map_new_ids(v: &mut Value, saved: &reader_ops::edit::SaveReport) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o.iter_mut() {
+                if matches!(k.as_str(), "id" | "widget")
+                    && let Value::String(s) = x
+                    && let Some(r) = new_ref_of(s)
+                {
+                    let (num, gn) = saved.saved_ref(r);
+                    *s = format!("{num} {gn}");
+                }
+                map_new_ids(x, saved);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| map_new_ids(x, saved)),
+        _ => {}
+    }
 }
 
 /// What a document tool's paths may reach: the roots, as the commands'; and the password it was

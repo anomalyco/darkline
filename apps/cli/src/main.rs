@@ -56,9 +56,9 @@ pub enum Command {
     Links(cmd::inspect::LinksArgs),
     /// Annotations per page: type, area, contents, author, colour, quads, and the raw dictionary.
     Annotations(cmd::inspect::AnnotationsArgs),
-    /// Form fields: name, type, value, options, flags, and where each widget sits.
+    /// Form fields: name, type, value, options, flags, and where each widget sits (use `form` to add, fill, edit, delete or flatten).
     Forms(cmd::inspect::FormsArgs),
-    /// Author, fill, edit, delete and flatten form fields.
+    /// Author, fill, edit, delete and flatten form fields (use `forms` to inspect and list them).
     Form(cmd::form::FormArgs),
     /// The JavaScript a document carries, read statically: never run.
     Scripts(cmd::script::ScriptsArgs),
@@ -101,7 +101,7 @@ pub enum Command {
     /// Recognise text in scanned pages and images: words with quads and confidence.
     Ocr(cmd::ocr::OcrArgs),
     // Render
-    /// Render pages or a region to PNG or JPEG: scale, DPI or size, background, thumbnails, contact sheets, and layers turned on or off for this render.
+    /// Render pages or a region to PNG or JPEG: scale, DPI or size, background, thumbnails, contact sheets, and layers turned on or off for this render. `render FILE.pdf out.png` takes a trailing image path as -o.
     Render(cmd::render::RenderArgs),
     /// The print-ready PDF a print job sends: chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images.
     Print(cmd::print::PrintArgs),
@@ -165,7 +165,7 @@ pub enum Command {
     AddText(cmd::draw::AddTextArgs),
     /// Place an image (JPEG or PNG) on a page: a box, turned, faded, beneath or over the page.
     AddImage(cmd::draw::AddImageArgs),
-    /// Move, resize (--to) or remove (--remove) an image a page draws, given by page and its place among the page's images, numbered 1-based as images lists them.
+    /// Move, resize (--to), replace (--replace) or remove (--remove) an image a page draws, given by page and its place among the page's images, numbered 1-based as images lists them.
     EditImage(cmd::edit::EditImageArgs),
     /// Change a run of page text where it stands, given by page and its 1-based place among the page's runs (-r) or by its exact text (--match, with --occurrence or --all when several runs say it): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned). With --font or --font-file, set the run in that face at its size and place.
     EditText(cmd::edit::EditTextArgs),

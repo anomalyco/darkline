@@ -63,6 +63,42 @@ impl Default for WidgetLook {
     }
 }
 
+/// Changes to how a widget is drawn: only the parts set are changed, so `--font-size` alone
+/// leaves the frame as it is and `--bg` alone leaves the border and the text settings alone.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LookPatch {
+    /// `Some(None)` removes `/BC`; `Some(Some(c))` sets it.
+    #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<Option<[f64; 3]>>,
+    /// `Some(None)` removes `/BG`; `Some(Some(c))` sets it.
+    #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
+    pub background: Option<Option<[f64; 3]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<[f64; 3]>,
+    /// Points; `0.0` fits the text to the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    /// `0` left, `1` centre, `2` right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<u8>,
+    /// `0`, `90`, `180` or `270` degrees clockwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<super::fonts::FontSpec>,
+}
+
+/// `null` in a field that's there means `Some(None)` (a colour removed), not the field left out.
+fn double_option<'de, T, D>(de: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    <Option<T> as serde::Deserialize>::deserialize(de).map(Some)
+}
+
 /// The mark inside a check box. Drawn as a vector path in the appearance, so no symbol font has
 /// to be present for it to look right.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -132,6 +168,12 @@ pub struct FieldSpec {
     pub read_only: bool,
     #[serde(default)]
     pub required: bool,
+    /// Its widgets' `/F` hidden bit: they don't show, print or take input.
+    #[serde(default)]
+    pub hidden: bool,
+    /// The field's `/Ff` no-export bit: a submit doesn't send its value.
+    #[serde(default)]
+    pub no_export: bool,
     #[serde(default)]
     pub look: WidgetLook,
 }
@@ -149,12 +191,18 @@ pub struct FieldPatch {
     pub read_only: Option<bool>,
     #[serde(default)]
     pub required: Option<bool>,
+    /// `/Ff` bit 4: a submit doesn't send the value.
+    #[serde(default)]
+    pub no_export: Option<bool>,
+    /// Its widgets' `/F` hidden bit.
+    #[serde(default)]
+    pub hidden: Option<bool>,
     #[serde(default)]
     pub options: Option<Vec<ChoiceOption>>,
     #[serde(default)]
     pub max_len: Option<usize>,
     #[serde(default)]
-    pub look: Option<WidgetLook>,
+    pub look: Option<LookPatch>,
 }
 
 // ---- helpers ----
@@ -212,14 +260,20 @@ fn bs_obj(l: &WidgetLook) -> Dict {
     bs
 }
 
+/// A dictionary a widget draws with (`/MK`, `/BS`): its own, else its field's, resolved.
+fn resolved_dict(d: &EditDoc, widget: Ref, field: Ref, key: &[u8]) -> Option<Dict> {
+    let of = |r: Ref| d.get_dict(r).and_then(|dict| d.dget(&dict, key)).and_then(|v| v.as_dict().cloned());
+    of(widget).or_else(|| of(field))
+}
+
 /// The widget entries every field shares: its page, rectangle, look and default appearance.
-fn widget_base(page_ref: Ref, rect: [f64; 4], l: &WidgetLook, caption: Option<&str>, font: &str) -> Dict {
+fn widget_base(page_ref: Ref, rect: [f64; 4], l: &WidgetLook, caption: Option<&str>, font: &str, hidden: bool) -> Dict {
     let mut w = Dict::new();
     w.set("Type", Obj::name(b"Annot"));
     w.set("Subtype", Obj::name(b"Widget"));
     w.set("Rect", rect_obj(rect));
     w.set("P", Obj::Ref(page_ref));
-    w.set("F", Obj::Int(4));
+    w.set("F", Obj::Int(annot_flags(hidden)));
     w.set("MK", Obj::Dict(mk_obj(l, caption)));
     w.set("BS", Obj::Dict(bs_obj(l)));
     w.set("DA", da_obj(l, font));
@@ -230,7 +284,13 @@ fn widget_base(page_ref: Ref, rect: [f64; 4], l: &WidgetLook, caption: Option<&s
 }
 
 fn flags(spec: &FieldSpec) -> i64 {
-    (spec.read_only as i64) | ((spec.required as i64) << 1)
+    (spec.read_only as i64) | ((spec.required as i64) << 1) | ((spec.no_export as i64) << 2)
+}
+
+/// A widget's `/F` (ISO 32000-1, Table 165) for a new one: printed (4), or hidden (2) — hidden
+/// covers printing and input too, and `apply_display` keeps the two exclusive.
+fn annot_flags(hidden: bool) -> i64 {
+    if hidden { forms::F_HIDDEN as i64 } else { forms::F_PRINT as i64 }
 }
 
 fn opt_obj(o: &ChoiceOption) -> Obj {
@@ -558,7 +618,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
         let first = added.len();
         match &spec.kind {
             FieldKindSpec::Text { multiline, password, comb, max_len, default } => {
-                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name, spec.hidden);
                 w.set("FT", Obj::name(b"Tx"));
                 w.set("T", text_obj(&spec.name));
                 let mut ff = flags(spec) | ((*multiline as i64) << 12) | ((*password as i64) << 13) | ((*comb as i64) << 24);
@@ -588,7 +648,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                     return Err(invalid(format!("{}: Off can't be a check box's on-state", spec.name)));
                 }
                 let on = if on_state.trim().is_empty() { "Yes" } else { on_state.as_str() };
-                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name, spec.hidden);
                 w.set("FT", Obj::name(b"Btn"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec)));
@@ -626,7 +686,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 for o in options {
                     let opr = d.page(o.page)?;
                     let orect = user_rect(d, o.page, o.rect)?;
-                    let mut w = widget_base(opr, orect, &spec.look, None, &font_name);
+                    let mut w = widget_base(opr, orect, &spec.look, None, &font_name, spec.hidden);
                     w.set("Parent", Obj::Ref(parent));
                     w.set("Ff", Obj::Int(flags(spec)));
                     w.set("AS", Obj::name(if sel == Some(o.value.as_str()) { o.value.as_bytes() } else { b"Off" }));
@@ -644,7 +704,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(parent));
             }
             FieldKindSpec::Combo { options, editable, selected } => {
-                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name, spec.hidden);
                 w.set("FT", Obj::name(b"Ch"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec) | (1 << 17) | ((*editable as i64) << 18)));
@@ -664,7 +724,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(r));
             }
             FieldKindSpec::List { options, multi, selected, top_index } => {
-                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name, spec.hidden);
                 w.set("FT", Obj::name(b"Ch"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec) | ((*multi as i64) << 21)));
@@ -690,7 +750,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(r));
             }
             FieldKindSpec::PushButton { caption } => {
-                let mut w = widget_base(pr, rect, &spec.look, Some(caption), &font_name);
+                let mut w = widget_base(pr, rect, &spec.look, Some(caption), &font_name, spec.hidden);
                 w.set("FT", Obj::name(b"Btn"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec) | (1 << 16)));
@@ -703,7 +763,7 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 fields.push(Obj::Ref(r));
             }
             FieldKindSpec::Signature => {
-                let mut w = widget_base(pr, rect, &spec.look, None, &font_name);
+                let mut w = widget_base(pr, rect, &spec.look, None, &font_name, spec.hidden);
                 w.set("FT", Obj::name(b"Sig"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec)));
@@ -777,6 +837,10 @@ pub fn edit_field(d: &mut EditDoc, name: &str, patch: &FieldPatch) -> Result<()>
         ff = (ff & !2) | ((req as i64) << 1);
         flags_changed = true;
     }
+    if let Some(ne) = patch.no_export {
+        ff = (ff & !4) | ((ne as i64) << 2);
+        flags_changed = true;
+    }
     if flags_changed {
         fd.set("Ff", Obj::Int(ff));
     }
@@ -802,36 +866,112 @@ pub fn edit_field(d: &mut EditDoc, name: &str, patch: &FieldPatch) -> Result<()>
         d.set(w.annot, Obj::Dict(wd));
     }
 
-    if let Some(l) = &patch.look {
-        // The frame on every widget; the text settings on the field (radio widget kids inherit).
+    if let Some(hidden) = patch.hidden {
         for w in &f.widgets {
             let mut wd = d.get_dict(w.annot).unwrap_or_default();
-            let caption = d.dget(&wd, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, b"CA"))).and_then(|c| forms::text_of(d, &c));
-            let mut mk = mk_obj(l, caption.as_deref());
-            // The caption is not part of the look; everything else is what was asked for now.
-            if !mk.has(b"CA")
-                && let Some(Obj::Dict(old)) = d.dget(&wd, b"MK")
-                && let Some(ca) = old.get(b"CA")
-            {
-                mk.set("CA", ca.clone());
-            }
-            wd.set("MK", Obj::Dict(mk));
-            wd.set("BS", Obj::Dict(bs_obj(l)));
-            if w.annot != field_ref && l.align != 0 {
-                wd.set("Q", Obj::Int(l.align.min(2) as i64));
-            }
+            let flags = d.dget(&wd, b"F").and_then(|o| o.as_f64()).unwrap_or(0.0) as i64;
+            // As `apply_display`: hidden rules out Print, and showing one rules out Hidden and
+            // NoView and prints it, so the flag is never left at 0.
+            let flags = if hidden {
+                (flags | forms::F_HIDDEN as i64) & !(forms::F_PRINT as i64)
+            } else {
+                (flags & !((forms::F_HIDDEN | forms::F_NO_VIEW) as i64)) | forms::F_PRINT as i64
+            };
+            wd.set("F", Obj::Int(flags));
             d.set(w.annot, Obj::Dict(wd));
         }
-        let font_name = ensure_font_in_form(d, &l.font)?;
-        let mut fd = d.get_dict(field_ref).unwrap_or_default();
-        fd.set("DA", da_obj(l, &font_name));
-        keep_font(d, &mut fd, &l.font)?;
-        if l.align != 0 {
-            fd.set("Q", Obj::Int(l.align.min(2) as i64));
-        } else {
-            fd.remove(b"Q");
+    }
+
+    if let Some(lp) = &patch.look {
+        // Each widget starts from its own frame and text settings (or its field's, which it
+        // inherits), so only what the patch names changes.
+        let font_name = if lp.font.is_some() { Some(ensure_font_in_form(d, &lp.font)?) } else { None };
+        for w in &f.widgets {
+            let mut wd = d.get_dict(w.annot).unwrap_or_default();
+            let mut changed = false;
+            if lp.background.is_some() || lp.border_color.is_some() || lp.rotate.is_some() {
+                let mut mk = resolved_dict(d, w.annot, field_ref, b"MK").unwrap_or_default();
+                if let Some(bg) = lp.background {
+                    match bg {
+                        Some(c) => mk.set("BG", color_obj(c)),
+                        None => {
+                            mk.remove(b"BG");
+                        }
+                    }
+                }
+                if let Some(bc) = lp.border_color {
+                    match bc {
+                        Some(c) => mk.set("BC", color_obj(c)),
+                        None => {
+                            mk.remove(b"BC");
+                        }
+                    }
+                }
+                if let Some(r) = lp.rotate {
+                    let r = r.rem_euclid(360) / 90 * 90;
+                    if r == 0 {
+                        mk.remove(b"R");
+                    } else {
+                        mk.set("R", Obj::Int(i64::from(r)));
+                    }
+                }
+                wd.set("MK", Obj::Dict(mk));
+                changed = true;
+            }
+            if let Some(bw) = lp.border_width {
+                let mut bs = resolved_dict(d, w.annot, field_ref, b"BS").unwrap_or_default();
+                bs.set("W", real(bw.clamp(0.0, 24.0)));
+                if !bs.has(b"S") {
+                    bs.set("S", Obj::name(b"S"));
+                }
+                wd.set("BS", Obj::Dict(bs));
+                changed = true;
+            }
+            if let Some(al) = lp.align {
+                wd.set("Q", Obj::Int(i64::from(al.min(2))));
+                changed = true;
+            }
+            if lp.font.is_some() || lp.font_size.is_some() || lp.text_color.is_some() {
+                // The widget's own /DA (or the one it inherits) keeps its other parts: a size set
+                // here, a face there. It's written on the widget so every appearance this redraw
+                // makes is at the new size, not only the field's.
+                let base = forms::inherited(d, w.annot, b"DA").and_then(|x| forms::text_of(d, &x)).unwrap_or_default();
+                let da = forms::parse_da(&base).patched(font_name.as_deref(), lp.font_size, lp.text_color);
+                wd.set("DA", Obj::Str(da.into_bytes()));
+                changed = true;
+                // The field's face is what every appearance is drawn in; a per-widget one would
+                // shadow what was just asked for.
+                if lp.font.is_some() {
+                    for k in [b"ReaderFontFile".as_slice(), b"ReaderFontIndex", b"ReaderFontFamily"] {
+                        if wd.has(k) {
+                            wd.remove(k);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                d.set(w.annot, Obj::Dict(wd));
+            }
         }
-        d.set(field_ref, Obj::Dict(fd));
+        let mut fd = d.get_dict(field_ref).unwrap_or_default();
+        let mut field_changed = false;
+        if lp.font.is_some() || lp.font_size.is_some() || lp.text_color.is_some() {
+            let base = forms::inherited(d, field_ref, b"DA").and_then(|x| forms::text_of(d, &x)).unwrap_or_default();
+            let da = forms::parse_da(&base).patched(font_name.as_deref(), lp.font_size, lp.text_color);
+            fd.set("DA", Obj::Str(da.into_bytes()));
+            field_changed = true;
+        }
+        if lp.font.is_some() {
+            keep_font(d, &mut fd, &lp.font)?;
+        }
+        if let Some(al) = lp.align {
+            fd.set("Q", Obj::Int(i64::from(al.min(2))));
+            field_changed = true;
+        }
+        if field_changed {
+            d.set(field_ref, Obj::Dict(fd));
+        }
     }
 
     let new_name = patch.rename.clone().unwrap_or_else(|| name.to_string());
@@ -898,7 +1038,7 @@ fn replace_ref(obj: &mut Obj, old: Ref, new: Ref) -> bool {
 /// the new one is appended to its `/Kids` and the page's `/Annots`, and both are drawn again so
 /// they show the field's value at once. A radio group's new widget carries its first option's
 /// state (a synchronized duplicate); a check box's its on-state.
-pub fn add_widget(d: &mut EditDoc, name: &str, page: usize, rect: [f64; 4], look: Option<&WidgetLook>) -> Result<Ref> {
+pub fn add_widget(d: &mut EditDoc, name: &str, page: usize, rect: [f64; 4], look: Option<&LookPatch>, hidden: Option<bool>) -> Result<Ref> {
     if page >= d.page_count() {
         return Err(invalid(format!("page {} isn't in the document ({} pages)", page + 1, d.page_count())));
     }
@@ -910,28 +1050,99 @@ pub fn add_widget(d: &mut EditDoc, name: &str, page: usize, rect: [f64; 4], look
     let field_ref = f.field;
     let pr = d.page(page)?;
     let user = user_rect(d, page, rect)?;
-    let l = look.cloned().unwrap_or_default();
     let (cat_ref, cat, af_ref, mut af, fields_holder, mut fields) = open_form(d)?;
-    let font_name = ensure_font(d, &mut af, &l.font)?;
+    let font_name = match look.and_then(|p| p.font.clone()) {
+        Some(spec) => Some(ensure_font(d, &mut af, &Some(spec))?),
+        None => None,
+    };
     let old = d.get_dict(field_ref).ok_or_else(|| invalid("field object missing"))?;
     let merged = old.name(b"Subtype") == Some(b"Widget") && !old.has(b"Kids");
-    let old_widget = f.widgets.iter().find_map(|w| d.get_dict(w.annot));
-    // The new widget starts from the field's first widget when no look was asked for, so it
-    // looks and prints like the ones already there; a look replaces its frame and text settings.
-    let mut w = widget_base(pr, user, &l, None, &font_name);
+    let old_ref = f.widgets.first().map(|w| w.annot).unwrap_or(field_ref);
+    let old_widget = d.get_dict(old_ref);
+    // The new widget starts from the field's first widget: its frame, border and text settings,
+    // so it looks and prints like the ones already there; the look then changes only what it names.
+    let mut w = Dict::new();
+    w.set("Type", Obj::name(b"Annot"));
+    w.set("Subtype", Obj::name(b"Widget"));
+    w.set("Rect", rect_obj(user));
+    w.set("P", Obj::Ref(pr));
+    if let Some(mk) = resolved_dict(d, old_ref, field_ref, b"MK") {
+        w.set("MK", Obj::Dict(mk));
+    }
+    if let Some(bs) = resolved_dict(d, old_ref, field_ref, b"BS") {
+        w.set("BS", Obj::Dict(bs));
+    }
+    let mut da = forms::inherited(d, old_ref, b"DA").and_then(|x| forms::text_of(d, &x)).unwrap_or_default();
+    if !da.is_empty() {
+        w.set("DA", Obj::Str(da.clone().into_bytes()));
+    }
+    if let Some(v) = forms::inherited(d, old_ref, b"Q") {
+        w.set("Q", v);
+    }
     if let Some(ow) = &old_widget {
-        let copy: &[&[u8]] = if look.is_none() { &[b"MK", b"BS", b"DA", b"Q", b"AS", b"AP"] } else { &[b"AS", b"AP"] };
-        for k in copy {
+        for k in [b"AS".as_slice(), b"AP"] {
             if let Some(v) = ow.get(k) {
                 w.set(k, v.clone());
             }
         }
     }
-    let caption = old_widget.as_ref().and_then(|ow| d.dget(ow, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, b"CA")))).and_then(|c| forms::text_of(d, &c));
-    if let Some(c) = &caption
-        && let Some(Obj::Dict(mk)) = w.get(b"MK").cloned().map(|m| d.resolve(&m))
-    {
-        let mut mk = mk;
+    // Hidden unless the field's own first widget is, so a field hides or shows as one.
+    let base_flags = old_widget.as_ref().and_then(|ow| d.dget(ow, b"F")).and_then(|o| o.as_f64()).unwrap_or(forms::F_PRINT as f64) as i64;
+    // As `apply_display`: hidden rules out Print, and showing one rules out Hidden and NoView.
+    let flags = match hidden {
+        Some(true) => (base_flags | forms::F_HIDDEN as i64) & !(forms::F_PRINT as i64),
+        Some(false) => (base_flags & !((forms::F_HIDDEN | forms::F_NO_VIEW) as i64)) | forms::F_PRINT as i64,
+        None => base_flags,
+    };
+    w.set("F", Obj::Int(flags));
+    if let Some(lp) = look {
+        if lp.background.is_some() || lp.border_color.is_some() || lp.rotate.is_some() {
+            let mut mk = w.get(b"MK").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+            if let Some(bg) = lp.background {
+                match bg {
+                    Some(c) => mk.set("BG", color_obj(c)),
+                    None => {
+                        mk.remove(b"BG");
+                    }
+                }
+            }
+            if let Some(bc) = lp.border_color {
+                match bc {
+                    Some(c) => mk.set("BC", color_obj(c)),
+                    None => {
+                        mk.remove(b"BC");
+                    }
+                }
+            }
+            if let Some(r) = lp.rotate {
+                let r = r.rem_euclid(360) / 90 * 90;
+                if r == 0 {
+                    mk.remove(b"R");
+                } else {
+                    mk.set("R", Obj::Int(i64::from(r)));
+                }
+            }
+            w.set("MK", Obj::Dict(mk));
+        }
+        if let Some(bw) = lp.border_width {
+            let mut bs = w.get(b"BS").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+            bs.set("W", real(bw.clamp(0.0, 24.0)));
+            if !bs.has(b"S") {
+                bs.set("S", Obj::name(b"S"));
+            }
+            w.set("BS", Obj::Dict(bs));
+        }
+        if lp.font.is_some() || lp.font_size.is_some() || lp.text_color.is_some() {
+            da = forms::parse_da(&da).patched(font_name.as_deref(), lp.font_size, lp.text_color);
+            w.set("DA", Obj::Str(da.into_bytes()));
+        }
+        if let Some(al) = lp.align {
+            w.set("Q", Obj::Int(i64::from(al.min(2))));
+        }
+    }
+    let caption = resolved_dict(d, old_ref, field_ref, b"MK").and_then(|mk| mk.get(b"CA").and_then(|c| forms::text_of(d, c)));
+    if let Some(c) = &caption {
+        let mut mk = w.get(b"MK").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
         if !mk.has(b"CA") {
             mk.set("CA", text_obj(c));
             w.set("MK", Obj::Dict(mk));

@@ -383,3 +383,56 @@ fn links_switch_layers_through_the_cli_and_the_reader() {
     assert_eq!(l["preserve_rb"], true, "{l}");
 }
 
+/// The id a write reports for an object it made is the number the saved file holds, in rewrite
+/// and incremental saves alike, so it works at once as `--reply-to` and matches what
+/// `annotations` and `links` list. The MCP document tool's file mode answers the same.
+#[test]
+fn made_object_ids_are_the_saved_ones() {
+    let d = tmp("author-ids");
+    let f = fixture(&d);
+
+    // Rewrite (-o a new file): the id is the new object's, and a reply to it finds it.
+    let rw = d.join("rw.pdf");
+    let rep = json(&["annotate", "add", s(&f), "-p", "1", "--type", "note", "--at", "300,100", "--text", "Note", "-o", s(&rw)]);
+    let id = rep["details"]["id"].as_str().unwrap().to_string();
+    let list = ann(&rw);
+    assert!(list["annotations"].as_array().unwrap().iter().any(|a| a["id"] == id.as_str()), "{list}");
+    let replied = d.join("rw-reply.pdf");
+    ok(&["annotate", "add", s(&rw), "-p", "1", "--type", "note", "--at", "320,120", "--text", "Reply", "--reply-to", &id, "-o", s(&replied)]);
+    let reply = ann(&replied)["annotations"].as_array().unwrap().iter().find(|a| a["contents"] == "Reply").unwrap().clone();
+    assert_eq!(reply["in_reply_to"], id.as_str(), "{reply}");
+
+    // An incremental save in place: the new object's number is past the source's, not its
+    // made-up reference, and a reply uses it too.
+    let inc = d.join("inc.pdf");
+    std::fs::copy(&f, &inc).unwrap();
+    let rep = json(&["annotate", "add", s(&inc), "--in-place", "-p", "1", "--type", "note", "--at", "300,100", "--text", "Incremental"]);
+    let id = rep["details"]["id"].as_str().unwrap().to_string();
+    assert!(ann(&inc)["annotations"].as_array().unwrap().iter().any(|a| a["id"] == id.as_str()), "{id}: {rep}");
+    ok(&["annotate", "add", s(&inc), "--in-place", "-p", "1", "--type", "note", "--at", "320,120", "--text", "Incremental reply", "--reply-to", &id]);
+    let reply = ann(&inc)["annotations"].as_array().unwrap().iter().find(|a| a["contents"] == "Incremental reply").unwrap().clone();
+    assert_eq!(reply["in_reply_to"], id.as_str(), "{reply}");
+
+    // A link's id is the saved link's; a widget's is the saved widget's.
+    let lw = d.join("link.pdf");
+    let rep = json(&["link", "add", s(&f), "-p", "1", "--box", "70,20,150,20", "--uri", "https://example.com/id", "-o", s(&lw)]);
+    let lid = rep["details"]["id"].as_str().unwrap().to_string();
+    assert!(links(&lw)["links"].as_array().unwrap().iter().any(|l| l["id"] == lid.as_str()), "{rep}");
+    ok(&["form", "add", s(&f), "--in-place", "-p", "1", "--name", "w", "--type", "text", "--box", "72,400,200,24"]);
+    let rep = json(&["form", "add-widget", s(&f), "--in-place", "--name", "w", "-p", "2", "--box", "72,400,200,24"]);
+    let wid = rep["details"]["widget"].as_str().unwrap().to_string();
+    assert!(json(&["annotations", s(&f)])["annotations"].as_array().unwrap().iter().any(|a| a["id"] == wid.as_str()), "{rep}");
+
+    // The MCP annotations tool in file mode: the id it answers is usable as reply_to next call.
+    let m1 = d.join("mcp-a.pdf");
+    let added = mcp_op(&d, "add", serde_json::json!({"file": s(&f), "output": s(&m1),
+        "marks": [{"kind": "note", "page": 1, "at": [100.0, 100.0], "text": "MCP note"}]}));
+    let mid = added["added"][0]["id"].as_str().unwrap().to_string();
+    assert!(ann(&m1)["annotations"].as_array().unwrap().iter().any(|a| a["id"] == mid.as_str()), "{added}");
+    let m2 = d.join("mcp-b.pdf");
+    let re = mcp_op(&d, "add", serde_json::json!({"file": s(&m1), "output": s(&m2),
+        "marks": [{"kind": "note", "page": 1, "at": [120.0, 120.0], "text": "MCP reply", "reply_to": mid}]}));
+    assert!(re["added"][0]["id"].as_str().is_some(), "{re}");
+    let reply = ann(&m2)["annotations"].as_array().unwrap().iter().find(|a| a["contents"] == "MCP reply").unwrap().clone();
+    assert_eq!(reply["in_reply_to"], mid.as_str(), "{reply}");
+}

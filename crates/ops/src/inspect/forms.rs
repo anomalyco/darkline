@@ -42,6 +42,9 @@ pub struct Field {
     pub read_only: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
+    /// `/Ff` bit 4: a submit doesn't send its value.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_export: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub multiline: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -323,6 +326,7 @@ impl Inspector {
             label: lookup(b"TU").and_then(|v| v.as_str().map(str::to_string)),
             read_only: ff & 1 != 0,
             required: ff & 2 != 0,
+            no_export: ff & 4 != 0,
             multiline: kind == "text" && ff & (1 << 12) != 0,
             password: kind == "text" && ff & (1 << 13) != 0,
             comb: kind == "text" && ff & (1 << 24) != 0,

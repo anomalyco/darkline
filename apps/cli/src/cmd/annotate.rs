@@ -5,7 +5,7 @@
 //! incremental update in place, atomically, encrypted as the input is.
 
 use crate::Global;
-use crate::cmd::edit::{EditFiles, edit_each};
+use crate::cmd::edit::{EditFiles, edit_each, edit_each_saved};
 use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
@@ -337,25 +337,38 @@ fn link_add(a: &LinkAddArgs, g: &Global) -> Result<(), Fail> {
     }
     let border_color = a.border_color.as_deref().map(rgb).transpose()?.flatten();
     let highlight = highlight_of(&a.highlight)?;
-    edit_each("link add", &a.files, g, |_, doc| {
-        let page = page_of(doc.page_count(), a.page)?;
-        let target = match (&nav, a.target.ocg_ops(doc)?) {
-            (Some(t), _) => t.clone(),
-            (None, Some(ops)) => LinkTarget::SetOcgState { ops, preserve_rb: a.target.preserve_rb.unwrap_or(true) },
-            (None, None) => return Err(Fail::usage("say what the link does")),
-        };
-        let mut spec = LinkSpec::new(rect, target);
-        spec.border_width = a.border_width;
-        spec.border_color = border_color;
-        spec.highlight = highlight.clone();
-        if let Some(layer) = &a.layer {
-            spec.ocg = Some(layers::find_layer(doc, layer).map_err(Fail::from)?);
-        }
-        let OpResult::Annot(r) = doc.apply(Op::AddLink { page, spec }).map_err(Fail::from)? else {
-            return Err(Fail::usage("not a link"));
-        };
-        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": id_of(r), "rect": rect}), vec![]))
-    })
+    let new_ref = std::cell::Cell::new(None);
+    edit_each_saved(
+        "link add",
+        &a.files,
+        g,
+        |_, doc| {
+            let page = page_of(doc.page_count(), a.page)?;
+            let target = match (&nav, a.target.ocg_ops(doc)?) {
+                (Some(t), _) => t.clone(),
+                (None, Some(ops)) => LinkTarget::SetOcgState { ops, preserve_rb: a.target.preserve_rb.unwrap_or(true) },
+                (None, None) => return Err(Fail::usage("say what the link does")),
+            };
+            let mut spec = LinkSpec::new(rect, target);
+            spec.border_width = a.border_width;
+            spec.border_color = border_color;
+            spec.highlight = highlight.clone();
+            if let Some(layer) = &a.layer {
+                spec.ocg = Some(layers::find_layer(doc, layer).map_err(Fail::from)?);
+            }
+            let OpResult::Annot(r) = doc.apply(Op::AddLink { page, spec }).map_err(Fail::from)? else {
+                return Err(Fail::usage("not a link"));
+            };
+            new_ref.set(Some(r));
+            Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "rect": rect}), vec![]))
+        },
+        |saved, details| {
+            if let Some(r) = new_ref.take() {
+                let (num, gn) = saved.saved_ref(r);
+                details["id"] = serde_json::json!(format!("{num} {gn}"));
+            }
+        },
+    )
 }
 
 fn link_edit(a: &LinkEditArgs, g: &Global) -> Result<(), Fail> {
@@ -738,14 +751,27 @@ fn annotate_sign(a: &AnnotateSignArgs, g: &Global) -> Result<(), Fail> {
     let k = ((rect[2] - rect[0]) / sw).min((rect[3] - rect[1]) / sh);
     let (w, h) = (sw * k, sh * k);
     let r = [rect[0] + (rect[2] - rect[0] - w) / 2.0, rect[1] + (rect[3] - rect[1] - h) / 2.0, rect[0] + (rect[2] - rect[0] + w) / 2.0, rect[1] + (rect[3] - rect[1] + h) / 2.0];
-    edit_each("annotate sign", &a.files, g, |_, doc| {
-        let page = page_of(doc.page_count(), a.page)?;
-        let (id, date) = annots::stamp();
-        let OpResult::Annot(annot) = doc.apply(Op::AddSignature { page, rect: r, sig: sig.clone(), id, date }).map_err(Fail::from)? else {
-            return Err(Fail::usage("not a signature"));
-        };
-        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": id_of(annot), "rect": r.map(|v| (v * 100.0).round() / 100.0)}), vec![]))
-    })
+    let new_ref = std::cell::Cell::new(None);
+    edit_each_saved(
+        "annotate sign",
+        &a.files,
+        g,
+        |_, doc| {
+            let page = page_of(doc.page_count(), a.page)?;
+            let (id, date) = annots::stamp();
+            let OpResult::Annot(annot) = doc.apply(Op::AddSignature { page, rect: r, sig: sig.clone(), id, date }).map_err(Fail::from)? else {
+                return Err(Fail::usage("not a signature"));
+            };
+            new_ref.set(Some(annot));
+            Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "rect": r.map(|v| (v * 100.0).round() / 100.0)}), vec![]))
+        },
+        |saved, details| {
+            if let Some(r) = new_ref.take() {
+                let (num, gn) = saved.saved_ref(r);
+                details["id"] = serde_json::json!(format!("{num} {gn}"));
+            }
+        },
+    )
 }
 
 fn parse_xy(s: &str, what: &str) -> Result<[f64; 2], Fail> {
@@ -902,16 +928,29 @@ fn markup_of(doc: &EditDoc, page: usize, a: &AnnotateAddArgs) -> Result<Markup, 
 
 
 fn annotate_add(a: &AnnotateAddArgs, g: &Global) -> Result<(), Fail> {
-    edit_each("annotate add", &a.files, g, |_, doc| {
-        let page = page_of(doc.page_count(), a.page)?;
-        let m = markup_of(doc, page, a)?;
-        let (id, date) = annots::stamp();
-        let date = a.date.as_deref().map(annots::pdf_date).filter(|d| !d.is_empty()).unwrap_or(date);
-        let OpResult::Annot(r) = doc.apply(Op::AddMarkup { page, markup: m.clone(), id, date }).map_err(Fail::from)? else {
-            return Err(Fail::usage("not an annotation"));
-        };
-        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": id_of(r), "type": a.kind, "rect": annots::bounds(&m).map(|v| (v * 100.0).round() / 100.0)}), vec![]))
-    })
+    let new_ref = std::cell::Cell::new(None);
+    edit_each_saved(
+        "annotate add",
+        &a.files,
+        g,
+        |_, doc| {
+            let page = page_of(doc.page_count(), a.page)?;
+            let m = markup_of(doc, page, a)?;
+            let (id, date) = annots::stamp();
+            let date = a.date.as_deref().map(annots::pdf_date).filter(|d| !d.is_empty()).unwrap_or(date);
+            let OpResult::Annot(r) = doc.apply(Op::AddMarkup { page, markup: m.clone(), id, date }).map_err(Fail::from)? else {
+                return Err(Fail::usage("not an annotation"));
+            };
+            new_ref.set(Some(r));
+            Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "type": a.kind, "rect": annots::bounds(&m).map(|v| (v * 100.0).round() / 100.0)}), vec![]))
+        },
+        |saved, details| {
+            if let Some(r) = new_ref.take() {
+                let (num, gn) = saved.saved_ref(r);
+                details["id"] = serde_json::json!(format!("{num} {gn}"));
+            }
+        },
+    )
 }
 
 fn find_annot(doc: &EditDoc, page: usize, annot: Ref) -> Result<annots::PageAnnot, Fail> {

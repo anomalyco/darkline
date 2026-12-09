@@ -2,13 +2,13 @@
 //! (points from the displayed top-left, as every command takes them); values and appearances are
 //! written together so other viewers show them without regenerating anything.
 
-use super::edit::{EditFiles, edit_each};
+use super::edit::{EditFiles, edit_each, edit_each_saved};
 use crate::Global;
 use crate::input::parse_pages;
 use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::Op;
-use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, RadioOption, TabOrder, WidgetLook};
+use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, TabOrder, WidgetLook};
 use reader_ops::edit::{FontSpec, SaveMode, SaveOptions, StandardFont};
 use reader_ops::edit::forms;
 use serde_json::json;
@@ -144,6 +144,12 @@ pub struct AddArgs {
     pub read_only: bool,
     #[arg(long)]
     pub required: bool,
+    /// Hide it: its widgets don't show, print or take input (/F hidden bit).
+    #[arg(long)]
+    pub hidden: bool,
+    /// A submit doesn't send its value (/Ff no-export bit).
+    #[arg(long)]
+    pub no_export: bool,
     /// Text alignment.
     #[arg(long, value_enum, default_value_t = AlignArg::Left)]
     pub align: AlignArg,
@@ -337,6 +343,8 @@ fn add(a: &AddArgs, g: &Global) -> Result<(), Fail> {
         kind,
         read_only: a.read_only,
         required: a.required,
+        hidden: a.hidden,
+        no_export: a.no_export,
         look: l,
     };
     edit_each("form", &a.files, g, |_, doc| {
@@ -492,6 +500,12 @@ pub struct EditArgs {
     /// true or false.
     #[arg(long, value_name = "BOOL")]
     pub required: Option<String>,
+    /// Hide it or show it: true or false.
+    #[arg(long, value_name = "BOOL")]
+    pub hidden: Option<String>,
+    /// A submit doesn't send its value: true or false.
+    #[arg(long, value_name = "BOOL")]
+    pub no_export: Option<String>,
     /// New choices (A,B,...), for a combo or list box.
     #[arg(long, value_delimiter = ',')]
     pub options: Vec<String>,
@@ -530,6 +544,8 @@ fn edit(a: &EditArgs, g: &Global) -> Result<(), Fail> {
     let rect = a.rect.as_deref().map(box_of).transpose()?;
     let read_only = a.read_only.as_deref().map(|s| bool_flag(s, "--read-only")).transpose()?;
     let required = a.required.as_deref().map(|s| bool_flag(s, "--required")).transpose()?;
+    let hidden = a.hidden.as_deref().map(|s| bool_flag(s, "--hidden")).transpose()?;
+    let no_export = a.no_export.as_deref().map(|s| bool_flag(s, "--no-export")).transpose()?;
     let options = (!a.options.is_empty()).then(|| {
         a.options
             .iter()
@@ -539,31 +555,44 @@ fn edit(a: &EditArgs, g: &Global) -> Result<(), Fail> {
             .map(|s| ChoiceOption { export: s.to_string(), display: Some(s.to_string()) })
             .collect::<Vec<_>>()
     });
-    let look = if a.font_size.is_some() || a.bg.is_some() || a.border.is_some() || a.color.is_some() || a.border_width.is_some() || a.align.is_some() {
-        let mut l = WidgetLook::default();
-        if let Some(c) = &a.bg {
-            l.background = colour(c)?;
-        }
-        if let Some(c) = &a.border {
-            l.border_color = colour(c)?;
-        }
-        if let Some(c) = &a.color {
-            l.text_color = colour(c)?.ok_or_else(|| Fail::usage("--color can't be none"))?;
-        }
-        if let Some(s) = a.font_size {
-            l.font_size = s;
-        }
-        if let Some(w) = a.border_width {
-            l.border_width = w;
-        }
-        if let Some(al) = a.align {
-            l.align = al.value();
-        }
-        Some(l)
-    } else {
-        None
+    let mut look = LookPatch::default();
+    let mut look_set = false;
+    if let Some(c) = &a.bg {
+        look.background = Some(colour(c)?);
+        look_set = true;
+    }
+    if let Some(c) = &a.border {
+        look.border_color = Some(colour(c)?);
+        look_set = true;
+    }
+    if let Some(c) = &a.color {
+        look.text_color = Some(colour(c)?.ok_or_else(|| Fail::usage("--color can't be none"))?);
+        look_set = true;
+    }
+    if let Some(s) = a.font_size {
+        look.font_size = Some(s);
+        look_set = true;
+    }
+    if let Some(w) = a.border_width {
+        look.border_width = Some(w);
+        look_set = true;
+    }
+    if let Some(al) = a.align {
+        look.align = Some(al.value());
+        look_set = true;
+    }
+    let patch = FieldPatch {
+        rename: a.rename.clone(),
+        label: a.label.clone(),
+        rect,
+        read_only,
+        required,
+        hidden,
+        no_export,
+        options,
+        max_len: a.max_len,
+        look: look_set.then_some(look),
     };
-    let patch = FieldPatch { rename: a.rename.clone(), label: a.label.clone(), rect, read_only, required, options, max_len: a.max_len, look };
     edit_each("form", &a.files, g, |_, doc| {
         doc.apply(Op::EditField { name: a.name.clone(), patch: patch.clone() }).map_err(Fail::from)?;
         Ok((Default::default(), json!({"edited": 1, "name": patch.rename.clone().unwrap_or_else(|| a.name.clone())}), vec![]))
@@ -635,6 +664,38 @@ pub struct AddWidgetArgs {
     /// Its border width in points.
     #[arg(long)]
     pub border_width: Option<f64>,
+    /// Its text size in points (0 fits the text to the box).
+    #[arg(long)]
+    pub font_size: Option<f64>,
+    /// Hide it, or show it, whatever the field's other widgets do (/F hidden bit).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub hidden: Option<bool>,
+}
+
+fn widget_look(a: &AddWidgetArgs) -> Result<Option<LookPatch>, Fail> {
+    let mut l = LookPatch::default();
+    let mut set = false;
+    if let Some(c) = &a.color {
+        l.text_color = Some(colour(c)?.ok_or_else(|| Fail::usage("--color can't be none"))?);
+        set = true;
+    }
+    if let Some(c) = &a.bg {
+        l.background = Some(colour(c)?);
+        set = true;
+    }
+    if let Some(c) = &a.border {
+        l.border_color = Some(colour(c)?);
+        set = true;
+    }
+    if let Some(w) = a.border_width {
+        l.border_width = Some(w);
+        set = true;
+    }
+    if let Some(s) = a.font_size {
+        l.font_size = Some(s);
+        set = true;
+    }
+    Ok(set.then_some(l))
 }
 
 fn add_widget(a: &AddWidgetArgs, g: &Global) -> Result<(), Fail> {
@@ -642,32 +703,28 @@ fn add_widget(a: &AddWidgetArgs, g: &Global) -> Result<(), Fail> {
         return Err(Fail::usage("pages are 1-based"));
     }
     let rect = box_of(&a.rect)?;
-    let look = if a.color.is_some() || a.bg.is_some() || a.border.is_some() || a.border_width.is_some() {
-        let mut l = WidgetLook::default();
-        if let Some(c) = &a.color {
-            l.text_color = colour(c)?.ok_or_else(|| Fail::usage("--color can't be none"))?;
-        }
-        if let Some(c) = &a.bg {
-            l.background = colour(c)?;
-        }
-        if let Some(c) = &a.border {
-            l.border_color = colour(c)?;
-        }
-        if let Some(w) = a.border_width {
-            l.border_width = w;
-        }
-        Some(l)
-    } else {
-        None
-    };
-    edit_each("form add-widget", &a.files, g, |_, doc| {
-        let page = a.page - 1;
-        let r = match doc.apply(Op::AddFieldWidget { name: a.name.clone(), page, rect, look: look.clone() }).map_err(Fail::from)? {
-            reader_ops::edit::OpResult::Annot(r) => r,
-            _ => return Err(Fail::usage("not a widget")),
-        };
-        Ok((Default::default(), json!({"added": 1, "name": a.name, "widget": format!("{} {}", r.num, r.gn), "page": a.page}), vec![]))
-    })
+    let look = widget_look(a)?;
+    let new_ref = std::cell::Cell::new(None);
+    edit_each_saved(
+        "form add-widget",
+        &a.files,
+        g,
+        |_, doc| {
+            let page = a.page - 1;
+            let r = match doc.apply(Op::AddFieldWidget { name: a.name.clone(), page, rect, look: look.clone(), hidden: a.hidden }).map_err(Fail::from)? {
+                reader_ops::edit::OpResult::Annot(r) => r,
+                _ => return Err(Fail::usage("not a widget")),
+            };
+            new_ref.set(Some(r));
+            Ok((Default::default(), json!({"added": 1, "name": a.name, "page": a.page}), vec![]))
+        },
+        |saved, details| {
+            if let Some(r) = new_ref.take() {
+                let (num, gn) = saved.saved_ref(r);
+                details["widget"] = json!(format!("{num} {gn}"));
+            }
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq)]

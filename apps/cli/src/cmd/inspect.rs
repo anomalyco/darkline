@@ -1,7 +1,7 @@
 //! Structure reports: outline, links, annotations, forms, attachments, fonts, layers.
 
 use crate::Global;
-use crate::input::{Common, Docs, Input};
+use crate::input::{Common, Docs, Input, parse_pages};
 use crate::out::{Fail, line, note, print_json, schema};
 use clap::Args;
 use reader_core::{Point, Rect};
@@ -255,6 +255,9 @@ pub fn annotations(a: &AnnotationsArgs, g: &Global) -> Result<(), Fail> {
 pub struct FormsArgs {
     #[command(flatten)]
     pub docs: Docs,
+    /// Only fields with a widget on these pages (1-based): `2`, `1-3`, `all` (default).
+    #[arg(short = 'p', long = "pages", visible_alias = "page", value_name = "PAGES")]
+    pub pages: Option<String>,
     /// Only fields that have a value.
     #[arg(long)]
     pub filled: bool,
@@ -274,7 +277,15 @@ pub struct FormsDoc {
 
 pub fn forms(a: &FormsArgs, g: &Global) -> Result<(), Fail> {
     a.docs.each(g.json, |input| {
+        let selected = a.pages.as_deref().map(|s| parse_pages(s, input.page_count()?, false)).transpose()?;
         let mut f = input.inspector()?.form();
+        if let Some(pages) = &selected {
+            // A field shows where any of its widgets does; keep only those pages' widgets too.
+            for x in &mut f.fields {
+                x.widgets.retain(|w| w.page.is_some_and(|p| p >= 1 && pages.contains(&(p - 1))));
+            }
+            f.fields.retain(|x| !x.widgets.is_empty());
+        }
         if a.filled {
             f.fields.retain(|x| x.value.as_ref().is_some_and(|v| !matches!(v.as_str(), Some("") | Some("Off"))));
         }

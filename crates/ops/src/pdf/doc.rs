@@ -125,6 +125,19 @@ pub struct SaveReport {
     /// What couldn't be carried over.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Where each object went, by the reference the edits used: an object an edit made
+    /// (`Ref::NEW`) is written under the number a save gives it, not the one it was made with.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub ref_map: std::collections::HashMap<Ref, (u32, u16)>,
+}
+
+impl SaveReport {
+    /// The number `r` was written under: the map's when it's in the saved file, else its own
+    /// (an object of the source keeps its number in an incremental save).
+    pub fn saved_ref(&self, r: Ref) -> (u32, u16) {
+        self.ref_map.get(&r).copied().unwrap_or((r.num, r.gn))
+    }
 }
 
 /// Compact (rewrite) instead of appending when earlier updates left this share of the file dead,
@@ -981,6 +994,7 @@ impl EditDoc {
         };
         let _ = end;
         report.objects = written;
+        report.ref_map = std::mem::take(&mut m.map).into_iter().map(|(r, n)| (r, (n, 0))).collect();
         Ok(start)
     }
 
@@ -1146,6 +1160,7 @@ impl EditDoc {
         }
         report.objects = written;
         report.streams_recompressed = o.compress.as_ref().map(|_| recompressed.into_inner());
+        report.ref_map = std::mem::take(&mut m.map).into_iter().map(|(r, n)| (r, (n, 0))).collect();
         let mut t = Dict::new();
         t.set("Root", fixed(root_n.0, 0));
         if let Some((n, _)) = info_n {

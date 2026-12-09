@@ -46,7 +46,8 @@ pub struct RenderArgs {
     #[arg(long, default_value_t = 85)]
     pub quality: u8,
     /// Output path; `{page}` is the 1-based page, `{stem}` the input's name without extension;
-    /// `-` writes one image to stdout.
+    /// `-` writes one image to stdout. Without -o, a trailing image path (`render FILE.pdf out.png`)
+    /// is the output too.
     #[arg(short, long)]
     pub output: Option<String>,
     /// Also (or instead, with no -o) compose the pages into one contact sheet image at this path.
@@ -218,11 +219,40 @@ fn stem(name: &str) -> String {
     std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "doc".into())
 }
 
+/// Whether `s` names an image to write (a .png, .jpg or .jpeg, not a PDF that happens to).
+fn image_output(s: &str) -> bool {
+    let ext = std::path::Path::new(s).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+    if !matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg")) {
+        return false;
+    }
+    use std::io::Read;
+    let mut head = [0u8; 5];
+    if let Ok(mut f) = std::fs::File::open(s)
+        && f.read_exact(&mut head).is_ok()
+        && &head == b"%PDF-"
+    {
+        return false;
+    }
+    true
+}
+
 pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     let region = a.region.as_deref().map(parse_region).transpose()?;
     let bg = parse_color(&a.background)?;
-    let files = a.common.inputs()?;
-    let output = match (&a.output, &a.sheet) {
+    // `render FILE.pdf out.png`: the second path is where the image goes, as -o would say.
+    let mut common = a.common.clone();
+    let mut output = a.output.clone();
+    if output.is_none() {
+        if common.files.len() >= 2 && common.files.last().is_some_and(|f| image_output(f)) {
+            output = common.files.pop();
+        } else if common.files.len() == 1
+            && let Some(only) = common.files.first().filter(|f| image_output(f))
+        {
+            return Err(Fail::usage(format!("`{only}` looks like the image to write, not the PDF to read: give the input first, as `render FILE.pdf {only}` or `render -o {only} FILE.pdf`")));
+        }
+    }
+    let files = common.inputs()?;
+    let output = match (&output, &a.sheet) {
         (Some(o), _) => Some(o.clone()),
         (None, Some(_)) => None,
         (None, None) => Some(if files.len() > 1 { "{stem}-page-{page}.png".to_string() } else { "page-{page}.png".to_string() }),
@@ -239,9 +269,9 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     let mut outputs = Vec::new();
     let mut thumbs: Vec<(String, usize, Bitmap)> = Vec::new();
     let thumb_px = a.thumbnail.unwrap_or(256);
-    a.common.each(g.json, |input: &Input| {
+    common.each(g.json, |input: &Input| {
         let doc = input.doc()?;
-        let pages = a.common.pages(input)?;
+        let pages = common.pages(input)?;
         let (on_ids, off_ids) = resolve_layers(doc, &a.layer_on, &a.layer_off, &input.name)?;
         if let Some(o) = &output {
             if o == "-" && (pages.len() != 1 || files.len() != 1) {
