@@ -16,11 +16,14 @@
 //! page comes back with its URLs), and no seek or play ever makes a second one: a fresh URL per
 //! seek would both leak and throw away the element's buffered ranges.
 
+
 use super::backend::{ClipBackend, ClipState};
 use reader_core::media::{MediaByteSource, MediaKind, MediaStream};
 use rune::{MediaSource, Player, PlayerState};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 
 /// The URLs of clips the last frame unmounted, waiting for the next frame to revoke them.
 fn retired() -> &'static Mutex<Vec<String>> {
@@ -41,6 +44,29 @@ pub fn drain_retired() -> usize {
     urls.len()
 }
 
+/// Arms a one-shot `requestVideoFrameCallback` on the hidden `<video>` element so `WebClip::surface`
+/// waits until the browser has actually decoded and presented a frame. In Chromium WebGPU, a
+/// detached `<video>` can report `HAVE_ENOUGH_DATA` on `loadedmetadata`/`loadeddata` before its
+/// backing video frame resource exists, causing `copyExternalImageToTexture` to throw an
+/// `OperationError`. Returns `true` when `requestVideoFrameCallback` was registered; if the
+/// browser lacks it, `surface()` falls back to `player.time() > 0.0`.
+fn arm_first_frame(player: &Player, frame_ready: &Arc<AtomicBool>, waker: &Arc<Mutex<Option<rune::Waker>>>) -> bool {
+    let Some(el) = player.js_element() else { return false };
+    let Ok(rvfc) = js_sys::Reflect::get(&el, &JsValue::from_str("requestVideoFrameCallback")) else {
+        return false;
+    };
+    let Ok(func) = rvfc.dyn_into::<js_sys::Function>() else { return false };
+    let ready = Arc::clone(frame_ready);
+    let wake = Arc::clone(waker);
+    let cb = Closure::once_into_js(move || {
+        ready.store(true, Ordering::Release);
+        if let Some(w) = wake.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            w();
+        }
+    });
+    func.call1(&el, &cb).is_ok()
+}
+
 /// One clip in the browser, shared by every clone of its handle.
 #[derive(Clone)]
 pub struct WebClip {
@@ -52,6 +78,11 @@ struct Inner {
     /// The one object URL this clip owns; revoked when the last handle drops.
     url: String,
     last: Mutex<ClipState>,
+    /// True once `<video>` has presented at least one decoded frame (backing resource exists).
+    frame_ready: Arc<AtomicBool>,
+    /// Whether `requestVideoFrameCallback` was armed; otherwise fall back to `time() > 0`.
+    rvfc_armed: bool,
+    waker: Arc<Mutex<Option<rune::Waker>>>,
 }
 
 impl WebClip {
@@ -94,8 +125,30 @@ impl WebClip {
         // `Blob` handle itself can go.
         drop(blob);
         let source = MediaSource::Url(url.clone());
-        let player = if meta.kind == MediaKind::Audio { Player::audio(source) } else { Player::new(source) };
-        Ok(Self { inner: Arc::new(Inner { player, url, last: Mutex::new(ClipState::Loading) }) })
+        let frame_ready = Arc::new(AtomicBool::new(false));
+        let waker = Arc::new(Mutex::new(None));
+        let (player, rvfc_armed) = if meta.kind == MediaKind::Audio {
+            (Player::audio(source), false)
+        } else {
+            let player = Player::new(source);
+            // Rune creates the hidden `<audio>` element on construction, but defers creating
+            // `<video>` until `preload()`, `play()`, or a mounted surface pull. The media
+            // machine stays in `Preparing` (no surface mounted, no `Play` issued) until
+            // `Opened`, so preloading here creates the element and drives metadata loading.
+            player.preload();
+            let armed = arm_first_frame(&player, &frame_ready, &waker);
+            (player, armed)
+        };
+        Ok(Self {
+            inner: Arc::new(Inner {
+                player,
+                url,
+                last: Mutex::new(ClipState::Loading),
+                frame_ready,
+                rvfc_armed,
+                waker,
+            }),
+        })
     }
 
     fn state_of(&self) -> ClipState {
@@ -107,6 +160,13 @@ impl WebClip {
             PlayerState::Failed(message) => ClipState::Failed(message),
             _ => ClipState::Loading,
         }
+    }
+
+    fn has_video_frame(&self) -> bool {
+        if self.inner.frame_ready.load(Ordering::Acquire) {
+            return true;
+        }
+        !self.inner.rvfc_armed && self.inner.player.time() > 0.0
     }
 }
 
@@ -159,10 +219,11 @@ impl ClipBackend for WebClip {
     }
 
     fn surface(&self) -> Option<rune::NativeSurface> {
-        (!self.inner.player.is_audio()).then(|| self.inner.player.surface().clone())
+        (!self.inner.player.is_audio() && self.has_video_frame()).then(|| self.inner.player.surface().clone())
     }
 
     fn set_waker(&self, waker: rune::Waker) {
+        *self.inner.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker.clone());
         self.inner.player.set_waker(waker);
     }
 
