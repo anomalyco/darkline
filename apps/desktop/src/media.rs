@@ -1225,7 +1225,7 @@ fn play_pill(m: &PageMedia, key: MediaKey, h: f32, titled: bool, ps: PillState, 
         .focus_ring(2.0, 1.0, c.border_focus)
         .cursor(Cursor::Pointer)
         .on_focus_change(move |s: &mut App, on: bool, _tx: &mut Tx| focus(s, key, on))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             activate(s, key);
             follow_focus(s, key, tx);
         })
@@ -1248,7 +1248,7 @@ enum Mode {
 /// accessible name the action. A pointer control: the clip is the one Tab stop.
 fn button(key: String, glyph: &'static Icon, words: &str, side: f32, accent: bool, k: &Kit, then: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     let c = &k.c;
-    let b = el().key(key).size(side, side).radius(side / 2.0).center().role("button").label(words.to_string()).help(words.to_string()).focusable(false).cursor(Cursor::Pointer).on_press_tx(then);
+    let b = el().key(key).size(side, side).radius(side / 2.0).center().role("button").label(words.to_string()).help(words.to_string()).focusable(false).cursor(Cursor::Pointer).on_press(then);
     if accent { b.fill(c.bg_accent).child(icon(glyph, 12.0).color(Color::WHITE)) } else { b.hover_fill(c.pressed).child(icon(glyph, 14.0).color(c.icon_base)) }
 }
 
@@ -1402,7 +1402,7 @@ fn trouble(s: &App, m: &PageMedia, key: MediaKey, k: &Kit) -> Option<El> {
     let small = |b: rune_kit::Button| b.control_size(rune_kit::ControlSize::Small);
     let mut actions = row().w_full().gap(4.0).center_y();
     if keep {
-        actions = actions.child(small(rune_kit::Button::new(t::media_save()).variant(rune_kit::ButtonVariant::Ghost)).on_press_tx(move |s: &mut App, tx: &mut Tx| save(s, key, tx)).build(k).key(id("save")));
+        actions = actions.child(small(rune_kit::Button::new(t::media_save()).variant(rune_kit::ButtonVariant::Ghost)).on_press(move |s: &mut App, tx: &mut Tx| save(s, key, tx)).build(k).key(id("save")));
     }
     if why.is_some() {
         let words = if open { t::open_hide_details() } else { t::open_details() };
@@ -1703,7 +1703,7 @@ mod tests {
             let mut r = (*rendition_of(&item)).clone();
             r.window = reader_core::media::MediaWindow::Hidden;
             let stream = Arc::new(sound.open_page_media(0, 0, sound.rights()).expect("sound stream"));
-            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream, false)).expect("open clip");
+            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream)).expect("open clip");
 
             let mut tab_sound = crate::tab::Tab::new(1, std::path::PathBuf::from("sound.pdf"));
             tab_sound.doc = Some(sound.clone());
@@ -1825,7 +1825,7 @@ mod tests {
             let mut r = (*rendition_of(&item)).clone();
             r.window = reader_core::media::MediaWindow::Hidden;
             let stream = Arc::new(doc.open_page_media(0, 0, doc.rights()).expect("sound stream"));
-            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream, false)).expect("open clip");
+            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream)).expect("open clip");
             app.media.host.add_document(doc.clone());
             let ticket = app.media.host.drive_test_open(key, Arc::new(r), clip);
             assert_eq!(app.media.host.status(&key), Some(Status::Playing));
@@ -1897,7 +1897,7 @@ mod tests {
             let mut r = (*rendition_of(&item)).clone();
             r.window = reader_core::media::MediaWindow::Hidden;
             let stream = Arc::new(doc1.open_page_media(0, 0, doc1.rights()).expect("sound stream"));
-            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream, false)).expect("open clip");
+            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream)).expect("open clip");
             let _ = media.host.drive_test_open(key1, Arc::new(r), clip);
             assert_eq!(media.host.status(&key1), Some(Status::Playing));
             media.picked = Some(key1);

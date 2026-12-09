@@ -275,7 +275,7 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         .control_size(ControlSize::Large)
         .help(t::open_a_pdf())
         .shortcut(crate::keymap::label("open"))
-        .on_press_tx(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))
+        .on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))
         .build(k)
         .key("new-tab").preserve_focus_on_press(true);
     let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), failed: t::tab_failed() };
@@ -345,7 +345,7 @@ fn menu_button(s: &App, k: &Kit) -> El {
         .control_size(ControlSize::Large)
         .help(t::main_menu())
         .shortcut(crate::keymap::label("menu"))
-        .on_press_tx(|s: &mut App, tx: &mut Tx| open_menu(s, tx, false))
+        .on_press(|s: &mut App, tx: &mut Tx| open_menu(s, tx, false))
         .build(k)
         .key("app-menu")
         .preserve_focus_on_press(true);
@@ -526,7 +526,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .label_with(move |font, ink| text(label).font(font.features(TNUM)).color(ink).dir(rune::Direction::Ltr))
                     .help(t::go_to_page_help())
                     .shortcut(crate::keymap::label("go-to-page"))
-                    .on_press_tx(|s: &mut App, tx: &mut Tx| crate::commands::open_goto(s, tx))
+                    .on_press(|s: &mut App, tx: &mut Tx| crate::commands::open_goto(s, tx))
                     .build(k)
                     .key("page").preserve_focus_on_press(true),
             );
@@ -555,7 +555,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .control_size(ControlSize::Large)
                     .label_with(move |font, ink| text(pct).font(font.features(TNUM)).color(ink))
                     .help(t::zoom())
-                    .on_press_tx(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
+                    .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
                     .build(k)
                     .key("zoom").preserve_focus_on_press(true)
                     .min_w(56.0),
@@ -566,7 +566,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             .child(
                 tool(&ic::MAGNIFYING_GLASS, t::find(), crate::keymap::label("find"))
                     .pressed(s.search_open)
-                    .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                    .on_press(|s: &mut App, tx: &mut Tx| {
                         if s.search_open {
                             crate::commands::close_search(s);
                         } else {
@@ -965,7 +965,7 @@ pub fn error_pill(f: Failed, k: &Kit) -> El {
 
 /// An error pill's fix: its button.
 pub fn fix(key: &str, label: &str, then: fn(&mut App, &mut Tx), k: &Kit) -> El {
-    Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press_tx(then).build(k).key(key.to_string())
+    Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(then).build(k).key(key.to_string())
 }
 
 /// Under the find bar, 8 below it: its 32 pt row, and the replace row's when that's open.
@@ -1004,7 +1004,7 @@ pub fn fullscreen_notice(s: &App, k: &Kit) -> Option<El> {
             Button::new(t::fullscreen_notice_action())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                .on_press(|s: &mut App, tx: &mut Tx| {
                     crate::present::dismiss_fullscreen_notice(s);
                     crate::present::enter(s, tx);
                 })
@@ -1038,13 +1038,13 @@ pub fn gotor_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 Outside::Symlink => t::gotor_confirm_body_symlink(display_name),
             };
             let path = text(resolved.display().to_string()).font(k.ty.small).color(c.text_muted).truncate_middle().grow(1.0).shrink().min_w(0.0).key("gotor-path");
-            let open = Button::new(t::gotor_confirm_open()).shortcut("↩").on_press_tx(crate::nav::confirm_gotor_outside).build(k).key("gotor-open").default_button();
+            let open = Button::new(t::gotor_confirm_open()).shortcut("↩").on_press(crate::nav::confirm_gotor_outside).build(k).key("gotor-open").default_button();
             ("gotor-confirm", t::gotor_confirm_title(display_name), body, path, open)
         }
         PendingGoToR::PickSandboxed { file_name, relative_hint, .. } => {
             let name = if relative_hint.is_empty() { file_name } else { relative_hint };
             let hint = text(t::gotor_sandboxed_body_hint(name)).font(k.ty.small).color(c.text_muted).wrap().grow(1.0).shrink().min_w(0.0).key("gotor-hint");
-            let pick = Button::new(t::gotor_sandboxed_pick()).shortcut("↩").on_press_tx(crate::nav::pick_gotor_sandboxed).build(k).key("gotor-pick").default_button();
+            let pick = Button::new(t::gotor_sandboxed_pick()).shortcut("↩").on_press(crate::nav::pick_gotor_sandboxed).build(k).key("gotor-pick").default_button();
             ("gotor-find", t::gotor_sandboxed_title(file_name), t::gotor_sandboxed_body().to_string(), hint, pick)
         }
     };
@@ -1197,7 +1197,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             // The picked entry, or the one it's folded into.
             let picked = bookmarks::target(s).and_then(|p| tab.ov.listed_at(p));
             if tab.ov.filtering() {
-                return filtered_row(tab, r, picked == Some(i), k, dark).on_press_tx(go).key(format!("o{i}"));
+                return filtered_row(tab, r, picked == Some(i), k, dark).on_press(go).key(format!("o{i}"));
             }
             let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked == Some(i)).on_select(go);
             if tab.ov.nested {
@@ -1287,7 +1287,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             .variant(IconButtonVariant::GhostMuted)
             .help(t::filter())
             .shortcut(crate::keymap::label("find"))
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 if crate::outline::filtering(s) {
                     crate::outline::filter_close(s, tx)
                 } else {
@@ -1397,7 +1397,7 @@ fn disclosure(tab: &crate::tab::Tab, r: usize, k: &Kit) -> El {
         .expanded(open)
         .focusable(false)
         .child(icon(glyph, 16.0).color(k.c.icon_muted).mirror_in_rtl())
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| crate::outline::toggle(s, r, tx.mods().alt))
+        .on_press(move |s: &mut App, tx: &mut Tx| crate::outline::toggle(s, r, tx.mods().alt))
 }
 
 /// A row while the outline is filtered: matches with what matched marked, their ancestors
@@ -1529,7 +1529,7 @@ pub fn empty_with(s: &App, k: &Kit, top: Option<El>) -> El {
         .child(text(t::open_a_pdf()).font(TITLE).color(c.text_base))
         .child(text(t::empty_hint(crate::keymap::label("open"))).font(k.ty.ui).color(c.text_muted))
         .child(el().h(10.0))
-        .child(Button::new(t::open()).control_size(ControlSize::Large).on_press_tx(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx)).build(k).key("open"));
+        .child(Button::new(t::open()).control_size(ControlSize::Large).on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx)).build(k).key("open"));
     if !s.recent.is_empty() {
         let rows = s.recent.iter().enumerate().map(|(i, path)| {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

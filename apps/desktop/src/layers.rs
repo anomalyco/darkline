@@ -346,7 +346,7 @@ fn layer_row(st: &State, i: usize, k: &Kit) -> El {
             let font = TextStyle { weight: 500.0, ..k.ty.ui };
             e = e.child(text(name).key("label").font(font).color(c.text_muted).truncate().grow(1.0).shrink().a11y_hidden());
             if item.has_children {
-                e = e.on_press_tx(move |s: &mut App, tx: &mut Tx| fold(s, r, tx.mods().alt));
+                e = e.on_press(move |s: &mut App, tx: &mut Tx| fold(s, r, tx.mods().alt));
             }
             e.role("listitem")
         }
@@ -406,5 +406,5 @@ fn disclosure(st: &State, r: usize, name: &str, k: &Kit) -> El {
         .expanded(open)
         .focusable(false)
         .child(icon(glyph, 16.0).color(k.c.icon_muted).mirror_in_rtl())
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| fold(s, r, tx.mods().alt))
+        .on_press(move |s: &mut App, tx: &mut Tx| fold(s, r, tx.mods().alt))
 }

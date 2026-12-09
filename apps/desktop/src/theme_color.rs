@@ -125,7 +125,7 @@ pub fn setting(k: &Kit) -> El {
             .radius(12.0)
             .border(2.0, if on { k.c.text_base } else { Color::TRANSPARENT })
             .child(crate::edit::markup::swatch(fill, 18.0, k))
-            .on_press_tx(move |_: &mut App, tx: &mut Tx| set(n, tx))
+            .on_press(move |_: &mut App, tx: &mut Tx| set(n, tx))
     });
     let group = rune::row().key("theme-colours").role("radiogroup").label(t::theme_colour()).gap(4.0).focus_group().children(swatches);
     crate::settings::setting(k, "theme-colour", t::theme_colour(), Some(t::theme_colour_about()), Some(group))

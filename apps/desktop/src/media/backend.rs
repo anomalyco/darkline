@@ -99,33 +99,27 @@ impl MediaFit {
         }
     }
 
-    /// Rune's placement for this one. `/F 2` (stretch) has no Rune equivalent until upstream
-    /// Rune's `SurfaceFit::Stretch` lands (its PR #4359), so it draws as cover for now: a
-    /// distorted picture is worse than a cropped one, and the swap is one line here.
+    /// Rune's placement for this one: `/F 2` stretches each axis independently, `/F 1` covers
+    /// the box (cropping the overflow), and `/F 0` (and the rest) shows the whole clip.
     pub fn surface_fit(self) -> rune::SurfaceFit {
         match self {
-            Self::Slice | Self::Fill => rune::SurfaceFit::Fill,
+            Self::Fill => rune::SurfaceFit::Stretch,
+            Self::Slice => rune::SurfaceFit::Fill,
             Self::Meet | Self::Scroll | Self::Hidden | Self::PlayerDefault => rune::SurfaceFit::Fit,
         }
     }
 }
 
-/// A clip's source bytes, and whether the document lets them be written to a private file.
+/// A clip's source bytes.
 #[derive(Clone)]
 pub struct ClipSource {
     pub kind: MediaKind,
     pub stream: Arc<MediaStream>,
-    /// [`TempFile::allows_temp_file`](reader_core::media::TempFile::allows_temp_file) for this
-    /// clip (`/P /TF`, ISO 32000-2 Table 275): `false` means the bytes are decoded in memory or
-    /// the clip isn't played, never written to disk. Only Rune's player spills (macOS and
-    /// Windows): GStreamer and the browser read the stream as it is.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-    pub allow_temp: bool,
 }
 
 impl ClipSource {
-    pub fn new(kind: MediaKind, stream: Arc<MediaStream>, allow_temp: bool) -> Self {
-        Self { kind, stream, allow_temp }
+    pub fn new(kind: MediaKind, stream: Arc<MediaStream>) -> Self {
+        Self { kind, stream }
     }
 
     /// Whether the clip's bytes fit the in-memory cap (64 MiB native, 32 MiB on the web): audio
@@ -155,8 +149,7 @@ impl ActiveClip {
     /// * audio, bytes within [`ClipSource::fits_memory`] worth of samples: decoded in memory and
     ///   played by Rune's clip player, on macOS, Windows and Linux alike (no temporary file);
     /// * video, and audio too large to decode in RAM: GStreamer on Linux (its `appsrc` reads the
-    ///   stream, nothing is written), Rune's `Player` on macOS and Windows (a private 0600 file
-    ///   with the clip's real extension until upstream's `MediaSource::Stream` lands), the
+    ///   stream), Rune's `Player` on macOS and Windows (its byte stream, nothing is written), the
     ///   browser's own element on the web (one Blob).
     ///
     /// Fails with a sentence fit for the inline card: never panics, and never writes a file the
@@ -186,15 +179,14 @@ impl ActiveClip {
 
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            if audio_in_memory {
-                match super::audio_clip::RuneAudioClip::decode(&source.stream) {
-                    Ok(clip) => return Ok(Self::Audio(clip)),
-                    // Without `/P /TF`'s leave there is no file to stream from either, so the
-                    // decode's own words are the ones to show.
-                    Err(message) if !source.allow_temp => return Err(message),
-                    Err(_) => {}
-                }
+            if audio_in_memory
+                && let Ok(clip) = super::audio_clip::RuneAudioClip::decode(&source.stream)
+            {
+                return Ok(Self::Audio(clip));
             }
+            // Anything the in-memory player won't take (a small file that decodes to more samples
+            // than RAM holds, a codec it lacks) still plays through Rune's byte stream, which
+            // writes nothing.
             Ok(Self::Player(super::rune_player::RuneClip::open(source)?))
         }
 
@@ -382,6 +374,21 @@ impl ClipBackend for ActiveClip {
             Self::Player(clip) => clip.poll(),
             #[cfg(target_arch = "wasm32")]
             Self::Web(clip) => clip.poll(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `/F 2` stretches each axis, `/F 1` covers, and the rest show the whole clip.
+    #[test]
+    fn media_fit_maps_to_rune_surface_fit() {
+        assert_eq!(MediaFit::Fill.surface_fit(), rune::SurfaceFit::Stretch);
+        assert_eq!(MediaFit::Slice.surface_fit(), rune::SurfaceFit::Fill);
+        for fit in [MediaFit::Meet, MediaFit::Scroll, MediaFit::Hidden, MediaFit::PlayerDefault] {
+            assert_eq!(fit.surface_fit(), rune::SurfaceFit::Fit);
         }
     }
 }

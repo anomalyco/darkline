@@ -264,7 +264,7 @@ pub(super) fn page(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let words = |w: String| text(w).font(k.ty.small).color(c.text_muted).wrap().w_full();
     let warn = |w: String| text(w).font(k.ty.small).color(c.danger.fg).wrap().w_full();
-    let button = |label: String, key: &'static str, f: fn(&mut App, &mut Tx)| Button::new(label).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press_tx(f).build(k).key(key);
+    let button = |label: String, key: &'static str, f: fn(&mut App, &mut Tx)| Button::new(label).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(f).build(k).key(key);
     let mut page = col().key("agents-page").w_full().gap(24.0);
     // While one works: a line saying so, with Stop, above the rest.
     if let Some(w) = s.agents.working.as_ref().filter(|w| !s.agents.stopped.contains(&w.session)) {
@@ -339,7 +339,7 @@ pub(super) fn page(s: &App, k: &Kit) -> El {
     let n = super::local::connected();
     let local_about = if on && n > 0 { t::agents_local_connected(n.to_string()) } else { t::agents_local_about(crate::brand::NAME) };
     // Copy setup once it's on: what an agent app needs is this install's command.
-    let copy = on.then(|| Button::new(t::agents_copy_setup().to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press_tx(setup_menu).build(k).key("agents-copy-setup"));
+    let copy = on.then(|| Button::new(t::agents_copy_setup().to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(setup_menu).build(k).key("agents-copy-setup"));
     let controls = row().gap(12.0).center_y().children(copy).child(switch);
     let local = setting_with(k, "agents-local", t::agents_local(), Some(words(local_about)), Some(controls));
     page.child(section(k, "agents-local", None, vec![local]))

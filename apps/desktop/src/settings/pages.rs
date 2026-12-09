@@ -91,7 +91,7 @@ fn general(s: &App, k: &Kit) -> El {
     let language = Button::new(crate::i18n::choice_name())
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
-        .on_press_tx(crate::i18n::menu)
+        .on_press(crate::i18n::menu)
         .build(k)
         .key("language");
     let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language)), crate::theme_color::setting(k)];
@@ -121,7 +121,7 @@ fn general(s: &App, k: &Kit) -> El {
 /// The settings file: where it is, Show, Import… and Export…, and under it what in the file is
 /// ignored (an entry kept as it is, or the whole file while it doesn't read).
 fn settings_file(s: &App, k: &Kit) -> El {
-    let button = |label: &str, key: &str, f: fn(&mut App, &mut Tx)| Button::new(label.to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press_tx(f).build(k).key(key);
+    let button = |label: &str, key: &str, f: fn(&mut App, &mut Tx)| Button::new(label.to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(f).build(k).key(key);
     let mut buttons = rune::row().gap(8.0);
     // Show in folder where there's a folder (the browser gives the app none).
     if crate::config::path().is_some() {
@@ -183,7 +183,7 @@ fn troubleshooting(_: &App, k: &Kit) -> El {
     let show = Button::new(reveal_words())
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
-        .on_press_tx(|_: &mut App, tx: &mut Tx| {
+        .on_press(|_: &mut App, tx: &mut Tx| {
             if let Some(f) = reader_log::file() {
                 tracing::debug!("showing {} in the file manager", f.display());
                 if let Err(e) = tx.reveal_path(f) {

@@ -896,8 +896,8 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else {
         let buttons = row()
             .gap(8.0)
-            .child(Button::new(t::stamps_choose_file()).variant(ButtonVariant::Outline).icon(&ic::FOLDER).on_press_tx(choose_file).build(k).key("stamps-choose"))
-            .child(Button::new(t::paste()).variant(ButtonVariant::Ghost).on_press_tx(paste).build(k).key("stamps-paste"));
+            .child(Button::new(t::stamps_choose_file()).variant(ButtonVariant::Outline).icon(&ic::FOLDER).on_press(choose_file).build(k).key("stamps-choose"))
+            .child(Button::new(t::paste()).variant(ButtonVariant::Ghost).on_press(paste).build(k).key("stamps-paste"));
         let background = SegmentedControl::new(&[t::stamps_background_remove(), t::stamps_background_keep()], Some(if c.paper_out { 0 } else { 1 })).label(t::stamps_background()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
             if let Some(c) = s.edit.sp.create.as_mut() {
                 c.paper_out = i == 0;
@@ -1009,8 +1009,8 @@ pub fn settings(s: &App, k: &Kit) -> El {
     let name = TextInput::new(&s.edit.sp.name).label(t::stamps_your_name()).placeholder(t::sign_your_name()).width(Some(220.0)).on_edit(|s: &mut App| &mut s.edit.sp.name).on_change(|s: &mut App, _tx: &mut Tx| set_name(s));
     let files = row()
         .gap(8.0)
-        .child(Button::new(t::stamps_export()).variant(ButtonVariant::Neutral).on_press_tx(export).build(k).key("stamps-export"))
-        .child(Button::new(t::stamps_import()).variant(ButtonVariant::Neutral).on_press_tx(import).build(k).key("stamps-import"));
+        .child(Button::new(t::stamps_export()).variant(ButtonVariant::Neutral).on_press(export).build(k).key("stamps-export"))
+        .child(Button::new(t::stamps_import()).variant(ButtonVariant::Neutral).on_press(import).build(k).key("stamps-import"));
     let about = s.edit.sp.file_note.as_deref().unwrap_or(t::stamps_file_about());
     section(k, "stamps", Some(t::stamps_settings()), vec![
         setting(k, "stamps-name", t::stamps_your_name(), Some(t::stamps_your_name_about()), Some(name.build(k).key("stamps-name-input"))),

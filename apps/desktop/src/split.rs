@@ -1087,7 +1087,7 @@ fn header(s: &App, k: &Kit, side: usize, alone: bool) -> El {
                     .control_size(ControlSize::Small)
                     .label_with(move |font, ink| text(label).font(font.features(crate::chrome::TNUM)).color(ink))
                     .help(t::go_to_page_help())
-                    .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
                         focus(s, side);
                         crate::commands::open_goto(s, tx);
                     })

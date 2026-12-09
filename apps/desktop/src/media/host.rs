@@ -615,6 +615,6 @@ impl MediaHost {
 /// The document's bytes as a player, or the sentence that says why not.
 fn open(doc: &Document, source: &MediaSource, rights: DocRights, temp: TempFile, kind: MediaKind) -> Result<ActiveClip, String> {
     let stream = doc.open_media_stream(source, rights, temp).map_err(|e| e.to_string())?;
-    let source = ClipSource::new(kind, Arc::new(stream), temp.allows_temp_file(rights));
+    let source = ClipSource::new(kind, Arc::new(stream));
     ActiveClip::open(source)
 }

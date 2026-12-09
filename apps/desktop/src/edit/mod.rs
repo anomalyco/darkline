@@ -1043,10 +1043,10 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
         .w_full()
         .padding(16.0)
         .gap(8.0)
-        .child(Button::new(t::dont_save()).variant(ButtonVariant::Ghost).on_press_tx(|s: &mut App, tx: &mut Tx| settle(s, Some(false), tx)).build(k).key("dont-save"))
+        .child(Button::new(t::dont_save()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, tx: &mut Tx| settle(s, Some(false), tx)).build(k).key("dont-save"))
         .child(rune::el().grow(1.0))
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press_tx(|s: &mut App, tx: &mut Tx| settle(s, None, tx)).build(k).key("cancel"))
-        .child(Button::new(t::save()).shortcut("↩").on_press_tx(|s: &mut App, tx: &mut Tx| settle(s, Some(true), tx)).build(k).key("save").default_button());
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, tx: &mut Tx| settle(s, None, tx)).build(k).key("cancel"))
+        .child(Button::new(t::save()).shortcut("↩").on_press(|s: &mut App, tx: &mut Tx| settle(s, Some(true), tx)).build(k).key("save").default_button());
     let mut d = Dialog::new("closing", title).close_button(false).description(t::save_changes_about()).width(420.0).fit().open(true).on_close(|s: &mut App| {
         // Esc or a click outside cancels as Cancel does (`settle`).
         if matches!(s.edit.closing.take(), Some(Closing::Quit)) {

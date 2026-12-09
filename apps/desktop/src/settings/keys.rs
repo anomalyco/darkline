@@ -174,7 +174,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             // No tooltip while it records or has a notice: the pointer is usually still on it, and
             // the tooltip would cover the hint, or Swap and Cancel.
             .help(if recording || noticed { "" } else { t::shortcuts_click_to_change() })
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 s.settings.recording = if s.settings.recording == Some(id) { None } else { Some(id) };
                 s.settings.notice = None;
                 tx.focus(format!("sc-{id}"), true);

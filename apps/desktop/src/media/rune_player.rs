@@ -2,22 +2,15 @@
 //! Metal, Media Foundation with D3D11 NV12 into the window's layer, both drawn by
 //! `El::video`/`El::native_surface`, which this module hands the surface to.
 //!
-//! Rune's `MediaSource` takes a path or a URL, not bytes, so a clip that lives inside a
-//! document is written to a private 0600 file with its real extension first: AVFoundation and
-//! Media Foundation both infer a local file's container from its extension, so a
-//! `reader-media-<random>` with no suffix fails as "not playable" rather than playing. The file
-//! exists for as long as the player does and is removed when the clip is dropped, and it is
-//! never written when the document's `/P /TF` forbids it (`TEMPNEVER`) — that clip decodes in
-//! memory through [`RuneAudioClip`](super::audio_clip), or is refused.
-//!
-//! Upstream Rune's PR #4359 adds `MediaSource::Stream`, a byte source a player reads itself
-//! (an `AVAssetResourceLoaderDelegate` on macOS, an `IMFByteStream` on Windows). When it lands
-//! and the pin bumps, the spill disappears and this becomes `Player::stream(stream)` — about
-//! fifteen lines: `open` loses its file, `RuneClip` loses `Spill`. Audio already has no file at
-//! all below the RAM cap, on every platform.
+//! The clip's bytes stay where they are. Rune's `Player::stream`/`Player::audio_stream` read
+//! them through a `ByteStream` (an `AVAssetResourceLoaderDelegate` on macOS, an
+//! `IMFByteStream` on Windows): the container's extension and MIME type come from the stream's
+//! own metadata, so a clip inside a document never needs a temporary file with a matching
+//! suffix — on any platform, whether or not the document's `/P /TF` allows one.
 
 use super::backend::{ClipBackend, ClipSource, ClipState};
-use rune::{Player, PlayerState};
+use reader_core::media::{MediaByteSource, MediaStream};
+use rune::{ByteStream, Player, PlayerState};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// A clip Rune's platform player plays, shared by every clone of its handle.
@@ -27,43 +20,44 @@ pub struct RuneClip {
 }
 
 struct Inner {
-    /// Before `spill`: the player reads the path, and dropping the player closes it.
+    /// The player holds the byte stream and reads the clip's bytes in place.
     player: Player,
-    /// Held for its `Drop`, which removes the file once the player has let go of it.
-    _spill: Spill,
     last: Mutex<ClipState>,
 }
 
-/// A private 0600 file holding the clip, removed when the last handle lets go.
-struct Spill {
-    path: std::path::PathBuf,
-}
+/// The document's media stream as Rune's `ByteStream`: Rune asks for the ranges it needs and
+/// they are served from the stream's own buffer or spill file.
+struct ClipStream(Arc<MediaStream>);
 
-impl Drop for Spill {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+impl ByteStream for ClipStream {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn mime(&self) -> &str {
+        &self.0.meta().mime
+    }
+
+    fn ext(&self) -> &str {
+        &self.0.meta().extension
+    }
+
+    fn read_at(&self, offset: u64, dst: &mut [u8]) -> std::io::Result<usize> {
+        // 0 at or past the end is the trait's own end-of-stream answer.
+        Ok(self.0.read_at(offset, dst))
     }
 }
 
 impl RuneClip {
     pub fn open(source: ClipSource) -> Result<Self, String> {
-        if !source.allow_temp {
-            return Err("this clip needs a temporary file, which the document forbids".into());
-        }
-        let ext = source.stream.meta().extension.clone();
-        let dir = std::env::temp_dir();
-        let (path, mut file) = reader_core::private::create_in(&dir, "reader-media-", &format!(".{ext}"))
-            .map_err(|e| format!("no private temporary file for the clip: {e}"))?;
-        let written = source.stream.write_to(&mut file);
-        drop(file);
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&path);
-            return Err(format!("writing the clip's temporary file: {e}"));
-        }
-        let spill = Spill { path: path.clone() };
+        let stream = rune::MediaStream::new(Arc::new(ClipStream(source.stream)));
         // A clip with audio-only sound keeps the audio element: no surface, no frames.
-        let player = if source.kind == reader_core::media::MediaKind::Audio { Player::audio(path) } else { Player::file(path) };
-        Ok(Self { inner: Arc::new(Inner { player, _spill: spill, last: Mutex::new(ClipState::Loading) }) })
+        let player = if source.kind == reader_core::media::MediaKind::Audio {
+            Player::audio_stream(stream)
+        } else {
+            Player::stream(stream)
+        };
+        Ok(Self { inner: Arc::new(Inner { player, last: Mutex::new(ClipState::Loading) }) })
     }
 
     fn state_of(&self) -> ClipState {

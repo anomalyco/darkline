@@ -374,7 +374,7 @@ pub fn strip(s: &App, k: &Kit) -> Option<El> {
     let first = page_commands::selected(s).and_then(|sel| sel.first().copied()).unwrap_or(0);
     let mut items = vec![text(t::pages_selected(n as u64)).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).px(8.0), crate::edit::markup::strip_rule(k)];
     for c in page_commands::ALL.iter().filter(|c| c.is_bar() && c.applies(s)) {
-        let mut button = b(k, Some(c.icon()), c.bar_label(), c.danger()).on_press_tx(move |s: &mut App, tx: &mut Tx| c.run(s, tx, None));
+        let mut button = b(k, Some(c.icon()), c.bar_label(), c.danger()).on_press(move |s: &mut App, tx: &mut Tx| c.run(s, tx, None));
         // Rotate's word is short; its tooltip says which way, with its keys.
         if c.id == "rotate-right" {
             button = button.help(t::rotate_right()).shortcut(crate::keymap::label(c.id));

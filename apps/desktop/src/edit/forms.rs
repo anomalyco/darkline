@@ -150,7 +150,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                         .absolute(x, y)
                         .size(ww, hh)
                         .cursor(Cursor::Pointer)
-                        .on_press_tx(move |s: &mut App, tx: &mut Tx| click_button(s, fi, wi, tx)),
+                        .on_press(move |s: &mut App, tx: &mut Tx| click_button(s, fi, wi, tx)),
                 );
                 continue;
             }
@@ -217,7 +217,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 .size(ww, hh)
                 .fill(wash)
                 .cursor(cursor)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| press(s, fi, wi, tx));
+                .on_press(move |s: &mut App, tx: &mut Tx| press(s, fi, wi, tx));
             // A text field's focus is its editor's, which takes this one's place.
             if role != "textbox" {
                 b = b

@@ -264,7 +264,7 @@ pub fn settings(s: &App, k: &Kit) -> Option<El> {
     use crate::settings::{section, setting, setting_with};
     let status = super::status();
     let button = |label: &str, key: &str, primary: bool, f: fn(&mut App, &mut Tx)| {
-        Button::new(label.to_string()).variant(if primary { ButtonVariant::Submit } else { ButtonVariant::Neutral }).control_size(ControlSize::Regular).on_press_tx(f).build(k).key(key.to_string())
+        Button::new(label.to_string()).variant(if primary { ButtonVariant::Submit } else { ButtonVariant::Neutral }).control_size(ControlSize::Regular).on_press(f).build(k).key(key.to_string())
     };
     // A running action keeps its button, with a spinner (DESIGN.md).
     let busy = |label: &str, key: &str| Button::new(label.to_string()).variant(ButtonVariant::Loading).control_size(ControlSize::Regular).build(k).key(key.to_string());
@@ -304,11 +304,11 @@ pub fn settings(s: &App, k: &Kit) -> Option<El> {
             .build(crate::chrome::switch_kit(k.dark))
             .key("updates-download-switch");
         rows.push(setting(k, "updates-download", t::updates_download_auto(), Some(t::updates_download_auto_about()), Some(auto)));
-        let install = Button::new(install_name(Install::setting()).to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press_tx(install_menu).build(k).key("updates-install");
+        let install = Button::new(install_name(Install::setting()).to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(install_menu).build(k).key("updates-install");
         rows.push(setting(k, "updates-install", t::updates_install(), Some(t::updates_install_about()), Some(install)));
     }
     if super::checks() {
-        let channel = Button::new(channel_name(&super::channel()).to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press_tx(channel_menu).build(k).key("update-channel");
+        let channel = Button::new(channel_name(&super::channel()).to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(channel_menu).build(k).key("update-channel");
         rows.push(setting(k, "update-channel", t::update_channel(), Some(t::update_channel_about()), Some(channel)));
     }
     Some(section(k, "updates", Some(t::updates()), rows))

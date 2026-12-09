@@ -233,7 +233,7 @@ fn nav_item(s: &App, k: &Kit, p: &'static Page) -> El {
         .fill(if on { k.c.layer_03 } else { Color::TRANSPARENT })
         .hover_fill(if on { k.c.layer_03 } else { k.c.hover })
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             go(s, id, tx);
             focus_page(s, tx);
         })
@@ -257,7 +257,7 @@ fn back(k: &Kit) -> El {
         .self_start()
         .cursor(rune::Cursor::Pointer)
         .hover_fill(k.c.hover)
-        .on_press_tx(leave)
+        .on_press(leave)
         .child(icon(&ic::ARROW_LEFT, 16.0).mirror_in_rtl().color(k.c.icon_muted))
         .child(text(t::back()).font(TAB).color(k.c.text_muted))
 }

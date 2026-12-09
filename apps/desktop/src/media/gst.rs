@@ -1081,7 +1081,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let meta = reader_core::media::MediaMeta { mime: "video/mp4".into(), extension: "mp4".into(), kind: reader_core::media::MediaKind::Video, size: bytes.len() as u64 };
         let stream = Arc::new(MediaStream::from_vec(bytes, meta));
-        let mut clip = GstClip::open(ClipSource::new(reader_core::media::MediaKind::Video, stream, false)).expect("a clip");
+        let mut clip = GstClip::open(ClipSource::new(reader_core::media::MediaKind::Video, stream)).expect("a clip");
         clip.set_waker(Arc::new(|| {}));
         let started = std::time::Instant::now();
         clip.play();

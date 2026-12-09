@@ -295,7 +295,7 @@ pub mod view {
         use crate::settings::{section, setting_with};
         let status = status();
         let button = |label: &str, key: &str, primary: bool, f: fn(&mut App, &mut Tx)| {
-            Button::new(label.to_string()).variant(if primary { ButtonVariant::Submit } else { ButtonVariant::Neutral }).control_size(ControlSize::Regular).on_press_tx(f).build(k).key(key.to_string())
+            Button::new(label.to_string()).variant(if primary { ButtonVariant::Submit } else { ButtonVariant::Neutral }).control_size(ControlSize::Regular).on_press(f).build(k).key(key.to_string())
         };
         // A running action keeps its button, with a spinner (DESIGN.md).
         let busy = |label: &str, key: &str| Button::new(label.to_string()).variant(ButtonVariant::Loading).control_size(ControlSize::Regular).build(k).key(key.to_string());

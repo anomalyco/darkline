@@ -123,7 +123,7 @@ fn badge(tab: &Tab, page: usize, m: &Model3DInfo, r: [f32; 4], seen: [f32; 2], k
         .press_on_return()
         .cursor(Cursor::Pointer)
         .group_opacity(0.0, 1.0)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             if super::activate(s, page, annot) {
                 tx.focus_when_shown(VIEW, tx.by_keys());
             }
@@ -302,7 +302,7 @@ fn toolbar(vp: &Viewport3D, k: &Kit) -> El {
     let (h, size) = (item_h(expanded), item_size(expanded));
     let ck = crate::chrome::capsule_kit(k.dark);
     let tool = |key: &'static str, glyph: &'static Icon, name: &'static str, command: &'static str, f: fn(&mut App, &mut Tx)| {
-        IconButton::new(glyph).variant(IconButtonVariant::GhostMuted).control_size(size).label(name).help(name).shortcut(crate::keymap::label(command)).on_press_tx(f).build(ck).key(key)
+        IconButton::new(glyph).variant(IconButtonVariant::GhostMuted).control_size(size).label(name).help(name).shortcut(crate::keymap::label(command)).on_press(f).build(ck).key(key)
     };
     let mut items = Vec::new();
     if let LoadState::Ready(viewer) = &vp.state {

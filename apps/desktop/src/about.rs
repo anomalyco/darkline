@@ -154,7 +154,7 @@ fn maker(w: f32, color: Color) -> El {
         .label(brand::MAKER)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press_tx(|_: &mut App, tx: &mut Tx| {
+        .on_press(|_: &mut App, tx: &mut Tx| {
             let _ = tx.open_url(brand::MAKER_URL);
         })
         .child(rune::icon(wordmark(), w).color(color).absolute(0.0, 0.0).a11y_hidden())
@@ -172,7 +172,7 @@ fn ghost(k: &Kit, e: El) -> El {
 
 /// A link, ↗ when it leaves the app.
 fn link(k: &Kit, key: &str, label: &str, out: bool, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    let r = row().key(key.to_string()).gap(3.0).center_y().role("link").label(label.to_string()).on_press_tx(press).child(text(label.to_string()).font(k.ty.small_medium).color(k.c.text_muted));
+    let r = row().key(key.to_string()).gap(3.0).center_y().role("link").label(label.to_string()).on_press(press).child(text(label.to_string()).font(k.ty.small_medium).color(k.c.text_muted));
     // Narrower than Back: the four keep to one line in English.
     ghost(k, r.children(out.then(|| rune::icon(&ic::ARROW_UP_RIGHT, 12.0).color(k.c.icon_faint)))).px(4.0)
 }
@@ -209,7 +209,7 @@ fn copy_button(s: &App, k: &Kit) -> El {
     Button::new(if s.about.copied_until.is_some() { t::about_copied() } else { t::about_copy_version() })
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             tx.copy(report());
             // Pressed again, it counts from now.
             s.about.copied_until = Some(tx.clock() + COPIED_FOR);

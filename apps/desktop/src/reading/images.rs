@@ -473,7 +473,7 @@ pub fn layer(s: &App, window: Option<[f32; 2]>, insets: rune::ChromeInsets, redu
         .build(&s.viewer.zoom, k, window, reduced_motion);
     // Its place and caption, and what can be done with it, across the top.
     let tool = |label: &str, glyph: &'static rune::Icon, keys: String, f: fn(&mut App, &mut Tx)| {
-        IconButton::new(glyph).variant(IconButtonVariant::Ghost).label(label.to_string()).help(label.to_string()).shortcut(keys).on_press_tx(f).build(k)
+        IconButton::new(glyph).variant(IconButtonVariant::Ghost).label(label.to_string()).help(label.to_string()).shortcut(keys).on_press(f).build(k)
     };
     let said = o.said.as_ref().map(|(w, _)| text(w.clone()).font(k.ty.small).color(dim));
     let top = row()
@@ -496,14 +496,14 @@ pub fn layer(s: &App, window: Option<[f32; 2]>, insets: rune::ChromeInsets, redu
                 }))
                 .children(said),
         )
-        .child(Button::new(t::reading_show_on_page().to_string()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press_tx(show_on_page).build(k))
+        .child(Button::new(t::reading_show_on_page().to_string()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(show_on_page).build(k))
         .child(tool(t::image_copy(), &ic::COPY, crate::keymap::label("image-copy"), copy))
         .child(tool(t::image_save().trim_end_matches('…').trim_end(), &ic::DOWNLOAD, crate::keymap::label("image-save"), save));
     // The steps at the window's sides: before at the start, after at the end (mirrored right to
     // left), shown only where there's one to go to (DESIGN.md: no greyed-out buttons).
     let (prev, next) = (o.at.is_some_and(|a| a > 0), o.at.zip(n).is_some_and(|(a, n)| a + 1 < n));
     let side = |glyph: &'static rune::Icon, label: String, f: fn(&mut App, &mut Tx), left: bool| {
-        IconButton::new(glyph).variant(IconButtonVariant::Ghost).control_size(ControlSize::Large).label(label.clone()).help(label).on_press_tx(f).build(k)
+        IconButton::new(glyph).variant(IconButtonVariant::Ghost).control_size(ControlSize::Large).label(label.clone()).help(label).on_press(f).build(k)
             .pin(if left { Some(8.0) } else { None }, Some(window[1] / 2.0 - 16.0), if left { None } else { Some(8.0) }, None)
     };
     let back = |s: &mut App, _: &mut Tx| step(s, -1);

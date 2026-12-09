@@ -410,7 +410,7 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let working = st.result.is_none();
     let actions = actions(k)
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, k).on_press_tx(save_copy).build(k).key("reduce-ok")));
+        .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, k).on_press(save_copy).build(k).key("reduce-ok")));
     d.child(body).child(actions)
 }
 
@@ -514,12 +514,12 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let mut actions = actions(k);
     // An encrypted file's dialog is Password: a new one, or none.
     if encrypted(s) {
-        actions = actions.child(Button::new(t::password_remove()).variant(ButtonVariant::Outline).on_press_tx(|s: &mut App, tx: &mut Tx| write_protected(s, None, tx)).build(k).key("decrypt-ok")).child(el().grow(1.0));
+        actions = actions.child(Button::new(t::password_remove()).variant(ButtonVariant::Outline).on_press(|s: &mut App, tx: &mut Tx| write_protected(s, None, tx)).build(k).key("decrypt-ok")).child(el().grow(1.0));
     }
     let label = if encrypted(s) { t::password_change() } else { t::encrypt_button() };
     let actions = actions
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .child(Button::new(label).on_press_tx(encrypt).build(k).key("encrypt-ok"));
+        .child(Button::new(label).on_press(encrypt).build(k).key("encrypt-ok"));
     d.child(body).child(actions)
 }
 

@@ -50,12 +50,12 @@ hayro-cmap = { path = "../vendor/hayro-cmap" }
 hayro-jpeg2000 = { path = "../vendor/hayro-jpeg2000" }
 hayro-jbig2 = { path = "../vendor/hayro-jbig2" }
 zune-jpeg = { path = "../vendor/zune-jpeg" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }

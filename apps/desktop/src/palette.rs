@@ -151,7 +151,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
             .child(text(e.name()).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(e.group()).font(k.ty.small).color(c.text_faint))
             .child(text(keys).font(k.ty.small.features(crate::chrome::TNUM)).color(c.text_muted).w(keys_w).align(rune::Align::End))
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| run(s, e, tx));
+            .on_press(move |s: &mut App, tx: &mut Tx| run(s, e, tx));
         let r = if i == at { r.fill(c.pressed).focus_selected(true) } else { r };
         k.interactive(r)
     });

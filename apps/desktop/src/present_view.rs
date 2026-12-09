@@ -126,7 +126,7 @@ fn stage_el(snap: &Snapshot, stage: [f32; 2], reduced: bool, full: bool) -> El {
             crate::present::sync_stage(s, tx, [r[2], r[3]], scale, reduced, full);
         })
         .on_pointer_move_local(|s: &mut App, p: PointerEvent, tx: &mut Tx| hover(s, p.x, p.y, tx))
-        .on_press_tx(|s: &mut App, tx: &mut Tx| match tx.press_point() {
+        .on_press(|s: &mut App, tx: &mut Tx| match tx.press_point() {
             Some(p) => crate::present::click_at(s, tx, p.x, p.y),
             None => crate::present::step_event(s, tx, PresentationEvent::Next),
         })
@@ -249,7 +249,7 @@ fn hud(snap: &Snapshot, k: &Kit, reduced: bool) -> Option<El> {
         .label(exit_words.to_string())
         .focusable(false)
         .cursor(Cursor::Pointer)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| crate::present::exit(s, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| crate::present::exit(s, tx))
         .child(text(exit_words).font(k.ty.ui_medium).color(c.submit_fg));
     // The auto-advance's time left, along the foot, held while paused.
     let line = snap.auto_advance_progress.filter(|_| snap.has_auto_advance).map(|p| {
@@ -302,7 +302,7 @@ fn button(key: &'static str, glyph: &'static Icon, words: &str, k: &Kit, then: f
         .focusable(false)
         .cursor(Cursor::Pointer)
         .hover_fill(k.c.pressed)
-        .on_press_tx(then)
+        .on_press(then)
         .child(icon(glyph, 16.0).color(k.c.icon_base))
 }
 

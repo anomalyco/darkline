@@ -75,11 +75,11 @@ reader-render-gpu = { path = "../../crates/render-gpu", optional = true }
 # "gpu": READER_GPU=0 turns off the optional page renderer, not the 3D viewer.
 reader-render-3d = { path = "../../crates/render-3d" }
 kurbo = "0.13"
-rune = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "tooling", "wayland-csd-title"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "tooling", "wayland-csd-title"] }
 # The shell components (src/chrome.rs); no syntax highlighting or Markdown.
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee", default-features = false }
 # The tokens and icons OpenCode (Rune) and Deadbolt use; not its fonts.
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The settings file (src/config.rs): edits keep the person's comments and entries this version
@@ -113,7 +113,7 @@ reader-ops = { path = "../../crates/ops", default-features = false, features = [
 # temporary file, and a legacy `/Sound` arrives as WAV the core already laid out. symphonia and
 # opuscule are MPL-2.0 and stay off the browser, which decodes with its own media elements: that
 # is why they are not on the dependency above, whose features the wasm build shares.
-rune = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false, features = ["hunspell", "svg", "audio-decode", "ogg-audio"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee", default-features = false, features = ["hunspell", "svg", "audio-decode", "ogg-audio"] }
 
 # The browser: the File and FileSystemFileHandle reads and writes Rune's file handles make are
 # asynchronous, run on the page's microtask queue (src/files/memory.rs). The page's service worker
@@ -125,7 +125,7 @@ js-sys = "0.3"
 # A clip plays in a hidden `<video>`/`<audio>` element whose frames Rune composites into the page
 # (media/web_source.rs): the browser decodes, so `app_bg.wasm` carries no decoder (about 0.1-0.2 MB
 # of the 25 MiB cap). This is the only way video works in the browser, and it costs native nothing.
-rune = { git = "https://github.com/anomalyco/rune", rev = "dbca27f0897041e3dda9c69d5f6650e8c376a16e", default-features = false, features = ["web-video"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee", default-features = false, features = ["web-video"] }
 # The document's own bytes as one Blob the element streams from (media/web_source.rs), and the
 # object URL that owns them until a frame after the clip leaves the tree. The version wgpu uses.
 web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url"] }

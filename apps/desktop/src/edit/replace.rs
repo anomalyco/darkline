@@ -262,7 +262,7 @@ pub fn chevron(s: &App, k: &Kit) -> Option<El> {
             .label(t::replace_toggle().to_string())
             .help(t::replace_toggle().to_string())
             .shortcut(crate::keymap::label("replace"))
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 s.edit.rp.open = !s.edit.rp.open;
                 if !s.edit.rp.open && tx.focus_within("replace") {
                     tx.focus("search", false);

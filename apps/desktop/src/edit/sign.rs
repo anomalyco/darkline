@@ -658,7 +658,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 c.strokes.clear();
             }
         }).build(k).key("sign-clear")),
-        2 => tools.child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press_tx(choose_image).build(k).key("sign-image")),
+        2 => tools.child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image")),
         _ => tools,
     };
     body = body.child(tools);

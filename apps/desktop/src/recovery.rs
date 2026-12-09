@@ -459,7 +459,7 @@ pub fn failed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(
             Button::new(t::save_as())
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                .on_press(|s: &mut App, tx: &mut Tx| {
                     s.recovery.failed = None;
                     crate::edit::save_as_dialog(s, tx);
                 })

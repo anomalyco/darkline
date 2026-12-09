@@ -535,7 +535,7 @@ fn picture(r: &Reading, key: &str, i: &Ink) -> El {
         .fill(Color::WHITE)
         .cursor(rune::Cursor::Pointer)
         .focusable(true)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| super::images::open(s, &k2, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| super::images::open(s, &k2, tx))
         .on_key(move |s: &mut App, e: &rune::KeyEvent, tx: &mut Tx| {
             let open = e.key == rune::Key::Enter;
             if open {
@@ -744,7 +744,7 @@ fn aa(s: &App, k: &Kit) -> Popover {
         .control_size(ControlSize::Large)
         .help(t::reading_text_and_theme())
         .expanded(s.aa_open)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_press(|s: &mut App, tx: &mut Tx| {
             s.aa_open = !s.aa_open;
             // Opened from the keyboard or by a screen reader (VoiceOver's press isn't a key): focus
             // goes in. Its content is in the window's layer, last in the Tab order, so Tab from
