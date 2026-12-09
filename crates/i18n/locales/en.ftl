@@ -11,7 +11,7 @@ open = Open…
 open-recent = Open recent
 # Tab context menu and File menu item.
 close-tab = Close tab
-# Button that closes a dialog without doing anything.
+# All apps, a dialog's button that closes it doing nothing.
 cancel = Cancel
 # Tooltip of a small × button that closes a panel; also what the screen reader says.
 close = Close
@@ -299,7 +299,7 @@ menu-view = View
 menu-bookmarks = Bookmarks
 menu-window = Window
 
-# File menu item.
+# All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes.
 save = Save
 # File menu item: saves the document under another name.
 save-as = Save as…
@@ -653,12 +653,28 @@ page-size-note = { $count ->
 page-size-invalid = Type a width and height between ¼ inch and 200 inches
 # The dialog's button.
 page-size-change = Change size
-# The question when closing a document with unsaved changes; $name is its title.
+# All apps, the question when closing a document with unsaved changes (the phones: Back); $name is its title.
 save-changes = Save changes to “{ $name }”?
-# Under that question.
+# All apps, under that question.
 save-changes-about = Your changes are lost if you don’t save them.
-# Button: close without saving.
+# All apps, that question's button (the danger colour): closes without saving.
 dont-save = Don’t save
+# All apps, the title of the dialog when the document's file changed (another app, a sync) since the unsaved changes on it; $name is its file name.
+file-changed = Another app changed “{ $name }”
+# All apps, under that title; “save a copy” and “save anyway” are its buttons.
+file-changed-about = Your unsaved changes are still here. Save a copy to keep both versions, or save anyway to replace the other app’s version with yours.
+# All apps, a button that saves the document with its changes to a new file, chosen in the system's picker; the file stays as it is (that dialog, the moved-file notice, a failed save).
+save-copy = Save a copy…
+# All apps, the changed file's dialog's button: writes the version with the unsaved changes over the changed file.
+save-anyway = Save anyway
+# All apps, the changed file's dialog's button (the danger colour): drops the unsaved changes and shows the file as it is now.
+discard-changes = Discard changes
+# Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved changes (they're shown, kept with their journal); its button is Save a copy…; $name is its file name.
+file-missing = “{ $name }” was moved or deleted. Your unsaved changes are still here: save a copy to keep them.
+# Both apps, the warning under the bar while unsaved changes can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works.
+journal-failed = Storage is full, so unsaved changes can’t be kept safe. Free up some space.
+# Both apps, the password prompt's text under its title when the document's file is gone and it's the unsaved changes, sealed with its password, that it opens; $name is its file name.
+password-changes-body = “{ $name }” was moved or deleted, but your unsaved changes are kept. Enter its password to get them back.
 # The save dialog's title.
 save-as-title = Save as
 # The save dialog's title for Save Repaired Copy….
@@ -1124,8 +1140,8 @@ recovery-changes-from = { $count ->
 recovery-restore = Restore
 recovery-restore-anyway = Restore anyway
 recovery-discard = Discard
-recovery-file-changed = The file changed on disk since. Its changes may not fit it now.
-recovery-file-missing = The file isn’t there anymore.
+recovery-file-changed = The file was changed since. Some changes may not fit it now.
+recovery-file-missing = The file was moved or deleted.
 # The dialog after Restore when not every change could be put back (its text is one of the
 # messages below).
 recovery-partial-title = Some changes couldn’t be restored
@@ -1978,8 +1994,6 @@ mobile-page = Page { $page }
 mobile-go-to-page = Go to page
 # Both apps, that dialog's button.
 mobile-go = Go
-# Both apps, a dialog's button that closes it doing nothing.
-mobile-cancel = Cancel
 # Both apps, a sheet's button that closes it; on Android also a note's or text box's dialog's button that keeps its words, and the selected annotation's bar's close button.
 mobile-done = Done
 # Both apps, the button that dismisses an alert.
@@ -2360,10 +2374,6 @@ mobile-stamps-imported = { $count ->
 mobile-stamps-cant-file = Can’t do that: { $error }
 # Both apps, a command in the reader's search when a page number is typed, and an outline entry's long-press menu: goes to that page; $page is its number.
 mobile-go-to-page-number = Go to page { $page }
-# Both apps, the reader's More menu (iOS: also ⌘S): saves the changes into the file; also the button of the question on closing a document with unsaved changes.
-mobile-save = Save
-# Both apps, the alert's button that saves the document with its changes somewhere else, chosen in Files.
-mobile-save-copy = Save a copy…
 # Both apps, the notice when a damaged file was read repaired (Android: under the reader's bar; iOS: over the pages, with Save a copy…), the desktop's words; $app is the app's name.
 mobile-repaired-notice = This file was damaged. { $app } repaired it for viewing; the file on disk is unchanged.
 # Both apps, the dot after a document's name while it has unsaved changes (screen reader; one word).
@@ -2372,26 +2382,6 @@ mobile-edited = Edited
 mobile-save-failed = Couldn’t save “{ $name }”
 # Both apps, under that title when the file couldn't be written.
 mobile-save-failed-about = The file is as it was, and your changes are still here (and kept in case the app closes). Try again, or save a copy somewhere else.
-# Both apps, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its name.
-mobile-save-changes = Save changes to “{ $name }”?
-# Both apps, under that question.
-mobile-save-changes-about = Your changes are lost if you don’t save them.
-# Both apps, that question's button: closes without saving.
-mobile-dont-save = Don’t save
-# Both apps, the title of the prompt when the document's file changed (another app, a sync) since the unsaved edits on it; $name is its file name.
-mobile-file-changed = “{ $name }” changed since your unsaved edits
-# Both apps, under that title.
-mobile-file-changed-about = Another app changed this file. Your edits are kept: save them as a copy, replace the file with your version, or discard them.
-# Both apps, that prompt's button: saves the edits to a new file, chosen in the system's picker (Save As); the changed file stays as it is.
-mobile-save-as-copy = Save as Copy
-# Both apps, that prompt's button: writes the version with the edits over the changed file.
-mobile-replace-file = Replace
-# Both apps, that prompt's button: drops the edits and shows the file as it is now.
-mobile-discard-edits = Discard Edits
-# Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved edits (they're shown, kept with their journal); $name is its file name.
-mobile-file-missing = “{ $name }” was moved or deleted. Your edits are kept: save them to a new file.
-# Both apps, the warning under the bar while unsaved edits can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works.
-mobile-journal-failed = Unsaved edits can’t be kept safe: the device is out of storage.
 # Android, a scan draft's menu on Home: throws the draft away.
 mobile-discard = Discard
 # iOS, the menu over selected text: strikes it through.

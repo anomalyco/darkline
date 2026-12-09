@@ -96,7 +96,7 @@ Cancel	إلغاء
 Done	تم		
 Apply	تطبيق		
 OK	موافق		
-Don't Save	لا تحفظ	عدم الحفظ	
+Don't Save	عدم الحفظ		Darkline: عدم الحفظ (macOS AppKit وMicrosoft).
 Restore	استعادة		
 Discard	تجاهل		
 Debug logs	سجلات تصحيح الأخطاء	سجلات التصحيح	

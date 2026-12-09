@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">Cancelar</string>
+    <string name="save">Salvar</string>
+    <string name="save_changes">Salvar alterações em “%1$s”?</string>
+    <string name="save_changes_about">As alterações serão perdidas se não forem salvas.</string>
+    <string name="dont_save">Não salvar</string>
+    <string name="file_changed">Outro aplicativo alterou “%1$s”</string>
+    <string name="file_changed_about">Suas alterações não salvas ainda estão aqui. Salve uma cópia para manter as duas versões ou salve mesmo assim para substituir a versão do outro aplicativo pela sua.</string>
+    <string name="save_copy">Salvar uma cópia…</string>
+    <string name="save_anyway">Salvar mesmo assim</string>
+    <string name="discard_changes">Descartar alterações</string>
+    <string name="file_missing">“%1$s” foi movido ou excluído. Suas alterações não salvas ainda estão aqui: salve uma cópia para mantê-las.</string>
+    <string name="journal_failed">O armazenamento está cheio, então as alterações não salvas não podem ser mantidas em segurança. Libere espaço.</string>
+    <string name="password_changes_body">“%1$s” foi movido ou excluído, mas suas alterações não salvas foram mantidas. Digite a senha para recuperá-las.</string>
     <string name="open_a_pdf">Abrir um PDF</string>
     <string name="nothing_to_read">Nada para ler ainda</string>
     <string name="nothing_to_read_body_scan">Abra um PDF ou digitalize um documento em papel. O que você abrir fica aqui, na página em que parou.</string>
@@ -173,7 +186,6 @@
     <string name="page">Página %1$d</string>
     <string name="go_to_page">Ir para página</string>
     <string name="go">Ir</string>
-    <string name="cancel">Cancelar</string>
     <string name="done">Concluído</string>
     <string name="ok">OK</string>
     <string name="page_number">Número da página, de 1 a %1$d</string>
@@ -341,22 +353,10 @@
     </plurals>
     <string name="stamps_cant_file">Não é possível fazer isso: %1$s</string>
     <string name="go_to_page_number">Ir para a página %1$d</string>
-    <string name="save">Salvar</string>
-    <string name="save_copy">Salvar uma cópia…</string>
     <string name="repaired_notice">Este arquivo estava danificado. O %1$s o reparou para visualização; o arquivo no disco não foi alterado.</string>
     <string name="edited">Editado</string>
     <string name="save_failed">Não foi possível salvar “%1$s”</string>
     <string name="save_failed_about">O arquivo está como estava, e suas alterações ainda estão aqui (e são mantidas caso o aplicativo feche). Tente de novo ou salve uma cópia em outro lugar.</string>
-    <string name="save_changes">Salvar alterações em “%1$s”?</string>
-    <string name="save_changes_about">As alterações serão perdidas se não forem salvas.</string>
-    <string name="dont_save">Não salvar</string>
-    <string name="file_changed">“%1$s” mudou desde suas edições não salvas</string>
-    <string name="file_changed_about">Outro aplicativo alterou este arquivo. Suas edições estão mantidas: salve-as como cópia, substitua o arquivo pela sua versão ou descarte-as.</string>
-    <string name="save_as_copy">Salvar como cópia</string>
-    <string name="replace_file">Substituir</string>
-    <string name="discard_edits">Descartar edições</string>
-    <string name="file_missing">“%1$s” foi movido ou excluído. Suas edições estão mantidas: salve-as em um novo arquivo.</string>
-    <string name="journal_failed">As edições não salvas não podem ser mantidas em segurança: o dispositivo está sem espaço.</string>
     <string name="discard">Descartar</string>
     <string name="add">Adicionar</string>
     <string name="save_read_only">Não é possível alterá-lo nesse local. Salve uma cópia para manter suas alterações; enquanto isso, elas ficam guardadas aqui.</string>

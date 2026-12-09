@@ -1,14 +1,19 @@
 # The stamp of the mobile apps' words (scripts/mobile-strings.sh writes it to apps/mobile-strings.sum,
-# scripts/guardrails.sh checks it): one hash of the mobile-* messages in every locale (en.ftl's with
+# scripts/guardrails.sh checks it): one hash of the apps' messages in every locale (en.ftl's with
 # their comments), the generator, and what it made. Cheap: awk and a hash, nothing built. Sourced.
 mobile_sum() {
   (
     LC_ALL=C
+    # The apps' messages, as the generator takes them: the mobile-* ones, and those whose comment
+    # starts with an app (All apps, Both apps, Android, iOS).
+    ids=$(awk '/^#/ { if (c == "") c = $0; next }
+      /^[a-z]/ { if ($1 ~ /^mobile-/ || c ~ /^# (All apps|Both apps|Android|iOS)/) print $1 } { c = "" }' crates/i18n/locales/en.ftl)
     for f in crates/i18n/locales/*.ftl; do
       echo "== $f"
       # A message from its id to the next entry; the comment lines just above it go with it.
-      awk '/^#/ { buf = buf $0 "\n"; next } /^$/ { buf = ""; next }
-        /^[a-zA-Z]/ { on = ($0 ~ /^mobile-/); if (on) printf "%s%s\n", buf, $0; buf = ""; next }
+      awk -v ids="$ids" 'BEGIN { n = split(ids, a, "\n"); for (i = 1; i <= n; i++) app[a[i]] = 1 }
+        /^#/ { buf = buf $0 "\n"; next } /^$/ { buf = ""; next }
+        /^[a-zA-Z]/ { on = ($1 in app); if (on) printf "%s%s\n", buf, $0; buf = ""; next }
         on { print }' "$f"
     done
     cat crates/i18n/examples/mobile_strings.rs apps/android/app/src/main/res/values*/strings.xml \

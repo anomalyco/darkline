@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">取消</string>
+    <string name="save">保存</string>
+    <string name="save_changes">要保存对“%1$s”所做的更改吗？</string>
+    <string name="save_changes_about">如果不保存，您的更改将丢失。</string>
+    <string name="dont_save">不保存</string>
+    <string name="file_changed">另一个应用更改了“%1$s”</string>
+    <string name="file_changed_about">您未保存的更改仍在此处。保存副本可同时保留两个版本；若仍要保存，则会用您的版本替换另一个应用的版本。</string>
+    <string name="save_copy">保存副本…</string>
+    <string name="save_anyway">仍要保存</string>
+    <string name="discard_changes">放弃更改</string>
+    <string name="file_missing">“%1$s”已被移动或删除。您未保存的更改仍在此处：请保存副本以保留它们。</string>
+    <string name="journal_failed">存储空间已满，无法妥善保留未保存的更改。请释放一些空间。</string>
+    <string name="password_changes_body">“%1$s”已被移动或删除，但您未保存的更改已保留。输入密码即可找回。</string>
     <string name="open_a_pdf">打开 PDF</string>
     <string name="nothing_to_read">尚无可读内容</string>
     <string name="nothing_to_read_body_scan">打开 PDF 或扫描纸质文稿。您打开的文件会保留在这里，并停在您上次阅读的页面。</string>
@@ -151,7 +164,6 @@
     <string name="page">第 %1$d 页</string>
     <string name="go_to_page">前往页面</string>
     <string name="go">前往</string>
-    <string name="cancel">取消</string>
     <string name="done">完成</string>
     <string name="ok">好</string>
     <string name="page_number">页码（1 至 %1$d）</string>
@@ -315,22 +327,10 @@
     </plurals>
     <string name="stamps_cant_file">无法完成操作：%1$s</string>
     <string name="go_to_page_number">前往第 %1$d 页</string>
-    <string name="save">保存</string>
-    <string name="save_copy">保存副本…</string>
     <string name="repaired_notice">此文件已损坏。%1$s 已将其修复以供查看；磁盘上的文件未更改。</string>
     <string name="edited">已编辑</string>
     <string name="save_failed">无法保存“%1$s”</string>
     <string name="save_failed_about">文件保持原样，您的更改仍在此处（即使应用关闭也会保留）。请重试，或将副本保存到其他位置。</string>
-    <string name="save_changes">要保存对“%1$s”所做的更改吗？</string>
-    <string name="save_changes_about">如果不保存，您的更改将丢失。</string>
-    <string name="dont_save">不保存</string>
-    <string name="file_changed">“%1$s”在您未保存的编辑之后已更改</string>
-    <string name="file_changed_about">另一个应用更改了此文件。您的编辑已保留：可将其保存为副本、用您的版本替换文件，或丢弃编辑。</string>
-    <string name="save_as_copy">保存为副本</string>
-    <string name="replace_file">替换</string>
-    <string name="discard_edits">丢弃编辑</string>
-    <string name="file_missing">“%1$s”已被移动或删除。您的编辑已保留：请将其保存到新文件。</string>
-    <string name="journal_failed">无法妥善保留未保存的编辑：设备存储空间已满。</string>
     <string name="discard">丢弃</string>
     <string name="add">添加</string>
     <string name="save_read_only">无法在当前位置更改此文件。保存副本即可保留您的更改；在此期间，更改会保留在这里。</string>

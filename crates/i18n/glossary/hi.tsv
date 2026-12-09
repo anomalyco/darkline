@@ -96,7 +96,7 @@ Cancel	रद्द करें
 Done	हो गया		
 Apply	लागू करें		
 OK	ठीक है		Some Apple builds may leave OK.
-Don't Save	सहेजें नहीं		Negative polite imperative.
+Don't Save	न सहेजें		Darkline: न सहेजें (macOS AppKit).
 Restore	पुनर्स्थापित करें		
 Discard	खारिज करें	छोड़ें	Microsoft uses छोड़ें for discard changes.
 Debug logs	डीबग लॉग		

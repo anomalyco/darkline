@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">Batal</string>
+    <string name="save">Simpan</string>
+    <string name="save_changes">Simpan perubahan pada “%1$s”?</string>
+    <string name="save_changes_about">Perubahan akan hilang jika tidak disimpan.</string>
+    <string name="dont_save">Jangan simpan</string>
+    <string name="file_changed">Aplikasi lain mengubah “%1$s”</string>
+    <string name="file_changed_about">Perubahan Anda yang belum disimpan masih ada di sini. Simpan salinan untuk mempertahankan kedua versi, atau tetap simpan untuk mengganti versi aplikasi lain dengan versi Anda.</string>
+    <string name="save_copy">Simpan salinan…</string>
+    <string name="save_anyway">Tetap simpan</string>
+    <string name="discard_changes">Buang perubahan</string>
+    <string name="file_missing">“%1$s” telah dipindahkan atau dihapus. Perubahan Anda yang belum disimpan masih ada di sini: simpan salinan untuk mempertahankannya.</string>
+    <string name="journal_failed">Penyimpanan penuh sehingga perubahan yang belum disimpan tidak dapat diamankan. Kosongkan sebagian ruang penyimpanan.</string>
+    <string name="password_changes_body">“%1$s” telah dipindahkan atau dihapus, tetapi perubahan Anda yang belum disimpan masih ada. Masukkan kata sandinya untuk memulihkannya.</string>
     <string name="open_a_pdf">Buka PDF</string>
     <string name="nothing_to_read">Belum ada bacaan</string>
     <string name="nothing_to_read_body_scan">Buka PDF atau pindai dokumen kertas. File yang Anda buka tetap ada di sini, di halaman terakhir yang dibaca.</string>
@@ -151,7 +164,6 @@
     <string name="page">Halaman %1$d</string>
     <string name="go_to_page">Pergi ke halaman</string>
     <string name="go">Pergi</string>
-    <string name="cancel">Batal</string>
     <string name="done">Selesai</string>
     <string name="ok">OK</string>
     <string name="page_number">Nomor halaman, 1 sampai %1$d</string>
@@ -315,22 +327,10 @@
     </plurals>
     <string name="stamps_cant_file">Tidak dapat melakukannya: %1$s</string>
     <string name="go_to_page_number">Pergi ke halaman %1$d</string>
-    <string name="save">Simpan</string>
-    <string name="save_copy">Simpan salinan…</string>
     <string name="repaired_notice">File ini rusak. %1$s memperbaikinya untuk ditampilkan; file di disk tidak berubah.</string>
     <string name="edited">Diedit</string>
     <string name="save_failed">Tidak dapat menyimpan “%1$s”</string>
     <string name="save_failed_about">File tetap seperti semula, dan perubahan masih ada di sini (serta disimpan untuk berjaga-jaga jika aplikasi ditutup). Coba lagi, atau simpan salinan di lokasi lain.</string>
-    <string name="save_changes">Simpan perubahan pada “%1$s”?</string>
-    <string name="save_changes_about">Perubahan akan hilang jika tidak disimpan.</string>
-    <string name="dont_save">Jangan simpan</string>
-    <string name="file_changed">“%1$s” berubah sejak perubahan Anda yang belum disimpan</string>
-    <string name="file_changed_about">Aplikasi lain mengubah file ini. Perubahan Anda tetap ada: simpan sebagai salinan, ganti file dengan versi Anda, atau buang perubahan.</string>
-    <string name="save_as_copy">Simpan sebagai Salinan</string>
-    <string name="replace_file">Ganti</string>
-    <string name="discard_edits">Buang Perubahan</string>
-    <string name="file_missing">“%1$s” telah dipindahkan atau dihapus. Perubahan Anda tetap ada: simpan ke file baru.</string>
-    <string name="journal_failed">Perubahan yang belum disimpan tidak dapat diamankan: penyimpanan perangkat penuh.</string>
     <string name="discard">Buang</string>
     <string name="add">Tambahkan</string>
     <string name="save_read_only">File tidak dapat diubah di lokasinya. Simpan salinan agar perubahan tidak hilang; sementara itu, perubahan tetap tersimpan di sini.</string>

@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">Annulla</string>
+    <string name="save">Salva</string>
+    <string name="save_changes">Salvare le modifiche apportate a “%1$s”?</string>
+    <string name="save_changes_about">Se non le salvi, le modifiche andranno perse.</string>
+    <string name="dont_save">Non salvare</string>
+    <string name="file_changed">Un\'altra app ha modificato “%1$s”</string>
+    <string name="file_changed_about">Le modifiche non salvate sono ancora qui. Salva una copia per mantenere entrambe le versioni, oppure salva comunque per sostituire la versione dell\'altra app con la tua.</string>
+    <string name="save_copy">Salva una copia…</string>
+    <string name="save_anyway">Salva comunque</string>
+    <string name="discard_changes">Ignora modifiche</string>
+    <string name="file_missing">“%1$s” è stato spostato o eliminato. Le modifiche non salvate sono ancora qui: salva una copia per mantenerle.</string>
+    <string name="journal_failed">Spazio di archiviazione pieno: le modifiche non salvate non possono essere protette. Libera un po\' di spazio.</string>
+    <string name="password_changes_body">“%1$s” è stato spostato o eliminato, ma le modifiche non salvate sono conservate. Inserisci la password per recuperarle.</string>
     <string name="open_a_pdf">Apri un PDF</string>
     <string name="nothing_to_read">Ancora niente da leggere</string>
     <string name="nothing_to_read_body_scan">Apri un PDF o scansiona un documento cartaceo. Ciò che apri resta qui, alla pagina in cui l’hai lasciato.</string>
@@ -173,7 +186,6 @@
     <string name="page">Pagina %1$d</string>
     <string name="go_to_page">Vai alla pagina</string>
     <string name="go">Vai</string>
-    <string name="cancel">Annulla</string>
     <string name="done">Fine</string>
     <string name="ok">OK</string>
     <string name="page_number">Numero di pagina, da 1 a %1$d</string>
@@ -341,22 +353,10 @@
     </plurals>
     <string name="stamps_cant_file">Impossibile eseguire l’operazione: %1$s</string>
     <string name="go_to_page_number">Vai alla pagina %1$d</string>
-    <string name="save">Salva</string>
-    <string name="save_copy">Salva una copia…</string>
     <string name="repaired_notice">Questo file era danneggiato. %1$s l\'ha riparato per la visualizzazione; il file sul disco non è stato modificato.</string>
     <string name="edited">Modificato</string>
     <string name="save_failed">Impossibile salvare “%1$s”</string>
     <string name="save_failed_about">Il file è com\'era e le tue modifiche sono ancora qui (e vengono conservate nel caso l\'app si chiuda). Riprova o salva una copia altrove.</string>
-    <string name="save_changes">Salvare le modifiche apportate a “%1$s”?</string>
-    <string name="save_changes_about">Se non le salvi, le modifiche andranno perse.</string>
-    <string name="dont_save">Non salvare</string>
-    <string name="file_changed">“%1$s” è cambiato dopo le tue modifiche non salvate</string>
-    <string name="file_changed_about">Un\'altra app ha modificato questo file. Le tue modifiche sono conservate: salvale come copia, sostituisci il file con la tua versione o ignorale.</string>
-    <string name="save_as_copy">Salva come copia</string>
-    <string name="replace_file">Sostituisci</string>
-    <string name="discard_edits">Ignora modifiche</string>
-    <string name="file_missing">“%1$s” è stato spostato o eliminato. Le tue modifiche sono conservate: salvale in un nuovo file.</string>
-    <string name="journal_failed">Le modifiche non salvate non possono essere protette: lo spazio di archiviazione del dispositivo è esaurito.</string>
     <string name="discard">Ignora</string>
     <string name="add">Aggiungi</string>
     <string name="save_read_only">Non può essere modificato dove si trova. Salva una copia per mantenere le modifiche; nel frattempo vengono conservate qui.</string>

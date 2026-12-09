@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">रद्द करें</string>
+    <string name="save">सहेजें</string>
+    <string name="save_changes">क्या “%1$s” में किए गए बदलाव सहेजें?</string>
+    <string name="save_changes_about">अगर आप उन्हें नहीं सहेजते, तो आपके बदलाव खो जाएँगे।</string>
+    <string name="dont_save">न सहेजें</string>
+    <string name="file_changed">किसी दूसरे ऐप ने “%1$s” को बदल दिया है</string>
+    <string name="file_changed_about">आपके बिना सहेजे बदलाव अभी भी यहाँ हैं। दोनों संस्करण रखने के लिए प्रति सहेजें, या दूसरे ऐप के संस्करण को अपने संस्करण से बदलने के लिए फिर भी सहेजें।</string>
+    <string name="save_copy">प्रति सहेजें…</string>
+    <string name="save_anyway">फिर भी सहेजें</string>
+    <string name="discard_changes">बदलाव खारिज करें</string>
+    <string name="file_missing">“%1$s” को ले जाया गया या हटा दिया गया। आपके बिना सहेजे बदलाव अभी भी यहाँ हैं: उन्हें रखने के लिए प्रति सहेजें।</string>
+    <string name="journal_failed">स्टोरेज भर गया है, इसलिए बिना सहेजे बदलाव सुरक्षित नहीं रखे जा सकते। कुछ जगह खाली करें।</string>
+    <string name="password_changes_body">“%1$s” को ले जाया गया या हटा दिया गया, लेकिन आपके बिना सहेजे बदलाव सुरक्षित रखे गए हैं। उन्हें वापस पाने के लिए इसका पासवर्ड डालें।</string>
     <string name="open_a_pdf">PDF खोलें</string>
     <string name="nothing_to_read">अभी पढ़ने के लिए कुछ नहीं</string>
     <string name="nothing_to_read_body_scan">PDF खोलें या कोई कागज़ी दस्तावेज़ स्कैन करें। आप जो खोलेंगे, वह यहाँ उसी पृष्ठ पर रहेगा जहाँ आपने छोड़ा था।</string>
@@ -162,7 +175,6 @@
     <string name="page">पृष्ठ %1$d</string>
     <string name="go_to_page">पृष्ठ पर जाएँ</string>
     <string name="go">जाएँ</string>
-    <string name="cancel">रद्द करें</string>
     <string name="done">हो गया</string>
     <string name="ok">ठीक है</string>
     <string name="page_number">पृष्ठ संख्या, 1 से %1$d</string>
@@ -328,22 +340,10 @@
     </plurals>
     <string name="stamps_cant_file">यह नहीं किया जा सकता: %1$s</string>
     <string name="go_to_page_number">पृष्ठ %1$d पर जाएँ</string>
-    <string name="save">सहेजें</string>
-    <string name="save_copy">प्रति सहेजें…</string>
     <string name="repaired_notice">यह फ़ाइल क्षतिग्रस्त थी। %1$s ने इसे देखने के लिए सुधार दिया है; डिस्क पर मौजूद फ़ाइल नहीं बदली गई है।</string>
     <string name="edited">संपादित</string>
     <string name="save_failed">“%1$s” सहेजा नहीं जा सका</string>
     <string name="save_failed_about">फ़ाइल जैसी थी वैसी ही है, और आपके बदलाव अभी भी यहाँ हैं (और ऐप बंद होने पर भी सुरक्षित रखे जाते हैं)। फिर से कोशिश करें या कहीं और प्रति सहेजें।</string>
-    <string name="save_changes">क्या “%1$s” में किए गए परिवर्तन सहेजें?</string>
-    <string name="save_changes_about">अगर आप उन्हें नहीं सहेजते, तो आपके परिवर्तन खो जाएँगे।</string>
-    <string name="dont_save">सहेजें नहीं</string>
-    <string name="file_changed">आपके बिना सहेजे बदलावों के बाद “%1$s” बदल गई है</string>
-    <string name="file_changed_about">किसी दूसरे ऐप ने यह फ़ाइल बदल दी है। आपके बदलाव सुरक्षित हैं: उन्हें प्रति के रूप में सहेजें, फ़ाइल को अपने संस्करण से बदलें, या उन्हें खारिज करें।</string>
-    <string name="save_as_copy">प्रति के रूप में सहेजें</string>
-    <string name="replace_file">बदलें</string>
-    <string name="discard_edits">बदलाव खारिज करें</string>
-    <string name="file_missing">“%1$s” को ले जाया गया या हटा दिया गया। आपके बदलाव सुरक्षित हैं: उन्हें नई फ़ाइल में सहेजें।</string>
-    <string name="journal_failed">बिना सहेजे बदलाव सुरक्षित नहीं रखे जा सकते: डिवाइस में जगह नहीं बची है।</string>
     <string name="discard">खारिज करें</string>
     <string name="add">जोड़ें</string>
     <string name="save_read_only">इसे इसकी मौजूदा जगह पर बदला नहीं जा सकता। अपने बदलाव रखने के लिए एक प्रति सहेजें; तब तक वे यहाँ रखे जाते हैं।</string>

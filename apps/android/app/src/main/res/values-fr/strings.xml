@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">Annuler</string>
+    <string name="save">Enregistrer</string>
+    <string name="save_changes">Enregistrer les modifications apportées à « %1$s » ?</string>
+    <string name="save_changes_about">Vos modifications seront perdues si vous ne les enregistrez pas.</string>
+    <string name="dont_save">Ne pas enregistrer</string>
+    <string name="file_changed">Une autre app a modifié « %1$s »</string>
+    <string name="file_changed_about">Vos modifications non enregistrées sont toujours là. Enregistrez une copie pour conserver les deux versions, ou enregistrez quand même pour remplacer la version de l’autre app par la vôtre.</string>
+    <string name="save_copy">Enregistrer une copie…</string>
+    <string name="save_anyway">Enregistrer quand même</string>
+    <string name="discard_changes">Ignorer les modifications</string>
+    <string name="file_missing">« %1$s » a été déplacé ou supprimé. Vos modifications non enregistrées sont toujours là : enregistrez une copie pour les conserver.</string>
+    <string name="journal_failed">L’espace de stockage est plein : les modifications non enregistrées ne peuvent pas être protégées. Libérez de l’espace.</string>
+    <string name="password_changes_body">« %1$s » a été déplacé ou supprimé, mais vos modifications non enregistrées sont conservées. Saisissez son mot de passe pour les récupérer.</string>
     <string name="open_a_pdf">Ouvrir un PDF</string>
     <string name="nothing_to_read">Rien à lire pour l’instant</string>
     <string name="nothing_to_read_body_scan">Ouvrez un PDF ou numérisez un document papier. Ce que vous ouvrez reste ici, à la page où vous l’avez laissé.</string>
@@ -173,7 +186,6 @@
     <string name="page">Page %1$d</string>
     <string name="go_to_page">Aller à la page</string>
     <string name="go">Aller</string>
-    <string name="cancel">Annuler</string>
     <string name="done">Terminé</string>
     <string name="ok">OK</string>
     <string name="page_number">Numéro de page, de 1 à %1$d</string>
@@ -341,22 +353,10 @@
     </plurals>
     <string name="stamps_cant_file">Action impossible : %1$s</string>
     <string name="go_to_page_number">Aller à la page %1$d</string>
-    <string name="save">Enregistrer</string>
-    <string name="save_copy">Enregistrer une copie…</string>
     <string name="repaired_notice">Ce fichier était endommagé. %1$s l’a réparé pour l’affichage ; le fichier sur le disque n’a pas été modifié.</string>
     <string name="edited">Modifié</string>
     <string name="save_failed">Impossible d’enregistrer « %1$s »</string>
     <string name="save_failed_about">Le fichier est dans son état d’origine, et vos modifications sont toujours là (et conservées au cas où l’application se fermerait). Réessayez ou enregistrez une copie ailleurs.</string>
-    <string name="save_changes">Enregistrer les modifications apportées à « %1$s » ?</string>
-    <string name="save_changes_about">Vos modifications seront perdues si vous ne les enregistrez pas.</string>
-    <string name="dont_save">Ne pas enregistrer</string>
-    <string name="file_changed">« %1$s » a été modifié depuis vos modifications non enregistrées</string>
-    <string name="file_changed_about">Une autre app a modifié ce fichier. Vos modifications sont conservées : enregistrez-les dans une copie, remplacez le fichier par votre version ou ignorez-les.</string>
-    <string name="save_as_copy">Enregistrer une copie</string>
-    <string name="replace_file">Remplacer</string>
-    <string name="discard_edits">Ignorer les modifications</string>
-    <string name="file_missing">« %1$s » a été déplacé ou supprimé. Vos modifications sont conservées : enregistrez-les dans un nouveau fichier.</string>
-    <string name="journal_failed">Les modifications non enregistrées ne peuvent pas être protégées : l’appareil n’a plus d’espace de stockage.</string>
     <string name="discard">Ignorer</string>
     <string name="add">Ajouter</string>
     <string name="save_read_only">Il ne peut pas être modifié à cet emplacement. Enregistrez une copie pour conserver vos modifications ; elles sont conservées ici en attendant.</string>

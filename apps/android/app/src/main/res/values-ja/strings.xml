@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">キャンセル</string>
+    <string name="save">保存</string>
+    <string name="save_changes">「%1$s」への変更を保存しますか？</string>
+    <string name="save_changes_about">保存しないと変更は失われます。</string>
+    <string name="dont_save">保存しない</string>
+    <string name="file_changed">別のアプリが「%1$s」を変更しました</string>
+    <string name="file_changed_about">保存していない変更はそのまま残っています。コピーを保存すると両方のバージョンを残せます。このまま保存すると、別のアプリのバージョンがこちらのバージョンで上書きされます。</string>
+    <string name="save_copy">コピーを保存…</string>
+    <string name="save_anyway">このまま保存</string>
+    <string name="discard_changes">変更を破棄</string>
+    <string name="file_missing">「%1$s」は移動または削除されました。保存していない変更はそのまま残っています。残すにはコピーを保存してください。</string>
+    <string name="journal_failed">ストレージがいっぱいのため、保存していない変更を安全に保持できません。空き容量を増やしてください。</string>
+    <string name="password_changes_body">「%1$s」は移動または削除されましたが、保存していない変更は保持されています。変更を復元するにはパスワードを入力してください。</string>
     <string name="open_a_pdf">PDFを開く</string>
     <string name="nothing_to_read">読むものはまだありません</string>
     <string name="nothing_to_read_body_scan">PDFを開くか、紙の書類をスキャンしましょう。開いたファイルはここに残り、前回のページから読めます。</string>
@@ -151,7 +164,6 @@
     <string name="page">ページ%1$d</string>
     <string name="go_to_page">ページへ移動</string>
     <string name="go">移動</string>
-    <string name="cancel">キャンセル</string>
     <string name="done">完了</string>
     <string name="ok">OK</string>
     <string name="page_number">ページ番号（1〜%1$d）</string>
@@ -315,22 +327,10 @@
     </plurals>
     <string name="stamps_cant_file">実行できません：%1$s</string>
     <string name="go_to_page_number">ページ%1$dへ移動</string>
-    <string name="save">保存</string>
-    <string name="save_copy">コピーを保存…</string>
     <string name="repaired_notice">このファイルは破損していました。表示できるよう%1$sが修復しましたが、ディスク上のファイルは変更されていません。</string>
     <string name="edited">編集済み</string>
     <string name="save_failed">「%1$s」を保存できませんでした</string>
     <string name="save_failed_about">ファイルは元のままで、変更内容はここに残っています（アプリが終了した場合に備えて保持されます）。再試行するか、別の場所にコピーを保存してください。</string>
-    <string name="save_changes">「%1$s」への変更を保存しますか？</string>
-    <string name="save_changes_about">保存しないと変更は失われます。</string>
-    <string name="dont_save">保存しない</string>
-    <string name="file_changed">保存していない編集の後に「%1$s」が変更されました</string>
-    <string name="file_changed_about">別のアプリがこのファイルを変更しました。編集内容は保持されています。コピーとして保存するか、ファイルを自分のバージョンで置き換えるか、編集を破棄してください。</string>
-    <string name="save_as_copy">コピーとして保存</string>
-    <string name="replace_file">置き換え</string>
-    <string name="discard_edits">編集を破棄</string>
-    <string name="file_missing">「%1$s」は移動または削除されました。編集内容は保持されています。新しいファイルに保存してください。</string>
-    <string name="journal_failed">保存していない編集を安全に保持できません。デバイスのストレージがいっぱいです。</string>
     <string name="discard">破棄</string>
     <string name="add">追加</string>
     <string name="save_read_only">現在の場所では変更できません。変更を残すにはコピーを保存してください。それまで変更はここに保持されます。</string>

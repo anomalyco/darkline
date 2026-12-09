@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">إلغاء</string>
+    <string name="save">حفظ</string>
+    <string name="save_changes">هل تريد حفظ التغييرات في “⁨%1$s⁩”؟</string>
+    <string name="save_changes_about">ستفقد تغييراتك إن لم تحفظها.</string>
+    <string name="dont_save">عدم الحفظ</string>
+    <string name="file_changed">غيّر تطبيق آخر “⁨%1$s⁩”</string>
+    <string name="file_changed_about">لا تزال تغييراتك غير المحفوظة هنا. احفظ نسخة للاحتفاظ بالنسختين، أو احفظ على أي حال لتحل نسختك محل نسخة التطبيق الآخر.</string>
+    <string name="save_copy">حفظ نسخة…</string>
+    <string name="save_anyway">حفظ على أي حال</string>
+    <string name="discard_changes">تجاهل التغييرات</string>
+    <string name="file_missing">نُقل “⁨%1$s⁩” أو حُذف. لا تزال تغييراتك غير المحفوظة هنا: احفظ نسخة للاحتفاظ بها.</string>
+    <string name="journal_failed">مساحة التخزين ممتلئة، لذا لا يمكن الاحتفاظ بالتغييرات غير المحفوظة بأمان. أفرغ بعض المساحة.</string>
+    <string name="password_changes_body">نُقل “⁨%1$s⁩” أو حُذف، لكن تغييراتك غير المحفوظة باقية. أدخل كلمة السر لاستعادتها.</string>
     <string name="open_a_pdf">فتح ملف PDF</string>
     <string name="nothing_to_read">لا شيء للقراءة بعد</string>
     <string name="nothing_to_read_body_scan">يمكن فتح ملف PDF أو مسح مستند ورقي ضوئيًا. تبقى الملفات التي تُفتح هنا، عند آخر صفحة تم الوصول إليها.</string>
@@ -206,7 +219,6 @@
     <string name="page">الصفحة ⁨%1$d⁩</string>
     <string name="go_to_page">الانتقال إلى الصفحة</string>
     <string name="go">انتقال</string>
-    <string name="cancel">إلغاء</string>
     <string name="done">تم</string>
     <string name="ok">موافق</string>
     <string name="page_number">رقم الصفحة، من 1 إلى ⁨%1$d⁩</string>
@@ -380,22 +392,10 @@
     </plurals>
     <string name="stamps_cant_file">تعذر تنفيذ ذلك: ⁨%1$s⁩</string>
     <string name="go_to_page_number">الانتقال إلى الصفحة ⁨%1$d⁩</string>
-    <string name="save">حفظ</string>
-    <string name="save_copy">حفظ نسخة…</string>
     <string name="repaired_notice">هذا الملف كان تالفًا. أصلحه ⁨%1$s⁩ للعرض؛ ولم يتغير الملف على القرص.</string>
     <string name="edited">معدّل</string>
     <string name="save_failed">تعذر حفظ «⁨%1$s⁩»</string>
     <string name="save_failed_about">الملف كما كان، وتغييراتك لا تزال هنا (ويُحتفظ بها في حال إغلاق التطبيق). أعد المحاولة، أو احفظ نسخة في مكان آخر.</string>
-    <string name="save_changes">هل تريد حفظ التغييرات في “⁨%1$s⁩”؟</string>
-    <string name="save_changes_about">ستفقد تغييراتك إن لم تحفظها.</string>
-    <string name="dont_save">لا تحفظ</string>
-    <string name="file_changed">تغيّر “⁨%1$s⁩” منذ تعديلاتك غير المحفوظة</string>
-    <string name="file_changed_about">غيّر تطبيق آخر هذا الملف. تعديلاتك محفوظة هنا: احفظها كنسخة، أو استبدل الملف بنسختك، أو تجاهلها.</string>
-    <string name="save_as_copy">حفظ كنسخة</string>
-    <string name="replace_file">استبدال</string>
-    <string name="discard_edits">تجاهل التعديلات</string>
-    <string name="file_missing">نُقل “⁨%1$s⁩” أو حُذف. تعديلاتك محفوظة هنا: احفظها في ملف جديد.</string>
-    <string name="journal_failed">لا يمكن الاحتفاظ بالتعديلات غير المحفوظة بأمان: مساحة التخزين في الجهاز ممتلئة.</string>
     <string name="discard">تجاهل</string>
     <string name="add">إضافة</string>
     <string name="save_read_only">لا يمكن تغييره في مكانه. احفظ نسخة للاحتفاظ بالتغييرات، ويُحتفظ بها هنا إلى ذلك الحين.</string>

@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">Cancelar</string>
+    <string name="save">Guardar</string>
+    <string name="save_changes">¿Guardar los cambios en “%1$s”?</string>
+    <string name="save_changes_about">Los cambios se perderán si no los guardas.</string>
+    <string name="dont_save">No guardar</string>
+    <string name="file_changed">Otra aplicación ha cambiado “%1$s”</string>
+    <string name="file_changed_about">Tus cambios sin guardar siguen aquí. Guarda una copia para conservar ambas versiones o guarda de todos modos para reemplazar la versión de la otra aplicación por la tuya.</string>
+    <string name="save_copy">Guardar una copia…</string>
+    <string name="save_anyway">Guardar de todos modos</string>
+    <string name="discard_changes">Descartar cambios</string>
+    <string name="file_missing">“%1$s” se ha movido o eliminado. Tus cambios sin guardar siguen aquí: guarda una copia para conservarlos.</string>
+    <string name="journal_failed">El almacenamiento está lleno, así que los cambios sin guardar no se pueden conservar de forma segura. Libera espacio.</string>
+    <string name="password_changes_body">“%1$s” se ha movido o eliminado, pero tus cambios sin guardar se conservan. Introduce su contraseña para recuperarlos.</string>
     <string name="open_a_pdf">Abrir un PDF</string>
     <string name="nothing_to_read">Aún no hay nada que leer</string>
     <string name="nothing_to_read_body_scan">Abre un PDF o escanea un documento en papel. Lo que abras se queda aquí, en la página donde lo dejaste.</string>
@@ -173,7 +186,6 @@
     <string name="page">Página %1$d</string>
     <string name="go_to_page">Ir a página</string>
     <string name="go">Ir</string>
-    <string name="cancel">Cancelar</string>
     <string name="done">Listo</string>
     <string name="ok">OK</string>
     <string name="page_number">Número de página, de 1 a %1$d</string>
@@ -341,22 +353,10 @@
     </plurals>
     <string name="stamps_cant_file">No se puede hacer: %1$s</string>
     <string name="go_to_page_number">Ir a la página %1$d</string>
-    <string name="save">Guardar</string>
-    <string name="save_copy">Guardar una copia…</string>
     <string name="repaired_notice">Este archivo estaba dañado. %1$s lo ha reparado para mostrarlo; el archivo en el disco no ha cambiado.</string>
     <string name="edited">Editado</string>
     <string name="save_failed">No se pudo guardar “%1$s”</string>
     <string name="save_failed_about">El archivo está como estaba y tus cambios siguen aquí (y se conservan por si la aplicación se cierra). Vuelve a intentarlo o guarda una copia en otro lugar.</string>
-    <string name="save_changes">¿Guardar los cambios en “%1$s”?</string>
-    <string name="save_changes_about">Los cambios se perderán si no los guardas.</string>
-    <string name="dont_save">No guardar</string>
-    <string name="file_changed">“%1$s” ha cambiado desde tus cambios sin guardar</string>
-    <string name="file_changed_about">Otra aplicación ha cambiado este archivo. Tus cambios se conservan: guárdalos como copia, reemplaza el archivo por tu versión o descártalos.</string>
-    <string name="save_as_copy">Guardar como copia</string>
-    <string name="replace_file">Reemplazar</string>
-    <string name="discard_edits">Descartar cambios</string>
-    <string name="file_missing">“%1$s” se ha movido o eliminado. Tus cambios se conservan: guárdalos en un archivo nuevo.</string>
-    <string name="journal_failed">Los cambios sin guardar no se pueden conservar de forma segura: el dispositivo no tiene espacio.</string>
     <string name="discard">Descartar</string>
     <string name="add">Añadir</string>
     <string name="save_read_only">No se puede modificar donde está. Guarda una copia para conservar tus cambios; mientras tanto, se mantienen aquí.</string>

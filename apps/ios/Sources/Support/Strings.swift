@@ -1,5 +1,5 @@
-// The mobile apps' words, from crates/i18n/locales (en.ftl's mobile-* messages and their
-// translations), made by scripts/mobile-strings.sh with Localizable.xcstrings; don't edit.
+// The mobile apps' words, from crates/i18n/locales (en.ftl's mobile-* and shared messages and
+// their translations), made by scripts/mobile-strings.sh with Localizable.xcstrings; don't edit.
 
 import Foundation
 
@@ -11,6 +11,40 @@ enum Strings {
     /// Android write them; Apple's data still gives Arabic Arabic-Indic digits).
     static let locale = Locale(identifier: (Bundle.main.preferredLocalizations.first ?? "en") + "@numbers=" + (Locale.Components(locale: .current).numberingSystem?.identifier ?? "latn"))
 
+    /// All apps, a dialog's button that closes it doing nothing.
+    static var cancel: String { NSLocalizedString("cancel", comment: "") }
+    /// All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes.
+    static var save: String { NSLocalizedString("save", comment: "") }
+    /// All apps, the question when closing a document with unsaved changes (the phones: Back); $name is its title.
+    static func saveChanges(_ name: String) -> String {
+        String(format: NSLocalizedString("save-changes", comment: ""), locale: locale, name)
+    }
+    /// All apps, under that question.
+    static var saveChangesAbout: String { NSLocalizedString("save-changes-about", comment: "") }
+    /// All apps, that question's button (the danger colour): closes without saving.
+    static var dontSave: String { NSLocalizedString("dont-save", comment: "") }
+    /// All apps, the title of the dialog when the document's file changed (another app, a sync) since the unsaved changes on it; $name is its file name.
+    static func fileChanged(_ name: String) -> String {
+        String(format: NSLocalizedString("file-changed", comment: ""), locale: locale, name)
+    }
+    /// All apps, under that title; “save a copy” and “save anyway” are its buttons.
+    static var fileChangedAbout: String { NSLocalizedString("file-changed-about", comment: "") }
+    /// All apps, a button that saves the document with its changes to a new file, chosen in the system's picker; the file stays as it is (that dialog, the moved-file notice, a failed save).
+    static var saveCopy: String { NSLocalizedString("save-copy", comment: "") }
+    /// All apps, the changed file's dialog's button: writes the version with the unsaved changes over the changed file.
+    static var saveAnyway: String { NSLocalizedString("save-anyway", comment: "") }
+    /// All apps, the changed file's dialog's button (the danger colour): drops the unsaved changes and shows the file as it is now.
+    static var discardChanges: String { NSLocalizedString("discard-changes", comment: "") }
+    /// Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved changes (they're shown, kept with their journal); its button is Save a copy…; $name is its file name.
+    static func fileMissing(_ name: String) -> String {
+        String(format: NSLocalizedString("file-missing", comment: ""), locale: locale, name)
+    }
+    /// Both apps, the warning under the bar while unsaved changes can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works.
+    static var journalFailed: String { NSLocalizedString("journal-failed", comment: "") }
+    /// Both apps, the password prompt's text under its title when the document's file is gone and it's the unsaved changes, sealed with its password, that it opens; $name is its file name.
+    static func passwordChangesBody(_ name: String) -> String {
+        String(format: NSLocalizedString("password-changes-body", comment: ""), locale: locale, name)
+    }
     /// Both apps, Home's button that opens the system's file picker (iOS's + button too).
     static var openAPdf: String { NSLocalizedString("mobile-open-a-pdf", comment: "") }
     /// Both apps, Home with no documents yet: its title.
@@ -325,8 +359,6 @@ enum Strings {
     static var goToPage: String { NSLocalizedString("mobile-go-to-page", comment: "") }
     /// Both apps, that dialog's button.
     static var go: String { NSLocalizedString("mobile-go", comment: "") }
-    /// Both apps, a dialog's button that closes it doing nothing.
-    static var cancel: String { NSLocalizedString("mobile-cancel", comment: "") }
     /// Both apps, a sheet's button that closes it; on Android also a note's or text box's dialog's button that keeps its words, and the selected annotation's bar's close button.
     static var done: String { NSLocalizedString("mobile-done", comment: "") }
     /// Both apps, the button that dismisses an alert.
@@ -739,10 +771,6 @@ enum Strings {
     static func goToPageNumber(_ page: Int) -> String {
         String(format: NSLocalizedString("mobile-go-to-page-number", comment: ""), locale: locale, page)
     }
-    /// Both apps, the reader's More menu (iOS: also ⌘S): saves the changes into the file; also the button of the question on closing a document with unsaved changes.
-    static var save: String { NSLocalizedString("mobile-save", comment: "") }
-    /// Both apps, the alert's button that saves the document with its changes somewhere else, chosen in Files.
-    static var saveCopy: String { NSLocalizedString("mobile-save-copy", comment: "") }
     /// Both apps, the notice when a damaged file was read repaired (Android: under the reader's bar; iOS: over the pages, with Save a copy…), the desktop's words; $app is the app's name.
     static func repairedNotice(_ app: String) -> String {
         String(format: NSLocalizedString("mobile-repaired-notice", comment: ""), locale: locale, app)
@@ -755,32 +783,6 @@ enum Strings {
     }
     /// Both apps, under that title when the file couldn't be written.
     static var saveFailedAbout: String { NSLocalizedString("mobile-save-failed-about", comment: "") }
-    /// Both apps, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its name.
-    static func saveChanges(_ name: String) -> String {
-        String(format: NSLocalizedString("mobile-save-changes", comment: ""), locale: locale, name)
-    }
-    /// Both apps, under that question.
-    static var saveChangesAbout: String { NSLocalizedString("mobile-save-changes-about", comment: "") }
-    /// Both apps, that question's button: closes without saving.
-    static var dontSave: String { NSLocalizedString("mobile-dont-save", comment: "") }
-    /// Both apps, the title of the prompt when the document's file changed (another app, a sync) since the unsaved edits on it; $name is its file name.
-    static func fileChanged(_ name: String) -> String {
-        String(format: NSLocalizedString("mobile-file-changed", comment: ""), locale: locale, name)
-    }
-    /// Both apps, under that title.
-    static var fileChangedAbout: String { NSLocalizedString("mobile-file-changed-about", comment: "") }
-    /// Both apps, that prompt's button: saves the edits to a new file, chosen in the system's picker (Save As); the changed file stays as it is.
-    static var saveAsCopy: String { NSLocalizedString("mobile-save-as-copy", comment: "") }
-    /// Both apps, that prompt's button: writes the version with the edits over the changed file.
-    static var replaceFile: String { NSLocalizedString("mobile-replace-file", comment: "") }
-    /// Both apps, that prompt's button: drops the edits and shows the file as it is now.
-    static var discardEdits: String { NSLocalizedString("mobile-discard-edits", comment: "") }
-    /// Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved edits (they're shown, kept with their journal); $name is its file name.
-    static func fileMissing(_ name: String) -> String {
-        String(format: NSLocalizedString("mobile-file-missing", comment: ""), locale: locale, name)
-    }
-    /// Both apps, the warning under the bar while unsaved edits can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works.
-    static var journalFailed: String { NSLocalizedString("mobile-journal-failed", comment: "") }
     /// Android, a scan draft's menu on Home: throws the draft away.
     static var discard: String { NSLocalizedString("mobile-discard", comment: "") }
     /// iOS, the menu over selected text: strikes it through.

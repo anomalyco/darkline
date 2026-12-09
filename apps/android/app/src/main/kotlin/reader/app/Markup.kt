@@ -331,8 +331,8 @@ internal fun SaveChanges(name: String, onAnswer: (Boolean?) -> Unit) {
 
 /**
  * The file changed (another app, a sync) since the unsaved edits on it: they're never applied to it
- * or dropped unasked. Save as Copy, Replace (the edits' version over it), Discard Edits, or Cancel
- * (dismissing it too: they stay journaled). Stacked, as there are more than two.
+ * or dropped unasked. Save a copy…, Save anyway (the edits' version over it), Discard changes, or
+ * Cancel (dismissing it too: they stay journaled). Stacked, as there are more than two.
  */
 @Composable
 internal fun FileChanged(name: String, onAnswer: (ReaderModel.FitAnswer) -> Unit) {
@@ -344,9 +344,9 @@ internal fun FileChanged(name: String, onAnswer: (ReaderModel.FitAnswer) -> Unit
         text = { Text(stringResource(R.string.file_changed_about), color = t.textMuted) },
         confirmButton = {
             Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Copy) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_as_copy)) }
-                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Replace) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.replace_file)) }
-                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Discard) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard_edits), color = t.danger) }
+                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Copy) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) }
+                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Replace) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_anyway)) }
+                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Discard) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard_changes), color = t.danger) }
                 TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Cancel) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
             }
         },

@@ -2568,7 +2568,7 @@ private fun PasswordPrompt(s: ReaderModel.State.Password, overPages: Boolean = f
         },
         text = {
             Column {
-                Text(stringResource(R.string.password_body), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
+                Text(if (s.changes) stringResource(R.string.password_changes_body, s.name) else stringResource(R.string.password_body), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
                     value = text,

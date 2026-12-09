@@ -1,6 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <!-- All apps, a dialog's button that closes it doing nothing. -->
+    <string name="cancel">Cancel</string>
+    <!-- All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes. -->
+    <string name="save">Save</string>
+    <!-- All apps, the question when closing a document with unsaved changes (the phones: Back); $name is its title. -->
+    <string name="save_changes">Save changes to “%1$s”?</string>
+    <!-- All apps, under that question. -->
+    <string name="save_changes_about">Your changes are lost if you don’t save them.</string>
+    <!-- All apps, that question's button (the danger colour): closes without saving. -->
+    <string name="dont_save">Don’t save</string>
+    <!-- All apps, the title of the dialog when the document's file changed (another app, a sync) since the unsaved changes on it; $name is its file name. -->
+    <string name="file_changed">Another app changed “%1$s”</string>
+    <!-- All apps, under that title; “save a copy” and “save anyway” are its buttons. -->
+    <string name="file_changed_about">Your unsaved changes are still here. Save a copy to keep both versions, or save anyway to replace the other app’s version with yours.</string>
+    <!-- All apps, a button that saves the document with its changes to a new file, chosen in the system's picker; the file stays as it is (that dialog, the moved-file notice, a failed save). -->
+    <string name="save_copy">Save a copy…</string>
+    <!-- All apps, the changed file's dialog's button: writes the version with the unsaved changes over the changed file. -->
+    <string name="save_anyway">Save anyway</string>
+    <!-- All apps, the changed file's dialog's button (the danger colour): drops the unsaved changes and shows the file as it is now. -->
+    <string name="discard_changes">Discard changes</string>
+    <!-- Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved changes (they're shown, kept with their journal); its button is Save a copy…; $name is its file name. -->
+    <string name="file_missing">“%1$s” was moved or deleted. Your unsaved changes are still here: save a copy to keep them.</string>
+    <!-- Both apps, the warning under the bar while unsaved changes can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works. -->
+    <string name="journal_failed">Storage is full, so unsaved changes can’t be kept safe. Free up some space.</string>
+    <!-- Both apps, the password prompt's text under its title when the document's file is gone and it's the unsaved changes, sealed with its password, that it opens; $name is its file name. -->
+    <string name="password_changes_body">“%1$s” was moved or deleted, but your unsaved changes are kept. Enter its password to get them back.</string>
     <!-- Both apps, Home's button that opens the system's file picker (iOS's + button too). -->
     <string name="open_a_pdf">Open a PDF</string>
     <!-- Both apps, Home with no documents yet: its title. -->
@@ -290,8 +316,6 @@
     <string name="go_to_page">Go to page</string>
     <!-- Both apps, that dialog's button. -->
     <string name="go">Go</string>
-    <!-- Both apps, a dialog's button that closes it doing nothing. -->
-    <string name="cancel">Cancel</string>
     <!-- Both apps, a sheet's button that closes it; on Android also a note's or text box's dialog's button that keeps its words, and the selected annotation's bar's close button. -->
     <string name="done">Done</string>
     <!-- Both apps, the button that dismisses an alert. -->
@@ -616,10 +640,6 @@
     <string name="stamps_cant_file">Can’t do that: %1$s</string>
     <!-- Both apps, a command in the reader's search when a page number is typed, and an outline entry's long-press menu: goes to that page; $page is its number. -->
     <string name="go_to_page_number">Go to page %1$d</string>
-    <!-- Both apps, the reader's More menu (iOS: also ⌘S): saves the changes into the file; also the button of the question on closing a document with unsaved changes. -->
-    <string name="save">Save</string>
-    <!-- Both apps, the alert's button that saves the document with its changes somewhere else, chosen in Files. -->
-    <string name="save_copy">Save a copy…</string>
     <!-- Both apps, the notice when a damaged file was read repaired (Android: under the reader's bar; iOS: over the pages, with Save a copy…), the desktop's words; $app is the app's name. -->
     <string name="repaired_notice">This file was damaged. %1$s repaired it for viewing; the file on disk is unchanged.</string>
     <!-- Both apps, the dot after a document's name while it has unsaved changes (screen reader; one word). -->
@@ -628,26 +648,6 @@
     <string name="save_failed">Couldn’t save “%1$s”</string>
     <!-- Both apps, under that title when the file couldn't be written. -->
     <string name="save_failed_about">The file is as it was, and your changes are still here (and kept in case the app closes). Try again, or save a copy somewhere else.</string>
-    <!-- Both apps, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its name. -->
-    <string name="save_changes">Save changes to “%1$s”?</string>
-    <!-- Both apps, under that question. -->
-    <string name="save_changes_about">Your changes are lost if you don’t save them.</string>
-    <!-- Both apps, that question's button: closes without saving. -->
-    <string name="dont_save">Don’t save</string>
-    <!-- Both apps, the title of the prompt when the document's file changed (another app, a sync) since the unsaved edits on it; $name is its file name. -->
-    <string name="file_changed">“%1$s” changed since your unsaved edits</string>
-    <!-- Both apps, under that title. -->
-    <string name="file_changed_about">Another app changed this file. Your edits are kept: save them as a copy, replace the file with your version, or discard them.</string>
-    <!-- Both apps, that prompt's button: saves the edits to a new file, chosen in the system's picker (Save As); the changed file stays as it is. -->
-    <string name="save_as_copy">Save as Copy</string>
-    <!-- Both apps, that prompt's button: writes the version with the edits over the changed file. -->
-    <string name="replace_file">Replace</string>
-    <!-- Both apps, that prompt's button: drops the edits and shows the file as it is now. -->
-    <string name="discard_edits">Discard Edits</string>
-    <!-- Both apps, the notice over the pages when the document's file was moved or deleted while it had unsaved edits (they're shown, kept with their journal); $name is its file name. -->
-    <string name="file_missing">“%1$s” was moved or deleted. Your edits are kept: save them to a new file.</string>
-    <!-- Both apps, the warning under the bar while unsaved edits can't be written to the app's journal (the device's storage is full, or its folder can't be written); it goes once a write works. -->
-    <string name="journal_failed">Unsaved edits can’t be kept safe: the device is out of storage.</string>
     <!-- Android, a scan draft's menu on Home: throws the draft away. -->
     <string name="discard">Discard</string>
     <!-- Both apps, the reader's Add (iOS's bar, Android's dock), its menu of what can be put on a page; on iOS also the button that puts a note or text box on the page once its text is typed. -->

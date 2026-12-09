@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">İptal</string>
+    <string name="save">Kaydet</string>
+    <string name="save_changes">“%1$s” içindeki değişiklikler kaydedilsin mi?</string>
+    <string name="save_changes_about">Kaydetmezseniz değişiklikleriniz kaybolur.</string>
+    <string name="dont_save">Kaydetme</string>
+    <string name="file_changed">Başka bir uygulama “%1$s” dosyasını değiştirdi</string>
+    <string name="file_changed_about">Kaydedilmemiş değişiklikleriniz hâlâ burada. İki sürümü de saklamak için bir kopyasını kaydedin veya diğer uygulamanın sürümünün üzerine kendi sürümünüzü yazmak için yine de kaydedin.</string>
+    <string name="save_copy">Kopyasını kaydet…</string>
+    <string name="save_anyway">Yine de kaydet</string>
+    <string name="discard_changes">Değişiklikleri at</string>
+    <string name="file_missing">“%1$s” taşındı veya silindi. Kaydedilmemiş değişiklikleriniz hâlâ burada: saklamak için bir kopyasını kaydedin.</string>
+    <string name="journal_failed">Depolama alanı dolu, bu yüzden kaydedilmemiş değişiklikler güvende tutulamıyor. Biraz yer açın.</string>
+    <string name="password_changes_body">“%1$s” taşındı veya silindi, ancak kaydedilmemiş değişiklikleriniz saklanıyor. Bunları geri yüklemek için dosyanın parolasını girin.</string>
     <string name="open_a_pdf">PDF aç</string>
     <string name="nothing_to_read">Henüz okunacak bir şey yok</string>
     <string name="nothing_to_read_body_scan">Bir PDF açın veya kâğıt bir belgeyi tarayın. Açtığınız belgeler, bıraktığınız sayfada burada kalır.</string>
@@ -162,7 +175,6 @@
     <string name="page">Sayfa %1$d</string>
     <string name="go_to_page">Sayfaya git</string>
     <string name="go">Git</string>
-    <string name="cancel">İptal</string>
     <string name="done">Bitti</string>
     <string name="ok">Tamam</string>
     <string name="page_number">Sayfa numarası, 1 ile %1$d arası</string>
@@ -328,22 +340,10 @@
     </plurals>
     <string name="stamps_cant_file">Bu işlem yapılamıyor: %1$s</string>
     <string name="go_to_page_number">%1$d. sayfaya git</string>
-    <string name="save">Kaydet</string>
-    <string name="save_copy">Kopyasını kaydet…</string>
     <string name="repaired_notice">Bu dosya hasarlıydı. %1$s dosyayı görüntüleme için onardı; diskteki dosya değişmedi.</string>
     <string name="edited">Düzenlendi</string>
     <string name="save_failed">“%1$s” kaydedilemedi</string>
     <string name="save_failed_about">Dosya olduğu gibi duruyor ve değişiklikleriniz hâlâ burada (uygulama kapanırsa diye saklanıyor). Yeniden deneyin veya kopyasını başka bir yere kaydedin.</string>
-    <string name="save_changes">“%1$s” içindeki değişiklikler kaydedilsin mi?</string>
-    <string name="save_changes_about">Kaydetmezseniz değişiklikleriniz kaybolur.</string>
-    <string name="dont_save">Kaydetme</string>
-    <string name="file_changed">“%1$s”, kaydedilmemiş düzenlemelerinizden sonra değişti</string>
-    <string name="file_changed_about">Başka bir uygulama bu dosyayı değiştirdi. Düzenlemeleriniz saklanıyor: kopya olarak kaydedin, dosyayı kendi sürümünüzle değiştirin veya düzenlemeleri atın.</string>
-    <string name="save_as_copy">Kopya Olarak Kaydet</string>
-    <string name="replace_file">Değiştir</string>
-    <string name="discard_edits">Düzenlemeleri At</string>
-    <string name="file_missing">“%1$s” taşındı veya silindi. Düzenlemeleriniz saklanıyor: yeni bir dosyaya kaydedin.</string>
-    <string name="journal_failed">Kaydedilmemiş düzenlemeler güvende tutulamıyor: cihazın depolama alanı dolu.</string>
     <string name="discard">At</string>
     <string name="add">Ekle</string>
     <string name="save_read_only">Bulunduğu yerde değiştirilemiyor. Değişikliklerinizi korumak için bir kopyasını kaydedin; o zamana kadar değişiklikler burada saklanır.</string>

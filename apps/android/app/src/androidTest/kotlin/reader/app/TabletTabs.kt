@@ -279,11 +279,11 @@ class TabletTabs {
         assertTrue(b.delete())
         open(c)
         waitFor { strip().tabs.size == 3 }
-        // A shows as it was left and asks; Replace writes the edits over the other app's file.
+        // A shows as it was left and asks; Save anyway writes the edits over the other app's file.
         tabNodes()[0].performClick()
         waitFor { active()?.uri == a.uri && active()?.fileChanged?.value == true }
         assertTrue(active()!!.edits.value!!.unsaved)
-        compose.onNode(hasText(context.getString(R.string.replace_file))).performClick()
+        compose.onNode(hasText(context.getString(R.string.save_anyway))).performClick()
         waitFor { active()?.edits?.value?.unsaved == false }
         assertFalse(other.contentEquals(a.readBytes()))
         // B's file is gone: its tab stays, open from its journal with the edits, and Save asks for a new file.

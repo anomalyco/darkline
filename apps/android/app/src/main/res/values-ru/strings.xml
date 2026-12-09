@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">Отмена</string>
+    <string name="save">Сохранить</string>
+    <string name="save_changes">Сохранить изменения в «%1$s»?</string>
+    <string name="save_changes_about">Если не сохранить изменения, они будут потеряны.</string>
+    <string name="dont_save">Не сохранять</string>
+    <string name="file_changed">Другое приложение изменило «%1$s»</string>
+    <string name="file_changed_about">Ваши несохранённые изменения на месте. Сохраните копию, чтобы оставить обе версии, или всё равно сохраните, чтобы заменить версию другого приложения своей.</string>
+    <string name="save_copy">Сохранить копию…</string>
+    <string name="save_anyway">Всё равно сохранить</string>
+    <string name="discard_changes">Не сохранять изменения</string>
+    <string name="file_missing">«%1$s» перемещён или удалён. Ваши несохранённые изменения на месте: сохраните копию, чтобы не потерять их.</string>
+    <string name="journal_failed">Хранилище заполнено, поэтому несохранённые изменения не защищены от потери. Освободите место.</string>
+    <string name="password_changes_body">«%1$s» перемещён или удалён, но ваши несохранённые изменения на месте. Введите пароль, чтобы вернуть их.</string>
     <string name="open_a_pdf">Открыть PDF</string>
     <string name="nothing_to_read">Читать пока нечего</string>
     <string name="nothing_to_read_body_scan">Откройте PDF или отсканируйте бумажный документ. Открытые файлы останутся здесь — на той странице, где вы остановились.</string>
@@ -184,7 +197,6 @@
     <string name="page">Страница %1$d</string>
     <string name="go_to_page">Перейти к странице</string>
     <string name="go">Перейти</string>
-    <string name="cancel">Отмена</string>
     <string name="done">Готово</string>
     <string name="ok">OK</string>
     <string name="page_number">Номер страницы, от 1 до %1$d</string>
@@ -354,22 +366,10 @@
     </plurals>
     <string name="stamps_cant_file">Не удалось выполнить действие: %1$s</string>
     <string name="go_to_page_number">Перейти к странице %1$d</string>
-    <string name="save">Сохранить</string>
-    <string name="save_copy">Сохранить копию…</string>
     <string name="repaired_notice">Этот файл был повреждён. Для просмотра он восстановлен в %1$s; файл на диске не изменён.</string>
     <string name="edited">Изменён</string>
     <string name="save_failed">Не удалось сохранить «%1$s»</string>
     <string name="save_failed_about">Файл остался как был, а ваши изменения не потеряны (они не пропадут, даже если приложение закроется). Попробуйте ещё раз или сохраните копию в другом месте.</string>
-    <string name="save_changes">Сохранить изменения в «%1$s»?</string>
-    <string name="save_changes_about">Если не сохранить изменения, они будут потеряны.</string>
-    <string name="dont_save">Не сохранять</string>
-    <string name="file_changed">«%1$s» изменён после ваших несохранённых правок</string>
-    <string name="file_changed_about">Другое приложение изменило этот файл. Ваши правки сохранены здесь: сохраните их как копию, замените файл своей версией или отмените их.</string>
-    <string name="save_as_copy">Сохранить как копию</string>
-    <string name="replace_file">Заменить</string>
-    <string name="discard_edits">Отменить правки</string>
-    <string name="file_missing">«%1$s» перемещён или удалён. Ваши правки сохранены здесь: сохраните их в новый файл.</string>
-    <string name="journal_failed">Несохранённые правки нельзя надёжно сохранить: на устройстве закончилось место.</string>
     <string name="discard">Отменить</string>
     <string name="add">Добавить</string>
     <string name="save_read_only">Файл нельзя изменить там, где он хранится. Сохраните копию, чтобы не потерять изменения, — до тех пор они хранятся здесь.</string>

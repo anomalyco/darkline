@@ -96,7 +96,7 @@ Cancel	取消		—
 Done	完成		—
 Apply	套用		—
 OK	好	確定	Apple 按鈕用好；Microsoft 確定。
-Don't Save	不要儲存	不儲存	Apple 不要儲存；Microsoft 不儲存。
+Don't Save	不儲存		現行 macOS AppKit 與 Microsoft 皆用「不儲存」。
 Restore	回復	還原	Apple 回復；Microsoft 還原；與 Undo 區分。
 Discard	捨棄		—
 Debug logs	除錯記錄	偵錯記錄	Apple 除錯；Microsoft 偵錯。

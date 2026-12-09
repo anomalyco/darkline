@@ -92,13 +92,13 @@ Emoji & Symbols	Emoji ve Semboller	—	macOS Düzen menüsü, Control+Command+Sp
 Learn Spelling	Yazımı Öğren	Sözlüğe Ekle	Apple "Yazımı Öğren"; Word "Sözlüğe Ekle".
 Open Link	Bağlantıyı Aç		
 Copy Link	Bağlantıyı Kopyala		Edge cümle düzeninde "Bağlantıyı kopyala".
-Cancel	Vazgeç	İptal	Klasik ayrım: macOS düğmeleri "Vazgeç", Windows "İptal".
+Cancel	Vazgeç	İptal	Darkline: İptal her yerde; Apple'ın Vazgeç'i "Değişikliklerden Vazgeç" ile karışır.
 Done	Bitti		Apple "Bitti" (Done) ile "Tamam" (OK) ayrımını korur; Windows bazı iletişim kutularında "Tamam" kullanır.
 Apply	Uygula		"Tamam" değil.
 OK	Tamam		Her iki sağlayıcıda "Tamam".
 Don't Save	Kaydetme		Kaydetme uyarısında "Kaydet"/"Kaydetme"/"Vazgeç" üçlüsü.
 Restore	Geri Yükle		Finder çöp kutusu ve Windows "Geri Yükle".
-Discard	At	Vazgeç	Apple "Değişiklikleri At"; Microsoft bazı iletişim kutularında "Vazgeç".
+Discard	At	Vazgeç	Darkline: Discard changes = "Değişiklikleri at"; Microsoft bazı iletişim kutularında "Vazgeç".
 Debug logs	Hata ayıklama günlükleri		"Debug" çevrilir, "log" için "günlük".
 Log file	Günlük dosyası		Teknik metinde "log dosyası" da kabul edilir; resmî terim "günlük dosyası".
 Language	Dil		

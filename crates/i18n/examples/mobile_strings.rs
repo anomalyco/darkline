@@ -1,5 +1,6 @@
-//! The mobile apps' words from the Fluent files: en.ftl's `mobile-*` messages and their
-//! translations, as Android string resources (`values-<lang>/strings.xml` with `<plurals>`, and
+//! The mobile apps' words from the Fluent files: en.ftl's `mobile-*` messages and those every
+//! app shares (their comment starts "All apps", or "Both apps" for one the desktop doesn't show
+//! yet), and their translations, as Android string resources (`values-<lang>/strings.xml` with `<plurals>`, and
 //! `locales_config.xml` for the per-app language) and an iOS string catalog
 //! (`Localizable.xcstrings`, plurals as substitutions) with typed accessors (`Strings.swift`, as
 //! the desktop's `t::`). A message a translation lacks, or whose variables don't match the English,
@@ -7,7 +8,8 @@
 //!
 //! `scripts/mobile-strings.sh` runs this and stamps the result; `scripts/guardrails.sh` checks the
 //! stamp. Android's resource names are the ids without `mobile-` (`open_file`); Swift's, camel
-//! case (`Strings.openFile`, `Strings.pageOf(page, count)`).
+//! case (`Strings.openFile`, `Strings.pageOf(page, count)`). A shared message keeps them: `save-copy`
+//! is `save_copy` and `Strings.saveCopy`, as `mobile-save-copy` would be.
 
 use fluent_syntax::ast::{Entry, Expression, InlineExpression, Pattern, PatternElement, VariantKey};
 use std::collections::BTreeMap;
@@ -51,7 +53,8 @@ enum Piece {
 /// A language's tag, Android qualifier, right-to-left, plural categories and texts.
 type Lang = (&'static str, &'static str, bool, &'static [&'static str], BTreeMap<String, Text>);
 
-/// Which app shows a message: its comment says (`Android, …`, `iOS, …` or `Both apps, …`).
+/// Which app shows a message: its comment says (`Android, …`, `iOS, …`, `Both apps, …`, or `All apps, …`
+/// for one the desktop shows too).
 #[derive(Clone, Copy, PartialEq)]
 enum Platform {
     Android,
@@ -79,22 +82,22 @@ fn main() {
     let mut messages = Vec::new();
     let mut english = BTreeMap::new();
     for e in &en.body {
-        if let Entry::Message(m) = e
-            && m.id.name.starts_with("mobile-")
-        {
-            let p = m.value.as_ref().expect("a value");
-            let (mut vars, mut selector) = (Vec::new(), None);
-            walk(p, &mut vars, &mut selector);
+        if let Entry::Message(m) = e {
             let comment = m.comment.as_ref().map(|c| c.content.join(" ")).unwrap_or_default();
-            let platform = if comment.starts_with("Both apps") {
+            let platform = if comment.starts_with("Both apps") || comment.starts_with("All apps") {
                 Platform::Both
             } else if comment.starts_with("Android") {
                 Platform::Android
             } else if comment.starts_with("iOS") {
                 Platform::Ios
-            } else {
+            } else if m.id.name.starts_with("mobile-") {
                 panic!("en.ftl: {}: its comment must start with the app that shows it (Android, iOS or Both apps)", m.id.name)
+            } else {
+                continue;
             };
+            let p = m.value.as_ref().expect("a value");
+            let (mut vars, mut selector) = (Vec::new(), None);
+            walk(p, &mut vars, &mut selector);
             english.insert(m.id.name.to_string(), text(p, &selector));
             messages.push(Message { platform, id: m.id.name.to_string(), comment, vars, selector });
         }
@@ -148,7 +151,7 @@ fn main() {
     // Android.
     let res = root.join("apps/android/app/src/main/res");
     for (tag, qualifier, rtl, cats, texts) in &all {
-        let mut x = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->\n<resources>\n");
+        let mut x = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->\n<resources>\n");
         // Android's own and both apps' (iOS's would be unused resources).
         for m in messages.iter().filter(|m| m.platform != Platform::Ios) {
             let name = m.id.trim_start_matches("mobile-").replace('-', "_");
@@ -240,7 +243,7 @@ fn main() {
     out.push('\n');
     write(&ios_dir.join("InfoPlist.xcstrings"), &out);
 
-    let mut sw = String::from("// The mobile apps' words, from crates/i18n/locales (en.ftl's mobile-* messages and their\n// translations), made by scripts/mobile-strings.sh with Localizable.xcstrings; don't edit.\n\nimport Foundation\n\nenum Strings {\n    /// The language the app shows (its per-app setting, else the system's): plurals and numbers\n    /// follow it, not the region's locale. Its digits: the numbering system the person chose\n    /// (Language & Region ▸ Numbers, the current locale's own numbers keyword), else CLDR's default\n    /// for each of the apps' languages, Latin (Arabic's too, since CLDR 46, as the desktop and\n    /// Android write them; Apple's data still gives Arabic Arabic-Indic digits).\n    static let locale = Locale(identifier: (Bundle.main.preferredLocalizations.first ?? \"en\") + \"@numbers=\" + (Locale.Components(locale: .current).numberingSystem?.identifier ?? \"latn\"))\n\n");
+    let mut sw = String::from("// The mobile apps' words, from crates/i18n/locales (en.ftl's mobile-* and shared messages and\n// their translations), made by scripts/mobile-strings.sh with Localizable.xcstrings; don't edit.\n\nimport Foundation\n\nenum Strings {\n    /// The language the app shows (its per-app setting, else the system's): plurals and numbers\n    /// follow it, not the region's locale. Its digits: the numbering system the person chose\n    /// (Language & Region ▸ Numbers, the current locale's own numbers keyword), else CLDR's default\n    /// for each of the apps' languages, Latin (Arabic's too, since CLDR 46, as the desktop and\n    /// Android write them; Apple's data still gives Arabic Arabic-Indic digits).\n    static let locale = Locale(identifier: (Bundle.main.preferredLocalizations.first ?? \"en\") + \"@numbers=\" + (Locale.Components(locale: .current).numberingSystem?.identifier ?? \"latn\"))\n\n");
     for m in &messages {
         let name = camel(m.id.trim_start_matches("mobile-"));
         if !m.comment.is_empty() {

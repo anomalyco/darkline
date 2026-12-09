@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* messages); don't edit. -->
+<!-- Made by scripts/mobile-strings.sh from crates/i18n/locales (en.ftl's mobile-* and shared messages); don't edit. -->
 <resources>
+    <string name="cancel">Abbrechen</string>
+    <string name="save">Speichern</string>
+    <string name="save_changes">Änderungen an „%1$s“ speichern?</string>
+    <string name="save_changes_about">Ohne Speichern gehen die Änderungen verloren.</string>
+    <string name="dont_save">Nicht speichern</string>
+    <string name="file_changed">Eine andere App hat „%1$s“ geändert</string>
+    <string name="file_changed_about">Die nicht gespeicherten Änderungen sind noch vorhanden. Eine Kopie speichern, um beide Versionen zu behalten, oder trotzdem speichern, um die Version der anderen App zu überschreiben.</string>
+    <string name="save_copy">Kopie speichern …</string>
+    <string name="save_anyway">Trotzdem speichern</string>
+    <string name="discard_changes">Änderungen verwerfen</string>
+    <string name="file_missing">„%1$s“ wurde verschoben oder gelöscht. Die nicht gespeicherten Änderungen sind noch vorhanden: zum Behalten eine Kopie speichern.</string>
+    <string name="journal_failed">Der Gerätespeicher ist voll, daher können nicht gespeicherte Änderungen nicht geschützt werden. Speicherplatz freigeben.</string>
+    <string name="password_changes_body">„%1$s“ wurde verschoben oder gelöscht, die nicht gespeicherten Änderungen bleiben aber erhalten. Zum Wiederherstellen das Passwort eingeben.</string>
     <string name="open_a_pdf">PDF öffnen</string>
     <string name="nothing_to_read">Noch nichts zu lesen</string>
     <string name="nothing_to_read_body_scan">PDF öffnen oder ein Papierdokument scannen. Geöffnete Dateien bleiben hier, an der zuletzt gelesenen Seite.</string>
@@ -162,7 +175,6 @@
     <string name="page">Seite %1$d</string>
     <string name="go_to_page">Gehe zu Seite</string>
     <string name="go">Los</string>
-    <string name="cancel">Abbrechen</string>
     <string name="done">Fertig</string>
     <string name="ok">OK</string>
     <string name="page_number">Seitenzahl, 1 bis %1$d</string>
@@ -328,22 +340,10 @@
     </plurals>
     <string name="stamps_cant_file">Nicht möglich: %1$s</string>
     <string name="go_to_page_number">Gehe zu Seite %1$d</string>
-    <string name="save">Speichern</string>
-    <string name="save_copy">Kopie speichern …</string>
     <string name="repaired_notice">Diese Datei war beschädigt. %1$s hat sie für die Anzeige repariert; die Datei auf dem Datenträger ist unverändert.</string>
     <string name="edited">Bearbeitet</string>
     <string name="save_failed">„%1$s“ konnte nicht gespeichert werden</string>
     <string name="save_failed_about">Die Datei ist unverändert, und die Änderungen sind weiterhin vorhanden (und bleiben erhalten, falls die App beendet wird). Erneut versuchen oder eine Kopie an einem anderen Ort speichern.</string>
-    <string name="save_changes">Änderungen an „%1$s“ speichern?</string>
-    <string name="save_changes_about">Ohne Speichern gehen die Änderungen verloren.</string>
-    <string name="dont_save">Nicht speichern</string>
-    <string name="file_changed">„%1$s“ wurde seit Ihren nicht gespeicherten Änderungen geändert</string>
-    <string name="file_changed_about">Eine andere App hat diese Datei geändert. Ihre Änderungen bleiben erhalten: Speichern Sie sie als Kopie, ersetzen Sie die Datei durch Ihre Version oder verwerfen Sie sie.</string>
-    <string name="save_as_copy">Als Kopie speichern</string>
-    <string name="replace_file">Ersetzen</string>
-    <string name="discard_edits">Änderungen verwerfen</string>
-    <string name="file_missing">„%1$s“ wurde verschoben oder gelöscht. Ihre Änderungen bleiben erhalten: Speichern Sie sie in einer neuen Datei.</string>
-    <string name="journal_failed">Nicht gespeicherte Änderungen können nicht geschützt werden: Der Gerätespeicher ist voll.</string>
     <string name="discard">Verwerfen</string>
     <string name="add">Hinzufügen</string>
     <string name="save_read_only">Die Datei kann an ihrem Ort nicht geändert werden. Zum Behalten der Änderungen eine Kopie speichern. Bis dahin bleiben sie hier erhalten.</string>

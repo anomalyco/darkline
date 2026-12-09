@@ -90,8 +90,11 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         data object Opening : State
         data class Ready(val name: String, val pages: Pages) : State
         data class Failed(val name: String, val failure: Failure, val detail: String) : State
-        /** Encrypted: asking for the password; [wrong] once one didn't open it ([tries] counts them, so each is news). */
-        data class Password(val name: String, val wrong: Boolean, val tries: Int) : State
+        /**
+         * Encrypted: asking for the password; [wrong] once one didn't open it ([tries] counts them, so each is news).
+         * [changes]: the file's gone, and it's its unsaved edits, sealed with its password, that it opens.
+         */
+        data class Password(val name: String, val wrong: Boolean, val tries: Int, val changes: Boolean = false) : State
     }
 
     @Immutable
@@ -339,6 +342,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             // The provider's name for the file (a call to another process) comes while it opens.
             val named = name?.let { CompletableDeferred(it) } ?: async { displayName(uri).also { name = it } }
             val file = async { fileOf(uri) }
+            var journal = false
             try {
                 // Where reading stopped: this URI's recent, else (a URI not seen before) the same file's through another.
                 val last = recents.find(uri) ?: recents.find(Recent(uri, named.await(), 0, 0, 0, file = file.await()?.first, size = file.await()?.second ?: -1))
@@ -356,7 +360,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     // The file out of reach with unsaved edits on it: their session, from the copy their journal
                     // keeps, shown with them from its first frame (recovered before any page is drawn).
                     val d = openDocument(uri, password, camera?.page ?: last?.page ?: 0)
-                        ?: Edit.beginJournal(journalDir().path, uri.toString(), password)?.let { e ->
+                        ?: run {
+                            journal = true
+                            Edit.beginJournal(journalDir().path, uri.toString(), password)
+                        }?.let { e ->
                             e.recover()
                             e.document()?.also { kept = e } ?: null.also { e.close() }
                         }
@@ -405,7 +412,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 if (!d.sizesExact) launch { d.exactSizes()?.let { s -> withMain { p.useSizes(s) } } }
             } catch (e: NeedsPassword) {
                 if (e.wrong) tries++
-                _state.value = State.Password(named.await(), e.wrong, tries)
+                _state.value = State.Password(named.await(), e.wrong, tries, journal)
             } catch (e: Exception) {
                 Log.w(TAG, "can't open the document: ${e.message}")
                 // The provider's own wording ("… has no access to content://…") says nothing to a reader.
