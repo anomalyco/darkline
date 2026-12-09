@@ -1135,17 +1135,62 @@ pub(crate) fn check_states(d: &mut EditDoc, on: &str, radio: bool, style: super:
 }
 
 pub fn certification(d: &EditDoc) -> Option<u8> {
+    // Security invariant: only a structurally signed signature dictionary may certify this
+    // document. A /DocMDP with no /ByteRange, or with an empty or all-zero /Contents, is an
+    // unsigned or placeholder dictionary (a forgery attempt) and is refused. /P is still not
+    // cryptographically authenticated until full PKCS#7 signature and /ByteRange file-coverage
+    // digest verification lands, so callers must treat the level as structural/advisory and
+    // never as verified certification.
     let perms = d.catalog()?.get(b"Perms").map(|p| d.resolve(p))?.as_dict().cloned()?;
     let sig = d.resolve(perms.get(b"DocMDP")?).as_dict().cloned()?;
+    if !structurally_signed(d, &sig) {
+        return None;
+    }
     let refs = sig.get(b"Reference").map(|r| d.resolve(r)).and_then(|r| r.as_array().cloned()).unwrap_or_default();
-    let p = refs
+    let params = refs
         .iter()
         .filter_map(|r| d.resolve(r).as_dict().cloned())
-        .find(|r| r.name(b"TransformMethod") == Some(b"DocMDP"))
-        .and_then(|r| r.get(b"TransformParams").map(|t| d.resolve(t)).and_then(|t| t.as_dict().cloned()))
-        .and_then(|t| t.get(b"P").and_then(|p| p.as_f64()))
+        .find(|r| r.name(b"TransformMethod") == Some(b"DocMDP"))?
+        .get(b"TransformParams")
+        .map(|t| d.resolve(t))
+        .and_then(|t| t.as_dict().cloned())?;
+    let p = params
+        .get(b"P")
+        .map(|p| d.resolve(p))
+        .and_then(|p| p.as_f64())
+        .filter(|p| p.is_finite())
         .unwrap_or(2.0);
     Some(p.clamp(1.0, 3.0) as u8)
+}
+
+/// Whether `sig` looks like a real signature: a `/ByteRange` of four non-negative integers whose
+/// two ranges are non-empty and do not overlap, and a `/Contents` string with at least one
+/// non-zero byte (hex strings are zero-padded, so unsigned placeholders are all zero).
+fn structurally_signed(d: &EditDoc, sig: &Dict) -> bool {
+    let Some(range) = sig.get(b"ByteRange").map(|r| d.resolve(r)).and_then(|r| r.as_array().cloned()) else {
+        return false;
+    };
+    if range.len() != 4 {
+        return false;
+    }
+    let mut n = [0i64; 4];
+    for (slot, o) in n.iter_mut().zip(&range) {
+        match d.resolve(o) {
+            Obj::Int(i) if i >= 0 => *slot = i,
+            _ => return false,
+        }
+    }
+    let [a, b, c, after] = n;
+    if b == 0 || after == 0 {
+        return false;
+    }
+    if a.checked_add(b).is_none_or(|end| c < end) {
+        return false;
+    }
+    let Some(Obj::Str(contents)) = sig.get(b"Contents").map(|c| d.resolve(c)) else {
+        return false;
+    };
+    !contents.is_empty() && contents.iter().any(|&byte| byte != 0)
 }
 
 /// Write `values` to their fields, with fresh appearances for their widgets. The form's XFA (which

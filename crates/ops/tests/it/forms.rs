@@ -56,7 +56,7 @@ fn certified() -> Vec<u8> {
     let plain = String::from_utf8(doc()).unwrap();
     let cat = "<< /Type /Catalog /Pages 2 0 R /AcroForm";
     let at = plain.find(cat).unwrap();
-    let certified = plain.replacen(cat, "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP << /Type /Sig /Filter /Adobe.PPKLite /Contents <00> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 2 /V /1.2 >> >>] >> /UR3 << /Type /Sig /Contents <00> >> >> /AcroForm", 1);
+    let certified = plain.replacen(cat, "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 2 /V /1.2 >> >>] >> /UR3 << /Type /Sig /Contents <00> >> >> /AcroForm", 1);
     let _ = at;
     // The xref offsets are off by the insertion: rebuilt as the engine reads it (repaired).
     certified.into_bytes()
@@ -115,6 +115,59 @@ fn signatures_inherit_their_type_and_count_certifications() {
     let inherited = plain.replacen("<< /FT /Btn /T (size) /Ff 49152 /Kids [9 0 R 10 0 R] >>", "<< /FT /Sig /T (size) /Kids [9 0 R 10 0 R] >>", 1).replacen("<< /Parent 8 0 R /Type /Annot /Subtype /Widget /Rect [20 190 34 204]", "<< /Parent 8 0 R /T (a) /V << /Type /Sig /Contents <00> >> /Type /Annot /Subtype /Widget /Rect [20 190 34 204]", 1);
     assert_eq!(open(inherited.as_bytes()).signatures(), 1, "a signature field typed by its parent");
     assert!(open(&certified()).signatures() >= 1, "a certified document");
+}
+
+/// T02-F02: `/Perms /DocMDP` certifies only when the signature dictionary is structurally signed.
+/// Nothing here is cryptographically verified yet, so these are the cheap structural checks that
+/// reject unsigned and placeholder <00…> dictionaries a forger can paste into the catalog.
+fn an_unsigned_docmdp_does_not_certify() {
+    // No /ByteRange: nothing was signed at all.
+    let forged = "<< /Type /Sig /Filter /Adobe.PPKLite /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(forged))), None);
+}
+
+fn a_placeholder_contents_does_not_certify() {
+    // Real-looking ranges but the placeholder <00> an unsigned signature carries.
+    let empty = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 10] /Contents () /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(empty))), None);
+    let zero = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 10] /Contents <0000> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(zero))), None);
+}
+
+fn a_malformed_byte_range_does_not_certify() {
+    // The two ranges overlap, so the claimed signed bytes are inconsistent.
+    let overlap = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 20 10 5] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(overlap))), None);
+    // A zero-length signed range covers nothing.
+    let empty = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 0 10 5] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(empty))), None);
+    // Four integers exactly: a truncated array is not a range pair.
+    let short = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(short))), None);
+    // A negative offset is not a file position.
+    let negative = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 -10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(negative))), None);
+}
+
+fn a_structurally_signed_docmdp_certifies() {
+    let signed = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(signed))), Some(1));
+    // /P defaults to 2 when the TransformParams omit it, as the PDF spec says.
+    let no_p = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << >> >>] >>";
+    assert_eq!(forms::certification(&open(&docmdp(no_p))), Some(2));
+}
+
+/// A one-page document whose catalog's `/Perms /DocMDP` is `sig`: a whole signature dictionary
+/// (its /Contents, /ByteRange and /Reference) exactly as a forger might paste it.
+fn docmdp(sig: &str) -> Vec<u8> {
+    let cat = format!("<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP {sig} >> >>");
+    let objs = [
+        cat.as_str(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+    ];
+    pdf(&objs)
 }
 
 fn filled_values_save_incrementally_and_read_back() {
@@ -189,6 +242,22 @@ fn filling_keeps_certifications() {
     let cases: &[(&str, fn())] = &[
         ("filling_keeps_the_certification", filling_keeps_the_certification),
         ("signatures_inherit_their_type_and_count_certifications", signatures_inherit_their_type_and_count_certifications),
+    ];
+    for (name, case) in cases {
+        eprintln!("case: {name}");
+        case();
+    }
+}
+
+/// T02-F02: forged or malformed `/DocMDP` dictionaries never certify; a structurally signed one
+/// does, and `/P` defaults to 2 when omitted.
+#[test]
+fn forged_docmdp_does_not_certify() {
+    let cases: &[(&str, fn())] = &[
+        ("an_unsigned_docmdp_does_not_certify", an_unsigned_docmdp_does_not_certify),
+        ("a_placeholder_contents_does_not_certify", a_placeholder_contents_does_not_certify),
+        ("a_malformed_byte_range_does_not_certify", a_malformed_byte_range_does_not_certify),
+        ("a_structurally_signed_docmdp_certifies", a_structurally_signed_docmdp_certifies),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

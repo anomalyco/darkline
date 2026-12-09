@@ -39,6 +39,10 @@ pub struct State {
 
 /// While a field of a certified document is being filled: that filling may invalidate the
 /// certification (at level 1, it does).
+///
+/// The level comes from `forms::certification`, which only checks the signature dictionary's
+/// structure: it is advisory until full PKCS#7 and `/ByteRange` digest verification lands, so the
+/// pill must not be read as proof that a valid certification signature covers the file.
 pub fn pill(s: &App) -> Option<String> {
     let tab = s.tab()?;
     s.edit.fm.focus.filter(|f| f.0 == tab.id)?;

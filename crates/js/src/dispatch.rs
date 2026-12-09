@@ -1293,15 +1293,26 @@ pub(crate) fn calculate(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<HostState>>) -
             if let Some(ran) = run(ctx, state, field_key(id, Trigger::Calculate), &spec)
                 && ran.rc
             {
-                let kind = {
-                    let st = state.borrow();
-                    st.shadow.fields.get(index).map(|f| f.kind.clone())
-                };
-                if let Some(kind) = kind {
-                    let written = ctx.string(&ran.value);
-                    let converted = value_for(ctx, &kind, written);
-                    if state.borrow_mut().shadow.set_value(index, converted) {
-                        changed = true;
+                // Security invariant: on a certified read-only (/DocMDP /P = 1) document no path
+                // may write a field value — the /CO cascade's own event.value results included.
+                // A handler that merely assigns `event.value` never reaches set_field's gate, so
+                // its result is refused here, before the shadow is touched.
+                if state.borrow().readonly {
+                    state
+                        .borrow_mut()
+                        .diagnostics
+                        .push("NotAllowedError: this document is certified read-only; its fields cannot change.".to_string());
+                } else {
+                    let kind = {
+                        let st = state.borrow();
+                        st.shadow.fields.get(index).map(|f| f.kind.clone())
+                    };
+                    if let Some(kind) = kind {
+                        let written = ctx.string(&ran.value);
+                        let converted = value_for(ctx, &kind, written);
+                        if state.borrow_mut().shadow.set_value(index, converted) {
+                            changed = true;
+                        }
                     }
                 }
             }

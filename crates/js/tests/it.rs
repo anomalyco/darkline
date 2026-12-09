@@ -111,17 +111,23 @@ fn invoice() -> Vec<u8> {
     pdf(&objects)
 }
 
-/// `/DocMDP /P = 1`: certified, no changes allowed at all.
+/// `/DocMDP /P = 1`: certified, no changes allowed at all. The signature dictionary carries the
+/// `/ByteRange` and non-zero `/Contents` that make it structurally signed (`forms::certification`).
 fn certified_read_only() -> Vec<u8> {
+    certified_read_only_with(r#"this.getField("target").value = "after"; event.value = "after";"#)
+}
+
+/// A certified read-only document whose `user` field runs `script` as its `/C` handler.
+fn certified_read_only_with(script: &str) -> Vec<u8> {
     let objects = vec![
-        r#"<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP << /Type /Sig /Filter /Adobe.PPKLite /Contents <00> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 /V /1.2 >> >>] >> >> /Names << /JavaScript 11 0 R >> /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 /V /1.2 >> >>] >> >> /Names << /JavaScript 11 0 R >> /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.to_string(),
         r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
         r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
         "<< /Length 0 >>\nstream\n\nendstream".to_string(),
         // 5 target field written by the script
         r#"<< /FT /Tx /T (target) /V (before) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.to_string(),
-        // 6 user field whose calculate writes target
-        format!("<< /FT /Tx /T (user) /V () /AA << /C {} >> >>", action(r#"this.getField("target").value = "after"; event.value = "after";"#)),
+        // 6 user field whose calculate runs the script
+        format!("<< /FT /Tx /T (user) /V () /AA << /C {} >> >>", action(script)),
         r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
         r#"null"#.to_string(),
         r#"null"#.to_string(),
@@ -570,6 +576,33 @@ fn a_certified_document_is_read_only() {
     let typed = session.commit_text(&doc, "user", "x", 2, &mut host, &answers());
     assert!(!typed.accepted);
     assert!(typed.js.op.is_none());
+}
+
+/// T02-F01: the /CO cascade's own write is gated too. The /C handler only assigns `event.value`
+/// (no denied `getField().value` call to throw first), so nothing but the calculate gate can stop
+/// the certified read-only document from changing its own field.
+#[test]
+fn a_certified_documents_calculation_cannot_write_a_value() {
+    let doc = open(certified_read_only_with(r#"event.value = "after";"#));
+    assert_eq!(forms::certification(&doc), Some(1), "the fixture is certified read-only");
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.calculate_now(&doc, &mut host, &answers());
+    assert!(
+        outcome.op.is_none(),
+        "nothing may be written: {:?}",
+        outcome.op
+    );
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("NotAllowedError")),
+        "{:?}",
+        outcome.diagnostics
+    );
+    assert_eq!(text_value(&doc, "user"), "", "the calculation's own field stayed empty");
+    assert_eq!(text_value(&doc, "target"), "before");
 }
 
 // ---------- hostile scripts ----------
