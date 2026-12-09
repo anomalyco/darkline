@@ -323,8 +323,10 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
                 if event.kind == "timer" {
                     s.apply_unrecorded(op)?;
                 } else {
-                    // The open scripts' formatting is the document as it opens, not an edit to save.
-                    let clean = event.kind == "open" && !s.unsaved();
+                    // What the document's own scripts do as it opens and as its pages open and
+                    // close (formatting, a field stamped) isn't the person's: on a document with
+                    // nothing unsaved it's the document as it is, not an edit to save or ask about.
+                    let clean = matches!(event.kind.as_str(), "open" | "page_open" | "page_close") && !s.unsaved();
                     s.apply(vec![op])?;
                     if clean {
                         s.settle_clean();

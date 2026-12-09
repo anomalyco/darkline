@@ -354,6 +354,58 @@ fn open_scripts_formatting_is_not_an_unsaved_edit() {
     }
 }
 
+/// A page whose open script stamps a field, and whose close script clears it.
+fn page_scripts() -> Vec<u8> {
+    pdf(&[
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"#.into(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 7 0 R] /AA << /O {} /C {} >> >>",
+            action(r#"getField("seen").value = "opened";"#),
+            action(r#"getField("seen").value = "";"#)
+        ),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        r#"<< /FT /Tx /T (seen) /V () /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.into(),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.into(),
+        r#"<< /FT /Tx /T (name) /V () /Type /Annot /Subtype /Widget /Rect [20 670 220 690] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.into(),
+    ])
+}
+
+/// A page's open and close scripts run as the reader turns pages, not because the person edited:
+/// on a document with nothing unsaved their changes aren't unsaved or journaled either. Once the
+/// person has edited, they're recorded with the rest.
+#[test]
+fn page_scripts_changes_are_not_unsaved_edits() {
+    let fixture = Fixture::new("page-scripts", &page_scripts());
+    let journals = CString::new(fixture.dir.join("journals").to_str().unwrap()).unwrap();
+    let state = |e| {
+        let mut st = ReaderEditState::default();
+        assert_eq!(unsafe { reader_edit_state(e, &mut st) }, ReaderStatus::Ok);
+        st
+    };
+    let page = |kind: &str| format!(r#"{{"schema":"reader.js_event/1","kind":"{kind}","page":0}}"#);
+    unsafe {
+        let d = fixture.open();
+        let mut e = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d, ptr::null(), 0, journals.as_ptr(), ptr::null(), &mut e), ReaderStatus::Ok);
+        assert_eq!(reader_js_begin(e, true), 0);
+        fire(e, &event("open"), None);
+        fire(e, &page("page_open"), None);
+        assert_eq!(field(e, "seen").0, "opened");
+        fire(e, &page("page_close"), None);
+        fire(e, &page("page_open"), None);
+        assert_eq!((state(e).unsaved, state(e).journaled), (0, 0));
+        assert!(!fixture.dir.join("journals").read_dir().is_ok_and(|mut r| r.next().is_some()), "nothing journaled");
+
+        fire(e, r#"{"schema":"reader.js_event/1","kind":"keystroke","name":"name","value":"Ada","commit":true}"#, None);
+        assert_eq!(state(e).unsaved, 1);
+        fire(e, &page("page_close"), None);
+        assert_eq!(field(e, "seen").0, "");
+        assert_eq!((state(e).unsaved, state(e).journaled), (1, 1));
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}
 #[test]
 fn prompts_pause_the_run_and_replay_with_the_answers() {
     let fixture = Fixture::new("prompts", &prompts());
