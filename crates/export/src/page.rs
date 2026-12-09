@@ -28,6 +28,9 @@ pub(crate) struct Line {
     pub chars: Vec<Range<usize>>,
     /// Joined from pieces drawn apart on one baseline (a label and its value).
     pub pieces: bool,
+    /// Drawn in render mode 3 (`3 Tr`, an OCR layer over a scan): never visible in a figure's
+    /// image, so never one of the figure's labels.
+    pub invisible: bool,
 }
 
 /// Something on a page, in reading order.
@@ -239,7 +242,7 @@ fn read_line(tp: &TextPage, li: usize, flags: &[Flags], links: &[(Rect, Link)], 
     let text: String = spans.iter().map(|s| s.text.as_str()).collect();
     let bbox = real.iter().fold(Rect::EMPTY, |r, &i| r.union(&tp.chars[i].quad.bbox()));
     let chars = std::iter::once(idx[0]..idx[idx.len() - 1] + 1).collect();
-    Some(Line { spans, text, bbox, size, bold: bold_n * 10 >= own.len() * 9, mono, advance, order: li, chars, pieces: false })
+    Some(Line { spans, text, bbox, size, bold: bold_n * 10 >= own.len() * 9, mono, advance, order: li, chars, pieces: false, invisible: false })
 }
 
 /// A right-to-left letter (Hebrew, Arabic and their kin).
@@ -748,13 +751,32 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     // sits on the words the pop-up hides.
     let key = |r: Rect| ((r.x0 * 10.0).round() as i64, (r.y0 * 10.0).round() as i64, (r.x1 * 10.0).round() as i64);
     let covered: std::collections::HashSet<(i64, i64, i64)> = content.glyphs.iter().filter(|g| g.covered).map(|g| key(g.quad.bbox())).collect();
-    let painted_over = |li: usize| {
+    // Lines drawn in render mode 3 (`3 Tr`): they paint nothing, so an opaque fill over them
+    // doesn't hide them from a reader, and a figure's image can't show them either.
+    let invisible_glyphs: std::collections::HashSet<(i64, i64, i64)> = content.glyphs.iter().filter(|g| g.invisible).map(|g| key(g.quad.bbox())).collect();
+    let invisible: Vec<bool> = if invisible_glyphs.is_empty() {
+        vec![false; tp.lines.len()]
+    } else {
+        tp.lines
+            .iter()
+            .map(|l| {
+                let cs = tp.chars[l.chars.clone()].iter().filter(|c| !c.synthetic && !c.c.is_whitespace());
+                let (mut n, mut h) = (0, 0);
+                for c in cs {
+                    n += 1;
+                    h += invisible_glyphs.contains(&key(c.quad.bbox())) as usize;
+                }
+                n > 0 && h * 5 >= n * 4
+            })
+            .collect()
+    };
+    let painted_over = |li: usize, hidden: bool| {
         let cs: Vec<&reader_core::TextChar> = tp.chars[tp.lines[li].chars.clone()].iter().filter(|c| !c.synthetic && !c.c.is_whitespace()).collect();
         let shown = cs.iter().filter(|c| !covered.contains(&key(c.quad.bbox()))).count();
-        !covered.is_empty() && cs.len() > shown && shown <= 2 && shown * 5 <= cs.len()
+        !hidden && !covered.is_empty() && cs.len() > shown && shown <= 2 && shown * 5 <= cs.len()
     };
-    for li in 0..tp.lines.len() {
-        if painted_over(li) {
+    for (li, &is_hidden) in invisible.iter().enumerate() {
+        if painted_over(li, is_hidden) {
             left.push(tp.lines[li].chars.clone());
             continue;
         }
@@ -784,7 +806,8 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 }
                 None => {
                     let whole = r == l.chars;
-                    if let Some(line) = read_line(&tp, li, &flags, &links, if whole { range.as_ref() } else { Some(&r) }) {
+                    if let Some(mut line) = read_line(&tp, li, &flags, &links, if whole { range.as_ref() } else { Some(&r) }) {
+                        line.invisible = is_hidden;
                         lines.push(line);
                     }
                 }
@@ -819,6 +842,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 m.text = format!("{}{}", mark.text, m.text);
                 m.bbox = m.bbox.union(&mark.bbox);
                 m.order = m.order.min(mark.order);
+                m.invisible &= mark.invisible;
                 m.chars.append(&mut mark.chars);
             }
             None => k += 1,
@@ -859,6 +883,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         a.bold &= b.bold;
         a.mono &= b.mono;
         a.order = a.order.min(b.order);
+        a.invisible &= b.invisible;
         a.chars.append(&mut b.chars);
         a.pieces = true;
         // The joined line may take another piece on its right: k again.
@@ -880,7 +905,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     figures.retain_mut(|f| {
         let ours = at.checked_sub(images).map(|k| &drawn[k].1);
         at += 1;
-        let mut on: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && f.contains(lines[i].bbox.center())).collect();
+        let mut on: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !lines[i].invisible && f.contains(lines[i].bbox.center())).collect();
         // A title over it: a short line just above (a line and a half at most, nothing between),
         // centred on it, not a numbered heading nor a caption. attention.pdf's Figure 2 titles its
         // two pictures, and the titles came out as body text, one splitting a paragraph.
@@ -904,17 +929,52 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 // Not just under another picture: its caption (Cairo's photos stacked, each named under it).
                 && !boxes.iter().any(|g| g != &*f && b.y0 >= g.y1 - 0.5 && b.y0 - g.y1 <= 1.5 * b.height() && g.x1.min(b.x1) > g.x0.max(b.x0))
         };
-        let titles: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !on.contains(&i) && above(i)).collect();
+        let titles: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !lines[i].invisible && !on.contains(&i) && above(i)).collect();
         let prose = on.iter().filter(|&&i| lines[i].text.split_whitespace().count() > 8).count();
         if prose >= 3 {
             // Not a figure after all: a drawn one's words are left out, as before.
             left.extend(ours.into_iter().flatten().map(|&li| tp.lines[li].chars.clone()));
             return false;
         }
+        // Short, isolated labels on a placed picture are its labels; longer or set-off text drawn
+        // over it (a sentence, a heading, a card of aligned lines) is the page's text, kept beside
+        // the picture. A drawn figure's words are all its labels.
+        let mut kept: Vec<usize> = Vec::new();
+        if ours.is_none() && !on.is_empty() {
+            let max_size = on.iter().map(|&i| lines[i].size).fold(0.0f32, f32::max).max(1.0);
+            let edge = 0.5 * max_size.max(8.0);
+            let lead = 3.0 * max_size;
+            let aligned = |i: usize| {
+                let a = lines[i].bbox;
+                on.iter().any(|&j| {
+                    if j == i {
+                        return false;
+                    }
+                    let b = lines[j].bbox;
+                    let gap = (b.y0 - a.y1).max(a.y0 - b.y1);
+                    let stacked = gap >= -0.5 * max_size && gap <= lead;
+                    let left = (a.x0 - b.x0).abs() <= edge;
+                    let centred = ((a.x0 + a.x1) - (b.x0 + b.x1)).abs() <= edge;
+                    stacked && (left || centred)
+                })
+            };
+            kept = on
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    let l = &lines[i];
+                    let words = l.text.split_whitespace().count();
+                    let sentence = words >= 2 && l.text.trim_end().ends_with(['.', '!', '?']);
+                    let display = middle > 0.0 && l.size > middle * 1.1;
+                    words >= 3 || sentence || display || aligned(i)
+                })
+                .collect();
+            on.retain(|i| !kept.contains(i));
+        }
         // Its labels whole, and the short lines that box then covers as labels too; not over running
         // text (then the figure's own box).
         let grown = on.iter().fold(*f, |r, &i| r.union(&lines[i].bbox)).intersect(&page_box);
-        let more: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !on.contains(&i) && grown.contains(lines[i].bbox.center())).collect();
+        let more: Vec<usize> = (0..lines.len()).filter(|&i| !drop[i] && !lines[i].invisible && !on.contains(&i) && !kept.contains(&i) && grown.contains(lines[i].bbox.center())).collect();
         if !more.iter().any(|&i| lines[i].text.split_whitespace().count() > 8) {
             *f = more.iter().fold(grown, |r, &i| r.union(&lines[i].bbox)).intersect(&page_box);
             on.extend(more);

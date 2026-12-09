@@ -1,6 +1,7 @@
 //! reader-export's integration tests, over the library (the CLI's are in apps/cli/tests).
 
 mod columns;
+mod figures;
 mod footnotes;
 mod furniture;
 // Replace's own tests need the `edit` feature (the app's, the phones' and the agents' builds).
