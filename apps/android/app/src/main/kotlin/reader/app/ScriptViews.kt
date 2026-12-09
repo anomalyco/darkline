@@ -128,20 +128,29 @@ internal fun ScriptDialog(scripts: DocumentScripts, p: DocumentScripts.Prompt) {
     }
     Dialog(onDismissRequest = if (otherLabel == null) ok else other) {
         Surface(shape = RoundedCornerShape(24.dp), color = t.bgBase) {
-            Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp)) {
+            // The whole dialog card sizes to its content and scrolls only when it exceeds the
+            // available height (small phones, landscape, keyboard up, or large font scale).
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp),
+            ) {
                 Text(p.header, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text)
                 Text(stringResource(R.string.script_from_document, stringResource(R.string.app_name)), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = t.textMuted)
-                Column(Modifier.padding(top = 16.dp).heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
-                    p.subtitle?.let { Text(it, Modifier.padding(bottom = 8.dp).testTag("script-subtitle"), style = MaterialTheme.typography.bodySmall, color = t.textMuted) }
-                    Text(p.message, style = MaterialTheme.typography.bodyMedium, color = t.text)
-                }
+                p.subtitle?.let { Text(it, Modifier.padding(top = 16.dp).testTag("script-subtitle"), style = MaterialTheme.typography.bodySmall, color = t.textMuted) }
+                Text(
+                    p.message,
+                    Modifier.padding(top = if (p.subtitle != null) 8.dp else 16.dp).testTag("script-message"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = t.text,
+                )
                 if (p.response) {
                     val focus = remember { FocusRequester() }
                     LaunchedEffect(Unit) { focus.requestFocus() }
                     OutlinedTextField(
                         value = scripts.answer,
                         onValueChange = { scripts.answer = it },
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).focusRequester(focus),
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).focusRequester(focus).testTag("script-answer"),
                         label = { Text(stringResource(R.string.script_answer)) },
                         singleLine = true,
                         visualTransformation = if (q.password) PasswordVisualTransformation() else VisualTransformation.None,

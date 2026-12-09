@@ -114,6 +114,72 @@ final class SmokeTests: XCTestCase {
         XCTAssertNotEqual(try Data(contentsOf: file), before, "Save didn't write the file")
     }
 
+
+    /// A script password prompt with a demoted title keeps its question label fully visible and
+    /// unclipped above the answer field, even when the keyboard shrinks the safe area on iPhone.
+    @MainActor
+    func testScriptPasswordPromptShowsQuestionUnclipped() throws {
+        let file = try passwordPromptDocument()
+        let app = open(file)
+        let any = app.descendants(matching: .any)
+        let dialog = any["script-dialog"].firstMatch
+        let subtitle = any["script-subtitle"].firstMatch
+        let message = any["script-message"].firstMatch
+        let answer = any["script-answer"].firstMatch
+        let hint = any["script-password-hint"].firstMatch
+
+        XCTAssertTrue(dialog.waitForExistence(timeout: 10), "script dialog did not appear")
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 5), "demoted subtitle missing")
+        XCTAssertTrue(message.waitForExistence(timeout: 5), "question message missing")
+        XCTAssertTrue(answer.waitForExistence(timeout: 5), "password field missing")
+        XCTAssertTrue(hint.waitForExistence(timeout: 5), "password hint missing")
+        XCTAssertTrue(message.isHittable, "question label is not visible")
+
+        let df = dialog.frame
+        let sf = subtitle.frame
+        let mf = message.frame
+        let af = answer.frame
+        XCTAssertGreaterThanOrEqual(mf.height, 19, "question label height clipped: \(mf)")
+        XCTAssertGreaterThanOrEqual(mf.height, sf.height, "question label (\(mf.height)) squeezed shorter than footnote subtitle (\(sf.height))")
+        XCTAssertGreaterThanOrEqual(mf.minY, df.minY, "question label clipped above dialog")
+        XCTAssertLessThanOrEqual(mf.maxY, af.minY + 1, "question label clipped into answer field (\(mf) vs \(af))")
+        XCTAssertLessThanOrEqual(mf.maxY, df.maxY, "question label clipped below dialog")
+
+        let cancel = any["script-cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "Cancel button missing")
+        cancel.tap()
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 5), "Cancel did not close script dialog")
+    }
+
+    /// A minimal one-page PDF whose OpenAction asks for a password with a script-supplied title.
+    private func passwordPromptDocument() throws -> URL {
+        let js = #"app.response({ cQuestion: "Enter your account password:", cTitle: "Account Security", bPassword: true });"#
+        let escaped = js.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "(", with: "\\(")
+            .replacingOccurrences(of: ")", with: "\\)")
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /S /JavaScript /JS (\(escaped)) >>",
+        ]
+        var out = "%PDF-1.7\n"
+        var offsets = [0]
+        for (idx, body) in objs.enumerated() {
+            offsets.append(out.utf8.count)
+            out += "\(idx + 1) 0 obj\n\(body)\nendobj\n"
+        }
+        let xref = out.utf8.count
+        out += "xref\n0 \(objs.count + 1)\n0000000000 65535 f \n"
+        for off in offsets.dropFirst() {
+            out += String(format: "%010d 00000 n \n", off)
+        }
+        out += "trailer\n<< /Size \(objs.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let url = FileManager.default.temporaryDirectory.appending(path: "prompt-\(UUID().uuidString.prefix(8)).pdf")
+        try Data(out.utf8).write(to: url)
+        return url
+    }
+
     /// A one-page PDF of the test's own, for the reader to edit.
     private func document() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appending(path: "edit-\(UUID().uuidString.prefix(8)).pdf")

@@ -124,43 +124,21 @@ struct ScriptDialog: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.32).ignoresSafeArea().accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(prompt.header).font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(Strings.scriptFromDocument(About.name)).font(.footnote).foregroundStyle(.secondary)
+            // Sizes to the dialog's natural content height when it fits; scrolls the whole card
+            // only when it exceeds the available safe-area height (keyboard up, landscape, or
+            // large Dynamic Type), so a short question is never squeezed into a slit.
+            ViewThatFits(in: .vertical) {
+                cardContent
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) {
+                    cardContent
                 }
-                if let sub = prompt.subtitle {
-                    Text(sub)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("script-subtitle")
-                }
-                // A long message scrolls; a short one is as tall as its words.
-                ViewThatFits(in: .vertical) {
-                    message
-                    ScrollView { message }
-                }
-                .frame(maxHeight: 280)
-                if prompt.response { field }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        buttons(stacked: false)
-                    }
-                    VStack(spacing: 8) { buttons(stacked: true) }
-                }
-                Divider()
-                Button(Strings.scriptsStop) { scripts.stop() }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("scripts-stop")
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .padding(20)
             .frame(maxWidth: 420)
             .background(Color(.bgBase), in: .rect(cornerRadius: 24))
-            .padding(24)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(prompt.header)
             .accessibilityAddTraits(.isModal)
@@ -169,12 +147,46 @@ struct ScriptDialog: View {
         .onAppear { if prompt.response { focused = true } }
     }
 
-    private var message: some View {
-        Text(prompt.message)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .accessibilityIdentifier("script-message")
+    private var cardContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(prompt.header)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text(Strings.scriptFromDocument(About.name))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let sub = prompt.subtitle {
+                Text(sub)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("script-subtitle")
+            }
+            Text(prompt.message)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("script-message")
+            if prompt.response { field }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    buttons(stacked: false)
+                }
+                VStack(spacing: 8) { buttons(stacked: true) }
+            }
+            Divider()
+            Button(Strings.scriptsStop) { scripts.stop() }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("scripts-stop")
+        }
+        .padding(20)
     }
 
     @ViewBuilder private var field: some View {
@@ -224,7 +236,11 @@ struct ScriptDialog: View {
 
     private func primary(_ title: String, _ stacked: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30).onPrimaryInk()
+            Text(title)
+                .lineLimit(stacked ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: stacked ? .infinity : nil, minHeight: 30)
+                .onPrimaryInk()
         }
         .buttonStyle(.glassProminent)
         .primaryTint()
@@ -233,7 +249,10 @@ struct ScriptDialog: View {
 
     private func secondary(_ title: String, id: String, _ stacked: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30)
+            Text(title)
+                .lineLimit(stacked ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: stacked ? .infinity : nil, minHeight: 30)
         }
         .buttonStyle(.glass)
         .accessibilityIdentifier(id)
@@ -251,52 +270,75 @@ struct ScriptSubmitDialog: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.32).ignoresSafeArea().accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 14) {
-                Text(Strings.submitTitle(confirmation.host)).font(.headline).accessibilityAddTraits(.isHeader)
-                ScrollView {
-                    Text(Strings.submitAbout(confirmation.displayURL))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("submit-about")
+            ViewThatFits(in: .vertical) {
+                cardContent
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) {
+                    cardContent
                 }
-                .frame(maxHeight: 120)
-                if confirmation.wholeDocument {
-                    Text(Strings.submitWholeHeading).font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("submit-whole-heading")
-                    Text(Strings.submitWholePdf).accessibilityIdentifier("submit-whole-pdf")
-                } else {
-                    Text(Strings.submitFieldsHeading(formatLabel)).font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("submit-fields-heading")
-                    if confirmation.fields.isEmpty {
-                        Text(Strings.submitFieldsEmpty).foregroundStyle(.secondary).accessibilityIdentifier("submit-fields-empty")
-                    } else {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 2) {
-                                ForEach(Array(confirmation.fields.enumerated()), id: \.offset) { i, f in
-                                    Text("\(f.name): \(f.value)")
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .accessibilityIdentifier("submit-field-\(i)")
-                                }
-                            }
-                        }
-                        .frame(maxHeight: 240)
-                    }
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        buttons(stacked: false)
-                    }
-                    VStack(spacing: 8) { buttons(stacked: true) }
-                }
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .padding(20)
             .frame(maxWidth: 480)
             .background(Color(.bgBase), in: .rect(cornerRadius: 24))
-            .padding(24)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
             .accessibilityIdentifier("script-submit")
         }
+    }
+
+    private var cardContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(Strings.submitTitle(confirmation.host))
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(Strings.submitAbout(confirmation.displayURL))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("submit-about")
+            if confirmation.wholeDocument {
+                Text(Strings.submitWholeHeading)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("submit-whole-heading")
+                Text(Strings.submitWholePdf)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("submit-whole-pdf")
+            } else {
+                Text(Strings.submitFieldsHeading(formatLabel))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("submit-fields-heading")
+                if confirmation.fields.isEmpty {
+                    Text(Strings.submitFieldsEmpty)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("submit-fields-empty")
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(confirmation.fields.enumerated()), id: \.offset) { i, f in
+                            Text("\(f.name): \(f.value)")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("submit-field-\(i)")
+                        }
+                    }
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    buttons(stacked: false)
+                }
+                VStack(spacing: 8) { buttons(stacked: true) }
+            }
+        }
+        .padding(20)
     }
 
     private var formatLabel: String {
