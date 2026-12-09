@@ -413,6 +413,116 @@ fn annotation_text_holding_the_text_is_cleaned_when_asked() {
     assert_eq!(places, vec![("annotation", "Text on page 1", false), ("annotation", "FreeText on page 1", false)]);
 }
 
+// ---- 7c. /PieceInfo, layer names and page /Metadata ----
+
+/// The catalog's and the page's /PieceInfo: application-private data, a string in the catalog and
+/// a stream on the page.
+fn piece_info_doc() -> Vec<u8> {
+    page_doc(
+        "/PieceInfo << /App << /LastModified (D:20200101000000Z) /Private (SECRET catalog note) >> >>",
+        "/PieceInfo << /App << /Private 6 0 R >> >>",
+        "",
+        TEXT.as_bytes(),
+        vec![stream("", b"SECRET page note")],
+        "",
+    )
+}
+
+fn piece_info_holding_the_text_is_listed_and_removed() {
+    let bytes = piece_info_doc();
+    let areas = secret_areas(&bytes, None);
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes.clone())), None, None).unwrap();
+    let rep = match d.apply(Op::Redact { areas: areas.clone(), images: vec![], fill: None, terms: vec!["SECRET".into()], remove_hidden: false }).unwrap() {
+        edit::OpResult::Redacted(r) => r,
+        _ => panic!("a report"),
+    };
+    let places: Vec<(&str, &str)> = rep.hidden.iter().filter(|h| h.place == "pieceinfo").map(|h| (h.place.as_str(), h.name.as_str())).collect();
+    assert_eq!(places, vec![("pieceinfo", "PieceInfo"), ("pieceinfo", "PieceInfo on page 1")]);
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert!(!leaks(&out, None).is_empty(), "left as they were when not asked to remove them");
+    let out = redact_save(&bytes, &Ask::new(areas)).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new());
+}
+
+/// A layer whose name is the text, as an indirect string, listed in the default configuration's
+/// order beside another indirect string.
+fn named_layer_doc() -> Vec<u8> {
+    page_doc(
+        "/OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R 8 0 R] >> >>",
+        "",
+        "",
+        TEXT.as_bytes(),
+        vec![obj("<< /Type /OCG /Name 7 0 R >>"), obj("(SECRET layer)"), obj("(SECRET order note)")],
+        "",
+    )
+}
+
+fn a_layer_named_with_the_text_is_listed_and_removed() {
+    let bytes = named_layer_doc();
+    let areas = secret_areas(&bytes, None);
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes.clone())), None, None).unwrap();
+    let rep = match d.apply(Op::Redact { areas: areas.clone(), images: vec![], fill: None, terms: vec!["SECRET".into()], remove_hidden: false }).unwrap() {
+        edit::OpResult::Redacted(r) => r,
+        _ => panic!("a report"),
+    };
+    assert!(rep.hidden.iter().any(|h| h.place == "ocg" && h.name == "SECRET layer"), "the layer's indirect name is reported: {:?}", rep.hidden);
+    assert!(rep.hidden.iter().any(|h| h.place == "ocg" && h.name == "SECRET order note"), "the order's indirect string is reported: {:?}", rep.hidden);
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert!(!leaks(&out, None).is_empty(), "left as it was when not asked to remove it");
+    let out = redact_save(&bytes, &Ask::new(areas)).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new());
+}
+
+/// A page's own /Metadata, beside the document's.
+fn page_metadata_doc() -> Vec<u8> {
+    page_doc(
+        "",
+        "/Metadata 6 0 R",
+        "",
+        TEXT.as_bytes(),
+        vec![stream("/Type /Metadata /Subtype /XML", b"<x:xmpmeta><dc:title>SECRET page</dc:title></x:xmpmeta>")],
+        "",
+    )
+}
+
+fn a_pages_own_metadata_holding_the_text_is_listed_and_removed() {
+    let bytes = page_metadata_doc();
+    let areas = secret_areas(&bytes, None);
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes.clone())), None, None).unwrap();
+    let rep = match d.apply(Op::Redact { areas: areas.clone(), images: vec![], fill: None, terms: vec!["SECRET".into()], remove_hidden: false }).unwrap() {
+        edit::OpResult::Redacted(r) => r,
+        _ => panic!("a report"),
+    };
+    assert!(rep.hidden.iter().any(|h| h.place == "page-xmp" && h.name == "XMP on page 1"), "the page's metadata is reported: {:?}", rep.hidden);
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert!(!leaks(&out, None).is_empty(), "left as it was when not asked to remove it");
+    let out = redact_save(&bytes, &Ask::new(areas)).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new());
+}
+
+/// A term under three letters is matched against too much unrelated text to sweep outside the
+/// pages; it must be reported, never dropped without a trace.
+fn an_outlined_doc_with_a_short_title() -> Vec<u8> {
+    page_doc(
+        "/Outlines 6 0 R",
+        "",
+        "",
+        TEXT.as_bytes(),
+        vec![obj("<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>"), obj("<< /Title (AB chapter) /Parent 6 0 R /Dest [3 0 R /Fit] >>")],
+        "",
+    )
+}
+
+fn a_short_term_is_reported_not_silently_dropped() {
+    let bytes = an_outlined_doc_with_a_short_title();
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap();
+    let rep = match d.apply(Op::Redact { areas: vec![(0, vec![[0.0, 0.0, 1.0, 1.0]])], images: vec![], fill: None, terms: vec!["AB".into()], remove_hidden: true }).unwrap() {
+        edit::OpResult::Redacted(r) => r,
+        _ => panic!("a report"),
+    };
+    assert_eq!(rep.short_terms, vec!["ab".to_string()], "a short term is reported, not silently dropped");
+}
+
 // ---- 8. Glyph positions ----
 
 /// The page content of a saved file, all streams decoded and joined.
@@ -486,6 +596,22 @@ fn a_redacted_encrypted_document_stays_encrypted() {
     let out = d.to_bytes(&o).unwrap();
     assert!(Document::from_bytes(out.clone(), None).is_err(), "it opens without the password");
     assert_eq!(pixel(&out, Some("pw"), 10, 100), [0, 0, 0]);
+    let src = Source::open(Arc::new(Bytes::Owned(out)), Some("pw"), 0).unwrap();
+    assert_eq!(src.trailer.permissions.map(|p| p & (1 << 4)), Some(0), "copying stays forbidden");
+}
+
+/// A text layer added to a protected document (the browser's "Save as searchable PDF") keeps its
+/// encryption and permissions: the save passes `crypt::kept`, as `ocr_web::write_searchable` does.
+fn an_encrypted_documents_text_layer_is_saved_encrypted() {
+    let bytes = encrypted(&image_doc());
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes)), Some("pw"), None).unwrap();
+    let words = vec![edit::LayerWord { text: "SECRET".into(), quad: [[20.0, 40.0], [60.0, 40.0], [60.0, 55.0], [20.0, 55.0]] }];
+    d.apply(Op::AddTextLayer { page: 0, words }).unwrap();
+    let o = SaveOptions { encrypt: reader_ops::pdf::crypt::kept(d.source(0)).unwrap(), new_file: true, ..Default::default() };
+    let out = d.to_bytes(&o).unwrap();
+    assert!(Document::from_bytes(out.clone(), None).is_err(), "the copy opens without the password: it was written decrypted");
+    let reopened = Document::from_bytes(out.clone(), Some("pw")).unwrap();
+    assert!(reopened.text_page(0).unwrap().text().contains("SECRET"), "the text layer is in the encrypted copy");
     let src = Source::open(Arc::new(Bytes::Owned(out)), Some("pw"), 0).unwrap();
     assert_eq!(src.trailer.permissions.map(|p| p & (1 << 4)), Some(0), "copying stays forbidden");
 }
@@ -783,6 +909,11 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("the_removed_words_width_isnt_kept_exactly", the_removed_words_width_isnt_kept_exactly),
         ("an_encrypted_documents_images_are_redacted", an_encrypted_documents_images_are_redacted),
         ("a_redacted_encrypted_document_stays_encrypted", a_redacted_encrypted_document_stays_encrypted),
+        ("an_encrypted_documents_text_layer_is_saved_encrypted", an_encrypted_documents_text_layer_is_saved_encrypted),
+        ("piece_info_holding_the_text_is_listed_and_removed", piece_info_holding_the_text_is_listed_and_removed),
+        ("a_layer_named_with_the_text_is_listed_and_removed", a_layer_named_with_the_text_is_listed_and_removed),
+        ("a_pages_own_metadata_holding_the_text_is_listed_and_removed", a_pages_own_metadata_holding_the_text_is_listed_and_removed),
+        ("a_short_term_is_reported_not_silently_dropped", a_short_term_is_reported_not_silently_dropped),
         ("a_redacted_forms_original_goes", a_redacted_forms_original_goes),
         ("a_shared_forms_original_stays_only_for_another_page_that_draws_it", a_shared_forms_original_stays_only_for_another_page_that_draws_it),
         ("a_type3_glyph_reaching_into_an_area_is_cut", a_type3_glyph_reaching_into_an_area_is_cut),

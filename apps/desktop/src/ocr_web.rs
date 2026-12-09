@@ -1045,14 +1045,21 @@ fn size_scale(render: &Render) -> f32 {
 }
 fn write_searchable(doc: &Document, source: &Path, target: &crate::files::Target) -> Result<(), String> {
     let bytes = crate::files::bytes(source).map_err(|error| error.to_string())?;
-    let mut edit = reader_ops::edit::open(std::sync::Arc::new(bytes), None, Some(source)).map_err(|error| error.to_string())?;
+    // The password the tab was opened with, so a protected scan is read (and its text layer
+    // written) rather than failing as damaged.
+    let password = crate::edit::document::password(source);
+    let mut edit = reader_ops::edit::open(std::sync::Arc::new(bytes), password.as_deref(), Some(source)).map_err(|error| error.to_string())?;
     for page in 0..doc.page_count() {
         let Some(ocr) = doc.ocr_page(page) else { continue };
         let words = reader_ops::edit::LayerWord::from_ocr(&ocr);
         edit.apply(reader_ops::edit::Op::AddTextLayer { page, words }).map_err(|error| error.to_string())?;
     }
+    // A protected document's copy keeps its encryption and permissions (crypt::kept); saving
+    // without it writes the document decrypted.
+    let mut options = reader_ops::edit::SaveOptions { new_file: true, ..Default::default() };
+    options.encrypt = reader_ops::pdf::crypt::kept(edit.source(0)).map_err(|error| error.to_string())?;
     let mut out = Vec::new();
-    edit.save_to(&mut out, &reader_ops::edit::SaveOptions { new_file: true, ..Default::default() }).map_err(|error| error.to_string())?;
+    edit.save_to(&mut out, &options).map_err(|error| error.to_string())?;
     crate::files::write(target, &out)
 }
 // -------------------------------------------------------------------------------------------------

@@ -205,8 +205,14 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
             "outline" => format!("the bookmark {:?} holds redacted text (--remove-hidden takes it out)", h.name),
             "info" => format!("the document property {} holds redacted text (--remove-hidden removes it)", h.name),
             "annotation" => format!("an annotation ({}) holds redacted text (--remove-hidden takes it out)", h.name),
+            "pieceinfo" => format!("the application data {} holds redacted text (--remove-hidden removes it)", h.name),
+            "ocg" => format!("the layer {:?} holds redacted text (--remove-hidden takes it out)", h.name),
+            "page-xmp" => format!("the XMP metadata of {} holds redacted text (--remove-hidden removes it)", h.name),
             _ => "the XMP metadata holds redacted text (--remove-hidden removes it)".to_string(),
         });
+    }
+    for term in &rep.short_terms {
+        wr.warnings.push(format!("the term {term:?} is shorter than three letters and wasn't looked for outside the pages; check bookmarks, properties and metadata"));
     }
     if !verified {
         wr.warnings.push(format!("{leftover} characters remain in the areas, {media_left} media annotation(s) still play there, and {remaining} matches remain"));

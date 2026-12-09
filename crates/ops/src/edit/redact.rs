@@ -18,7 +18,7 @@
 use super::content::{Operation, encode, parse};
 use super::images::fmt;
 use super::stamp::{add_content, new_stream};
-use super::{EditDoc, PageGeom, rect_of};
+use super::{EditDoc, PageGeom, catalog_of, put_sub, rect_of, sub_dict};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use kurbo::{Affine, Point};
 use reader_core::{Error, ErrorKind, Result};
@@ -71,6 +71,11 @@ pub struct RedactReport {
     /// asked, else listed so the caller can say so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<Hidden>,
+    /// Redacted terms under three non-whitespace characters, left out of the sweep of text outside
+    /// the pages (a one- or two-letter term matches too much unrelated text): named so the caller
+    /// warns, rather than the term being dropped silently.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub short_terms: Vec<String>,
     /// Media annotations removed because they lay over an area (their clips go with them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_removed: Vec<RemovedMedia>,
@@ -96,11 +101,12 @@ pub struct RemovedMedia {
 /// A place outside the pages that holds redacted text.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Hidden {
-    /// `outline` (a bookmark's title), `info` (a document property), `xmp` (the XMP metadata) or
-    /// `annotation` (a note's or other annotation's text).
+    /// `outline` (a bookmark's title), `info` (a document property), `xmp` (the document's XMP),
+    /// `page-xmp` (a page's own `/Metadata`), `pieceinfo` (a `/PieceInfo`), `ocg` (a layer's
+    /// name) or `annotation` (a note's or other annotation's text).
     pub place: String,
-    /// The bookmark's title, the property's name, "XMP", or the annotation's kind and page ("Text
-    /// on page 2").
+    /// The bookmark's title, the property's name, "XMP"/"XMP on page 2", "PieceInfo"/"PieceInfo on
+    /// page 2", a layer's name, or the annotation's kind and page ("Text on page 2").
     pub name: String,
     /// Whether it was removed (or only found).
     pub removed: bool,
@@ -1546,7 +1552,27 @@ fn action_hits(d: &EditDoc, o: &Obj, ids: &std::collections::HashSet<(u32, u16)>
 /// go when `remove_hidden`, and are listed in the report either way.
 pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[RedactImage], fill: Option<[f64; 3]>, terms: &[String], remove_hidden: bool) -> Result<RedactReport> {
     let mut report = RedactReport::default();
-    let terms: Vec<String> = terms.iter().map(|t| norm(t)).filter(|t| t.chars().filter(|c| !c.is_whitespace()).count() >= 3).collect();
+    // A term under three non-whitespace characters matches too much unrelated text to sweep the
+    // document's other channels; it is named in the report rather than dropped without a trace,
+    // so the caller can warn that it wasn't looked for outside the pages.
+    let mut short = Vec::new();
+    let terms: Vec<String> = terms
+        .iter()
+        .map(|t| norm(t))
+        .filter(|t| {
+            if t.is_empty() {
+                return false;
+            }
+            if t.chars().filter(|c| !c.is_whitespace()).count() < 3 {
+                short.push(t.clone());
+                return false;
+            }
+            true
+        })
+        .collect();
+    short.sort();
+    short.dedup();
+    report.short_terms = short;
     // What holds the text outside the pages is read before the annotations that name it go.
     report.hidden = hidden(d, &terms);
     // Widgets an area took (their fields' values go too) and, per page, the marked content that
@@ -1855,8 +1881,56 @@ fn scrub_structure(d: &mut EditDoc, lost: &HashMap<Ref, Vec<i64>>, terms: &[Stri
     }
 }
 
-/// Outline titles, document properties, XMP metadata and annotations' text that hold the redacted
-/// text.
+/// Whether a value reachable from `o` holds a term: dictionaries, arrays, streams (their
+/// dictionary and decoded data) and strings. The visited set and depth guard keep a malformed
+/// file's cycle or deep tree from hanging the sweep.
+fn value_holds(d: &EditDoc, o: &Obj, terms: &[String], seen: &mut std::collections::HashSet<Ref>, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match o {
+        Obj::Str(s) => holds(&crate::util::decode_text(s), terms),
+        Obj::Array(a) => a.iter().any(|x| value_holds(d, x, terms, seen, depth + 1)),
+        Obj::Dict(x) => x.iter().any(|(_, v)| value_holds(d, v, terms, seen, depth + 1)),
+        Obj::Stream(s) => {
+            s.dict.iter().any(|(_, v)| value_holds(d, v, terms, seen, depth + 1))
+                || d.stream_decoded(s).is_some_and(|b| holds(&String::from_utf8_lossy(&b), terms))
+        }
+        Obj::Ref(r) => seen.insert(*r) && d.get(*r).is_some_and(|v| value_holds(d, &v, terms, seen, depth + 1)),
+        _ => false,
+    }
+}
+
+/// Whether a /PieceInfo (or what its entries reach) holds a term.
+fn piece_holds(d: &EditDoc, o: &Obj, terms: &[String]) -> bool {
+    value_holds(d, o, terms, &mut std::collections::HashSet::new(), 0)
+}
+
+/// The strings in a layer order array: writers nest arrays, and an element can be an indirect
+/// string (or array) a bypass would use. A reference to a dictionary names a group, whose /Name
+/// the OCGs walk already reads, so it is not descended into here.
+fn order_strings(d: &EditDoc, o: &Obj, out: &mut Vec<String>, seen: &mut std::collections::HashSet<Ref>, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    match o {
+        Obj::Str(s) => out.push(crate::util::decode_text(s)),
+        Obj::Array(a) => a.iter().for_each(|x| order_strings(d, x, out, seen, depth + 1)),
+        Obj::Ref(r) => {
+            if !seen.insert(*r) {
+                return;
+            }
+            match d.get(*r) {
+                Some(v @ Obj::Str(_)) | Some(v @ Obj::Array(_)) => order_strings(d, &v, out, seen, depth + 1),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Outline titles, document properties, XMP metadata, /PieceInfo, layer names and annotations'
+/// text that hold the redacted text.
 pub fn hidden(d: &EditDoc, terms: &[String]) -> Vec<Hidden> {
     let terms: Vec<String> = terms.iter().map(|t| norm(t)).filter(|t| t.chars().filter(|c| !c.is_whitespace()).count() >= 3).collect();
     let mut out = Vec::new();
@@ -1881,6 +1955,55 @@ pub fn hidden(d: &EditDoc, terms: &[String]) -> Vec<Hidden> {
         && d.stream_decoded(&x).is_some_and(|b| holds(&String::from_utf8_lossy(&b), &terms))
     {
         out.push(Hidden { place: "xmp".into(), name: "XMP".into(), removed: false });
+    }
+    // Every reachable string that can hold page text must be swept (or listed): /PieceInfo, OCG
+    // names and page /Metadata mirror what the pages say.
+    if let Some(cat) = d.catalog()
+        && cat.get(b"PieceInfo").is_some_and(|p| piece_holds(d, p, &terms))
+    {
+        out.push(Hidden { place: "pieceinfo".into(), name: "PieceInfo".into(), removed: false });
+    }
+    if let Some(cat) = d.catalog()
+        && let Some(ocp) = d.dget(&cat, b"OCProperties").and_then(|o| o.as_dict().cloned())
+    {
+        if let Some(ocgs) = d.dget(&ocp, b"OCGs").and_then(|o| o.as_array().cloned()) {
+            for o in ocgs {
+                let Some(g) = d.resolve(&o).as_dict().cloned() else { continue };
+                if let Some(Obj::Str(name)) = d.dget(&g, b"Name") {
+                    let name = crate::util::decode_text(&name);
+                    if holds(&name, &terms) {
+                        out.push(Hidden { place: "ocg".into(), name, removed: false });
+                    }
+                }
+            }
+        }
+        // A configuration's own name, and order strings when a writer put text there.
+        if let Some(cfg) = d.dget(&ocp, b"D").and_then(|o| o.as_dict().cloned()) {
+            if let Some(Obj::Str(name)) = d.dget(&cfg, b"Name") {
+                let name = crate::util::decode_text(&name);
+                if holds(&name, &terms) {
+                    out.push(Hidden { place: "ocg".into(), name, removed: false });
+                }
+            }
+            if let Some(order) = d.dget(&cfg, b"Order") {
+                let mut names = Vec::new();
+                order_strings(d, &order, &mut names, &mut std::collections::HashSet::new(), 0);
+                for name in names.into_iter().filter(|n| holds(n, &terms)) {
+                    out.push(Hidden { place: "ocg".into(), name, removed: false });
+                }
+            }
+        }
+    }
+    for (p, r) in d.pages().iter().enumerate() {
+        let Some(pd) = d.get_dict(*r) else { continue };
+        if pd.get(b"PieceInfo").is_some_and(|x| piece_holds(d, x, &terms)) {
+            out.push(Hidden { place: "pieceinfo".into(), name: format!("PieceInfo on page {}", p + 1), removed: false });
+        }
+        if let Some(Obj::Stream(x)) = pd.get(b"Metadata").map(|m| d.resolve(m))
+            && d.stream_decoded(&x).is_some_and(|b| holds(&String::from_utf8_lossy(&b), &terms))
+        {
+            out.push(Hidden { place: "page-xmp".into(), name: format!("XMP on page {}", p + 1), removed: false });
+        }
     }
     let (shared_specs, shared_streams) = shared_media(d);
     for (p, _, a) in annot_items(d) {
@@ -2116,8 +2239,105 @@ fn outline_items(d: &EditDoc) -> Vec<(Ref, String)> {
     out
 }
 
+/// Blot every string reachable from `o` that holds a term, following references (whose objects
+/// are written back) through dictionaries, arrays and streams; guarded like `value_holds`.
+/// Returns whether anything changed.
+fn blot_value(d: &mut EditDoc, o: &mut Obj, terms: &[String], seen: &mut std::collections::HashSet<Ref>, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match o {
+        Obj::Str(s) => {
+            let text = crate::util::decode_text(s);
+            if holds(&text, terms) {
+                *s = crate::util::encode_text(&blot(&text, terms));
+                true
+            } else {
+                false
+            }
+        }
+        Obj::Array(a) => a.iter_mut().fold(false, |changed, x| blot_value(d, x, terms, seen, depth + 1) | changed),
+        Obj::Dict(x) => {
+            let keys: Vec<Vec<u8>> = x.iter().map(|(k, _)| k.clone()).collect();
+            keys.into_iter().fold(false, |changed, k| x.get_mut(&k).is_some_and(|v| blot_value(d, v, terms, seen, depth + 1)) | changed)
+        }
+        Obj::Stream(s) => {
+            let keys: Vec<Vec<u8>> = s.dict.iter().map(|(k, _)| k.clone()).collect();
+            keys.into_iter().fold(false, |changed, k| s.dict.get_mut(&k).is_some_and(|v| blot_value(d, v, terms, seen, depth + 1)) | changed)
+        }
+        Obj::Ref(r) => {
+            let r = *r;
+            if !seen.insert(r) {
+                return false;
+            }
+            let Some(mut v) = d.get(r) else { return false };
+            if blot_value(d, &mut v, terms, seen, depth + 1) {
+                d.set(r, v);
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Drop a catalog or page /PieceInfo that holds a term: the application's private data (and any
+/// stream it reaches) is gone, not blotched, since it is optional.
+fn remove_piece_info(d: &mut EditDoc, terms: &[String]) -> Result<()> {
+    if let Ok((root, mut cat)) = catalog_of(d)
+        && cat.get(b"PieceInfo").is_some_and(|p| piece_holds(d, p, terms))
+    {
+        cat.remove(b"PieceInfo");
+        d.set(root, Obj::Dict(cat));
+    }
+    for p in d.pages() {
+        let Some(mut pd) = d.get_dict(p) else { continue };
+        if pd.get(b"PieceInfo").is_some_and(|x| piece_holds(d, x, terms)) {
+            pd.remove(b"PieceInfo");
+            d.set(p, Obj::Dict(pd));
+        }
+    }
+    Ok(())
+}
+
+/// Drop a page's own /Metadata stream when it holds a term (the document's is handled with the
+/// other XMP).
+fn remove_page_metadata(d: &mut EditDoc, terms: &[String]) -> Result<()> {
+    for p in d.pages() {
+        let Some(mut pd) = d.get_dict(p) else { continue };
+        let holds_text = match pd.get(b"Metadata").map(|m| d.resolve(m)) {
+            Some(Obj::Stream(x)) => d.stream_decoded(&x).is_some_and(|b| holds(&String::from_utf8_lossy(&b), terms)),
+            _ => false,
+        };
+        if holds_text {
+            pd.remove(b"Metadata");
+            d.set(p, Obj::Dict(pd));
+        }
+    }
+    Ok(())
+}
+
+/// Blot the layer names (and any strings in the default configuration's order) holding a term.
+fn remove_ocg_names(d: &mut EditDoc, terms: &[String]) -> Result<()> {
+    let Ok((root, mut cat)) = catalog_of(d) else { return Ok(()) };
+    let (ocp_ref, mut ocp) = sub_dict(d, &cat, b"OCProperties");
+    if ocp.0.is_empty() {
+        return Ok(());
+    }
+    let mut value = Obj::Dict(ocp);
+    let changed = blot_value(d, &mut value, terms, &mut std::collections::HashSet::new(), 0);
+    if changed && let Obj::Dict(new) = value {
+        ocp = new;
+        put_sub(d, &mut cat, b"OCProperties", ocp_ref, ocp);
+        d.set(root, Obj::Dict(cat));
+    }
+    Ok(())
+}
+
 /// Take the redacted text out of what `hidden` found: out of outline titles and annotations' text
-/// (each match becomes "█"), the properties holding it, and the XMP metadata.
+/// (each match becomes "█"), the properties holding it, the XMP metadata, /PieceInfo, layer names
+/// and page metadata.
 fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Result<()> {
     for (r, title) in outline_items(d) {
         if !holds(&title, terms) {
@@ -2143,6 +2363,15 @@ fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Re
         if changed {
             d.set(r, Obj::Dict(a));
         }
+    }
+    if found.iter().any(|h| h.place == "pieceinfo") {
+        remove_piece_info(d, terms)?;
+    }
+    if found.iter().any(|h| h.place == "page-xmp") {
+        remove_page_metadata(d, terms)?;
+    }
+    if found.iter().any(|h| h.place == "ocg") {
+        remove_ocg_names(d, terms)?;
     }
     let keys: Vec<(String, Option<String>)> = found.iter().filter(|h| h.place == "info").map(|h| (h.name.clone(), None)).collect();
     let xmp = found.iter().any(|h| h.place == "xmp");
