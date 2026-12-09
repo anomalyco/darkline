@@ -341,6 +341,7 @@ cant-show-edit = 편집 내용을 표시할 수 없습니다: { $error }
 needs-a-page = 문서에는 페이지가 하나 이상 필요합니다.
 cant-insert = “{ $name }”을(를) 삽입할 수 없습니다: { $error }
 cant-save = “{ $name }”을(를) 저장할 수 없습니다: { $error }
+save-as-open-elsewhere = 다른 탭에서 열려 있으며 저장하지 않은 변경 사항이 있습니다
 not-saved-appended = 저장되지 않음: “{ $name }” 파일이 덮어쓰이지 않고 끝에 내용이 추가되었을 것입니다.
 not-saved-doesnt-open = 저장되지 않음: 결과가 열리지 않습니다({ $error })
 not-saved-page-count = { $got ->

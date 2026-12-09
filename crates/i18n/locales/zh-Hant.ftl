@@ -341,6 +341,7 @@ cant-show-edit = 無法顯示此編輯：{ $error }
 needs-a-page = 文件至少需要一頁
 cant-insert = 無法插入「{ $name }」：{ $error }
 cant-save = 無法儲存「{ $name }」：{ $error }
+save-as-open-elsewhere = 已在另一個標籤頁中開啟，且有未儲存的變更
 not-saved-appended = 未儲存：原本會附加至「{ $name }」，而非重新寫入。
 not-saved-doesnt-open = 未儲存：結果無法打開（{ $error }）
 not-saved-page-count = { $got ->

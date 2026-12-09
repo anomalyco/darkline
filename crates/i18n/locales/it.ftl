@@ -381,6 +381,7 @@ cant-show-edit = Impossibile mostrare la modifica: { $error }
 needs-a-page = Un documento deve avere almeno una pagina
 cant-insert = Impossibile inserire { $name }: { $error }
 cant-save = Impossibile salvare { $name }: { $error }
+save-as-open-elsewhere = è aperto in un'altra scheda con modifiche non salvate
 not-saved-appended = Non salvato: { $name } sarebbe stato aggiornato in modo incrementale, non riscritto
 not-saved-doesnt-open = Non salvato: il risultato non si apre ({ $error })
 not-saved-page-count = { $got ->

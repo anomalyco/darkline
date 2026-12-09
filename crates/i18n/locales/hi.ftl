@@ -353,6 +353,7 @@ cant-show-edit = संपादन दिखाया नहीं जा स�
 needs-a-page = दस्तावेज़ में कम से कम एक पृष्ठ होना चाहिए
 cant-insert = { $name } को डाला नहीं जा सकता: { $error }
 cant-save = { $name } को सहेजा नहीं जा सकता: { $error }
+save-as-open-elsewhere = यह किसी दूसरे टैब में बिना सहेजे बदलावों के साथ खुला है
 not-saved-appended = सहेजा नहीं गया: { $name } में जोड़ा जाता, फिर से नहीं लिखा जाता
 not-saved-doesnt-open = सहेजा नहीं गया: परिणाम नहीं खुलता ({ $error })
 not-saved-page-count = { $got ->

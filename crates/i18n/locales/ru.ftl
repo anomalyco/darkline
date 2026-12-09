@@ -373,6 +373,7 @@ cant-show-edit = Не удалось показать изменение: { $err
 needs-a-page = Документ должен содержать хотя бы одну страницу
 cant-insert = Не удалось вставить «{ $name }»: { $error }
 cant-save = Не удалось сохранить «{ $name }»: { $error }
+save-as-open-elsewhere = файл открыт в другой вкладке с несохранёнными изменениями
 not-saved-appended = Не сохранено: файл «{ $name }» был бы дополнен, а не перезаписан
 not-saved-doesnt-open = Не сохранено: результат не открывается ({ $error })
 not-saved-page-count = { $got ->

@@ -341,6 +341,7 @@ cant-show-edit = Tidak dapat menampilkan hasil edit: { $error }
 needs-a-page = Dokumen memerlukan setidaknya satu halaman
 cant-insert = Tidak dapat menyisipkan { $name }: { $error }
 cant-save = Tidak dapat menyimpan { $name }: { $error }
+save-as-open-elsewhere = file ini terbuka di tab lain dengan perubahan yang belum disimpan
 not-saved-appended = Tidak disimpan: { $name } akan ditambahi, bukan ditulis ulang
 not-saved-doesnt-open = Tidak disimpan: hasilnya tidak dapat dibuka ({ $error })
 not-saved-page-count = { $got ->

@@ -396,6 +396,7 @@ cant-show-edit = تعذر إظهار التحرير: { $error }
 needs-a-page = يحتاج المستند إلى صفحة واحدة على الأقل
 cant-insert = تعذر إدراج { $name }: { $error }
 cant-save = تعذر حفظ { $name }: { $error }
+save-as-open-elsewhere = الملف مفتوح في علامة تبويب أخرى بها تغييرات غير محفوظة
 not-saved-appended = لم يُحفظ: كان سيُضاف إلى { $name } بدل إعادة كتابته
 not-saved-doesnt-open = لم يُحفظ: الناتج لا يُفتح ({ $error })
 not-saved-page-count = { $got ->

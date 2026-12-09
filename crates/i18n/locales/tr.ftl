@@ -356,6 +356,7 @@ cant-show-edit = Düzenleme gösterilemiyor: { $error }
 needs-a-page = Bir belgede en az bir sayfa olmalı
 cant-insert = { $name } eklenemiyor: { $error }
 cant-save = { $name } kaydedilemiyor: { $error }
+save-as-open-elsewhere = başka bir sekmede açık ve kaydedilmemiş değişiklikleri var
 not-saved-appended = Kaydedilmedi: { $name } yeniden yazılmak yerine sonuna ekleme yapılmış olurdu
 not-saved-doesnt-open = Kaydedilmedi: sonuç açılmıyor ({ $error })
 not-saved-page-count = { $got ->

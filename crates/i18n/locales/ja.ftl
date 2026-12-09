@@ -341,6 +341,7 @@ cant-show-edit = 編集を表示できません：{ $error }
 needs-a-page = 書類には少なくとも1ページ必要です
 cant-insert = { $name }を挿入できません：{ $error }
 cant-save = { $name }を保存できません：{ $error }
+save-as-open-elsewhere = 別のタブで開かれていて、保存していない変更があります
 not-saved-appended = 保存されませんでした：{ $name }は上書きではなく追記されるためです
 not-saved-doesnt-open = 保存されませんでした：結果を開けません（{ $error }）
 not-saved-page-count = { $got ->

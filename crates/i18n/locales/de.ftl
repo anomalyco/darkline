@@ -371,6 +371,7 @@ cant-show-edit = Die Bearbeitung kann nicht angezeigt werden: { $error }
 needs-a-page = Ein Dokument braucht mindestens eine Seite
 cant-insert = „{ $name }“ kann nicht eingefügt werden: { $error }
 cant-save = „{ $name }“ kann nicht gespeichert werden: { $error }
+save-as-open-elsewhere = die Datei ist in einem anderen Tab mit nicht gespeicherten Änderungen geöffnet
 not-saved-appended = Nicht gespeichert: { $name } wäre nur ergänzt statt neu geschrieben worden
 not-saved-doesnt-open = Nicht gespeichert: Das Ergebnis lässt sich nicht öffnen ({ $error })
 not-saved-page-count = { $got ->

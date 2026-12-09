@@ -381,6 +381,7 @@ cant-show-edit = Não é possível mostrar a edição: { $error }
 needs-a-page = Um documento precisa de pelo menos uma página
 cant-insert = Não é possível inserir { $name }: { $error }
 cant-save = Não é possível salvar { $name }: { $error }
+save-as-open-elsewhere = ele está aberto em outra aba com alterações não salvas
 not-saved-appended = Não salvo: { $name } teria recebido um acréscimo, em vez de ser reescrito
 not-saved-doesnt-open = Não salvo: o resultado não abre ({ $error })
 not-saved-page-count = { $got ->
