@@ -123,10 +123,10 @@ fn draw_form(d: &mut EditDoc, page: usize, form: Ref, bbox: [f64; 4], rect: [f64
     Ok(())
 }
 
-/// Place page `src_page` (0-based) of the PDF `src_bytes` on page `page` (0-based), filling
-/// `rect` (page space). The page's content and resources become a Form XObject: its vectors and
-/// text stay exactly as they are.
-pub fn place_pdf_page(d: &mut EditDoc, page: usize, src_bytes: Arc<Vec<u8>>, src_page: usize, rect: [f64; 4], opts: &PlaceOpts) -> Result<()> {
+/// Page `src_page` (0-based) of the PDF `src_bytes` as a Form XObject filling its own
+/// `[0 0 w h]` box, and that box (the page's size as displayed): its vectors and text stay
+/// exactly as they are.
+pub(crate) fn form_of_pdf_page(d: &mut EditDoc, src_bytes: Arc<Vec<u8>>, src_page: usize) -> Result<(Ref, [f64; 4])> {
     let index = u16::try_from(d.source_count()).map_err(|_| invalid("too many documents in one edit"))?;
     let src = super::source(Arc::new(crate::util::Bytes::Owned(Arc::unwrap_or_clone(src_bytes))), None, None, index)?;
     if src_page >= src.page_refs().len() {
@@ -156,13 +156,21 @@ pub fn place_pdf_page(d: &mut EditDoc, page: usize, src_bytes: Arc<Vec<u8>>, src
     content.extend_from_slice(b"\nQ\n");
     let resources = d.inherited(spid, b"Resources").and_then(|o| d.resolve(&o).as_dict().cloned()).unwrap_or_default();
     let f = form(d, [0.0, 0.0, w, h], &content, resources);
-    draw_form(d, page, f, [0.0, 0.0, w, h], rect, opts)
+    Ok((f, [0.0, 0.0, w, h]))
 }
 
-/// Place `svg_bytes` on page `page` (0-based), filling `rect` (page space), as PDF vectors and
-/// fills: no image is made.
+/// Place page `src_page` (0-based) of the PDF `src_bytes` on page `page` (0-based), filling
+/// `rect` (page space). The page's content and resources become a Form XObject: its vectors and
+/// text stay exactly as they are.
+pub fn place_pdf_page(d: &mut EditDoc, page: usize, src_bytes: Arc<Vec<u8>>, src_page: usize, rect: [f64; 4], opts: &PlaceOpts) -> Result<()> {
+    let (f, bbox) = form_of_pdf_page(d, src_bytes, src_page)?;
+    draw_form(d, page, f, bbox, rect, opts)
+}
+
+/// `svg_bytes` as a Form XObject filling its own `[0 0 w h]` box (its size as displayed), and
+/// that box: its shapes, fills and strokes written as PDF operators, no rasterization.
 #[cfg(feature = "svg")]
-pub fn place_svg(d: &mut EditDoc, page: usize, svg_bytes: &[u8], rect: [f64; 4], opts: &PlaceOpts) -> Result<()> {
+pub(crate) fn form_of_svg(d: &mut EditDoc, svg_bytes: &[u8]) -> Result<(Ref, [f64; 4])> {
     let tree = usvg::Tree::from_data(svg_bytes, &usvg::Options::default()).map_err(|e| invalid(format!("the SVG can't be read ({e})")))?;
     let size = tree.size();
     let (w, h) = (size.width() as f64, size.height() as f64);
@@ -179,7 +187,21 @@ pub fn place_svg(d: &mut EditDoc, page: usize, svg_bytes: &[u8], rect: [f64; 4],
         resources.set("ExtGState", Obj::Dict(svg.gs));
     }
     let f = form(d, [0.0, 0.0, w, h], svg.ops.as_bytes(), resources);
-    draw_form(d, page, f, [0.0, 0.0, w, h], rect, opts)
+    Ok((f, [0.0, 0.0, w, h]))
+}
+
+/// The browser build has no SVG parser (`svg` off): asking for one says so.
+#[cfg(not(feature = "svg"))]
+pub(crate) fn form_of_svg(_d: &mut EditDoc, _svg_bytes: &[u8]) -> Result<(Ref, [f64; 4])> {
+    Err(invalid("SVG artwork is not enabled in this build"))
+}
+
+/// Place `svg_bytes` on page `page` (0-based), filling `rect` (page space), as PDF vectors and
+/// fills: no image is made.
+#[cfg(feature = "svg")]
+pub fn place_svg(d: &mut EditDoc, page: usize, svg_bytes: &[u8], rect: [f64; 4], opts: &PlaceOpts) -> Result<()> {
+    let (f, bbox) = form_of_svg(d, svg_bytes)?;
+    draw_form(d, page, f, bbox, rect, opts)
 }
 
 /// The browser build has no SVG parser (`svg` off): placing one says so.

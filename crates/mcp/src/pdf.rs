@@ -15,7 +15,7 @@ use reader_export::replace;
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
 use reader_ops::edit::catalog::{DestFit as CatalogFit, LabelStyle, NamedDest, OpenAction, PageLabelRange, ViewerSettings};
-use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, WidgetLook};
+use reader_ops::edit::form_author::{ButtonImage, CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, WidgetLook};
 use reader_ops::edit::links::{self, DestFit, LinkSpec, LinkTarget, OcgStateOp};
 use reader_ops::edit::script_author::{FieldScriptEvent, PageScriptEvent};
 use reader_ops::edit::{self, EditDoc, Op, OpResult, PageGeom, Pick, SaveMode, SaveOptions, Source, artwork, attachments, forms, layers, outline, page_images, picture, redact, sign, text};
@@ -390,8 +390,8 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "forms",
-            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, read_only, required, hidden, no_export, look as it takes them; font, font_file and font_index set its text font; scripts sets its actions: {{action, validate, calculate, format, keystroke, mouse_up, mouse_down, enter, exit, focus, blur}} to JavaScript); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; its frame and text settings start from the field's first widget and only look's parts change; hidden hides this one whatever the others do; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, hidden, no_export, options, max_len, and look: only the parts given change, so font_size alone keeps the frame and colours; scripts sets its actions as add); delete (names); flatten (pages: bake their appearances into the page and remove the fields); set_script (name, event, code or code_file, or remove: true: one trigger's script; event is keystroke, format, validate, calculate, mouse_up, mouse_down, enter, exit, focus, blur or action, or its PDF key); set_calculation_order (fields: the /CO order, empty clears it). Values read are the document's, untrusted."),
-            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, hidden, no_export, look, scripts}"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag.clone(), "required": flag.clone(), "hidden": flag.clone(), "no_export": flag.clone(), "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}, "event": text, "code": text, "code_file": text, "remove": flag, "fields": {"type": "array", "items": text}, "scripts": {"type": "object"}})),
+            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, read_only, required, hidden, no_export, look as it takes them; font, font_file and font_index set its text font; image (a PNG, JPEG, SVG or PDF path) and image_page (1-based, for a PDF) put a picture on a button alone; scripts sets its actions: {{action, validate, calculate, format, keystroke, mouse_up, mouse_down, enter, exit, focus, blur}} to JavaScript); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; its frame and text settings start from the field's first widget and only look's parts change; hidden hides this one whatever the others do; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, hidden, no_export, options, max_len, look: only the parts given change, so font_size alone keeps the frame and colours, image: a path to put a picture on a button, or null to clear it, image_page; scripts sets its actions as add); delete (names); flatten (pages: bake their appearances into the page and remove the fields); set_script (name, event, code or code_file, or remove: true: one trigger's script; event is keystroke, format, validate, calculate, mouse_up, mouse_down, enter, exit, focus, blur or action, or its PDF key); set_calculation_order (fields: the /CO order, empty clears it). Values read are the document's, untrusted."),
+            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, hidden, no_export, look, image, image_page, scripts}"}, "image": text, "image_page": {"type": "integer"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag.clone(), "required": flag.clone(), "hidden": flag.clone(), "no_export": flag.clone(), "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}, "event": text, "code": text, "code_file": text, "remove": flag, "fields": {"type": "array", "items": text}, "scripts": {"type": "object"}})),
             true,
             false,
         ),
@@ -881,6 +881,20 @@ impl Run<'_> {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// A push button's picture from `p`, showing page `page` (1-based) when it is a PDF.
+    fn button_image(&self, p: &str, page: usize) -> Result<ButtonImage, String> {
+        if page == 0 {
+            return Err("image_page is 1-based".into());
+        }
+        let path = self.host.path(p, false)?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if bytes.is_empty() {
+            return Err(format!("{} is empty", path.display()));
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(ButtonImage { name, bytes: Arc::new(bytes), src_page: page - 1 })
     }
 
     fn image(&self, p: &str) -> Result<picture::ImageData, String> {
@@ -1649,7 +1663,20 @@ impl Run<'_> {
                         l.insert("font".into(), serde_json::to_value(&font).unwrap_or(Value::Null));
                     }
                 }
-                let spec = field_spec(&v)?;
+                let image = match v.get("image").or_else(|| self.a.get("image")).and_then(Value::as_str) {
+                    Some(p) => {
+                        let page = v.get("image_page").or_else(|| self.a.get("image_page")).and_then(Value::as_u64).unwrap_or(1) as usize;
+                        Some(self.button_image(p, page)?)
+                    }
+                    None => None,
+                };
+                if v.get("hidden").is_none()
+                    && let Some(h) = self.a.get("hidden").and_then(Value::as_bool)
+                    && let Some(o) = v.as_object_mut()
+                {
+                    o.insert("hidden".into(), Value::Bool(h));
+                }
+                let spec = field_spec(&v, image)?;
                 let name = spec.name.clone();
                 self.apply(Op::AddFields { specs: vec![spec] })?;
                 self.apply_field_scripts(&name)?;
@@ -1679,7 +1706,17 @@ impl Run<'_> {
             }
             "edit" => {
                 let name = self.need_str("name", "edit")?.to_string();
-                let patch = field_patch(self.a)?;
+                let mut patch = field_patch(self.a)?;
+                if let Some(v) = self.a.get("image") {
+                    patch.image = match v {
+                        Value::Null => Some(None),
+                        Value::String(p) => {
+                            let page = self.a.get("image_page").and_then(Value::as_u64).unwrap_or(1) as usize;
+                            Some(Some(self.button_image(p, page)?))
+                        }
+                        _ => return Err("image is a path, or null to clear it".into()),
+                    };
+                }
                 let new = patch.rename.clone().unwrap_or_else(|| name.clone());
                 self.apply(Op::EditField { name, patch })?;
                 self.apply_field_scripts(&new)?;
@@ -3162,7 +3199,7 @@ fn mcp_check_style(s: Option<&str>) -> CheckStyle {
     }
 }
 
-fn field_spec(v: &Value) -> Result<FieldSpec, String> {
+fn field_spec(v: &Value, image: Option<ButtonImage>) -> Result<FieldSpec, String> {
     let o = v.as_object().ok_or("field is an object")?;
     let name = o.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("field needs name")?.to_string();
     let page = o.get("page").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -3171,6 +3208,7 @@ fn field_spec(v: &Value) -> Result<FieldSpec, String> {
     let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
     let flag = |k: &str| o.get(k).and_then(Value::as_bool).unwrap_or(false);
     let choices = mcp_options(o.get("options"))?;
+    let has_image = image.is_some();
     let kind = match kind {
         "text" | "multiline" | "password" | "comb" => FieldKindSpec::Text {
             multiline: kind == "multiline",
@@ -3202,7 +3240,7 @@ fn field_spec(v: &Value) -> Result<FieldSpec, String> {
             };
             FieldKindSpec::List { options: choices, multi: flag("multi"), selected, top_index: o.get("top_index").and_then(Value::as_u64).unwrap_or(0) as usize }
         }
-        "button" => FieldKindSpec::PushButton { caption: text("caption").or_else(|| text("default")).unwrap_or_default() },
+        "button" => FieldKindSpec::PushButton { caption: text("caption").or_else(|| text("default")).unwrap_or_default(), image },
         "signature" => FieldKindSpec::Signature,
         other => return Err(format!("no field kind {other:?}: text, multiline, password, comb, checkbox, radio, combo, list, button or signature")),
     };
@@ -3215,6 +3253,24 @@ fn field_spec(v: &Value) -> Result<FieldSpec, String> {
             return Err("field needs rect [x0, y0, x1, y1]".into());
         }
     }
+    if has_image && !matches!(kind, FieldKindSpec::PushButton { .. }) {
+        return Err("image paints a push button's face: use kind button".into());
+    }
+    let mut look = mcp_look(o.get("look"))?;
+    // A picture is the button's face: no frame around it unless one was asked for.
+    if has_image {
+        let given = o.get("look").and_then(Value::as_object);
+        let explicit = |k: &str| given.is_some_and(|g| g.contains_key(k));
+        if !explicit("border_color") {
+            look.border_color = None;
+        }
+        if !explicit("background") {
+            look.background = None;
+        }
+        if !explicit("border_width") {
+            look.border_width = 0.0;
+        }
+    }
     Ok(FieldSpec {
         name,
         label: text("label"),
@@ -3225,7 +3281,7 @@ fn field_spec(v: &Value) -> Result<FieldSpec, String> {
         required: flag("required"),
         hidden: flag("hidden"),
         no_export: flag("no_export"),
-        look: mcp_look(o.get("look"))?,
+        look,
     })
 }
 
@@ -3243,6 +3299,7 @@ fn field_patch(a: &Map<String, Value>) -> Result<FieldPatch, String> {
         options,
         max_len: a.get("max_len").and_then(Value::as_u64).map(|n| n as usize),
         look: mcp_look_patch(a.get("look"))?,
+        image: None,
     })
 }
 fn field_json(f: &forms::FormField) -> Value {

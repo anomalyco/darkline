@@ -3,13 +3,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use reader_core::{CancelToken, Document, RenderRequest};
 use reader_js::{JsSession, KeystrokeOutcome, PromptAnswers};
 use reader_ops::Bytes;
 use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, PromptAnswer};
 use reader_ops::edit::EditDoc;
-use reader_ops::edit::forms::{self, ColorSpec, Value};
+use reader_ops::edit::form_author::{ButtonImage, FieldKindSpec, FieldSpec, WidgetLook};
+use reader_ops::edit::forms::{self, ColorSpec, F_HIDDEN, Value};
 use reader_ops::edit::script_author::{FieldScriptEvent, PageScriptEvent};
 use reader_ops::edit::{self, Op, SaveMode, SaveOptions};
+use reader_ops::pdf::{Dict, Obj};
 
 // ---------- fixtures ----------
 
@@ -1094,4 +1097,122 @@ fn authored_scripts_round_trip_and_run_in_order() {
     assert_eq!(text_value(&again, "opened"), "S-open");
     assert_eq!(text_value(&again, "trace"), "abc", "the saved values stay as they were");
     assert_eq!(text_value(&again, "validated"), "5");
+}
+
+// ---------- a picture button scripted on and off (G34) ----------
+
+/// The bytes of a 4 × 4 PNG, from hex.
+fn png_bytes(hex: &str) -> Vec<u8> {
+    hex.as_bytes().chunks(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap()).collect()
+}
+
+/// A 200 × 200 page filled white, saved and reopened as a document being edited is.
+fn white_page() -> Vec<u8> {
+    let white = png_bytes("89504e470d0a1a0a0000000d4948445200000004000000040802000000269309290000003f494441547801013400cbff00ffffffffffffffffffffffff00ffffffffffffffffffffffff00ffffffffffffffffffffffff00ffffffffffffffffffffffffdb902fd1995207730000000049454e44ae426082");
+    reader_ops::edit::images_to_pdf(&[reader_ops::edit::ImageInput { name: "white.png".into(), bytes: white }], reader_ops::edit::PageSize::Fixed { w: 200.0, h: 200.0, margin: 0.0 })
+        .unwrap()
+        .to_bytes(&SaveOptions::default())
+        .unwrap()
+}
+
+/// A hidden picture button `pic` and two push buttons that show and hide it by script.
+fn scripted_picture() -> Vec<u8> {
+    let red = png_bytes("89504e470d0a1a0a0000000d4948445200000004000000040802000000269309290000003f494441547801013400cbff00ff0000ff0000ff0000ff000000ff0000ff0000ff0000ff000000ff0000ff0000ff0000ff000000ff0000ff0000ff0000ff0000ae930ff171b52a4f0000000049454e44ae426082");
+    let zero = WidgetLook { border_color: None, background: None, border_width: 0.0, ..Default::default() };
+    let button = |name: &str, caption: &str| FieldSpec {
+        name: name.into(),
+        label: None,
+        page: 0,
+        rect: [150.0, 40.0, 190.0, 60.0],
+        kind: FieldKindSpec::PushButton { caption: caption.into(), image: None },
+        read_only: false,
+        required: false,
+        hidden: false,
+        no_export: false,
+        look: WidgetLook::default(),
+    };
+    let mut d = open(white_page());
+    d.apply(Op::AddFields {
+        specs: vec![
+            FieldSpec {
+                name: "pic".into(),
+                label: None,
+                page: 0,
+                rect: [40.0, 40.0, 120.0, 120.0],
+                kind: FieldKindSpec::PushButton { caption: String::new(), image: Some(ButtonImage { name: "red.png".into(), bytes: Arc::new(red), src_page: 0 }) },
+                read_only: false,
+                required: false,
+                hidden: true,
+                no_export: false,
+                look: zero,
+            },
+            button("show", "Show"),
+            button("hide", "Hide"),
+        ],
+    })
+    .unwrap();
+    for (name, code) in [("show", r#"this.getField("pic").display = display.visible;"#), ("hide", r#"this.getField("pic").display = display.hidden;"#)] {
+        let f = forms::fields(&d).into_iter().find(|f| f.name == name).unwrap();
+        let mut wd = d.get_dict(f.widgets[0].annot).unwrap();
+        let mut act = Dict::new();
+        act.set("S", Obj::name(b"JavaScript"));
+        act.set("JS", Obj::Str(code.as_bytes().to_vec()));
+        wd.set("A", Obj::Dict(act));
+        d.set(f.widgets[0].annot, Obj::Dict(wd));
+    }
+    d.to_bytes(&SaveOptions::default()).unwrap()
+}
+
+/// Red pixels inside `pic`'s box on the rendered page.
+fn red_inside(bytes: &[u8]) -> usize {
+    let b = Document::from_bytes(bytes.to_vec(), None).unwrap().render(&RenderRequest::page(0, 2.0), &CancelToken::new()).unwrap();
+    let mut n = 0;
+    for y in 81..240u32 {
+        for x in 81..240u32 {
+            let i = ((y * b.width + x) * 4) as usize;
+            if b.data[i] > 200 && b.data[i + 1] < 100 && b.data[i + 2] < 100 {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// `pic` still carries its icon and appearance, and is hidden or shown, after a script toggled
+/// its display.
+fn still_has_its_picture(bytes: &[u8], hidden: bool) {
+    let d = open(bytes.to_vec());
+    let f = forms::fields(&d).into_iter().find(|f| f.name == "pic").unwrap();
+    let wd = d.get_dict(f.widgets[0].annot).unwrap();
+    let mk = d.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).expect("no /MK");
+    assert!(matches!(mk.get(b"I"), Some(Obj::Ref(_))), "/MK /I was lost");
+    assert_eq!(wd.get(b"F").and_then(|o| d.resolve(o).as_f64()).unwrap_or(0.0) as u32 & F_HIDDEN != 0, hidden);
+    assert!(d.dget(&wd, b"AP").and_then(|a| a.as_dict().and_then(|ad| d.dget(ad, b"N"))).is_some(), "/AP /N was lost");
+}
+
+/// A script showing and hiding a hidden picture button: the picture appears and disappears, and
+/// its icon and appearance stay.
+#[test]
+fn a_script_shows_and_hides_a_picture_button() {
+    let mut d = open(scripted_picture());
+    let hidden = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(red_inside(&hidden), 0, "a hidden picture button is drawn");
+    still_has_its_picture(&hidden, true);
+
+    let mut session = JsSession::new(&d).unwrap();
+    let mut host = Host::default();
+    assert!(session.open(&d, &mut host, &answers()).complete);
+    let click = session.click_pushbutton(&d, "show", &mut host, &answers());
+    assert!(click.complete, "{:?}", click.diagnostics);
+    d.apply(click.op.expect("show writes the field")).unwrap();
+    let shown = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert!(red_inside(&shown) > 100, "the script didn't show the picture");
+    still_has_its_picture(&shown, false);
+
+    let click = session.click_pushbutton(&d, "hide", &mut host, &answers());
+    assert!(click.complete, "{:?}", click.diagnostics);
+    d.apply(click.op.expect("hide writes the field")).unwrap();
+    let hidden = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(red_inside(&hidden), 0, "the script didn't hide the picture");
+    still_has_its_picture(&hidden, true);
 }

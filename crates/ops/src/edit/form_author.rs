@@ -10,12 +10,15 @@
 use super::annots;
 use super::forms::{self, inherited};
 use super::stamp::{add_content, add_resource};
-use super::{EditDoc, PageGeom, real, rect_obj, rect_of};
+use super::artwork::{self, Artwork};
+use super::images::fmt;
+use super::{EditDoc, PageGeom, put_sub, real, rect_obj, rect_of, sub_dict};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use crate::util::{encode_text, invalid};
 use reader_core::Result;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::Arc;
 
 /// How a widget is drawn: a border, a background, the text's colour and size, its alignment and
 /// turn. The defaults show a field on a blank page (`1 pt` grey border, white fill).
@@ -141,6 +144,47 @@ pub struct ChoiceOption {
     pub display: Option<String>,
 }
 
+/// A picture on a push button: PNG, JPEG, SVG or a page of a PDF, drawn in the button's face.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ButtonImage {
+    pub name: String,
+    pub bytes: Arc<Vec<u8>>,
+    /// 0-based page index when `bytes` is a PDF (ignored for PNG/JPEG/SVG).
+    pub src_page: usize,
+}
+
+impl std::fmt::Debug for ButtonImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ButtonImage({}, {} bytes, page {})", self.name, self.bytes.len(), self.src_page + 1)
+    }
+}
+
+impl serde::Serialize for ButtonImage {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("ButtonImage", 3)?;
+        st.serialize_field("name", &self.name)?;
+        st.serialize_field("bytes", &crate::util::b64::encode(&self.bytes))?;
+        st.serialize_field("src_page", &self.src_page)?;
+        st.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ButtonImage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            name: String,
+            #[serde(with = "crate::util::b64")]
+            bytes: Vec<u8>,
+            #[serde(default)]
+            src_page: usize,
+        }
+        let r = Repr::deserialize(d)?;
+        Ok(ButtonImage { name: r.name, bytes: Arc::new(r.bytes), src_page: r.src_page })
+    }
+}
+
 /// What kind of field to add, with the parts only that kind has.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -150,7 +194,7 @@ pub enum FieldKindSpec {
     Radio { options: Vec<RadioOption>, #[serde(default)] selected: Option<String> },
     Combo { #[serde(default)] options: Vec<ChoiceOption>, #[serde(default)] editable: bool, #[serde(default)] selected: Option<String> },
     List { #[serde(default)] options: Vec<ChoiceOption>, #[serde(default)] multi: bool, #[serde(default)] selected: Vec<String>, #[serde(default)] top_index: usize },
-    PushButton { #[serde(default)] caption: String },
+    PushButton { #[serde(default)] caption: String, #[serde(default)] image: Option<ButtonImage> },
     Signature,
 }
 
@@ -203,6 +247,10 @@ pub struct FieldPatch {
     pub max_len: Option<usize>,
     #[serde(default)]
     pub look: Option<LookPatch>,
+    /// A push button's picture: `Some(Some(image))` sets or replaces it, `Some(None)` clears it
+    /// back to its caption, `None` leaves it as it is.
+    #[serde(default)]
+    pub image: Option<Option<ButtonImage>>,
 }
 
 // ---- helpers ----
@@ -264,6 +312,60 @@ fn bs_obj(l: &WidgetLook) -> Dict {
 fn resolved_dict(d: &EditDoc, widget: Ref, field: Ref, key: &[u8]) -> Option<Dict> {
     let of = |r: Ref| d.get_dict(r).and_then(|dict| d.dget(&dict, key)).and_then(|v| v.as_dict().cloned());
     of(widget).or_else(|| of(field))
+}
+
+/// A button picture as its own XObject: an SVG's or a PDF page's vectors as a Form XObject, or a
+/// PNG/JPEG's image wrapped in a Form XObject of its pixel size.
+fn embed_button_icon(d: &mut EditDoc, img: &ButtonImage) -> Result<Ref> {
+    match artwork::kind(&img.name, &img.bytes) {
+        Some(Artwork::Svg) => Ok(artwork::form_of_svg(d, &img.bytes)?.0),
+        Some(Artwork::Pdf) => Ok(artwork::form_of_pdf_page(d, img.bytes.clone(), img.src_page)?.0),
+        None => {
+            let (im, made) = super::images::image_object(d, &img.name, &img.bytes)?;
+            let (w, h) = (f64::from(made.w), f64::from(made.h));
+            let mut xobjects = Dict::new();
+            xobjects.set("Im0", Obj::Ref(im));
+            let mut resources = Dict::new();
+            resources.set("XObject", Obj::Dict(xobjects));
+            let mut dict = Dict::new();
+            dict.set("Type", Obj::name(b"XObject"));
+            dict.set("Subtype", Obj::name(b"Form"));
+            dict.set("FormType", Obj::Int(1));
+            dict.set("BBox", rect_obj([0.0, 0.0, w, h]));
+            dict.set("Resources", Obj::Dict(resources));
+            let content = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", fmt(w), fmt(h));
+            Ok(d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(content.into_bytes().into()) }))))
+        }
+    }
+}
+
+/// Show picture `icon` in a widget's `/MK`: icon only, always scaled proportionally and centred.
+fn set_button_icon(d: &mut EditDoc, wd: &mut Dict, icon: Ref) {
+    let (mk_ref, mut mk) = sub_dict(d, wd, b"MK");
+    mk.set("I", Obj::Ref(icon));
+    // ISO 32000-1 Table 189: 1 is the icon alone, without the caption.
+    mk.set("TP", Obj::Int(1));
+    // Table 247: always scale, proportional, centred at the middle, never fill the box.
+    let mut fit = Dict::new();
+    fit.set("SW", Obj::name(b"A"));
+    fit.set("S", Obj::name(b"P"));
+    fit.set("A", Obj::Array(vec![real(0.5), real(0.5)]));
+    fit.set("FB", Obj::Bool(false));
+    mk.set("IF", Obj::Dict(fit));
+    put_sub(d, wd, b"MK", mk_ref, mk);
+}
+
+/// Remove a picture from a widget's `/MK`: its caption shows again.
+fn clear_button_icon(d: &mut EditDoc, wd: &mut Dict) {
+    let (mk_ref, mut mk) = sub_dict(d, wd, b"MK");
+    for k in [b"I".as_slice(), b"TP", b"IF"] {
+        mk.remove(k);
+    }
+    if mk.0.is_empty() {
+        wd.remove(b"MK");
+    } else {
+        put_sub(d, wd, b"MK", mk_ref, mk);
+    }
 }
 
 /// The widget entries every field shares: its page, rectangle, look and default appearance.
@@ -749,13 +851,17 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 added.push(r);
                 fields.push(Obj::Ref(r));
             }
-            FieldKindSpec::PushButton { caption } => {
+            FieldKindSpec::PushButton { caption, image } => {
                 let mut w = widget_base(pr, rect, &spec.look, Some(caption), &font_name, spec.hidden);
                 w.set("FT", Obj::name(b"Btn"));
                 w.set("T", text_obj(&spec.name));
                 w.set("Ff", Obj::Int(flags(spec) | (1 << 16)));
                 if let Some(lbl) = &spec.label {
                     w.set("TU", text_obj(lbl));
+                }
+                if let Some(img) = image {
+                    let icon = embed_button_icon(d, img)?;
+                    set_button_icon(d, &mut w, icon);
                 }
                 let r = d.add(Obj::Dict(w));
                 annots::append(d, pr, r)?;
@@ -809,6 +915,9 @@ pub fn edit_field(d: &mut EditDoc, name: &str, patch: &FieldPatch) -> Result<()>
     let all = forms::fields(d);
     let f = all.iter().find(|f| f.name == name).ok_or_else(|| invalid(format!("no form field named {name:?}")))?;
     let field_ref = f.field;
+    if patch.image.is_some() && !matches!(f.kind, forms::Kind::PushButton) {
+        return Err(invalid(format!("{name} isn't a push button: only a button shows a picture")));
+    }
     let mut fd = d.get_dict(field_ref).ok_or_else(|| invalid("field object missing"))?;
 
     if let Some(new) = &patch.rename {
@@ -971,6 +1080,21 @@ pub fn edit_field(d: &mut EditDoc, name: &str, patch: &FieldPatch) -> Result<()>
         }
         if field_changed {
             d.set(field_ref, Obj::Dict(fd));
+        }
+    }
+
+    if let Some(img) = &patch.image {
+        let icon = match img {
+            Some(img) => Some(embed_button_icon(d, img)?),
+            None => None,
+        };
+        for w in &f.widgets {
+            let mut wd = d.get_dict(w.annot).ok_or_else(|| invalid("widget object missing"))?;
+            match icon {
+                Some(r) => set_button_icon(d, &mut wd, r),
+                None => clear_button_icon(d, &mut wd),
+            }
+            d.set(w.annot, Obj::Dict(wd));
         }
     }
 

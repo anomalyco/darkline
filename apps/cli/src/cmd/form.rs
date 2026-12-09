@@ -8,7 +8,7 @@ use crate::input::parse_pages;
 use crate::out::Fail;
 use clap::{Args, Subcommand, ValueEnum};
 use reader_ops::edit::Op;
-use reader_ops::edit::form_author::{CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, TabOrder, WidgetLook};
+use reader_ops::edit::form_author::{ButtonImage, CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, TabOrder, WidgetLook};
 use reader_ops::edit::script_author::FieldScriptEvent;
 use reader_ops::edit::{FontSpec, SaveMode, SaveOptions, StandardFont};
 use reader_ops::edit::forms;
@@ -172,12 +172,18 @@ pub struct AddArgs {
     /// Border colour, or `none`.
     #[arg(long)]
     pub border: Option<String>,
-    /// Border width in points.
-    #[arg(long, default_value_t = 1.0)]
-    pub border_width: f64,
+    /// Border width in points (default 1; 0 for a picture button).
+    #[arg(long)]
+    pub border_width: Option<f64>,
     /// A push button's caption.
     #[arg(long)]
     pub caption: Option<String>,
+    /// A picture on a push button (`--type button`): PNG, JPEG, SVG or a PDF page.
+    #[arg(long, value_name = "PATH")]
+    pub image: Option<String>,
+    /// The page of a PDF `--image` (1-based).
+    #[arg(long = "image-page", default_value_t = 1)]
+    pub image_page: usize,
     /// The text's font: a standard font's name (Helvetica, Times-Roman, Courier-Bold...) or a
     /// system family.
     #[arg(long)]
@@ -274,7 +280,13 @@ fn font_spec(font: &Option<String>, file: &Option<String>, index: u32) -> Result
 }
 
 fn look_of(a: &AddArgs) -> Result<WidgetLook, Fail> {
-    let mut l = WidgetLook { border_width: a.border_width, font_size: a.font_size, align: a.align.value(), font: font_spec(&a.font, &a.font_file, a.font_index)?, ..Default::default() };
+    let mut l = WidgetLook { font_size: a.font_size, align: a.align.value(), font: font_spec(&a.font, &a.font_file, a.font_index)?, ..Default::default() };
+    // A picture is the button's face: no frame around it unless one was asked for.
+    if a.image.is_some() {
+        l.background = None;
+        l.border_color = None;
+    }
+    l.border_width = a.border_width.unwrap_or(if a.image.is_some() { 0.0 } else { 1.0 });
     if let Some(c) = &a.color {
         l.text_color = colour(c)?.ok_or_else(|| Fail::usage("--color can't be none"))?;
     }
@@ -285,6 +297,20 @@ fn look_of(a: &AddArgs) -> Result<WidgetLook, Fail> {
         l.border_color = colour(c)?;
     }
     Ok(l)
+}
+
+/// A button's picture, read from `path`: its bytes, its name and the PDF page it shows.
+fn button_image(path: &str, page: usize, flag: &str) -> Result<ButtonImage, Fail> {
+    if page == 0 {
+        return Err(Fail::usage(format!("{flag} pages are 1-based")));
+    }
+    crate::confine::read(path)?;
+    let bytes = std::fs::read(path).map_err(|e| Fail::usage(format!("couldn't read {path}: {e}")))?;
+    if bytes.is_empty() {
+        return Err(Fail::usage(format!("{path} is empty")));
+    }
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
+    Ok(ButtonImage { name, bytes: std::sync::Arc::new(bytes), src_page: page - 1 })
 }
 
 fn check_style(s: CheckStyleArg) -> CheckStyle {
@@ -326,6 +352,9 @@ fn apply_scripts(
 fn add(a: &AddArgs, g: &Global) -> Result<(), Fail> {
     if a.page == Some(0) {
         return Err(Fail::usage("pages are 1-based"));
+    }
+    if a.image.is_some() && a.kind != FieldType::Button {
+        return Err(Fail::usage("--image paints a push button's face: add --type button"));
     }
     let l = look_of(a)?;
     let choices = |list: &[String]| -> Vec<ChoiceOption> {
@@ -372,7 +401,10 @@ fn add(a: &AddArgs, g: &Global) -> Result<(), Fail> {
             }
             FieldKindSpec::List { options, multi: a.multi, selected, top_index: 0 }
         }
-        FieldType::Button => FieldKindSpec::PushButton { caption: a.caption.clone().or_else(|| a.default_value.clone()).unwrap_or_default() },
+        FieldType::Button => FieldKindSpec::PushButton {
+            caption: a.caption.clone().or_else(|| a.default_value.clone()).unwrap_or_default(),
+            image: a.image.as_deref().map(|p| button_image(p, a.image_page, "--image")).transpose()?,
+        },
         FieldType::Signature => FieldKindSpec::Signature,
     };
     let page = match a.page {
@@ -593,6 +625,15 @@ pub struct EditArgs {
     /// A script for the field's /AA /K.
     #[arg(long, value_name = "JS")]
     pub keystroke_script: Option<String>,
+    /// A picture to show on a push button: PNG, JPEG, SVG or a PDF page.
+    #[arg(long, value_name = "PATH")]
+    pub image: Option<String>,
+    /// The page of a PDF `--image` (1-based).
+    #[arg(long = "image-page", default_value_t = 1)]
+    pub image_page: usize,
+    /// Remove a push button's picture: its caption shows again.
+    #[arg(long)]
+    pub clear_image: bool,
 }
 
 fn bool_flag(s: &str, what: &str) -> Result<bool, Fail> {
@@ -604,6 +645,39 @@ fn bool_flag(s: &str, what: &str) -> Result<bool, Fail> {
 }
 
 fn edit(a: &EditArgs, g: &Global) -> Result<(), Fail> {
+    if a.rename.is_none()
+        && a.label.is_none()
+        && a.rect.is_none()
+        && a.read_only.is_none()
+        && a.required.is_none()
+        && a.options.is_empty()
+        && a.max_len.is_none()
+        && a.font_size.is_none()
+        && a.bg.is_none()
+        && a.border.is_none()
+        && a.color.is_none()
+        && a.border_width.is_none()
+        && a.align.is_none()
+        && a.image.is_none()
+        && !a.clear_image
+        && a.hidden.is_none()
+        && a.no_export.is_none()
+        && a.action_script.is_none()
+        && a.validate_script.is_none()
+        && a.calculate_script.is_none()
+        && a.format_script.is_none()
+        && a.keystroke_script.is_none()
+    {
+        return Err(Fail::usage("nothing to change: give --rename, --label, --box, --read-only, --required, --hidden, --no-export, --options, --max-len, a look setting, a script flag, --image or --clear-image"));
+    }
+    if a.image.is_some() && a.clear_image {
+        return Err(Fail::usage("--image and --clear-image can't be used together"));
+    }
+    let image = match (&a.image, a.clear_image) {
+        (Some(p), false) => Some(Some(button_image(p, a.image_page, "--image")?)),
+        (None, true) => Some(None),
+        _ => None,
+    };
     let rect = a.rect.as_deref().map(box_of).transpose()?;
     let read_only = a.read_only.as_deref().map(|s| bool_flag(s, "--read-only")).transpose()?;
     let required = a.required.as_deref().map(|s| bool_flag(s, "--required")).transpose()?;
@@ -655,6 +729,7 @@ fn edit(a: &EditArgs, g: &Global) -> Result<(), Fail> {
         options,
         max_len: a.max_len,
         look: look_set.then_some(look),
+        image,
     };
     edit_each("form", &a.files, g, |_, doc| {
         doc.apply(Op::EditField { name: a.name.clone(), patch: patch.clone() }).map_err(Fail::from)?;

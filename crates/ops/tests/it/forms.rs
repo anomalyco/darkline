@@ -3,6 +3,7 @@
 
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
+use reader_ops::edit::form_author::{ButtonImage, FieldKindSpec, FieldPatch, FieldSpec, WidgetLook};
 use reader_ops::edit::forms::{self, ColorSpec, F_HIDDEN, F_NO_VIEW, F_PRINT, FieldChange, Value};
 use reader_ops::edit::{self, EditDoc, Op, SaveOptions};
 use reader_ops::inspect::Inspector;
@@ -711,4 +712,153 @@ fn forms_batch_and_model() {
         eprintln!("case: {name}");
         case();
     }
+}
+
+
+// ---- Pictures on push buttons (G34) ----
+
+/// The bytes of a solid `side` × `side` PNG.
+fn solid_png(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, 4, 4);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        let px = [r, g, b].repeat(16);
+        w.write_image_data(&px).unwrap();
+    }
+    out
+}
+
+/// The bytes of a solid 4 × 4 JPEG.
+fn solid_jpeg(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 75).encode(&[r, g, b].repeat(16), 4, 4, jpeg_encoder::ColorType::Rgb).unwrap();
+    out
+}
+
+/// A 200 × 200 page filled white, to put a button on (saved and reopened, as a document being
+/// edited is).
+fn picture_page() -> EditDoc {
+    let bytes = edit::images_to_pdf(&[edit::ImageInput { name: "white.png".into(), bytes: solid_png(255, 255, 255) }], edit::PageSize::Fixed { w: 200.0, h: 200.0, margin: 0.0 })
+        .unwrap()
+        .to_bytes(&SaveOptions::default())
+        .unwrap();
+    open(&bytes)
+}
+
+/// A one-page PDF filled red, as a button's picture.
+fn picture_pdf() -> Vec<u8> {
+    edit::images_to_pdf(&[edit::ImageInput { name: "red.png".into(), bytes: solid_png(255, 0, 0) }], edit::PageSize::Fixed { w: 40.0, h: 40.0, margin: 0.0 })
+        .unwrap()
+        .to_bytes(&SaveOptions::default())
+        .unwrap()
+}
+
+/// Add `pic`, a borderless push button at [40, 40, 120, 120] showing `name`'s picture.
+fn add_picture(d: &mut EditDoc, name: &str, bytes: Vec<u8>, src_page: usize, hidden: bool) {
+    d.apply(Op::AddFields {
+        specs: vec![FieldSpec {
+            name: "pic".into(),
+            label: None,
+            page: 0,
+            rect: [40.0, 40.0, 120.0, 120.0],
+            kind: FieldKindSpec::PushButton { caption: String::new(), image: Some(ButtonImage { name: name.into(), bytes: Arc::new(bytes), src_page }) },
+            read_only: false,
+            required: false,
+            hidden,
+            no_export: false,
+            look: WidgetLook { border_color: None, background: None, border_width: 0.0, ..Default::default() },
+        }],
+    })
+    .unwrap();
+}
+
+/// `pic`'s widget has its picture (`/MK /I`, `/TP 1`, `/IF`) and an appearance (`/AP /N`).
+fn check_icon(d: &EditDoc, what: &str) {
+    let f = forms::fields(d).into_iter().find(|f| f.name == "pic").unwrap_or_else(|| panic!("{what}: no field pic"));
+    let wd = d.get_dict(f.widgets[0].annot).expect("widget");
+    let mk = d.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).expect("no /MK");
+    assert!(matches!(mk.get(b"I"), Some(Obj::Ref(_))), "{what}: /MK /I isn't an indirect reference");
+    assert_eq!(d.resolve(mk.get(b"TP").expect("no /MK /TP")).as_f64(), Some(1.0), "{what}: /MK /TP isn't 1");
+    assert!(mk.get(b"IF").is_some(), "{what}: no /MK /IF");
+    let n = d.dget(&wd, b"AP").and_then(|a| a.as_dict().and_then(|ad| d.dget(ad, b"N")));
+    assert!(n.is_some(), "{what}: no /AP /N");
+}
+
+/// Pixels inside a page-space box, at scale 2, that aren't white.
+fn coloured(b: &reader_core::Bitmap, r: [f64; 4]) -> usize {
+    let mut n = 0;
+    for y in (r[1] * 2.0) as u32 + 1..((r[3] * 2.0) as u32).min(b.height) {
+        for x in (r[0] * 2.0) as u32 + 1..((r[2] * 2.0) as u32).min(b.width) {
+            let i = ((y * b.width + x) * 4) as usize;
+            if b.data[i] < 250 || b.data[i + 1] < 250 || b.data[i + 2] < 250 {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+fn render_picture(b: &[u8]) -> reader_core::Bitmap {
+    Document::from_bytes(b.to_vec(), None).unwrap().render(&RenderRequest::page(0, 2.0), &CancelToken::new()).unwrap()
+}
+
+/// A picture button takes a PNG, a JPEG, an SVG and a PDF page: each is embedded as an icon and
+/// drawn inside the button.
+#[test]
+fn picture_buttons_take_every_kind_of_artwork() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#00ff00"/></svg>"##.to_vec();
+    let cases: Vec<(&str, Vec<u8>, usize)> = vec![
+        ("red.png", solid_png(255, 0, 0), 0),
+        ("blue.jpg", solid_jpeg(0, 0, 255), 0),
+        ("green.svg", svg, 0),
+        ("red.pdf", picture_pdf(), 0),
+    ];
+    for (name, bytes, page) in cases {
+        let mut d = picture_page();
+        add_picture(&mut d, name, bytes, page, false);
+        let saved = d.to_bytes(&SaveOptions::default()).unwrap();
+        check_icon(&open(&saved), name);
+        let b = render_picture(&saved);
+        assert!(coloured(&b, [40.0, 40.0, 120.0, 120.0]) > 100, "{name}: the picture isn't drawn inside the button");
+        assert_eq!(coloured(&b, [140.0, 140.0, 190.0, 190.0]), 0, "{name}: the picture spills outside the button");
+    }
+}
+
+/// A hidden picture button draws nothing; showing and hiding it again through an edit keeps its
+/// icon and appearance and only turns its `/F` hidden bit.
+#[test]
+fn a_picture_button_hides_and_shows_without_losing_its_picture() {
+    let mut d = picture_page();
+    add_picture(&mut d, "red.png", solid_png(255, 0, 0), 0, true);
+    let hidden = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(coloured(&render_picture(&hidden), [40.0, 40.0, 120.0, 120.0]), 0, "a hidden button is drawn");
+
+    let mut d = open(&hidden);
+    d.apply(Op::EditField { name: "pic".into(), patch: FieldPatch { hidden: Some(false), ..Default::default() } }).unwrap();
+    let shown = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert!(coloured(&render_picture(&shown), [40.0, 40.0, 120.0, 120.0]) > 100, "a shown button isn't drawn");
+    check_icon(&open(&shown), "after showing");
+
+    let mut d = open(&shown);
+    d.apply(Op::EditField { name: "pic".into(), patch: FieldPatch { hidden: Some(true), ..Default::default() } }).unwrap();
+    let hidden = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(coloured(&render_picture(&hidden), [40.0, 40.0, 120.0, 120.0]), 0, "a button hidden again is still drawn");
+    check_icon(&open(&hidden), "after hiding again");
+}
+
+/// Moving and reframing a picture button keeps its picture, re-centred in its new box.
+#[test]
+fn an_edit_of_a_picture_buttons_box_and_border_keeps_its_picture() {
+    let mut d = picture_page();
+    add_picture(&mut d, "red.png", solid_png(255, 0, 0), 0, false);
+    let look = reader_ops::edit::form_author::LookPatch { border_color: Some(Some([0.0, 0.0, 0.0])), background: Some(Some([1.0, 1.0, 1.0])), border_width: Some(2.0), ..Default::default() };
+    d.apply(Op::EditField { name: "pic".into(), patch: FieldPatch { rect: Some([50.0, 20.0, 150.0, 140.0]), look: Some(look), ..Default::default() } }).unwrap();
+    let saved = d.to_bytes(&SaveOptions::default()).unwrap();
+    check_icon(&open(&saved), "after moving");
+    let b = render_picture(&saved);
+    assert!(coloured(&b, [50.0, 20.0, 150.0, 140.0]) > 100, "the picture isn't drawn in its new box");
+    assert_eq!(coloured(&b, [10.0, 150.0, 30.0, 190.0]), 0, "the picture spilled outside its new box");
 }

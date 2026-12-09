@@ -993,6 +993,70 @@ fn text_content(f: &Font, set: &mut Setter, da: &Da, field: &FormField, shown: &
     s
 }
 
+/// A push button's `/MK /I`: the picture it shows, its natural box and whether it is an Image
+/// XObject (whose unit square the appearance has to scale) rather than a Form XObject.
+fn button_icon(d: &mut EditDoc, wd: &Dict, caption: &str) -> Option<(Ref, [f64; 4], bool)> {
+    let mk = d.dget(wd, b"MK")?.as_dict()?.clone();
+    let icon = mk.get(b"I")?.clone();
+    let tp = mk.get(b"TP").and_then(|o| d.resolve(o).as_f64()).unwrap_or(0.0) as i64;
+    // /TP 1 is the icon alone; an older button may leave the caption empty instead.
+    if tp != 1 && !caption.is_empty() {
+        return None;
+    }
+    let icon_ref = match icon {
+        Obj::Ref(r) if d.get(r).is_some() => r,
+        other => d.add(d.resolve(&other)),
+    };
+    let dict = match d.get(icon_ref)? {
+        Obj::Stream(s) => s.dict,
+        _ => return None,
+    };
+    match dict.name(b"Subtype").map(|n| n.to_vec()).as_deref() {
+        Some(b"Image") => {
+            let w = d.dget(&dict, b"Width").and_then(|o| o.as_f64())?;
+            let h = d.dget(&dict, b"Height").and_then(|o| o.as_f64())?;
+            (w > 0.0 && h > 0.0).then_some((icon_ref, [0.0, 0.0, w, h], true))
+        }
+        Some(b"Form") => {
+            let v: Vec<f64> = d.dget(&dict, b"BBox").and_then(|o| o.as_array().cloned()).unwrap_or_default().iter().filter_map(|x| d.resolve(x).as_f64()).collect();
+            if v.len() < 4 {
+                return None;
+            }
+            let bb = [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])];
+            (bb[2] - bb[0] > 0.0 && bb[3] - bb[1] > 0.0).then_some((icon_ref, bb, false))
+        }
+        _ => None,
+    }
+}
+
+/// A push button's appearance with a picture: its fill, the icon scaled proportionally and centred
+/// inside the border, then the border over it. `is_image` scales the unit square an Image XObject
+/// paints by the icon's pixel size.
+fn icon_content(bbox: [f64; 4], is_image: bool, (w, h): (f64, f64), look: &Look) -> String {
+    let mut s = String::new();
+    if let Some(bg) = look.bg {
+        let _ = writeln!(s, "{:.3} {:.3} {:.3} rg 0 0 {w:.2} {h:.2} re f", bg[0], bg[1], bg[2]);
+    }
+    let inset = if look.bc.is_some() { look.bw.min(w / 4.0).min(h / 4.0) } else { 0.0 };
+    let (iw, ih) = ((w - 2.0 * inset).max(0.01), (h - 2.0 * inset).max(0.01));
+    let (icon_w, icon_h) = ((bbox[2] - bbox[0]).max(0.01), (bbox[3] - bbox[1]).max(0.01));
+    let k = (iw / icon_w).min(ih / icon_h);
+    let ox = inset + (iw - icon_w * k) / 2.0 - bbox[0] * k;
+    let oy = inset + (ih - icon_h * k) / 2.0 - bbox[1] * k;
+    if is_image {
+        let _ = writeln!(s, "q {:.4} 0 0 {:.4} {ox:.4} {oy:.4} cm /I0 Do Q", icon_w * k, icon_h * k);
+    } else {
+        let _ = writeln!(s, "q {k:.4} 0 0 {k:.4} {ox:.4} {oy:.4} cm /I0 Do Q");
+    }
+    if look.bw > 0.0
+        && let Some(bc) = look.bc
+    {
+        let b = look.bw;
+        let _ = writeln!(s, "{:.3} {:.3} {:.3} RG {b:.2} w {:.2} {:.2} {:.2} {:.2} re S", bc[0], bc[1], bc[2], b / 2.0, b / 2.0, (w - b).max(0.0), (h - b).max(0.0));
+    }
+    s
+}
+
 /// A push button's appearance: its frame and its `/MK /CA` caption, centred and wrapped.
 fn push_content(f: &Font, set: &mut Setter, da: &Da, caption: &str, (w, h): (f64, f64), look: &Look) -> String {
     let mut s = frame(w, h, look);
@@ -1383,9 +1447,25 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, show
             let (encode, widths) = (|c: char| if own { None } else { code(&font, c) }, |c: u8| font.widths[c as usize]);
             let mut set = Setter::new(&caption, &encode, &widths, Some(b'?'));
             seed_field_font(d, f.field, &mut set);
-            let content = if f.kind == Kind::Signature { sig_content(&font, &mut set, &da, (bw, bh), &look) } else { push_content(&font, &mut set, &da, &caption, (bw, bh), &look) };
-            let fallbacks = set.fonts(d);
-            let mut xo = form_xobject(bw, bh, content, Some(&font), &fallbacks);
+            let icon = if f.kind == Kind::PushButton { button_icon(d, &wd, &caption) } else { None };
+            let mut xo = if let Some((icon_ref, bbox, is_image)) = icon {
+                // The picture is the button's face: fill, the icon scaled and centred, border.
+                let content = icon_content(bbox, is_image, (bw, bh), &look);
+                let mut dict = Dict::new();
+                dict.set("Type", Obj::name(b"XObject"));
+                dict.set("Subtype", Obj::name(b"Form"));
+                dict.set("BBox", Obj::Array(vec![Obj::Int(0), Obj::Int(0), real(bw), real(bh)]));
+                let mut xobjects = Dict::new();
+                xobjects.set("I0", Obj::Ref(icon_ref));
+                let mut res = Dict::new();
+                res.set("XObject", Obj::Dict(xobjects));
+                dict.set("Resources", Obj::Dict(res));
+                Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(content.into_bytes().into()) }))
+            } else {
+                let content = if f.kind == Kind::Signature { sig_content(&font, &mut set, &da, (bw, bh), &look) } else { push_content(&font, &mut set, &da, &caption, (bw, bh), &look) };
+                let fallbacks = set.fonts(d);
+                form_xobject(bw, bh, content, Some(&font), &fallbacks)
+            };
             if look.rotate != 0
                 && let Obj::Stream(s) = &mut xo
             {

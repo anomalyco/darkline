@@ -397,3 +397,119 @@ fn forms_page_filter() {
     assert!(plain.contains("one") && !plain.contains("two ("), "{plain}");
     assert_eq!(json(&["forms", "--pages", "1-2", s(&f)])["count"], 2);
 }
+
+// ---- Pictures on push buttons (G34) ----
+
+/// Write a solid 4 × 4 PNG.
+fn solid_png(path: &Path, r: u8, g: u8, b: u8) {
+    let mut out = std::fs::File::create(path).unwrap();
+    let mut enc = png::Encoder::new(&mut out, 4, 4);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().unwrap();
+    w.write_image_data(&[r, g, b].repeat(16)).unwrap();
+}
+
+/// Pixels inside a page-pixel box of a rendered PNG that aren't white.
+fn non_white(path: &Path, r: [u32; 4]) -> usize {
+    let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+    let mut reader = dec.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let channels = match info.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        _ => 1,
+    };
+    let width = info.width as usize;
+    let mut n = 0;
+    for y in r[1]..r[3] {
+        for x in r[0]..r[2] {
+            let i = (y as usize * width + x as usize) * channels;
+            if (channels >= 3 && (buf[i] < 240 || buf[i + 1] < 240 || buf[i + 2] < 240)) || (channels == 1 && buf[i] < 240) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// `pic`'s widget carries `/MK /I` (an indirect reference), `/TP 1` and an `/AP /N`.
+fn check_picture(path: &Path) {
+    let bytes = std::fs::read(path).unwrap();
+    let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, None).unwrap();
+    let field = reader_ops::edit::forms::fields(&doc).into_iter().find(|f| f.name == "pic").expect("no field pic");
+    let wd = doc.get_dict(field.widgets[0].annot).expect("widget");
+    let mk = doc.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).expect("no /MK");
+    assert!(matches!(mk.get(b"I"), Some(reader_ops::pdf::Obj::Ref(_))), "/MK /I isn't an indirect reference");
+    assert_eq!(doc.resolve(mk.get(b"TP").expect("no /MK /TP")).as_f64(), Some(1.0), "/MK /TP isn't 1");
+    assert!(doc.dget(&wd, b"AP").and_then(|a| a.as_dict().and_then(|ad| doc.dget(ad, b"N"))).is_some(), "no /AP /N");
+}
+
+
+/// `form add --image` starts a picture button hidden, `form edit --image` replaces its picture and
+/// shows it, and both keep its icon and appearance.
+#[test]
+fn a_picture_button_takes_artwork_edits_and_shows() {
+    let d = tmp("author-forms-picture");
+    let f = two_page(&d);
+    let icon = d.join("icon.png");
+    solid_png(&icon, 255, 0, 0);
+    ok(&["form", "add", s(&f), "--in-place", "-p", "1", "--name", "pic", "--type", "button", "--box", "72,600,80,40", "--image", s(&icon), "--hidden"]);
+    let hidden = d.join("hidden.png");
+    render(&f, "1", &hidden);
+    assert_eq!(non_white(&hidden, [144, 1200, 304, 1280]), 0, "a hidden picture button is drawn");
+    check_picture(&f);
+
+    let art = d.join("art.svg");
+    std::fs::write(&art, br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#00ff00"/></svg>"##).unwrap();
+    ok(&["form", "edit", s(&f), "--in-place", "--name", "pic", "--image", s(&art), "--hidden", "false"]);
+    let shown = d.join("shown.png");
+    render(&f, "1", &shown);
+    assert!(non_white(&shown, [144, 1200, 304, 1280]) > 100, "the picture isn't drawn");
+    check_picture(&f);
+
+    // Clearing the picture leaves the button without one.
+    ok(&["form", "edit", s(&f), "--in-place", "--name", "pic", "--clear-image"]);
+    let bytes = std::fs::read(&f).unwrap();
+    let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, None).unwrap();
+    let field = reader_ops::edit::forms::fields(&doc).into_iter().find(|x| x.name == "pic").unwrap();
+    let wd = doc.get_dict(field.widgets[0].annot).unwrap();
+    let mk = doc.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).unwrap_or_default();
+    assert!(mk.get(b"I").is_none(), "a cleared button still has /MK /I");
+}
+
+/// MCP `forms` add puts a hidden picture on a button and edit shows it; `image: null` clears it.
+#[test]
+fn mcp_pictures_a_push_button() {
+    let d = tmp("author-forms-picture-mcp");
+    let f = two_page(&d);
+    let icon = d.join("icon.png");
+    solid_png(&icon, 255, 0, 0);
+    let added = d.join("added.pdf");
+    mcp_call(
+        &d,
+        "forms",
+        serde_json::json!({"file": s(&f), "output": s(&added), "op": "add", "field": {"name": "pic", "page": 1, "rect": [72, 600, 152, 640], "kind": "button", "image": s(&icon), "hidden": true}}),
+    );
+    let hidden = d.join("mcp-hidden.png");
+    render(&added, "1", &hidden);
+    assert_eq!(non_white(&hidden, [144, 1200, 304, 1280]), 0, "a hidden picture button is drawn");
+    check_picture(&added);
+
+    let shown = d.join("shown.pdf");
+    mcp_call(&d, "forms", serde_json::json!({"file": s(&added), "output": s(&shown), "op": "edit", "name": "pic", "hidden": false}));
+    let drawn = d.join("mcp-shown.png");
+    render(&shown, "1", &drawn);
+    assert!(non_white(&drawn, [144, 1200, 304, 1280]) > 100, "the picture isn't drawn");
+    check_picture(&shown);
+
+    let cleared = d.join("cleared.pdf");
+    mcp_call(&d, "forms", serde_json::json!({"file": s(&shown), "output": s(&cleared), "op": "edit", "name": "pic", "image": null}));
+    let bytes = std::fs::read(&cleared).unwrap();
+    let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, None).unwrap();
+    let field = reader_ops::edit::forms::fields(&doc).into_iter().find(|x| x.name == "pic").unwrap();
+    let wd = doc.get_dict(field.widgets[0].annot).unwrap();
+    let mk = doc.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).unwrap_or_default();
+    assert!(mk.get(b"I").is_none(), "image: null left /MK /I");
+}
