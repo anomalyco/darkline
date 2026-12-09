@@ -582,7 +582,7 @@ class Edit private constructor(private var handle: Long) : Closeable {
         /** READER_STATUS_UNSUPPORTED: a text box's text has letters its font lacks. */
         const val UNSUPPORTED = 8
         const val INVALID_ARGUMENT = 1
-        /** READER_STATUS_PASSWORD_*: a file to insert is encrypted (insertFile). */
+        /** READER_STATUS_PASSWORD_*: a file to insert is encrypted (insertFile), or a journal sealed (beginJournal). */
         const val PASSWORD_NEEDED = 10
         const val PASSWORD_WRONG = 11
 
@@ -631,11 +631,16 @@ class Edit private constructor(private var handle: Long) : Closeable {
         /**
          * Begins editing the document journaled in [journalDir] under [key] from the copy kept with its journal, when its
          * file can't be opened any more ([FIT_MISSING]: save it with [saveAs]); null if there's no journal with one.
+         * An encrypted document's needs its [password] (its journal is sealed with it): [NeedsPassword] without it.
          */
         fun beginJournal(journalDir: String, key: String, password: String?): Edit? {
             val bytes = password?.encodeToByteArray()
             try {
                 val h = Native.editBeginJournal(journalDir, key, bytes)
+                if (h == 0L) when (Native.lastStatus()) {
+                    PASSWORD_NEEDED -> throw NeedsPassword(wrong = false)
+                    PASSWORD_WRONG -> throw NeedsPassword(wrong = true)
+                }
                 return if (h == 0L) null else Edit(h)
             } finally {
                 bytes?.fill(0)

@@ -677,7 +677,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // The bars' sizes whether they're showing or not: hiding the chrome must not move the pages.
     val statusTop = WindowInsets.statusBarsIgnoringVisibility.getTop(density)
     val bar = LocalBar.current
-    val top = statusTop + with(density) { bar.roundToPx() }
+    // The notices that last while the edits aren't safe (the file gone, the journal unwritable) take
+    // their own room under the bar: the pages start below them, never under them.
+    var noticesHeight by remember { mutableIntStateOf(0) }
+    val notices = if (missing || unkept) noticesHeight else 0
+    val top = statusTop + with(density) { bar.roundToPx() } + notices
     val bottom = if (tabletop) 0 else WindowInsets.navigationBarsIgnoringVisibility.getBottom(density)
 
     // The dock's room under the pages while an edit session is on: kept whether it shows or not,
@@ -1283,7 +1287,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         val v = frame.getChildAt(0) as PageView
                         v.padTop = top
                         v.padBottom = bottom + dockRoom
-                        v.edgeTop = if (chrome || searching) top else 0
+                        v.edgeTop = if (chrome || searching) top else if (notices > 0) statusTop + notices else 0
                         v.setColors(t.surround.toArgb(), t.border.toArgb(), t.hit.toArgb(), t.currentHit.toArgb(), t.selection.toArgb())
                         v.setHits(search.hits, search.current)
                         v.dim = if (dim) DIM_AMOUNT else 0f
@@ -1523,13 +1527,15 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             }
                         }
                         if (chrome || searching) HorizontalDivider(color = t.border, thickness = 1.dp)
-                        if (unkept) {
-                            JournalFailedBanner()
-                            HorizontalDivider(color = t.border, thickness = 1.dp)
-                        }
-                        if (missing) {
-                            FileMissingBanner(name, onSaveCopy = model::askSaveCopy)
-                            HorizontalDivider(color = t.border, thickness = 1.dp)
+                        if (missing || unkept) Column(Modifier.onSizeChanged { noticesHeight = it.height }) {
+                            if (unkept) {
+                                JournalFailedBanner()
+                                HorizontalDivider(color = t.border, thickness = 1.dp)
+                            }
+                            if (missing) {
+                                FileMissingBanner(name, onSaveCopy = model::askSaveCopy)
+                                HorizontalDivider(color = t.border, thickness = 1.dp)
+                            }
                         }
                         if (repaired) {
                             RepairedBanner(onClose = model::closeRepaired)
