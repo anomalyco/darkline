@@ -43,7 +43,6 @@ const KNOWN: &[(&str, Kind)] = &[
     ("show-notes", Kind::Switch),
     ("scripts", Kind::Switch),
     ("media", Kind::Switch),
-    ("media-muted", Kind::Switch),
     ("models-3d", Kind::Switch),
     // Off by default: models marked to open with their page wait for a click (src/scene3d).
     ("open-3d-automatically", Kind::Switch),

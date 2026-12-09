@@ -43,11 +43,8 @@ final class MediaPlayback: AudioRouteClient {
     private(set) var ended = false {
         didSet { if ended != oldValue, clip?.isVideo == false { bump() } }
     }
-    /// Global mute shared across every open document and newly started clip, persisted in UserDefaults.
-    static let globalMuteChanged = Notification.Name("reader.media.globalMuteChanged")
-    nonisolated static let mutedKey = "media-muted"
-    private(set) static var globalMuted = UserDefaults.standard.bool(forKey: mutedKey)
-    private(set) var muted = MediaPlayback.globalMuted
+    /// Per-document mute (resets when closing the document; not global or persisted).
+    private(set) var muted = false
     private(set) var enabled = MediaPlayback.enabled
     /// Seconds in, and the clip's length (0 until it's known).
     private(set) var time: Double = 0
@@ -93,17 +90,6 @@ final class MediaPlayback: AudioRouteClient {
 
     init(entry: UUID) {
         self.entry = entry
-        let muteObs = NotificationCenter.default.addObserver(forName: Self.globalMuteChanged, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let m = Self.globalMuted
-                if self.muted != m {
-                    self.muted = m
-                    self.player?.isMuted = m
-                    self.ticked?()
-                }
-            }
-        }
         let prefsObs = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -118,7 +104,7 @@ final class MediaPlayback: AudioRouteClient {
                 self.bump()
             }
         }
-        observers.append(contentsOf: [muteObs, prefsObs])
+        observers.append(prefsObs)
     }
 
     private var ffi: FfiDocument? { document?() as? FfiDocument }
@@ -196,12 +182,9 @@ final class MediaPlayback: AudioRouteClient {
     }
 
     func setMuted(_ on: Bool) {
-        Self.globalMuted = on
-        UserDefaults.standard.set(on, forKey: Self.mutedKey)
         muted = on
         player?.isMuted = on
         ticked?()
-        NotificationCenter.default.post(name: Self.globalMuteChanged, object: nil)
     }
 
     func toggleMute() {

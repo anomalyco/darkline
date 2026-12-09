@@ -14,7 +14,11 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 44
+    const val ABI = 45
+    /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
+    const val TAB_AUDIO_NONE = 0
+    const val TAB_AUDIO_PLAYING = 1
+    const val TAB_AUDIO_MUTED = 2
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -284,6 +288,8 @@ object Native {
      * the scroll path's question, reusing the page's media list (read once and kept) and allocating no records.
      */
     /** Whether the document contains any playable audio or video (computed once at open; O(1)). */
+    /** Shared tab audio indicator state (TAB_AUDIO_*) from playing and muted flags. */
+    external fun tabAudioState(playing: Boolean, muted: Boolean): Int
     external fun documentHasMedia(doc: Long): Boolean
     external fun pageMediaFlags(doc: Long, page: Int): Int
     /** Page [page]'s media (dictionaries only, nothing decoded): a list for [mediaItems], [mediaStrings] and [mediaListFree]; 0: [lastStatus]. */

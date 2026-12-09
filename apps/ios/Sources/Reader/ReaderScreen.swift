@@ -252,7 +252,10 @@ struct ReaderScreen: View {
         .fileMover(isPresented: Binding(get: { session.copyToPlace != nil }, set: { if !$0 { session.copyToPlace = nil } }), file: session.copyToPlace) { result in
             if case let .success(placed) = result { session.onReopen?(placed) }
         }
-        .onChange(of: phase) { _, p in if p == .background { session.saveNow() } }
+        .onChange(of: phase) { _, p in
+            if p != .active { session.media.backgrounded() }
+            if p == .background { session.saveNow() }
+        }
         .sheet(isPresented: $session.resultsShown) { ResultsSheet(session: session) }
         .sheet(isPresented: $pagesShown) { PagesSheet(session: session) }
         // Share's export: its progress over the reader (the Export sheet's is in its button).

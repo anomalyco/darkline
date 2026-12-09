@@ -51,12 +51,12 @@ use std::time::Duration;
 
 pub(crate) static PLAY: Icon = Icon { name: "media-play", view: 16.0, body: r#"<path d="M5 3.25L12.75 8L5 12.75Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>"# };
 pub(crate) static PAUSE: Icon = Icon { name: "media-pause", view: 16.0, body: r#"<rect x="4" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/><rect x="9.5" y="3.5" width="2.5" height="9" rx="0.75" fill="currentColor"/>"# };
-static SPEAKER: Icon = Icon {
+pub(crate) static SPEAKER: Icon = Icon {
     name: "media-speaker",
     view: 16.0,
     body: r#"<path d="M2.5 6H5L8.5 3V13L5 10H2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M11 5.5C11.75 6.2 12.15 7.05 12.15 8C12.15 8.95 11.75 9.8 11 10.5" stroke="currentColor" stroke-linecap="round"/>"#,
 };
-static MUTED: Icon = Icon { name: "media-muted", view: 16.0, body: r#"<path d="M2.5 6H5L8.5 3V13L5 10H2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M11 6.25L14 9.25M14 6.25L11 9.25" stroke="currentColor" stroke-linecap="round"/>"# };
+pub(crate) static MUTED: Icon = Icon { name: "media-muted", view: 16.0, body: r#"<path d="M2.5 6H5L8.5 3V13L5 10H2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M11 6.25L14 9.25M14 6.25L11 9.25" stroke="currentColor" stroke-linecap="round"/>"# };
 static POP_OUT: Icon = Icon { name: "media-pop-out", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke="currentColor"/><rect x="8" y="8" width="4" height="3" rx="0.5" fill="currentColor"/>"# };
 static PUT_BACK: Icon = Icon { name: "media-put-back", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke="currentColor"/><path d="M5 6.5V9.5H8M5 9.5L9.5 5.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"# };
 static LEAVE_FULL: Icon = Icon { name: "media-leave-full", view: 16.0, body: r#"<path d="M6 2.5V6H2.5M10 2.5V6H13.5M13.5 10H10V13.5M6 13.5V10H2.5" stroke="currentColor" stroke-linecap="square"/>"# };
@@ -134,10 +134,8 @@ pub struct Media {
 
 impl Default for Media {
     fn default() -> Self {
-        let mut host = MediaHost::default();
-        host.set_global_muted(muted_pref());
         Self {
-            host,
+            host: MediaHost::default(),
             hover: None,
             picked: None,
             focused: None,
@@ -277,15 +275,9 @@ fn at_view_point(tab: &Tab, x: f32, y: f32) -> Option<MediaKey> {
 
 /// Settings ▸ General ▸ Active content: Audio and video (on by default).
 const PREF: &str = "media";
-/// Global mute state, persisted across documents and sessions (off by default).
-const MUTED_PREF: &str = "media-muted";
 
 pub fn enabled() -> bool {
     crate::config::switch(PREF) != Some(false)
-}
-
-pub fn muted_pref() -> bool {
-    crate::config::switch(MUTED_PREF) == Some(true)
 }
 
 pub fn set_enabled(s: &mut App, on: bool) {
@@ -297,7 +289,6 @@ pub fn set_enabled(s: &mut App, on: bool) {
 }
 
 pub fn reread(s: &mut App) {
-    s.media.host.set_global_muted(muted_pref());
     if !enabled() {
         stop_all(s);
     }
@@ -513,41 +504,55 @@ pub fn seek_forward(s: &mut App, tx: &mut Tx) {
     seek_by(s, tx, SEEK_STEP);
 }
 
-pub fn toggle_mute(s: &mut App, _tx: &mut Tx) {
-    toggle_global_mute(s);
+pub fn toggle_mute(s: &mut App, tx: &mut Tx) {
+    let doc = keyed(s, tx).or_else(|| current(s)).map(|k| k.doc).or_else(|| s.tab().and_then(|t| t.doc.as_ref()).map(Document::id));
+    if let Some(doc) = doc {
+        s.media.host.toggle_doc_mute(doc);
+        s.mark_dirty();
+    }
 }
 
-pub fn toggle_global_mute(s: &mut App) {
-    s.media.host.toggle_global_mute();
-    let muted = s.media.host.global_muted();
-    crate::config::set(MUTED_PREF, muted.then_some(true));
+/// Toggle per-tab mute for `tab_id` directly from whichever tab is active, without switching tabs.
+pub fn toggle_tab_mute(s: &mut App, tab_id: u64) {
+    let Some(doc) = s.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.doc.as_ref()).map(Document::id) else { return };
+    s.media.host.toggle_doc_mute(doc);
     s.mark_dirty();
 }
 
-/// Global mute button for the toolbar's trailing group: shown whenever Audio and video is enabled
-/// and the active document (in tabs or split view) contains playable media, regardless of whether
-/// anything is currently playing, and hidden on documents without media even when muted.
-pub fn toolbar_mute(s: &App, k: &Kit) -> Option<El> {
+/// Whether `tab_id`'s open document is muted.
+pub fn tab_muted(s: &App, tab_id: u64) -> bool {
+    s.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.doc.as_ref()).is_some_and(|d| s.media.host.is_doc_muted(d.id()))
+}
+
+/// Clickable speaker / muted icon shown on a tab while its PDF is playing audio or while the tab
+/// is muted. Clicking toggles mute for that tab directly without changing the active tab.
+pub fn tab_mark(s: &App, tab_id: u64, k: &Kit) -> Option<El> {
     if !enabled() {
         return None;
     }
-    if !s.tab().and_then(|t| t.doc.as_ref()).is_some_and(Document::has_media) {
+    let doc = s.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.doc.as_ref())?;
+    let audio = s.media.host.tab_audio_state(doc.id());
+    if audio == reader_core::media::TabAudio::None {
         return None;
     }
-    let muted = s.media.host.global_muted();
+    let muted = audio == reader_core::media::TabAudio::Muted;
     let glyph = if muted { &MUTED } else { &SPEAKER };
-    let words = if muted { t::media_unmute() } else { t::media_mute() };
+    let words = if muted { t::unmute_tab() } else { t::mute_tab() };
+    let ink = if muted { k.c.text_muted } else { k.c.icon_base };
     Some(
-        rune_kit::IconButton::new(glyph)
-            .variant(rune_kit::IconButtonVariant::GhostMuted)
-            .control_size(rune_kit::ControlSize::Large)
-            .pressed(muted)
-            .help(words)
-            .shortcut(crate::keymap::label("media-mute-or-unmute"))
-            .on_press(toggle_global_mute)
-            .build(k)
-            .key("media-global-mute")
-            .preserve_focus_on_press(true),
+        el().key(format!("tab-mute-{tab_id}"))
+            .size(18.0, 18.0)
+            .radius(4.0)
+            .center()
+            .hover_fill(k.c.pressed)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label(words.to_string())
+            .help(words.to_string())
+            .preserve_focus_on_press(true)
+            .on_drag(|_: &mut App, _: &mut Drag, _: &mut Tx| {})
+            .on_press(move |s: &mut App| toggle_tab_mute(s, tab_id))
+            .child(icon(glyph, 14.0).color(ink)),
     )
 }
 
@@ -1304,7 +1309,10 @@ fn time_label(s: &App, key: MediaKey, k: &Kit) -> El {
 fn mute_button(s: &App, key: MediaKey, side: f32, k: &Kit) -> El {
     let muted = s.media.host.is_muted(&key);
     let (glyph, words) = if muted { (&MUTED, t::media_unmute()) } else { (&SPEAKER, t::media_mute()) };
-    button(format!("media-mute-{}-{}", key.page, key.annot), glyph, words, side, false, k, move |s: &mut App, _| toggle_global_mute(s))
+    button(format!("media-mute-{}-{}", key.page, key.annot), glyph, words, side, false, k, move |s: &mut App, _| {
+        s.media.host.toggle_doc_mute(key.doc);
+        s.mark_dirty();
+    })
 }
 
 fn close_button(key: MediaKey, side: f32, k: &Kit) -> El {
@@ -1643,13 +1651,13 @@ mod tests {
         Document::from_bytes(bytes, None).expect("3d pdf")
     }
 
-    /// Global mute toolbar visibility follows the active document's playable media:
-    /// - shown on a document with playable media even while idle (so a reader can mute before playing);
-    /// - hidden on a document without playable media (including 3D-only) even when global mute is on;
-    /// - mute state stays global and persisted across documents;
-    /// - hidden when Settings ▸ Active content ▸ Audio and video is off.
+    /// Per-tab mute lives on the tab itself:
+    /// - background tab keeps playing audio and shows its speaker icon;
+    /// - clicking the icon on the background tab mutes ONLY that tab without switching active tab;
+    /// - muting a tab before playing shows the crossed-out speaker and starts new clips muted;
+    /// - mute survives document edits (overlay swaps) on that tab and clears when the tab closes.
     #[test]
-    fn global_mute_toolbar_follows_active_document_media() {
+    fn per_tab_mute_icon_controls_background_tab_without_switching() {
         crate::config::with_test("version = 1\n", || {
             let plain = doc_plain();
             let sound = doc_with_sound_annot();
@@ -1666,61 +1674,64 @@ mod tests {
             app.canvas = [1200.0, 800.0];
             app.scale = 1.0;
 
-            let mut tab_sound = crate::tab::Tab::new(1, "sound.pdf".into());
-            tab_sound.doc = Some(sound);
-            let mut tab_plain = crate::tab::Tab::new(2, "plain.pdf".into());
-            tab_plain.doc = Some(plain);
-            app.tabs.clear();
-            app.tabs.push(tab_sound);
-            app.tabs.push(tab_plain);
+            let sound_id = sound.id();
+            let item = sound.media(0)[0].clone();
+            let key = key_of(&sound, &item);
+            let mut r = (*rendition_of(&item)).clone();
+            r.window = reader_core::media::MediaWindow::Hidden;
+            let stream = Arc::new(sound.open_page_media(0, 0, sound.rights()).expect("sound stream"));
+            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream, false)).expect("open clip");
+
+            let mut tab_sound = crate::tab::Tab::new(1, std::path::PathBuf::from("sound.pdf"));
+            tab_sound.doc = Some(sound.clone());
+            let mut tab_plain = crate::tab::Tab::new(2, std::path::PathBuf::from("plain.pdf"));
+            tab_plain.doc = Some(plain.clone());
+            app.tabs = vec![tab_sound, tab_plain];
             app.active = 0;
 
+            // Start playing in tab 1, then switch to tab 2 (tab 1 plays audio in the background).
+            app.media.host.add_document(sound.clone());
+            let _ = app.media.host.drive_test_open(key, Arc::new(r), clip);
+            app.activate(1);
+            assert_eq!(app.active, 1, "tab 2 is active");
+            assert_eq!(app.media.host.status(&key), Some(Status::Playing), "background audio keeps playing");
+            assert_eq!(app.media.host.tab_audio_state(sound_id), reader_core::media::TabAudio::Playing);
+            assert_eq!(app.media.host.tab_audio_state(plain.id()), reader_core::media::TabAudio::None);
+
             fn view(s: &App, _: &mut rune::Cx<App>) -> El {
-                row()
+                let k = crate::chrome::kit(false);
+                col()
                     .w_full()
-                    .h(44.0)
-                    .child(el().key("to-plain").w(20.0).h(20.0).on_press(|s: &mut App| s.activate(1)))
-                    .child(el().key("to-sound").w(20.0).h(20.0).on_press(|s: &mut App| s.activate(0)))
-                    .child(el().key("disable-media").w(20.0).h(20.0).on_press(|s: &mut App| set_enabled(s, false)))
-                    .children(toolbar_mute(s, crate::chrome::kit(false)))
+                    .h_full()
+                    .child(crate::chrome::tab_bar(s, k, rune::ChromeInsets::default(), Some(800.0)))
+                    .child(crate::chrome::toolbar(s, k))
             }
-            let mut rt = rune::Runtime::new(app, view, (400.0, 60.0), rune::Env::new(false, 1.0));
+            let mut rt = rune::Runtime::new(app, view, (800.0, 120.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
-            let click = |rt: &mut rune::Runtime<App>, key: &str, t: f64| {
-                let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-                rt.frame(t);
-            };
 
-            // Media document, idle: mute button is shown so a reader can mute before playing.
-            assert!(!rt.state.media.host.global_muted());
-            assert!(rt.find("media-global-mute").is_some(), "shown on media doc while idle");
+            // Toolbar has no mute button; background tab 1 has its clickable speaker icon; tab 2 does not.
+            assert!(rt.find("media-global-mute").is_none(), "toolbar mute button must be removed");
+            assert!(rt.find("tab-mute-2").is_none(), "idle unmuted plain tab has no speaker icon");
+            let (x, y) = rt.find("tab-mute-1").expect("background playing tab must show speaker icon");
 
-            // Clicking toggles global mute and persists it across documents and sessions.
-            click(&mut rt, "media-global-mute", 1.0 / 60.0);
-            assert!(rt.state.media.host.global_muted(), "clicking toolbar button must mute globally");
-            assert!(muted_pref(), "global mute must persist in config");
-            let k1 = MediaKey::new(1, 0, 1);
-            let k2 = MediaKey::new(2, 0, 2);
-            assert!(rt.state.media.host.is_muted(&k1));
-            assert!(rt.state.media.host.is_muted(&k2), "mute applies globally across all clips");
-            assert!(rt.find("media-global-mute").is_some(), "still shown while muted on media doc");
+            // Clicking tab 1's speaker icon from tab 2 mutes tab 1 without switching away from tab 2.
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.active, 1, "clicking background tab's mute icon must not switch tabs");
+            assert!(rt.state.media.host.is_doc_muted(sound_id), "tab 1 must now be muted");
+            assert!(rt.state.media.host.is_muted(&key), "playing clip in tab 1 must be muted");
+            assert!(!rt.state.media.host.is_doc_muted(plain.id()), "tab 2 must stay unmuted");
+            assert_eq!(rt.state.media.host.tab_audio_state(sound_id), reader_core::media::TabAudio::Muted);
+            assert!(rt.find("tab-mute-1").is_some(), "muted tab keeps its crossed-out speaker icon");
 
-            // Carrying global mute into a document without media hides the button, while keeping
-            // global mute active and persisted.
-            click(&mut rt, "to-plain", 2.0 / 60.0);
-            assert!(rt.state.media.host.global_muted(), "global mute stays on");
-            assert!(muted_pref(), "persisted mute stays on");
-            assert!(rt.find("media-global-mute").is_none(), "hidden on plain PDF even when muted");
-
-            // Returning to the media document shows the button again in muted state.
-            click(&mut rt, "to-sound", 3.0 / 60.0);
-            assert!(rt.find("media-global-mute").is_some(), "reappears muted on media doc");
-
-            // Turning Settings ▸ Active content ▸ Audio and video off hides the button.
-            click(&mut rt, "disable-media", 4.0 / 60.0);
-            assert!(rt.find("media-global-mute").is_none(), "hidden when Audio and video setting is off");
+            // Muting survives an edit overlay swap on tab 1 and clears when tab 1 closes.
+            let sound_edited = doc_with_sound_annot();
+            let edited_id = sound_edited.id();
+            replaced(&mut rt.state.media, Some(&sound), &sound_edited);
+            assert!(rt.state.media.host.is_doc_muted(edited_id), "per-tab mute survives document edits");
+            closed(&mut rt.state.media, edited_id);
+            assert!(!rt.state.media.host.is_doc_muted(edited_id), "per-tab mute clears on close");
         });
     }
 

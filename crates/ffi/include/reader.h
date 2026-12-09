@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 44
+#define READER_ABI_VERSION 45
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -697,6 +697,15 @@
  * RAM cap, written only because `/P /TF` allowed it).
  */
 #define READER_MEDIA_STREAM_SPILLED 2
+
+/**
+ * Per-tab audio indicator states matching `reader_core::media::TabAudio`.
+ */
+#define READER_TAB_AUDIO_NONE 0
+
+#define READER_TAB_AUDIO_PLAYING 1
+
+#define READER_TAB_AUDIO_MUTED 2
 
 /**
  * The annotation's `/3DD /Subtype` is missing or unrecognised: list it, never decode it.
@@ -4110,6 +4119,12 @@ bool reader_layers_reset(const struct ReaderDocument *document, uint64_t *out_ge
 bool reader_layers_apply_ocg_state(const struct ReaderDocument *document,
                                    const char *json,
                                    uint64_t *out_generation);
+
+/**
+ * Compute the shared `READER_TAB_AUDIO_*` indicator state from a native player's playing and
+ * muted flags (matching `reader_core::media::TabAudio::from_playback`).
+ */
+uint8_t reader_tab_audio_state(bool playing, bool muted);
 
 /**
  * Whether the document contains any playable audio or video (Sound, Movie, Screen or RichMedia

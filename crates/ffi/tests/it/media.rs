@@ -54,7 +54,11 @@ unsafe fn records(list: *const ReaderMediaList) -> (*const ReaderMedia, *const u
 
 #[test]
 fn the_abi_and_record_layout_are_what_the_apps_read() {
-    assert_eq!(reader_abi_version(), 44);
+    assert_eq!(reader_abi_version(), 45);
+    assert_eq!(reader_tab_audio_state(false, false), READER_TAB_AUDIO_NONE);
+    assert_eq!(reader_tab_audio_state(true, false), READER_TAB_AUDIO_PLAYING);
+    assert_eq!(reader_tab_audio_state(false, true), READER_TAB_AUDIO_MUTED);
+    assert_eq!(reader_tab_audio_state(true, true), READER_TAB_AUDIO_MUTED);
     assert_eq!(reader_media_record_size(), 72);
     assert_eq!(std::mem::size_of::<ReaderMedia>(), 72);
     // The offsets Kotlin reads at (Native.kt, Document.kt) and Swift gets from the header.

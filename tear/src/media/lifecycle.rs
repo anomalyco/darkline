@@ -10,7 +10,7 @@
 
 use super::variant;
 use crate::common;
-use reader_core::media::machine::{step, Caps, Effect, Event, MediaKey, OnScreen, Playback, Status, Ticket, WindowMode};
+use reader_core::media::machine::{step, Caps, Effect, Event, MediaKey, OnScreen, Playback, Status, TabAudio, Ticket, WindowMode};
 use reader_core::media::{MediaKind, MediaPlayParams, MediaRepeat, MediaRendition, MediaSource, MediaWindow, ObjId, RenditionOp, TempFile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,6 +30,7 @@ const KEYS: [(u64, u32, u32); 8] = [(0, 0, 0), (0, 0, 1), (1, 0, 0), (1, 0, 1), 
 const DOCS: u8 = 3;
 const COMMANDS: [&str; 11] = ["play", "pause", "playPause", "stop", "rewind", "seek", "volume", "mute", "unmute", "toggleMute", "rewindTo"];
 
+#[allow(dead_code)]
 fn key(slot: u8) -> MediaKey {
     let (doc, page, annot) = KEYS[slot as usize % KEYS.len()];
     MediaKey::new(doc, page, annot)
@@ -58,6 +59,9 @@ pub enum Action {
     Onscreen { slot: u8 },
     Tick { ms: u16 },
     TabHidden { doc: u8 },
+    DocMute { doc: u8, muted: bool },
+    EditDoc { doc: u8, drop_first: bool },
+    PhonePause { doc: u8 },
     Url { accept: bool },
     Closedoc { doc: u8, drop: bool },
     Close { slot: u8 },
@@ -161,6 +165,7 @@ struct Unfinished {
 
 pub struct Life {
     p: Playback<StandIn>,
+    doc_ids: [u64; 3],
     dir: PathBuf,
     bug: Option<String>,
     now: u64,
@@ -186,13 +191,23 @@ fn effects_of(fx: &reader_core::media::machine::Effects<Effect<StandIn>>) -> Vec
 }
 
 impl Life {
+    fn slot_of(&self, k: &MediaKey) -> u8 {
+        KEYS.iter()
+            .position(|(d, p, a)| self.doc_ids[*d as usize] == k.doc && *p == k.page && *a == k.annot)
+            .unwrap_or_else(|| slot_of(k) as usize) as u8
+    }
+
+    fn doc_id(&self, doc: u8) -> u64 {
+        self.doc_ids[(doc as usize) % (DOCS as usize)]
+    }
+
     fn execute(&mut self, fx: reader_core::media::machine::Effects<Effect<StandIn>>) {
         let names = effects_of(&fx);
         self.effects.extend(names);
         for effect in fx.into_vec() {
             match effect {
                 Effect::Prepare { ticket, key, .. } => {
-                    let slot = slot_of(&key);
+                    let slot = self.slot_of(&key);
                     let duration = self.p.rendition(&key).and_then(|r| pending_duration(r));
                     self.pending.push(Unfinished { ticket, duration });
                     if self.bug.as_deref() == Some("temp-never-writes") {
@@ -200,7 +215,7 @@ impl Life {
                     }
                 }
                 Effect::Play { ticket } => {
-                    let slot = slot_of(&ticket.key);
+                    let slot = self.slot_of(&ticket.key);
                     let audible = self.p.is_audible(&ticket.key);
                     if audible {
                         self.players.insert(slot, true);
@@ -208,18 +223,18 @@ impl Life {
                 }
                 Effect::Pause { ticket } => {
                     if self.bug.as_deref() != Some("second-clip-mixes") {
-                        self.players.insert(slot_of(&ticket.key), false);
+                        self.players.insert(self.slot_of(&ticket.key), false);
                     }
                 }
                 Effect::StopAndRelease { ticket, clip } => {
-                    let slot = slot_of(&ticket.key);
+                    let slot = self.slot_of(&ticket.key);
                     self.players.insert(slot, false);
                     if self.bug.as_deref() == Some("close-leaks-player") {
                         std::mem::forget(clip);
                     }
                 }
                 Effect::SetVolume { ticket, volume } => {
-                    let slot = slot_of(&ticket.key);
+                    let slot = self.slot_of(&ticket.key);
                     if volume <= 0.0 {
                         self.players.insert(slot, false);
                     } else if self.p.is_playing(&ticket.key) && !self.p.is_muted(&ticket.key).unwrap_or(false) {
@@ -227,7 +242,7 @@ impl Life {
                     }
                 }
                 Effect::SetMuted { ticket, muted } => {
-                    let slot = slot_of(&ticket.key);
+                    let slot = self.slot_of(&ticket.key);
                     if muted {
                         self.players.insert(slot, false);
                     } else if self.p.is_playing(&ticket.key) && self.p.volume(&ticket.key).unwrap_or(0.0) > 0.0 {
@@ -235,7 +250,7 @@ impl Life {
                     }
                 }
                 Effect::PromptExternalUrl { key, .. } => {
-                    self.prompt = Some(slot_of(&key));
+                    self.prompt = Some(self.slot_of(&key));
                     self.prompt_gesture = self.last_gesture;
                 }
                 _ => {}
@@ -250,7 +265,7 @@ impl Life {
     fn snapshot(&self) -> Got {
         let temp_files = self.temp_count();
         let keys = self.p.keys().map(|k| {
-            let slot = slot_of(&k);
+            let slot = self.slot_of(&k);
             KeySnap {
                 slot,
                 kind: self.p.rendition(&k).map(|r| if r.kind == MediaKind::Audio { "audio" } else { "video" }).unwrap_or("video").to_string(),
@@ -273,13 +288,22 @@ impl Life {
             !self.closed.contains(&(doc as u8))
         });
         let one_fullscreen = keys.iter().filter(|k| k.window == "fullscreen" && matches!(k.status.as_str(), "playing" | "paused" | "ended")).count() <= 1;
+        let doc_muted: Vec<bool> = (0..DOCS).map(|d| self.p.is_document_muted(self.doc_id(d))).collect();
+        let tab_audio: Vec<Option<String>> = (0..DOCS).map(|d| match self.p.tab_audio_state(self.doc_id(d)) { TabAudio::None => None, TabAudio::Playing => Some("playing".into()), TabAudio::Muted => Some("muted".into()) }).collect();
+        let tab_audio_ok = (0..DOCS as usize).all(|d| {
+            let muted = doc_muted[d];
+            let playing = keys.iter().any(|k| KEYS[k.slot as usize].0 as usize == d && k.playing);
+            let slots_muted_ok = !muted || keys.iter().filter(|k| KEYS[k.slot as usize].0 as usize == d).all(|k| k.muted && !k.audible);
+            let want = if muted { Some("muted") } else if playing { Some("playing") } else { None };
+            slots_muted_ok && tab_audio[d].as_deref() == want
+        });
         Got {
             keys,
             live: self.p.live_count(),
             live_handles,
             audible: self.p.audible_count(),
-            focus: self.p.focus().map(|k| slot_of(&k)),
-            prompt: self.p.pending_prompt().map(|k| slot_of(&k)),
+            focus: self.p.focus().map(|k| self.slot_of(&k)),
+            prompt: self.p.pending_prompt().map(|k| self.slot_of(&k)),
             revision: self.p.revision(),
             effects: self.effects.clone(),
             now: self.now,
@@ -294,7 +318,10 @@ impl Life {
                 closed_clean,
                 prompt_ok: self.prompt.is_none() || self.prompt_gesture,
                 one_fullscreen,
+                tab_audio_ok,
             },
+            doc_muted,
+            tab_audio,
             temp_files,
         }
     }
@@ -324,7 +351,11 @@ pub struct Inv {
     pub closed_clean: bool,
     pub prompt_ok: bool,
     pub one_fullscreen: bool,
+    #[serde(default = "default_true")]
+    pub tab_audio_ok: bool,
 }
+
+fn default_true() -> bool { true }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Got {
@@ -339,6 +370,10 @@ pub struct Got {
     pub now: u64,
     pub finished: bool,
     pub inv: Inv,
+    #[serde(default)]
+    pub doc_muted: Vec<bool>,
+    #[serde(default)]
+    pub tab_audio: Vec<Option<String>>,
     pub temp_files: usize,
 }
 
@@ -359,6 +394,7 @@ impl Host for LifeHost {
     fn open(&self, ctx: &HostCtx) -> Result<Life, Failure> {
         Ok(Life {
             p: Playback::new(Caps::default()),
+            doc_ids: [0, 1, 2],
             live_baseline: LIVE.load(Ordering::SeqCst),
             dir: common::trial_dir(ctx, "media-lifecycle")?,
             bug: ctx.bug.clone(),
@@ -378,6 +414,12 @@ impl Host for LifeHost {
     }
 
     fn act(&self, app: &mut Life, action: Action, _ctx: &HostCtx) -> Result<Got, Failure> {
+                let ids = app.doc_ids;
+        let key_of = |slot: u8| {
+            let (doc, page, annot) = KEYS[slot as usize % KEYS.len()];
+            MediaKey::new(ids[doc as usize], page, annot)
+        };
+        let doc_of = |doc: u8| ids[(doc as usize) % (DOCS as usize)];
         match action {
             Action::Add { slot, kind, volume, repeat, window, external, duration } => {
                 // A closed document's page can't come back and mint a slot.
@@ -385,7 +427,7 @@ impl Host for LifeHost {
                     return Ok(app.snapshot());
                 }
                 let r = rendition(slot, kind, volume, repeat, window, external, duration);
-                let fx = step(&mut app.p, Event::Media { key: key(slot), rendition: r });
+                let fx = step(&mut app.p, Event::Media { key: key_of(slot), rendition: r });
                 app.execute(fx);
             }
             Action::Activate { slot, gesture } => {
@@ -394,7 +436,7 @@ impl Host for LifeHost {
                     app.gesture.insert(slot);
                 }
                 let gesture = if app.bug.as_deref() == Some("autoplay-preview") { true } else { gesture };
-                let fx = step(&mut app.p, Event::Activate { key: key(slot), user_gesture: gesture });
+                let fx = step(&mut app.p, Event::Activate { key: key_of(slot), user_gesture: gesture });
                 app.execute(fx);
             }
             Action::Op { slot, op, gesture } => {
@@ -408,7 +450,7 @@ impl Host for LifeHost {
                     _ => None,
                 };
                 let op = RenditionOp::from_int(op as i64).unwrap_or(RenditionOp::PlayOrResume);
-                let fx = step(&mut app.p, Event::Rendition { key: key(slot), op, rendition, user_gesture: gesture });
+                let fx = step(&mut app.p, Event::Rendition { key: key_of(slot), op, rendition, user_gesture: gesture });
                 app.execute(fx);
             }
             Action::Exec { slot, cmd, arg } => {
@@ -416,7 +458,7 @@ impl Host for LifeHost {
                 app.gesture.insert(slot);
                 let command: Arc<str> = Arc::from(COMMANDS[cmd as usize % COMMANDS.len()]);
                 let args = vec![arg as f64 / 1000.0];
-                let fx = step(&mut app.p, Event::Execute { key: key(slot), command, args, user_gesture: true });
+                let fx = step(&mut app.p, Event::Execute { key: key_of(slot), command, args, user_gesture: true });
                 app.execute(fx);
             }
             Action::Seek { slot, milli, weird } => {
@@ -425,23 +467,23 @@ impl Host for LifeHost {
                     2 => f64::INFINITY,
                     _ => milli as f64 / 1000.0,
                 };
-                let fx = step(&mut app.p, Event::Seek { key: key(slot), seconds });
+                let fx = step(&mut app.p, Event::Seek { key: key_of(slot), seconds });
                 app.execute(fx);
             }
             Action::Volume { slot, milli } => {
-                let fx = step(&mut app.p, Event::SetVolume { key: key(slot), volume: milli as f32 / 1000.0 });
+                let fx = step(&mut app.p, Event::SetVolume { key: key_of(slot), volume: milli as f32 / 1000.0 });
                 app.execute(fx);
             }
             Action::Mute { slot, muted } => {
-                let fx = step(&mut app.p, Event::SetMuted { key: key(slot), muted });
+                let fx = step(&mut app.p, Event::SetMuted { key: key_of(slot), muted });
                 app.execute(fx);
             }
             Action::Loop { slot, on } => {
-                let fx = step(&mut app.p, Event::SetLooping { key: key(slot), looping: on });
+                let fx = step(&mut app.p, Event::SetLooping { key: key_of(slot), looping: on });
                 app.execute(fx);
             }
             Action::Window { slot, mode: m } => {
-                let fx = step(&mut app.p, Event::SetWindow { key: key(slot), window: mode(m) });
+                let fx = step(&mut app.p, Event::SetWindow { key: key_of(slot), window: mode(m) });
                 app.execute(fx);
             }
             Action::Opened { stale } => {
@@ -449,16 +491,16 @@ impl Host for LifeHost {
                     if stale {
                         u.ticket.generation = u.ticket.generation.wrapping_sub(1);
                     }
-                    let slot = slot_of(&u.ticket.key);
+                    let slot = app.slot_of(&u.ticket.key);
                     let fx = step(&mut app.p, Event::Opened { ticket: u.ticket, clip: StandIn::new(slot), duration: u.duration });
                     app.execute(fx);
                 }
             }
             Action::Ended { stale } => {
-                let k = key(app.p.keys().next().map(|k| slot_of(&k)).unwrap_or(0));
+                let k = key_of(app.p.keys().next().map(|k| app.slot_of(&k)).unwrap_or(0));
                 if !stale {
                     // The backend's own player stops at the end of the clip.
-                    app.players.insert(slot_of(&k), false);
+                    app.players.insert(app.slot_of(&k), false);
                 }
                 if let Some(t) = app.p.ticket(&k) {
                     let t = Ticket { key: t.key, generation: if stale { t.generation.wrapping_sub(1) } else { t.generation } };
@@ -467,7 +509,7 @@ impl Host for LifeHost {
                 }
             }
             Action::Error { stale } => {
-                let k = key(app.p.keys().next().map(|k| slot_of(&k)).unwrap_or(0));
+                let k = key_of(app.p.keys().next().map(|k| app.slot_of(&k)).unwrap_or(0));
                 if let Some(t) = app.p.ticket(&k) {
                     let t = Ticket { key: t.key, generation: if stale { t.generation.wrapping_sub(1) } else { t.generation } };
                     let fx = step(&mut app.p, Event::BackendError { ticket: t, message: Arc::from("the decoder failed") });
@@ -477,14 +519,14 @@ impl Host for LifeHost {
             Action::Visibility { mask, same } => {
                 let mask = if same { app.mask } else { mask };
                 app.mask = mask;
-                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).filter(|s| mask & (1 << s) != 0).map(key).collect();
-                let fx = step(&mut app.p, Event::PageVisibility { doc: 0, on_screen: OnScreen::new(&keys), now_ms: app.now });
+                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).filter(|s| KEYS[*s as usize].0 == 0 && mask & (1 << s) != 0).map(key_of).collect();
+                let fx = step(&mut app.p, Event::PageVisibility { doc: doc_of(0), on_screen: OnScreen::new(&keys), now_ms: app.now });
                 app.execute(fx);
             }
             Action::Offscreen { slot } => {
                 app.mask &= !(1 << slot);
-                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).filter(|s| app.mask & (1 << s) != 0).map(key).collect();
-                let fx = step(&mut app.p, Event::PageVisibility { doc: 0, on_screen: OnScreen::new(&keys), now_ms: app.now });
+                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).filter(|s| KEYS[*s as usize].0 == 0 && app.mask & (1 << s) != 0).map(key_of).collect();
+                let fx = step(&mut app.p, Event::PageVisibility { doc: doc_of(0), on_screen: OnScreen::new(&keys), now_ms: app.now });
                 app.execute(fx);
                 if app.bug.as_deref() == Some("pi-immediate") {
                     let fx = step(&mut app.p, Event::Tick { now_ms: app.now + 150 });
@@ -493,8 +535,8 @@ impl Host for LifeHost {
             }
             Action::Onscreen { slot } => {
                 app.mask |= 1 << slot;
-                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).filter(|s| app.mask & (1 << s) != 0).map(key).collect();
-                let fx = step(&mut app.p, Event::PageVisibility { doc: 0, on_screen: OnScreen::new(&keys), now_ms: app.now });
+                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).filter(|s| KEYS[*s as usize].0 == 0 && app.mask & (1 << s) != 0).map(key_of).collect();
+                let fx = step(&mut app.p, Event::PageVisibility { doc: doc_of(0), on_screen: OnScreen::new(&keys), now_ms: app.now });
                 app.execute(fx);
             }
             Action::Tick { ms } => {
@@ -503,25 +545,67 @@ impl Host for LifeHost {
                 app.execute(fx);
             }
             Action::TabHidden { doc } => {
-                let fx = step(&mut app.p, Event::TabHidden { doc: doc as u64 });
+                let fx = step(&mut app.p, Event::TabHidden { doc: doc_of(doc) });
                 app.execute(fx);
+            }
+            Action::DocMute { doc, muted } => {
+                if !app.closed.contains(&doc) {
+                    let fx = step(&mut app.p, Event::SetDocumentMuted { doc: doc_of(doc), muted });
+                    app.execute(fx);
+                }
+            }
+            Action::EditDoc { doc, drop_first } => {
+                if !app.closed.contains(&doc) {
+                    let old_doc = doc_of(doc);
+                    let new_doc = old_doc + 100;
+                    let mut dropped_slot = None;
+                    let mut remap = Vec::new();
+                    for s in 0..KEYS.len() as u8 {
+                        if KEYS[s as usize].0 as u8 != doc {
+                            continue;
+                        }
+                        let old_k = MediaKey::new(old_doc, KEYS[s as usize].1, KEYS[s as usize].2);
+                        if drop_first && dropped_slot.is_none() && app.p.status(&old_k).is_some() {
+                            dropped_slot = Some(s);
+                            continue;
+                        }
+                        if app.p.status(&old_k).is_some() {
+                            remap.push((old_k, MediaKey::new(new_doc, old_k.page, old_k.annot)));
+                        }
+                    }
+                    app.doc_ids[doc as usize] = new_doc;
+                    for p in &mut app.pending {
+                        if let Some(&(_, nk)) = remap.iter().find(|&&(ok, _)| ok == p.ticket.key) {
+                            p.ticket.key = nk;
+                        }
+                    }
+                    let fx = step(&mut app.p, Event::DocumentReplaced { old_doc, new_doc, remap });
+                    app.execute(fx);
+                }
+            }
+            Action::PhonePause { doc } => {
+                if !app.closed.contains(&doc) {
+                    let fx = step(&mut app.p, Event::PauseDocument { doc: doc_of(doc) });
+                    app.execute(fx);
+                }
             }
             Action::Url { accept } => {
                 app.last_gesture = true;
-                let slot = app.p.pending_prompt().map(|k| slot_of(&k)).or(app.prompt);
+                let slot = app.p.pending_prompt().map(|k| app.slot_of(&k)).or(app.prompt);
                 if let Some(slot) = slot {
                     if accept {
                         app.gesture.insert(slot);
-                        let fx = step(&mut app.p, Event::ConfirmExternal { key: key(slot) });
+                        let fx = step(&mut app.p, Event::ConfirmExternal { key: key_of(slot) });
                         app.execute(fx);
                     } else {
-                        let fx = step(&mut app.p, Event::Close { key: key(slot) });
+                        let fx = step(&mut app.p, Event::Close { key: key_of(slot) });
                         app.execute(fx);
                     }
                 }
             }
             Action::Closedoc { doc, drop: discarded } => {
-                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).map(key).filter(|k| k.doc == doc as u64).collect();
+                let doc_id = doc_of(doc);
+                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).map(|s| key_of(s)).filter(|k| k.doc == doc_id).collect();
                 let mut held = Vec::new();
                 for k in keys {
                     let fx = step(&mut app.p, Event::DocumentClosed { doc: k.doc });
@@ -539,12 +623,12 @@ impl Host for LifeHost {
                 std::mem::drop(held);
             }
             Action::Close { slot } => {
-                let fx = step(&mut app.p, Event::Close { key: key(slot) });
+                let fx = step(&mut app.p, Event::Close { key: key_of(slot) });
                 app.execute(fx);
             }
             Action::DropAll => {
-                for doc in 0..DOCS as u64 {
-                    let fx = step(&mut app.p, Event::DocumentClosed { doc });
+                for doc in 0..DOCS {
+                    let fx = step(&mut app.p, Event::DocumentClosed { doc: doc_of(doc) });
                     drop(fx);
                 }
                 app.players.clear();
@@ -572,6 +656,8 @@ impl Host for LifeHost {
 pub struct State {
     pub closed: BTreeSet<u8>,
     pub last: BTreeMap<u8, String>,
+    pub last_kind: BTreeMap<u8, String>,
+    pub last_doc_muted: Vec<bool>,
     pub last_rev: u64,
     pub hidden: Option<(u8, u64)>,
     pub mask: u8,
@@ -623,7 +709,7 @@ impl Test for LifecycleTest {
             effects: Vec::new(),
             now: 0,
             finished: false,
-            inv: Inv { live_matches: true, one_audible: true, one_executed: true, gesture_ok: true, temp_clean: true, capped: true, closed_clean: true, prompt_ok: true, one_fullscreen: true },
+            inv: Inv { live_matches: true, one_audible: true, one_executed: true, gesture_ok: true, temp_clean: true, capped: true, closed_clean: true, prompt_ok: true, one_fullscreen: true, tab_audio_ok: true }, doc_muted: vec![false; 3], tab_audio: vec![None; 3],
             temp_files: 0,
         });
         let mut c = Vec::new();
@@ -706,7 +792,12 @@ impl Test for LifecycleTest {
         c.push(Choice::exact(Action::Tick { ms: 1 }).weight(4));
         c.push(Choice::exact(Action::Tick { ms: 150 }).weight(2));
         for doc in 0..3u8 {
-            c.push(Choice::exact(Action::TabHidden { doc }).weight(1));
+            c.push(Choice::exact(Action::TabHidden { doc }).weight(3));
+            c.push(Choice::exact(Action::DocMute { doc, muted: true }).weight(3));
+            c.push(Choice::exact(Action::DocMute { doc, muted: false }).weight(3));
+            c.push(Choice::exact(Action::EditDoc { doc, drop_first: false }).weight(3));
+            c.push(Choice::exact(Action::EditDoc { doc, drop_first: true }).weight(2));
+            c.push(Choice::exact(Action::PhonePause { doc }).weight(2));
             c.push(Choice::exact(Action::Closedoc { doc, drop: false }).weight(1));
             c.push(Choice::exact(Action::Closedoc { doc, drop: true }).weight(1));
         }
@@ -739,6 +830,7 @@ impl Test for LifecycleTest {
                 w.state.mask |= 1u8 << slot;
             }
             Action::Visibility { mask, .. } => w.state.mask = *mask,
+            Action::EditDoc { doc: 0, .. } => w.state.reported = false,
             Action::DropAll => w.state.finished = true,
             _ => {}
         }
@@ -812,8 +904,70 @@ impl Test for LifecycleTest {
                     }
                 }
             }
+            Action::Activate { slot, gesture: true } => {
+                if before(*slot).as_deref() == Some("ended") {
+                    expect_eq!("media-lifecycle/replay", got.status(*slot), Some("playing"));
+                }
+            }
+            Action::DocMute { doc, muted } => {
+                if !w.state.closed.contains(doc) {
+                    expect_eq!("media-lifecycle/tab-mute", got.doc_muted[*doc as usize], *muted);
+                    if *muted {
+                        expect_eq!("media-lifecycle/tab-mute", got.tab_audio[*doc as usize].as_deref(), Some("muted"));
+                    }
+                    for other in 0..DOCS as usize {
+                        if other != *doc as usize && other < w.state.last_doc_muted.len() {
+                            expect_eq!("media-lifecycle/tab-mute-isolated", got.doc_muted[other], w.state.last_doc_muted[other]);
+                        }
+                    }
+                }
+            }
+            Action::EditDoc { doc, drop_first } => {
+                if !w.state.closed.contains(doc) {
+                    if let Some(&was_muted) = w.state.last_doc_muted.get(*doc as usize) {
+                        expect_eq!("media-lifecycle/edit-preserves-mute", got.doc_muted[*doc as usize], was_muted);
+                    }
+                    let mut saw_first = false;
+                    for s in 0..KEYS.len() as u8 {
+                        if KEYS[s as usize].0 as u8 != *doc {
+                            continue;
+                        }
+                        if before(s).is_none() {
+                            continue;
+                        }
+                        if *drop_first && !saw_first {
+                            saw_first = true;
+                            expect_eq!("media-lifecycle/edit-stops-removed", got.status(s), None::<&str>);
+                        } else if before(s).as_deref() == Some("playing") {
+                            expect_eq!("media-lifecycle/edit-keeps-playing", got.status(s), Some("playing"));
+                        }
+                    }
+                }
+            }
+            Action::TabHidden { doc } => {
+                for s in 0..KEYS.len() as u8 {
+                    if KEYS[s as usize].0 as u8 != *doc {
+                        continue;
+                    }
+                    if before(s).as_deref() == Some("playing")
+                        && w.state.last_kind.get(&s).map(String::as_str) == Some("audio")
+                    {
+                        expect_eq!("media-lifecycle/bg-tab-audio-keeps-playing", got.status(s), Some("playing"));
+                    }
+                }
+            }
+            Action::PhonePause { doc } => {
+                for s in 0..KEYS.len() as u8 {
+                    if KEYS[s as usize].0 as u8 != *doc {
+                        continue;
+                    }
+                    if got.status(s) == Some("playing") {
+                        return Err(Failure::assert("media-lifecycle/phone-pause", format!("slot {s} still playing after phone pause on doc {doc}")));
+                    }
+                }
+            }
             Action::DropAll => {
-                expect_eq!("media-lifecycle/close", got.live_handles, 0);
+                expect_eq!("media-lifecycle/close",  got.live_handles, 0);
                 expect_eq!("media-lifecycle/close", got.keys.is_empty(), true);
             }
             _ => {}
@@ -827,6 +981,8 @@ impl Test for LifecycleTest {
         w.state.last_rev = got.revision;
         w.state.prompt = got.prompt;
         w.state.last = got.keys.iter().map(|k| (k.slot, k.status.clone())).collect();
+        w.state.last_kind = got.keys.iter().map(|k| (k.slot, k.kind.clone())).collect();
+        w.state.last_doc_muted = got.doc_muted.clone();
         w.state.finished |= got.finished;
         Ok(())
     }
@@ -842,6 +998,7 @@ impl Test for LifecycleTest {
             ("media-lifecycle/no-autoplay", inv.gesture_ok),
             ("media-lifecycle/temp-clean", inv.temp_clean),
             ("media-lifecycle/lru", inv.capped),
+            ("media-lifecycle/tab-audio", inv.tab_audio_ok),
             ("media-lifecycle/close", inv.closed_clean),
             ("media-lifecycle/url-consent", inv.prompt_ok),
             ("media-lifecycle/fullscreen", inv.one_fullscreen),

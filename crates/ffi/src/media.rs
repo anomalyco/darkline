@@ -221,6 +221,18 @@ fn place_of(d: &Document, page: usize, index: u32) -> Result<usize, Fail> {
         .ok_or_else(|| Fail(ReaderStatus::InvalidArgument, format!("page {page} has no media at place {index}")))
 }
 
+/// Per-tab audio indicator states matching `reader_core::media::TabAudio`.
+pub const READER_TAB_AUDIO_NONE: u8 = 0;
+pub const READER_TAB_AUDIO_PLAYING: u8 = 1;
+pub const READER_TAB_AUDIO_MUTED: u8 = 2;
+
+/// Compute the shared `READER_TAB_AUDIO_*` indicator state from a native player's playing and
+/// muted flags (matching `reader_core::media::TabAudio::from_playback`).
+#[unsafe(no_mangle)]
+pub extern "C" fn reader_tab_audio_state(playing: bool, muted: bool) -> u8 {
+    reader_core::media::TabAudio::from_playback(playing, muted) as u8
+}
+
 /// Whether the document contains any playable audio or video (Sound, Movie, Screen or RichMedia
 /// annotations, or sound/rendition actions). Computed once at open; O(1).
 #[unsafe(no_mangle)]

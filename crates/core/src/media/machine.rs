@@ -27,7 +27,7 @@
 //! `/RichMediaExecute` (Table 222) and media play parameters (Table 291).
 
 use crate::media::{MediaKind, MediaRepeat, MediaRendition, MediaSource, MediaWindow, RenditionOp};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A media annotation's process-wide name. `doc` is `Document::id`, `page` a 0-based page index,
@@ -86,6 +86,8 @@ pub enum WindowMode {
     /// The app's bar for an audio clip with no window of its own.
     AudioBar,
 }
+
+pub use super::TabAudio;
 
 /// What the player may do, and what the machine's budgets are. The defaults are a desktop:
 /// four decoders, 150 ms of scroll tolerance.
@@ -286,6 +288,12 @@ pub enum Event<C> {
     SetVolume { key: MediaKey, volume: f32 },
     SetMuted { key: MediaKey, muted: bool },
     ToggleMute { key: MediaKey },
+    /// Per-document / per-tab mute (desktop, web, and tablet tabs): mutes or unmutes all live
+    /// and future clips of `doc` without affecting other documents.
+    SetDocumentMuted { doc: u64, muted: bool },
+    ToggleDocumentMute { doc: u64 },
+    /// Phone single-visible-document rule: pause every playing clip (audio and video) of `doc`.
+    PauseDocument { doc: u64 },
     SetLooping { key: MediaKey, looping: bool },
     /// The keys the viewport shows. Unchanged from the last report is a no-op.
     PageVisibility { doc: u64, on_screen: OnScreen, now_ms: u64 },
@@ -386,13 +394,15 @@ pub struct Playback<C> {
     focus: Option<MediaKey>,
     /// The off-screen set last reported for each document, to make a repeat report free.
     visible: BTreeMap<u64, OnScreen>,
+    /// Documents currently muted (per-tab mute: survives edits, cleared when closed).
+    muted_docs: BTreeSet<u64>,
     pending_url: Option<MediaKey>,
     now: u64,
 }
 
 impl<C> Playback<C> {
     pub fn new(caps: Caps) -> Self {
-        Self { slots: BTreeMap::new(), caps, revision: 0, stamp: 0, focus: None, visible: BTreeMap::new(), pending_url: None, now: 0 }
+        Self { slots: BTreeMap::new(), caps, revision: 0, stamp: 0, focus: None, visible: BTreeMap::new(), muted_docs: BTreeSet::new(), pending_url: None, now: 0 }
     }
 
     /// Bumped only when what the overlay shows changes, not on every scroll report.
@@ -462,6 +472,21 @@ impl<C> Playback<C> {
         self.slots.get(key).map(|s| s.muted)
     }
 
+    /// Whether `doc` is muted (per-tab / per-document mute, preserved across edits, cleared on close).
+    pub fn is_document_muted(&self, doc: u64) -> bool {
+        self.muted_docs.contains(&doc)
+    }
+
+    /// Whether any clip in `doc` is currently playing.
+    pub fn is_document_playing(&self, doc: u64) -> bool {
+        self.slots.iter().any(|(k, s)| k.doc == doc && s.playing())
+    }
+
+    /// Tab audio indicator state for `doc`: crossed-out while muted, speaker while playing, else none.
+    pub fn tab_audio_state(&self, doc: u64) -> TabAudio {
+        TabAudio::from_playback(self.is_document_playing(doc), self.muted_docs.contains(&doc))
+    }
+
     pub fn is_playing(&self, key: &MediaKey) -> bool {
         self.slots.get(key).is_some_and(Slot::playing)
     }
@@ -522,7 +547,7 @@ impl<C> Playback<C> {
                 window,
                 prev_window: None,
                 volume,
-                muted: false,
+                muted: self.muted_docs.contains(&key.doc),
                 section_start: start,
                 section_end: end,
                 play_end: end,
@@ -818,6 +843,9 @@ impl<C> Playback<C> {
     }
 
     fn set_muted(&mut self, key: MediaKey, muted: bool, fx: &mut Effects<Effect<C>>) {
+        // Tab mute overrides clip-level unmute (e.g. a document's RichMediaExecute "unmute"):
+        // only unmuting the tab lifts tab mute.
+        let muted = muted || self.muted_docs.contains(&key.doc);
         let Some(slot) = self.slots.get(&key) else { return };
         if slot.muted == muted {
             return;
@@ -1135,8 +1163,29 @@ impl<C> Playback<C> {
             self.stop(key, fx);
         }
         self.visible.remove(&doc);
+        self.muted_docs.remove(&doc);
         if self.pending_url.is_some_and(|k| k.doc == doc) {
             self.pending_url = None;
+        }
+    }
+
+    fn set_document_muted(&mut self, doc: u64, muted: bool, fx: &mut Effects<Effect<C>>) {
+        let changed = if muted { self.muted_docs.insert(doc) } else { self.muted_docs.remove(&doc) };
+        let keys: Vec<MediaKey> = self.slots.keys().copied().filter(|k| k.doc == doc).collect();
+        for key in keys {
+            self.set_muted(key, muted, fx);
+        }
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// Phone single-visible-document rule: pause every playing clip (both audio and video) of
+    /// `doc` when leaving it, returning to the library, or backgrounding the app.
+    fn pause_document(&mut self, doc: u64, fx: &mut Effects<Effect<C>>) {
+        let keys: Vec<MediaKey> = self.slots.iter().filter(|(k, s)| k.doc == doc && s.playing()).map(|(k, _)| *k).collect();
+        for key in keys {
+            self.pause(key, fx);
         }
     }
 
@@ -1177,6 +1226,10 @@ impl<C> Playback<C> {
             && p.doc == old_doc
         {
             self.pending_url = map.get(&p).copied();
+            changed = true;
+        }
+        if self.muted_docs.remove(&old_doc) {
+            self.muted_docs.insert(new_doc);
             changed = true;
         }
         if let Some(vis) = self.visible.remove(&old_doc) {
@@ -1346,9 +1399,15 @@ pub fn step<C>(p: &mut Playback<C>, event: Event<C>) -> Effects<Effect<C>> {
         Event::SetVolume { key, volume } => p.set_volume(key, volume, &mut fx),
         Event::SetMuted { key, muted } => p.set_muted(key, muted, &mut fx),
         Event::ToggleMute { key } => {
-            let muted = p.slots.get(&key).is_some_and(|s| s.muted);
-            p.set_muted(key, !muted, &mut fx);
+            let muted = p.is_document_muted(key.doc) || p.slots.get(&key).is_some_and(|s| s.muted);
+            p.set_document_muted(key.doc, !muted, &mut fx);
         }
+        Event::SetDocumentMuted { doc, muted } => p.set_document_muted(doc, muted, &mut fx),
+        Event::ToggleDocumentMute { doc } => {
+            let muted = p.is_document_muted(doc);
+            p.set_document_muted(doc, !muted, &mut fx);
+        }
+        Event::PauseDocument { doc } => p.pause_document(doc, &mut fx),
         Event::SetLooping { key, looping } => {
             let Some(slot) = p.slots.get_mut(&key) else { return fx };
             slot.remaining = if looping { None } else { Some(1.0) };

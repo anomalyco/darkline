@@ -29,7 +29,7 @@
 use super::backend::{ActiveClip, ClipBackend, ClipSource, ClipState, MediaFit};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::background;
-use reader_core::media::machine::{Effect, Effects, Event, MediaKey, OnScreen, Playback, Status, Ticket, WindowMode};
+use reader_core::media::machine::{Effect, Effects, Event, MediaKey, OnScreen, Playback, Status, TabAudio, Ticket, WindowMode};
 use reader_core::media::{DocRights, MediaAction, MediaKind, MediaRepeat, MediaRendition, MediaSource, TempFile};
 use reader_core::Document;
 use std::collections::{BTreeMap, HashSet};
@@ -79,8 +79,7 @@ pub struct MediaHost {
     waker: Option<rune::Waker>,
     /// The earliest instant the machine asked to be woken at (`WakeAt`), in milliseconds.
     wake_at: Option<u64>,
-    /// Global mute across every embedded audio/video clip (not per sound).
-    global_muted: bool,
+
     /// In-flight `Prepare` rekeys across document overlay swaps (old key -> current key).
     rekeys: BTreeMap<MediaKey, MediaKey>,
 }
@@ -104,7 +103,7 @@ impl MediaHost {
             open: None,
             waker: None,
             wake_at: None,
-            global_muted: false,
+
             rekeys: BTreeMap::new(),
         }
     }
@@ -152,32 +151,29 @@ impl MediaHost {
     }
 
     pub fn is_muted(&self, key: &MediaKey) -> bool {
-        self.global_muted || self.playback.is_muted(key).unwrap_or(false)
+        self.playback.is_document_muted(key.doc) || self.playback.is_muted(key).unwrap_or(false)
     }
 
-    pub fn global_muted(&self) -> bool {
-        self.global_muted
+    pub fn is_doc_muted(&self, doc: u64) -> bool {
+        self.playback.is_document_muted(doc)
     }
 
-    /// True while any clip across any open document is actively playing.
-    pub fn any_playing(&self) -> bool {
-        self.playback.keys().any(|k| self.playback.status(&k) == Some(Status::Playing))
+    pub fn tab_audio_state(&self, doc: u64) -> TabAudio {
+        self.playback.tab_audio_state(doc)
     }
 
-    /// Mute or unmute all embedded media globally (live clips and any clip opened afterwards).
-    pub fn set_global_muted(&mut self, muted: bool) {
-        self.global_muted = muted;
-        let keys: Vec<MediaKey> = self.playback.keys().collect();
-        for key in keys {
-            self.run(Event::SetMuted { key, muted });
-        }
-        for live in self.live.values_mut() {
-            live.clip.set_muted(muted);
+    /// Mute or unmute all live and future clips of `doc` (per-tab mute, leaving other tabs alone).
+    pub fn set_doc_muted(&mut self, doc: u64, muted: bool) {
+        self.run(Event::SetDocumentMuted { doc, muted });
+        for (key, live) in &mut self.live {
+            if key.doc == doc {
+                live.clip.set_muted(muted);
+            }
         }
     }
 
-    pub fn toggle_global_mute(&mut self) {
-        self.set_global_muted(!self.global_muted);
+    pub fn toggle_doc_mute(&mut self, doc: u64) {
+        self.set_doc_muted(doc, !self.is_doc_muted(doc));
     }
 
     #[cfg(test)]
@@ -295,9 +291,7 @@ impl MediaHost {
     }
 
     pub fn toggle_mute(&mut self, key: MediaKey) {
-        // Mute is global across all embedded sounds: toggling any clip toggles global mute.
-        let _ = key;
-        self.toggle_global_mute();
+        self.toggle_doc_mute(key.doc);
     }
 
     pub fn set_window_mode(&mut self, key: MediaKey, window: WindowMode) {
@@ -501,12 +495,8 @@ impl MediaHost {
         match prepared.result {
             Ok(mut clip) => {
                 // Rune's video player starts muted; the machine's `Opened` only says so when the
-                // slot is muted, so the player takes the global + slot mute state here, before it plays.
-                let muted = self.is_muted(&prepared.key);
-                if self.global_muted {
-                    self.run(Event::SetMuted { key: prepared.key, muted: true });
-                }
-                clip.set_muted(muted);
+                // slot is muted, so the player takes the tab + slot mute state here, before it plays.
+                clip.set_muted(self.is_muted(&prepared.key));
                 if let Some(waker) = &self.waker {
                     clip.set_waker(waker.clone());
                 }

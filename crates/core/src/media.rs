@@ -416,6 +416,45 @@ impl MediaAction {
     }
 }
 
+/// Per-tab / per-document audio indicator state shared by `media::machine`, the desktop/web tab
+/// strip, `reader_core::tabs` (tablet tabs), and the C/JNI FFI (`READER_TAB_AUDIO_*`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum TabAudio {
+    /// No audio is playing and the tab is not muted (no icon on the tab).
+    #[default]
+    None = 0,
+    /// Audio is playing and the tab is not muted (speaker icon on the tab).
+    Playing = 1,
+    /// The tab is muted (crossed-out speaker icon on the tab, even while idle or paused).
+    Muted = 2,
+}
+
+impl TabAudio {
+    /// Shared tab-audio indicator rule: muted wins (stays crossed out even when idle/paused),
+    /// otherwise playing shows the speaker icon, else none.
+    pub const fn from_playback(playing: bool, muted: bool) -> Self {
+        if muted {
+            Self::Muted
+        } else if playing {
+            Self::Playing
+        } else {
+            Self::None
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::None),
+            1 => Some(Self::Playing),
+            2 => Some(Self::Muted),
+            _ => None,
+        }
+    }
+}
+
 /// The annotation subtypes that are media, never markup or notes.
 pub const MEDIA_SUBTYPES: [&str; 5] = ["Screen", "RichMedia", "Movie", "Sound", "3D"];
 

@@ -250,8 +250,8 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         let tab_id = tab.id;
         let grouped = paired == Some(tab_id);
         let item = TabItem::new(id.as_str(), tab.title.as_str());
-        // An agent working in it, seen from the other tabs too.
-        let item = match crate::agents::view::tab_mark(s, tab_id, k) {
+        // Playing/muted audio icon on the tab (or an agent working in it), seen from any tab.
+        let item = match crate::media::tab_mark(s, tab_id, k).or_else(|| crate::agents::view::tab_mark(s, tab_id, k)) {
             Some(mark) => item.avatar(mark),
             None => item.icon(&ic::FILE_DOCUMENT),
         };
@@ -353,11 +353,18 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     // What the tab can do: closing others or those to its right only when there are some, the
     // split and comparing only against another tab while one with a document is active.
     let other = i != s.active && s.tab().is_some_and(|t| t.doc.is_some());
+    let can_mute = crate::media::enabled() && s.tabs[i].doc.is_some();
+    let muted = crate::media::tab_muted(s, id);
     let rows = Rows::new()
         .item(Item::new("close", t::close_tab()).icon(&ic::CLOSE).shortcut_of("close-tab"))
         .item_if(n > 1, Item::new("others", t::close_other_tabs()))
         .item_if(i + 1 < n, Item::new("right", t::close_tabs_right()))
         .group()
+        .item_if(
+            can_mute,
+            Item::new("mute-tab", if muted { t::unmute_tab() } else { t::mute_tab() })
+                .icon(if muted { &crate::media::SPEAKER } else { &crate::media::MUTED }),
+        )
         .item_if(other, Item::new("split", t::open_in_split_view()).icon(&ic::SPLIT))
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
         // A file on disk to show; the browser's are held in the page.
@@ -369,6 +376,10 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
             ("close", Some(_)) => vec![id],
             ("others", Some(_)) => s.tabs.iter().map(|t| t.id).filter(|t| *t != id).collect(),
             ("right", Some(i)) => s.tabs[i + 1..].iter().map(|t| t.id).collect(),
+            ("mute-tab", Some(_)) => {
+                crate::media::toggle_tab_mute(s, id);
+                Vec::new()
+            }
             ("split", Some(_)) => {
                 crate::split::open_with(s, id);
                 Vec::new()
@@ -524,7 +535,6 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(k).key("zoom-in").preserve_focus_on_press(true)));
         }
         trail = trail
-            .children(crate::media::toolbar_mute(s, k))
             .child(
                 tool(&ic::MAGNIFYING_GLASS, t::find(), crate::keymap::label("find"))
                     .pressed(s.search_open)

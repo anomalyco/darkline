@@ -29,7 +29,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import androidx.core.content.edit
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import java.io.File
@@ -183,7 +182,8 @@ internal class Playback(private val app: Application, private val scope: Corouti
         private set
     var duration by mutableIntStateOf(0)
         private set
-    val muted: Boolean get() = globalMuted
+    var muted by mutableStateOf(false)
+        private set
     /** A player is made for the clip: its picture shows over the page (after onStop or memory pressure, the badge until Play). */
     var live by mutableStateOf(false)
         private set
@@ -207,10 +207,6 @@ internal class Playback(private val app: Application, private val scope: Corouti
     private var surface: Surface? = null
     // Bumped by every open and close: a stream that lands for a clip since closed is closed.
     private var opens = 0
-
-    init {
-        globalMuted = Prefs.prefs(app, Prefs.APP).getBoolean(Prefs.MEDIA_MUTED, false)
-    }
 
     // ---- Taps ----
 
@@ -429,8 +425,7 @@ internal class Playback(private val app: Application, private val scope: Corouti
     }
 
     fun toggleMute() {
-        globalMuted = !globalMuted
-        Prefs.prefs(app, Prefs.APP).edit { putBoolean(Prefs.MEDIA_MUTED, globalMuted) }
+        muted = !muted
         player?.let(::volume)
     }
 
@@ -622,8 +617,6 @@ internal class Playback(private val app: Application, private val scope: Corouti
     }
 
     private companion object {
-        /** Global mute shared across every clip and document (not per sound). */
-        var globalMuted by mutableStateOf(false)
         /** A sound ducked under a notification plays at this volume. */
         const val DUCKED = 0.2f
 
