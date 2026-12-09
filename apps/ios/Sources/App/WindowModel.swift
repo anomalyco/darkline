@@ -100,7 +100,9 @@ final class WindowModel {
             if let held = WindowTabs.holding(id) { return held.tabs.reveal(held.id) }
         }
         guard let e = library.entry(id) else { return }
-        guard let url = library.url(of: e) else {
+        // Gone, it may still open from its journal (unsaved edits kept with the bytes they were
+        // made on): tried where it last was.
+        guard let url = library.url(of: e) ?? library.lastURL(of: e) else {
             failure = Failure(name: e.name, reason: Strings.moved, kind: .moved, entry: e.id)
             return
         }
@@ -124,7 +126,8 @@ final class WindowModel {
 
     /// The iPad's tab `tab`'s document (its recent entry `id`), opened at its place.
     private func open(entry id: Library.Entry.ID, tab: UInt64, camera: Tabs.Camera) {
-        guard let e = library.entry(id), let url = library.url(of: e) else {
+        // Gone, it may still open from its journal: tried where it last was (`open(entry:)`).
+        guard let e = library.entry(id), let url = library.url(of: e) ?? library.lastURL(of: e) else {
             tabs?.failed(tab, Failure(name: library.entry(id)?.name ?? "", reason: Strings.moved, kind: .moved, entry: id))
             return
         }
@@ -194,9 +197,10 @@ final class WindowModel {
         let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen
         let size = viewSize == .zero ? screen?.bounds.size ?? .zero : viewSize
         let view = CGSize(width: size.width - sidebarWidth, height: size.height), scale = viewSize == .zero ? screen?.scale ?? displayScale : displayScale
+        let key = library.entryID(a.name)?.uuidString
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { () throws -> (PdfDocument, TileStore, Int, Double?) in
-                let doc = try Documents.open(url: a.url, password: password, start: start)
+            let result = Result { () throws -> (PdfDocument, DocumentEdit?, TileStore, Int, Double?) in
+                let (doc, editor) = try Self.document(a, password: password, start: start, key: key)
                 // A document link's file opens at its destination, resolved in it (a name it
                 // doesn't have, or a page past its end: its first page).
                 var start = start, offset = offset
@@ -213,7 +217,7 @@ final class WindowModel {
                 start = min(max(start, 0), doc.pageCount - 1)
                 let store = TileStore(budget: min(Int(ProcessInfo.processInfo.physicalMemory / 48), 128 << 20), workers: 3, name: "tiles")
                 Tiles.firstScreen(store, doc, sizes: doc.pageSizes, start: start, view: view, screenScale: scale)
-                return (doc, store, start, offset)
+                return (doc, editor, store, start, offset)
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.finish(a, token, password.map { Array($0.utf8) }, result) }
@@ -221,7 +225,7 @@ final class WindowModel {
         }
     }
 
-    private func finish(_ a: Attempt, _ token: Int, _ password: [UInt8]?, _ result: Result<(PdfDocument, TileStore, Int, Double?), Error>) {
+    private func finish(_ a: Attempt, _ token: Int, _ password: [UInt8]?, _ result: Result<(PdfDocument, DocumentEdit?, TileStore, Int, Double?), Error>) {
         if pendingOpen == token {
             pendingOpen = nil
             opening = nil
@@ -230,7 +234,7 @@ final class WindowModel {
         // Superseded by a later open (a document handed over while this one opened): dropped, not shown
         // over it. A tab's own document isn't: it shows in its tab.
         guard token == opens || a.tab != nil else {
-            if case let .success((_, store, _, _)) = result { store.shutdown() }
+            if case let .success((_, _, store, _, _)) = result { store.shutdown() }
             if password == nil {
                 if a.scoped { a.url.stopAccessingSecurityScopedResource() }
             } else if let p = prompt, p.attempt.id == a.id {
@@ -239,7 +243,7 @@ final class WindowModel {
             return
         }
         switch result {
-        case let .success((doc, store, start, offset)):
+        case let .success((doc, editor, store, start, offset)):
             clearPrompt(keeping: a)
             let id = library.remember(url: a.url, name: a.name, pages: doc.pageCount, page: start)
             // On the iPad a document already in a tab shows there: never two editing sessions on its journal.
@@ -250,7 +254,7 @@ final class WindowModel {
             }
             library.shown(id, locked: password != nil, document: doc, scale: displayScale)
             let scoped = a.scoped, url = a.url
-            let s = ReaderSession(document: doc, password: password, store: store, entry: id, url: url, name: a.name, page: start, offset: offset,
+            let s = ReaderSession(document: doc, password: password, editor: editor, store: store, entry: id, url: url, name: a.name, page: start, offset: offset,
                                   zoom: a.camera.map { Double($0.zoom) }, opened: a.started,
                                   onPosition: library.positionRecorder(id),
                                   onClose: { if scoped { url.stopAccessingSecurityScopedResource() } })
@@ -295,6 +299,24 @@ final class WindowModel {
             if let p = pendingInsert {
                 pendingInsert = nil
                 p.failed(false)
+            }
+        }
+    }
+
+    /// The document `a` names, opened (off the main thread). Its file gone (moved, renamed or
+    /// deleted), from its journal instead when that keeps unsaved edits and the bytes they were made
+    /// on (journal `key`, its entry's): an editing session begun there, which saves only to a new file.
+    nonisolated private static func document(_ a: Attempt, password: String?, start: Int, key: String?) throws -> (PdfDocument, DocumentEdit?) {
+        do {
+            return (try Documents.open(url: a.url, password: password, start: start), nil)
+        } catch where (try? a.url.checkResourceIsReachable()) != true {
+            guard let key, Editing.kept(Editing.journal(for: key)).base else { throw error }
+            do {
+                let e = try DocumentEdit(journal: Editing.journal(for: key), key: key, password: password.map { Array($0.utf8) })
+                return (e.begun, e)
+            } catch let f as DocumentEdit.Failure {
+                // A sealed journal (an encrypted document's) asks for its password as the file would.
+                throw FfiError(f.status)
             }
         }
     }
@@ -526,8 +548,11 @@ final class PasswordPrompt: Identifiable {
     var password = ""
     var trying = false
     var problem: String?
+    /// The file's gone: it's the unsaved changes, kept sealed with its password, that open.
+    let changesOnly: Bool
 
     init(attempt: Attempt) {
         self.attempt = attempt
+        changesOnly = (try? attempt.url.checkResourceIsReachable()) != true
     }
 }

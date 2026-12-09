@@ -183,6 +183,38 @@ final class TabTests: XCTestCase {
         XCTAssertTrue(any["title-edited"].waitForExistence(timeout: 10), "the edit isn't back")
     }
 
+    /// A background tab whose file another app changed under its unsaved edits (the app killed
+    /// meanwhile): it asks what's done with them only once it's shown (the phone's question).
+    @MainActor
+    func testChangedBackgroundTabAsks() throws {
+        let files = [try document("still"), try document("changed")]
+        let app = launch(files)
+        waitForTabs(app, 2)
+        edit(app)
+        app.terminate()
+        let changed = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792)).pdfData { c in
+            c.beginPage()
+            ("Changed by another app." as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+        }
+        try changed.write(to: files[1])
+        // Both opened again, the changed one first: it loads in the background, the other shown.
+        // (Not the window's own restore, which testTabsComeBackAfterKill covers: which window a bare
+        // relaunch brings back depends on the ones earlier tests left.)
+        app.launchArguments = ["-ReaderOpen", files[1].path, "-ReaderOpen", files[0].path]
+        app.launch()
+        waitForTabs(app, 2)
+        XCTAssertTrue(selected(tab(app, files[0])), "the document opened last isn't the one shown")
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 3), "asked before the tab showed")
+        tab(app, files[1]).tap()
+        // Its four answers (Save a copy, Replace, Discard, Cancel): the system reads it as a sheet.
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "no question for the changed file")
+        XCTAssertEqual(alert.buttons.count, 4)
+        alert.buttons.element(boundBy: 3).tap()
+        XCTAssertEqual(try Data(contentsOf: files[1]), changed, "Cancel wrote the file")
+        XCTAssertTrue(tab(app, files[1]).identifier.contains("edited"), "the edits went")
+    }
+
     /// A tab's sound plays on behind another tab, whose speaker mutes it from there.
     @MainActor
     func testBackgroundTabMutedFromAnother() throws {

@@ -61,6 +61,11 @@ final class Library {
         return try? URL(resolvingBookmarkData: e.bookmark, bookmarkDataIsStale: &stale)
     }
 
+    /// Where the entry's file last was (its bookmark's path), when the bookmark no longer finds it.
+    func lastURL(of e: Entry) -> URL? {
+        (URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: e.bookmark)?.path).map { URL(fileURLWithPath: $0) }
+    }
+
     /// Where `name` was left, when it's been opened before.
     func lastPosition(_ name: String) -> (page: Int, offset: Double?)? {
         entries.first { $0.name == name }.map { ($0.page, $0.offset) }
@@ -108,14 +113,19 @@ final class Library {
 
     /// Puts the document first in the list now; its bookmark follows from `io`.
     func remember(url: URL, name: String, pages: Int, page: Int) -> Entry.ID {
-        var e = entries.first(where: { $0.name == name && $0.pages == pages }) ?? Entry(name: name, bookmark: Data(), page: page, pages: pages, opened: .now)
+        // Another app may have changed its page count under unsaved edits: the entry they're
+        // journaled under is still its own (else they'd wait under one no opening reaches).
+        var e = entries.first(where: { $0.name == name && $0.pages == pages })
+            ?? entries.first(where: { $0.name == name && Editing.kept(Editing.journal(for: $0.id.uuidString)).edits })
+            ?? Entry(name: name, bookmark: Data(), page: page, pages: pages, opened: .now)
         e.opened = .now
+        e.pages = pages
         entries.removeAll { $0.id == e.id }
         entries.insert(e, at: 0)
         // Past the list's length the oldest go, but not one whose document has unsaved edits (its
         // entry is the only way back to them: its journal's folder is named by it), nor one open in
         // an iPad tab (it's how the tab opens it).
-        let past = entries.dropFirst(Self.keep).filter { !Editing.holdsEdits(Editing.journal(for: $0.id.uuidString)) && !WindowTabs.holds($0.id) }.map(\.id)
+        let past = entries.dropFirst(Self.keep).filter { !Editing.kept(Editing.journal(for: $0.id.uuidString)).edits && !WindowTabs.holds($0.id) }.map(\.id)
         forgetThumbnails(past)
         entries.removeAll { past.contains($0.id) }
         bookmark(e.id, url)
@@ -229,8 +239,9 @@ final class Library {
             let old = Date.now.addingTimeInterval(-30 * 24 * 3600)
             for url in items {
                 let listed = kept.contains(url.lastPathComponent)
-                let gone = Editing.holdsEdits(url)
-                    ? !listed && !Editing.holdsBase(url)
+                let journal = Editing.kept(url)
+                let gone = journal.edits
+                    ? !listed && !journal.base
                     : !listed || ((try? url.resourceValues(forKeys: Set(keys)))?.contentModificationDate ?? .distantPast) < old
                 if gone { try? fm.removeItem(at: url) }
             }

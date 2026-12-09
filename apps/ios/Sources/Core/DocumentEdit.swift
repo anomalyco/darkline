@@ -17,6 +17,9 @@ final class DocumentEdit: @unchecked Sendable {
         /// The save just made appended to a signed file whose text was changed: the old text is still
         /// in it, which is said.
         var keptText = false
+        /// The unsaved edits are in the journal; false while its last write failed (a full disk, a
+        /// folder that can't be written): they'd go with a crash until a write succeeds.
+        var journaled = true
     }
 
     /// What a change redrew: part of a page (page points), or all of it.
@@ -178,6 +181,9 @@ final class DocumentEdit: @unchecked Sendable {
     }
 
     deinit { reader_edit_end(handle) }
+
+    /// The document the session began on: for one begun from its journal, the copy kept there.
+    var begun: FfiDocument { original }
 
     /// Edits a session that ended without saving left in the journal (0: none), whatever the file
     /// holds now (`fit`).
@@ -916,7 +922,7 @@ final class DocumentEdit: @unchecked Sendable {
     }
 
     private static func state(_ s: ReaderEditState) -> State {
-        State(revision: s.revision, canUndo: s.can_undo != 0, canRedo: s.can_redo != 0, unsaved: s.unsaved != 0, pagesMoved: s.pages_moved != 0)
+        State(revision: s.revision, canUndo: s.can_undo != 0, canRedo: s.can_redo != 0, unsaved: s.unsaved != 0, pagesMoved: s.pages_moved != 0, journaled: s.unsaved == 0 || s.journaled != 0)
     }
 
     private static func ffi(_ r: CGRect) -> ReaderRect {

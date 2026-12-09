@@ -157,6 +157,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// Dim pages: at once, no fade.
     func setDimmed(_ on: Bool) { dimmer.isHidden = !on }
 
+
     /// The pages take the keyboard: arrows, space and Page Up and Down move through them.
     func focus() { scroll.becomeFirstResponder() }
 
@@ -305,8 +306,9 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         !frames.isEmpty && pages(meeting: visibleRect).allSatisfy { views[$0]?.hasPreview == true }
     }
 
-    /// The iPad's tab strip under the top bar (its height; 0 without it): the pages start under it,
-    /// the line read under the bars staying where it was as it comes and goes.
+    /// What's under the top bar (its height; 0 without it): the iPad's tab strip and the file notices
+    /// (`FileNotices`). The pages start under it, the line read under the bars staying where it was
+    /// as it comes and goes.
     func setStrip(_ height: CGFloat) {
         let delta = height - additionalSafeAreaInsets.top
         guard delta != 0 else { return }

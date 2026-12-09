@@ -2,7 +2,7 @@ import UIKit
 import XCTest
 
 /// The critical paths, once: a document opens, its first page is drawn, and the pages scroll; its
-/// edits are written only by Save, and kept until then.
+/// edits are written only by Save, and kept until then, through a file changed or gone.
 final class SmokeTests: XCTestCase {
     @MainActor
     func testOpenAndScroll() {
@@ -180,15 +180,86 @@ final class SmokeTests: XCTestCase {
         return url
     }
 
+    // The file changed or went under unsaved edits: they stay, on the bytes they were made on, and
+    // the person says what's done with them.
+
+    /// An edit, the app killed, another app changing the file: it opens as left, edited, and asks.
+    /// Save as Copy leaves the changed file as it is; Replace writes the person's version over it.
+    @MainActor
+    func testChangedFileAsks() throws {
+        let file = try document()
+        let app = open(file)
+        edit(app)
+        app.terminate()
+        let changed = try document(at: file, text: "Changed by another app.")
+        app.launch()
+        let any = app.descendants(matching: .any)
+        XCTAssertTrue(any["title-edited"].waitForExistence(timeout: 10), "the edit isn't back")
+        answer(app, .cancel)
+        XCTAssertEqual(try Data(contentsOf: file), changed, "Cancel wrote the file")
+        // Save asks the same, and Replace writes it.
+        back(app, "close-save")
+        answer(app, .replace)
+        XCTAssertTrue(any["page-0"].waitForNonExistence(timeout: 10), "Replace didn't leave")
+        XCTAssertNotEqual(try Data(contentsOf: file), changed, "Replace didn't write the file")
+        app.terminate()
+
+        let other = try document()
+        let copying = open(other)
+        edit(copying)
+        copying.terminate()
+        let changedToo = try document(at: other, text: "Changed by another app.")
+        copying.launch()
+        answer(copying, .copy)
+        XCTAssertEqual(try Data(contentsOf: other), changedToo, "Save as Copy wrote the changed file")
+    }
+
+    /// An edit, the app killed, the file deleted: it opens from what the app kept, edited, and saving
+    /// goes to a new file.
+    @MainActor
+    func testDeletedFileKeepsTheEdits() throws {
+        let file = try document()
+        let app = open(file)
+        edit(app)
+        app.terminate()
+        try FileManager.default.removeItem(at: file)
+        app.launch()
+        let any = app.descendants(matching: .any)
+        XCTAssertTrue(any["title-edited"].waitForExistence(timeout: 10), "the edits didn't open")
+        XCTAssertTrue(any["file-missing"].exists, "the file's gone without a word")
+        // Save writes the edits to a new file (then offered to put somewhere), not where it was.
+        back(app, "close-save")
+        XCTAssertTrue(any["title"].waitForExistence(timeout: 10), "Save didn't write the edits to a new file")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "saved where the file was")
+    }
+
+    /// The file-changed question's answers, in its order (its buttons carry no identifiers).
+    enum Fit: Int { case copy, replace, discard, cancel }
+
+    /// `fit` to the file-changed question, once it shows.
+    @MainActor
+    private func answer(_ app: XCUIApplication, _ fit: Fit) {
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "no question for the changed file")
+        XCTAssertEqual(alert.buttons.count, 4)
+        alert.buttons.element(boundBy: fit.rawValue).tap()
+    }
     /// A one-page PDF of the test's own, for the reader to edit.
     private func document() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appending(path: "edit-\(UUID().uuidString.prefix(8)).pdf")
+        _ = try document(at: url, text: "A page to draw on.")
+        return url
+    }
+
+    /// A one-page PDF saying `text` written at `url` (another app's write, for one already there).
+    @discardableResult
+    private func document(at url: URL, text: String) throws -> Data {
         let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792)).pdfData { c in
             c.beginPage()
-            ("A page to draw on." as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+            (text as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
         }
         try data.write(to: url)
-        return url
+        return data
     }
 
     @MainActor

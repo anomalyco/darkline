@@ -32,6 +32,8 @@ struct ReaderScreen: View {
     /// and, saved, the reader goes once the signed-file alert is read.
     @State private var asking = false
     @State private var leaving = false
+    /// The file notices' height under the top bar, the pages' room under them.
+    @State private var notices: CGFloat = 0
     @State private var goToText = ""
     /// Rename…: its sheet shows; the name chosen (renamed once the sheet's gone); one it couldn't take.
     @State private var renaming = false
@@ -93,9 +95,9 @@ struct ReaderScreen: View {
             // Reading mode's flow lies over the pages, which keep their place under it.
             ZStack {
                 if let tabs {
-                    TabSurface(session: session, tabs: tabs, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, strip: tabs.stripShown ? TabStrip.height : 0)
+                    TabSurface(session: session, tabs: tabs, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, strip: (tabs.stripShown ? TabStrip.height : 0) + notices)
                 } else {
-                    PageSurface(session: session, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes)
+                    PageSurface(session: session, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, top: notices)
                 }
                 if session.readingText {
                     FlowSurface(session: session, style: readingStyle)
@@ -105,6 +107,11 @@ struct ReaderScreen: View {
                 }
             }
             .ignoresSafeArea()
+            // A file gone, edits the journal couldn't keep: said under the top bar, the pages under them.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) { FileNotices(session: session) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { notices = $0 }
+            }
         }
         .background(Color(Palette.canvas).ignoresSafeArea())
         // The page number is read only by this small view, so a page change while scrolling
@@ -249,6 +256,7 @@ struct ReaderScreen: View {
         }
         .sheet(item: $session.choosing) { ChoiceSheet(entry: $0, session: session) }
         .modifier(ScriptsLayer(scripts: session.scripts))
+        .modifier(FileFitLayer(session: session))
         .sheet(item: $session.signing) { _ in SignSheet(session: session) }
         .sheet(item: $session.stamping) { StampSheet(entry: $0, session: session) }
         .sheet(isPresented: $session.stampsOpen) { StampsSheet(session: session) }

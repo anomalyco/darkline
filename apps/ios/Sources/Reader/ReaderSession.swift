@@ -278,6 +278,12 @@ final class ReaderSession: Hashable, Identifiable {
     var signing: SignTarget?
     /// A save that didn't go through: the file can't be changed where it is, or writing it failed.
     var saveFailure: SaveFailure?
+    /// The file changed since the unsaved edits were made: what's done with them, asked; or it's
+    /// gone, and saving goes to a new file (`FileFit.swift`). A copy of them made for the person to
+    /// put somewhere.
+    var fileAsk: FileAsk?
+    var fileGone = false
+    var fitCopy: URL?
     /// An action that failed, in the error pill above the dock till it's closed or its fix works.
     var actionError: ActionError?
 
@@ -405,7 +411,8 @@ final class ReaderSession: Hashable, Identifiable {
     @ObservationIgnored private let onPosition: (Int, Double?, Int) -> Void
     @ObservationIgnored private let onClose: () -> Void
 
-    init(document: PdfDocument, password: [UInt8]? = nil, store: TileStore, entry: UUID, url: URL, name: String, page: Int, offset: Double? = nil, zoom: Double? = nil, opened: ContinuousClock.Instant, onPosition: @escaping (Int, Double?, Int) -> Void, onClose: @escaping () -> Void) {
+    /// `editor`: its editing session, begun from its journal (its file gone: `DocumentEdit(journal:)`).
+    init(document: PdfDocument, password: [UInt8]? = nil, editor: DocumentEdit? = nil, store: TileStore, entry: UUID, url: URL, name: String, page: Int, offset: Double? = nil, zoom: Double? = nil, opened: ContinuousClock.Instant, onPosition: @escaping (Int, Double?, Int) -> Void, onClose: @escaping () -> Void) {
         self.document = document
         pagesDocument = document
         hasLayers = document.hasLayers
@@ -414,7 +421,7 @@ final class ReaderSession: Hashable, Identifiable {
             layerSnapshot = document.layers()
             layerGeneration = document.layerGeneration
         }
-        editing = (document as? FfiDocument).map { Editing(document: $0, url: url, key: entry.uuidString, password: password) }
+        editing = (document as? FfiDocument).map { Editing(document: $0, url: url, key: entry.uuidString, password: password, begun: editor) }
         self.store = store
         sizes = document.pageSizes
         self.entry = entry
@@ -1117,28 +1124,32 @@ final class ReaderSession: Hashable, Identifiable {
     /// Last time's unsaved edits (left in the journal by leaving, a kill or a crash) back as the
     /// document opens, unsaved and each a step to undo, ahead of its open scripts (queued after this).
     private func restoreEdits() {
-        editing?.run({ e -> (DocumentEdit.Change?, Bool, Int) in
+        editing?.run({ e -> (DocumentEdit.Change?, Bool, Int, DocumentEdit.Fit) in
             let journaled = e.recoverable > 0
-            return (journaled ? try? e.recover() : nil, journaled, e.certification)
+            let fit = journaled ? e.fit : .same
+            return (journaled ? try? e.recover() : nil, journaled, e.certification, fit)
         }) { [weak self] r in
-            guard let self, case let .success((c, journaled, certification)) = r else { return }
+            guard let self, case let .success((c, journaled, certification, fit)) = r else { return }
             if let c { self.show(c) } else if journaled { DebugLog.write("unsaved edits not restored") }
             self.certification = certification
             self.surface?.loadVisibleFields()
+            // Back on bytes the file no longer holds (another app changed it, or it's gone): asked.
+            if c != nil { self.fitFound(fit) }
         }
     }
 
     /// Saves the edits into the file where it is: the person's Save (⋯, ⌘S, the question on
     /// leaving), given the time the system allows it if the app goes to the background meanwhile.
-    /// `done`: whether it was saved (a failure's alert shows).
-    func saveNow(done: (@MainActor (Bool) -> Void)? = nil) {
+    /// `over`: Replace, over a file that changed since the edits were made. `done`: whether it was
+    /// saved (a failure's alert shows; a file changed or gone asks, `fitFound`).
+    func saveNow(over: Bool = false, done: (@MainActor (Bool) -> Void)? = nil) {
         // A field being typed in is sent first (its edit queued before the save).
         let typed = typing.map { $0.text != $0.field.value } ?? false
         endTyping()
         guard let editing, editState.unsaved || typed else { done?(true); return }
         let task = BackgroundTask()
         scripts.willSave()
-        editing.run({ try editing.save($0) }) { [weak self] r in
+        editing.run({ try editing.save($0, over: over) }) { [weak self] r in
             switch r {
             case let .success(s):
                 self?.editState = s
@@ -1146,9 +1157,14 @@ final class ReaderSession: Hashable, Identifiable {
                 self?.saved()
                 self?.scripts.didSave()
                 done?(true)
-            case .failure:
-                self?.saveFailure = SaveFailure(readOnly: editing.readOnly)
-                done?(false)
+            case let .failure(e):
+                // The file changed or went since the edits were made: what's done with them is asked.
+                if let fit = DocumentEdit.Fit(refused: e) {
+                    self?.fitFound(fit, saving: done)
+                } else {
+                    self?.saveFailure = SaveFailure(readOnly: editing.readOnly)
+                    done?(false)
+                }
             }
             task.end()
         }
@@ -1159,16 +1175,17 @@ final class ReaderSession: Hashable, Identifiable {
     func backgrounded() { endTyping() }
 
     /// Writes a copy with the edits, for the reader to put somewhere (the file's own place can't
-    /// take them); the window then opens it there. `done`: whether it was written.
-    func saveCopy(as copyName: String? = nil, done: (@MainActor (Bool) -> Void)? = nil) {
+    /// take them); the window then opens it there. `done`: whether it was written. `kept`: written
+    /// to that file instead, one that stays (the edits' only copy once it's written), for `fitCopy`.
+    func saveCopy(as copyName: String? = nil, kept: URL? = nil, done: (@MainActor (Bool) -> Void)? = nil) {
         guard let editing else { return }
-        let copy = URL.temporaryDirectory.appending(path: "\(copyName ?? name).pdf")
-        try? FileManager.default.removeItem(at: copy)
+        let copy = kept ?? URL.temporaryDirectory.appending(path: "\(copyName ?? name).pdf")
+        if kept == nil { try? FileManager.default.removeItem(at: copy) }
         editing.run({ try $0.save(as: copy) }) { [weak self] r in
             switch r {
             case let .success(s):
                 self?.editState = s
-                self?.copyToPlace = copy
+                if kept == nil { self?.copyToPlace = copy } else { self?.fitCopy = copy }
                 done?(true)
             case .failure:
                 if let done { done(false) } else { self?.saveFailure = SaveFailure(readOnly: false) }
@@ -1551,8 +1568,11 @@ struct PageSurface: UIViewControllerRepresentable {
     let dimmed: Bool
     let fitPage: Bool
     var showNotes = true
+    /// The file notices' room under the top bar (`FileNotices`).
+    var top: CGFloat = 0
     func makeUIViewController(context: Context) -> ReaderController { ReaderController(session: session) }
     func updateUIViewController(_ controller: ReaderController, context: Context) {
+        controller.setStrip(top)
         controller.setDimmed(dimmed)
         controller.setFitPage(fitPage)
         controller.notes.setShown(showNotes)

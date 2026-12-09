@@ -329,7 +329,7 @@ final class WindowTabs {
         loading[id] = nil
         dropped[id] = nil
         if let f { return failures[id] = f }
-        guard let entry = entry(id), Editing.holdsEdits(Editing.journal(for: entry.uuidString)) else { return send(.gone(id)) }
+        guard let entry = entry(id), Editing.kept(Editing.journal(for: entry.uuidString)).edits else { return send(.gone(id)) }
         failures[id] = WindowModel.Failure(name: title(id), reason: Strings.passwordProtected, kind: .noAccess, entry: entry)
     }
 

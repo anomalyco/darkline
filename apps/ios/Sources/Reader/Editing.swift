@@ -39,11 +39,14 @@ final class Editing: @unchecked Sendable {
         try? folder.setResourceValues(values)
     }()
 
-    init(document: FfiDocument, url: URL, key: String, password: [UInt8]?) {
+    /// `begun`: the session already begun from the document's journal, its file gone
+    /// (`DocumentEdit(journal:)`).
+    init(document: FfiDocument, url: URL, key: String, password: [UInt8]?, begun: DocumentEdit? = nil) {
         self.document = document
         placed = url
         self.key = key
         self.password = password
+        opened = begun
     }
 
     /// The session for a quick read off the edits' queue (the core's lock orders it with the queue's
@@ -70,26 +73,34 @@ final class Editing: @unchecked Sendable {
         }
     }
 
-    /// The document of journal folder `folder` has edits not saved in it (a journal, or the
-    /// document's bytes as opened kept beside one: `journal::base_file`).
-    static func holdsEdits(_ folder: URL) -> Bool {
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return files.contains { $0.hasSuffix(".journal") || $0.hasSuffix(".base") }
+    /// What a document's journal folder keeps, as the core reads it (`DocumentEdit.journals`, not
+    /// which files are there: a save or discard where the folder can't be written empties a journal
+    /// rather than deleting it): unsaved edits, and the document's bytes they were made on, from which
+    /// they come back with its file gone.
+    struct Kept {
+        var edits = false
+        var base = false
     }
 
-    /// A journal folder holds the bytes of its document as opened (`journal::base_file`): its edits
-    /// can come back even where the document's gone.
-    static func holdsBase(_ folder: URL) -> Bool {
-        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).contains { $0.hasSuffix(".base") }
+    /// Reads the journals' files: off the main thread, but for a rare one.
+    static func kept(_ folder: URL) -> Kept {
+        struct Journal: Decodable {
+            let edits: Int
+            let base: Bool
+        }
+        let all = (try? JSONDecoder().decode([Journal].self, from: Data(DocumentEdit.journals(in: folder).utf8))) ?? []
+        let edited = all.filter { $0.edits > 0 }
+        return Kept(edits: !edited.isEmpty, base: edited.contains(where: \.base))
     }
 
     /// Writes the edits into the file where it is, coordinated with other readers and writers of
-    /// it (Files, a file provider): beside it, then renamed over it.
-    func save(_ e: DocumentEdit) throws -> DocumentEdit.State {
+    /// it (Files, a file provider): beside it, then renamed over it. `over`: Replace, over a file
+    /// that changed since the edits were made (`DocumentEdit.saveOver`).
+    func save(_ e: DocumentEdit, over: Bool = false) throws -> DocumentEdit.State {
         var coordinated: NSError?
         var result: Result<DocumentEdit.State, Error> = .failure(CocoaError(.fileWriteUnknown))
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinated) { _ in
-            result = Result { try e.save() }
+            result = Result { over ? try e.saveOver() : try e.save() }
         }
         if let coordinated { throw coordinated }
         return try result.get()
