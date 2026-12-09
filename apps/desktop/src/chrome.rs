@@ -149,6 +149,30 @@ pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool) -> [f32; 2] {
 /// The row a mode puts under the toolbar (Crop's, scanning's), its hairline included.
 pub const ROW_H: f32 = 40.0;
 
+/// A mode row under the toolbar (Crop, Scan): keeps `lead` on the left and `trail` on the right
+/// in a single `ROW_H` line when both fit, and wraps cleanly onto additional lines when the frame
+/// is narrow so children never paint underneath one another.
+pub fn mode_row(key: &'static str, k: &Kit, lead: El, trail: El) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .min_h(ROW_H)
+        .child(
+            row()
+                .w_full()
+                .min_h(ROW_H - 1.0)
+                .px(6.0)
+                .py(4.0)
+                .gaps(4.0, 8.0)
+                .center_y()
+                .justify_between()
+                .flex_wrap()
+                .child(lead)
+                .child(trail),
+        )
+        .child(el().w_full().h(1.0).fill(k.c.border_muted))
+}
+
 /// How every `El::help` tooltip looks: rune-kit's compact tooltip, drawn and timed as OpenCode's
 /// (on macOS too, in place of AppKit's late plain one), with a shortcut's keycaps.
 pub fn help_look(k: &Kit) -> rune::HelpLook {
@@ -702,12 +726,15 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
             .on_press(move |s: &mut App| s.next_hit(forward))
             .build(k)
     };
+    let narrow = narrow_frame(s);
     let input = text_input(&s.search_edit, k.ty.ui)
         .key("search")
         .single_line()
         .label(t::find().to_string())
         .placeholder(t::find().to_string(), c.text_faint)
         .w(176.0)
+        .shrink()
+        .min_w(64.0)
         // The kit's 20 pt line centred in the box, so the text shares the card's centre line
         // with the icon, the count and the buttons.
         .h(24.0)
@@ -733,10 +760,13 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .child(input)
         // A pattern that can't be searched for is said in the danger colour after its sign, in
         // the field, until it's fixed (DESIGN.md: errors).
-        .child(if found.error.is_some() {
-            row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).gap(4.0).center_y().justify_end().role("alert").child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg)).child(text(count).font(k.ty.small).color(c.danger.fg).truncate())
-        } else {
-            row().key("find-count").min_w(count_room(tab, k)).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate())
+        .child({
+            let room = if narrow { 0.0 } else { count_room(tab, k) };
+            if found.error.is_some() {
+                row().key("find-count").shrink().min_w(room).max_w(180.0).gap(4.0).center_y().justify_end().role("alert").child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg)).child(text(count).font(k.ty.small).color(c.danger.fg).truncate().shrink().min_w(0.0))
+            } else {
+                row().key("find-count").shrink().min_w(room).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate().shrink().min_w(0.0))
+            }
         })
         // Shown once there's a hit to step to (DESIGN.md: no greyed-out buttons).
         .children(hits.then(|| step(&CHEVRON_UP, t::previous_match(), crate::keymap::label("find-previous"), false).key("find-prev").preserve_focus_on_press(true)))
@@ -754,14 +784,15 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .role("search")
         // Closed, focus goes back to Find (it fell to the window's last control).
         .focus_return("find")
-        .pin(None, Some(INSET), Some(INSET), None)
+        .shrink()
+        .min_w(0.0)
         .radius(k.radius.md)
         .fill(c.bg_base)
         .border(1.0, c.border_base)
         .hit()
         .child(find)
         .children(crate::edit::replace::rows(s, k, hits));
-    Some(k.elevate(bar, &k.elevation.floating))
+    Some(row().pin(Some(INSET), Some(INSET), Some(INSET), None).justify_end().child(k.elevate(bar, &k.elevation.floating)))
 }
 
 /// The find count's room: the widest count the tab's document shows (five-digit counts, still
@@ -782,13 +813,13 @@ pub fn pills(notes: &[String], below: Vec<El>, foot: f32, k: &Kit) -> Option<El>
         return None;
     }
     let pill = |i: usize, words: &str| lifted(note(if i == 0 { "pill".to_string() } else { format!("pill-{i}") }, words, k), k);
-    Some(col().key("pill-row").pin(Some(0.0), None, Some(0.0), Some(foot)).gap(6.0).children(notes.iter().enumerate().rev().map(|(i, w)| pill(i, w))).children(below))
+    Some(col().key("pill-row").pin(Some(INSET), None, Some(INSET), Some(foot)).items_center().gap(6.0).children(notes.iter().enumerate().rev().map(|(i, w)| pill(i, w))).children(below))
 }
 
-/// A note's pill: its words, small and muted, on the base, a capsule 24 pt high.
+/// A note's pill: its words, small and muted, on the base, a capsule at least 24 pt high.
 pub fn note(key: String, words: &str, k: &Kit) -> El {
     let c = &k.c;
-    row().key(key).h(24.0).px(10.0).radius(12.0).center().fill(c.bg_base).child(text(words.to_string()).font(k.ty.small_medium).color(c.text_muted))
+    row().key(key).min_h(24.0).py(4.0).px(10.0).radius(12.0).center().shrink().min_w(0.0).fill(c.bg_base).child(text(words.to_string()).font(k.ty.small_medium).color(c.text_muted).wrap().align(rune::Align::Center).shrink().min_w(0.0))
 }
 
 /// An error about a field or an object, under it (DESIGN.md: errors): the warning circle and the

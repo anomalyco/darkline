@@ -392,7 +392,7 @@ pub fn strip(s: &App, k: &Kit) -> Option<El> {
         .key("pages-more")
         .preserve_focus_on_press(true);
     items.push(more_menu(s, Some(more)).build(k, &mut Vec::new()));
-    Some(rune::row().key("pages-strip-at").pin(Some(crate::chrome::INSET), Some(crate::chrome::INSET), None, None).child(crate::edit::markup::strip("pages-strip", k, items)))
+    Some(rune::row().key("pages-strip-at").pin(Some(crate::chrome::INSET), Some(crate::chrome::INSET), Some(crate::chrome::INSET), None).child(crate::edit::markup::strip("pages-strip", k, items)))
 }
 
 /// The pointer over gap `gap` at row `row`'s edge, or off it. The row says which, so the next

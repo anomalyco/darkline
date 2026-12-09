@@ -119,7 +119,7 @@ pub fn controls(s: &App, k: &Kit, tool: bool) -> Option<El> {
     let done = search.is_some_and(|f| f.done);
     let current = search.is_some_and(|f| f.current.is_some());
     let label = if n == 0 { t::redact_drag().to_string() } else { t::redact_marked(n as u64) };
-    let mut r = row().key("redact-controls").gap(2.0).center_y().child(text(label).font(k.ty.small).color(k.c.text_muted).px(6.0));
+    let mut r = row().key("redact-controls").gaps(4.0, 2.0).center_y().flex_wrap().shrink().min_w(0.0).child(text(label).font(k.ty.small).color(k.c.text_muted).px(6.0));
     if hits > 0 {
         if current {
             r = r.child(Button::new(t::redact_mark_hit()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_hit_help()).on_press(mark_hit).build(k).key("redact-hit").preserve_focus_on_press(true));

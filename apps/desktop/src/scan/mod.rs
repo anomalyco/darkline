@@ -1411,8 +1411,8 @@ pub fn row_el(s: &App, k: &Kit) -> Option<El> {
     }
     let c = &k.c;
     let sc = &s.scan;
-    let mut lead = row().gap(4.0).center_y().grow(1.0).min_w(0.0);
-    let mut trail = row().gap(4.0).center_y();
+    let mut lead = row().gaps(4.0, 4.0).center_y().flex_wrap().shrink().min_w(0.0);
+    let mut trail = row().gaps(4.0, 4.0).center_y().flex_wrap();
     let big = |label: &str, key: &'static str, f: fn(&mut App)| Button::new(label).control_size(ControlSize::Large).on_press(f).build(k).key(key).preserve_focus_on_press(true);
     let ghost = |label: &str, key: &'static str, f: fn(&mut App)| Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Large).on_press(f).build(k).key(key).preserve_focus_on_press(true);
     let muted = |label: &str, key: &'static str, f: fn(&mut App)| Button::new(label).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).on_press(f).build(k).key(key).preserve_focus_on_press(true);
@@ -1503,16 +1503,7 @@ pub fn row_el(s: &App, k: &Kit) -> Option<El> {
             trail = trail.child(ghost(t::scan_done(), "scan-done", close));
         }
     }
-    Some(
-        col()
-            .key("scan-row")
-            .role("toolbar")
-            .label(t::scan_row())
-            .w_full()
-            .h(crate::chrome::ROW_H)
-            .child(row().w_full().grow(1.0).px(6.0).gap(8.0).center_y().justify_between().clip_soft(0.0).child(lead).child(trail))
-            .child(el().w_full().h(1.0).fill(c.border_muted)),
-    )
+    Some(crate::chrome::mode_row("scan-row", k, lead, trail).role("toolbar").label(t::scan_row()))
 }
 
 /// Rescan Last Page: the last sheet scanned (both its sides, two-sided) is replaced by the next,

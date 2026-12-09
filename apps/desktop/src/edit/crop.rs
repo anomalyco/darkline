@@ -238,20 +238,21 @@ fn scope_picker(s: &App, k: &Kit, key: &'static str) -> El {
     let i = choices.iter().position(|(x, _)| *x == cr.scope).unwrap_or(0);
     let words: Vec<String> = choices.iter().map(|(_, w)| w.clone()).collect();
     let of: Vec<Scope> = choices.iter().map(|(x, _)| *x).collect();
-    let mut r = row().gap(6.0).center_y().child(
-        SegmentedControl::new(&words, Some(i))
-            .label(t::crop_apply_to())
-            .fit()
-            .on_pick(move |s: &mut App, i, tx: &mut Tx| {
-                s.edit.cr.scope = of.get(i).copied().unwrap_or_default();
-                s.edit.cr.error = None;
-                if s.edit.cr.scope == Scope::Range {
-                    tx.focus("crop-range", true);
-                }
-            })
-            .build(k)
-            .key(key),
-    );
+    let avail = (s.canvas[0] - 12.0).max(160.0);
+    let mut seg = SegmentedControl::new(&words, Some(i)).label(t::crop_apply_to()).on_pick(move |s: &mut App, i, tx: &mut Tx| {
+        s.edit.cr.scope = of.get(i).copied().unwrap_or_default();
+        s.edit.cr.error = None;
+        if s.edit.cr.scope == Scope::Range {
+            tx.focus("crop-range", true);
+        }
+    });
+    // `.fit()` uses equal columns (N * widest label), which exceeds narrow frames even when the
+    // labels themselves fit proportionally. Switch to `.width(Some(avail))` whenever equal columns
+    // would exceed `avail`, so rune-kit sizes segments to their labels (or truncates cleanly).
+    let widest = words.iter().map(|w| rune::text::measure(w, &[], k.ty.small_medium, None).0 + 24.0).fold(0.0_f32, f32::max);
+    let equal_w = widest * words.len() as f32 + 16.0;
+    seg = if s.canvas[0] > 0.0 && equal_w > avail { seg.width(Some(avail)) } else { seg.fit() };
+    let mut r = row().gaps(4.0, 6.0).center_y().flex_wrap().shrink().min_w(0.0).child(seg.build(k).key(key));
     if cr.scope == Scope::Range {
         let bad = pages(s).is_err() && !cr.range.text.trim().is_empty();
         r = r.child(
@@ -291,29 +292,30 @@ pub fn row_el(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let small = |label: &str, key: &'static str, f: fn(&mut App)| Button::new(label).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).on_press(f).build(k).key(key).preserve_focus_on_press(true);
-    let left = row()
-        .gap(4.0)
+    let actions = row()
+        .gaps(4.0, 4.0)
         .center_y()
-        .grow(1.0)
+        .flex_wrap()
+        .shrink()
         .min_w(0.0)
-        .child(scope_picker(s, k, "crop-scope"))
-        .child(el().w(1.0).h(16.0).mx(6.0).fill(k.c.border_muted))
         .child(small(t::crop_fit_to_content(), "crop-auto", fit_box))
         .child(small(t::crop_reset(), "crop-reset", reset))
         .child(small(t::page_size(), "crop-size", show_size));
+    let left = row()
+        .gaps(4.0, 4.0)
+        .center_y()
+        .flex_wrap()
+        .shrink()
+        .min_w(0.0)
+        .child(scope_picker(s, k, "crop-scope"))
+        .children((!crate::chrome::narrow_frame(s)).then(|| el().w(1.0).h(16.0).mx(6.0).fill(k.c.border_muted)))
+        .child(actions);
     let right = row()
         .gap(4.0)
         .center_y()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).control_size(ControlSize::Large).help("Esc").on_press(close).build(k).key("crop-cancel").preserve_focus_on_press(true))
         .child(Button::new(t::crop_button()).control_size(ControlSize::Large).help(t::crop_button_help()).on_press(apply).build(k).key("crop-apply").preserve_focus_on_press(true));
-    Some(
-        col()
-            .key("crop-row")
-            .w_full()
-            .h(crate::chrome::ROW_H)
-            .child(row().w_full().grow(1.0).px(6.0).center_y().justify_between().clip_soft(0.0).child(left).child(right))
-            .child(el().w_full().h(1.0).fill(k.c.border_muted)),
-    )
+    Some(crate::chrome::mode_row("crop-row", k, left, right))
 }
 
 
@@ -596,4 +598,116 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .child(foot)
         .build(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app(canvas_w: f32) -> App {
+        let mut app = crate::app::init();
+        app.viewport = [canvas_w, 720.0];
+        app.canvas = [canvas_w, 720.0];
+        app.scale = 1.0;
+        app.tabs.clear();
+        app.tabs.push(crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf")));
+        app.active = 0;
+        app.edit.cr.on = true;
+        app
+    }
+
+    fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+        let eps = 0.5;
+        a[0] + eps < b[0] + b[2] && b[0] + eps < a[0] + a[2] && a[1] + eps < b[1] + b[3] && b[1] + eps < a[1] + a[3]
+    }
+
+    /// At narrow widths (360 pt, matching a phone browser or narrow split pane), the Crop bar's
+    /// controls wrap cleanly within the frame with zero overlap; at normal desktop width (1200 pt),
+    /// the bar stays on a single `ROW_H` line identical to before.
+    #[test]
+    fn crop_bar_never_overlaps_at_narrow_width_and_stays_single_line_on_desktop() {
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            col().w_full().h_full().children(row_el(s, crate::chrome::kit(false)))
+        }
+        let keys = ["crop-scope", "crop-auto", "crop-reset", "crop-size", "crop-cancel", "crop-apply"];
+
+        // Narrow (360 pt): every control stays inside [0, 360] and no two controls overlap.
+        let mut narrow = rune::Runtime::new(test_app(360.0), view, (360.0, 300.0), rune::Env::new(false, 1.0));
+        narrow.frame(0.0);
+        let boxes: Vec<(&str, [f32; 4])> = keys
+            .iter()
+            .map(|&k| {
+                let (r, _) = narrow.presented(k).unwrap_or_else(|| panic!("missing {k} at 360 pt"));
+                assert!(r[2] > 0.0 && r[3] > 0.0, "{k} must have non-zero size: {r:?}");
+                assert!(r[0] >= -0.5 && r[0] + r[2] <= 360.5, "{k} overflows 360 pt frame: {r:?}");
+                (k, r)
+            })
+            .collect();
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                assert!(
+                    !rects_overlap(boxes[i].1, boxes[j].1),
+                    "{} ({:?}) overlaps {} ({:?}) at 360 pt",
+                    boxes[i].0,
+                    boxes[i].1,
+                    boxes[j].0,
+                    boxes[j].1
+                );
+            }
+        }
+
+        // Wide desktop (1200 pt): single ROW_H line, all controls aligned on one row, no overlap.
+        let mut wide = rune::Runtime::new(test_app(1200.0), view, (1200.0, 300.0), rune::Env::new(false, 1.0));
+        wide.frame(0.0);
+        let (bar_rect, _) = wide.presented("crop-row").expect("crop-row at 1200 pt");
+        assert!((bar_rect[3] - crate::chrome::ROW_H).abs() < 0.5, "desktop crop bar must remain ROW_H (40 pt), got {:?}", bar_rect);
+        let wide_boxes: Vec<(&str, [f32; 4])> = keys
+            .iter()
+            .map(|&k| {
+                let (r, _) = wide.presented(k).unwrap_or_else(|| panic!("missing {k} at 1200 pt"));
+                assert!(r[0] >= -0.5 && r[0] + r[2] <= 1200.5, "{k} overflows 1200 pt frame: {r:?}");
+                (k, r)
+            })
+            .collect();
+        for i in 0..wide_boxes.len() {
+            for j in (i + 1)..wide_boxes.len() {
+                assert!(!rects_overlap(wide_boxes[i].1, wide_boxes[j].1));
+            }
+        }
+        let first_cy = wide_boxes[0].1[1] + wide_boxes[0].1[3] * 0.5;
+        for (k, r) in &wide_boxes {
+            let cy = r[1] + r[3] * 0.5;
+            assert!((cy - first_cy).abs() < 2.0, "{k} should share the single desktop row (cy={cy}, expected ~{first_cy})");
+        }
+    }
+
+    /// Find bar (with Replace open) and floating Redact strip must fit inside a 360 pt pane
+    /// without clipping past the left/right edges or overlapping controls.
+    #[test]
+    fn find_and_floating_strips_fit_narrow_pane() {
+        fn find_view(s: &App, _: &mut rune::Cx<App>) -> El {
+            el().w_full().h_full().children(crate::chrome::find_bar(s, crate::chrome::kit(false)))
+        }
+        let mut app = test_app(360.0);
+        app.search_open = true;
+        app.edit.rp.open = true;
+        let mut rt = rune::Runtime::new(app, find_view, (360.0, 200.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (bar, _) = rt.presented("find-bar").expect("find-bar");
+        assert!(bar[0] >= 0.0 && bar[0] + bar[2] <= 360.5, "find-bar overflows 360 pt pane: {bar:?}");
+        let (search, _) = rt.presented("search").expect("search input");
+        let (close, _) = rt.presented("find-close").expect("find-close");
+        assert!(!rects_overlap(search, close), "search ({search:?}) overlaps close ({close:?})");
+        assert!(close[0] + close[2] <= 360.5, "find-close overflows 360 pt pane: {close:?}");
+
+        fn redact_view(s: &App, _: &mut rune::Cx<App>) -> El {
+            el().w_full().h_full().children(crate::edit::markup::pill(s, crate::chrome::kit(false)))
+        }
+        let mut rapp = test_app(360.0);
+        rapp.edit.mk.tool = crate::edit::markup::Tool::Redact;
+        let mut rrt = rune::Runtime::new(rapp, redact_view, (360.0, 200.0), rune::Env::new(false, 1.0));
+        rrt.frame(0.0);
+        let (pill, _) = rrt.presented("markup-pill").expect("markup-pill");
+        assert!(pill[0] >= 0.0 && pill[0] + pill[2] <= 360.5, "markup-pill overflows 360 pt pane: {pill:?}");
+    }
 }

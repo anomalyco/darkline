@@ -958,7 +958,7 @@ pub fn strip_button(k: &Kit, glyph: Option<&'static Icon>, label: &str, danger: 
 
 /// A strip of buttons floating over the pages, raised as a popover is.
 pub fn strip(key: &str, k: &Kit, items: Vec<El>) -> El {
-    let r = row().key(key.to_string()).h(36.0).padding(4.0).gap(2.0).center_y().radius(10.0).fill(k.c.bg_base).border(1.0, k.c.border_base).hit().children(items);
+    let r = row().key(key.to_string()).min_h(36.0).padding(4.0).gaps(4.0, 2.0).center_y().flex_wrap().shrink().min_w(0.0).radius(10.0).fill(k.c.bg_base).border(1.0, k.c.border_base).hit().children(items);
     k.elevate(r, &k.elevation.floating)
 }
 
@@ -1203,7 +1203,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         let controls = super::redact::controls(s, k, redact)?;
         vec![controls].into_iter().chain(redact.then_some(done)).collect()
     };
-    Some(row().key("pill-bar").pin(Some(0.0), None, Some(0.0), Some(20.0)).justify_center().child(strip("markup-pill", k, items).h(44.0).radius(22.0).px(6.0)))
+    Some(row().key("pill-bar").pin(Some(crate::chrome::INSET), None, Some(crate::chrome::INSET), Some(20.0)).justify_center().child(strip("markup-pill", k, items).min_h(44.0).radius(22.0).px(6.0)))
 }
 
 pub fn swatch(c: Color, size: f32, k: &Kit) -> El {
