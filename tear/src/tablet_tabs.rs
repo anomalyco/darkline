@@ -5,13 +5,16 @@
 //! does; the test keeps what a person expects and checks it after every step: which tab shows,
 //! where each tab's reader stands, each document's edits (in its session, in its file only after
 //! Save, back from the journal after leaving, a kill or a closed window), that nothing is written
-//! unasked or lost but by Don't Save, and what plays and what's muted.
+//! unasked or lost but by Don't Save or Discard, and what plays and what's muted. Another app
+//! changes, moves or deletes files under unsaved edits, and the person renames documents: the
+//! edits come back onto the bytes they were made on, the changed file is written only by Replace,
+//! a copy leaves it as it was, and a tab with journaled edits is never dropped as gone.
 
-use reader::{READER_MARKUP_SQUARE, ReaderDocument, ReaderEdit, ReaderEditState, ReaderMarkupStyle, ReaderPageAnnot, ReaderSaveReport, ReaderStatus, ReaderTabs};
+use reader::{READER_FIT_CHANGED, READER_FIT_MISSING, READER_FIT_SAME, READER_MARKUP_SQUARE, ReaderDocument, ReaderEdit, ReaderEditState, ReaderMarkupStyle, ReaderPageAnnot, ReaderSaveReport, ReaderStatus, ReaderTabs};
 use reader_core::tabs::{Camera, Choice as Answer, Effect, Event};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -87,8 +90,13 @@ pub enum Action {
     CloseWindow,
     /// Another app rewrites a document's file.
     External { doc: usize },
-    /// The person renames a clean tab's document: its file moves, the tab follows.
+    /// The person renames a tab's document: its file moves, its journal and the tab follow.
     Rename { id: u64, doc: usize },
+    /// Another app moves a document with unsaved edits away (or deletes it): the app can't find it.
+    Delete { doc: usize },
+    /// The shown tab's document changed or went under its edits, and the person answers:
+    /// 0 Save as a Copy, 1 Replace, 2 Discard (changed); 3 Save As (gone).
+    Resolve { doc: usize, choice: u8 },
 }
 
 fn camera_of(page: u32, offset: u8, zoom: u8) -> Camera {
@@ -126,6 +134,10 @@ pub struct State {
     seen: [Option<(u64, u32)>; DOCS],
     /// Each document's renames: its reference and its file's name.
     names: [u32; DOCS],
+    /// The file holds other bytes than the ones its unsaved edits were made on.
+    changed: [bool; DOCS],
+    /// The file isn't where the app knows it.
+    missing: [bool; DOCS],
 }
 
 impl State {
@@ -140,6 +152,22 @@ impl State {
     /// The tab on screen.
     fn visible(&self) -> Option<u64> {
         if self.home { None } else { self.active_index().filter(|&i| self.tabs[i].loaded).map(|i| self.tabs[i].id) }
+    }
+
+    /// No file and no journal: there's nothing to open, and the tab goes as gone.
+    fn dead(&self, doc: usize) -> bool {
+        self.missing[doc] && self.pending[doc] == 0
+    }
+
+    /// What the app's reader shows of a loaded document's fit (READER_FIT_*).
+    fn fit(&self, doc: usize) -> u32 {
+        if self.missing[doc] {
+            READER_FIT_MISSING
+        } else if self.changed[doc] && self.pending[doc] > 0 {
+            READER_FIT_CHANGED
+        } else {
+            READER_FIT_SAME
+        }
     }
 
     fn show(&mut self, id: u64) {
@@ -160,6 +188,12 @@ impl State {
             // Its journal comes back with it.
             if self.pending[t.doc] > 0 {
                 t.edited = true;
+            }
+            // Nothing to open it from: the app says it's gone, and the tab goes (not to Recently
+            // Closed).
+            let doc = t.doc;
+            if self.dead(doc) {
+                self.remove(i);
             }
         }
     }
@@ -290,6 +324,11 @@ pub struct Tablet {
     counted: [(u64, u32); DOCS],
     externals: u32,
     names: [u32; DOCS],
+    /// Tabs whose load found nothing to open, told gone: their effects until then go nowhere.
+    failed: BTreeSet<u64>,
+    /// Files no one may write any more (a changed file saved as a copy, a file moved away), with
+    /// their hashes.
+    kept: Vec<(PathBuf, u64)>,
     /// Sessions a kill left behind: never touched again, ended only when the trial closes (a
     /// dead process's files close with it; here they'd run the host out of descriptors).
     dead: Vec<Session>,
@@ -349,7 +388,12 @@ impl Tablet {
     /// many journaled edits wait for it. A stale reference's file isn't there: it fails.
     fn begin(&self, r: &str) -> Result<(Session, u32), Failure> {
         let (d, name) = doc_of(r)?;
-        let c = cstr(&self.file(d, name).display().to_string())?;
+        self.begin_at(&self.file(d, name), r)
+    }
+
+    fn begin_at(&self, path: &Path, r: &str) -> Result<(Session, u32), Failure> {
+        let (d, _) = doc_of(r)?;
+        let c = cstr(&path.display().to_string())?;
         let mut document = ptr::null_mut();
         status("open", unsafe { reader::reader_open_path(c.as_ptr(), ptr::null(), 0, &mut document) })?;
         let (j, k) = (cstr(&self.journals.display().to_string())?, cstr(r)?);
@@ -357,6 +401,21 @@ impl Tablet {
         status("edit-begin", unsafe { reader::reader_edit_begin(document, ptr::null(), 0, j.as_ptr(), k.as_ptr(), &mut edit) })?;
         let n = unsafe { reader::reader_edit_recoverable(edit) };
         Ok((Session { doc: document, edit, d, r: r.to_string() }, n))
+    }
+
+    /// A document whose file is gone, from its journal and the bytes kept with it; None without one.
+    fn begin_journal(&self, r: &str) -> Result<Option<(Session, u32)>, Failure> {
+        let (d, _) = doc_of(r)?;
+        let (j, k) = (cstr(&self.journals.display().to_string())?, cstr(r)?);
+        let mut edit = ptr::null_mut();
+        match unsafe { reader::reader_edit_begin_journal(j.as_ptr(), k.as_ptr(), ptr::null(), 0, &mut edit) } {
+            ReaderStatus::Io => Ok(None),
+            s => {
+                status("edit-begin-journal", s)?;
+                let n = unsafe { reader::reader_edit_recoverable(edit) };
+                Ok(Some((Session { doc: ptr::null_mut(), edit, d, r: r.to_string() }, n)))
+            }
+        }
     }
 
     /// One event, then every event its effects lead to (a load's recovery, a save's outcome, a
@@ -388,12 +447,25 @@ impl Tablet {
     }
 
     fn execute(&mut self, e: Effect, queue: &mut VecDeque<Event>) -> Result<(), Failure> {
+        match &e {
+            Effect::Release { id } if self.failed.remove(id) => return Ok(()),
+            Effect::Show { id } | Effect::Hide { id } | Effect::Mute { id, .. } | Effect::Trim { id } | Effect::Ask { id } if self.failed.contains(id) => return Ok(()),
+            _ => {}
+        }
         match e {
             Effect::Load { id, doc, camera } => {
                 if self.sessions.contains_key(&id) {
                     return Err(Failure::assert("load-once", format!("tab {id} loaded twice")));
                 }
-                let (session, n) = self.begin(&doc)?;
+                let (d, name) = doc_of(&doc)?;
+                // Same or changed: the file, the edits recovered onto the bytes they were made
+                // on. Gone: from the journal and those bytes. Neither: gone, and the tab goes.
+                let opened = if self.file(d, name).exists() { Some(self.begin(&doc)?) } else { self.begin_journal(&doc)? };
+                let Some((session, n)) = opened else {
+                    self.failed.insert(id);
+                    queue.push_back(Event::Gone { id });
+                    return Ok(());
+                };
                 // The journal comes back on its own: no prompt on a tablet's restore.
                 if n > 0 {
                     status("recover", unsafe { reader::reader_edit_recover(session.edit, ptr::null_mut()) })?;
@@ -443,8 +515,15 @@ impl Tablet {
                     }
                     false
                 } else {
-                    status("save", unsafe { reader::reader_edit_save(edit, -1, &mut rep, ptr::null_mut()) })?;
-                    true
+                    // A file changed or gone under the edits refuses, writing nothing: the app
+                    // offers Copy, Replace or Discard (Save As when gone) instead.
+                    match unsafe { reader::reader_edit_save(edit, -1, &mut rep, ptr::null_mut()) } {
+                        ReaderStatus::Changed | ReaderStatus::Gone => false,
+                        s => {
+                            status("save", s)?;
+                            true
+                        }
+                    }
                 };
                 self.prompt = None;
                 queue.push_back(Event::Saved { id, ok });
@@ -513,8 +592,19 @@ impl Tablet {
     }
 
     /// Each file's hash and rectangles, counted again only when its bytes changed.
-    fn files(&mut self) -> Result<Vec<(u64, u32)>, Failure> {
+    fn files(&mut self) -> Result<Vec<Option<(u64, u32)>>, Failure> {
+        for (path, h) in &self.kept {
+            let now = std::fs::read(path).map(|b| hash(&b)).ok();
+            if now != Some(*h) {
+                return Err(Failure::assert("kept-file-untouched", format!("{} was written or removed", path.display())));
+            }
+        }
+        let mut out = Vec::new();
         for d in 0..DOCS {
+            if !self.path(d).exists() {
+                out.push(None);
+                continue;
+            }
             let bytes = common::ok("read-file", std::fs::read(self.path(d)))?;
             let h = hash(&bytes);
             if h != self.counted[d].0 {
@@ -527,8 +617,21 @@ impl Tablet {
                 unsafe { reader::reader_close(doc) };
                 self.counted[d] = (h, squares(&list));
             }
+            out.push(Some(self.counted[d]));
         }
-        Ok(self.counted.to_vec())
+        Ok(out)
+    }
+
+    /// Keeps `path`'s bytes as they are now: nothing may write them again.
+    fn keep(&mut self, path: PathBuf) -> Result<(), Failure> {
+        let h = hash(&common::ok("read-kept", std::fs::read(&path))?);
+        self.kept.push((path, h));
+        Ok(())
+    }
+
+    /// The loaded tab showing document `d`.
+    fn tab_of(&self, d: usize) -> Option<u64> {
+        self.sessions.iter().find(|(_, s)| s.d == d).map(|(&id, _)| id)
     }
 }
 
@@ -551,7 +654,7 @@ fn writable(folder: &Path, yes: bool) -> Result<(), Failure> {
 /// What the host did: each file as it reads after the step (hash, rectangles).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Reply {
-    files: Vec<(u64, u32)>,
+    files: Vec<Option<(u64, u32)>>,
 }
 
 /// A loaded tab as the app holds it.
@@ -562,6 +665,7 @@ pub struct Live {
     squares: u32,
     unsaved: bool,
     journaled: bool,
+    fit: u32,
     player: Player,
 }
 
@@ -607,6 +711,8 @@ impl Host for TabletHost {
             counted: [(0, 0); DOCS],
             names: [0; DOCS],
             dead: Vec::new(),
+            failed: BTreeSet::new(),
+            kept: Vec::new(),
             externals: 0,
         })
     }
@@ -704,27 +810,75 @@ impl Host for TabletHost {
                 status("tabs-saved", unsafe { reader::reader_tabs_saved(app.tabs, &mut out) })?;
                 let v: Value = common::ok("saved-json", serde_json::from_slice(&take(out)))?;
                 let tab = v["tabs"].as_array().into_iter().flatten().find(|t| t["id"].as_u64() == Some(id));
-                let clean = tab.is_some_and(|t| t["edited"] == false && t["doc"].as_str().and_then(|r| doc_of(r).ok()).is_some_and(|(d, _)| d == doc));
-                // A clean document only: an edited one's journal would have to follow the file
-                // (reader_edit_rekey), which this suite takes up when it lands.
-                if clean {
-                    let from = app.path(doc);
+                let ours = tab.and_then(|t| t["doc"].as_str()).and_then(|r| doc_of(r).ok()).is_some_and(|(d, _)| d == doc);
+                if ours && app.path(doc).exists() {
+                    let (from, old) = (app.path(doc), doc_ref(doc, app.names[doc]));
                     app.names[doc] += 1;
-                    common::ok("rename-file", std::fs::rename(&from, app.path(doc)))?;
-                    let r = doc_ref(doc, app.names[doc]);
-                    // A loaded tab's session goes on from the file where it is now.
-                    if let Some(old) = app.sessions.remove(&id) {
+                    let (to, r) = (app.path(doc), doc_ref(doc, app.names[doc]));
+                    common::ok("rename-file", std::fs::rename(&from, &to))?;
+                    let (p, k) = (cstr(&to.display().to_string())?, cstr(&r)?);
+                    if let Some(s) = app.sessions.get_mut(&id) {
+                        // The open session reads on; its saves and its journal follow the file.
+                        status("moved", unsafe { reader::reader_edit_moved(s.edit, p.as_ptr()) })?;
+                        status("rekey", unsafe { reader::reader_edit_rekey(s.edit, k.as_ptr()) })?;
+                        s.r = r.clone();
+                    } else {
+                        // Not loaded: its journal, if any, moves under the new name without a save.
+                        let (s, n) = app.begin_at(&to, &old)?;
+                        let moved = (|| {
+                            if n > 0 {
+                                status("recover", unsafe { reader::reader_edit_recover(s.edit, ptr::null_mut()) })?;
+                            }
+                            status("rekey", unsafe { reader::reader_edit_rekey(s.edit, k.as_ptr()) })
+                        })();
                         unsafe {
-                            reader::reader_edit_end(old.edit);
-                            reader::reader_close(old.doc);
+                            reader::reader_edit_end(s.edit);
+                            reader::reader_close(s.doc);
                         }
-                        let (session, n) = app.begin(&r)?;
-                        if n > 0 {
-                            return Err(Failure::assert("rename-clean", format!("{n} journaled edits under the new name")));
-                        }
-                        app.sessions.insert(id, session);
+                        moved?;
                     }
                     app.send(Event::Renamed { id, doc: r, title: title(doc, app.names[doc]) })?;
+                }
+            }
+            Action::Delete { doc } => {
+                if app.path(doc).exists() {
+                    app.externals += 1;
+                    let away = app.dir.join("docs").join(doc.to_string()).join(format!("away-{}.pdf", app.externals));
+                    common::ok("move-away", std::fs::rename(app.path(doc), &away))?;
+                    app.keep(away)?;
+                }
+            }
+            Action::Resolve { doc, choice } => {
+                let Some(id) = app.tab_of(doc).filter(|&id| app.shown == Some(id)) else { return Ok(Reply { files: app.files()? }) };
+                let edit = app.sessions[&id].edit;
+                let fit = unsafe { reader::reader_edit_fit(edit) };
+                let mut st = ReaderEditState::default();
+                status("edit-state", unsafe { reader::reader_edit_state(edit, &mut st) })?;
+                let mut rep = ReaderSaveReport::default();
+                match choice {
+                    0 | 3 if (fit == READER_FIT_CHANGED || choice == 3 && fit == READER_FIT_MISSING) && st.unsaved == 1 && (choice == 3) == (fit == READER_FIT_MISSING) => {
+                        // A copy (or Save As): a new file the tab goes on with; a changed file stays
+                        // as the other app left it.
+                        if fit == READER_FIT_CHANGED {
+                            app.keep(app.path(doc))?;
+                        }
+                        app.names[doc] += 1;
+                        let (path, r) = (app.path(doc), doc_ref(doc, app.names[doc]));
+                        let (p, k) = (cstr(&path.display().to_string())?, cstr(&r)?);
+                        status("save-as", unsafe { reader::reader_edit_save_as(edit, p.as_ptr(), -1, k.as_ptr(), &mut rep, ptr::null_mut()) })?;
+                        app.sessions.get_mut(&id).map(|s| s.r = r.clone());
+                        app.send(Event::Renamed { id, doc: r, title: title(doc, app.names[doc]) })?;
+                        app.send(Event::Edited { id, edited: false })?;
+                    }
+                    1 if fit == READER_FIT_CHANGED && st.unsaved == 1 => {
+                        status("save-over", unsafe { reader::reader_edit_save_over(edit, -1, &mut rep, ptr::null_mut()) })?;
+                        app.send(Event::Edited { id, edited: false })?;
+                    }
+                    2 if fit == READER_FIT_CHANGED && st.unsaved == 1 => {
+                        status("discard", unsafe { reader::reader_edit_discard(edit, ptr::null_mut()) })?;
+                        app.send(Event::Edited { id, edited: false })?;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -748,7 +902,8 @@ impl Host for TabletHost {
                 unsafe { reader::reader_annots_free(a) };
                 let camera = app.cameras.get(&id).copied().unwrap_or_default();
                 let player = app.players.get(&id).copied().unwrap_or_default();
-                live.insert(id, Live { doc: s.r.clone(), camera, squares: sq, unsaved: st.unsaved == 1, journaled: st.journaled == 1, player });
+                let fit = unsafe { reader::reader_edit_fit(s.edit) };
+                live.insert(id, Live { doc: s.r.clone(), camera, squares: sq, unsaved: st.unsaved == 1, journaled: st.journaled == 1, fit, player });
             }
             Ok(Shown { strip: app.strip.clone(), saved, shown: app.shown, prompt: app.prompt, live })
         })();
@@ -801,10 +956,13 @@ impl Test for TabletTabsTest {
         c.push(Choice::exact(Action::Kill).weight(2));
         for d in 0..DOCS {
             let open = s.tabs.iter().any(|t| t.doc == d && t.loaded);
-            // A document changed while it holds unsaved edits is the journal's fit (same,
-            // changed, missing) to handle, which this suite takes up with it.
-            if !open && s.pending[d] == 0 {
-                c.push(Choice::exact(Action::External { doc: d }));
+            // Under unsaved edits, loaded or not; a clean open document isn't changed under its
+            // reader (the app reloads one, outside this model).
+            if !s.missing[d] && (s.pending[d] > 0 || !open) {
+                c.push(Choice::exact(Action::External { doc: d }).weight(2));
+            }
+            if !s.missing[d] && s.pending[d] > 0 {
+                c.push(Choice::exact(Action::Delete { doc: d }));
             }
         }
         if !s.asking.is_empty() {
@@ -815,7 +973,7 @@ impl Test for TabletTabsTest {
             c.push(Choice::exact(Action::CloseWindow));
             return c;
         }
-        for d in 0..DOCS {
+        for d in (0..DOCS).filter(|&d| !s.dead(d)) {
             c.push(Choice::exact(Action::Open { doc: d }).weight(2));
         }
         if s.home {
@@ -837,7 +995,7 @@ impl Test for TabletTabsTest {
             if s.tabs.len() > 1 {
                 c.push(Choice::exact(Action::Move { id: t.id, to: (i + 1) % s.tabs.len() }));
             }
-            if !t.edited {
+            if !s.missing[t.doc] {
                 c.push(Choice::exact(Action::Rename { id: t.id, doc: t.doc }));
             }
         }
@@ -859,6 +1017,11 @@ impl Test for TabletTabsTest {
             c.push(Choice::exact(Action::Play).weight(2));
             c.push(Choice::exact(Action::Stop));
             c.push(Choice::exact(Action::Mute { muted: !t.muted }));
+            match s.fit(t.doc) {
+                READER_FIT_CHANGED => (0..3).for_each(|choice| c.push(Choice::exact(Action::Resolve { doc: t.doc, choice }).weight(2))),
+                READER_FIT_MISSING if s.pending[t.doc] > 0 => c.push(Choice::exact(Action::Resolve { doc: t.doc, choice: 3 }).weight(2)),
+                _ => {}
+            }
         }
         c
     }
@@ -898,6 +1061,9 @@ impl Test for TabletTabsTest {
                     let i = s.index(id).ok_or_else(|| Failure::assert("asked-tab", "the asked tab isn't in the strip"))?;
                     let d = s.tabs[i].doc;
                     match choice % 3 {
+                        // The file changed or went: the save refuses, writing nothing, and the
+                        // tab stays edited for Copy, Replace or Discard (Save As).
+                        0 if s.changed[d] || s.missing[d] => s.asking.clear(),
                         0 => {
                             s.saved[d] += std::mem::take(&mut s.pending[d]);
                             s.writes[d] += 1;
@@ -909,6 +1075,7 @@ impl Test for TabletTabsTest {
                         1 => {
                             // The one way an edit goes: Don't Save.
                             s.pending[d] = 0;
+                            s.changed[d] = false;
                             s.tabs[i].edited = false;
                             s.asking.pop_front();
                             s.close_now(i);
@@ -985,10 +1152,45 @@ impl Test for TabletTabsTest {
                     s.open(d);
                 }
             }
-            Action::External { doc } => s.writes[*doc] += 1,
+            Action::External { doc } => {
+                s.writes[*doc] += 1;
+                if s.pending[*doc] > 0 {
+                    s.changed[*doc] = true;
+                }
+            }
             Action::Rename { id, doc } => {
-                if s.index(*id).is_some_and(|i| s.tabs[i].doc == *doc && !s.tabs[i].edited) {
+                if s.index(*id).is_some_and(|i| s.tabs[i].doc == *doc) && !s.missing[*doc] {
                     s.names[*doc] += 1;
+                }
+            }
+            Action::Delete { doc } => s.missing[*doc] = true,
+            Action::Resolve { doc, choice } => {
+                let d = *doc;
+                if let Some(i) = visible.filter(|&i| s.tabs[i].doc == d) {
+                    let fit = s.fit(d);
+                    match choice {
+                        0 | 3 if fit == [READER_FIT_CHANGED, READER_FIT_MISSING][(*choice == 3) as usize] && s.pending[d] > 0 => {
+                            // A new file under a new name, which the tab goes on with.
+                            s.names[d] += 1;
+                            s.saved[d] += std::mem::take(&mut s.pending[d]);
+                            (s.changed[d], s.missing[d]) = (false, false);
+                            s.writes[d] += 1;
+                            s.tabs[i].edited = false;
+                        }
+                        1 if fit == READER_FIT_CHANGED => {
+                            s.saved[d] += std::mem::take(&mut s.pending[d]);
+                            s.changed[d] = false;
+                            s.writes[d] += 1;
+                            s.tabs[i].edited = false;
+                        }
+                        // Discard: the edits go, and the reader goes on from the file as it is.
+                        2 if fit == READER_FIT_CHANGED => {
+                            s.pending[d] = 0;
+                            s.changed[d] = false;
+                            s.tabs[i].edited = false;
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -999,7 +1201,10 @@ impl Test for TabletTabsTest {
     fn reply(&self, w: &mut World<'_, State>, _sent: &Sent, reply: Value) -> Result<(), Failure> {
         let s = &mut *w.state;
         let reply: Reply = serde_json::from_value(reply).map_err(|e| Failure::assert("reply", e.to_string()))?;
-        for (d, &(h, squares)) in reply.files.iter().enumerate() {
+        for (d, file) in reply.files.iter().enumerate() {
+            // A file moved away reads nowhere; one is never written back where it was.
+            expect_eq!(&format!("file-{d}-there"), file.is_some(), !s.missing[d]);
+            let Some((h, squares)) = *file else { continue };
             // The file holds what was saved, and changes only when asked to (or by another app).
             expect_eq!(&format!("file-{d}-saved-edits"), squares, s.saved[d]);
             match s.seen[d] {
@@ -1075,6 +1280,7 @@ impl Test for TabletTabsTest {
             expect_eq!(&format!("tab-{id}-session-edits"), live.squares, s.saved[d] + s.pending[d]);
             expect_eq!(&format!("tab-{id}-unsaved"), live.unsaved, s.pending[d] > 0);
             expect_eq!(&format!("tab-{id}-journaled"), live.journaled, s.pending[d] > 0);
+            expect_eq!(&format!("tab-{id}-fit"), live.fit, s.fit(d));
             expect_eq!(&format!("tab-{id}-player"), live.player, Player { playing: t.playing, muted: t.muted });
             playing += live.player.playing as usize;
         }
