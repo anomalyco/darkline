@@ -80,7 +80,7 @@ fn button_w(k: &Kit, words: &str, icon: bool) -> f32 {
 }
 
 /// The toolbar's ends with the group's words or without: the sidebar, page and Read buttons on
-/// the left; page layout, zoom, Find, Notes and ⋯ on the right (chrome::toolbar).
+/// the left; page layout, zoom, Global mute, Find, Notes and ⋯ on the right (chrome::toolbar).
 fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
     let zoom = s.tab().map_or(1.0, |t| t.view.zoom());
     ends_as(s, k, labels, crate::chrome::narrow_frame(s), zoom)
@@ -102,13 +102,15 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         (false, false) => 30.0,
     };
     let lead = 6.0 + 30.0 + button_w(k, &format!("{n} / {n}"), false) + 2.0 + read;
-    // Page layout, Find and ⋯, with zoom out and in and Notes when there's room; the zoom between.
+    // Page layout, Find and ⋯, with zoom out and in and Notes when there's room, and Global mute
+    // on a document with media; the zoom between.
     let notes = match crate::edit::notes::count(s) {
         _ if narrow => 0.0,
         0 => button_w(k, "", true) + 2.0,
         c => button_w(k, &c.to_string(), true) + 2.0,
     };
-    let buttons = if narrow { 3.0 } else { 5.0 };
+    let mute = if crate::media::toolbar_mute_shown(s) { 1.0 } else { 0.0 };
+    let buttons = mute + if narrow { 3.0 } else { 5.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
     let trail = buttons * 30.0 + button_w(k, &pct, false).max(56.0) + 2.0 + notes + 6.0;
     (lead, trail)

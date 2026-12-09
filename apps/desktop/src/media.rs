@@ -524,14 +524,17 @@ pub fn toggle_global_mute(s: &mut App) {
     s.mark_dirty();
 }
 
-/// Global mute button for the toolbar's trailing group: shown whenever Audio and video is enabled
-/// and the active document (in tabs or split view) contains playable media, regardless of whether
-/// anything is currently playing, and hidden on documents without media even when muted.
+/// Whether the toolbar shows Global mute: Audio and video is enabled and the active document (in
+/// tabs or split view) contains playable media, whether or not anything is playing. The toolbar's
+/// width (`tools::ends_as`) counts the button by this too, so the tools make room for it.
+pub fn toolbar_mute_shown(s: &App) -> bool {
+    enabled() && s.tab().and_then(|t| t.doc.as_ref()).is_some_and(Document::has_media)
+}
+
+/// Global mute button for the toolbar's trailing group (`toolbar_mute_shown`): hidden on
+/// documents without media even when muted.
 pub fn toolbar_mute(s: &App, k: &Kit) -> Option<El> {
-    if !enabled() {
-        return None;
-    }
-    if !s.tab().and_then(|t| t.doc.as_ref()).is_some_and(Document::has_media) {
+    if !toolbar_mute_shown(s) {
         return None;
     }
     let muted = s.media.host.global_muted();
@@ -1721,6 +1724,35 @@ mod tests {
             // Turning Settings ▸ Active content ▸ Audio and video off hides the button.
             click(&mut rt, "disable-media", 4.0 / 60.0);
             assert!(rt.find("media-global-mute").is_none(), "hidden when Audio and video setting is off");
+        });
+    }
+
+    /// The toolbar's tools make room for Global mute on a document with media: at 1200 pt the
+    /// trailing end's width left the button out, so the tools kept their words and Page layout
+    /// sat on Stamp's ▾.
+    #[test]
+    fn toolbar_tools_make_room_for_global_mute() {
+        crate::config::with_test("version = 1\n", || {
+            fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+                crate::chrome::toolbar(s, crate::chrome::kit(false))
+            }
+            for w in [660.0, 900.0, 1200.0] {
+                let mut app = crate::app::init();
+                app.viewport = [w, 760.0];
+                app.canvas = [w, 800.0];
+                app.scale = 1.0;
+                let mut tab = crate::tab::Tab::new(1, "sound.pdf".into());
+                tab.doc = Some(doc_with_sound_annot());
+                app.tabs = vec![tab];
+                app.active = 0;
+                let mut rt = rune::Runtime::new(app, view, (w, 60.0), rune::Env::new(false, 1.0));
+                rt.frame(0.0);
+                assert!(rt.find("media-global-mute").is_some(), "Global mute shown at {w} pt");
+                let (tools, _) = rt.presented("tool-group").unwrap_or_else(|| panic!("tool group at {w} pt"));
+                let (layout, _) = rt.presented("page-layout").unwrap_or_else(|| panic!("page layout at {w} pt"));
+                let end = tools[0] + tools[2];
+                assert!(end <= layout[0], "tools end at {end} pt, past Page layout at {} pt, at {w} pt", layout[0]);
+            }
         });
     }
 
