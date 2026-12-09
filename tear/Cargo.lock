@@ -3677,6 +3677,7 @@ dependencies = [
  "reader-i18n",
  "reader-js",
  "reader-log",
+ "reader-ocr",
  "reader-ops",
  "reader-render-3d",
  "rune",
@@ -3759,6 +3760,7 @@ dependencies = [
  "reader-ops",
  "serde_json",
  "wasm-bindgen",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
