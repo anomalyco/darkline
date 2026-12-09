@@ -1387,7 +1387,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (edits?.canUndo == true) model.undo() else showHint(R.string.nothing_to_undo)
                             }
                             TopBar(
-                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { edits != null && !reading.on }, onSearch = {
+                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { edits != null && !reading.on },
+                                muted = playback.muted, onMute = if (playback.playing || playback.muted) playback::toggleMute else null,
+                                onSearch = {
                                     // Pressed again, it closes the search, as the field's ✕.
                                     if (searching) {
                                         searching = false
@@ -1931,7 +1933,7 @@ internal fun BarIcon(icon: Int, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: (() -> Unit)?, onSearch: () -> Unit, onContents: (() -> Unit)?, reading: @Composable () -> Unit = {}, subtitle: (@Composable () -> Unit)? = null, tools: (@Composable (labels: Boolean) -> Unit)? = null, onRename: (() -> Unit)? = null, menu: @Composable (close: () -> Unit) -> Unit) {
+private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: (() -> Unit)?, muted: Boolean = false, onMute: (() -> Unit)? = null, onSearch: () -> Unit, onContents: (() -> Unit)?, reading: @Composable () -> Unit = {}, subtitle: (@Composable () -> Unit)? = null, tools: (@Composable (labels: Boolean) -> Unit)? = null, onRename: (() -> Unit)? = null, menu: @Composable (close: () -> Unit) -> Unit) {
     val t = LocalTokens.current
     var more by remember { mutableStateOf(false) }
     // The name tapped or long-pressed: Rename.
@@ -1972,6 +1974,7 @@ private fun TopBar(name: String, edited: Boolean, onBack: () -> Unit, onUndo: ((
         }
         reading()
         if (onUndo != null) BarIcon(R.drawable.ic_undo, stringResource(R.string.undo), onUndo)
+        if (onMute != null) BarIcon(if (muted) R.drawable.ic_r_volume_off else R.drawable.ic_r_volume_up, stringResource(if (muted) R.string.media_unmute else R.string.media_mute), onMute)
         BarIcon(R.drawable.ic_search, stringResource(R.string.search), onSearch)
         if (onContents != null) BarIcon(R.drawable.ic_sidebar, stringResource(R.string.contents), onContents)
         Box {

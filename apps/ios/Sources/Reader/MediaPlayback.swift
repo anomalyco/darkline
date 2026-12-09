@@ -40,7 +40,10 @@ final class MediaPlayback: AudioRouteClient {
         // A sound's badge says Pause while it plays: the page lays its badges out again.
         didSet { if playing != oldValue, clip?.isVideo == false { bump() } }
     }
-    private(set) var muted = false
+    /// Global mute shared across every open document and newly started clip (not per sound).
+    static let globalMuteChanged = Notification.Name("reader.media.globalMuteChanged")
+    private(set) static var globalMuted = false
+    private(set) var muted = MediaPlayback.globalMuted
     /// Seconds in, and the clip's length (0 until it's known).
     private(set) var time: Double = 0
     private(set) var duration: Double = 0
@@ -79,6 +82,18 @@ final class MediaPlayback: AudioRouteClient {
 
     init(entry: UUID) {
         self.entry = entry
+        let obs = NotificationCenter.default.addObserver(forName: Self.globalMuteChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let m = Self.globalMuted
+                if self.muted != m {
+                    self.muted = m
+                    self.player?.isMuted = m
+                    self.ticked?()
+                }
+            }
+        }
+        observers.append(obs)
     }
 
     private var ffi: FfiDocument? { document?() as? FfiDocument }
@@ -152,9 +167,15 @@ final class MediaPlayback: AudioRouteClient {
     }
 
     func setMuted(_ on: Bool) {
+        Self.globalMuted = on
         muted = on
         player?.isMuted = on
         ticked?()
+        NotificationCenter.default.post(name: Self.globalMuteChanged, object: nil)
+    }
+
+    func toggleMute() {
+        setMuted(!muted)
     }
 
     /// Close: the clip stops, its player item and stream go, the session is let go; its badge is

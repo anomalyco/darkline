@@ -180,8 +180,7 @@ internal class Playback(private val app: Application, private val scope: Corouti
         private set
     var duration by mutableIntStateOf(0)
         private set
-    var muted by mutableStateOf(false)
-        private set
+    val muted: Boolean get() = globalMuted
     /** A player is made for the clip: its picture shows over the page (after onStop or memory pressure, the badge until Play). */
     var live by mutableStateOf(false)
         private set
@@ -407,7 +406,7 @@ internal class Playback(private val app: Application, private val scope: Corouti
     }
 
     fun toggleMute() {
-        muted = !muted
+        globalMuted = !globalMuted
         player?.let(::volume)
     }
 
@@ -569,6 +568,8 @@ internal class Playback(private val app: Application, private val scope: Corouti
     }
 
     private companion object {
+        /** Global mute shared across every clip and document (not per sound). */
+        var globalMuted by mutableStateOf(false)
         /** A sound ducked under a notification plays at this volume. */
         const val DUCKED = 0.2f
 

@@ -500,6 +500,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(k).key("zoom-in").preserve_focus_on_press(true)));
         }
         trail = trail
+            .children(crate::media::toolbar_mute(s, k))
             .child(
                 tool(&ic::MAGNIFYING_GLASS, t::find(), crate::keymap::label("find"))
                     .pressed(s.search_open)

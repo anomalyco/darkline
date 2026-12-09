@@ -453,10 +453,37 @@ pub fn seek_forward(s: &mut App, tx: &mut Tx) {
     seek_by(s, tx, SEEK_STEP);
 }
 
-pub fn toggle_mute(s: &mut App, tx: &mut Tx) {
-    if let Some(key) = keyed(s, tx).or_else(|| current(s)) {
-        s.media.host.toggle_mute(key);
+pub fn toggle_mute(s: &mut App, _tx: &mut Tx) {
+    s.media.host.toggle_global_mute();
+    s.mark_dirty();
+}
+
+pub fn toggle_global_mute(s: &mut App) {
+    s.media.host.toggle_global_mute();
+    s.mark_dirty();
+}
+
+/// Global mute button for the toolbar's trailing group: shown while any embedded clip is playing
+/// or while global mute is on, so the muted state is always visible and one click toggles it.
+pub fn toolbar_mute(s: &App, k: &Kit) -> Option<El> {
+    let muted = s.media.host.global_muted();
+    if !muted && !s.media.host.any_playing() {
+        return None;
     }
+    let glyph = if muted { &MUTED } else { &SPEAKER };
+    let words = if muted { t::media_unmute() } else { t::media_mute() };
+    Some(
+        rune_kit::IconButton::new(glyph)
+            .variant(rune_kit::IconButtonVariant::GhostMuted)
+            .control_size(rune_kit::ControlSize::Large)
+            .pressed(muted)
+            .help(words)
+            .shortcut(crate::keymap::label("media-mute-or-unmute"))
+            .on_press(toggle_global_mute)
+            .build(k)
+            .key("media-global-mute")
+            .preserve_focus_on_press(true),
+    )
 }
 
 /// F: full screen, or back to where the clip was. A sound has no picture to fill it with.
@@ -1353,4 +1380,46 @@ fn full_screen(s: &App, layer: &mut Vec<El>) {
             .child(picture)
             .child(bar),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The global mute toolbar button is hidden while idle and unmuted, appears while globally
+    /// muted (or while embedded media plays), and toggling mute affects every clip globally.
+    #[test]
+    fn global_mute_toolbar_toggle_controls_all_media() {
+        let mut app = crate::app::init();
+        app.viewport = [960.0, 760.0];
+        app.canvas = [1200.0, 800.0];
+        app.scale = 1.0;
+        let k = crate::chrome::kit(false);
+
+        assert!(!app.media.host.global_muted());
+        assert!(toolbar_mute(&app, k).is_none(), "hidden when idle and unmuted");
+
+        let k1 = MediaKey::new(1, 0, 1);
+        let k2 = MediaKey::new(1, 0, 2);
+        app.media.host.toggle_mute(k1);
+        assert!(app.media.host.global_muted());
+        assert!(app.media.host.is_muted(&k1));
+        assert!(app.media.host.is_muted(&k2), "mute must apply globally across all clips");
+        assert!(toolbar_mute(&app, k).is_some(), "visible while globally muted");
+
+        // Clicking the toolbar mute button unmutes globally and hides the button while idle.
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            row().w_full().h(44.0).children(toolbar_mute(s, crate::chrome::kit(false)))
+        }
+        let mut rt = rune::Runtime::new(app, view, (400.0, 60.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("media-global-mute").expect("global mute button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.media.host.global_muted(), "clicking toolbar button must unmute");
+        assert!(!rt.state.media.host.is_muted(&k1));
+        assert!(!rt.state.media.host.is_muted(&k2));
+        assert!(rt.find("media-global-mute").is_none(), "hidden again once unmuted and idle");
+    }
 }

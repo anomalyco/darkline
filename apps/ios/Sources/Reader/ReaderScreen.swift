@@ -141,6 +141,15 @@ struct ReaderScreen: View {
                         }
                 }
             }
+            if session.media.playing || session.media.muted {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(
+                        session.media.muted ? Strings.mediaUnmute : Strings.mediaMute,
+                        systemImage: session.media.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+                    ) { session.media.toggleMute() }
+                        .accessibilityIdentifier("media-global-mute")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(Strings.search, systemImage: "magnifyingglass") { session.searchShown = true }
                     .accessibilityIdentifier("search")

@@ -141,6 +141,7 @@ internal fun AudioPill(p: Playback, onClose: () -> Unit, modifier: Modifier = Mo
         MediaButton(if (p.playing) R.drawable.ic_r_pause else R.drawable.ic_r_play, stringResource(if (p.playing) R.string.media_pause else R.string.media_play), p::toggle)
         Text(title, Modifier.weight(1f).padding(horizontal = 4.dp), style = MaterialTheme.typography.labelLarge, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         MediaTime(p.position, p.duration)
+        MediaButton(if (p.muted) R.drawable.ic_r_volume_off else R.drawable.ic_r_volume_up, stringResource(if (p.muted) R.string.media_unmute else R.string.media_mute), p::toggleMute)
         MediaButton(R.drawable.ic_r_close, stringResource(R.string.media_close), onClose)
     }
 }

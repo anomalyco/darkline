@@ -37,6 +37,14 @@ struct AudioBar: View {
                 .lineLimit(1)
                 .fixedSize()
                 .accessibilityHidden(true)
+            Button { media.toggleMute() } label: {
+                Image(systemName: media.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(.capsule)
+            }
+            .accessibilityLabel(media.muted ? Strings.mediaUnmute : Strings.mediaMute)
+            .accessibilityIdentifier("audio-mute")
             Button { media.stop() } label: {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
