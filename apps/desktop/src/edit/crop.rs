@@ -343,6 +343,12 @@ fn edges_at(r: [f64; 4], p: [f64; 2], slack: f64) -> Option<[bool; 4]> {
     e.iter().any(|x| *x).then_some(e)
 }
 
+/// Whether `r` already covers the entire page `sz`, so moving it is a no-op and dragging inside
+/// should draw a new box (matching Preview and other PDF crop tools).
+fn covers_page(r: [f64; 4], sz: reader_core::Size) -> bool {
+    r[0] <= 0.5 && r[1] <= 0.5 && r[2] >= f64::from(sz.w) - 0.5 && r[3] >= f64::from(sz.h) - 0.5
+}
+
 /// The viewer's drag while cropping: a new box, the box moved, or its edges and corners pulled.
 pub fn on_drag(s: &mut App, d: &mut Drag) -> bool {
     if !s.edit.cr.on {
@@ -356,6 +362,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag) -> bool {
     if d.phase == Phase::Down {
         let (page, _) = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y));
         let Some(pt) = page_point(s, page, d) else { return true };
+        let sz = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied());
         let cr = &mut s.edit.cr;
         let same = page == cr.page;
         cr.page = page;
@@ -363,7 +370,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag) -> bool {
         cr.grab = Some(match cr.rect.filter(|_| same) {
             Some(r) => match edges_at(r, pt, GRAB / zoom) {
                 Some(e) => Grab::Edges(e, r),
-                None if pt[0] > r[0] && pt[0] < r[2] && pt[1] > r[1] && pt[1] < r[3] => Grab::Move(pt, r),
+                None if !sz.is_some_and(|s| covers_page(r, s)) && pt[0] > r[0] && pt[0] < r[2] && pt[1] > r[1] && pt[1] < r[3] => Grab::Move(pt, r),
                 None => Grab::New(pt),
             },
             None => Grab::New(pt),
@@ -709,5 +716,53 @@ mod tests {
         rrt.frame(0.0);
         let (pill, _) = rrt.presented("markup-pill").expect("markup-pill");
         assert!(pill[0] >= 0.0 && pill[0] + pill[2] <= 360.5, "markup-pill overflows 360 pt pane: {pill:?}");
+    }
+
+    /// Dragging inside a full-page crop box (the default or after Reset) draws a new box instead
+    /// of doing nothing; dragging inside a smaller box moves it; dragging an edge handle still
+    /// resizes it.
+    #[test]
+    fn drag_inside_full_page_crop_box_draws_new_box_and_smaller_box_moves() {
+        let mut app = test_app(800.0);
+        let sizes = std::sync::Arc::new(vec![reader_core::Size { w: 600.0, h: 800.0 }]);
+        {
+            let tab = app.tab_mut().expect("tab");
+            tab.view.layout = crate::layout::Layout::new(sizes, 1.0, [800.0, 900.0], 1.0);
+            tab.view.placed = true;
+            tab.view.viewport = [800.0, 900.0];
+        }
+        let (ox, oy) = {
+            let l = &app.tab().unwrap().view.layout;
+            (l.lefts[0], l.tops[0])
+        };
+        app.edit.cr.page = 0;
+        app.edit.cr.rect = Some([0.0, 0.0, 600.0, 800.0]);
+        fn view(_: &App, _: &mut rune::Cx<App>) -> El {
+            el().key("stage").w_full().h_full().on_drag(|s: &mut App, d: &mut Drag, _: &mut Tx| {
+                on_drag(s, d);
+            })
+        }
+        let mut rt = rune::Runtime::new(app, view, (800.0, 900.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let drag_pts = |rt: &mut rune::Runtime<App>, a: [f32; 2], b: [f32; 2]| {
+            rt.pointer_move(ox + a[0], oy + a[1]);
+            rt.pointer_down(ox + a[0], oy + a[1]);
+            rt.pointer_move(ox + b[0], oy + b[1]);
+            rt.pointer_up(ox + b[0], oy + b[1]);
+            rt.frame(1.0 / 60.0);
+        };
+
+        // 1. Full-page box: dragging inside draws a new crop box around the dragged region.
+        drag_pts(&mut rt, [100.0, 120.0], [260.0, 320.0]);
+        assert_eq!(rt.state.edit.cr.rect, Some([100.0, 120.0, 260.0, 320.0]));
+
+        // 2. Smaller-than-page box: dragging inside moves it cleanly.
+        drag_pts(&mut rt, [150.0, 200.0], [180.0, 240.0]);
+        assert_eq!(rt.state.edit.cr.rect, Some([130.0, 160.0, 290.0, 360.0]));
+
+        // 3. Edge handle on a full-page box still resizes the grabbed edge.
+        rt.state.edit.cr.rect = Some([0.0, 0.0, 600.0, 800.0]);
+        drag_pts(&mut rt, [0.0, 400.0], [50.0, 400.0]);
+        assert_eq!(rt.state.edit.cr.rect, Some([50.0, 0.0, 600.0, 800.0]));
     }
 }
