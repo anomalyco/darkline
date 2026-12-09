@@ -1,0 +1,31 @@
+PaddlePaddle PP-OCR ONNX models
+==============================
+
+The ONNX model files published from this directory are derived from PaddlePaddle's
+official ONNX model exports, published at https://huggingface.co/PaddlePaddle:
+
+  PP-OCRv6_small_det          https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx
+  PP-OCRv6_small_rec          https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx
+  PP-OCRv6_tiny_det           https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx
+  PP-OCRv6_tiny_rec           https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx
+  arabic_PP-OCRv5_mobile_rec  https://huggingface.co/PaddlePaddle/arabic_PP-OCRv5_mobile_rec_onnx
+  PP-LCNet_x1_0_doc_ori       https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx
+
+Copyright (c) PaddlePaddle Authors. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+these files except in compliance with the License. You may obtain a copy of the
+License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+The `*-fp16.onnx` files are deterministic FP16 weight conversions of the
+upstream Apache-2.0 ONNX exports listed above: onnxconverter-common's
+`convert_float_to_float16(keep_io_types=True)` applied to the upstream bytes.
+They are not separate upstream releases. manifest.tsv pins each conversion's
+SHA-256 beside the SHA-256 of the upstream file it is derived from.

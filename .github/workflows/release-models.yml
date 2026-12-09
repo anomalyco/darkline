@@ -1,0 +1,266 @@
+name: Release models
+
+# Prepares, verifies and publishes a model artifact (the PP-OCR ONNX models;
+# see models/<kind>/manifest.tsv) to Anomaly's release service
+# (https://anoma.ly/release).
+#
+# - prepare runs repository code with read-only contents, no environment, no
+#   secrets and no id-token. It builds the artifact from the manifest, verifies
+#   every pinned SHA-256 (the FP16 models by converting twice, bit for bit),
+#   and checks the FP16 models against the FP32 ones with reader-ocr (rten) on
+#   a rendered image.
+# - publish runs in the release environment and checks out only
+#   .github/release/ and models/. It verifies the artifact's digest and every
+#   manifest SHA-256 again, then publishes; the check channel publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      artifact:
+        description: Model artifact to prepare, verify and publish
+        type: choice
+        options: [ocr-models, scan-models]
+        default: ocr-models
+      channel:
+        description: check (prepare and verify; publish nothing), dev or stable
+        type: choice
+        options: [check, dev, stable]
+        default: check
+      version:
+        description: "SemVer version (default: from models/<kind>/manifest.tsv, e.g. 1.0.0)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-models-${{ inputs.artifact }}-${{ inputs.channel }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare ${{ inputs.artifact }}
+    if: github.repository == 'anomalyco/darkline' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the FP16 conversion toolchain (only if the manifest has fp16 entries)
+        run: |
+          manifest="models/${ARTIFACT%-models}/manifest.tsv"
+          if grep -q $'\tfp16\t' "$manifest"; then
+            python3 -m venv "$RUNNER_TEMP/venv"
+            "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-input --no-cache-dir --only-binary=:all: \
+              onnx==1.23.2 onnxconverter-common==1.16.0 numpy==2.5.5 protobuf==7.36.2 \
+              ml-dtypes==0.7.0 packaging==26.4 typing-extensions==4.16.0
+          else
+            echo "No fp16 entries in $manifest: the conversion toolchain is not needed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+        env:
+          ARTIFACT: ${{ inputs.artifact }}
+      - name: Prepare the model artifact
+        env:
+          PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: bash .github/release/prepare-models.sh "${{ inputs.artifact }}" "$RUNNER_TEMP/out"
+      - name: Install the pinned Rust toolchain
+        if: inputs.artifact == 'ocr-models'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        if: inputs.artifact == 'ocr-models'
+        run: rustup toolchain install
+      - name: Build the OCR parity example
+        if: inputs.artifact == 'ocr-models'
+        run: cargo build --release -p reader-ocr --example ocr
+      - name: Check the FP16 models against the FP32 ones (reader-ocr, rten)
+        if: inputs.artifact == 'ocr-models'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out"
+          fp32="$RUNNER_TEMP/models-fp32"
+          fp16="$RUNNER_TEMP/models-fp16"
+          for model in PP-OCRv6_small_det PP-OCRv6_small_rec PP-OCRv6_tiny_det PP-OCRv6_tiny_rec arabic_PP-OCRv5_mobile_rec PP-LCNet_x1_0_doc_ori; do
+            mkdir -p "$fp32/$model" "$fp16/$model"
+            ln -s "$out/$model.onnx" "$fp32/$model/inference.onnx"
+            ln -s "$out/$model.yml" "$fp32/$model/inference.yml"
+            ln -s "$out/$model-fp16.onnx" "$fp16/$model/inference.onnx"
+            ln -s "$out/$model.yml" "$fp16/$model/inference.yml"
+          done
+          # A crisp bitmap-rendered page: the 5x7 font is drawn with the standard
+          # library only (zlib+struct), so this step needs nothing but Python.
+          python3 - "$RUNNER_TEMP/parity.png" <<'PY'
+          import struct
+          import sys
+          import zlib
+
+          FONT = {
+              "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+              "B": ("11110", "10001", "10001", "11110", "10001", "10001", "11110"),
+              "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+              "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+              "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+              "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+              "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01111"),
+              "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
+              "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
+              "J": ("00111", "00010", "00010", "00010", "00010", "10010", "01100"),
+              "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+              "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+              "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
+              "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+              "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+              "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+              "Q": ("01110", "10001", "10001", "10001", "10101", "10010", "01101"),
+              "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+              "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+              "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+              "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
+              "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+              "W": ("10001", "10001", "10001", "10101", "10101", "10101", "01010"),
+              "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
+              "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+              "Z": ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
+              "0": ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
+              "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+              "2": ("01110", "10001", "00001", "00010", "00100", "01000", "11111"),
+              "3": ("11111", "00010", "00100", "00010", "00001", "10001", "01110"),
+              "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+              "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+              "6": ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
+              "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+              "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+              "9": ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
+              ".": ("00000", "00000", "00000", "00000", "00000", "00000", "00100"),
+              " ": ("00000",) * 7,
+          }
+          LINES = ["OCR PARITY CHECK 0123456789", "THE QUICK BROWN FOX JUMPS"]
+          SCALE = 6
+          MARGIN = 48
+          LEADING = 18
+
+          glyph_w, glyph_h = 5 * SCALE, 7 * SCALE
+          pitch = glyph_w + 2 * SCALE
+          width = MARGIN * 2 + max(len(line) for line in LINES) * pitch
+          height = MARGIN * 2 + len(LINES) * glyph_h + (len(LINES) - 1) * LEADING
+          pixels = bytearray([255]) * (width * height)
+          for row, line in enumerate(LINES):
+              top = MARGIN + row * (glyph_h + LEADING)
+              for col, ch in enumerate(line):
+                  left = MARGIN + col * pitch
+                  for y, bits in enumerate(FONT[ch]):
+                      for x, bit in enumerate(bits):
+                          if bit == "1":
+                              for dy in range(SCALE):
+                                  for dx in range(SCALE):
+                                      pixels[(top + y * SCALE + dy) * width + left + x * SCALE + dx] = 0
+          raw = b"".join(b"\x00" + bytes(pixels[y * width:(y + 1) * width]) for y in range(height))
+
+          def chunk(kind, data):
+              return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+          png = b"\x89PNG\r\n\x1a\n"
+          png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+          png += chunk(b"IDAT", zlib.compress(raw, 9))
+          png += chunk(b"IEND", b"")
+          open(sys.argv[1], "wb").write(png)
+          print(f"rendered {width}x{height} {sys.argv[1]}")
+          PY
+          exe=target/release/examples/ocr
+          for mode in accurate fast; do
+            extra=()
+            [ "$mode" = fast ] && extra=(--fast)
+            echo "== $mode"
+            "$exe" --engine paddle --models "$fp32" --text "${extra[@]}" "$RUNNER_TEMP/parity.png" > "$RUNNER_TEMP/$mode-fp32.txt" 2> "$RUNNER_TEMP/$mode-fp32.err"
+            cat "$RUNNER_TEMP/$mode-fp32.err"
+            "$exe" --engine paddle --models "$fp16" --text "${extra[@]}" "$RUNNER_TEMP/parity.png" > "$RUNNER_TEMP/$mode-fp16.txt" 2> "$RUNNER_TEMP/$mode-fp16.err"
+            cat "$RUNNER_TEMP/$mode-fp16.err"
+          done
+          # Both runs must read text, and read nearly the same text: the FP16
+          # models must not change what OCR sees. The tiny (fast) models are the
+          # lowest-quality pair, so they get the looser bound; both bounds are
+          # far below a single wrong word's worth of drift on this image.
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+
+          def distance(a, b):
+              previous = list(range(len(b) + 1))
+              for i, ca in enumerate(a, 1):
+                  current = [i]
+                  for j, cb in enumerate(b, 1):
+                      current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+                  previous = current
+              return previous[-1]
+
+          failed = False
+          for mode, limit in (("accurate", 0.02), ("fast", 0.05)):
+              a = (root / f"{mode}-fp32.txt").read_text(encoding="utf-8").strip()
+              b = (root / f"{mode}-fp16.txt").read_text(encoding="utf-8").strip()
+              cer = distance(a, b) / max(len(a), len(b), 1)
+              print(f"{mode}: FP32 {len(a)} chars, FP16 {len(b)} chars, CER {cer:.4%}")
+              print(f"  FP32: {a}")
+              print(f"  FP16: {b}")
+              if not a or not b:
+                  print(f"::error::{mode}: no text was recognized")
+                  failed = True
+              elif cer > limit:
+                  print(f"::error::{mode}: FP32 and FP16 outputs differ (CER {cer:.4%} > {limit:.0%})")
+                  failed = True
+              else:
+                  print(f"{mode}: FP32 and FP16 agree")
+          sys.exit(1 if failed else 0)
+          PY
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: models-${{ inputs.artifact }}
+          path: ${{ runner.temp }}/out
+
+  publish:
+    name: Publish ${{ inputs.artifact }}
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            /.github/release/
+            /apps/desktop/src/brand.rs
+            /apps/cli/Cargo.toml
+            /models/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download the verified artifact
+        uses: ./.github/release/download
+        with:
+          pattern: models-${{ inputs.artifact }}
+          digests: models-${{ inputs.artifact }}=${{ needs.prepare.outputs.digest }}
+      - name: Verify the artifact and publish
+        env:
+          RELEASE: https://anoma.ly/release
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: bash .github/release/publish-models.sh "${{ inputs.artifact }}" "$RUNNER_TEMP/in/models-${{ inputs.artifact }}"

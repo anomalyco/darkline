@@ -1,0 +1,31 @@
+# PP-OCR model manifest: the files published for the `ocr-models` artifact.
+#
+# Tab-separated columns: target, filename, kind, sha256, source, source_sha256.
+#   upstream  source is the HTTPS URL of PaddlePaddle's published file;
+#             source_sha256 is that file's SHA-256 (the same as sha256).
+#   fp16      source is the upstream published .onnx filename; source_sha256 is
+#             its SHA-256; sha256 is the pinned FP16 conversion of those bytes.
+#   repo      source is the file's path in this repository; source_sha256 is
+#             the same as sha256.
+# Every sha256 is of the exact file the release publishes: the prepare script
+# verifies it, and a mismatch is a hard failure.
+# version: 1.0.0
+ocrv6-small_det-onnx	PP-OCRv6_small_det.onnx	upstream	d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e	https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/main/inference.onnx	d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e
+ocrv6-small_det-fp16	PP-OCRv6_small_det-fp16.onnx	fp16	b53dc00c618e9c77d2602b815527d9c4ac74a4916b54971e4da9643bbc8364cc	PP-OCRv6_small_det.onnx	d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e
+ocrv6-small_det-yml	PP-OCRv6_small_det.yml	upstream	193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516	https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/main/inference.yml	193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516
+ocrv6-small_rec-onnx	PP-OCRv6_small_rec.onnx	upstream	5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634	https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.onnx	5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634
+ocrv6-small_rec-fp16	PP-OCRv6_small_rec-fp16.onnx	fp16	3d994c22285b8dba95d3e92add80191640054e92c316bb04b6b303a562947743	PP-OCRv6_small_rec.onnx	5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634
+ocrv6-small_rec-yml	PP-OCRv6_small_rec.yml	upstream	ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1	https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.yml	ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1
+ocrv6-tiny_det-onnx	PP-OCRv6_tiny_det.onnx	upstream	193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8	https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/main/inference.onnx	193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8
+ocrv6-tiny_det-fp16	PP-OCRv6_tiny_det-fp16.onnx	fp16	ff8cc3111288b0b1c2c364a5c9c0f4187278a701c9874718ce6eccbc00e76a8f	PP-OCRv6_tiny_det.onnx	193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8
+ocrv6-tiny_det-yml	PP-OCRv6_tiny_det.yml	upstream	3ac018be6f97499a08faa3bbdeb33640968d9307f6736d152902747a9f259593	https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/main/inference.yml	3ac018be6f97499a08faa3bbdeb33640968d9307f6736d152902747a9f259593
+ocrv6-tiny_rec-onnx	PP-OCRv6_tiny_rec.onnx	upstream	9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6	https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.onnx	9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6
+ocrv6-tiny_rec-fp16	PP-OCRv6_tiny_rec-fp16.onnx	fp16	4831ab3e84fc176b8a0839da81076a550301a7468f3c3eb3e9b3cdb8e8721cad	PP-OCRv6_tiny_rec.onnx	9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6
+ocrv6-tiny_rec-yml	PP-OCRv6_tiny_rec.yml	upstream	66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1	https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.yml	66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1
+ocrv5-arabic_rec-onnx	arabic_PP-OCRv5_mobile_rec.onnx	upstream	799113ebf267fbe742deb99eb36e8d42c9ddc5291ceacf92add41b4d52a59110	https://huggingface.co/PaddlePaddle/arabic_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx	799113ebf267fbe742deb99eb36e8d42c9ddc5291ceacf92add41b4d52a59110
+ocrv5-arabic_rec-fp16	arabic_PP-OCRv5_mobile_rec-fp16.onnx	fp16	c02343e2bc220ef58e608eeec727479577c000734e56acbbe32c4a918c5ac4af	arabic_PP-OCRv5_mobile_rec.onnx	799113ebf267fbe742deb99eb36e8d42c9ddc5291ceacf92add41b4d52a59110
+ocrv5-arabic_rec-yml	arabic_PP-OCRv5_mobile_rec.yml	upstream	21368419e6c016c31db55d316d59e11c128e1913e6e6fe10287084710043d3a6	https://huggingface.co/PaddlePaddle/arabic_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml	21368419e6c016c31db55d316d59e11c128e1913e6e6fe10287084710043d3a6
+docori-lcnet-onnx	PP-LCNet_x1_0_doc_ori.onnx	upstream	af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92	https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/main/inference.onnx	af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92
+docori-lcnet-fp16	PP-LCNet_x1_0_doc_ori-fp16.onnx	fp16	552057248332dde371c3685526fa3e3376e1a6bf5d69e2a340960222f114b659	PP-LCNet_x1_0_doc_ori.onnx	af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92
+docori-lcnet-yml	PP-LCNet_x1_0_doc_ori.yml	upstream	9e195eb729a8173588cd0e8a852c8b373aa606e79e77b4ac7d8346f5426caf26	https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/main/inference.yml	9e195eb729a8173588cd0e8a852c8b373aa606e79e77b4ac7d8346f5426caf26
+notice	NOTICE.txt	repo	e7d7665077d905f73aedbf7ef268e06a445056a70d74f1613023dc370cb1d94e	models/ocr/NOTICE.txt	e7d7665077d905f73aedbf7ef268e06a445056a70d74f1613023dc370cb1d94e

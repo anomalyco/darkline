@@ -1,0 +1,31 @@
+# Scan model manifest: the files published for the `scan-models` artifact.
+#
+# No scan models are published yet: this file documents the manifest format
+# that `.github/release/prepare-models.sh` and `.github/release/publish-models.sh`
+# read, so the first model is a data change, not a code change.
+#
+# One row per file, tab-separated, no header row. `#` comments and blank lines
+# are ignored. Columns:
+#
+#   target         A stable name for the published file: lowercase letters and
+#                  digits in one to four dash-separated parts
+#                  (^[a-z0-9]+(-[a-z0-9_]+){0,3}$), e.g. `scan-det-onnx`.
+#   filename       The published file's name: a letter or digit first, then
+#                  letters, digits, dot, underscore, plus or dash
+#                  (^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$), e.g. `scan.onnx`.
+#   kind           One of:
+#                    upstream  source is the exact HTTPS URL of the upstream
+#                              file; source_sha256 equals sha256.
+#                    fp16      source is the upstream published .onnx filename;
+#                              source_sha256 is that file's SHA-256, and sha256
+#                              is the pinned FP16 conversion's SHA-256.
+#                    repo      source is the file's path in this repository
+#                              (relative, no ".."); source_sha256 equals sha256.
+#   sha256         SHA-256 of the exact file the release publishes. The prepare
+#                  job verifies every published file against it.
+#   source         As described under kind.
+#   source_sha256  As described under kind.
+#
+# Every target and filename must be unique. At most 63 rows: with SHA256SUMS a
+# release may hold at most 64 files.
+# version: 1.0.0
