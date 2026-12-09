@@ -186,7 +186,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         if (runs) run(event("doc_did_print"))
     }
 
-    /** Closing (WC): the scripts run a last time, ahead of the save on leaving and the session's end; then the VM goes. */
+    /** Closing (WC): the scripts run a last time, ahead of the session's end; then the VM goes. */
     internal fun closing() {
         cancelTimer()
         if (!begun) return
@@ -333,8 +333,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
      * what it did: its change, its requests, its question in a dialog.
      */
     private fun run(event: JSONObject, answers: Map<Int, Any> = emptyMap(), done: ((Ran) -> Unit)? = null) {
-        // While last time's unsaved edits are offered back, nothing changes the document (ReaderModel.change).
-        if (!runs || !model.scriptsMayChange()) return done?.invoke(Ran.Off) ?: Unit
+        if (!runs) return done?.invoke(Ran.Off) ?: Unit
         val begin = !begun
         begun = true
         val checks = event.optString("kind") == "keystroke"

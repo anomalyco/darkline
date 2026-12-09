@@ -2366,11 +2366,13 @@ mobile-edited = Edited
 mobile-save-failed = Couldn’t save “{ $name }”
 # Both apps, under that title when the file couldn't be written.
 mobile-save-failed-about = The file is as it was, and your changes are still here (and kept in case the app closes). Try again, or save a copy somewhere else.
-# Android, the banner over the pages when the app closed before the last changes to this document were saved.
-mobile-recovery-banner = Changes from last time weren’t saved
-# Android, the recovery banner's button: brings those changes back, unsaved.
-mobile-restore = Restore
-# Android, the recovery banner's button: throws those changes away.
+# Android, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its file name.
+mobile-save-changes = Save changes to “{ $name }”?
+# Android, under that question.
+mobile-save-changes-about = Your changes are lost if you don’t save them.
+# Android, that question's button: closes without saving.
+mobile-dont-save = Don’t save
+# Android, a scan draft's menu on Home: throws the draft away.
 mobile-discard = Discard
 # iOS, the menu over selected text: strikes it through.
 mobile-strike = Strike-through
@@ -2711,14 +2713,8 @@ mobile-couldnt-keep-text-box = Couldn’t keep the text box
 mobile-as-it-was = The document is as it was. Try again.
 # Both apps, a wide window's top bar: the small ▾ beside a tool, which opens its options; $name is the tool (Highlight), as the desktop's tool-options.
 mobile-tool-options = { $name } options
-# Both apps, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
+# iOS, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
 mobile-restored-first = Changes from last time are back. Try that again.
-# Android, the title of the alert after an edit brought last time's unsaved changes back instead of being made (mobile-restored-first under it): asks whether to keep them.
-mobile-restored-first-title = Keep the changes from last time?
-# Android, that alert's button: keeps last time's changes, unsaved.
-mobile-keep-changes = Keep changes
-# Android, that alert's button: throws last time's changes away.
-mobile-discard-changes = Discard changes
 # Android, the error pill over the pages when pages from another PDF (Pages ▸ + ▸ From file…) couldn't be put in; $name is that file's name.
 mobile-insert-failed = Couldn’t add pages from “{ $name }”
 # Android, an error pill's button: shows what went wrong, in the engine's words.

@@ -321,8 +321,9 @@
     <string name="edited">編集済み</string>
     <string name="save_failed">「%1$s」を保存できませんでした</string>
     <string name="save_failed_about">ファイルは元のままで、変更内容はここに残っています（アプリが終了した場合に備えて保持されます）。再試行するか、別の場所にコピーを保存してください。</string>
-    <string name="recovery_banner">前回の変更は保存されていません</string>
-    <string name="restore">復元</string>
+    <string name="save_changes">「%1$s」への変更を保存しますか？</string>
+    <string name="save_changes_about">保存しないと変更は失われます。</string>
+    <string name="dont_save">保存しない</string>
     <string name="discard">破棄</string>
     <string name="add">追加</string>
     <string name="save_read_only">現在の場所では変更できません。変更を残すにはコピーを保存してください。それまで変更はここに保持されます。</string>
@@ -459,10 +460,6 @@
     <string name="extracted">「%1$s」を保存しました</string>
     <string name="keep_one_page">書類には少なくとも1ページが必要です</string>
     <string name="tool_options">%1$sのオプション</string>
-    <string name="restored_first">前回の変更を復元しました。もう一度操作してください。</string>
-    <string name="restored_first_title">前回の変更を残しますか？</string>
-    <string name="keep_changes">変更を残す</string>
-    <string name="discard_changes">変更を破棄</string>
     <string name="insert_failed">「%1$s」からページを追加できませんでした</string>
     <string name="details">詳細</string>
     <string name="export">書き出す</string>

@@ -203,8 +203,6 @@ class ReaderActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Edits are saved where the file is when it can be written there; else the journal keeps them.
-        model.saveOnLeave()
         // Out of sight: the player and its stream go, the clip's place kept for Play.
         model.playback.onStop()
     }

@@ -775,17 +775,16 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         edit = null
         _edits.value = null
         _annot.value = null
-        _recoverable.value = 0
         _certified.value = 0
         readOnly = false
         // Everything said about the document before goes with it (a new intent reuses the reader):
         // its notices, alerts, sheet and the pages just scanned in.
-        _restoredFirst.value = false
         _repaired.value = false
         repairedClosed = false
         _saveCopy.value = null
         _saveError.value = null
-        pickingCopy = false
+        _closing.value = false
+        afterClose = null
         _leaveFailed.value = null
         exportCancel?.cancel()
         _export.value = null
@@ -910,26 +909,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     // ---- Editing ----
     //
     // The document's edit session (the core's, the desktop's model): begun once the document
-    // shows, journaled in the app's own folder as each change is made, so edits a crash or a kill
-    // left unsaved are offered back the next time. Every session call runs on one thread of its own
-    // (each may write the journal); a change hands the document as edited to the pages, which draw
-    // its new tiles over the old ones.
+    // shows, journaled in the app's own folder as each change is made, so edits a crash, a kill or
+    // leaving left unsaved come back the next time; the file is written only when the person saves.
+    // Every session call runs on one thread of its own (each may write the journal); a change hands
+    // the document as edited to the pages, which draw its new tiles over the old ones.
 
     private val _edits = MutableStateFlow<EditState?>(null)
     /** The session's state: what undo and redo can do, whether edits are unsaved (null: no session). */
     val edits: StateFlow<EditState?> = _edits
-
-    private val _restoredFirst = MutableStateFlow(false)
-    /** A change brought last time's edits back instead of being made (see [change]): said until dismissed. */
-    val restoredFirst: StateFlow<Boolean> = _restoredFirst
-
-    fun dismissRestoredFirst() {
-        _restoredFirst.value = false
-    }
-
-    private val _recoverable = MutableStateFlow(0)
-    /** Edits a session that ended without saving them left in the journal: the recovery banner's. */
-    val recoverable: StateFlow<Int> = _recoverable
 
     private val _annot = MutableStateFlow<Annot?>(null)
     /** The annotation selected (a frame on the page, its actions in the bar), or null. */
@@ -953,10 +940,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private fun endEdit(e: Edit) {
         editScope.launch { e.close() }
     }
-    // Once the file proved read-only (a share from another app), leaving doesn't try it again.
+    // Once the file proved read-only (a share from another app): Replace with a reduced copy is off.
     private var readOnly = false
-    // Asked for a copy: the file where it is stays as it was while the picker is up.
-    private var pickingCopy = false
 
     /** The page view's: what it drew for a change that didn't go through goes; its text selection after one did (it was the old document's). */
     var onEditFailed: (() -> Unit)? = null
@@ -978,7 +963,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 // Another document opened meanwhile: this session ends unused.
                 if (uri != key || pages?.doc !== d) return@withContext false
                 edit = e
-                _recoverable.value = n
+                // The edits left unsaved last time come back, unsaved: ahead of any change or
+                // script on the session's thread, so they run on the document as edited.
+                if (n > 0) change({ it.recover() })
                 waitingScans?.let {
                     waitingScans = null
                     addScans(it)
@@ -995,41 +982,27 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /**
      * Runs [f] on the session; a change that went through swaps in the document as edited (its new
      * tiles drawn over the old as they land). [done] hears how it went, on the main thread.
-     *
-     * While the recovery banner is unanswered, a change restores the journaled edits first: Discard
-     * would drop every unsaved edit, the new ones too, and the next journal would replace the old
-     * one; restored, nothing is lost (and each restored edit can be undone). The change itself
-     * isn't made then: it was asked of the pages as they showed before, and a restored edit may have
-     * added, removed or moved pages, so its page numbers can name others now (a duplicate asked of 2
-     * pages, applied to the 3 restored, dropped one); [restoredFirst] says so. Restore and Discard
-     * themselves are the [answer].
      */
-    private fun change(f: (Edit) -> Change?, answer: Boolean = false, done: (Change?) -> Unit = {}) {
+    private fun change(f: (Edit) -> Change?, done: (Change?) -> Unit = {}) {
         val e = edit ?: return done(null)
         _closeUp.value = null
-        val restoreFirst = !answer && _recoverable.value > 0
-        if (restoreFirst) _recoverable.value = 0
         viewModelScope.launch(editor) {
-            val restored = if (restoreFirst) runCatching { e.recover() }.getOrNull()?.takeIf { it.changed } else null
-            val c = if (restored != null) null else runCatching { f(e) }.getOrNull()
+            val c = runCatching { f(e) }.getOrNull()
             // Pages added, removed or moved: where each came from, for the reading to stay on its page.
             val map = if (c?.changed == true && c.state.pagesMoved) runCatching { e.pageMap() }.getOrNull() else null
-            // What to show: the change, after what was restored before it; a change that stopped
-            // part way (a restore with an edit that no longer applies) shows what it did.
-            val shown = listOfNotNull(restored, c?.takeIf { it.changed })
-            val edited = if (shown.isNotEmpty()) e.document() else null
+            // A change that stopped part way (a restore with an edit that no longer applies) shows what it did.
+            val shown = c?.takeIf { it.changed }
+            val edited = if (shown != null) e.document() else null
             withContext(Dispatchers.Main) {
                 if (c == null || !c.ok) onEditFailed?.invoke()
-                if (restored != null) _restoredFirst.value = true
                 val p = pages
-                if (shown.isNotEmpty()) _edits.value = shown.last().state
-                if (edited != null && p != null) {
-                    val dirty = shown.flatMap { it.dirty }
-                    p.swap(edited, dirty)
+                if (shown != null) _edits.value = shown.state
+                if (shown != null && edited != null && p != null) {
+                    p.swap(edited, shown.dirty)
                     _hasMedia.value = edited.hasMedia()
-                    if (map != null) playback.onPagesMoved(map) else playback.onDocumentChanged(dirty.map { it.page })
+                    if (map != null) playback.onPagesMoved(map) else playback.onDocumentChanged(shown.dirty.map { it.page })
                     rereadLayers()
-                    if (shown.any { it.state.pagesMoved }) p.useSizes(edited.pageSizes)
+                    if (shown.state.pagesMoved) p.useSizes(edited.pageSizes)
                     onChanged?.invoke()
                     map?.let { onPagesMoved?.invoke(it) }
                 } else {
@@ -1478,17 +1451,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         change({ it.redo() }) { _annot.value = null }
     }
 
-    // Answered, the offer lets the document's open scripts run (they waited for it).
-    fun recover() = change({ it.recover() }, answer = true) {
-        _recoverable.value = 0
-        scripts.pageChanged(page)
-    }
-
-    fun discard() = change({ it.discard() }, answer = true) {
-        _recoverable.value = 0
-        scripts.pageChanged(page)
-    }
-
     /**
      * Saves into the file where it is (a "rw" descriptor, closed once the core has synced it); a file
      * that can't be written there (another app's, shared for reading) asks for a copy instead.
@@ -1538,12 +1500,38 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** Leaving couldn't save the edits: the alert's, true when the file can't be written where it is. */
     val leaveFailed: StateFlow<Boolean?> = _leaveFailed
 
+    private val _closing = MutableStateFlow(false)
+    /** Leaving with unsaved edits: the close prompt's (Save, Don't Save, Cancel), as the desktop's. */
+    val closing: StateFlow<Boolean> = _closing
+    private var afterClose: (() -> Unit)? = null
+
     /**
-     * Leaving (Back, the bar's arrow): edits not saved yet are saved where the file is first, and
-     * [done] leaves once they are; if they can't be, the screen says so ([leaveFailed]) and stays.
+     * Leaving (Back, the bar's arrow) closes the document: [done] leaves at once, or once the close
+     * prompt is answered when there are unsaved edits. Nothing else writes the file unasked.
      */
     fun leave(done: () -> Unit) {
-        if (_edits.value?.unsaved != true || pickingCopy || edit == null) return done()
+        if (_edits.value?.unsaved != true || edit == null) return done()
+        afterClose = done
+        _closing.value = true
+    }
+
+    /**
+     * The close prompt's answer: Save (true) saves, then leaves; Don't Save (false) drops the edits
+     * and their journal, then leaves; Cancel (null) stays. Either fails staying, the edits journaled.
+     */
+    fun answerClose(save: Boolean?) {
+        _closing.value = false
+        val done = afterClose ?: return
+        afterClose = null
+        when (save) {
+            true -> saveAndLeave(done)
+            false -> change({ it.discard() }) { c -> if (c != null && c.ok) done() }
+            null -> Unit
+        }
+    }
+
+    /** Saves where the file is, then [done] leaves; a save that fails says so ([leaveFailed]) and stays. */
+    fun saveAndLeave(done: () -> Unit) {
         save(quiet = true) { ok ->
             when {
                 !ok -> _leaveFailed.value = readOnly
@@ -1572,7 +1560,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** Saves the document as edited to [target] (chosen in the system's picker), and reads on from it. */
     fun saveCopyTo(target: Uri) {
         _saveCopy.value = null
-        pickingCopy = false
         val e = edit ?: return
         viewModelScope.launch(editor) {
             val app = getApplication<Application>()
@@ -1631,10 +1618,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The picker for a copy is up (it stops the reader: leaving doesn't save the file where it is meanwhile). */
+    /** The picker for a copy is up. */
     fun pickCopy() {
         _saveCopy.value = null
-        pickingCopy = true
     }
 
     /** The picker closed without a place for the copy. */
@@ -1658,7 +1644,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissSaveCopy() {
         _saveCopy.value = null
-        pickingCopy = false
     }
 
     /** Save a copy… in the More menu: the screen asks where. */
@@ -2062,11 +2047,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Leaving the reader: unsaved edits saved where the file is, if it can be written; else the journal keeps them. */
-    fun saveOnLeave() {
-        if (_edits.value?.unsaved == true && !readOnly && !pickingCopy) save(quiet = true)
-    }
-
     // ---- Forms and signatures ----
     //
     // A page's form fields are read on the session's thread when the page shows and again after
@@ -2117,9 +2097,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** The document's scripts (its PDF JavaScript): nothing made or run for a document without them. */
     var scripts by mutableStateOf(DocumentScripts(this))
         private set
-
-    /** Whether a script may change the document now: a session, and no unsaved edits of last time on offer ([change]'s rule). */
-    internal fun scriptsMayChange() = edit != null && _recoverable.value == 0
 
     /** Runs [f] on the session's thread, in order with every change and save; [done] on the main thread (null: no session, it failed, or the document changed meanwhile). */
     internal fun <T> onSession(f: (Edit) -> T, done: (T?) -> Unit) {

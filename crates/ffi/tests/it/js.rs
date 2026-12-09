@@ -289,6 +289,49 @@ fn a_keystroke_commits_a_calculated_form_and_a_rejection_rolls_back() {
     }
 }
 
+/// The open scripts' formatting is the document as it opens: not unsaved, not journaled. An edit
+/// after it is both, and its journal brings the two back onto the file as it is.
+#[test]
+fn open_scripts_formatting_is_not_an_unsaved_edit() {
+    let fixture = Fixture::new("settle", &invoice());
+    let journals = CString::new(fixture.dir.join("journals").to_str().unwrap()).unwrap();
+    let begin = |d| {
+        let mut e = ptr::null_mut();
+        assert_eq!(unsafe { reader_edit_begin(d, ptr::null(), 0, journals.as_ptr(), ptr::null(), &mut e) }, ReaderStatus::Ok);
+        e
+    };
+    let state = |e| {
+        let mut st = ReaderEditState::default();
+        assert_eq!(unsafe { reader_edit_state(e, &mut st) }, ReaderStatus::Ok);
+        st
+    };
+    unsafe {
+        let d = fixture.open();
+        let e = begin(d);
+        assert_eq!(reader_js_begin(e, true), 0);
+        let opened = fire(e, &event("open"), None);
+        assert_eq!(pages(&opened), vec![0], "the open scripts formatted the fields: {opened}");
+        assert_eq!((state(e).unsaved, state(e).journaled), (0, 0));
+        assert!(!fixture.dir.join("journals").read_dir().is_ok_and(|mut r| r.next().is_some()), "nothing journaled");
+
+        fire(e, r#"{"schema":"reader.js_event/1","kind":"keystroke","name":"qty","value":"100","commit":true}"#, None);
+        assert_eq!((state(e).unsaved, state(e).journaled), (1, 1));
+        reader_edit_end(e);
+
+        // The next session: the edit comes back over the formatting, unsaved, and the open
+        // scripts after it don't settle it.
+        let e = begin(d);
+        assert_eq!(reader_edit_recoverable(e), 2);
+        assert_eq!(reader_edit_recover(e, ptr::null_mut()), ReaderStatus::Ok);
+        assert_eq!(reader_js_begin(e, true), 0);
+        fire(e, &event("open"), None);
+        assert_eq!(field(e, "qty").0, "100");
+        assert_eq!(state(e).unsaved, 1);
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}
+
 #[test]
 fn prompts_pause_the_run_and_replay_with_the_answers() {
     let fixture = Fixture::new("prompts", &prompts());

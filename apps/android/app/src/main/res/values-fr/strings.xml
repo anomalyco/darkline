@@ -347,8 +347,9 @@
     <string name="edited">Modifié</string>
     <string name="save_failed">Impossible d’enregistrer « %1$s »</string>
     <string name="save_failed_about">Le fichier est dans son état d’origine, et vos modifications sont toujours là (et conservées au cas où l’application se fermerait). Réessayez ou enregistrez une copie ailleurs.</string>
-    <string name="recovery_banner">Les modifications de la dernière fois n’ont pas été enregistrées</string>
-    <string name="restore">Restaurer</string>
+    <string name="save_changes">Enregistrer les modifications apportées à « %1$s » ?</string>
+    <string name="save_changes_about">Vos modifications seront perdues si vous ne les enregistrez pas.</string>
+    <string name="dont_save">Ne pas enregistrer</string>
     <string name="discard">Ignorer</string>
     <string name="add">Ajouter</string>
     <string name="save_read_only">Il ne peut pas être modifié à cet emplacement. Enregistrez une copie pour conserver vos modifications ; elles sont conservées ici en attendant.</string>
@@ -501,10 +502,6 @@
     <string name="extracted">« %1$s » enregistré</string>
     <string name="keep_one_page">Un document garde au moins une page</string>
     <string name="tool_options">Options de %1$s</string>
-    <string name="restored_first">Les modifications de la dernière fois sont de retour. Réessayez.</string>
-    <string name="restored_first_title">Conserver les modifications de la dernière fois ?</string>
-    <string name="keep_changes">Conserver les modifications</string>
-    <string name="discard_changes">Ignorer les modifications</string>
     <string name="insert_failed">Impossible d’ajouter des pages depuis « %1$s »</string>
     <string name="details">Détails</string>
     <string name="export">Exporter</string>

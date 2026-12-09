@@ -68,7 +68,7 @@ import reader.engine.StampInfo
 import reader.engine.Style
 import reader.pages.PageView
 
-// The markup bar, the bar of a selected annotation, the recovery banner and the text dialogs: all
+// The markup bar, the bar of a selected annotation, the close prompts and the text dialogs: all
 // shown complete on the frame they're asked for (DESIGN.md), each a plain composable over the pages.
 
 /** An annotation colour (the desktop's six) and its name for a screen reader. */
@@ -218,17 +218,6 @@ private fun TextSize(size: Float, onSize: (Float) -> Unit) {
     }
 }
 
-/** Under the top bar while the journal holds changes a closed session didn't save. */
-@Composable
-internal fun RecoveryBanner(onRestore: () -> Unit, onDiscard: () -> Unit) {
-    val t = LocalTokens.current
-    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.recovery_banner), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
-        TextButton(onClick = onDiscard, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard), color = t.text) }
-        TextButton(onClick = onRestore, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.restore), color = t.text) }
-    }
-}
-
 /** A damaged file read repaired (the desktop's notice, under the bar), until it's closed. */
 @Composable
 internal fun RepairedBanner(onClose: () -> Unit) {
@@ -277,23 +266,6 @@ internal fun TextDialog(title: String, initial: String, error: String?, onDismis
     )
 }
 
-/**
- * A change brought back last time's unsaved edits instead of being made (ReaderModel.change): the choice the banner asked,
- * as a question, keep them (and do it again) or discard them, each its verb. Dismissed, they're kept, as they are now.
- */
-@Composable
-internal fun RestoredFirst(onKeep: () -> Unit, onDiscard: () -> Unit) {
-    val t = LocalTokens.current
-    AlertDialog(
-        onDismissRequest = onKeep,
-        containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.restored_first_title), color = t.text) },
-        text = { Text(stringResource(R.string.restored_first), color = t.textMuted) },
-        confirmButton = { TextButton(onClick = onKeep, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.keep_changes)) } },
-        dismissButton = { TextButton(onClick = onDiscard, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard_changes), color = t.danger) } },
-    )
-}
-
 /** An error pill's Details: what failed, the engine's reason in its words, and Try again when there's one. */
 @Composable
 internal fun FailureDetailsDialog(d: FailureDetails, onClose: () -> Unit) {
@@ -316,9 +288,31 @@ internal fun FailureDetailsDialog(d: FailureDetails, onClose: () -> Unit) {
 }
 
 /**
+ * Closing a document with unsaved edits (the desktop's question): Save (true), Don't Save (false)
+ * or Cancel (null, as dismissing it).
+ */
+@Composable
+internal fun SaveChanges(name: String, onAnswer: (Boolean?) -> Unit) {
+    val t = LocalTokens.current
+    AlertDialog(
+        onDismissRequest = { onAnswer(null) },
+        containerColor = t.bgBase,
+        title = { Text(stringResource(R.string.save_changes, name), color = t.text) },
+        text = { Text(stringResource(R.string.save_changes_about), color = t.textMuted) },
+        confirmButton = { TextButton(onClick = { onAnswer(true) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save)) } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onAnswer(false) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.dont_save), color = t.danger) }
+                TextButton(onClick = { onAnswer(null) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+            }
+        },
+    )
+}
+
+/**
  * Leaving with edits that couldn't be saved where the file is (iOS's alert): a copy somewhere
- * else, again (not when the file can't be written there), leave anyway (they stay kept, offered
- * again next time), or stay. Stacked, as there are more than two.
+ * else, again (not when the file can't be written there), leave anyway (they stay kept, back
+ * next time), or stay. Stacked, as there are more than two.
  */
 @Composable
 internal fun LeaveFailed(name: String, readOnly: Boolean, onSaveCopy: () -> Unit, onTryAgain: () -> Unit, onLeave: () -> Unit, onStay: () -> Unit) {

@@ -321,8 +321,9 @@
     <string name="edited">已編輯</string>
     <string name="save_failed">無法儲存「%1$s」</string>
     <string name="save_failed_about">檔案仍維持原樣，你的變更還在這裡（即使應用程式關閉也會保留）。請再試一次，或將副本儲存到其他位置。</string>
-    <string name="recovery_banner">上次的變更未儲存</string>
-    <string name="restore">回復</string>
+    <string name="save_changes">要儲存對「%1$s」所做的更改嗎？</string>
+    <string name="save_changes_about">如果不儲存，更改將會遺失。</string>
+    <string name="dont_save">不要儲存</string>
     <string name="discard">捨棄</string>
     <string name="add">加入</string>
     <string name="save_read_only">無法在原位置更改此檔案。請儲存副本以保留變更；在此之前，變更會先保留在這裡。</string>
@@ -459,10 +460,6 @@
     <string name="extracted">已儲存「%1$s」</string>
     <string name="keep_one_page">文件至少要保留一頁</string>
     <string name="tool_options">%1$s選項</string>
-    <string name="restored_first">已復原上次的變更。請再試一次。</string>
-    <string name="restored_first_title">要保留上次的變更嗎？</string>
-    <string name="keep_changes">保留變更</string>
-    <string name="discard_changes">捨棄變更</string>
     <string name="insert_failed">無法從「%1$s」加入頁面</string>
     <string name="details">詳細資料</string>
     <string name="export">匯出</string>

@@ -347,8 +347,9 @@
     <string name="edited">Modificato</string>
     <string name="save_failed">Impossibile salvare “%1$s”</string>
     <string name="save_failed_about">Il file è com\'era e le tue modifiche sono ancora qui (e vengono conservate nel caso l\'app si chiuda). Riprova o salva una copia altrove.</string>
-    <string name="recovery_banner">Le modifiche dell’ultima volta non sono state salvate</string>
-    <string name="restore">Ripristina</string>
+    <string name="save_changes">Salvare le modifiche apportate a “%1$s”?</string>
+    <string name="save_changes_about">Se non le salvi, le modifiche andranno perse.</string>
+    <string name="dont_save">Non salvare</string>
     <string name="discard">Ignora</string>
     <string name="add">Aggiungi</string>
     <string name="save_read_only">Non può essere modificato dove si trova. Salva una copia per mantenere le modifiche; nel frattempo vengono conservate qui.</string>
@@ -501,10 +502,6 @@
     <string name="extracted">“%1$s” salvato</string>
     <string name="keep_one_page">Un documento deve avere almeno una pagina</string>
     <string name="tool_options">Opzioni di %1$s</string>
-    <string name="restored_first">Le modifiche dell’ultima volta sono state ripristinate. Riprova.</string>
-    <string name="restored_first_title">Mantenere le modifiche dell’ultima volta?</string>
-    <string name="keep_changes">Mantieni modifiche</string>
-    <string name="discard_changes">Ignora modifiche</string>
     <string name="insert_failed">Impossibile aggiungere pagine da “%1$s”</string>
     <string name="details">Dettagli</string>
     <string name="export">Esporta</string>

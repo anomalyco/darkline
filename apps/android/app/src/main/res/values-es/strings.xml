@@ -347,8 +347,9 @@
     <string name="edited">Editado</string>
     <string name="save_failed">No se pudo guardar “%1$s”</string>
     <string name="save_failed_about">El archivo está como estaba y tus cambios siguen aquí (y se conservan por si la aplicación se cierra). Vuelve a intentarlo o guarda una copia en otro lugar.</string>
-    <string name="recovery_banner">Los cambios de la última vez no se guardaron</string>
-    <string name="restore">Restaurar</string>
+    <string name="save_changes">¿Guardar los cambios en “%1$s”?</string>
+    <string name="save_changes_about">Los cambios se perderán si no los guardas.</string>
+    <string name="dont_save">No guardar</string>
     <string name="discard">Descartar</string>
     <string name="add">Añadir</string>
     <string name="save_read_only">No se puede modificar donde está. Guarda una copia para conservar tus cambios; mientras tanto, se mantienen aquí.</string>
@@ -501,10 +502,6 @@
     <string name="extracted">Se guardó “%1$s”</string>
     <string name="keep_one_page">Un documento necesita al menos una página</string>
     <string name="tool_options">Opciones de %1$s</string>
-    <string name="restored_first">Se han restaurado los cambios de la última vez. Vuelve a intentarlo.</string>
-    <string name="restored_first_title">¿Conservar los cambios de la última vez?</string>
-    <string name="keep_changes">Conservar cambios</string>
-    <string name="discard_changes">Descartar cambios</string>
     <string name="insert_failed">No se pudieron añadir páginas de “%1$s”</string>
     <string name="details">Detalles</string>
     <string name="export">Exportar</string>

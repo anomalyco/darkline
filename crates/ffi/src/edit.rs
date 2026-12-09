@@ -248,6 +248,9 @@ pub(crate) struct Session {
     js: Option<reader_js::JsSession>,
     /// Whether `reader_js_begin` gave the session its scripts.
     js_enabled: bool,
+    /// The document's state (`EditDoc::state_mark`) that is the file as it is: as opened or saved,
+    /// or what its open scripts made of it (the desktop's `settle_clean`). Unsaved is any other.
+    clean: u64,
 }
 
 /// A document's form fields, shared by the calls that read them (`Session::fields`).
@@ -599,8 +602,9 @@ impl Session {
             return;
         }
         let file = journal_file(dir, key);
+        let unsaved = self.unsaved();
         let history = self.doc.history();
-        self.journal_ok = if history.is_empty() {
+        self.journal_ok = if !unsaved {
             !matches!(std::fs::remove_file(&file), Err(e) if e.kind() != std::io::ErrorKind::NotFound)
         } else {
             let written = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -622,8 +626,21 @@ impl Session {
         self.found = None;
     }
 
+    /// Whether the document differs from its file (see `clean`).
+    pub(crate) fn unsaved(&self) -> bool {
+        self.doc.state_mark() != self.clean
+    }
+
+    /// The document as it is now is its clean point: what its open scripts made of it as it opened
+    /// isn't a change to save or journal. The operations stay in its history (an undo step), and a
+    /// journal of later edits still replays them onto the file.
+    pub(crate) fn settle_clean(&mut self) {
+        self.clean = self.doc.state_mark();
+        self.write_journal();
+    }
+
     pub(crate) fn state(&self) -> ReaderEditState {
-        let unsaved = !self.doc.history().is_empty();
+        let unsaved = self.unsaved();
         let journaled = unsaved && self.journal.is_some() && self.journal_ok && journal::allowed(&self.doc);
         ReaderEditState {
             revision: self.rev,
@@ -659,6 +676,7 @@ impl Session {
         }
         self.steps.clear();
         self.undone.clear();
+        self.clean = self.doc.state_mark();
         self.picks = self.doc.picks();
         self.map = (0..n as i32).collect();
         self.moved = false;
@@ -742,7 +760,7 @@ pub unsafe extern "C" fn reader_edit_begin(document: *const ReaderDocument, pass
         });
         let picks = doc.picks();
         let n = doc.page_count();
-        let s = Session { base: rd.doc.clone(), home, password: pw, doc, steps: Vec::new(), undone: Vec::new(), journal, journal_ok: true, found, rev: 0, dirty: Vec::new(), map: (0..n as i32).collect(), moved: false, picks, preview: None, pass: None, close_up: None, added: None, fields: Default::default(), js: None, js_enabled: false };
+        let s = Session { base: rd.doc.clone(), home, password: pw, doc, steps: Vec::new(), undone: Vec::new(), journal, journal_ok: true, found, rev: 0, dirty: Vec::new(), map: (0..n as i32).collect(), moved: false, picks, preview: None, pass: None, close_up: None, added: None, fields: Default::default(), js: None, js_enabled: false, clean: 0 };
         unsafe { out(edit, Box::into_raw(Box::new(ReaderEdit { session: Mutex::new(s) }))) }
     })
 }
@@ -824,6 +842,7 @@ pub unsafe extern "C" fn reader_edit_discard(edit: *mut ReaderEdit, state: *mut 
             let resized = s.steps.iter().any(|st| st.resized);
             let damage: Vec<ReaderDirty> = s.steps.drain(..).flat_map(|st| st.dirty).collect();
             s.undone.clear();
+            s.clean = s.doc.state_mark();
             s.remove_journal();
             s.changed(damage, resized);
             Ok(())

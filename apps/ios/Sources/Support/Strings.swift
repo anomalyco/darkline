@@ -749,11 +749,15 @@ enum Strings {
     }
     /// Both apps, under that title when the file couldn't be written.
     static var saveFailedAbout: String { NSLocalizedString("mobile-save-failed-about", comment: "") }
-    /// Android, the banner over the pages when the app closed before the last changes to this document were saved.
-    static var recoveryBanner: String { NSLocalizedString("mobile-recovery-banner", comment: "") }
-    /// Android, the recovery banner's button: brings those changes back, unsaved.
-    static var restore: String { NSLocalizedString("mobile-restore", comment: "") }
-    /// Android, the recovery banner's button: throws those changes away.
+    /// Android, the question when closing a document with unsaved changes (Back), the desktop's words; $name is its file name.
+    static func saveChanges(_ name: String) -> String {
+        String(format: NSLocalizedString("mobile-save-changes", comment: ""), locale: locale, name)
+    }
+    /// Android, under that question.
+    static var saveChangesAbout: String { NSLocalizedString("mobile-save-changes-about", comment: "") }
+    /// Android, that question's button: closes without saving.
+    static var dontSave: String { NSLocalizedString("mobile-dont-save", comment: "") }
+    /// Android, a scan draft's menu on Home: throws the draft away.
     static var discard: String { NSLocalizedString("mobile-discard", comment: "") }
     /// iOS, the menu over selected text: strikes it through.
     static var strike: String { NSLocalizedString("mobile-strike", comment: "") }
@@ -1117,14 +1121,8 @@ enum Strings {
     static func toolOptions(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-tool-options", comment: ""), locale: locale, name)
     }
-    /// Both apps, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
+    /// iOS, said until dismissed when an edit made before the recovery banner was answered brought last time's unsaved changes back instead of being made (its page numbers may name other pages now).
     static var restoredFirst: String { NSLocalizedString("mobile-restored-first", comment: "") }
-    /// Android, the title of the alert after an edit brought last time's unsaved changes back instead of being made (mobile-restored-first under it): asks whether to keep them.
-    static var restoredFirstTitle: String { NSLocalizedString("mobile-restored-first-title", comment: "") }
-    /// Android, that alert's button: keeps last time's changes, unsaved.
-    static var keepChanges: String { NSLocalizedString("mobile-keep-changes", comment: "") }
-    /// Android, that alert's button: throws last time's changes away.
-    static var discardChanges: String { NSLocalizedString("mobile-discard-changes", comment: "") }
     /// Android, the error pill over the pages when pages from another PDF (Pages ▸ + ▸ From file…) couldn't be put in; $name is that file's name.
     static func insertFailed(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-insert-failed", comment: ""), locale: locale, name)

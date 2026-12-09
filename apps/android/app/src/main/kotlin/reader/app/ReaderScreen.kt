@@ -311,7 +311,6 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val source by model.source.collectAsStateWithLifecycle()
     val edits by model.edits.collectAsStateWithLifecycle()
     val annot by model.annot.collectAsStateWithLifecycle()
-    val recoverable by model.recoverable.collectAsStateWithLifecycle()
     val saveCopy by model.saveCopy.collectAsStateWithLifecycle()
     val exportSheet by model.export.collectAsStateWithLifecycle()
     val exported by model.exported.collectAsStateWithLifecycle()
@@ -325,9 +324,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         pages.addListener(l)
         onDispose { pages.removeListener(l) }
     }
-    // Leaving saves first: Back and the bar's arrow go once the edits are in the file (or the alert says why not).
+    // Back and the bar's arrow close the document: with unsaved edits, once the close prompt is answered.
     val leave = { model.leave(onBack) }
-    val restoredFirst by model.restoredFirst.collectAsStateWithLifecycle()
+    val closing by model.closing.collectAsStateWithLifecycle()
     var chrome by rememberSaveable { mutableStateOf(true) }
     // A page's video or sound playing (the model's, one at a time). Full screen hides the chrome
     // and puts it back as it was, on the same frame; a clip closing while full screen does too.
@@ -1396,7 +1395,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 model3D?.let { o -> Model3DViewer(pages.doc, o, setTrim = { model.trim3D = it }, onClose = model::close3D) }
                 // While reading, the bars in the reading theme.
                 val scriptsNotice = scripts.notice
-                if (chrome || searching || recoverable > 0 || repaired || scriptsNotice != null || offerPresent) ReadingChrome(reading, window) {
+                if (chrome || searching || repaired || scriptsNotice != null || offerPresent) ReadingChrome(reading, window) {
                     Column(Modifier.fillMaxWidth().background(LocalTokens.current.bgBase)) {
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
                         // The top bar stays while searching, as on iOS: the field floats under it, the steps over the bottom.
@@ -1498,10 +1497,6 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             }
                         }
                         if (chrome || searching) HorizontalDivider(color = t.border, thickness = 1.dp)
-                        if (recoverable > 0) {
-                            RecoveryBanner(onRestore = model::recover, onDiscard = model::discard)
-                            HorizontalDivider(color = t.border, thickness = 1.dp)
-                        }
                         if (repaired) {
                             RepairedBanner(onClose = model::closeRepaired)
                             HorizontalDivider(color = t.border, thickness = 1.dp)
@@ -1757,22 +1752,19 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         }
     }
     if (keptText) KeptTextNotice(onDismiss = model::dismissKeptText)
+    if (closing) SaveChanges(name, onAnswer = model::answerClose)
     leaveFailed?.let { readOnly ->
         LeaveFailed(name, readOnly, onSaveCopy = {
             model.dismissLeaveFailed()
             model.askSaveCopy()
         }, onTryAgain = {
             model.dismissLeaveFailed()
-            leave()
+            model.saveAndLeave(onBack)
         }, onLeave = {
             model.dismissLeaveFailed()
             onBack()
         }, onStay = model::dismissLeaveFailed)
     }
-    if (restoredFirst) RestoredFirst(onKeep = model::dismissRestoredFirst, onDiscard = {
-        model.dismissRestoredFirst()
-        model.discard()
-    })
     failureDetails?.let { d -> FailureDetailsDialog(d) { failureDetails = null } }
     if (stampsOpen) StampsSheet(model, pageState.intValue, onDismiss = { stampsOpen = false })
     stampFor?.let { at ->

@@ -334,8 +334,9 @@
     <string name="edited">Bearbeitet</string>
     <string name="save_failed">„%1$s“ konnte nicht gesichert werden</string>
     <string name="save_failed_about">Die Datei ist unverändert, und die Änderungen sind weiterhin vorhanden (und bleiben erhalten, falls die App beendet wird). Erneut versuchen oder eine Kopie an einem anderen Ort sichern.</string>
-    <string name="recovery_banner">Änderungen vom letzten Mal wurden nicht gesichert</string>
-    <string name="restore">Wiederherstellen</string>
+    <string name="save_changes">Änderungen an „%1$s“ sichern?</string>
+    <string name="save_changes_about">Ohne Sichern gehen die Änderungen verloren.</string>
+    <string name="dont_save">Nicht sichern</string>
     <string name="discard">Verwerfen</string>
     <string name="add">Hinzufügen</string>
     <string name="save_read_only">Die Datei kann an ihrem Ort nicht geändert werden. Zum Behalten der Änderungen eine Kopie sichern. Bis dahin bleiben sie hier erhalten.</string>
@@ -480,10 +481,6 @@
     <string name="extracted">„%1$s“ gesichert</string>
     <string name="keep_one_page">Ein Dokument behält mindestens eine Seite</string>
     <string name="tool_options">Optionen für %1$s</string>
-    <string name="restored_first">Die Änderungen vom letzten Mal sind wieder da. Bitte erneut versuchen.</string>
-    <string name="restored_first_title">Änderungen vom letzten Mal behalten?</string>
-    <string name="keep_changes">Änderungen behalten</string>
-    <string name="discard_changes">Änderungen verwerfen</string>
     <string name="insert_failed">Seiten aus „%1$s“ konnten nicht hinzugefügt werden</string>
     <string name="details">Details</string>
     <string name="export">Exportieren</string>

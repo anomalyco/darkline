@@ -321,8 +321,9 @@
     <string name="edited">Diedit</string>
     <string name="save_failed">Tidak dapat menyimpan “%1$s”</string>
     <string name="save_failed_about">File tetap seperti semula, dan perubahan masih ada di sini (serta disimpan untuk berjaga-jaga jika aplikasi ditutup). Coba lagi, atau simpan salinan di lokasi lain.</string>
-    <string name="recovery_banner">Perubahan dari terakhir kali belum disimpan</string>
-    <string name="restore">Pulihkan</string>
+    <string name="save_changes">Simpan perubahan pada “%1$s”?</string>
+    <string name="save_changes_about">Perubahan akan hilang jika tidak disimpan.</string>
+    <string name="dont_save">Jangan simpan</string>
     <string name="discard">Buang</string>
     <string name="add">Tambahkan</string>
     <string name="save_read_only">File tidak dapat diubah di lokasinya. Simpan salinan agar perubahan tidak hilang; sementara itu, perubahan tetap tersimpan di sini.</string>
@@ -459,10 +460,6 @@
     <string name="extracted">“%1$s” disimpan</string>
     <string name="keep_one_page">Dokumen harus tetap memiliki setidaknya satu halaman</string>
     <string name="tool_options">Opsi %1$s</string>
-    <string name="restored_first">Perubahan dari terakhir kali telah dipulihkan. Coba lagi.</string>
-    <string name="restored_first_title">Pertahankan perubahan dari terakhir kali?</string>
-    <string name="keep_changes">Pertahankan perubahan</string>
-    <string name="discard_changes">Buang perubahan</string>
     <string name="insert_failed">Tidak dapat menambahkan halaman dari “%1$s”</string>
     <string name="details">Detail</string>
     <string name="export">Ekspor</string>

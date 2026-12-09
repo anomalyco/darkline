@@ -360,8 +360,9 @@
     <string name="edited">Изменён</string>
     <string name="save_failed">Не удалось сохранить «%1$s»</string>
     <string name="save_failed_about">Файл остался как был, а ваши изменения не потеряны (они не пропадут, даже если приложение закроется). Попробуйте ещё раз или сохраните копию в другом месте.</string>
-    <string name="recovery_banner">Изменения с прошлого раза не сохранены</string>
-    <string name="restore">Восстановить</string>
+    <string name="save_changes">Сохранить изменения в «%1$s»?</string>
+    <string name="save_changes_about">Если не сохранить изменения, они будут потеряны.</string>
+    <string name="dont_save">Не сохранять</string>
     <string name="discard">Отменить</string>
     <string name="add">Добавить</string>
     <string name="save_read_only">Файл нельзя изменить там, где он хранится. Сохраните копию, чтобы не потерять изменения, — до тех пор они хранятся здесь.</string>
@@ -522,10 +523,6 @@
     <string name="extracted">«%1$s» сохранён</string>
     <string name="keep_one_page">В документе должна остаться хотя бы одна страница</string>
     <string name="tool_options">Параметры: %1$s</string>
-    <string name="restored_first">Изменения с прошлого раза восстановлены. Повторите действие.</string>
-    <string name="restored_first_title">Оставить изменения с прошлого раза?</string>
-    <string name="keep_changes">Оставить изменения</string>
-    <string name="discard_changes">Отменить изменения</string>
     <string name="insert_failed">Не удалось добавить страницы из «%1$s»</string>
     <string name="details">Подробности</string>
     <string name="export">Экспорт</string>

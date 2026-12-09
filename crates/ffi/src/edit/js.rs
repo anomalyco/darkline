@@ -323,7 +323,12 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
                 if event.kind == "timer" {
                     s.apply_unrecorded(op)?;
                 } else {
+                    // The open scripts' formatting is the document as it opens, not an edit to save.
+                    let clean = event.kind == "open" && !s.unsaved();
                     s.apply(vec![op])?;
+                    if clean {
+                        s.settle_clean();
+                    }
                 }
                 dirty = s.dirty.clone();
             }

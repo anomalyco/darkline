@@ -386,8 +386,9 @@
     <string name="edited">معدّل</string>
     <string name="save_failed">تعذر حفظ «⁨%1$s⁩»</string>
     <string name="save_failed_about">الملف كما كان، وتغييراتك لا تزال هنا (ويُحتفظ بها في حال إغلاق التطبيق). أعد المحاولة، أو احفظ نسخة في مكان آخر.</string>
-    <string name="recovery_banner">لم تُحفظ التغييرات من المرة السابقة</string>
-    <string name="restore">استعادة</string>
+    <string name="save_changes">هل تريد حفظ التغييرات في “⁨%1$s⁩”؟</string>
+    <string name="save_changes_about">ستفقد تغييراتك إن لم تحفظها.</string>
+    <string name="dont_save">لا تحفظ</string>
     <string name="discard">تجاهل</string>
     <string name="add">إضافة</string>
     <string name="save_read_only">لا يمكن تغييره في مكانه. احفظ نسخة للاحتفاظ بالتغييرات، ويُحتفظ بها هنا إلى ذلك الحين.</string>
@@ -564,10 +565,6 @@
     <string name="extracted">تم حفظ “⁨%1$s⁩”</string>
     <string name="keep_one_page">يجب أن يحتفظ المستند بصفحة واحدة على الأقل</string>
     <string name="tool_options">خيارات ⁨%1$s⁩</string>
-    <string name="restored_first">تمت استعادة تغييرات المرة الماضية. أعد المحاولة.</string>
-    <string name="restored_first_title">الاحتفاظ بتغييرات المرة الماضية؟</string>
-    <string name="keep_changes">الاحتفاظ بالتغييرات</string>
-    <string name="discard_changes">تجاهل التغييرات</string>
     <string name="insert_failed">تعذرت إضافة صفحات من «⁨%1$s⁩»</string>
     <string name="details">التفاصيل</string>
     <string name="export">تصدير</string>
