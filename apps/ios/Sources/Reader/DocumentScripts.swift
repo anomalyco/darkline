@@ -400,6 +400,9 @@ final class DocumentScripts {
             done?(.off)
             return
         }
+        // What the core says went wrong running it (a key refused for a script that couldn't run, say): once an
+        // event, its kind alone (a keystroke's case carries the field's text).
+        if !o.diagnostics.isEmpty { DebugLog.write("document scripts: \(String(describing: event).prefix { $0 != "(" }): \(o.diagnostics.joined(separator: "; "))") }
         if !o.complete {
             // Unfinished with nothing to ask: a script failed, and nothing changed.
             guard let q = o.pending.first, mayAsk() else { done?(.off); return }

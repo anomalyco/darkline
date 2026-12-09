@@ -399,6 +399,8 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
             f.edited?.close()
             return done?.invoke(Ran.Off) ?: Unit
         }
+        // What the core says went wrong running it (a key refused for a script that couldn't run, say): once an event.
+        o.optJSONArray("diagnostics")?.takeIf { it.length() > 0 }?.let { Log.w(TAG, "document scripts: ${event.optString("kind")}: ${(0 until it.length()).joinToString("; ") { i -> it.optString(i) }}") }
         if (!o.optBoolean("complete")) {
             // Unfinished with nothing to ask: a script failed, and nothing changed.
             val q = o.optJSONArray("pending")?.optJSONObject(0)
