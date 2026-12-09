@@ -113,12 +113,20 @@ fn finish(shown: Option<u128>) {
     report(shown);
 }
 
+#[cfg(target_os = "linux")]
 fn loadavg() -> String {
-    #[cfg(target_os = "linux")]
-    let load = std::fs::read_to_string("/proc/loadavg").map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
-    #[cfg(not(target_os = "linux"))]
-    let load = std::process::Command::new("sysctl").args(["-n", "vm.loadavg"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    load.unwrap_or_default()
+    std::fs::read_to_string("/proc/loadavg").map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn loadavg() -> String {
+    std::process::Command::new("sysctl").args(["-n", "vm.loadavg"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+/// Windows has no `sysctl`, and the field isn't worth a process spawn.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn loadavg() -> String {
+    String::new()
 }
 
 fn report(shown: Option<u128>) {

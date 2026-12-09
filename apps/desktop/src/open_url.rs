@@ -1,7 +1,7 @@
 //! Opening a link to the web or to an e-mail address with the system's handler: NSWorkspace on
-//! macOS, the desktop portal's OpenURI on Linux (`xdg-open` where there's no portal); Windows
-//! later. Only `http`, `https` and `mailto`: never `file:`, `javascript:` or anything else.
-//! Scripted runs only say what they would open.
+//! macOS, the desktop portal's OpenURI on Linux (`xdg-open` where there's no portal), the shell's
+//! `ShellExecuteW` on Windows. Only `http`, `https` and `mailto`: never `file:`,
+//! `javascript:` or anything else. Scripted runs only say what they would open.
 
 /// The schemes opened.
 const SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
@@ -264,13 +264,42 @@ fn portal(uri: &str) -> zbus::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn system(uri: &str) -> Result<(), String> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+    let uri = uri.to_string();
+    let title = HSTRING::from(uri.as_str());
+    // Off the UI thread: the shell loads the handler (a browser starting from cold takes seconds).
+    std::thread::spawn(move || {
+        // SAFETY: COM for this thread, as ShellExecute asks, released before the thread ends; the
+        // strings outlive the call.
+        #[allow(unsafe_code)]
+        let opened = unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+            let opened = ShellExecuteW(None, w!("open"), &title, None, None, SW_SHOWNORMAL);
+            if com {
+                CoUninitialize();
+            }
+            opened
+        };
+        // ShellExecute's success is a value over 32.
+        if opened.0 as isize <= 32 {
+            tracing::warn!("couldn't open {uri}: ShellExecuteW returned {}", opened.0 as isize);
+        }
+    });
+    Ok(())
+}
+
 /// The browser: a new tab (from the click that asked, as browsers require).
 #[cfg(target_arch = "wasm32")]
 fn system(uri: &str) -> Result<(), String> {
     rune::web::open_url(uri).map_err(|e| format!("{e:?}"))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows", target_arch = "wasm32")))]
 fn system(_uri: &str) -> Result<(), String> {
     Err("opening links isn't supported here yet".into())
 }

@@ -23,7 +23,7 @@ use reader_i18n::t;
 use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Scale, Sheet};
 use rune::raw_window_handle::RawWindowHandle;
 use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{GetLastError, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{GetLastError, HGLOBAL, HWND, SetLastError};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DM_COLOR, DMCOLOR_MONOCHROME, DEVMODEW, DeleteDC, GetDeviceCaps, HALFTONE, HDC,
     HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, RGBQUAD, SRCCOPY, SetBrushOrgEx, SetStretchBltMode,
@@ -125,11 +125,13 @@ fn dialog(job: &Job, owner: isize) -> Result<Option<Target>, String> {
     pd.nStartPage = START_PAGE_GENERAL;
     // SAFETY: `pd` and `ranges` outlive the call; the dialog is modal to `owner`.
     let hr = unsafe { PrintDlgExW(&mut pd) };
-    // The dialog may have replaced them: what it hands back is what's offered next time.
-    *LAST.lock().unwrap() = (pd.hDevMode as usize, pd.hDevNames as usize);
     if hr < 0 {
+        // A failed dialog sets no result: the pair offered next time is left as it was, never
+        // overwritten with handles the dialog didn't return.
         return Err(format!("the print dialog failed (0x{:08x})", hr as u32));
     }
+    // The dialog may have replaced them: what it hands back is what's offered next time.
+    *LAST.lock().unwrap() = (pd.hDevMode as usize, pd.hDevNames as usize);
     if pd.dwResultAction != PD_RESULT_PRINT {
         if !pd.hDC.is_null() {
             // SAFETY: the dialog's device context, unused.
@@ -211,7 +213,9 @@ fn draw(job: &Job, target: &Target) -> Result<(), String> {
             lpszDatatype: std::ptr::null(),
             fwType: 0,
         };
-        // SAFETY: `doc_info`'s strings outlive the call.
+        // SAFETY: `doc_info`'s strings outlive the call. The last error is cleared first so the
+        // check below reads this call's failure, not a stale one that could pass for a cancel.
+        unsafe { SetLastError(0) };
         if unsafe { StartDocW(dc, &doc_info) } <= 0 {
             // Microsoft Print to PDF's "Save as" cancelled is a cancelled job, not a failure.
             let e = unsafe { GetLastError() };
@@ -221,11 +225,27 @@ fn draw(job: &Job, target: &Target) -> Result<(), String> {
         let mut spent = [0.0f64; 3];
         let device = Device { dc, dpi, paper: (phys_w, phys_h), offset: (off_x, off_y), grey: target.grey };
         let r = (0..sheets.page_count()).try_for_each(|i| sheet_page(&sheets, i, &device, &mut spent));
-        // SAFETY: the document StartDoc began.
-        unsafe {
-            if r.is_ok() { EndDoc(dc) } else { AbortDoc(dc) }
+        // SAFETY: the document StartDoc began; EndDoc ends it, AbortDoc ends a failed one. EndDoc's
+        // result is the spool's answer: a full disk, an unwritable Print to PDF target or an
+        // offline printer fails there, after every page drew.
+        let ended: Result<(), String> = unsafe {
+            if r.is_ok() {
+                SetLastError(0);
+                if EndDoc(dc) > 0 {
+                    Ok(())
+                } else {
+                    let e = GetLastError();
+                    Err(if e == 0 { "the printer couldn't finish the job".into() } else { format!("the printer couldn't finish the job ({e})") })
+                }
+            } else {
+                AbortDoc(dc);
+                Ok(())
+            }
         };
-        super::trace(&format!("print job spooled: {} sheets in {:.0} ms (rendering {:.0} ms, to the driver {:.0} ms, the driver's pages {:.0} ms)", sheets.page_count(), t0.elapsed().as_secs_f64() * 1000.0, spent[0], spent[1], spent[2]));
+        let r = r.and(ended);
+        if r.is_ok() {
+            super::trace(&format!("print job spooled: {} sheets in {:.0} ms (rendering {:.0} ms, to the driver {:.0} ms, the driver's pages {:.0} ms)", sheets.page_count(), t0.elapsed().as_secs_f64() * 1000.0, spent[0], spent[1], spent[2]));
+        }
         r
     });
     // The sheets' file is mapped while it's open: closed first, then removed.
