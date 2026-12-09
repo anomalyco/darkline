@@ -3,7 +3,8 @@
 //! no player survives a close, even when the returned effect list is dropped on the floor.
 //!
 //! Checked after every step: no autoplay without a gesture, at most one audible player (both in
-//! the machine and in the executed players), the 4-player cap, the 149/150 ms off-screen dwell,
+//! the machine and in the executed players), at most one playing player per document even while
+//! muted, the 4-player cap, the 149/150 ms off-screen dwell,
 //! the exact `/OP 0..=4` table, `RichMediaExecute`'s closed command set, fullscreen contention,
 //! `TEMPNEVER` leaving no file, URL consent, `DocumentClosed` cleanup, stale-ticket fencing and
 //! LRU eviction.
@@ -173,6 +174,9 @@ pub struct Life {
     pending: Vec<Unfinished>,
     /// Which slots the executor is currently playing, updated from the effects it performs.
     players: BTreeMap<u8, bool>,
+    /// Which slots have a player running, audible or not, updated from `Play`/`Pause`/
+    /// `StopAndRelease` only: mute must not hide a second running player.
+    running: BTreeMap<u8, bool>,
     /// Slots for which a person's gesture was seen.
     gesture: BTreeSet<u8>,
     effects: Vec<String>,
@@ -216,18 +220,22 @@ impl Life {
                 }
                 Effect::Play { ticket } => {
                     let slot = self.slot_of(&ticket.key);
+                    self.running.insert(slot, true);
                     let audible = self.p.is_audible(&ticket.key);
                     if audible {
                         self.players.insert(slot, true);
                     }
                 }
                 Effect::Pause { ticket } => {
+                    let slot = self.slot_of(&ticket.key);
+                    self.running.insert(slot, false);
                     if self.bug.as_deref() != Some("second-clip-mixes") {
-                        self.players.insert(self.slot_of(&ticket.key), false);
+                        self.players.insert(slot, false);
                     }
                 }
                 Effect::StopAndRelease { ticket, clip } => {
                     let slot = self.slot_of(&ticket.key);
+                    self.running.insert(slot, false);
                     self.players.insert(slot, false);
                     if self.bug.as_deref() == Some("close-leaks-player") {
                         std::mem::forget(clip);
@@ -279,6 +287,11 @@ impl Life {
             }
         }).collect::<Vec<_>>();
         let one_executed = self.players.values().filter(|v| **v).count() <= 1;
+        let one_playing_per_doc = (0..DOCS as usize).all(|d| {
+            let playing = keys.iter().filter(|k| KEYS[k.slot as usize].0 as usize == d && k.playing).count();
+            let running = self.running.iter().filter(|(s, v)| **v && KEYS[**s as usize].0 as usize == d).count();
+            playing <= 1 && running <= 1
+        });
         let gesture_ok = keys.iter().all(|k| !k.audible || self.gesture.contains(&k.slot));
         let live_now = LIVE.load(Ordering::SeqCst);
         let live_handles = live_now.saturating_sub(self.live_baseline);
@@ -312,6 +325,7 @@ impl Life {
                 live_matches,
                 one_audible: self.p.audible_count() <= 1,
                 one_executed,
+                one_playing_per_doc,
                 gesture_ok,
                 temp_clean: temp_files == 0,
                 capped: self.p.live_count() <= 4,
@@ -345,6 +359,8 @@ pub struct Inv {
     pub live_matches: bool,
     pub one_audible: bool,
     pub one_executed: bool,
+    #[serde(default = "default_true")]
+    pub one_playing_per_doc: bool,
     pub gesture_ok: bool,
     pub temp_clean: bool,
     pub capped: bool,
@@ -402,6 +418,7 @@ impl Host for LifeHost {
             mask: 0,
             pending: Vec::new(),
             players: BTreeMap::new(),
+            running: BTreeMap::new(),
             gesture: BTreeSet::new(),
             effects: Vec::new(),
             prompt: None,
@@ -501,6 +518,7 @@ impl Host for LifeHost {
                 if !stale {
                     // The backend's own player stops at the end of the clip.
                     app.players.insert(app.slot_of(&k), false);
+                    app.running.insert(app.slot_of(&k), false);
                 }
                 if let Some(t) = app.p.ticket(&k) {
                     let t = Ticket { key: t.key, generation: if stale { t.generation.wrapping_sub(1) } else { t.generation } };
@@ -619,6 +637,7 @@ impl Host for LifeHost {
                 let slots: Vec<u8> = (0..KEYS.len() as u8).filter(|s| KEYS[*s as usize].0 == doc as u64).collect();
                 for s in slots {
                     app.players.insert(s, false);
+                    app.running.insert(s, false);
                 }
                 std::mem::drop(held);
             }
@@ -632,6 +651,7 @@ impl Host for LifeHost {
                     drop(fx);
                 }
                 app.players.clear();
+                app.running.clear();
                 app.finished = true;
             }
         }
@@ -658,6 +678,11 @@ pub struct State {
     pub last: BTreeMap<u8, String>,
     pub last_kind: BTreeMap<u8, String>,
     pub last_doc_muted: Vec<bool>,
+    /// The playing slot each document last had, and its volume, for the unmute check.
+    #[serde(default)]
+    pub last_playing_per_doc: Vec<Option<u8>>,
+    #[serde(default)]
+    pub last_playing_volume: Vec<i32>,
     pub last_rev: u64,
     pub hidden: Option<(u8, u64)>,
     pub mask: u8,
@@ -691,7 +716,11 @@ impl Test for LifecycleTest {
     }
 
     fn state(&self) -> State {
-        State::default()
+        State {
+            last_playing_per_doc: vec![None; DOCS as usize],
+            last_playing_volume: vec![0; DOCS as usize],
+            ..State::default()
+        }
     }
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
@@ -709,7 +738,7 @@ impl Test for LifecycleTest {
             effects: Vec::new(),
             now: 0,
             finished: false,
-            inv: Inv { live_matches: true, one_audible: true, one_executed: true, gesture_ok: true, temp_clean: true, capped: true, closed_clean: true, prompt_ok: true, one_fullscreen: true, tab_audio_ok: true }, doc_muted: vec![false; 3], tab_audio: vec![None; 3],
+            inv: Inv { live_matches: true, one_audible: true, one_executed: true, one_playing_per_doc: true, gesture_ok: true, temp_clean: true, capped: true, closed_clean: true, prompt_ok: true, one_fullscreen: true, tab_audio_ok: true }, doc_muted: vec![false; 3], tab_audio: vec![None; 3],
             temp_files: 0,
         });
         let mut c = Vec::new();
@@ -776,6 +805,23 @@ impl Test for LifecycleTest {
                 c.push(Choice::exact(Action::Window { slot: s, mode: m }).weight(1));
             }
             c.push(Choice::exact(Action::Close { slot: s }).weight(1));
+        }
+        // Drive the muted-document case directly: a playing clip in a muted tab and a second
+        // clip started there is where G61 hid, so the walk should reach it often.
+        for d in 0..DOCS as usize {
+            let muted = snap.doc_muted.get(d).copied().unwrap_or(false);
+            let playing = snap.keys.iter().any(|k| KEYS[k.slot as usize].0 as usize == d && k.playing);
+            if muted && playing {
+                for s in 0..KEYS.len() as u8 {
+                    if KEYS[s as usize].0 as usize != d || snap.keys.iter().any(|k| k.slot == s && k.playing) {
+                        continue;
+                    }
+                    c.push(Choice::exact(Action::Op { slot: s, op: 0, gesture: true }).weight(20));
+                    c.push(Choice::exact(Action::Activate { slot: s, gesture: true }).weight(20));
+                }
+            } else if playing {
+                c.push(Choice::exact(Action::DocMute { doc: d as u8, muted: true }).weight(10));
+            }
         }
         c.push(Choice::exact(Action::Ended { stale: false }).weight(6));
         c.push(Choice::exact(Action::Ended { stale: true }).weight(2));
@@ -915,6 +961,16 @@ impl Test for LifecycleTest {
                     if *muted {
                         expect_eq!("media-lifecycle/tab-mute", got.tab_audio[*doc as usize].as_deref(), Some("muted"));
                     }
+                    // Unmute must resume the clip that was started last, not whichever key the
+                    // document's slots happened to be iterated last.
+                    if !*muted
+                        && let Some(s) = w.state.last_playing_per_doc.get(*doc as usize).copied().flatten()
+                        && w.state.last_playing_volume.get(*doc as usize).copied().unwrap_or(0) > 0
+                        && got.keys.iter().any(|k| k.slot == s)
+                    {
+                        expect_eq!("media-lifecycle/unmute-keeps-last", got.status(s), Some("playing"));
+                        expect_eq!("media-lifecycle/unmute-keeps-last", got.focus, Some(s));
+                    }
                     for other in 0..DOCS as usize {
                         if other != *doc as usize && other < w.state.last_doc_muted.len() {
                             expect_eq!("media-lifecycle/tab-mute-isolated", got.doc_muted[other], w.state.last_doc_muted[other]);
@@ -983,6 +1039,28 @@ impl Test for LifecycleTest {
         w.state.last = got.keys.iter().map(|k| (k.slot, k.status.clone())).collect();
         w.state.last_kind = got.keys.iter().map(|k| (k.slot, k.kind.clone())).collect();
         w.state.last_doc_muted = got.doc_muted.clone();
+        for d in 0..DOCS as usize {
+            let playing: Vec<u8> = got.keys.iter().filter(|k| KEYS[k.slot as usize].0 as usize == d && k.playing).map(|k| k.slot).collect();
+            let previous = w.state.last_playing_per_doc.get(d).copied().flatten();
+            let chosen = if playing.is_empty() {
+                None
+            } else if playing.len() == 1 {
+                Some(playing[0])
+            } else {
+                playing
+                    .iter()
+                    .copied()
+                    .find(|s| before(*s).as_deref() != Some("playing"))
+                    .or_else(|| previous.filter(|p| playing.contains(p)))
+                    .or_else(|| playing.first().copied())
+            };
+            if w.state.last_playing_per_doc.len() <= d {
+                w.state.last_playing_per_doc.resize(DOCS as usize, None);
+                w.state.last_playing_volume.resize(DOCS as usize, 0);
+            }
+            w.state.last_playing_per_doc[d] = chosen;
+            w.state.last_playing_volume[d] = chosen.and_then(|s| got.keys.iter().find(|k| k.slot == s)).map(|k| k.volume).unwrap_or(0);
+        }
         w.state.finished |= got.finished;
         Ok(())
     }
@@ -995,6 +1073,7 @@ impl Test for LifecycleTest {
             ("media-lifecycle/resources", inv.live_matches),
             ("media-lifecycle/single-active", inv.one_audible),
             ("media-lifecycle/single-executed", inv.one_executed),
+            ("media-lifecycle/single-playing", inv.one_playing_per_doc),
             ("media-lifecycle/no-autoplay", inv.gesture_ok),
             ("media-lifecycle/temp-clean", inv.temp_clean),
             ("media-lifecycle/lru", inv.capped),

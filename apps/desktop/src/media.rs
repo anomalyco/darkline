@@ -439,6 +439,16 @@ fn current(s: &App) -> Option<MediaKey> {
     let host = &s.media.host;
     let live = |k: &MediaKey| matches!(host.status(k), Some(Status::Playing | Status::Paused | Status::Ended));
     if let Some(k) = s.media.picked.filter(live) {
+        // One tab plays one clip: never show a paused pick while another clip of the same
+        // document is actually playing (the muted-start/unmute ordering used to leave the
+        // wrong slot as the survivor).
+        if host.status(&k) == Some(Status::Paused)
+            && let Some(f) = host.playback().focus().filter(live)
+            && f.doc == k.doc
+            && host.status(&f) == Some(Status::Playing)
+        {
+            return Some(f);
+        }
         return Some(k);
     }
     if let Some(k) = host.playback().focus().filter(live) {

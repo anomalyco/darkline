@@ -14,8 +14,9 @@
 //! * **Generations** fence every asynchronous answer. `Opened`, `Ended` and `BackendError` carry
 //!   the [`Ticket`] they answered; a ticket the state no longer holds changes nothing and its
 //!   payload drops.
-//! * **Focus** is claimed at one choke point (`Playback::start_playing`): at most one audible
-//!   slot is `Playing` in the process. A muted or silent slot never contends.
+//! * **Focus** is claimed at one choke point (`Playback::start_playing`): at most one slot is
+//!   `Playing` per document, and at most one audible slot in the process. A muted or silent slot
+//!   still holds its document alone, but never contends for the process's audio.
 //! * **Resources** are capped at [`Caps::max_players`]: opening another live slot evicts the
 //!   least recently used paused or ended one.
 //! * **Inline video** off screen is given [`Caps::off_screen_ms`] (150 ms) before it stops, so a
@@ -562,33 +563,44 @@ impl<C> Playback<C> {
         self.touch();
     }
 
-    /// The single point that starts an audible clip: any other audible slot is paused first, so
-    /// no caller can produce two. A muted or silent clip takes no focus and pauses nothing.
+    /// The single point that starts a clip: any other playing slot in the same document is
+    /// paused first, and an audible start also pauses any audible slot process-wide, so no caller
+    /// can produce two. A muted or silent clip takes no focus.
     fn start_playing(&mut self, key: MediaKey, fx: &mut Effects<Effect<C>>) {
         let Some(slot) = self.slots.get(&key) else { return };
         if !slot.live() {
             return;
         }
         let audible = !slot.muted && slot.volume > 0.0;
-        if audible {
-            let others: Vec<MediaKey> = self.slots.iter().filter(|(k, s)| **k != key && s.audible()).map(|(k, _)| *k).collect();
-            for other in others {
-                if let Some(s) = self.slots.get_mut(&other)
-                    && let Phase::Live { run, .. } = &mut s.phase
-                    && *run == Run::Playing
-                {
-                    *run = Run::Paused;
-                    fx.push(Effect::Pause { ticket: s.ticket(other) });
-                }
+        let others: Vec<MediaKey> = self
+            .slots
+            .iter()
+            .filter(|(k, s)| **k != key && s.playing() && (k.doc == key.doc || (audible && s.audible())))
+            .map(|(k, _)| *k)
+            .collect();
+        for other in others {
+            if let Some(s) = self.slots.get_mut(&other)
+                && let Phase::Live { run, .. } = &mut s.phase
+                && *run == Run::Playing
+            {
+                *run = Run::Paused;
+                fx.push(Effect::Pause { ticket: s.ticket(other) });
             }
+        }
+        if audible {
             self.focus = Some(key);
         } else if self.focus == Some(key) {
             self.focus = None;
         }
+        let restamp = self.slots.get(&key).is_some_and(|s| !s.playing());
+        let stamp = restamp.then(|| self.next_stamp());
         if let Some(slot) = self.slots.get_mut(&key)
             && let Phase::Live { run, .. } = &mut slot.phase
         {
             *run = Run::Playing;
+            if let Some(stamp) = stamp {
+                slot.stamp = stamp;
+            }
         }
         self.touch();
     }
@@ -705,26 +717,31 @@ impl<C> Playback<C> {
             return;
         }
         let source = slot.rendition.source.clone();
-        // Silence now, not when the new player is ready: the old clip must not overlap the
-        // extraction. A muted or silent new clip doesn't contend for focus at all.
-        if slot.volume > 0.0 && !slot.muted {
-            let others: Vec<MediaKey> = self.slots.iter().filter(|(k, s)| **k != key && s.audible()).map(|(k, _)| *k).collect();
-            for other in others {
-                if let Some(s) = self.slots.get_mut(&other)
-                    && let Phase::Live { run, .. } = &mut s.phase
-                    && *run == Run::Playing
-                {
-                    *run = Run::Paused;
-                    fx.push(Effect::Pause { ticket: s.ticket(other) });
-                }
-            }
-            if self.focus.is_some_and(|f| f != key) {
-                self.focus = None;
-            }
-        }
+        let will_be_audible = slot.volume > 0.0 && !slot.muted;
         let playable = matches!(source, MediaSource::Embedded { .. } | MediaSource::LegacySound { .. })
             || (allow_external && matches!(source, MediaSource::ExternalUrl { .. }));
         if playable {
+                // Silence now, not when the new player is ready: the old clip must not overlap
+                // the extraction. A muted or silent new clip still settles its own document, but
+                // doesn't contend for focus or silence another document.
+                let others: Vec<MediaKey> = self
+                    .slots
+                    .iter()
+                    .filter(|(k, s)| **k != key && s.playing() && (k.doc == key.doc || (will_be_audible && s.audible())))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for other in others {
+                    if let Some(s) = self.slots.get_mut(&other)
+                        && let Phase::Live { run, .. } = &mut s.phase
+                        && *run == Run::Playing
+                    {
+                        *run = Run::Paused;
+                        fx.push(Effect::Pause { ticket: s.ticket(other) });
+                    }
+                }
+                if will_be_audible && self.focus.is_some_and(|f| f != key) {
+                    self.focus = None;
+                }
                 let stamp = self.next_stamp();
                 let slot = self.slots.get_mut(&key).expect("the slot was just read");
                 slot.generation = slot.generation.wrapping_add(1);
@@ -1170,10 +1187,55 @@ impl<C> Playback<C> {
     }
 
     fn set_document_muted(&mut self, doc: u64, muted: bool, fx: &mut Effects<Effect<C>>) {
-        let changed = if muted { self.muted_docs.insert(doc) } else { self.muted_docs.remove(&doc) };
         let keys: Vec<MediaKey> = self.slots.keys().copied().filter(|k| k.doc == doc).collect();
+        if muted {
+            let changed = self.muted_docs.insert(doc);
+            for key in keys {
+                self.set_muted(key, true, fx);
+            }
+            if changed {
+                self.touch();
+            }
+            return;
+        }
+        // Unmute: lift every slot's mute first, in key order, without starting anything. Starting
+        // inside this loop would let the highest key win instead of the clip started last.
+        let changed = self.muted_docs.remove(&doc);
         for key in keys {
-            self.set_muted(key, muted, fx);
+            let Some(slot) = self.slots.get_mut(&key) else { continue };
+            if !slot.muted {
+                continue;
+            }
+            slot.muted = false;
+            let ticket = slot.ticket(key);
+            fx.push(Effect::SetMuted { ticket, muted: false });
+            self.touch();
+        }
+        // Resume exactly one clip: the one most recently started or resumed. Any other playing
+        // slot of the document is paused first as a belt-and-braces against stale state.
+        let winner = self
+            .slots
+            .iter()
+            .filter(|(k, s)| k.doc == doc && s.playing() && s.volume > 0.0)
+            .max_by_key(|(_, s)| s.stamp)
+            .map(|(k, _)| *k);
+        if let Some(winner) = winner {
+            let others: Vec<MediaKey> = self
+                .slots
+                .iter()
+                .filter(|(k, s)| **k != winner && k.doc == doc && s.playing())
+                .map(|(k, _)| *k)
+                .collect();
+            for other in others {
+                if let Some(s) = self.slots.get_mut(&other)
+                    && let Phase::Live { run, .. } = &mut s.phase
+                    && *run == Run::Playing
+                {
+                    *run = Run::Paused;
+                    fx.push(Effect::Pause { ticket: s.ticket(other) });
+                }
+            }
+            self.start_playing(winner, fx);
         }
         if changed {
             self.touch();
@@ -1492,6 +1554,47 @@ mod tests {
         let fx = step(&mut p, Event::ToggleMute { key });
         assert_eq!(p.is_muted(&key), Some(false));
         assert!(fx.iter().any(|e| matches!(e, Effect::SetMuted { muted: false, .. })));
+    }
+
+    /// G61: a muted tab still plays one clip at a time, and unmuting resumes the clip started
+    /// last, not the highest key that happened to be iterated last.
+    #[test]
+    fn a_muted_document_plays_one_clip_and_unmute_keeps_the_last_started() {
+        let mut p: Playback<u8> = Playback::new(Caps::default());
+        let a = MediaKey::new(1, 0, 0);
+        let c = MediaKey::new(1, 0, 1);
+        let d = MediaKey::new(1, 0, 2);
+        for (key, clip) in [(a, 1), (c, 2), (d, 3)] {
+            step(&mut p, Event::Media { key, rendition: clip_rendition(MediaKind::Video, false) });
+            assert_eq!(p.status(&key), Some(Status::Idle), "clip {clip} starts idle");
+        }
+
+        let play = |p: &mut Playback<u8>, key: MediaKey, clip: u8| {
+            let fx = step(p, Event::Activate { key, user_gesture: true });
+            let ticket = fx.iter().find_map(|e| match e {
+                Effect::Prepare { ticket, .. } => Some(*ticket),
+                _ => None,
+            }).expect("a prepare");
+            step(p, Event::Opened { ticket, clip, duration: Some(10.0) });
+        };
+
+        play(&mut p, a, 1);
+        assert_eq!(p.status(&a), Some(Status::Playing));
+        step(&mut p, Event::SetDocumentMuted { doc: 1, muted: true });
+
+        // Higher key d first, then lower key c: the last started clip is c, while a and d must
+        // be paused even though the whole document is silent.
+        play(&mut p, d, 3);
+        play(&mut p, c, 2);
+        assert_eq!(p.status(&a), Some(Status::Paused), "muting then starting another clip pauses a");
+        assert_eq!(p.status(&d), Some(Status::Paused), "starting c pauses d");
+        assert_eq!(p.status(&c), Some(Status::Playing), "only the last started clip plays while muted");
+
+        step(&mut p, Event::SetDocumentMuted { doc: 1, muted: false });
+        assert_eq!(p.status(&a), Some(Status::Paused), "unmute does not restart a");
+        assert_eq!(p.status(&d), Some(Status::Paused), "unmute does not restart d");
+        assert_eq!(p.status(&c), Some(Status::Playing), "unmute keeps c playing");
+        assert_eq!(p.focus(), Some(c), "focus is the clip that survives unmute");
     }
 
     /// A rendition action's `/OP 0` on the clip that is paused on that same rendition resumes it
