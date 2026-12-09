@@ -96,8 +96,13 @@ pub fn write(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let dir = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (tmp, mut f) = create_in(dir, &format!(".{name}."), ".tmp")?;
-    let r = f.write_all(bytes).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&tmp, dest));
+    let (tmp, f) = create_in(dir, &format!(".{name}."), ".tmp")?;
+    // Closed before the rename, as `durable::write` does, so no handle still names the temporary file.
+    let r = {
+        let mut f = f;
+        f.write_all(bytes).and_then(|_| f.sync_all())
+    }
+    .and_then(|_| std::fs::rename(&tmp, dest));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

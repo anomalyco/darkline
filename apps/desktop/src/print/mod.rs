@@ -514,8 +514,13 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
                     return Err(Failure { no_fix: true, ..Failure::new(t::print_cant_save(&title), "", &path).about(t::print_refused()) });
                 }
                 let o = PrintOptions::all(d.page_count());
-                let tmp = out.with_extension("pdf.tmp");
-                let r = reader_ops::print::print_document(&d, &o, &tmp).map_err(|e| reader_log::chain(&e)).and_then(|_| std::fs::rename(&tmp, &out).map_err(|e| reader_log::chain(&e)));
+                // Made new beside the target, this user's only, and renamed over it: a fixed name
+                // could be planted ahead, and a rename loses the target's permissions.
+                let tmp = match reader_ops::pdf::durable::create_beside(&out, "print") {
+                    Ok((tmp, _)) => tmp,
+                    Err(e) => return Err(Failure::new(t::print_cant_save(&title), reader_log::chain(&e), &path)),
+                };
+                let r = reader_ops::print::print_document(&d, &o, &tmp).map_err(|e| reader_log::chain(&e)).and_then(|_| reader_ops::pdf::durable::replace(&tmp, &out).map_err(|e| reader_log::chain(&e)));
                 if r.is_err() {
                     let _ = std::fs::remove_file(&tmp);
                 }

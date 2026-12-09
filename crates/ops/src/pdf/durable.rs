@@ -156,8 +156,33 @@ mod windows {
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_IGNORE_ACL_ERRORS, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
     };
 
-    fn wide(p: &Path) -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(Some(0)).collect()
+    /// `path` as a NUL-terminated wide string for the raw Win32 calls below. `std`'s file calls
+    /// prefix a path over MAX_PATH (260) with `\\?\` themselves; these must, or a file that
+    /// `create_beside` made just fine is "not found" to the rename that has to move it.
+    fn wide(path: &Path) -> Vec<u16> {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut u: Vec<u16> = abs.as_os_str().encode_wide().collect();
+        // A verbatim path skips the translation every other Win32 call does, so a `/` (which no
+        // file name may hold anyway) has to become a `\` here.
+        for c in &mut u {
+            if *c == u16::from(b'/') {
+                *c = u16::from(b'\\');
+            }
+        }
+        let head = &u[..u.len().min(4)];
+        let two = [u16::from(b'\\'); 2];
+        let mut out = Vec::with_capacity(u.len() + 8);
+        if head.starts_with(&two) && matches!(head.get(2), Some(&c) if c == u16::from(b'?') || c == u16::from(b'.')) {
+            out = u;
+        } else if head.starts_with(&two) {
+            out.extend("\\\\?\\UNC\\".encode_utf16());
+            out.extend_from_slice(&u[2..]);
+        } else {
+            out.extend("\\\\?\\".encode_utf16());
+            out.extend_from_slice(&u);
+        }
+        out.push(0);
+        out
     }
 
     pub fn replace_file(tmp: &Path, dest: &Path) -> io::Result<()> {

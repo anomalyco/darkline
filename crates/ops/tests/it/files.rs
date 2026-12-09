@@ -229,3 +229,33 @@ fn journals_never_hold_secrets() {
         case();
     }
 }
+
+/// Windows takes a path only up to MAX_PATH (260) unless it starts with `\\?\`: `std` adds that
+/// itself, the raw `ReplaceFileW`/`MoveFileExW` calls a save ends in must too, or a document in
+/// a deep OneDrive folder is written and then "not found" to the rename that has to move it.
+#[test]
+fn files_are_replaced_at_paths_past_max_path() {
+    let d = scratch("long-path");
+    let deep = d.join("a".repeat(96)).join("b".repeat(96)).join("c".repeat(64));
+    let dest = deep.join("doc.pdf");
+    assert!(dest.as_os_str().len() > 265, "the path is {} characters", dest.as_os_str().len());
+    std::fs::create_dir_all(&deep).unwrap();
+    // `create_beside` adds about 35 characters: a 235-character target puts its temporary file
+    // over MAX_PATH, the case that failed although the target itself was short enough.
+    let short = d.join("p".repeat(235usize.saturating_sub(d.as_os_str().len() + 9))).join("doc.pdf");
+    assert_eq!(short.as_os_str().len(), 235);
+    assert!(reader_ops::pdf::durable::temp_beside(&short, "test").as_os_str().len() > 260);
+    std::fs::create_dir_all(short.parent().unwrap()).unwrap();
+    for dest in [&dest, &short] {
+        // A new file, then one replaced in place (ReplaceFileW, not only the rename for a new one).
+        reader_ops::pdf::durable::write(dest, b"new").unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"new");
+        let (tmp, mut f) = reader_ops::pdf::durable::create_beside(dest, "test").unwrap();
+        std::io::Write::write_all(&mut f, b"replaced").unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        reader_ops::pdf::durable::replace(&tmp, dest).unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"replaced");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

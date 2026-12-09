@@ -182,10 +182,7 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
         if out == "-" {
             crate::out::emit(&std::fs::read(&tmp).map_err(|e| Fail::io(e.to_string()))?)?;
         } else {
-            if let Ok(meta) = std::fs::metadata(&out) {
-                let _ = std::fs::set_permissions(&tmp, meta.permissions());
-            }
-            std::fs::rename(&tmp, &out).map_err(|e| Fail::io(format!("{out}: {e}")))?;
+            reader_ops::pdf::durable::replace(&tmp, std::path::Path::new(&out)).map_err(|e| Fail::io(format!("{out}: {e}")))?;
         }
     }
     written.path = out;

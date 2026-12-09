@@ -20,6 +20,9 @@
       <!-- The segment heap (Windows 10 2004 and later) gives freed memory back in small pieces;
            the NT heap keeps large segments committed. Rust's allocator uses the process heap. -->
       <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+      <!-- Paths over MAX_PATH (260) for the Win32 calls that take one (documents in a deep
+           OneDrive folder), where the system's long-path policy allows them. -->
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
     </windowsSettings>
   </application>
 </assembly>
