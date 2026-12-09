@@ -448,17 +448,18 @@ fn a_calculation_cycle_stops_without_hanging() {
         format!("<< /FT /Tx /T (b) /V (0) /Type /Annot /Subtype /Widget /Rect [20 670 120 690] /P 3 0 R /AA << /C {} >> >>", action(r#"event.value = Number(this.getField("a").value) + 1;"#)),
         r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
     ];
-    let doc = open(pdf(&objects));
+    let mut doc = open(pdf(&objects));
     let mut session = JsSession::new(&doc).unwrap();
     let mut host = Host::default();
-    let started = std::time::Instant::now();
     let outcome = session.calculate_now(&doc, &mut host, &answers());
     assert!(outcome.complete);
     assert!(!outcome.converged, "a cycle never reaches a fixed point");
-    assert!(
-        started.elapsed().as_secs() < 3,
-        "it stops instead of spinning"
-    );
+    apply(&mut doc, outcome);
+    // Starting at (0, 0), each pass updates a = b + 1 then b = a + 1, so after MAX_CALC_PASSES
+    // passes a = 2 * MAX_CALC_PASSES - 1 and b = 2 * MAX_CALC_PASSES.
+    let passes = reader_js::limits::MAX_CALC_PASSES;
+    assert_eq!(text_value(&doc, "a"), (2 * passes - 1).to_string());
+    assert_eq!(text_value(&doc, "b"), (2 * passes).to_string());
 }
 
 // ---------- prompts ----------
@@ -591,11 +592,13 @@ fn an_infinite_loop_is_stopped_and_poisons_the_session() {
     let doc = open(single_field("while (true) {}"));
     let mut session = JsSession::new(&doc).unwrap();
     let mut host = Host::default();
-    let started = std::time::Instant::now();
     let outcome = session.calculate_now(&doc, &mut host, &answers());
-    assert!(started.elapsed().as_secs() < 5);
     assert!(!outcome.complete);
     assert!(session.is_poisoned());
+    assert!(!session.diagnostics().is_empty(), "a fatal limit leaves a diagnostic");
+    let again = session.calculate_now(&doc, &mut host, &answers());
+    assert!(!again.complete);
+    assert!(again.op.is_none());
 }
 
 #[test]
