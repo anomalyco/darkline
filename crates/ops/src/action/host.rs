@@ -73,6 +73,9 @@ pub struct DocViewState {
     pub title: String,
     /// The document's optional content groups, when the host has a viewer's live layers.
     pub ocgs: Vec<OcgViewState>,
+    /// The person has changes not saved: their own, never a script's (`JsOutcome::user`). What
+    /// `this.dirty` reads.
+    pub unsaved: bool,
 }
 
 /// The kind of an alert (its icon and default button in a UI).

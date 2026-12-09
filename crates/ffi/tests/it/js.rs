@@ -612,3 +612,156 @@ fn timer_ticks_update_fields_without_creating_undo_steps() {
         reader_close(d);
     }
 }
+
+/// A form whose page open script is `open` and whose push button's Mouse Up is `up`; the
+/// button's Focus, Blur, Mouse Enter and Mouse Exit and the document's Will Print each write
+/// `seen` too. `name` is typed by the person.
+fn scripted(open: &str, up: &str) -> Vec<u8> {
+    pdf(&[
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 8 0 R >> >> >> /AA << /WP {} >> >>",
+            action(r#"getField("seen").value = "printing";"#)
+        ),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.into(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R] /AA << /O {} >> >>", action(open)),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        r#"<< /FT /Tx /T (name) /V () /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.into(),
+        r#"<< /FT /Tx /T (seen) /V () /Type /Annot /Subtype /Widget /Rect [20 670 220 690] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.into(),
+        format!(
+            "<< /FT /Btn /Ff 65536 /T (btn) /Type /Annot /Subtype /Widget /Rect [20 640 120 660] /P 3 0 R /AA << /U {} /Fo {} /Bl {} /E {} /X {} >> >>",
+            action(up),
+            action(r#"getField("seen").value = "focus";"#),
+            action(r#"getField("seen").value = "blur";"#),
+            action(r#"getField("seen").value = "enter";"#),
+            action(r#"getField("seen").value = "exit";"#)
+        ),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.into(),
+    ])
+}
+
+/// A session on `fixture` with scripts on, journaled in its folder.
+unsafe fn scripted_session(fixture: &Fixture) -> (*mut ReaderDocument, *mut ReaderEdit) {
+    let journals = CString::new(fixture.dir.join("journals").to_str().unwrap()).unwrap();
+    let d = fixture.open();
+    let mut e = ptr::null_mut();
+    assert_eq!(unsafe { reader_edit_begin(d, ptr::null(), 0, journals.as_ptr(), ptr::null(), &mut e) }, ReaderStatus::Ok);
+    assert_eq!(unsafe { reader_js_begin(e, true) }, 0);
+    (d, e)
+}
+
+/// `unsaved` and `journaled`, and whether a journal with edits is on disk.
+unsafe fn kept(fixture: &Fixture, e: *const ReaderEdit) -> (u32, u32, bool) {
+    let mut st = ReaderEditState::default();
+    assert_eq!(unsafe { reader_edit_state(e, &mut st) }, ReaderStatus::Ok);
+    let dir = CString::new(fixture.dir.join("journals").to_str().unwrap()).unwrap();
+    let mut s = ptr::null_mut();
+    assert_eq!(unsafe { reader_journals(dir.as_ptr(), &mut s) }, ReaderStatus::Ok);
+    let mut n = 0;
+    let list: Value = serde_json::from_slice(unsafe { std::slice::from_raw_parts(reader_string_utf8(s, &mut n), n) }).unwrap();
+    unsafe { reader_string_free(s) };
+    let edits = list.as_array().unwrap().iter().any(|j| j["edits"].as_u64().unwrap() > 0);
+    (st.unsaved, st.journaled, edits)
+}
+
+fn on(kind: &str, name: &str) -> String {
+    format!(r#"{{"schema":"reader.js_event/1","kind":"{kind}","name":"{name}"}}"#)
+}
+
+const TYPED: &str = r#"{"schema":"reader.js_event/1","kind":"keystroke","name":"name","value":"Ada","commit":true}"#;
+
+/// What scripts do on their own (focus moving, the pointer passing over a button, a print about
+/// to start, as a page opening already was) isn't an edit: it was, so a document the person
+/// hadn't touched asked to be saved after the pointer crossed a button.
+#[test]
+fn the_documents_own_script_changes_are_not_edits() {
+    let fixture = Fixture::new("own", &scripted("", ""));
+    unsafe {
+        let (d, e) = scripted_session(&fixture);
+        for (kind, said) in [("focus", "focus"), ("blur", "blur"), ("mouse_enter", "enter"), ("mouse_exit", "exit")] {
+            fire(e, &on(kind, "btn"), None);
+            assert_eq!(field(e, "seen").0, said);
+            assert_eq!(kept(&fixture, e), (0, 0, false), "{kind} made an edit");
+        }
+        fire(e, &event("doc_will_print"), None);
+        assert_eq!(field(e, "seen").0, "printing");
+        assert_eq!(kept(&fixture, e), (0, 0, false));
+        // With the person's edit, they're recorded with it.
+        fire(e, TYPED, None);
+        fire(e, &on("focus", "btn"), None);
+        assert_eq!(kept(&fixture, e), (1, 1, true));
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}
+
+/// What the person sets off counts: a button's Mouse Up that writes a field, and typing with the
+/// calculations after it.
+#[test]
+fn the_persons_own_changes_count() {
+    let fixture = Fixture::new("person", &scripted("", r#"getField("seen").value = "clicked";"#));
+    unsafe {
+        let (d, e) = scripted_session(&fixture);
+        fire(e, &on("mouse_up", "btn"), None);
+        assert_eq!(field(e, "seen").0, "clicked");
+        assert_eq!(kept(&fixture, e), (1, 1, true));
+        reader_edit_end(e);
+        reader_close(d);
+    }
+    let fixture = Fixture::new("person-typed", &invoice());
+    unsafe {
+        let (d, e) = scripted_session(&fixture);
+        fire(e, r#"{"schema":"reader.js_event/1","kind":"keystroke","name":"qty","value":"3","commit":true}"#, None);
+        assert_ne!(field(e, "subtotal").0, "0", "the calculation ran");
+        assert_eq!(kept(&fixture, e), (1, 1, true));
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}
+
+/// A script saying `this.dirty = true` asks for no save: the question is the person's edits only.
+#[test]
+fn a_script_setting_dirty_asks_for_nothing() {
+    let fixture = Fixture::new("dirty-true", &scripted("this.dirty = true;", "this.dirty = true;"));
+    unsafe {
+        let (d, e) = scripted_session(&fixture);
+        fire(e, r#"{"schema":"reader.js_event/1","kind":"page_open","page":0}"#, None);
+        fire(e, &on("mouse_up", "btn"), None);
+        assert_eq!(kept(&fixture, e), (0, 0, false));
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}
+
+/// A script saying `this.dirty = false` hides none of the person's edits: still unsaved, still
+/// journaled.
+#[test]
+fn a_script_clearing_dirty_hides_no_edit() {
+    let fixture = Fixture::new("dirty-false", &scripted("this.dirty = false;", "this.dirty = false;"));
+    unsafe {
+        let (d, e) = scripted_session(&fixture);
+        fire(e, TYPED, None);
+        fire(e, r#"{"schema":"reader.js_event/1","kind":"page_open","page":0}"#, None);
+        fire(e, &on("mouse_up", "btn"), None);
+        assert_eq!(kept(&fixture, e), (1, 1, true));
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}
+
+/// `this.dirty` reads whether the person has unsaved changes, whatever a script set it to: it read
+/// back what the script wrote.
+#[test]
+fn this_dirty_reads_the_persons_unsaved_changes() {
+    let fixture = Fixture::new("dirty-read", &scripted(r#"this.dirty = true; getField("seen").value = String(this.dirty);"#, ""));
+    let open = r#"{"schema":"reader.js_event/1","kind":"page_open","page":0}"#;
+    unsafe {
+        let (d, e) = scripted_session(&fixture);
+        fire(e, open, None);
+        assert_eq!(field(e, "seen").0, "false");
+        fire(e, TYPED, None);
+        fire(e, open, None);
+        assert_eq!(field(e, "seen").0, "true");
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}

@@ -56,11 +56,13 @@ thread_local! {
 struct JsHost {
     pages: usize,
     title: String,
+    /// The person's unsaved changes (`Session::unsaved`): what `this.dirty` reads.
+    unsaved: bool,
 }
 
 impl ActionHost for JsHost {
     fn doc_view(&self) -> DocViewState {
-        DocViewState { page: 0, num_pages: self.pages, zoom: 1.0, title: self.title.clone(), ..DocViewState::default() }
+        DocViewState { page: 0, num_pages: self.pages, zoom: 1.0, title: self.title.clone(), unsaved: self.unsaved, ..DocViewState::default() }
     }
 
     fn resolve_prompt(&mut self, _id: u32, _prompt: &HostPrompt) -> Option<PromptAnswer> {
@@ -309,12 +311,12 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
             if s.js.is_none() {
                 s.js = Some(JsSession::new(&s.doc)?);
             }
-            let title = s.file_stem();
+            let (title, unsaved) = (s.file_stem(), s.unsaved());
             let (mut outcome, key, timers) = {
                 let Session { doc, js, .. } = &mut *s;
                 // SAFETY: made just above.
                 let js = js.as_mut().expect("a JavaScript session");
-                let mut host = JsHost { pages: doc.page_count(), title };
+                let mut host = JsHost { pages: doc.page_count(), title, unsaved };
                 let (outcome, key) = run_event(js, doc, &event, &answers, &mut host)?;
                 (outcome, key, js.pending_timers())
             };
@@ -323,10 +325,11 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
                 if event.kind == "timer" {
                     s.apply_unrecorded(op)?;
                 } else {
-                    // What the document's own scripts do as it opens and as its pages open and
-                    // close (formatting, a field stamped) isn't the person's: on a document with
-                    // nothing unsaved it's the document as it is, not an edit to save or ask about.
-                    let clean = matches!(event.kind.as_str(), "open" | "page_open" | "page_close") && !s.unsaved();
+                    // What the document's own scripts do, not the person (it opening, its pages
+                    // opening and closing, focus moving, a save or print: `JsOutcome::user`), isn't
+                    // an edit on its own: on a document with nothing unsaved it's the document as
+                    // it is, not a change to save or ask about.
+                    let clean = !outcome.user && !s.unsaved();
                     s.apply(vec![op])?;
                     if clean {
                         s.settle_clean();
@@ -389,7 +392,7 @@ pub unsafe extern "C" fn reader_js_end(edit: *mut ReaderEdit) {
     let _ = call(|| unsafe {
         session(edit, std::ptr::null_mut(), |s| {
             if let Some(mut js) = s.js.take() {
-                let mut host = JsHost { pages: s.doc.page_count(), title: s.file_stem() };
+                let mut host = JsHost { pages: s.doc.page_count(), title: s.file_stem(), unsaved: s.unsaved() };
                 let _ = js.will_close(&s.doc, &mut host, &PromptAnswers::new());
             }
             s.js_enabled = false;

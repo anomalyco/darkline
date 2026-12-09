@@ -442,7 +442,6 @@ class Doc {
     this._actions = null;
     this.calculate = true;
     this.delay = false;
-    this._dirty = false;
   }
 
   get numPages() {
@@ -547,13 +546,13 @@ class Doc {
     return info;
   }
 
+  // Whether the person has unsaved changes (the host's word, never a script's): setting it neither
+  // asks for a save nor keeps one from being asked for.
   get dirty() {
-    return this._dirty;
+    return __pdf_doc_get(7);
   }
 
-  set dirty(value) {
-    this._dirty = !!value;
-  }
+  set dirty(value) {}
 
   get documentFileName() {
     return __pdf_info("filename");

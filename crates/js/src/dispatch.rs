@@ -753,6 +753,8 @@ fn doc_get<'a>(
         4 => Val::num(st.file_size as f64),
         5 => Val::num(st.page_size[0]),
         6 => Val::num(st.page_size[1]),
+        // `this.dirty`: the person's unsaved changes, with the one their own event is making.
+        7 => Val::bool(st.unsaved || (st.user && st.shadow.touched.iter().any(|t| *t))),
         _ => Val::undefined(),
     })
 }

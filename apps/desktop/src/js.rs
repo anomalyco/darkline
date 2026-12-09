@@ -226,6 +226,7 @@ fn view_state(s: &App, i: usize) -> DocViewState {
         zoom: tab.view.layout.zoom as f64,
         title: tab.title.clone(),
         ocgs: Vec::new(),
+        unsaved: tab.edit.dirty(),
     };
     if let Some(doc) = tab.doc.as_ref()
         && let (Some(catalog), Some(snapshot)) = (doc.layers(), doc.layer_snapshot())
@@ -387,8 +388,11 @@ fn run(s: &mut App, i: usize, event: Event, mut answers: PromptAnswers) -> Ran {
             // Timer ticks update live fields without burying the user's undo history.
             crate::edit::apply_unrecorded_at(s, i, op);
         } else {
-            // The open scripts' formatting is the document as it opens, not an edit to save.
-            let clean = matches!(event, Event::Open) && !s.tabs[i].edit.dirty();
+            // What the document's own scripts do, not the person (it opening, a page opening or
+            // closing, focus moving, the pointer passing, a save or print: `JsOutcome::user`),
+            // isn't an edit on its own: on a document with nothing unsaved it's the document as it
+            // is, not a change to save or ask about.
+            let clean = !outcome.user && !s.tabs[i].edit.dirty();
             if crate::edit::apply_at(s, i, op) && clean {
                 crate::edit::settle_clean(s, i);
             }

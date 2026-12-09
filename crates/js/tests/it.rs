@@ -1256,3 +1256,44 @@ fn widget_value_write_runs_calculation_while_style_write_does_not() {
     assert_eq!(text_value(&doc, "base"), "7");
     assert_eq!(text_value(&doc, "out"), "8", "blur value write must run /CO");
 }
+
+/// A page whose open script, and a button whose Mouse Up, Focus and Mouse Enter scripts, write
+/// what `this.dirty` says after trying to set it.
+fn dirty_reader() -> Vec<u8> {
+    let says = action(r#"this.dirty = true; getField("seen").value = String(this.dirty);"#);
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] /AA << /O {says} >> >>"),
+        "<< /FT /Tx /T (seen) /V () /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>".into(),
+        format!("<< /FT /Btn /Ff 65536 /T (btn) /Type /Annot /Subtype /Widget /Rect [20 670 120 690] /P 3 0 R /AA << /U {says} /Fo {says} /E {says} >> >>"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ])
+}
+
+/// Which events are the person's (their changes are edits) and which the document's own, and
+/// `this.dirty` reading the host's word on the person's unsaved changes, never what a script set:
+/// what every app's prompt and journal go by (the desktop's host as the phones').
+#[test]
+fn only_the_persons_events_are_edits_and_this_dirty_is_theirs() {
+    type Run = dyn Fn(&mut JsSession, &EditDoc, &mut Host) -> reader_js::JsOutcome;
+    let mut doc = open(dirty_reader());
+    let mut js = JsSession::new(&doc).unwrap();
+    let mut said = |unsaved: bool, run: &Run| {
+        let mut host = Host { view: Some(DocViewState { num_pages: 1, zoom: 1.0, unsaved, ..DocViewState::default() }), ..Host::default() };
+        let outcome = run(&mut js, &doc, &mut host);
+        if let Some(op) = outcome.op.clone() {
+            doc.apply(op).unwrap();
+        }
+        (outcome.user, text_value(&doc, "seen"))
+    };
+    let page_open: &Run = &|js, doc, host| js.page_open(doc, 0, host, &answers());
+    let focus: &Run = &|js, doc, host| js.focus(doc, "btn", host, &answers());
+    let enter: &Run = &|js, doc, host| js.mouse_enter(doc, "btn", host, &answers());
+    let up: &Run = &|js, doc, host| js.mouse_up(doc, "btn", host, &answers());
+    assert_eq!(said(false, page_open), (false, "false".into()));
+    assert_eq!(said(true, page_open), (false, "true".into()));
+    assert!(!said(false, focus).0);
+    assert!(!said(false, enter).0);
+    assert_eq!(said(false, up), (true, "false".into()));
+}
