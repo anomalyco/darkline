@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use psychoscript::{Args, HostCtx, Val};
+use reader_core::action::OcgStateChange;
 use reader_ops::action::{ActionEffect, AlertKind, HostPrompt, PromptAnswer};
 use reader_ops::edit::forms::{ColorSpec, Kind, Value};
 
@@ -123,6 +124,12 @@ pub(crate) fn install(
     bridge(ctx, state, "__pdf_reset", reset)?;
     bridge(ctx, state, "__pdf_print", print_doc)?;
     bridge(ctx, state, "__pdf_submit", submit)?;
+    bridge(ctx, state, "__pdf_ocg_count", ocg_count)?;
+    bridge(ctx, state, "__pdf_ocg_name", ocg_name)?;
+    bridge(ctx, state, "__pdf_ocg_state", ocg_state)?;
+    bridge(ctx, state, "__pdf_ocg_init_state", ocg_init_state)?;
+    bridge(ctx, state, "__pdf_ocg_locked", ocg_locked)?;
+    bridge(ctx, state, "__pdf_ocg_set_state", ocg_set_state)?;
     bridge(ctx, state, "__pdf_goto", goto)?;
     bridge(ctx, state, "__pdf_now", now)?;
     bridge(ctx, state, "__pdf_random", random)?;
@@ -974,6 +981,51 @@ fn submit<'a>(
     Ok(Val::undefined())
 }
 
+fn ocg_at(state: &Rc<RefCell<HostState>>, value: Val<'_>) -> Option<usize> {
+    let index = number(value).max(0.0) as usize;
+    let st = state.borrow();
+    (index < st.ocgs.len()).then_some(index)
+}
+
+fn ocg_count<'a>(_ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, _args: Args<'a>) -> Result<Val<'a>, Val<'a>> {
+    Ok(Val::num(state.borrow().ocgs.len() as f64))
+}
+
+fn ocg_name<'a>(ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, args: Args<'a>) -> Result<Val<'a>, Val<'a>> {
+    Ok(match ocg_at(state, args.get(0)) {
+        Some(index) => ctx.string(&state.borrow().ocgs[index].name),
+        None => Val::undefined(),
+    })
+}
+
+fn ocg_state<'a>(_ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, args: Args<'a>) -> Result<Val<'a>, Val<'a>> {
+    Ok(Val::bool(ocg_at(state, args.get(0)).is_some_and(|i| state.borrow().ocgs[i].state)))
+}
+
+fn ocg_init_state<'a>(_ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, args: Args<'a>) -> Result<Val<'a>, Val<'a>> {
+    Ok(Val::bool(ocg_at(state, args.get(0)).is_some_and(|i| state.borrow().ocgs[i].init_state)))
+}
+
+fn ocg_locked<'a>(_ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, args: Args<'a>) -> Result<Val<'a>, Val<'a>> {
+    Ok(Val::bool(ocg_at(state, args.get(0)).is_some_and(|i| state.borrow().ocgs[i].locked)))
+}
+
+/// `ocg.state = v`: the layer turns on or off, as a `SetOCGState` effect the host applies. The
+/// target is the group's id (a `Document::apply_ocg_state_changes` resolves it), else its name.
+fn ocg_set_state<'a>(_ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, args: Args<'a>) -> Result<Val<'a>, Val<'a>> {
+    let Some(index) = ocg_at(state, args.get(0)) else { return Ok(Val::bool(false)) };
+    let on = args.get(1).as_bool().unwrap_or(false);
+    let (id, name) = {
+        let st = state.borrow();
+        (st.ocgs[index].id.clone(), st.ocgs[index].name.clone())
+    };
+    let target = if id.is_empty() { name } else { id };
+    let change = if on { OcgStateChange::On(vec![target]) } else { OcgStateChange::Off(vec![target]) };
+    let mut st = state.borrow_mut();
+    st.ocgs[index].state = on;
+    st.effects.push(ActionEffect::SetOcgState { changes: vec![change], preserve_rb: true });
+    Ok(Val::bool(true))
+}
 fn goto<'a>(
     ctx: &mut HostCtx<'a>,
     state: &Rc<RefCell<HostState>>,
@@ -1161,6 +1213,24 @@ pub(crate) fn run(
     Some(Ran { rc, value })
 }
 
+/// Run a link's or widget's JavaScript source with the document as `this` and a Mouse Up event of
+/// type Link, as a viewer reports it. The source is prepared like a document's own script.
+pub(crate) fn run_source(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<HostState>>, source: &str) -> Result<(), String> {
+    let prepared = crate::compat::prepare_script(source);
+    let event = make_event(ctx, state, &Spec::new("Mouse Up", Target::Doc))?;
+    let kind = ctx.string("Link");
+    ctx.set(event, "type", kind).map_err(|_| "the event's type could not be set".to_string())?;
+    let Some(doc) = doc_value(ctx, state) else {
+        return Err("the document object is not available".into());
+    };
+    // The module returns its handler (this engine's modules return a value rather than export
+    // one); the handler is called with the event just made, as a document's own handler is, so
+    // `event.type` and `event.name` reach it whatever global `event` holds.
+    let code = format!("function __link(event) {{\n{prepared}\n}}\nreturn __link;");
+    let function = ctx.eval_module(&code, "link-script").map_err(|thrown| ctx.format_val(thrown))?;
+    ctx.call(function, doc, &[event]).map_err(|thrown| ctx.format_val(thrown))?;
+    Ok(())
+}
 pub(crate) fn field_key(id: u32, trigger: Trigger) -> Key {
     (4, id, trigger.key())
 }
@@ -1433,4 +1503,11 @@ pub(crate) fn widget_event(
         key,
         &Spec::new(name, Target::Field(field_name)).value(value),
     );
+    // A mouse, focus or blur script that wrote a field is calculated and formatted like any
+    // other: the widget event's outcome is one `Op::UpdateForm` with clean appearances.
+    let touched = state.borrow().shadow.touched.iter().any(|t| *t);
+    if touched {
+        calculate(ctx, state);
+        format_touched(ctx, state);
+    }
 }

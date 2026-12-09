@@ -398,6 +398,10 @@ impl Backend for HayroBackend {
         outline::links(&self.pdf, page, self.page_refs.get().cloned(), &self.current_visibility())
     }
 
+    fn widget_actions(&self, page: usize, annot_obj: u32) -> Vec<crate::outline::LinkTarget> {
+        outline::widget_actions(&self.pdf, page, annot_obj, self.page_refs.get().cloned(), &self.current_visibility())
+    }
+
     fn page_presentation(&self, page: usize) -> crate::transition::PagePresentation {
         use crate::transition::{PageTransition, TransitionDimension, TransitionDirection, TransitionMotion, TransitionStyle};
         use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};

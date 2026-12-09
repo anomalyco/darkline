@@ -1476,8 +1476,9 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
                             }
                         }
                     }
-                    // Media targets reach the apps through reader_page_media, not this struct.
-                    reader_core::LinkTarget::Media(_) => return None,
+                    // Media targets reach the apps through reader_page_media, not this struct;
+                    // a link's script runs in the app's own session.
+                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::JavaScript(_) => return None,
                 }
                 Some(link)
             })

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use psychoscript::{CompiledModule, DiagnosticKind, LiveSession, ProgramOptions, Root};
-use reader_ops::action::{ActionEffect, ActionHost, HostPrompt, PromptAnswer};
+use reader_ops::action::{ActionEffect, ActionHost, HostPrompt, OcgViewState, PromptAnswer};
 use reader_ops::edit::EditDoc;
 use reader_ops::edit::Op;
 use reader_ops::edit::forms::{self, Kind, Value};
@@ -119,6 +119,10 @@ pub(crate) struct HostState {
     pub info: std::collections::HashMap<&'static str, String>,
     pub pages: usize,
     pub page: usize,
+    /// The document's optional content groups, as `this.getOCGs()` sees them.
+    pub ocgs: Vec<OcgViewState>,
+    /// Whether `ocgs` was read from the document (a host with no viewer) or a host's live view.
+    pub ocgs_loaded: bool,
     pub page_size: [f64; 2],
     pub file_size: u64,
     pub goto_name: Option<String>,
@@ -175,6 +179,8 @@ impl JsSession {
                 info: std::collections::HashMap::new(),
                 pages: doc.page_count(),
                 page: 0,
+                ocgs: Vec::new(),
+                ocgs_loaded: false,
                 page_size: [612.0, 792.0],
                 file_size: 0,
                 goto_name: None,
@@ -237,6 +243,10 @@ impl JsSession {
         answers: &PromptAnswers,
     ) -> JsOutcome {
         self.run(doc, host, answers, move |rt| {
+            {
+                let mut st = rt.state.borrow_mut();
+                st.page = page.min(st.pages.saturating_sub(1));
+            }
             dispatch::page_open(rt.ctx, rt.state, page);
             Ok(())
         })
@@ -255,6 +265,35 @@ impl JsSession {
         })
     }
 
+
+    /// A link's or widget's JavaScript action (`/S /JavaScript`): its source runs with the
+    /// document as `this` and a Mouse Up event of type Link, then the /CO cascade formats what
+    /// it wrote.
+    pub fn run_script(
+        &mut self,
+        doc: &EditDoc,
+        source: &str,
+        host: &mut dyn ActionHost,
+        answers: &PromptAnswers,
+    ) -> JsOutcome {
+        if source.trim().is_empty() {
+            return JsOutcome {
+                complete: true,
+                converged: true,
+                ..JsOutcome::default()
+            };
+        }
+        let source = source.to_string();
+        self.run(doc, host, answers, move |rt| {
+            dispatch::run_source(rt.ctx, rt.state, &source)?;
+            let touched = rt.state.borrow().shadow.touched.iter().any(|t| *t);
+            if touched {
+                dispatch::calculate(rt.ctx, rt.state);
+                dispatch::format_touched(rt.ctx, rt.state);
+            }
+            Ok(())
+        })
+    }
     pub fn will_save(
         &mut self,
         doc: &EditDoc,
@@ -527,8 +566,12 @@ impl JsSession {
                 st.shadow.fields[index].kind.clone()
             };
             commit_value(rt, index, &kind, &value);
+            if matches!(kind, Kind::Check | Kind::Radio) {
+                run_button_action(rt, index, &name, value.clone());
+            }
             dispatch::calculate(rt.ctx, rt.state);
             dispatch::format_fields(rt.ctx, rt.state, &[index]);
+            dispatch::format_touched(rt.ctx, rt.state);
             let len = value.chars().count();
             rt.state.borrow_mut().commit = Some((true, value, len, len));
             Ok(())
@@ -573,7 +616,7 @@ impl JsSession {
                 _ => on_states.first().cloned(),
             };
             let text = target.clone().unwrap_or_else(|| "Off".to_string());
-            let mut spec = Spec::new("Validate", Target::Field(name)).value(text.clone());
+            let mut spec = Spec::new("Validate", Target::Field(name.clone())).value(text.clone());
             spec.key_down = true;
             if let Some(ran) = dispatch::run(rt.ctx, rt.state, dispatch::field_key(id, Trigger::Validate), &spec)
                 && !ran.rc
@@ -581,9 +624,10 @@ impl JsSession {
                 return Ok(());
             }
             rt.state.borrow_mut().shadow.set_value(index, Value::On(target));
+            run_button_action(rt, index, &name, text.clone());
             dispatch::calculate(rt.ctx, rt.state);
             dispatch::format_fields(rt.ctx, rt.state, &[index]);
-            let _ = text;
+            dispatch::format_touched(rt.ctx, rt.state);
             Ok(())
         })
     }
@@ -850,7 +894,28 @@ impl JsSession {
             st.readonly = forms::certification(doc) == Some(1);
             st.commit = None;
         }
-
+        // The host's live view: the page on screen, the page count now, and its layers. A headless
+        // host reports no pages and no groups: a script-set page stays, and the document's own
+        // OCGs are read once below.
+        let view = host.doc_view();
+        {
+            let mut st = self.state.borrow_mut();
+            st.pages = doc.page_count();
+            if view.num_pages > 0 {
+                st.pages = view.num_pages;
+            }
+            st.page = st.page.min(st.pages.saturating_sub(1));
+            if view.num_pages > 0 {
+                st.page = view.page.min(st.pages.saturating_sub(1));
+            }
+            if !view.ocgs.is_empty() {
+                st.ocgs = view.ocgs.clone();
+                st.ocgs_loaded = true;
+            } else if !st.ocgs_loaded {
+                st.ocgs = ocgs_from_doc(doc);
+                st.ocgs_loaded = true;
+            }
+        }
         let mut answers_now = answers.0.clone();
         let snapshot = match self.paused_shadow.take() {
             Some(snapshot) => snapshot,
@@ -990,6 +1055,13 @@ impl JsSession {
             self.state.borrow_mut().shadow.resync(doc);
             self.synced = mark;
         }
+        // Pages can be inserted or deleted: `this.numPages` is the count now, and the current
+        // page stays inside it.
+        let mut st = self.state.borrow_mut();
+        st.pages = doc.page_count();
+        if st.pages > 0 {
+            st.page = st.page.min(st.pages - 1);
+        }
     }
 
     fn ensure_live(&mut self, doc: &EditDoc) -> Result<(), String> {
@@ -1097,6 +1169,47 @@ fn merge(text: &str, change: &str, sel_start: usize, sel_end: usize) -> String {
     out
 }
 
+/// Run a button widget's `/A`, else its `/AA /U`, after its value changed: the script sees the
+/// new value (`this.getField("chk").value`, `isBoxChecked`). The caller calculates and formats
+/// afterwards, so fields the script wrote are committed with the toggle.
+fn run_button_action(rt: &mut Rt<'_, '_>, index: usize, name: &str, value: String) {
+    // The widget that set this value (a radio group's clicked button), else the field's first.
+    let (widget, id) = {
+        let st = rt.state.borrow();
+        match st.shadow.fields.get(index) {
+            Some(f) => {
+                let at = f.on_states.iter().position(|s| *s == value).unwrap_or(0);
+                (f.widgets.get(at).copied(), f.field.num)
+            }
+            None => (None, 0),
+        }
+    };
+    let Some(widget) = widget else { return };
+    let ran = dispatch::run(
+        rt.ctx,
+        rt.state,
+        dispatch::annotation_key(widget.num, Trigger::Action),
+        &Spec::new("Action", Target::Field(name.to_string())).value(value.clone()),
+    );
+    if ran.is_none() {
+        let ran = dispatch::run(
+            rt.ctx,
+            rt.state,
+            dispatch::annotation_key(widget.num, Trigger::MouseUp),
+            &Spec::new("Mouse Up", Target::Field(name.to_string())).value(value.clone()),
+        );
+        // A merged field and widget share the annotation id, but a split field's widget may
+        // carry the trigger on the field dictionary: fall back to it, as a push button does.
+        if ran.is_none() {
+            let _ = dispatch::run(
+                rt.ctx,
+                rt.state,
+                dispatch::field_key(id, Trigger::MouseUp),
+                &Spec::new("Mouse Up", Target::Field(name.to_string())).value(value),
+            );
+        }
+    }
+}
 fn commit_value(rt: &mut Rt<'_, '_>, index: usize, kind: &Kind, text: &str) {
     let value = match kind {
         Kind::Text { .. } => Value::Text(text.to_string()),
@@ -1167,6 +1280,61 @@ fn page_of(doc: &EditDoc, object: &reader_ops::pdf::Obj) -> Option<usize> {
     (0..doc.page_count()).find(|&i| doc.page(i).ok() == Some(reference))
 }
 
+/// The document's optional content groups from its `/OCProperties` (a host with no viewer's live
+/// layers): `/BaseState` decides the default, `/ON` and `/OFF` the exceptions, `/Locked` what an
+/// action alone may toggle.
+fn ocgs_from_doc(doc: &EditDoc) -> Vec<OcgViewState> {
+    use reader_ops::pdf::Obj;
+    let Some(cat) = doc.catalog() else { return Vec::new() };
+    let Some(ocp) = cat.get(b"OCProperties").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else {
+        return Vec::new();
+    };
+    let Some(Obj::Array(list)) = ocp.get(b"OCGs").map(|o| doc.resolve(o)) else { return Vec::new() };
+    let d = ocp.get(b"D").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned());
+    let base_on = d
+        .as_ref()
+        .and_then(|d| d.get(b"BaseState"))
+        .and_then(|o| doc.resolve(o).as_name().map(|n| n == b"ON"))
+        .unwrap_or(true);
+    let refs = |key: &[u8]| -> Vec<reader_ops::pdf::Ref> {
+        let Some(d) = &d else { return Vec::new() };
+        match d.get(key).map(|o| doc.resolve(o)) {
+            Some(Obj::Array(a)) => a.iter().filter_map(|x| x.as_ref()).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let (on, off, locked) = (refs(b"ON"), refs(b"OFF"), refs(b"Locked"));
+    let mut out = Vec::new();
+    for item in list {
+        let Obj::Dict(ocg) = doc.resolve(&item) else { continue };
+        let id = match item {
+            Obj::Ref(r) => format!("{} {}", r.num, r.gn),
+            _ => String::new(),
+        };
+        let name = ocg
+            .get(b"Name")
+            .map(|o| match doc.resolve(o) {
+                Obj::Str(s) => reader_core::decode_text_raw(&s),
+                Obj::Name(n) => String::from_utf8_lossy(&n).into_owned(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let r = item.as_ref();
+        let state = if base_on {
+            !r.is_some_and(|r| off.contains(&r))
+        } else {
+            r.is_some_and(|r| on.contains(&r))
+        };
+        out.push(OcgViewState {
+            id,
+            name,
+            state,
+            init_state: state,
+            locked: r.is_some_and(|r| locked.contains(&r)),
+        });
+    }
+    out
+}
 fn host_info(doc: &EditDoc) -> HostInfo {
     let mut info = std::collections::HashMap::new();
     for key in [

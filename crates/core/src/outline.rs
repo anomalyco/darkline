@@ -20,7 +20,7 @@ pub struct OutlineItem {
 }
 
 /// A link on a page: a place in the document, a URI, another file, a named action, a media
-/// target or a 3D view. JavaScript and Launch actions aren't read.
+/// target, a 3D view or a JavaScript action. Launch actions aren't read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageLink {
     /// The clickable area, `[x0, y0, x1, y1]` in page space.
@@ -104,6 +104,8 @@ pub enum LinkTarget {
     Media(Box<crate::media::MediaAction>),
     /// A `SetOCGState` action: layers turned on, off or over, in order.
     SetOcgState(crate::layers::SetOcgStateAction),
+    /// A `JavaScript` action's source, to run in the document's script session.
+    JavaScript(String),
     /// A `GoTo3DView` action: the 3D annotation it drives (its page and place in `/Annots` when
     /// the target resolves) and the view it selects. Never executed by the core; a viewer applies
     /// [`reader_3d::Viewer3D::goto_3d_view`] with `view`.

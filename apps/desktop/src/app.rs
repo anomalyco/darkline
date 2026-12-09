@@ -991,6 +991,9 @@ impl App {
                 crate::media::hidden(&mut self.media, doc);
             }
             self.active = i;
+            // The pointer is over no widget of the tab now showing: whatever the old one had
+            // hovered gets no Mouse Exit for a page it isn't on.
+            self.edit.fm.hover = None;
             crate::default_app::acted(self);
             if was {
                 crate::split::left(self);

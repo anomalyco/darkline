@@ -153,16 +153,17 @@ struct Host {
     automatic: Option<PromptAnswer>,
     seen: Vec<(u32, HostPrompt)>,
     effects: Vec<ActionEffect>,
+    /// The window a test pretends is showing (None: a one-page document at page 0).
+    view: Option<DocViewState>,
 }
 
 impl ActionHost for Host {
     fn doc_view(&self) -> DocViewState {
-        DocViewState {
-            page: 0,
-            num_pages: 1,
+        self.view.clone().unwrap_or(DocViewState {
             zoom: 1.0,
             title: "invoice.pdf".into(),
-        }
+            ..DocViewState::default()
+        })
     }
 
     fn resolve_prompt(&mut self, id: u32, prompt: &HostPrompt) -> Option<PromptAnswer> {
@@ -764,4 +765,174 @@ fn a_keystroke_merges_and_rejects() {
     let rejected = session.keystroke(&doc, "qty", "12", "x", 2, 2, &mut host, &answers());
     assert!(!rejected.accepted);
     assert_eq!(rejected.text, "12");
+}
+
+// ---------- the gaps this change closes ----------
+
+/// `buttonSetCaption(caption)` and `buttonSetCaption(caption, 0)` set the new caption; neither
+/// writes `"undefined"` for a missing argument.
+#[test]
+fn a_button_caption_takes_its_text_first() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Btn /T (go) /Ff 65536 /Type /Annot /Subtype /Widget /Rect [20 240 100 258] /P 3 0 R /MK << /CA (Go) >> >>"#.to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+    ];
+    let mut doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let outcome = session.run_script(&doc, r#"this.getField("go").buttonSetCaption("Changed 1");"#, &mut host, &answers());
+    assert!(outcome.complete, "{:?}", outcome.diagnostics);
+    let Op::UpdateForm { changes, .. } = outcome.op.expect("the caption changed") else { panic!() };
+    assert_eq!(changes.iter().find(|c| c.caption.is_some()).and_then(|c| c.caption.clone()), Some("Changed 1".into()));
+    doc.apply(Op::UpdateForm { changes, clear_need_appearances: false }).unwrap();
+
+    let outcome = session.run_script(&doc, r#"this.getField("go").buttonSetCaption("Changed 2", 0);"#, &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = outcome.op.expect("the caption changed") else { panic!() };
+    assert_eq!(changes.iter().find(|c| c.caption.is_some()).and_then(|c| c.caption.clone()), Some("Changed 2".into()));
+}
+
+/// `this.numPages` is the count now: deleting a page lowers it and inserting one raises it.
+#[test]
+fn num_pages_follows_pages_added_and_removed() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [7 0 R] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+    ];
+    let mut doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let read = |session: &mut JsSession, doc: &EditDoc, host: &mut Host| {
+        let o = session.run_script(doc, r#"this.getField("out").value = String(this.numPages);"#, host, &answers());
+        let Op::UpdateForm { changes, .. } = o.op.expect("a value") else { panic!() };
+        match &changes[0].value {
+            Some(Value::Text(t)) => t.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(read(&mut session, &doc, &mut host), "3");
+    doc.apply(Op::SetPages { picks: vec![reader_ops::edit::Pick { source: 0, page: 0, rotate: 0 }], options: Default::default() }).unwrap();
+    assert_eq!(read(&mut session, &doc, &mut host), "1");
+    doc.apply(Op::InsertBlank { at: 1, count: 1, size: [200.0, 300.0] }).unwrap();
+    assert_eq!(read(&mut session, &doc, &mut host), "2");
+}
+
+/// `this.pageNum` is the page the host shows, and script-set pages stay when the host has none.
+#[test]
+fn page_num_reads_the_hosts_page() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Annots [6 0 R] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R >>"#.to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host { view: Some(DocViewState { page: 2, num_pages: 3, zoom: 1.0, title: "p.pdf".into(), ..Default::default() }), ..Host::default() };
+    let o = session.run_script(&doc, r#"this.getField("out").value = String(this.pageNum);"#, &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = o.op.expect("a value") else { panic!() };
+    assert_eq!(changes[0].value, Some(Value::Text("2".into())));
+
+    // A host with no pages (`DocViewState::default()`) keeps the page a script set.
+    session.run_script(&doc, "this.pageNum = 1;", &mut host, &answers());
+    host.view = None;
+    let o = session.run_script(&doc, r#"this.getField("out").value = String(this.pageNum);"#, &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = o.op.expect("a value") else { panic!() };
+    assert_eq!(changes[0].value, Some(Value::Text("1".into())));
+}
+
+/// A check box's `/AA /U` and `/A` scripts run after the value toggles: they see the new value and
+/// their writes are calculated and committed in the same outcome.
+#[test]
+fn a_check_boxes_scripts_see_the_new_value() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!(
+            r#"<< /FT /Btn /T (chkU) /V /Off /Type /Annot /Subtype /Widget /Rect [20 240 40 260] /P 3 0 R /AP << /N << /Off 8 0 R /Yes 8 0 R >> >> /AA << /U {} >> >>"#,
+            action(r#"this.getField("out").value = "U:" + this.getField("chkU").value + ":" + this.getField("chkU").isBoxChecked(0);"#)
+        ),
+        format!(
+            r#"<< /FT /Btn /T (chkA) /V /Off /Type /Annot /Subtype /Widget /Rect [60 240 80 260] /P 3 0 R /AP << /N << /Off 8 0 R /Yes 8 0 R >> >> /A {} >>"#,
+            action(r#"this.getField("out").value = "A:" + this.getField("chkA").value + ":" + this.getField("chkA").isBoxChecked(0);"#)
+        ),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ];
+    let mut doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let first = session.toggle_button(&doc, "chkU", &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = first.op.expect("the toggle ran") else { panic!() };
+    let out = changes.iter().find(|c| c.field.num == 7).and_then(|c| c.value.clone());
+    assert_eq!(out, Some(Value::Text("U:Yes:true".into())), "{changes:?}");
+    doc.apply(Op::UpdateForm { changes, clear_need_appearances: false }).unwrap();
+
+    let second = session.toggle_button(&doc, "chkA", &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = second.op.expect("the toggle ran") else { panic!() };
+    let out = changes.iter().find(|c| c.field.num == 7).and_then(|c| c.value.clone());
+    assert_eq!(out, Some(Value::Text("A:Yes:true".into())), "{changes:?}");
+}
+
+/// `this.getOCGs()` gives proxies with a name, the live state, the default, the lock, and a state
+/// setter that asks the host for a `SetOCGState`.
+#[test]
+fn ocgs_read_and_write_their_state() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /ON [6 0 R] >> >> /AcroForm << /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+        r#"<< /Type /OCG /Name (Layer A) >>"#.to_string(),
+        r#"null"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let o = session.run_script(
+        &doc,
+        r#"var g = this.getOCGs(); this.getField("out").value = g.length + ":" + g[0].name + ":" + g[0].state + ":" + g[0].initState + ":" + g[0].locked; g[0].state = false;"#,
+        &mut host,
+        &answers(),
+    );
+    let Op::UpdateForm { changes, .. } = o.op.expect("a value") else { panic!() };
+    assert_eq!(changes[0].value, Some(Value::Text("1:Layer A:true:true:false".into())));
+    assert!(
+        o.effects.iter().any(|e| matches!(e, ActionEffect::SetOcgState { changes, preserve_rb: true }
+            if matches!(&changes[..], [reader_core::action::OcgStateChange::Off(ids)] if ids.as_slice() == ["6 0"]))),
+        "{:?}",
+        o.effects
+    );
+}
+
+/// A link's `/JS` source runs with the document as `this` and its writes committed.
+#[test]
+fn a_links_script_runs_on_the_document() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let o = session.run_script(&doc, r#"this.getField("out").value = event.type + ":" + event.name;"#, &mut host, &answers());
+    let Op::UpdateForm { changes, .. } = o.op.expect("a value") else { panic!() };
+    assert_eq!(changes[0].value, Some(Value::Text("Link:Mouse Up".into())));
 }

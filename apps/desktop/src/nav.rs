@@ -276,6 +276,8 @@ pub fn hover(s: &mut App, p: PointerEvent, tx: &mut Tx) {
     // video or sound under it shows its play disc.
     let moved = !p.pressing && crate::edit::markup::hover(s, p.x, p.y);
     let moved = (!p.pressing && crate::media::hover(s, p.x, p.y)) || moved;
+    // A form widget's mouse-enter and mouse-exit scripts (/AA /E, /AA /X).
+    let moved = (!p.pressing && crate::edit::forms::hover(s, p.x, p.y)) || moved;
     // An armed markup tool and Crop take the pointer for themselves: no link under it.
     let markup = crate::edit::markup::busy(s) || s.edit.cr.on;
     let Some(tab) = s.tab_mut() else { return };
@@ -371,12 +373,18 @@ pub fn follow(s: &mut App, tx: &mut Tx, x: f32, y: f32) -> bool {
     follow_link(s, tx, page, &link)
 }
 
-/// Follow a link whose annotation is on `page`: its action first, then each target its `/Next`
-/// chains to, in order (a layer change that then goes to a page, or a jump that then changes the
-/// layers). A remote link's file takes the window over, so the chain stops there.
 pub fn follow_link(s: &mut App, tx: &mut Tx, page: usize, link: &PageLink) -> bool {
+    let targets: Vec<LinkTarget> = std::iter::once(&link.target).chain(link.next.iter()).cloned().collect();
+    follow_targets(s, tx, page, &targets)
+}
+
+/// Follow each target in order, from a link or a push button whose annotation is on `page`: its
+/// action first, then each target its `/Next` chains to (a layer change that then goes to a page,
+/// or a jump that then changes the layers). A remote link's file takes the window over, so the
+/// chain stops there.
+pub fn follow_targets(s: &mut App, tx: &mut Tx, page: usize, targets: &[LinkTarget]) -> bool {
     let mut handled = false;
-    for target in std::iter::once(&link.target).chain(link.next.iter()) {
+    for target in targets {
         let remote = matches!(target, LinkTarget::GoToR { .. });
         let did = follow_target(s, tx, page, target);
         handled |= did;
@@ -446,6 +454,8 @@ fn follow_target(s: &mut App, tx: &mut Tx, page: usize, target: &LinkTarget) -> 
         LinkTarget::Named(action) => follow_named(s, tx, action),
         // Another document: classified first, then opened here or in its new tab.
         LinkTarget::GoToR { file, dest, new_window } => goto_remote(s, tx, file, dest, *new_window),
+        // A link's own script: run in the document's session under the scripts setting.
+        LinkTarget::JavaScript(source) => crate::js::run_script(s, source),
     }
 }
 

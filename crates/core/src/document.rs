@@ -345,6 +345,13 @@ impl Document {
         self.inner.backend.links(page)
     }
 
+    /// The actions of the form widget whose annotation object is `annot_obj` on `page`: its
+    /// `/A`, else its `/AA /U`, with each `/Next` target. A push button with no script still
+    /// acts through these.
+    pub fn widget_actions(&self, page: usize, annot_obj: u32) -> Vec<crate::outline::LinkTarget> {
+        self.inner.backend.widget_actions(page, annot_obj)
+    }
+
     /// Whether the document has optional content (layers) at all.
     pub fn has_ocgs(&self) -> bool {
         self.inner.backend.has_ocgs()

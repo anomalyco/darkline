@@ -8,7 +8,8 @@
 //   __pdf_check, __pdf_is_checked, __pdf_default_checked, __pdf_doc_get/__pdf_doc_set,
 //   __pdf_info, __pdf_alert, __pdf_response, __pdf_beep, __pdf_launch, __pdf_menu,
 //   __pdf_focus, __pdf_calculate_now, __pdf_reset, __pdf_print, __pdf_submit, __pdf_goto,
-//   __pdf_now, __pdf_random, __pdf_publish_event.
+//   __pdf_now, __pdf_random, __pdf_publish_event, __pdf_ocg_count, __pdf_ocg_name,
+//   __pdf_ocg_state, __pdf_ocg_init_state, __pdf_ocg_locked, __pdf_ocg_set_state.
 
 // Read/write codes shared with shadow.rs. Keep the two lists in step.
 const K_VALUE = 0;
@@ -364,8 +365,10 @@ class Field {
     return index === undefined || index === 0 ? read(this, K_CAPTION) : "";
   }
 
-  buttonSetCaption(index, caption) {
-    must(write(this, K_CAPTION, String(caption)), "This document is certified read-only; its fields cannot change.");
+  buttonSetCaption(caption, index) {
+    if (index === undefined || index === 0) {
+      must(write(this, K_CAPTION, caption === undefined || caption === null ? "" : String(caption)), "This document is certified read-only; its fields cannot change.");
+    }
   }
 
   setFocus() {
@@ -403,6 +406,33 @@ class Field {
 
   getLock() {
     return null;
+  }
+}
+
+class OCG {
+  constructor(index, name) {
+    this._i = index;
+    this._name = name;
+  }
+
+  get name() {
+    return this._name;
+  }
+
+  get state() {
+    return __pdf_ocg_state(this._i);
+  }
+
+  set state(value) {
+    __pdf_ocg_set_state(this._i, !!value);
+  }
+
+  get initState() {
+    return __pdf_ocg_init_state(this._i);
+  }
+
+  get locked() {
+    return __pdf_ocg_locked(this._i);
   }
 }
 
@@ -597,6 +627,14 @@ class Doc {
 
   getPageBox() {
     return [0, 0, __pdf_doc_get(5) || 0, __pdf_doc_get(6) || 0];
+  }
+
+  getOCGs(nPage) {
+    const n = __pdf_ocg_count();
+    if (n === 0) return null;
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(new OCG(i, __pdf_ocg_name(i)));
+    return out;
   }
 
   getPageRotation() {

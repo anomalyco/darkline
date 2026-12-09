@@ -256,12 +256,40 @@ fn value_of(d: &EditDoc, kind: &Kind, o: Option<Obj>) -> Value {
     }
 }
 
-/// A field's `/AA` triggers, inherited, as their names and action chains.
-fn actions_of(d: &EditDoc, r: Ref) -> Vec<(String, ActionChain)> {
-    let Some(Obj::Dict(aa)) = inherited(d, r, b"AA") else { return Vec::new() };
-    aa.iter()
-        .filter_map(|(k, v)| crate::action::action_chain(d, v).map(|chain| (String::from_utf8_lossy(k).into_owned(), chain)))
-        .collect()
+/// A field's own and its child widgets' actions, as their `/AA` keys (and `/A` as `A`) and
+/// chains. Real forms often put `/A` and `/AA` on the widget annotation, not the field: a split
+/// field's widget carries the mouse, focus and push-button actions the field itself lacks.
+fn actions_of(d: &EditDoc, r: Ref, widgets: &[Ref]) -> Vec<(String, ActionChain)> {
+    let mut out: Vec<(String, ActionChain)> = Vec::new();
+    let mut add = |key: String, object: &Obj| {
+        let Some(chain) = crate::action::action_chain(d, object) else { return };
+        if !out.iter().any(|(k, c)| *k == key && *c == chain) {
+            out.push((key, chain));
+        }
+    };
+    // The field's own `/A`, and its `/AA` (inherited, as a field's triggers are).
+    if let Some(dict) = d.get_dict(r)
+        && let Some(action) = dict.get(b"A")
+    {
+        add("A".into(), action);
+    }
+    if let Some(Obj::Dict(aa)) = inherited(d, r, b"AA") {
+        for (k, v) in aa.iter() {
+            add(String::from_utf8_lossy(k).into_owned(), v);
+        }
+    }
+    // Each widget's own `/A` and `/AA`, including a terminal widget that is the field itself.
+    for &widget in widgets {
+        let Some(wd) = d.get_dict(widget) else { continue };
+        if let Some(action) = wd.get(b"A") {
+            add("A".into(), action);
+        }
+        let Some(Obj::Dict(aa)) = d.dget(&wd, b"AA") else { continue };
+        for (k, v) in aa.iter() {
+            add(String::from_utf8_lossy(k).into_owned(), v);
+        }
+    }
+    out
 }
 
 /// Where a widget is: its page from the page's `/Annots` list, and each page object's index for
@@ -404,6 +432,7 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
             }
         }
     }
+    let action_widgets: Vec<Ref> = widgets.iter().map(|w| w.annot).collect();
     out.push(FormField {
         field: r,
         name: inh.name,
@@ -419,7 +448,7 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
         align: inherited(d, r, b"Q").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64,
         selected,
         top_index: inherited(d, r, b"TI").and_then(|m| m.as_f64()).filter(|i| *i >= 0.0).map(|i| i as usize),
-        actions: actions_of(d, r),
+        actions: actions_of(d, r, &action_widgets),
         widgets,
     });
 }

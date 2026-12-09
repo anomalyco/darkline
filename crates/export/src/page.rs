@@ -684,7 +684,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 LinkTarget::Uri(u) => Link::Uri(u),
                 LinkTarget::Page { page, top } => Link::Page(page, top),
                 // Another file, a viewer command, a media target or a 3D view: nothing to link to in an export.
-                LinkTarget::Media(_) | LinkTarget::View3D { .. } | LinkTarget::GoToR { .. } | LinkTarget::Named(_) | LinkTarget::SetOcgState(_) => return None,
+                LinkTarget::Media(_) | LinkTarget::View3D { .. } | LinkTarget::GoToR { .. } | LinkTarget::Named(_) | LinkTarget::SetOcgState(_) | LinkTarget::JavaScript(_) => return None,
             };
             Some((r, link))
         })

@@ -486,7 +486,7 @@ fn fixture(seed: u64) -> (Vec<u8>, BootModel) {
     put("colour", r, &mut field_refs, &mut named);
 
     let r = {
-        let script = "app.alert(\"Working\", \"Form\", 3); app.response(\"Continue?\", \"Form\", \"yes\", false); this.getField(\"note\").value = \"Hi\" + this.getField(\"person.first\").value; this.getField(\"qty\").display = display.hidden; this.getField(\"price\").readonly = true; this.getField(\"note\").textColor = color.red; this.getField(\"size\").value = \"M\"; this.getField(\"go\").buttonSetCaption(0, \"Done\");";
+        let script = "app.alert(\"Working\", \"Form\", 3); app.response(\"Continue?\", \"Form\", \"yes\", false); this.getField(\"note\").value = \"Hi\" + this.getField(\"person.first\").value; this.getField(\"qty\").display = display.hidden; this.getField(\"price\").readonly = true; this.getField(\"note\").textColor = color.red; this.getField(\"size\").value = \"M\"; this.getField(\"go\").buttonSetCaption(\"Done\", 0);";
         let r = pdf.add_str(format!(
             "<< /FT /Btn /T (go) /Ff 65536 /Type /Annot /Subtype /Widget /Rect [20 240 100 258] /P 3 0 R /F 4 /DA ({da} Tf 0 g) /MK << /CA (Go) >> /AA << /U {} >> >>",
             action(script)
@@ -1138,7 +1138,7 @@ impl AutoHost {
 
 impl ActionHost for AutoHost {
     fn doc_view(&self) -> DocViewState {
-        DocViewState { page: 0, num_pages: 2, zoom: 1.0, title: "form.pdf".into() }
+        DocViewState { page: 0, num_pages: 2, zoom: 1.0, title: "form.pdf".into(), ..DocViewState::default() }
     }
 
     fn resolve_prompt(&mut self, _id: u32, _prompt: &HostPrompt) -> Option<PromptAnswer> {

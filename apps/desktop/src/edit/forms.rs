@@ -12,6 +12,7 @@
 //! Esc goes back (DESIGN.md: errors). Hidden fields and those not shown take no clicks or keys.
 
 use crate::app::App;
+use reader_core::LinkTarget;
 use reader_ops::edit::forms::{self, FormField, Kind, Value};
 use reader_ops::edit::Op;
 use rune::{Color, Cursor, El, TextEdit, Tx, el, text_input};
@@ -32,6 +33,8 @@ pub struct State {
     pub choosing: bool,
     /// The tab whose certification was read, and its level (`forms::certification`).
     certified: Option<(u64, Option<u8>)>,
+    /// The widget the pointer is over (tab id, field, widget), for its `/AA /E` and `/AA /X`.
+    pub hover: Option<(u64, usize, usize)>,
 }
 
 /// While a field of a certified document is being filled: that filling may invalidate the
@@ -119,12 +122,19 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     // Fields sit on paper: the light theme's text.
     let paper = crate::chrome::kit(false);
     for (fi, f) in tab.edit.fields.iter().enumerate() {
-        let button = buttons && f.kind == Kind::PushButton && !f.read_only;
-        if !fillable(f) && !button {
+        if !fillable(f) && f.kind != Kind::PushButton {
             continue;
         }
         for (wi, w) in f.widgets.iter().enumerate() {
             if w.page != Some(i) || w.read_only || !w.is_visible() {
+                continue;
+            }
+            // A push button takes a click while its scripts run, or when it carries an action of
+            // its own (a layer switch, a sound, a page) — even in a document with no scripts.
+            // The field's actions include its widgets' `/A` and `/AA`, split fields included.
+            let button = f.kind == Kind::PushButton && !f.read_only && (buttons || !f.actions.is_empty());
+            // A push button that takes no click is drawn by the page alone, not washed as a field.
+            if f.kind == Kind::PushButton && !button {
                 continue;
             }
             let r = w.rect;
@@ -132,7 +142,16 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             let label = f.label.clone().unwrap_or_else(|| f.name.clone());
             if button {
                 // A push button draws itself: it only takes the click, for its scripts.
-                e = e.child(el().key(format!("form-{fi}-{wi}")).role("button").label(label).absolute(x, y).size(ww, hh).cursor(Cursor::Pointer).on_press(move |s: &mut App| crate::js::clicked(s, fi)));
+                e = e.child(
+                    el()
+                        .key(format!("form-{fi}-{wi}"))
+                        .role("button")
+                        .label(label)
+                        .absolute(x, y)
+                        .size(ww, hh)
+                        .cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut App, tx: &mut Tx| click_button(s, fi, wi, tx)),
+                );
                 continue;
             }
             if focus == Some((fi, wi)) && matches!(f.kind, Kind::Text { .. }) {
@@ -225,6 +244,62 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     e
 }
 
+/// The pointer over the pages: the widget under it, for its `/AA /E` and `/AA /X` scripts.
+/// Whether the hovered widget changed (or a script ran).
+pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
+    if super::markup::busy(s) || s.edit.cr.on {
+        return leave_hover(s);
+    }
+    let Some(tab) = s.tab() else { return leave_hover(s) };
+    let tab_id = tab.id;
+    let mut hit = None;
+    if !tab.view.layout.is_empty() {
+        let (page, pt) = tab.view.layout.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
+        let pt = [pt.x as f64, pt.y as f64];
+        for (fi, f) in tab.edit.fields.iter().enumerate() {
+            let button = f.kind == Kind::PushButton && !f.read_only;
+            if !fillable(f) && !button {
+                continue;
+            }
+            for (wi, w) in f.widgets.iter().enumerate() {
+                if w.page != Some(page) || w.read_only || !w.is_visible() {
+                    continue;
+                }
+                let r = w.rect;
+                if pt[0] >= r[0] && pt[0] <= r[2] && pt[1] >= r[1] && pt[1] <= r[3] {
+                    hit = Some((fi, wi, f.name.clone()));
+                }
+            }
+        }
+    }
+    let new = hit.map(|(fi, wi, _)| (tab_id, fi, wi));
+    if s.edit.fm.hover == new {
+        return false;
+    }
+    let old = std::mem::replace(&mut s.edit.fm.hover, new);
+    if let Some((_, ofi, _)) = old.filter(|h| h.0 == tab_id)
+        && let Some(name) = field(s, ofi).filter(|f| crate::js::handles(f, "X")).map(|f| f.name.clone())
+    {
+        crate::js::hovered(s, &name, false);
+    }
+    if let Some((_, fi, _)) = new
+        && let Some(name) = field(s, fi).filter(|f| crate::js::handles(f, "E")).map(|f| f.name.clone())
+    {
+        crate::js::hovered(s, &name, true);
+    }
+    true
+}
+
+/// The pointer left the page under a tool or the tab: the widget it was over gets its Mouse Exit.
+fn leave_hover(s: &mut App) -> bool {
+    let Some((id, fi, _)) = s.edit.fm.hover.take() else { return false };
+    if s.tab().is_some_and(|t| t.id == id)
+        && let Some(name) = field(s, fi).filter(|f| crate::js::handles(f, "X")).map(|f| f.name.clone())
+    {
+        crate::js::hovered(s, &name, false);
+    }
+    true
+}
 /// The focused combo or list box's options.
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !s.edit.fm.choosing {
@@ -255,12 +330,43 @@ fn press(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
         return;
     }
     let name = field(s, fi).map(|f| f.name.clone()).unwrap_or_default();
+    let toggle = field(s, fi).is_some_and(|f| matches!(f.kind, Kind::Check | Kind::Radio));
     crate::js::pressed(s, &name, true);
     focus(s, fi, wi, tx);
-    crate::js::pressed(s, &name, false);
+    // A check box or radio button lets its toggle run the widget's `/A` (else `/AA /U`) after the
+    // new value is in: a Mouse Up here would run it before the value changed, or twice.
+    if !toggle {
+        crate::js::pressed(s, &name, false);
+    }
     act(s);
 }
 
+/// A push button's click: its scripts (down, `/A` else `/AA /U`, up) when they run, then every
+/// non-script action the widget carries (a layer switch, a sound, a named command, a page or a
+/// file), through the same dispatcher a link uses. A script target is never run twice: the
+/// script session already ran it.
+fn click_button(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
+    let place = field(s, fi).and_then(|f| f.widgets.get(wi)).and_then(|w| w.page.map(|p| (p, w.annot.num)));
+    let active = crate::js::active(s);
+    if active {
+        crate::js::clicked(s, fi);
+    }
+    let Some((page, annot)) = place else { return };
+    let mut targets = s.tab().and_then(|t| t.doc.as_ref()).map_or_else(Vec::new, |d| d.widget_actions(page, annot));
+    if active {
+        // The `/A` (else `/AA /U`) script `js::clicked` just ran is the first target when it is
+        // one; a script later in a `/Next` chain was not run, and runs here.
+        if matches!(targets.first(), Some(LinkTarget::JavaScript(_))) {
+            targets.remove(0);
+        }
+    } else {
+        // No scripts run here: the scripts in the chain stay undone, the rest still act.
+        targets.retain(|t| !matches!(t, LinkTarget::JavaScript(_)));
+    }
+    if !targets.is_empty() {
+        crate::nav::follow_targets(s, tx, page, &targets);
+    }
+}
 /// Focus widget `wi` of field `fi`: a text field takes its value to type over.
 fn focus(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
     if !editable(s, fi, wi) {
@@ -520,4 +626,143 @@ fn reveal(s: &mut App, fi: usize, wi: usize) {
 /// act on it.
 pub fn on_widget(s: &App) -> bool {
     focused(s).and_then(|(fi, _)| field(s, fi)).is_some_and(|f| !matches!(f.kind, Kind::Text { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// A PDF from object bodies, numbered 1 on.
+    fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    fn action(code: &str) -> String {
+        format!("<< /S /JavaScript /JS ({}) >>", code.replace('(', "\\(").replace(')', "\\)"))
+    }
+
+    fn app_with(bytes: Vec<u8>) -> App {
+        let doc = reader_core::Document::from_bytes(bytes, None).expect("open");
+        let sizes = Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init();
+        app.viewport = [600.0, 400.0];
+        app.canvas = [600.0, 400.0];
+        app.scale = 1.0;
+        crate::config::set("scripts", Some(true));
+        let mut tab = crate::tab::Tab::new(1, PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+        tab.view.viewport = app.viewport;
+        tab.view.placed = true;
+        app.tabs = vec![tab];
+        app.active = 0;
+        let _ = crate::edit::editor_at(&mut app, 0);
+        if let Some(ed) = app.tabs[0].edit.editor.as_ref() {
+            app.tabs[0].edit.fields = forms::fields(&ed.doc);
+        }
+        app
+    }
+
+    fn value(app: &App, name: &str) -> Option<Value> {
+        let ed = app.tabs[0].edit.editor.as_ref()?;
+        forms::fields(&ed.doc).into_iter().find(|f| f.name == name).map(|f| f.value)
+    }
+
+    /// The pointer over a widget runs its `/AA /E`, and leaving it runs `/AA /X`, once each.
+    #[test]
+    fn mouse_enter_and_exit_run_the_widgets_scripts() {
+        let bytes = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 7 0 R] >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            b"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 150 120 170] /P 3 0 R >>".to_vec(),
+            // A split field: its widget (7) carries the mouse actions, not the field (6).
+            b"<< /FT /Tx /T (hov) /V () /Kids [7 0 R] >>".to_vec(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 200 120 220] /P 3 0 R /AA << /E {} /X {} >> >>",
+                action(r#"this.getField("out").value = "enter";"#),
+                action(r#"this.getField("out").value = "exit";"#),
+            )
+            .into_bytes(),
+        ]);
+        let mut app = app_with(bytes);
+        app.tabs[0].js.present = true;
+        assert!(app.tabs[0].edit.fields[1].actions.iter().any(|(k, _)| k == "E"), "the widget's /AA /E reaches the field");
+        assert!(app.tabs[0].edit.fields[1].actions.iter().any(|(k, _)| k == "X"), "the widget's /AA /X reaches the field");
+        // The widget's own box, at its centre in view space.
+        let r = app.tabs[0].edit.fields[1].widgets[0].rect;
+        let (cx, cy) = (((r[0] + r[2]) / 2.0) as f32, ((r[1] + r[3]) / 2.0) as f32);
+        let (left, top, zoom) = {
+            let l = &app.tabs[0].view.layout;
+            (l.lefts[0], l.tops[0], l.zoom)
+        };
+        let (x, y) = (left + cx * zoom, top + cy * zoom);
+        assert!(hover(&mut app, x, y), "the pointer entered the widget");
+        assert_eq!(value(&app, "out"), Some(Value::Text("enter".into())));
+        assert!(!hover(&mut app, x, y), "no change while it stays");
+        assert!(hover(&mut app, left + 300.0, top + 350.0), "the pointer left it");
+        assert_eq!(value(&app, "out"), Some(Value::Text("exit".into())));
+    }
+
+    /// A push button with no script still acts: its `/A` layer switch runs through the same
+    /// dispatcher a link uses.
+    #[test]
+    fn a_push_buttons_layer_action_runs_without_scripts() {
+        let bytes = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /ON [6 0 R] >> >> /AcroForm << /Fields [4 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [4 0 R] >>".to_vec(),
+            b"<< /FT /Btn /T (layers) /Ff 65536 /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R /MK << /CA (Layers) >> /A << /S /SetOCGState /State [/OFF 6 0 R] >> >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            b"<< /Type /OCG /Name (Layer A) >>".to_vec(),
+        ]);
+        let mut app = app_with(bytes);
+        let doc = app.tabs[0].doc.clone().unwrap();
+        let id = reader_core::layers::LayerId::new(6, 0);
+        assert!(!doc.layer_snapshot().unwrap().inactive.contains(&id));
+        assert!(!crate::js::active(&app), "the document has no scripts");
+        let mut tx = Tx::default();
+        click_button(&mut app, 0, 0, &mut tx);
+        assert!(doc.layer_snapshot().unwrap().inactive.contains(&id), "the layer turned off");
+    }
+
+    /// A link's script makes a document that had no scripts take one, and its write lands.
+    #[test]
+    fn a_links_script_turns_scripts_on() {
+        let bytes = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            b"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>".to_vec(),
+        ]);
+        let mut app = app_with(bytes);
+        assert!(!app.tabs[0].js.present);
+        let link = reader_core::PageLink {
+            rect: [20.0, 200.0, 120.0, 220.0],
+            target: LinkTarget::JavaScript(r#"this.getField("out").value = "ran";"#.into()),
+            next: Vec::new(),
+        };
+        let mut tx = Tx::default();
+        assert!(crate::nav::follow_link(&mut app, &mut tx, 0, &link));
+        assert!(app.tabs[0].js.present);
+        assert_eq!(value(&app, "out"), Some(Value::Text("ran".into())));
+    }
 }

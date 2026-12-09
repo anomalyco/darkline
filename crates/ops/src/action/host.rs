@@ -46,6 +46,21 @@ pub fn prompt_json(prompt: &HostPrompt) -> serde_json::Value {
     }
 }
 
+/// One optional content group as a script sees it (`this.getOCGs()`): its identity, name and
+/// visibility, the state the document's default configuration gives it, and whether an action
+/// alone may toggle it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OcgViewState {
+    /// The layer's id (`"12 0"`), which a `SetOCGState` change names.
+    pub id: String,
+    pub name: String,
+    /// Whether the group is on now.
+    pub state: bool,
+    /// Whether the document's default configuration has it on.
+    pub init_state: bool,
+    pub locked: bool,
+}
+
 /// What a host shows: the page, its place in the document, the zoom and the document's name
 /// (a sanitized basename, never a path).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,6 +71,8 @@ pub struct DocViewState {
     pub zoom: f64,
     /// The document's name for a prompt's provenance line; empty when the host has none.
     pub title: String,
+    /// The document's optional content groups, when the host has a viewer's live layers.
+    pub ocgs: Vec<OcgViewState>,
 }
 
 /// The kind of an alert (its icon and default button in a UI).

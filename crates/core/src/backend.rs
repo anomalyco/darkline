@@ -276,6 +276,12 @@ pub trait Backend: Send + Sync {
     fn links(&self, _page: usize) -> Vec<crate::outline::PageLink> {
         Vec::new()
     }
+    /// The actions of the form widget whose annotation object is `annot_obj` on `page`: its
+    /// `/A`, else its `/AA /U`, with each `/Next` target. A push button with no script still
+    /// acts through these.
+    fn widget_actions(&self, _page: usize, _annot_obj: u32) -> Vec<crate::outline::LinkTarget> {
+        Vec::new()
+    }
     /// The page's annotations a click could pick, bottom to top.
     fn annots(&self, _page: usize) -> Vec<crate::outline::PageAnnot> {
         Vec::new()

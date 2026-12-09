@@ -60,7 +60,7 @@ struct JsHost {
 
 impl ActionHost for JsHost {
     fn doc_view(&self) -> DocViewState {
-        DocViewState { page: 0, num_pages: self.pages, zoom: 1.0, title: self.title.clone() }
+        DocViewState { page: 0, num_pages: self.pages, zoom: 1.0, title: self.title.clone(), ..DocViewState::default() }
     }
 
     fn resolve_prompt(&mut self, _id: u32, _prompt: &HostPrompt) -> Option<PromptAnswer> {

@@ -11,6 +11,8 @@ use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object,
 use std::collections::{HashMap, HashSet};
 
 const MAX_ITEMS: usize = 20_000;
+/// A `/JS` string or stream read for a link or widget action: past this, the action is not run.
+const MAX_JS_BYTES: usize = 256 * 1024;
 
 struct Ctx<'a> {
     pdf: &'a Pdf,
@@ -193,13 +195,14 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap
         // RichMediaExecute behind a skipped script): a media target when it isn't navigation.
         let owner = a.obj_id().map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
         let media = crate::media::rendition::activation(pdf, &a, owner, &crate::media::rendition::Capabilities::default());
-        // The action's own target (URI, GoTo, GoToR, Named), then what it chains to. A media
-        // action is reported only when the link has no navigation target of its own.
-        let own = action.as_ref().and_then(|act| action_target(&ctx, act));
-        let mut next = Vec::new();
+        // The action's own target (URI, GoTo, GoToR, Named, JavaScript), then what it chains to.
+        // A media action is reported only when the link has no navigation target of its own.
+        let mut decoded = Vec::new();
         if let Some(act) = &action {
-            next_chain(&ctx, act, &mut next);
+            decode_chain(&ctx, act, &mut decoded);
         }
+        let own = decoded.first().cloned();
+        let mut next = if decoded.len() > 1 { decoded[1..].to_vec() } else { Vec::new() };
         // A 3D view, navigation action, media action, /Dest, or fallback /Next target.
         let target = match (go_to_3d_view(&ctx, &a), own, media, destination(&ctx, &a)) {
             (Some(view), _, _, _) => view,
@@ -218,6 +221,39 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: Option<std::sync::Arc<HashMap
     out
 }
 
+
+/// The actions a form widget (a `/Subtype /Widget` annotation) carries: its `/A`, else its
+/// `/AA /U`, then each `/Next` target in order, then a media action it names. A push button with
+/// no script still acts through these (`SetOCGState`, `Sound`, `Named`, `GoTo`, `URI`, …).
+pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: Option<std::sync::Arc<HashMap<ObjRef, usize>>>, vis: &OcgVisibility) -> Vec<LinkTarget> {
+    let Some(p) = pdf.pages().get(page) else { return Vec::new() };
+    let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
+    let Some(ctx) = context(pdf, pages) else { return Vec::new() };
+    for a in annots.iter::<Dict<'_>>().take(MAX_ITEMS) {
+        if a.obj_id().map(|id| id.obj_number) != Some(annot_obj) {
+            continue;
+        }
+        if a.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "Widget") || !shown_by_layers(&a, vis) {
+            return Vec::new();
+        }
+        let action = a.get::<Dict<'_>>(b"A").or_else(|| a.get::<Dict<'_>>(b"AA").and_then(|aa| aa.get::<Dict<'_>>(b"U")));
+        let mut out = Vec::new();
+        if let Some(action) = action {
+            decode_chain(&ctx, &action, &mut out);
+            if let Some(view) = go_to_3d_view_action(&ctx, &action) {
+                out.push(view);
+            }
+        }
+        // A media action anywhere in `/A` or `/Next` (a rendition, sound, movie or
+        // RichMediaExecute) is data for the media player, never run here.
+        let owner = a.obj_id().map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
+        if let Some(action) = crate::media::rendition::activation(pdf, &a, owner, &crate::media::rendition::Capabilities::default()) {
+            out.push(LinkTarget::Media(Box::new(action)));
+        }
+        return out;
+    }
+    Vec::new()
+}
 /// A named destination in this document (`/Names /Dests`, then the catalog's `/Dests`) as a page
 /// and the top in page space.
 pub(crate) fn resolve_named(pdf: &Pdf, name: &str, pages: std::sync::Arc<HashMap<ObjRef, usize>>) -> Option<(usize, Option<f32>)> {
@@ -249,8 +285,8 @@ pub(crate) fn resolve_remote(pdf: &Pdf, dest: &RemoteDest, pages: std::sync::Arc
     }
 }
 
-/// The target of one action dictionary, decoded as data. Media, JavaScript, Launch and 3D views
-/// are handled elsewhere (or not at all); this is the navigation a link can mean.
+/// The target of one action dictionary, decoded as data. Media and 3D views are handled
+/// elsewhere; this is the navigation or script a link or widget can mean.
 fn action_target(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> {
     match action.get::<Name<'_>>(b"S")?.as_str() {
         "URI" => action.get::<PdfString<'_>>(b"URI").map(|u| LinkTarget::Uri(String::from_utf8_lossy(u.as_bytes()).into_owned())),
@@ -261,8 +297,35 @@ fn action_target(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> {
         "GoToR" => Some(goto_r(action)),
         "Named" => action.get::<Name<'_>>(b"N").map(|n| LinkTarget::Named(crate::action::NamedAction::from_pdf_name(n.as_str()))),
         "SetOCGState" => ocg_state(action).map(LinkTarget::SetOcgState),
+        "JavaScript" => javascript(action).map(LinkTarget::JavaScript),
         _ => None,
     }
+}
+
+/// A `/JS` string or stream: UTF-16BE/LE and UTF-8 BOMs honoured, else PDFDocEncoding or UTF-8,
+/// bounded so a bomb costs no more than the bound.
+fn javascript(action: &Dict<'_>) -> Option<String> {
+    match action.get::<Object<'_>>(b"JS")? {
+        Object::String(s) => {
+            let bytes = s.as_bytes();
+            Some(crate::decode_js_bytes(&bytes[..bytes.len().min(MAX_JS_BYTES)]))
+        }
+        Object::Name(n) => Some(String::from_utf8_lossy(n.as_ref()).into_owned()),
+        Object::Stream(s) => {
+            let data = hayro_interpret::hayro_syntax::with_max_decoded_len(MAX_JS_BYTES, || s.decoded_data().ok().map(|d| d.into_owned()))?;
+            Some(crate::decode_js_bytes(&data))
+        }
+        _ => None,
+    }
+}
+
+/// One action dictionary's own target, then its `/Next` chain, in order: what a link or a
+/// widget's `/A` (else `/AA /U`) means.
+fn decode_chain(ctx: &Ctx<'_>, action: &Dict<'_>, out: &mut Vec<LinkTarget>) {
+    if let Some(target) = action_target(ctx, action) {
+        out.push(target);
+    }
+    next_chain(ctx, action, out);
 }
 
 /// `/S /SetOCGState`: its `/State` array is a flat sequence of operation names (`/ON`, `/OFF`,
@@ -399,15 +462,21 @@ fn remote_dest(dest: Object<'_>, depth: u8) -> Option<RemoteDest> {
 
 /// The targets a link's `/Next` chain adds, in order: one dictionary or an array, 16 deep, each
 /// action dictionary once (a cycle ends the walk).
+/// Each action dictionary once: identified by where its bytes are, since a direct dictionary
+/// nested in another reports its parent's object number (a cycle of references ends the walk).
+type Walked = (usize, usize);
+
+fn identity(action: &Dict<'_>) -> Walked {
+    (action.data().as_ptr() as usize, action.data().len())
+}
+
 fn next_chain(ctx: &Ctx<'_>, action: &Dict<'_>, out: &mut Vec<LinkTarget>) {
     let mut seen = HashSet::new();
-    if let Some(id) = action.obj_id() {
-        seen.insert(ObjRef::from(id));
-    }
+    seen.insert(identity(action));
     walk_next(ctx, action, 0, &mut seen, out);
 }
 
-fn walk_next(ctx: &Ctx<'_>, action: &Dict<'_>, depth: usize, seen: &mut HashSet<ObjRef>, out: &mut Vec<LinkTarget>) {
+fn walk_next(ctx: &Ctx<'_>, action: &Dict<'_>, depth: usize, seen: &mut HashSet<Walked>, out: &mut Vec<LinkTarget>) {
     if depth >= 16 {
         return;
     }
@@ -418,9 +487,7 @@ fn walk_next(ctx: &Ctx<'_>, action: &Dict<'_>, depth: usize, seen: &mut HashSet<
         chain.extend(nodes.iter::<Dict<'_>>());
     }
     for next in chain {
-        if let Some(id) = next.obj_id()
-            && !seen.insert(ObjRef::from(id))
-        {
+        if !seen.insert(identity(&next)) {
             continue;
         }
         if let Some(target) = action_target(ctx, &next) {
@@ -433,8 +500,13 @@ fn walk_next(ctx: &Ctx<'_>, action: &Dict<'_>, depth: usize, seen: &mut HashSet<
 /// A `GoTo3DView` action on annotation `annot`: `/TA` resolved to its page and place in
 /// `/Annots`, `/V` to the view it selects. Never executed; the target must be a 3D annotation.
 fn go_to_3d_view(ctx: &Ctx<'_>, annot: &Dict<'_>) -> Option<LinkTarget> {
-    use reader_3d::GoTo3DViewTarget;
     let action = annot.get::<Dict<'_>>(b"A")?;
+    go_to_3d_view_action(ctx, &action)
+}
+
+/// A `GoTo3DView` action dictionary on annotation `annot`.
+fn go_to_3d_view_action(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> {
+    use reader_3d::GoTo3DViewTarget;
     if action.get::<Name<'_>>(b"S").is_none_or(|s| s.as_str() != "GoTo3DView") {
         return None;
     }

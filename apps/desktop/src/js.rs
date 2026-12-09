@@ -19,7 +19,7 @@
 use crate::app::App;
 use reader_i18n::t;
 use reader_js::{JsOutcome, JsSession, PromptAnswers};
-use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, PromptAnswer};
+use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, OcgViewState, PromptAnswer};
 use reader_ops::edit::EditDoc;
 use reader_ops::edit::forms::FormField;
 use rune::time::Instant;
@@ -110,6 +110,11 @@ enum Event {
     Toggle(String),
     Choose(String, Vec<usize>),
     Click(String),
+    /// The pointer entered (`E`) or left (`X`) a widget with a mouse-enter or mouse-exit script.
+    Enter(String),
+    Exit(String),
+    /// A link's or widget action's `/JS` source.
+    Script(String),
     WillSave,
     DidSave,
     #[cfg(feature = "printing")]
@@ -158,13 +163,16 @@ enum Ran {
     Done { accepted: bool, text: Option<String> },
 }
 
-/// The engine's host: the clock and randomness (the browser's own, where the core has none). The
-/// requests come back in the outcome and questions are answered by replaying, so nothing else.
-struct Host;
+/// The engine's host: the clock and randomness (the browser's own, where the core has none), and
+/// the view the scripts read (`this.pageNum`, `this.getOCGs()`). The requests come back in the
+/// outcome and questions are answered by replaying, so nothing else.
+struct Host {
+    view: DocViewState,
+}
 
 impl ActionHost for Host {
     fn doc_view(&self) -> DocViewState {
-        DocViewState::default()
+        self.view.clone()
     }
 
     fn resolve_prompt(&mut self, _: u32, _: &HostPrompt) -> Option<PromptAnswer> {
@@ -202,6 +210,39 @@ fn runs(s: &App, i: usize) -> bool {
         let sc = &t.js;
         sc.present && t.doc.is_some() && !sc.stopped && !sc.failed && (sc.on || s.js.enabled.unwrap_or(true))
     })
+}
+
+/// What tab `i`'s scripts see of the window: the page on screen, the pages the document has now,
+/// its zoom and title, and the layers with their live state.
+fn view_state(s: &App, i: usize) -> DocViewState {
+    let Some(tab) = s.tabs.get(i) else { return DocViewState::default() };
+    let num_pages = match tab.edit.editor.as_ref() {
+        Some(ed) => ed.doc.page_count(),
+        None => tab.doc.as_ref().map_or(0, |d| d.page_count()),
+    };
+    let mut view = DocViewState {
+        page: if tab.view.layout.is_empty() { 0 } else { tab.view.current_page(s.viewport) },
+        num_pages,
+        zoom: tab.view.layout.zoom as f64,
+        title: tab.title.clone(),
+        ocgs: Vec::new(),
+    };
+    if let Some(doc) = tab.doc.as_ref()
+        && let (Some(catalog), Some(snapshot)) = (doc.layers(), doc.layer_snapshot())
+    {
+        view.ocgs = catalog
+            .groups
+            .iter()
+            .map(|g| OcgViewState {
+                id: g.id.to_string(),
+                name: g.name.clone(),
+                state: !snapshot.inactive.contains(&g.id),
+                init_state: g.default_visible,
+                locked: g.locked,
+            })
+            .collect();
+    }
+    view
 }
 
 /// Whether the active tab's scripts run (push buttons take clicks only then).
@@ -247,8 +288,7 @@ fn session(s: &mut App, i: usize) -> bool {
     }
 }
 
-fn fire(js: &mut JsSession, doc: &EditDoc, event: &Event, answers: &PromptAnswers) -> (JsOutcome, Option<(bool, String)>) {
-    let h = &mut Host;
+fn fire(js: &mut JsSession, doc: &EditDoc, event: &Event, answers: &PromptAnswers, h: &mut Host) -> (JsOutcome, Option<(bool, String)>) {
     match event {
         Event::Open => (js.open(doc, h, answers), None),
         Event::PageOpen(p) => (js.page_open(doc, *p, h, answers), None),
@@ -268,6 +308,9 @@ fn fire(js: &mut JsSession, doc: &EditDoc, event: &Event, answers: &PromptAnswer
         Event::Toggle(f) => (js.toggle_button(doc, f, h, answers), None),
         Event::Choose(f, picked) => (js.select_choice(doc, f, picked, h, answers), None),
         Event::Click(f) => (js.click_pushbutton(doc, f, h, answers), None),
+        Event::Enter(f) => (js.mouse_enter(doc, f, h, answers), None),
+        Event::Exit(f) => (js.mouse_exit(doc, f, h, answers), None),
+        Event::Script(source) => (js.run_script(doc, source, h, answers), None),
         Event::WillSave => (js.will_save(doc, h, answers), None),
         Event::DidSave => (js.did_save(doc, h, answers), None),
         #[cfg(feature = "printing")]
@@ -289,10 +332,11 @@ fn run(s: &mut App, i: usize, event: Event, mut answers: PromptAnswers) -> Ran {
     let checks = event.checks();
     // A value check's alerts, answered here and said under the field.
     let mut alerts: Vec<String> = Vec::new();
+    let mut host = Host { view: view_state(s, i) };
     let (outcome, value) = loop {
         let tab = &mut s.tabs[i];
         let (Some(js), Some(ed)) = (tab.js.session.as_mut(), tab.edit.editor.as_ref()) else { return Ran::Off };
-        let (outcome, value) = fire(js, &ed.doc, &event, &answers);
+        let (outcome, value) = fire(js, &ed.doc, &event, &answers, &mut host);
         if js.is_poisoned() {
             // Past its time or memory: this document's scripts end; its values stay as they are.
             tracing::warn!("document scripts stopped: {}", js.diagnostics().last().map_or("", String::as_str));
@@ -438,7 +482,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some((id, at)) = s.tabs.get(i).and_then(|t| t.js.timer) {
-        let now = Host.now_epoch_ms();
+        let now = Host { view: DocViewState::default() }.now_epoch_ms();
         if now >= at {
             s.tabs[i].js.timer = None;
             run(s, i, Event::Timer(id), PromptAnswers::new());
@@ -517,6 +561,18 @@ pub fn found(tab: &mut crate::tab::Tab) {
     tab.js.present = true;
 }
 
+
+/// A link's or widget action's `/S /JavaScript` source. A document whose catalog had no scripts
+/// takes one now: a link can carry one, and it runs under the same setting as the rest.
+pub fn run_script(s: &mut App, source: &str) -> bool {
+    let i = s.active;
+    let Some(tab) = s.tabs.get(i) else { return false };
+    if !enabled(s) || tab.js.stopped || tab.js.failed || tab.doc.is_none() {
+        return false;
+    }
+    s.tabs[i].js.present = true;
+    !matches!(run(s, i, Event::Script(source.to_string()), PromptAnswers::new()), Ran::Off)
+}
 /// A field took the keys (`Fo`) or let go of them (`Bl`), or a click went down or up on it (`D`,
 /// `U`).
 pub fn focused(s: &mut App, field: &str) {
@@ -532,6 +588,12 @@ pub fn pressed(s: &mut App, field: &str, down: bool) {
     run(s, s.active, if down { Event::Down(field) } else { Event::Up(field) }, PromptAnswers::new());
 }
 
+/// The pointer entered (`enter`) or left a widget with a mouse-enter or mouse-exit script.
+pub fn hovered(s: &mut App, field: &str, enter: bool) {
+    let field = field.to_string();
+    let event = if enter { Event::Enter(field) } else { Event::Exit(field) };
+    run(s, s.active, event, PromptAnswers::new());
+}
 /// Typing in field `fi` turned `before` into `now`: what its keystroke script makes of it. None
 /// when it has none (or scripts don't run); else whether the change stands and the text to show.
 pub fn keystroke(s: &mut App, fi: usize, before: &str, now: &str) -> Option<(bool, String)> {
@@ -635,9 +697,10 @@ pub fn closing(s: &mut App, i: usize) {
     if !runs(s, i) {
         return;
     }
+    let view = view_state(s, i);
     let Some(tab) = s.tabs.get_mut(i) else { return };
     if let (Some(js), Some(ed)) = (tab.js.session.as_mut(), tab.edit.editor.as_ref()) {
-        let _ = js.will_close(&ed.doc, &mut Host, &PromptAnswers::new());
+        let _ = js.will_close(&ed.doc, &mut Host { view }, &PromptAnswers::new());
     }
     tab.js.session = None;
 }
@@ -1032,5 +1095,56 @@ mod tests {
         let tab = app.tab().unwrap();
         assert!(tab.js.ask.is_none(), "Enter on destructive Reset confirmation must cancel");
         assert!(!tab.js.stopped);
+    }
+
+    /// The view scripts read is the window's: the page on screen, the page count, and the
+    /// layers' live state (an id a `SetOCGState` can name, its name, state, default and lock).
+    #[test]
+    fn the_view_state_is_the_tabs_own() {
+        let bytes = {
+            let objs: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D << /OFF [7 0 R] >> >> >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+                b"null".to_vec(),
+                b"<< /Type /OCG /Name (Layer A) >>".to_vec(),
+            ];
+            let mut out = b"%PDF-1.7\n".to_vec();
+            let mut offsets = Vec::new();
+            for (i, body) in objs.iter().enumerate() {
+                offsets.push(out.len());
+                out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+                out.extend_from_slice(body);
+                out.extend_from_slice(b"\nendobj\n");
+            }
+            let xref = out.len();
+            out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+            for offset in offsets {
+                out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+            }
+            out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+            out
+        };
+        let doc = reader_core::Document::from_bytes(bytes, None).expect("open");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init();
+        app.viewport = [600.0, 400.0];
+        app.canvas = [600.0, 400.0];
+        app.scale = 1.0;
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+        tab.view.viewport = app.viewport;
+        tab.view.placed = true;
+        tab.view.scroll[1] = tab.view.layout.tops[2];
+        app.tabs = vec![tab];
+        app.active = 0;
+        let view = view_state(&app, 0);
+        assert_eq!((view.page, view.num_pages, view.title.as_str()), (2, 3, "test.pdf"));
+        assert_eq!(view.ocgs.len(), 1);
+        let ocg = &view.ocgs[0];
+        assert_eq!((ocg.id.as_str(), ocg.name.as_str(), ocg.state, ocg.init_state, ocg.locked), ("7 0", "Layer A", false, false, false));
     }
 }
