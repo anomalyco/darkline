@@ -1196,6 +1196,7 @@ mobile-zoom-in = Yakınlaştır
 mobile-zoom-out = Uzaklaştır
 mobile-show-sidebar = Kenar çubuğunu göster
 mobile-hide-sidebar = Kenar çubuğunu gizle
+mobile-resize-sidebar = Kenar çubuğunu yeniden boyutlandır
 mobile-open-in-new-window = Yeni pencerede aç
 mobile-move-to-new-window = Yeni pencereye taşı
 mobile-move-tab-left = Sola taşı

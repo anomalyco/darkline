@@ -1260,6 +1260,7 @@ mobile-zoom-in = Увеличить
 mobile-zoom-out = Уменьшить
 mobile-show-sidebar = Показать боковую панель
 mobile-hide-sidebar = Скрыть боковую панель
+mobile-resize-sidebar = Изменить размер боковой панели
 mobile-open-in-new-window = Открыть в новом окне
 mobile-move-to-new-window = Переместить в новое окно
 mobile-move-tab-left = Переместить влево

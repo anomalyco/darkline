@@ -2125,6 +2125,8 @@ mobile-zoom-out = Zoom out
 mobile-show-sidebar = Show sidebar
 # iOS (iPad), the same button while the sidebar shows: hides it.
 mobile-hide-sidebar = Hide sidebar
+# iOS (iPad), the sidebar's edge, dragged to make it wider or narrower (VoiceOver's name for it).
+mobile-resize-sidebar = Resize sidebar
 # iOS (iPad), a recent document's menu item: opens it in a window of its own.
 mobile-open-in-new-window = Open in new window
 # iOS (iPad), a tab's menu: moves the tab, as it is, into a window of its own.

@@ -263,15 +263,16 @@ struct ExtractedMover: ViewModifier {
 
 /// The thumbnails; `current` (the page the reader is on) is ringed and kept in view. Selecting,
 /// a tap picks pages instead of going there; `picked`, the pages picked; `line`, an insert's gap
-/// (after that page).
+/// (after that page); `sidebar`, the iPad's sidebar's larger thumbnails, as many to a row as fit.
 struct ThumbnailGrid: UIViewControllerRepresentable {
     let session: ReaderSession
     let current: Int
     var selecting = false
     var picked: Set<Int> = []
     var line: Int?
+    var sidebar = false
     let pick: (Int) -> Void
-    func makeUIViewController(context: Context) -> ThumbnailController { ThumbnailController(session: session, pick: pick) }
+    func makeUIViewController(context: Context) -> ThumbnailController { ThumbnailController(session: session, sidebar: sidebar, pick: pick) }
     func updateUIViewController(_ c: ThumbnailController, context: Context) {
         c.setCurrent(current)
         c.setSelecting(selecting)
@@ -286,19 +287,26 @@ final class ThumbnailController: UICollectionViewController {
     private let pick: (Int) -> Void
     private let store = TileStore(budget: 24 << 20, workers: 2, name: "thumbnails")
     private var current: Int
-    private static let width: CGFloat = 104
+    /// A thumbnail's width: the sheet's, or the sidebar's (one to a row in its default 280 points,
+    /// two from 324, three from 476).
+    private let width: CGFloat
+    static let sheetWidth: CGFloat = 104
+    static let sidebarWidth: CGFloat = 140
+    private let sidebar: Bool
     /// Select as asked (applied once the view is in, if asked before).
     private var selectingWanted = false
     /// An insert's gap, in the text colour, after page `lineAfter`.
     private let line = UIView()
     private var lineAfter: Int?
 
-    init(session: ReaderSession, pick: @escaping (Int) -> Void) {
+    init(session: ReaderSession, sidebar: Bool = false, pick: @escaping (Int) -> Void) {
         self.session = session
+        self.sidebar = sidebar
         self.pick = pick
         current = session.currentPage
+        width = sidebar ? Self.sidebarWidth : Self.sheetWidth
         let layout = UICollectionViewFlowLayout()
-        layout.itemSize = CGSize(width: Self.width, height: Self.width * 1.414 + 24)
+        layout.itemSize = CGSize(width: width, height: width * 1.414 + 24)
         layout.minimumInteritemSpacing = 12
         layout.minimumLineSpacing = 16
         layout.sectionInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
@@ -420,6 +428,19 @@ final class ThumbnailController: UICollectionViewController {
         line.isHidden = false
     }
 
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard sidebar, let layout = collectionViewLayout as? UICollectionViewFlowLayout else { return }
+        // The sidebar's rows, as many thumbnails as fit (one at its default width), centred with
+        // the sheet's gap between them rather than spread to its edges as it's dragged wider.
+        let w = collectionView.bounds.width, gap = layout.minimumInteritemSpacing
+        let n = max(1, ((w - 32 + gap) / (width + gap)).rounded(.down))
+        let side = max(16, ((w - n * width - (n - 1) * gap) / 2).rounded(.down))
+        guard layout.sectionInset.left != side else { return }
+        layout.sectionInset.left = side
+        layout.sectionInset.right = side
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if lineAfter != nil { placeLine() }
@@ -458,7 +479,7 @@ final class ThumbnailController: UICollectionViewController {
         let cell = cv.dequeueReusableCell(withReuseIdentifier: "t", for: ip) as! ThumbnailCell
         let page = ip.item
         let size = session.sizes[page]
-        let fit = min(Self.width / size.width, Self.width * 1.414 / size.height)
+        let fit = min(width / size.width, width * 1.414 / size.height)
         cell.show(page: page, size: CGSize(width: size.width * fit, height: size.height * fit), current: page == current, keepImage: reloading)
         cell.setSelecting(cv.isEditing)
         if let image = store.cached(Tiles.previewKey(page, rev: session.revision(of: page))) {
@@ -472,7 +493,7 @@ final class ThumbnailController: UICollectionViewController {
     /// Page `page`'s thumbnail, rendered from the document as edited, under its revision.
     private func request(_ page: Int) {
         let size = session.sizes[page]
-        let fit = min(Self.width / size.width, Self.width * 1.414 / size.height)
+        let fit = min(width / size.width, width * 1.414 / size.height)
         let s = fit * (view.window?.screen.scale ?? 3)
         let rect = CGRect(x: 0, y: 0, width: (size.width * s).rounded(.up), height: (size.height * s).rounded(.up))
         let doc = session.pagesDocument

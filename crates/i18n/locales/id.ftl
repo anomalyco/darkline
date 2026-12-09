@@ -1134,6 +1134,7 @@ mobile-zoom-in = Perbesar
 mobile-zoom-out = Perkecil
 mobile-show-sidebar = Tampilkan bilah samping
 mobile-hide-sidebar = Sembunyikan bilah samping
+mobile-resize-sidebar = Ubah ukuran bilah samping
 mobile-open-in-new-window = Buka di jendela baru
 mobile-move-to-new-window = Pindahkan ke jendela baru
 mobile-move-tab-left = Pindahkan ke kiri

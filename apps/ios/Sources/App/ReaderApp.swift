@@ -105,6 +105,7 @@ struct WindowRoot: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.horizontalSizeClass) private var sizeClass
     @SceneStorage("sidebar") private var sidebarShown = true
+    @SceneStorage(DocumentSidebar.widthKey) private var sidebarAsked = Double(DocumentSidebar.width)
     /// The iPad's tabs, as the core's model saves them.
     @SceneStorage("tabs") private var savedTabs: Data?
     @AppStorage(Appearance.key) private var appearance = 0
@@ -116,6 +117,11 @@ struct WindowRoot: View {
         self.pdfs = pdfs
         _ref = ref
         _window = State(initialValue: WindowModel(library: library))
+    }
+
+    /// What the iPad's sidebar (and its line) takes from a document's pages, a window `screen` wide.
+    private func sidebarRoom(screen: CGFloat) -> CGFloat {
+        sizeClass == .regular && sidebarShown ? DocumentSidebar.width(sidebarAsked, screen: screen) + 1 : 0
     }
 
     var body: some View {
@@ -138,8 +144,9 @@ struct WindowRoot: View {
         } action: { size in
             window.viewSize = size
             window.displayScale = displayScale
-            window.sidebarWidth = sizeClass == .regular && sidebarShown ? DocumentSidebar.width + 1 : 0
+            window.sidebarWidth = sidebarRoom(screen: size.width)
         }
+        .onChange(of: sidebarAsked) { window.sidebarWidth = sidebarRoom(screen: window.viewSize.width) }
         .onAppear {
             guard !started else { return }
             started = true

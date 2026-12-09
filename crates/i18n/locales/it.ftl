@@ -1251,6 +1251,7 @@ mobile-zoom-in = Zoom avanti
 mobile-zoom-out = Zoom indietro
 mobile-show-sidebar = Mostra barra laterale
 mobile-hide-sidebar = Nascondi barra laterale
+mobile-resize-sidebar = Ridimensiona barra laterale
 mobile-open-in-new-window = Apri in una nuova finestra
 mobile-move-to-new-window = Sposta in una nuova finestra
 mobile-move-tab-left = Sposta a sinistra

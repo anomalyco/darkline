@@ -1134,6 +1134,7 @@ mobile-zoom-in = 放大
 mobile-zoom-out = 縮小
 mobile-show-sidebar = 顯示側邊欄
 mobile-hide-sidebar = 隱藏側邊欄
+mobile-resize-sidebar = 調整側邊欄大小
 mobile-open-in-new-window = 在新視窗中打開
 mobile-move-to-new-window = 移到新視窗
 mobile-move-tab-left = 左移

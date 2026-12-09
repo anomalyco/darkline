@@ -457,6 +457,8 @@ enum Strings {
     static var showSidebar: String { NSLocalizedString("mobile-show-sidebar", comment: "") }
     /// iOS (iPad), the same button while the sidebar shows: hides it.
     static var hideSidebar: String { NSLocalizedString("mobile-hide-sidebar", comment: "") }
+    /// iOS (iPad), the sidebar's edge, dragged to make it wider or narrower (VoiceOver's name for it).
+    static var resizeSidebar: String { NSLocalizedString("mobile-resize-sidebar", comment: "") }
     /// iOS (iPad), a recent document's menu item: opens it in a window of its own.
     static var openInNewWindow: String { NSLocalizedString("mobile-open-in-new-window", comment: "") }
     /// iOS (iPad), a tab's menu: moves the tab, as it is, into a window of its own.

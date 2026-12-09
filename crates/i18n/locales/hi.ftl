@@ -1192,6 +1192,7 @@ mobile-zoom-in = ज़ूम इन
 mobile-zoom-out = ज़ूम आउट
 mobile-show-sidebar = साइडबार दिखाएँ
 mobile-hide-sidebar = साइडबार छिपाएँ
+mobile-resize-sidebar = साइडबार का आकार बदलें
 mobile-open-in-new-window = नई विंडो में खोलें
 mobile-move-to-new-window = नई विंडो में ले जाएँ
 mobile-move-tab-left = बाएँ ले जाएँ

@@ -1216,6 +1216,7 @@ mobile-zoom-in = Vergrößern
 mobile-zoom-out = Verkleinern
 mobile-show-sidebar = Seitenleiste einblenden
 mobile-hide-sidebar = Seitenleiste ausblenden
+mobile-resize-sidebar = Seitenleistengröße ändern
 mobile-open-in-new-window = In neuem Fenster öffnen
 mobile-move-to-new-window = In neues Fenster bewegen
 mobile-move-tab-left = Nach links bewegen

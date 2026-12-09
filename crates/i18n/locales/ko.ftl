@@ -1134,6 +1134,7 @@ mobile-zoom-in = 확대
 mobile-zoom-out = 축소
 mobile-show-sidebar = 사이드바 보기
 mobile-hide-sidebar = 사이드바 가리기
+mobile-resize-sidebar = 사이드바 크기 조절
 mobile-open-in-new-window = 새로운 윈도우에서 열기
 mobile-move-to-new-window = 새로운 윈도우로 이동
 mobile-move-tab-left = 왼쪽으로 이동

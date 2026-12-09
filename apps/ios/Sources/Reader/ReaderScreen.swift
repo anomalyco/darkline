@@ -18,6 +18,8 @@ struct ReaderScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
     @SceneStorage("sidebar") private var sidebarShown = true
+    /// The sidebar's width as dragged, for the window (shown as it fits: `sidebarWidth`).
+    @SceneStorage(DocumentSidebar.widthKey) private var sidebarAsked = Double(DocumentSidebar.width)
     /// The pages darkened (night reading), for every document.
     @AppStorage("dim-pages") private var dimmed = false
     /// Fit page (a whole page in view) rather than fit width, for every document.
@@ -46,6 +48,7 @@ struct ReaderScreen: View {
     @State private var width: CGFloat = 0
 
     private var regular: Bool { sizeClass == .regular }
+    private var sidebarWidth: CGFloat { DocumentSidebar.width(sidebarAsked, screen: width) }
     /// Back asks first: edited, and the only document (with more tabs it goes Home, the edits kept).
     private var asksOnBack: Bool { session.editState.unsaved && !(tabs?.stripShown ?? false) }
     /// The phone at the accessibility text sizes: the bar drops its title (its own, or one put in its
@@ -71,8 +74,20 @@ struct ReaderScreen: View {
                 // Its thumbnails are its document's (the iPad's screen goes on from tab to tab).
                 DocumentSidebar(session: session)
                     .id(session)
-                    .frame(width: DocumentSidebar.width)
-                Divider().ignoresSafeArea()
+                    .frame(width: sidebarWidth)
+                // Its edge lands at once as it's dragged (as the sidebar's button does), over the
+                // pages beside it (a target wider than the line).
+                Divider()
+                    .overlay {
+                        SidebarEdge(width: sidebarWidth) { w in
+                            var t = Transaction()
+                            t.disablesAnimations = true
+                            withTransaction(t) { sidebarAsked = Double(DocumentSidebar.width(Double(w), screen: width)) }
+                        }
+                        .frame(width: 24)
+                    }
+                    .zIndex(1)
+                    .ignoresSafeArea()
             }
             // Reading mode's flow lies over the pages, which keep their place under it.
             ZStack {
@@ -381,7 +396,7 @@ struct ReaderScreen: View {
     /// points with the sidebar's button, Share, Search and ⋯) and the sidebar, as the desktop
     /// drops its tools' words when they don't fit.
     private var labelsFit: Bool {
-        let room = width - 380 - (sidebarShown ? DocumentSidebar.width : 0)
+        let room = width - 380 - (sidebarShown ? sidebarWidth : 0)
         let words = [Strings.highlight, Strings.note, Strings.draw, Strings.textBox, Strings.sign]
         return room >= words.reduce(0) { $0 + 44 + CGFloat($1.count) * 8.5 }
     }

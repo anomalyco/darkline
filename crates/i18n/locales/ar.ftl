@@ -1326,6 +1326,7 @@ mobile-zoom-in = تكبير
 mobile-zoom-out = تصغير
 mobile-show-sidebar = إظهار الشريط الجانبي
 mobile-hide-sidebar = إخفاء الشريط الجانبي
+mobile-resize-sidebar = تغيير حجم الشريط الجانبي
 mobile-open-in-new-window = فتح في نافذة جديدة
 mobile-move-to-new-window = نقل إلى نافذة جديدة
 mobile-move-tab-left = نقل لليسار

@@ -12,18 +12,38 @@ struct SideTabPicker: View {
     @Binding var tab: SideTab
     let outline: Bool
     let layers: Bool
+    /// The width the words take (the control as wide as they need, unseen), and the width there is.
+    @State private var wordsWidth: CGFloat = 0
+    @State private var room: CGFloat = 0
 
+    /// Their words, or where one doesn't fit its equal share of the width, every tab's icon instead.
+    /// Measured rather than a ViewThatFits of the two: a control picked by layout made a cycle in
+    /// the view graph as a closing tab's pages gave up first responder (the app hung).
     var body: some View {
+        picker(words: wordsWidth <= room)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+            .background {
+                picker(words: true)
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { wordsWidth = $0 }
+            }
+    }
+
+    private func picker(words: Bool) -> some View {
         Picker(selection: $tab) {
-            Text(Strings.pages).tag(SideTab.pages)
-            if outline { Text(Strings.outline).tag(SideTab.outline) }
-            Text(Strings.notes).tag(SideTab.notes)
-            if layers { Text(Strings.layers).tag(SideTab.layers) }
+            item(Strings.pages, "doc.on.doc", words).tag(SideTab.pages)
+            if outline { item(Strings.outline, "list.bullet.indent", words).tag(SideTab.outline) }
+            item(Strings.notes, "text.bubble", words).tag(SideTab.notes)
+            if layers { item(Strings.layers, "square.3.layers.3d", words).tag(SideTab.layers) }
         } label: { EmptyView() }
             .pickerStyle(.segmented)
     }
-}
 
+    @ViewBuilder private func item(_ name: String, _ icon: String, _ words: Bool) -> some View {
+        if words { Text(name) } else { Image(systemName: icon).accessibilityLabel(name) }
+    }
+}
 /// The document's notes by page, as the desktop's list: each one's kind, colour and day, the words a
 /// highlight covers, its words and how many replies it has; a search field over them. A tap goes to
 /// the note and opens its bubble.

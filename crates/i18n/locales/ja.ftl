@@ -1134,6 +1134,7 @@ mobile-zoom-in = 拡大
 mobile-zoom-out = 縮小
 mobile-show-sidebar = サイドバーを表示
 mobile-hide-sidebar = サイドバーを非表示
+mobile-resize-sidebar = サイドバーのサイズを変更
 mobile-open-in-new-window = 新規ウインドウで開く
 mobile-move-to-new-window = 新規ウインドウに移動
 mobile-move-tab-left = 左に移動
