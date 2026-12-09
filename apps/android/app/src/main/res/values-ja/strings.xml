@@ -606,7 +606,10 @@
     <string name="scripts_stopped_notice">この書類のスクリプトは停止しているため、一部のフィールドが反応しない場合があります。</string>
     <string name="scripts_failed_notice">この書類のスクリプトが停止しました：実行時間またはメモリの上限を超えたスクリプトがあります。</string>
     <string name="scripts_turn_on">オンにする</string>
-    <string name="script_from">この書類のスクリプトから</string>
+    <string name="script_alert_title">「%1$s」からのメッセージ</string>
+    <string name="script_response_title">「%1$s」からの質問</string>
+    <string name="script_from_document">この書類から — %1$s からではありません</string>
+    <string name="script_password_hint">回答は %1$s ではなく、この書類のスクリプトに送られます。</string>
     <string name="script_continue">続ける</string>
     <string name="script_dont_continue">続けない</string>
     <string name="scripts_stop">スクリプトを停止</string>

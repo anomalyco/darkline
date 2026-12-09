@@ -628,7 +628,10 @@
     <string name="scripts_stopped_notice">Bu belgenin betikleri durduruldu, bu yüzden bazı alanları yanıt vermeyebilir.</string>
     <string name="scripts_failed_notice">Bu belgenin betikleri durdu: biri çok uzun sürdü veya çok fazla bellek kullandı.</string>
     <string name="scripts_turn_on">Aç</string>
-    <string name="script_from">Bu belgenin betiklerinden</string>
+    <string name="script_alert_title">“%1$s” dosyasından mesaj</string>
+    <string name="script_response_title">“%1$s” soruyor</string>
+    <string name="script_from_document">Bu belgeden — %1$s değil</string>
+    <string name="script_password_hint">Yanıtınız %1$s uygulamasına değil, bu belgenin betiğine gider.</string>
     <string name="script_continue">Devam Et</string>
     <string name="script_dont_continue">Devam Etme</string>
     <string name="scripts_stop">Betikleri Durdur</string>

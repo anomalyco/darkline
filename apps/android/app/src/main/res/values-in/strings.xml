@@ -606,7 +606,10 @@
     <string name="scripts_stopped_notice">Skrip dokumen ini dihentikan, jadi beberapa kolomnya mungkin tidak merespons.</string>
     <string name="scripts_failed_notice">Skrip dokumen ini berhenti: salah satunya berjalan terlalu lama atau memakai terlalu banyak memori.</string>
     <string name="scripts_turn_on">Aktifkan</string>
-    <string name="script_from">Dari skrip dokumen ini</string>
+    <string name="script_alert_title">Pesan dari “%1$s”</string>
+    <string name="script_response_title">“%1$s” bertanya</string>
+    <string name="script_from_document">Dari dokumen ini — bukan %1$s</string>
+    <string name="script_password_hint">Jawaban Anda dikirim ke skrip dokumen ini, bukan ke %1$s.</string>
     <string name="script_continue">Lanjutkan</string>
     <string name="script_dont_continue">Jangan lanjutkan</string>
     <string name="scripts_stop">Hentikan skrip</string>

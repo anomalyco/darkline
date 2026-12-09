@@ -606,7 +606,10 @@
     <string name="scripts_stopped_notice">此文稿的脚本已停止，因此其中某些字段可能没有反应。</string>
     <string name="scripts_failed_notice">此文稿的脚本已停止：有脚本运行时间过长或占用内存过多。</string>
     <string name="scripts_turn_on">打开</string>
-    <string name="script_from">来自此文稿的脚本</string>
+    <string name="script_alert_title">来自“%1$s”的消息</string>
+    <string name="script_response_title">“%1$s”的提问</string>
+    <string name="script_from_document">来自此文稿 — 并非 %1$s</string>
+    <string name="script_password_hint">你的回答将发送给此文稿的脚本，而不是 %1$s。</string>
     <string name="script_continue">继续</string>
     <string name="script_dont_continue">不继续</string>
     <string name="scripts_stop">停止脚本</string>

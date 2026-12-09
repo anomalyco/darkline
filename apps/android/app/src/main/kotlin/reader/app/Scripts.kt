@@ -43,7 +43,17 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     class Question(val id: Int, val kind: String, val buttons: Int, val title: String?, val message: String, val default: String, val password: Boolean)
 
     /** A question shown, and how to go on once it's answered ([event] null: an accepted value check's words, only shown). */
-    class Prompt(val event: JSONObject?, val answers: Map<Int, Any>, val question: Question, val title: String, val message: String, val done: ((Ran) -> Unit)?) {
+    class Prompt(
+        val event: JSONObject?,
+        val answers: Map<Int, Any>,
+        val question: Question,
+        /** The dialog's title and accessible name, naming the document (never the script's title). */
+        val header: String,
+        /** The script's own title, if it gave one: shown muted in the body, never as the header. */
+        val subtitle: String?,
+        val message: String,
+        val done: ((Ran) -> Unit)?,
+    ) {
         val since = SystemClock.elapsedRealtime()
         val response get() = question.kind == "response"
     }
@@ -436,9 +446,11 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     )
 
     private fun show(q: Question, event: JSONObject?, answers: Map<Int, Any>, done: ((Ran) -> Unit)?) {
-        val title = q.title?.takeIf { it.isNotBlank() }?.let { cut(it, MAX_TITLE) } ?: model.title()
+        val file = model.title()
+        val header = if (q.kind == "response") app.getString(R.string.script_response_title, file) else app.getString(R.string.script_alert_title, file)
+        val subtitle = q.title?.takeIf { it.isNotBlank() }?.let { cut(it, MAX_TITLE) }
         answer = if (q.kind == "response") cut(q.default, MAX_WORDS) else ""
-        prompt = Prompt(event, answers, q, title, cut(q.message, MAX_WORDS), done)
+        prompt = Prompt(event, answers, q, header, subtitle, cut(q.message, MAX_WORDS), done)
     }
 
     /**

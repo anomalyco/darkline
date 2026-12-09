@@ -628,7 +628,10 @@
     <string name="scripts_stopped_notice">Die Skripte dieses Dokuments sind angehalten. Manche seiner Felder reagieren daher womöglich nicht.</string>
     <string name="scripts_failed_notice">Die Skripte dieses Dokuments wurden beendet: Eines lief zu lange oder brauchte zu viel Speicher.</string>
     <string name="scripts_turn_on">Einschalten</string>
-    <string name="script_from">Von den Skripten dieses Dokuments</string>
+    <string name="script_alert_title">Nachricht von „%1$s“</string>
+    <string name="script_response_title">„%1$s“ fragt</string>
+    <string name="script_from_document">Aus diesem Dokument — nicht %1$s</string>
+    <string name="script_password_hint">Deine Antwort geht an das Skript dieses Dokuments, nicht an %1$s.</string>
     <string name="script_continue">Fortfahren</string>
     <string name="script_dont_continue">Nicht fortfahren</string>
     <string name="scripts_stop">Skripte anhalten</string>

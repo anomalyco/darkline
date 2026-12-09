@@ -1311,8 +1311,14 @@ scripts-stopped-notice = This document’s scripts are stopped, so some of its f
 scripts-failed-notice = This document’s scripts stopped: one ran too long or used too much memory.
 # The notices’ button: run this document’s scripts.
 scripts-turn-on = Turn on
-# A script’s dialog (app.alert, app.response): the line under its title saying where it comes from.
-script-from = From this document’s scripts
+# A script’s dialog (app.alert): its title, naming the document; never a title the script chose.
+script-alert-title = Message from “{ $file }”
+# A script’s dialog (app.response): its title, naming the document; never a title the script chose.
+script-response-title = “{ $file }” asks
+# A script’s dialog, under its title: whose dialog this is, and whose it is not; $app is the app’s name.
+script-from-document = From this document — not { $app }
+# A script’s dialog (app.response), under a masked answer field: where the answer goes.
+script-password-hint = Your answer goes to this document’s script, not { $app }.
 # A script’s dialog: the button that goes on (OK, or Yes).
 script-continue = Continue
 # A script’s yes-or-no dialog: the button that doesn’t (No).
@@ -3576,8 +3582,14 @@ mobile-scripts-stopped-notice = This document’s scripts are stopped, so some o
 mobile-scripts-failed-notice = This document’s scripts stopped: one ran too long or used too much memory.
 # Both apps, the notices’ button: run this document’s scripts.
 mobile-scripts-turn-on = Turn on
-# Both apps, a script’s dialog (app.alert, app.response): the line under its title saying where it comes from.
-mobile-script-from = From this document’s scripts
+# Both apps, a script’s dialog (app.alert): its title, naming the document; never a title the script chose.
+mobile-script-alert-title = Message from “{ $file }”
+# Both apps, a script’s dialog (app.response): its title, naming the document; never a title the script chose.
+mobile-script-response-title = “{ $file }” asks
+# Both apps, a script’s dialog, under its title: whose dialog this is, and whose it is not; $app is the app’s name.
+mobile-script-from-document = From this document — not { $app }
+# Both apps, a script’s dialog (app.response), under a masked answer field: where the answer goes.
+mobile-script-password-hint = Your answer goes to this document’s script, not { $app }.
 # Both apps, a script’s dialog: the button that goes on (OK, or Yes).
 mobile-script-continue = Continue
 # Both apps, a script’s yes-or-no dialog: the button that doesn’t (No).

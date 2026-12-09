@@ -55,7 +55,10 @@ final class DocumentScripts {
         let event: ScriptEvent?
         let answers: [UInt32: ScriptAnswer]
         let question: ScriptOutcome.Prompt
-        let title: String
+        /// The dialog's title and accessible name, naming the document (never the script's title).
+        let header: String
+        /// The script's own title, if it gave one: shown muted in the body, never as the header.
+        let subtitle: String?
         let message: String
         let since = Date()
         let done: (@MainActor (Ran) -> Void)?
@@ -439,9 +442,11 @@ final class DocumentScripts {
 
     private func show(_ q: ScriptOutcome.Prompt, event: ScriptEvent?, answers: [UInt32: ScriptAnswer], done: (@MainActor (Ran) -> Void)?) {
         let words = q.kind == "response" ? q.question ?? "" : q.message ?? ""
-        let title = q.title.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Self.cut($0, Self.maxTitle) } ?? session?.title ?? ""
+        let file = session?.title ?? ""
+        let header = q.kind == "response" ? Strings.scriptResponseTitle(file) : Strings.scriptAlertTitle(file)
+        let subtitle = q.title.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Self.cut($0, Self.maxTitle) }
         typed = q.kind == "response" ? Self.cut(q.default ?? "", Self.maxWords) : ""
-        prompt = Prompt(event: event, answers: answers, question: q, title: title, message: Self.cut(words, Self.maxWords), done: done)
+        prompt = Prompt(event: event, answers: answers, question: q, header: header, subtitle: subtitle, message: Self.cut(words, Self.maxWords), done: done)
     }
 
     /// A dialog the scripts open (a question, a link or a reset to confirm, a print): true when it

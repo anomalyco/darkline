@@ -105,11 +105,13 @@ struct ScriptsPill: View {
     }
 }
 
-/// A script's alert or question (app.alert, app.response): its title with "From this document's
-/// scripts" under it, muted; the message; an answer field for a question (masked when the script
-/// asks for a password: the owner's call); sentence-case verbs as the script's buttons ask; and Stop
-/// scripts at its foot. No × beside Cancel. It shows complete on the next frame, over the reader
-/// dimmed (DESIGN.md: Motion); answering replays the script's event with the answer.
+/// A script's alert or question (app.alert, app.response): a header naming the document, never a
+/// title the script chose, with "From this document — not {app}" under it, muted; the script's own
+/// title, if it gave one, muted in the body; the message; an answer field for a question (masked when
+/// the script asks for a password: the owner's call, with where the answer goes under it);
+/// sentence-case verbs as the script's buttons ask; and Stop scripts at its foot. No × beside
+/// Cancel. It shows complete on the next frame, over the reader dimmed (DESIGN.md: Motion);
+/// answering replays the script's event with the answer.
 struct ScriptDialog: View {
     @Bindable var scripts: DocumentScripts
     let prompt: DocumentScripts.Prompt
@@ -120,8 +122,15 @@ struct ScriptDialog: View {
             Color.black.opacity(0.32).ignoresSafeArea().accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(prompt.title).font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(Strings.scriptFrom).font(.footnote).foregroundStyle(.secondary)
+                    Text(prompt.header).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(Strings.scriptFromDocument(About.name)).font(.footnote).foregroundStyle(.secondary)
+                }
+                if let sub = prompt.subtitle {
+                    Text(sub)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("script-subtitle")
                 }
                 // A long message scrolls; a short one is as tall as its words.
                 ViewThatFits(in: .vertical) {
@@ -149,6 +158,7 @@ struct ScriptDialog: View {
             .background(Color(.bgBase), in: .rect(cornerRadius: 24))
             .padding(24)
             .accessibilityElement(children: .contain)
+            .accessibilityLabel(prompt.header)
             .accessibilityAddTraits(.isModal)
             .accessibilityIdentifier("script-dialog")
         }
@@ -164,20 +174,29 @@ struct ScriptDialog: View {
     }
 
     @ViewBuilder private var field: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if prompt.question.password == true {
+                    SecureField(Strings.scriptAnswer, text: $scripts.typed)
+                } else {
+                    TextField(Strings.scriptAnswer, text: $scripts.typed)
+                }
+            }
+            .focused($focused)
+            .submitLabel(.done)
+            .onSubmit { scripts.answer(.text(scripts.typed)) }
+            .frame(minHeight: 44)
+            .padding(.horizontal, 12)
+            .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+            .accessibilityIdentifier("script-answer")
             if prompt.question.password == true {
-                SecureField(Strings.scriptAnswer, text: $scripts.typed)
-            } else {
-                TextField(Strings.scriptAnswer, text: $scripts.typed)
+                Text(Strings.scriptPasswordHint(About.name))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("script-password-hint")
             }
         }
-        .focused($focused)
-        .submitLabel(.done)
-        .onSubmit { scripts.answer(.text(scripts.typed)) }
-        .frame(minHeight: 44)
-        .padding(.horizontal, 12)
-        .background(.fill.tertiary, in: .rect(cornerRadius: 12))
-        .accessibilityIdentifier("script-answer")
     }
 
     /// The script's buttons (its nType): one that closes; Cancel or Don't continue, then Continue.

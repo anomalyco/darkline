@@ -1461,8 +1461,22 @@ enum Strings {
     static var scriptsFailedNotice: String { NSLocalizedString("mobile-scripts-failed-notice", comment: "") }
     /// Both apps, the notices’ button: run this document’s scripts.
     static var scriptsTurnOn: String { NSLocalizedString("mobile-scripts-turn-on", comment: "") }
-    /// Both apps, a script’s dialog (app.alert, app.response): the line under its title saying where it comes from.
-    static var scriptFrom: String { NSLocalizedString("mobile-script-from", comment: "") }
+    /// Both apps, a script’s dialog (app.alert): its title, naming the document; never a title the script chose.
+    static func scriptAlertTitle(_ file: String) -> String {
+        String(format: NSLocalizedString("mobile-script-alert-title", comment: ""), locale: locale, file)
+    }
+    /// Both apps, a script’s dialog (app.response): its title, naming the document; never a title the script chose.
+    static func scriptResponseTitle(_ file: String) -> String {
+        String(format: NSLocalizedString("mobile-script-response-title", comment: ""), locale: locale, file)
+    }
+    /// Both apps, a script’s dialog, under its title: whose dialog this is, and whose it is not; $app is the app’s name.
+    static func scriptFromDocument(_ app: String) -> String {
+        String(format: NSLocalizedString("mobile-script-from-document", comment: ""), locale: locale, app)
+    }
+    /// Both apps, a script’s dialog (app.response), under a masked answer field: where the answer goes.
+    static func scriptPasswordHint(_ app: String) -> String {
+        String(format: NSLocalizedString("mobile-script-password-hint", comment: ""), locale: locale, app)
+    }
     /// Both apps, a script’s dialog: the button that goes on (OK, or Yes).
     static var scriptContinue: String { NSLocalizedString("mobile-script-continue", comment: "") }
     /// Both apps, a script’s yes-or-no dialog: the button that doesn’t (No).

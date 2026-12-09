@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -96,10 +97,11 @@ internal fun ScriptsPill(text: String, resume: Boolean, onResume: () -> Unit, on
 }
 
 /**
- * A script's alert or question (app.alert, app.response): its title with "From this document's scripts" under it,
- * muted; the message; an answer field for a question (masked when the script asks for a password: the owner's call);
- * sentence-case verbs as the script's buttons ask; and Stop scripts at its foot. No × beside Cancel. Answering replays
- * the script's event with the answer; dismissing is its one button, or Cancel.
+ * A script's alert or question (app.alert, app.response): a header naming the document, never a title the script chose,
+ * with "From this document — not {app}" under it, muted; the script's own title, if it gave one, muted in the body;
+ * the message; an answer field for a question (masked when the script asks for a password: the owner's call, with where
+ * the answer goes under it); sentence-case verbs as the script's buttons ask; and Stop scripts at its foot. No × beside
+ * Cancel. Answering replays the script's event with the answer; dismissing is its one button, or Cancel.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -118,9 +120,10 @@ internal fun ScriptDialog(scripts: DocumentScripts, p: DocumentScripts.Prompt) {
     Dialog(onDismissRequest = if (otherLabel == null) ok else other) {
         Surface(shape = RoundedCornerShape(24.dp), color = t.bgBase) {
             Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp)) {
-                Text(p.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text)
-                Text(stringResource(R.string.script_from), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = t.textMuted)
+                Text(p.header, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text)
+                Text(stringResource(R.string.script_from_document, stringResource(R.string.app_name)), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall, color = t.textMuted)
                 Column(Modifier.padding(top = 16.dp).heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                    p.subtitle?.let { Text(it, Modifier.padding(bottom = 8.dp).testTag("script-subtitle"), style = MaterialTheme.typography.bodySmall, color = t.textMuted) }
                     Text(p.message, style = MaterialTheme.typography.bodyMedium, color = t.text)
                 }
                 if (p.response) {
@@ -136,6 +139,9 @@ internal fun ScriptDialog(scripts: DocumentScripts, p: DocumentScripts.Prompt) {
                         keyboardOptions = KeyboardOptions(keyboardType = if (q.password) KeyboardType.Password else KeyboardType.Text, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { ok() }),
                     )
+                    if (q.password) {
+                        Text(stringResource(R.string.script_password_hint, stringResource(R.string.app_name)), Modifier.padding(top = 4.dp).testTag("script-password-hint"), style = MaterialTheme.typography.bodySmall, color = t.textMuted)
+                    }
                 }
                 FlowRow(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     if (otherLabel != null) TextButton(onClick = other, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(otherLabel), color = t.text) }

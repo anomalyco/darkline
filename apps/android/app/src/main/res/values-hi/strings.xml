@@ -628,7 +628,10 @@
     <string name="scripts_stopped_notice">इस दस्तावेज़ की स्क्रिप्ट रोक दी गई हैं, इसलिए इसके कुछ फ़ील्ड शायद काम न करें।</string>
     <string name="scripts_failed_notice">इस दस्तावेज़ की स्क्रिप्ट रुक गईं: कोई स्क्रिप्ट बहुत देर तक चली या उसने बहुत ज़्यादा मेमोरी ली।</string>
     <string name="scripts_turn_on">चालू करें</string>
-    <string name="script_from">इस दस्तावेज़ की स्क्रिप्ट से</string>
+    <string name="script_alert_title">“%1$s” से संदेश</string>
+    <string name="script_response_title">“%1$s” पूछता है</string>
+    <string name="script_from_document">इस दस्तावेज़ से — %1$s से नहीं</string>
+    <string name="script_password_hint">आपका उत्तर इस दस्तावेज़ की स्क्रिप्ट को जाता है, %1$s को नहीं।</string>
     <string name="script_continue">जारी रखें</string>
     <string name="script_dont_continue">जारी न रखें</string>
     <string name="scripts_stop">स्क्रिप्ट रोकें</string>

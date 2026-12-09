@@ -650,7 +650,10 @@
     <string name="scripts_stopped_notice">Les scripts de ce document sont arrêtés : certains de ses champs peuvent ne pas réagir.</string>
     <string name="scripts_failed_notice">Les scripts de ce document se sont arrêtés : l’un d’eux a duré trop longtemps ou utilisé trop de mémoire.</string>
     <string name="scripts_turn_on">Activer</string>
-    <string name="script_from">Provenant des scripts de ce document</string>
+    <string name="script_alert_title">Message de « %1$s »</string>
+    <string name="script_response_title">« %1$s » demande</string>
+    <string name="script_from_document">De ce document — pas de %1$s</string>
+    <string name="script_password_hint">Votre réponse va au script de ce document, pas à %1$s.</string>
     <string name="script_continue">Continuer</string>
     <string name="script_dont_continue">Ne pas continuer</string>
     <string name="scripts_stop">Arrêter les scripts</string>

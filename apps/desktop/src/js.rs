@@ -937,14 +937,17 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
     // Autofocus the primary safe control (input for prompts, primary button for alerts) so
     // `scripts-stop` (first in the footer row) never receives initial focus and Return under
     // `Cx::press_on_return` never disables the document's scripts.
-    let (title, message, buttons, field) = match &p.prompt {
+    // The dialog's title and accessible name always name the document, never the script's own
+    // title: a document must not be able to impersonate the app or the system.
+    let (header, subtitle, message, buttons, field) = match &p.prompt {
         HostPrompt::Alert { title, message, buttons, .. } => {
             let b: Vec<El> = match buttons {
                 0 => vec![ok(t::close(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
                 1 => vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
                 _ => vec![ghost(t::script_dont_continue(), "script-no", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
             };
-            (title.clone(), message.clone(), b, None)
+            let subtitle = title.as_deref().filter(|t| !t.trim().is_empty()).map(|t| truncate(t, MAX_TITLE));
+            (t::script_alert_title(&tab.title), subtitle, message.clone(), b, None)
         }
         HostPrompt::Response { title, question, password, .. } => {
             let mut input = TextInput::new(&s.js.answer).label(t::script_answer()).width(None).autofocus().on_edit(|s: &mut App| &mut s.js.answer).on_submit(|s: &mut App, _tx: &mut Tx| answer_text(s));
@@ -953,7 +956,8 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
                 input = input.secure();
             }
             let b = vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", answer_text)];
-            (title.clone(), question.clone(), b, Some(input.build(k).key("script-answer")))
+            let subtitle = title.as_deref().filter(|t| !t.trim().is_empty()).map(|t| truncate(t, MAX_TITLE));
+            (t::script_response_title(&tab.title), subtitle, question.clone(), b, Some(input.build(k).key("script-answer")))
         }
     };
     let on_close: fn(&mut App) = match &p.prompt {
@@ -961,7 +965,6 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
         HostPrompt::Alert { buttons: 0, .. } => |s| answer(s, PromptAnswer::Ok),
         _ => |s| answer(s, PromptAnswer::Cancel),
     };
-    let title = title.filter(|t| !t.trim().is_empty()).map_or_else(|| tab.title.clone(), |t| truncate(&t, MAX_TITLE));
     let actions = row()
         .w_full()
         .padding(16.0)
@@ -969,16 +972,22 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
         .child(Button::new(t::scripts_stop()).variant(ButtonVariant::GhostMuted).on_press(stop).build(k).key("scripts-stop"))
         .child(rune::el().grow(1.0))
         .children(buttons);
-    let mut d = Dialog::new("script-dialog", title)
+    let mut d = Dialog::new("script-dialog", header)
         .close_button(false)
-        .description(t::script_from().to_string())
+        .description(t::script_from_document(crate::brand::NAME).to_string())
         .width(440.0)
         .fit()
         .open(true)
-        .on_close(on_close)
-        .child(text(truncate(&message, MAX_WORDS)).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().px(16.0).pb(8.0).key("script-message"));
+        .on_close(on_close);
+    if let Some(subtitle) = subtitle {
+        d = d.child(text(subtitle).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).key("script-subtitle"));
+    }
+    d = d.child(text(truncate(&message, MAX_WORDS)).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().px(16.0).pb(8.0).key("script-message"));
     if let Some(field) = field {
         d = d.child(row().w_full().px(16.0).pb(4.0).child(field.grow(1.0)));
+        if matches!(&p.prompt, HostPrompt::Response { password: true, .. }) {
+            d = d.child(text(t::script_password_hint(crate::brand::NAME)).font(k.ty.small).color(k.c.text_muted).w_full().px(16.0).key("script-password-hint"));
+        }
     }
     d.child(actions).build(k, layer);
 }
@@ -1098,6 +1107,61 @@ mod tests {
         let tab = app.tab().unwrap();
         assert!(tab.js.ask.is_none(), "Enter on destructive Reset confirmation must cancel");
         assert!(!tab.js.stopped);
+    }
+
+    /// The accessibility node keyed `key`, as Rune's headless tree nests it.
+    fn a11y_node<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v.get("key").and_then(|k| k.as_str()) == Some(key) {
+            return Some(v);
+        }
+        v.get("children")?.as_array()?.iter().find_map(|c| a11y_node(c, key))
+    }
+
+    /// A document's script chooses the words in its dialog, never the dialog's title or accessible
+    /// name: a response with the app's own name as its title, on invoice.pdf, names the document, and says where
+    /// the answer goes, even when a script asks for a masked answer.
+    #[test]
+    fn script_dialogs_name_the_document_never_the_scripts_title() {
+        fn view(s: &App, _cx: &mut rune::Cx<App>) -> El {
+            let k = crate::chrome::kit(false);
+            let mut layer = Vec::new();
+            dialogs(s, k, &mut layer);
+            rune_kit::root(rune::col().w_full().h_full(), layer)
+        }
+        fn tree(tab: &str, prompt: HostPrompt) -> serde_json::Value {
+            let p = Pending { event: Event::Shown, answers: PromptAnswers::new(), id: 1, prompt, since: Instant::now() };
+            let mut app = test_app_with_dialog(Some(p), None);
+            app.tabs[0].title = tab.to_string();
+            let mut rt = rune::Runtime::new(app, view, (1000.0, 700.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.accessibility_json()
+        }
+
+        let response = tree(
+            "invoice.pdf",
+            HostPrompt::Response { title: Some(crate::brand::NAME.to_string()), question: "Your session expired. Enter your password to continue.".into(), default: String::new(), password: true },
+        );
+        let dialog = a11y_node(&response, "script-dialog-dialog").expect("script dialog in the accessibility tree");
+        assert_eq!(dialog["role"], "dialog");
+        assert_eq!(dialog["name"], "“invoice.pdf” asks", "the dialog is named for the document, not the script's title");
+        let json = response.to_string();
+        for expected in [
+            format!("From this document — not {}", crate::brand::NAME),
+            format!("Your answer goes to this document’s script, not {}.", crate::brand::NAME),
+        ] {
+            assert!(json.contains(&expected), "missing {expected:?}: {json}");
+        }
+        let subtitle = a11y_node(&response, "script-subtitle").expect("the script's title shows in the body");
+        assert_eq!(subtitle["name"], crate::brand::NAME);
+        assert!(a11y_node(&response, "script-password-hint").is_some(), "the masked answer's hint is under the field");
+
+        let alert = tree(
+            "invoice.pdf",
+            HostPrompt::Alert { title: None, message: "Your session expired.".into(), kind: reader_ops::action::AlertKind::Info, buttons: 0 },
+        );
+        let dialog = a11y_node(&alert, "script-dialog-dialog").expect("script alert in the accessibility tree");
+        assert_eq!(dialog["role"], "dialog");
+        assert_eq!(dialog["name"], "Message from “invoice.pdf”");
     }
 
     /// The view scripts read is the window's: the page on screen, the page count, and the

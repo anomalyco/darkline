@@ -606,7 +606,10 @@
     <string name="scripts_stopped_notice">이 문서의 스크립트가 중지되어 일부 필드가 반응하지 않을 수 있습니다.</string>
     <string name="scripts_failed_notice">이 문서의 스크립트가 중지되었습니다. 스크립트 하나가 너무 오래 실행되었거나 메모리를 너무 많이 사용했습니다.</string>
     <string name="scripts_turn_on">켜기</string>
-    <string name="script_from">이 문서의 스크립트에서 보냄</string>
+    <string name="script_alert_title">“%1$s”에서 보낸 메시지</string>
+    <string name="script_response_title">“%1$s”의 질문</string>
+    <string name="script_from_document">이 문서에서 — %1$s이(가) 아님</string>
+    <string name="script_password_hint">답변은 %1$s이(가) 아니라 이 문서의 스크립트로 전달됩니다.</string>
     <string name="script_continue">계속</string>
     <string name="script_dont_continue">계속하지 않음</string>
     <string name="scripts_stop">스크립트 중지</string>

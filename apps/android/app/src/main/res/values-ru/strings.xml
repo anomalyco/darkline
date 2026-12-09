@@ -672,7 +672,10 @@
     <string name="scripts_stopped_notice">Скрипты этого документа остановлены, поэтому некоторые поля могут не реагировать.</string>
     <string name="scripts_failed_notice">Скрипты этого документа остановлены: один из них работал слишком долго или занял слишком много памяти.</string>
     <string name="scripts_turn_on">Включить</string>
-    <string name="script_from">От скриптов этого документа</string>
+    <string name="script_alert_title">Сообщение от «%1$s»</string>
+    <string name="script_response_title">«%1$s» спрашивает</string>
+    <string name="script_from_document">Из этого документа — не от %1$s</string>
+    <string name="script_password_hint">Ваш ответ получает скрипт этого документа, а не %1$s.</string>
     <string name="script_continue">Продолжить</string>
     <string name="script_dont_continue">Не продолжать</string>
     <string name="scripts_stop">Остановить скрипты</string>

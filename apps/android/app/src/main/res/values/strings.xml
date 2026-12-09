@@ -1189,8 +1189,14 @@
     <string name="scripts_failed_notice">This document’s scripts stopped: one ran too long or used too much memory.</string>
     <!-- Both apps, the notices’ button: run this document’s scripts. -->
     <string name="scripts_turn_on">Turn on</string>
-    <!-- Both apps, a script’s dialog (app.alert, app.response): the line under its title saying where it comes from. -->
-    <string name="script_from">From this document’s scripts</string>
+    <!-- Both apps, a script’s dialog (app.alert): its title, naming the document; never a title the script chose. -->
+    <string name="script_alert_title">Message from “%1$s”</string>
+    <!-- Both apps, a script’s dialog (app.response): its title, naming the document; never a title the script chose. -->
+    <string name="script_response_title">“%1$s” asks</string>
+    <!-- Both apps, a script’s dialog, under its title: whose dialog this is, and whose it is not; $app is the app’s name. -->
+    <string name="script_from_document">From this document — not %1$s</string>
+    <!-- Both apps, a script’s dialog (app.response), under a masked answer field: where the answer goes. -->
+    <string name="script_password_hint">Your answer goes to this document’s script, not %1$s.</string>
     <!-- Both apps, a script’s dialog: the button that goes on (OK, or Yes). -->
     <string name="script_continue">Continue</string>
     <!-- Both apps, a script’s yes-or-no dialog: the button that doesn’t (No). -->

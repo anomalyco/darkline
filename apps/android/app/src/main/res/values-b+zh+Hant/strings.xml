@@ -606,7 +606,10 @@
     <string name="scripts_stopped_notice">此文件的腳本已停止，因此其中某些欄位可能沒有反應。</string>
     <string name="scripts_failed_notice">此文件的腳本已停止：有腳本執行時間過長或佔用記憶體過多。</string>
     <string name="scripts_turn_on">開啟</string>
-    <string name="script_from">來自此文件的腳本</string>
+    <string name="script_alert_title">來自「%1$s」的訊息</string>
+    <string name="script_response_title">「%1$s」的提問</string>
+    <string name="script_from_document">來自此文件 — 並非 %1$s</string>
+    <string name="script_password_hint">你的回答會傳給此文件的指令碼，而不是 %1$s。</string>
     <string name="script_continue">繼續</string>
     <string name="script_dont_continue">不繼續</string>
     <string name="scripts_stop">停止腳本</string>
