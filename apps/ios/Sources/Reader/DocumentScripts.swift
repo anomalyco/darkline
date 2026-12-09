@@ -184,8 +184,15 @@ final class DocumentScripts {
     private func openIfNeeded() {
         guard runs, !opened, let session, session.firstPageIn, prompt == nil else { return }
         opened = true
-        page = session.currentPage
-        run(.open)
+        // `open` runs page 0's `/AA /O`; record page 0 so opening directly on a later page
+        // still fires that page's `page_open` once `open` finishes.
+        page = 0
+        let start = session.currentPage
+        run(.open) { [weak self] r in
+            if case .done = r, start != 0 {
+                self?.pageChanged(start)
+            }
+        }
     }
 
     /// Before a save (`WS`): its change goes into the save, on the edits' queue ahead of it.

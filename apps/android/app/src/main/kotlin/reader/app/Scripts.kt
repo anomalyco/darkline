@@ -156,8 +156,13 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     private fun openIfNeeded() {
         if (!runs || opened || prompt != null) return
         opened = true
-        page = model.page
-        run(event("open"))
+        // `open` runs page 0's `/AA /O`; record page 0 so opening directly on a later page
+        // still fires that page's `page_open` once `open` finishes.
+        page = 0
+        val start = model.page
+        run(event("open")) { r ->
+            if (r is Ran.Done && start != 0) pageChanged(start)
+        }
     }
 
     /** Before a save (WS): its change goes into the save, on the session's thread ahead of it. */

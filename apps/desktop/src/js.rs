@@ -426,8 +426,16 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let page = s.tabs[i].view.current_page(s.viewport);
     if !s.tabs[i].js.opened {
         s.tabs[i].js.opened = true;
-        s.tabs[i].js.page = Some(page);
-        run(s, i, Event::Open, PromptAnswers::new());
+        // `JsSession::open` runs page 0's `/AA /O`; record page 0 so opening directly on a
+        // later page still fires that page's `PageOpen` once `Open` finishes.
+        s.tabs[i].js.page = Some(0);
+        let ran = run(s, i, Event::Open, PromptAnswers::new());
+        if page != 0 && !matches!(ran, Ran::Waiting) && s.tabs.get(i).is_some_and(|t| t.js.page == Some(0)) {
+            s.tabs[i].js.page = Some(page);
+            if !matches!(run(s, i, Event::PageClose(0), PromptAnswers::new()), Ran::Waiting) {
+                run(s, i, Event::PageOpen(page), PromptAnswers::new());
+            }
+        }
         return true;
     }
     if let Some(was) = s.tabs[i].js.page.filter(|p| *p != page) {
