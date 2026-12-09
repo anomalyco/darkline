@@ -72,6 +72,8 @@ const DISC: f32 = 44.0;
 const CARD_PILL: f32 = 32.0;
 /// The card's foot kept for its play capsule: the capsule and its 12 pt off the edge.
 const CARD_FOOT: f32 = CARD_PILL + 12.0 + 4.0;
+/// A titled pill's row: its glyph, its name (cut at 160) and their insets.
+const TITLED_W: f32 = 200.0;
 /// The audio capsule's widest.
 const CAPSULE_MAX_W: f32 = 420.0;
 /// The floating panel's picture: 320 wide, 180 high until the clip says its own shape, then as
@@ -1044,11 +1046,13 @@ pub fn page_content(s: &App, doc: &Document, i: usize, z: f32, size: (f32, f32),
             }
             State::Idle { .. } | State::Live { .. } if !m.poster && w >= 24.0 && h >= 24.0 => {
                 // No poster: a framed card of the rect the PDF gives, in paper colours. Its foot
-                // is the play capsule's (`layer`); what fits above it shows, the icon first.
+                // is the play capsule's when it holds one (`layer`); what fits above it shows,
+                // the icon first.
                 let glyph = if is_sound(m) { &ic::OUTLINE_WAVE_AUDIO } else { &ic::OUTLINE_VIDEO };
                 let kind = if is_sound(m) { t::media_sound() } else { t::media_video() };
-                let room = h - CARD_FOOT - 8.0;
-                let mut card = col().key(format!("media-card-{}", m.index)).absolute(x0, y0).size(w, h).fill(Color::WHITE).border(1.0, c.border_base).radius(4.0).padding(8.0).pb(CARD_FOOT).gap(4.0).center().clip_soft(0.0).a11y_hidden();
+                let foot = if holds_pill(w, h) { CARD_FOOT } else { 8.0 };
+                let room = h - foot - 8.0;
+                let mut card = col().key(format!("media-card-{}", m.index)).absolute(x0, y0).size(w, h).fill(Color::WHITE).border(1.0, c.border_base).radius(4.0).padding(8.0).pb(foot).gap(4.0).center().clip_soft(0.0).a11y_hidden();
                 if room >= 48.0 {
                     card = card.child(text(kind.to_string()).font(paper.ty.small).color(c.text_faint));
                 }
@@ -1143,21 +1147,22 @@ fn render_pill(
     let [x0, y0, x1, y1] = rect;
     let (pw, ph) = page;
     let w = x1 - x0;
-    if !m.poster && w >= 24.0 && y1 - y0 >= 24.0 {
+    if !m.poster && holds_pill(w, y1 - y0) {
         // The card's play/pause/replay capsule, 12 up from its foot, centred.
         let pill = play_pill(m, key, CARD_PILL, true, ps, paper);
         let row_w = w.max(CARD_PILL);
         out.push(fixed(row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(CARD_PILL).justify_center().child(pill), m.index * 4, [row_w / 2.0, CARD_PILL], [(x0 + x1) / 2.0, y1 - 12.0]));
     } else {
-        // Outside the poster's bottom-leading corner, 4 pt off; above it when that leaves the page;
-        // inside the corner, 6 pt in, when both do.
-        let titled = w >= 200.0;
+        // Outside the poster's (or a small card's) bottom-leading corner, 4 pt off; above it when
+        // that leaves the page; inside the corner, 6 pt in, when both do. A clip with no poster
+        // keeps its name: nothing else on the page says what it is.
+        let titled = w >= TITLED_W || !m.poster;
         let pill = play_pill(m, key, PILL, titled, ps, paper);
         let below = y1 + 4.0 + PILL <= ph;
         let above = y0 - 4.0 - PILL >= 0.0;
         let inside = !below && !above;
         let (lead, trail) = if inside { (x0 + 6.0, x1 - 6.0) } else { (x0, x1) };
-        let row_w = (trail - lead).max(if titled { 200.0 } else { PILL }).min(pw.max(PILL));
+        let row_w = (trail - lead).max(if titled { TITLED_W } else { PILL }).min(pw.max(PILL));
         let (oy, ay) = if below { (0.0, y1 + 4.0) } else if above { (PILL, y0 - 4.0) } else { (PILL, y1 - 6.0) };
         let (ox, ax) = if rtl { (row_w, trail) } else { (0.0, lead) };
         let holder = row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(PILL).child(pill);
@@ -1182,6 +1187,13 @@ fn render_pill(
             out.push(fixed(disc, m.index * 4 + 1, [DISC / 2.0, DISC / 2.0], [(x0 + x1) / 2.0, (y0 + y1) / 2.0]));
         }
     }
+}
+
+/// Whether a poster-less clip's card holds its titled play capsule at its foot: as wide as the
+/// capsule and tall enough for it under the card's padding. A smaller card (a Sound annotation's
+/// icon-sized rect) would sit under a capsule wider than itself, so its pill goes outside.
+fn holds_pill(w: f32, h: f32) -> bool {
+    w >= TITLED_W && h >= CARD_FOOT + 8.0
 }
 
 /// The in-page media pill: a capsule `h` high, the play/pause/replay glyph in its own concentric
@@ -1216,7 +1228,8 @@ fn play_pill(m: &PageMedia, key: MediaKey, h: f32, titled: bool, ps: PillState, 
         .center_y()
         .radius(h / 2.0)
         .fill(c.bg_base)
-        .hover_fill(c.pressed)
+        // Opaque: it sits over the page and a card's border, which a tint would let through.
+        .hover_fill(c.surface_raised_hover)
         .border(1.0, c.border_base)
         .role("button")
         .label(words.clone())
@@ -1849,6 +1862,18 @@ mod tests {
             assert!(rt.find(&ckey).is_some(), "paper card must remain mounted while playing");
             assert!(rt.find(&pkey).is_some(), "in-page pill must remain mounted while playing");
             assert!(matches!(state(&rt.state, key), State::Live { playing: true, ended: false }));
+
+            // A 30 pt card can't hold the titled capsule: the pill sits outside it, never across
+            // its border.
+            fn rect_of(rt: &rune::Runtime<App>, key: &str) -> [f32; 4] {
+                rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).expect(key).rect
+            }
+            let ([cx, cy, cw, ch], [px, py, pw, ph]) = (rect_of(&rt, &ckey), rect_of(&rt, &pkey));
+            // The card is drawn in the page (at 0, 0 here), the pill where `layer` puts the page.
+            let v = &rt.state.tab().expect("tab").view;
+            let page = v.layout.page_rect(0);
+            let (cx, cy) = (cx + page.x0, cy + page.y0 - v.origin_y);
+            assert!(px >= cx + cw || px + pw <= cx || py >= cy + ch || py + ph <= cy, "pill {:?} overlaps its card {:?}", [px, py, pw, ph], [cx, cy, cw, ch]);
 
             // Pressing the pill pauses in place; pill and card remain mounted.
             let (x, y) = rt.find(&pkey).expect("pill");
