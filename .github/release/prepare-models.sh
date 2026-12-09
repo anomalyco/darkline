@@ -6,9 +6,10 @@
 #
 # Runs in the unprivileged prepare job. Upstream files come from
 # MODELS_CACHE_DIR when it holds one with the pinned SHA-256, and from
-# their manifest URL (a release asset of anomalyco/darkline) otherwise. A
-# Python with onnx and onnxconverter-common is needed only when the manifest has fp16 rows (PYTHON selects it; the
-# default is python3). Every file, whatever its kind, is checked against its
+# their manifest URL otherwise: a release asset of anomalyco/darkline, a
+# private repository, so it is fetched with gh (GH_TOKEN in CI). A Python with
+# onnx and onnxconverter-common is needed only when the manifest has fp16 rows
+# (PYTHON selects it; the default is python3). Every file, whatever its kind, is checked against its
 # pinned SHA-256 before it is written to <out-dir>; an fp16 file is converted
 # twice and the two runs must be bit-identical (the conversion is
 # deterministic, and that is why its digest can be pinned).
@@ -67,7 +68,8 @@ fetch_one() {
     cp -- "$src" "$part"
   else
     printf '  download: %s\n' "$url"
-    curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$part" "$url" ||
+    local rest=${url#https://github.com/anomalyco/darkline/releases/download/}
+    gh release download "${rest%%/*}" --repo anomalyco/darkline --pattern "${rest#*/}" --output "$part" ||
       die "Download failed: $url"
   fi
   check_hash "$part" "$want" "$filename"

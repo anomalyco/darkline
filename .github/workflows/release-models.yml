@@ -74,6 +74,7 @@ jobs:
       - name: Prepare the model artifact
         env:
           ARTIFACT: ${{ inputs.artifact }}
+          GH_TOKEN: ${{ github.token }}
           PYTHON: ${{ runner.temp }}/venv/bin/python
         run: bash .github/release/prepare-models.sh "$ARTIFACT" "$RUNNER_TEMP/out"
       - name: Install the pinned Rust toolchain
