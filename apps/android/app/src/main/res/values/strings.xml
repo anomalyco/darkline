@@ -1217,8 +1217,8 @@
     <string name="script_link_leak_warning">This address includes text from your form (%1$s). Opening it will share that data with %2$s.</string>
     <!-- Both apps, that dialog’s button: opens the link. -->
     <string name="script_open_link">Open link</string>
-    <!-- Both apps, neutral pill: a script asked to open something that isn’t a web or email link. -->
-    <string name="script_link_refused">This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened.</string>
+    <!-- Both apps, neutral pill: an action asked to open something that isn’t a web or email link. -->
+    <string name="script_link_refused">This document tried to open a link that isn’t a web or email address. It wasn’t opened.</string>
     <!-- Both apps, confirmation dialog’s title: a document’s script asked to reset the form. -->
     <string name="script_reset_title">Clear the form’s fields?</string>
     <!-- Both apps, under that title. -->
@@ -1227,8 +1227,16 @@
     <string name="script_reset">Clear fields</string>
     <!-- Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name. -->
     <string name="script_submit_refused">This document’s scripts tried to send the form to %1$s. %2$s doesn’t send forms, so nothing was sent.</string>
-    <!-- Both apps, neutral pill: a script asked to open another file or app (a Launch action). -->
-    <string name="script_launch_refused">This document’s scripts tried to open another file or app. It wasn’t opened.</string>
+    <!-- Both apps, neutral pill: an action asked to open another file or app (a Launch action). -->
+    <string name="script_launch_refused">This document tried to open another file or app. It wasn’t opened.</string>
+    <!-- Both apps, neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it. -->
+    <string name="action_submit_auto_refused">This document tried to send the form to %1$s automatically. Nothing was sent.</string>
+    <!-- Both apps, neutral pill: a submit to a plain http address; $host is where. -->
+    <string name="action_submit_http_refused">This document tried to send the form to %1$s without encryption. Nothing was sent.</string>
+    <!-- Both apps, neutral pill: a submit to a local or private address; $host is where. -->
+    <string name="action_submit_private_refused">This document tried to send the form to a local or private address (%1$s). Nothing was sent.</string>
+    <!-- Both apps, neutral pill: a submit to anything that isn’t a valid http(s) address. -->
+    <string name="action_submit_scheme_refused">This document tried to send the form to an unsupported address. Nothing was sent.</string>
     <!-- Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was. -->
     <string name="field_invalid">This field doesn’t take what was typed. Change it, or tap Cancel to put it back.</string>
     <!-- Both apps, the layers panel's title and its button. -->

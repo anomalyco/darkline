@@ -507,11 +507,28 @@ class Doc {
   }
 
   submitForm(url, bFDF, bEmpty, fields) {
-    let list = [];
-    if (fields && fields.length !== undefined) {
-      for (let i = 0; i < fields.length; i++) list.push(String(fields[i]));
+    // Both signatures: the positional (url, bFDF, bEmpty, fields) and the canonical object
+    // ({ cURL, cSubmitAs, aFields, bEmpty, bGet, ... }), mapped into Table 237's flags.
+    const o = url && typeof url === "object" ? url : { cURL: url, bFDF: bFDF, bEmpty: bEmpty, aFields: fields };
+    const list = [];
+    if (o.aFields && o.aFields.length !== undefined) {
+      for (let i = 0; i < o.aFields.length; i++) list.push(String(o.aFields[i]));
     }
-    __pdf_submit(String(url), list, bFDF ? 1 : 0);
+    let flags = 0;
+    if (o.bFDF) flags |= 1;
+    if (o.bEmpty) flags |= 2;
+    if (o.bGet) flags |= 8;
+    if (o.bIncrChanges) flags |= 16;
+    const as = String(o.cSubmitAs || "").toUpperCase();
+    if (as === "HTML") flags |= 4;
+    else if (as === "XFDF") flags |= 32;
+    else if (as === "PDF") flags |= 256;
+    if (o.bCanonical) flags |= 64;
+    if (o.bAnnotations) flags |= 128;
+    if (o.bExclNonUserAnnots) flags |= 512;
+    if (o.bExclFKey) flags |= 1024;
+    if (o.bEmbedForm) flags |= 2048;
+    __pdf_submit(String(o.cURL), list, flags);
   }
 
   mailDoc() {

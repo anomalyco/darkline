@@ -725,12 +725,16 @@ script-link-title = { $host } açılsın mı?
 script-link-about = Bu belgenin betikleri { $link } adresini açmak istiyor.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = Bu adres formunuzdaki metni içeriyor ({ $fields }). Açıldığında bu veriler { $host } ile paylaşılır.
-script-link-refused = Bu belgenin betikleri web veya e-posta adresi olmayan bir bağlantıyı açmaya çalıştı. Bağlantı açılmadı.
+script-link-refused = Bu belge bir web veya e-posta adresi olmayan bir bağlantı açmaya çalıştı. Açılmadı.
 script-reset-title = Formun alanları temizlensin mi?
 script-reset-about = Bu belgenin betikleri doldurulanları temizlemek istiyor. Bunu geri alabilirsiniz.
 script-reset = Alanları Temizle
 script-submit-refused = Bu belgenin betikleri formu { $host } adresine göndermeye çalıştı. { $app } form göndermez, bu yüzden hiçbir şey gönderilmedi.
-script-launch-refused = Bu belgenin betikleri başka bir dosya veya uygulama açmaya çalıştı. Açılmadı.
+script-launch-refused = Bu belge başka bir dosya veya uygulama açmaya çalıştı. Açılmadı.
+action-submit-auto-refused = Bu belge formu otomatik olarak { $host } adresine göndermeye çalıştı. Hiçbir şey gönderilmedi.
+action-submit-http-refused = Bu belge formu şifreleme olmadan { $host } adresine göndermeye çalıştı. Hiçbir şey gönderilmedi.
+action-submit-private-refused = Bu belge formu yerel veya özel bir adrese ({ $host }) göndermeye çalıştı. Hiçbir şey gönderilmedi.
+action-submit-scheme-refused = Bu belge formu desteklenmeyen bir adrese göndermeye çalıştı. Hiçbir şey gönderilmedi.
 field-invalid = Bu alan yazılanı kabul etmiyor. Değiştirin veya geri dönmek için Esc tuşuna basın.
 shortcuts-title = Klavye Kısayolları
 shortcuts-search = Kısayol ara
@@ -2118,12 +2122,16 @@ mobile-script-link-about = Bu belgenin betikleri { $link } adresini açmak istiy
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = Bu adres formunuzdaki metni içeriyor ({ $fields }). Açıldığında bu veriler { $host } ile paylaşılır.
 mobile-script-open-link = Bağlantıyı Aç
-mobile-script-link-refused = Bu belgenin betikleri web veya e-posta adresi olmayan bir bağlantıyı açmaya çalıştı. Bağlantı açılmadı.
+mobile-script-link-refused = Bu belge bir web veya e-posta adresi olmayan bir bağlantı açmaya çalıştı. Açılmadı.
 mobile-script-reset-title = Formun alanları temizlensin mi?
 mobile-script-reset-about = Bu belgenin betikleri doldurulanları temizlemek istiyor. Bunu geri alabilirsiniz.
 mobile-script-reset = Alanları Temizle
 mobile-script-submit-refused = Bu belgenin betikleri formu { $host } adresine göndermeye çalıştı. { $app } form göndermez, bu yüzden hiçbir şey gönderilmedi.
-mobile-script-launch-refused = Bu belgenin betikleri başka bir dosya veya uygulama açmaya çalıştı. Açılmadı.
+mobile-script-launch-refused = Bu belge başka bir dosya veya uygulama açmaya çalıştı. Açılmadı.
+mobile-action-submit-auto-refused = Bu belge formu otomatik olarak { $host } adresine göndermeye çalıştı. Hiçbir şey gönderilmedi.
+mobile-action-submit-http-refused = Bu belge formu şifreleme olmadan { $host } adresine göndermeye çalıştı. Hiçbir şey gönderilmedi.
+mobile-action-submit-private-refused = Bu belge formu yerel veya özel bir adrese ({ $host }) göndermeye çalıştı. Hiçbir şey gönderilmedi.
+mobile-action-submit-scheme-refused = Bu belge formu desteklenmeyen bir adrese göndermeye çalıştı. Hiçbir şey gönderilmedi.
 mobile-field-invalid = Bu alan yazılanı kabul etmiyor. Değiştirin ya da geri almak için İptal’e dokunun.
 
 layers = Katmanlar

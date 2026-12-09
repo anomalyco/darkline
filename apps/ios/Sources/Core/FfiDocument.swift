@@ -266,45 +266,69 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         var n = 0, len = 0
         guard let items = reader_links_items(l, &n) else { return [] }
         let strings = reader_links_strings(l, &len)
-        return (0..<n).compactMap { i in
-            let it = items[i]
-            let rect = Self.rect(it.rect)
-            if it.kind == UInt32(READER_LINK_SET_OCG_STATE) {
-                // The action as JSON, and whether it chains /Next to a GoTo page destination.
-                let json = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
-                let navigates = it.page >= 0
-                let target = navigates ? Int(it.page) : page
-                return PageLink(rect: rect, destination: .page(target, it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top))), ocgAction: json, ocgNavigates: navigates)
-            }
-            if it.kind == UInt32(READER_LINK_NAMED) {
-                let name = it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : ""
-                return PageLink(rect: rect, destination: .named(NamedAction(code: it.view_kind, name: name)))
-            }
-            if it.kind == UInt32(READER_LINK_GOTOR) {
-                // Another file's name as the document writes it, never resolved or opened here.
-                let file = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
-                let hint = it.hint_len > 0 ? Self.string(strings, Int(it.hint_offset), Int(it.hint_len)) : ""
-                let hasName = it.flags & UInt32(READER_GOTOR_FLAG_HAS_DEST_NAME) != 0
-                return PageLink(rect: rect, destination: .remote(RemoteDestination(
-                    file: file,
-                    hint: hint,
-                    blocked: it.flags & UInt32(READER_GOTOR_FLAG_BLOCKED) != 0,
-                    newWindow: it.flags & UInt32(READER_GOTOR_FLAG_NEW_WINDOW) != 0,
-                    destName: hasName ? (it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : "") : nil,
-                    destPage: it.page >= 0 ? Int(it.page) : nil,
-                    destTop: it.top.isNaN ? nil : CGFloat(it.top))))
-            }
-            if it.kind == UInt32(READER_LINK_GOTO_3D) {
-                guard it.page >= 0 else { return nil }
-                let name = it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : nil
-                return PageLink(rect: rect, destination: .model(page: Int(it.page), annot: Int(it.annot), view: Model3DLink(kind: it.view_kind, index: Int(it.view_index), name: name)))
-            }
-            if it.page >= 0 { return PageLink(rect: rect, destination: .page(Int(it.page), it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top)))) }
-            // A link this app doesn't open isn't one: a tap on it is a tap on the page.
-            let uri = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
-            if LinkPolicy.allowed(uri), let url = URL(string: uri) { return PageLink(rect: rect, destination: .url(url)) }
-            return nil
+        return (0..<n).compactMap { decoded(items[$0], strings, page: page) }
+    }
+
+    /// A form widget's non-script actions (a push button's SubmitForm or Launch), carried as the
+    /// links' records so a tap works with the document's scripts off.
+    func widgetActions(page: Int, widget: UInt64) -> [PageLink] {
+        var l: OpaquePointer?
+        guard reader_widget_actions_open(doc, UInt32(page), UInt32(truncatingIfNeeded: widget), &l) == READER_STATUS_OK, let l else { return [] }
+        defer { reader_links_free(l) }
+        var n = 0, len = 0
+        guard let items = reader_links_items(l, &n) else { return [] }
+        let strings = reader_links_strings(l, &len)
+        return (0..<n).compactMap { decoded(items[$0], strings, page: page) }
+    }
+
+    /// One ReaderLink as the page link the reader acts on. A URI the app doesn't open stays a
+    /// link (a tap says so in the pill, never silently nothing); a submit or a launch is data.
+    private func decoded(_ it: ReaderLink, _ strings: UnsafePointer<UInt8>?, page: Int) -> PageLink? {
+        let rect = Self.rect(it.rect)
+        if it.kind == UInt32(READER_LINK_SET_OCG_STATE) {
+            // The action as JSON, and whether it chains /Next to a GoTo page destination.
+            let json = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
+            let navigates = it.page >= 0
+            let target = navigates ? Int(it.page) : page
+            return PageLink(rect: rect, destination: .page(target, it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top))), ocgAction: json, ocgNavigates: navigates)
         }
+        if it.kind == UInt32(READER_LINK_NAMED) {
+            let name = it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : ""
+            return PageLink(rect: rect, destination: .named(NamedAction(code: it.view_kind, name: name)))
+        }
+        if it.kind == UInt32(READER_LINK_GOTOR) {
+            // Another file's name as the document writes it, never resolved or opened here.
+            let file = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
+            let hint = it.hint_len > 0 ? Self.string(strings, Int(it.hint_offset), Int(it.hint_len)) : ""
+            let hasName = it.flags & UInt32(READER_GOTOR_FLAG_HAS_DEST_NAME) != 0
+            return PageLink(rect: rect, destination: .remote(RemoteDestination(
+                file: file,
+                hint: hint,
+                blocked: it.flags & UInt32(READER_GOTOR_FLAG_BLOCKED) != 0,
+                newWindow: it.flags & UInt32(READER_GOTOR_FLAG_NEW_WINDOW) != 0,
+                destName: hasName ? (it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : "") : nil,
+                destPage: it.page >= 0 ? Int(it.page) : nil,
+                destTop: it.top.isNaN ? nil : CGFloat(it.top))))
+        }
+        if it.kind == UInt32(READER_LINK_GOTO_3D) {
+            guard it.page >= 0 else { return nil }
+            let name = it.view_len > 0 ? Self.string(strings, Int(it.view_offset), Int(it.view_len)) : nil
+            return PageLink(rect: rect, destination: .model(page: Int(it.page), annot: Int(it.annot), view: Model3DLink(kind: it.view_kind, index: Int(it.view_index), name: name)))
+        }
+        if it.kind == UInt32(READER_LINK_SUBMIT_FORM) {
+            let json = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
+            guard let submit = SubmitAction(json: json) else { return nil }
+            return PageLink(rect: rect, destination: .submit(submit))
+        }
+        if it.kind == UInt32(READER_LINK_LAUNCH) {
+            let target = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
+            return PageLink(rect: rect, destination: .launch(target))
+        }
+        if it.page >= 0 { return PageLink(rect: rect, destination: .page(Int(it.page), it.top.isNaN ? nil : CGPoint(x: 0, y: CGFloat(it.top)))) }
+        let uri = it.uri_len > 0 ? Self.string(strings, Int(it.uri_offset), Int(it.uri_len)) : ""
+        if LinkPolicy.allowed(uri), let url = URL(string: uri) { return PageLink(rect: rect, destination: .url(url)) }
+        // Kept, not dropped: a tap says in the pill why it wasn't opened.
+        return PageLink(rect: rect, destination: .disallowedUri(uri))
     }
 
     /// Whether page `page` has media, as a bit per kind (1 << READER_MEDIA_SOUND ... 1 << _3D;

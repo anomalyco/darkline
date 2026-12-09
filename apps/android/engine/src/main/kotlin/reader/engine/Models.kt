@@ -57,6 +57,19 @@ data class GoToRTarget(
     val destTop: Float,
 )
 
+/**
+ * A form-submit action as the core carries it: its URL, fields, Table 237 flags, the host the
+ * resolver sees, and why it is refused (null: a public https host).
+ */
+@Immutable
+data class SubmitTarget(
+    val url: String,
+    val fields: List<String>,
+    val flags: Int,
+    val host: String,
+    val refusal: String?,
+)
+
 /** A page and a place on it (page points from the top-left); [top] is NaN when it names none. */
 @Immutable
 data class PagePlace(val page: Int, val top: Float) {
@@ -93,6 +106,8 @@ data class Link(
     val named: NamedAction? = null,
     /** Another file's place ([kind] [GOTOR]): its name, whether it may be used, and its destination. */
     val remote: GoToRTarget? = null,
+    /** A submit action ([kind] [SUBMIT_FORM]): its URL, fields, flags, host and refusal. */
+    val submit: SubmitTarget? = null,
 ) {
     companion object {
         /** READER_LINK_GOTO: a page. */
@@ -107,6 +122,10 @@ data class Link(
         const val NAMED = 4
         /** READER_LINK_GOTOR: a place in another file, [remote]. */
         const val GOTOR = 5
+        /** READER_LINK_SUBMIT_FORM: a submit action, [submit]. */
+        const val SUBMIT_FORM = 6
+        /** READER_LINK_LAUNCH: a launch action's file or command, in [uri]. */
+        const val LAUNCH = 7
     }
 }
 

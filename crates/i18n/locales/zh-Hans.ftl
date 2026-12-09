@@ -679,12 +679,16 @@ script-link-title = 要打开 { $host } 吗？
 script-link-about = 此文稿的脚本想要打开 { $link }。
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = 此地址包含您表单中的文本（{ $fields }）。打开后会将此数据共享给 { $host }。
-script-link-refused = 此文稿的脚本试图打开一个既不是网址也不是电子邮件地址的链接。该链接未被打开。
+script-link-refused = 此文档尝试打开一个并非网址或电子邮件地址的链接。它未被打开。
 script-reset-title = 要清除表单的字段吗？
 script-reset-about = 此文稿的脚本请求清除已填写的内容。您可以撤销此操作。
 script-reset = 清除字段
 script-submit-refused = 此文稿的脚本试图将表单发送到 { $host }。{ $app } 不发送表单，因此未发送任何内容。
-script-launch-refused = 此文稿的脚本试图打开另一个文件或应用。未打开任何内容。
+script-launch-refused = 此文档尝试打开另一个文件或应用。它未被打开。
+action-submit-auto-refused = 此文档尝试自动将表单发送到 { $host }。未发送任何内容。
+action-submit-http-refused = 此文档尝试以未加密方式将表单发送到 { $host }。未发送任何内容。
+action-submit-private-refused = 此文档尝试将表单发送到本地或私有地址（{ $host }）。未发送任何内容。
+action-submit-scheme-refused = 此文档尝试将表单发送到不受支持的地址。未发送任何内容。
 field-invalid = 此字段不接受所输入的内容。请更改，或按 Esc 键返回。
 shortcuts-title = 键盘快捷键
 shortcuts-search = 搜索快捷键
@@ -2049,12 +2053,16 @@ mobile-script-link-about = 此文稿的脚本想要打开 { $link }。
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = 此地址包含您表单中的文本（{ $fields }）。打开后会将此数据共享给 { $host }。
 mobile-script-open-link = 打开链接
-mobile-script-link-refused = 此文稿的脚本试图打开一个既不是网址也不是电子邮件地址的链接。该链接未被打开。
+mobile-script-link-refused = 此文档尝试打开一个并非网址或电子邮件地址的链接。它未被打开。
 mobile-script-reset-title = 要清除表单的字段吗？
 mobile-script-reset-about = 此文稿的脚本请求清除已填写的内容。您可以撤销此操作。
 mobile-script-reset = 清除字段
 mobile-script-submit-refused = 此文稿的脚本试图将表单发送到 { $host }。{ $app } 不发送表单，因此未发送任何内容。
-mobile-script-launch-refused = 此文稿的脚本试图打开另一个文件或应用。未打开任何内容。
+mobile-script-launch-refused = 此文档尝试打开另一个文件或应用。它未被打开。
+mobile-action-submit-auto-refused = 此文档尝试自动将表单发送到 { $host }。未发送任何内容。
+mobile-action-submit-http-refused = 此文档尝试以未加密方式将表单发送到 { $host }。未发送任何内容。
+mobile-action-submit-private-refused = 此文档尝试将表单发送到本地或私有地址（{ $host }）。未发送任何内容。
+mobile-action-submit-scheme-refused = 此文档尝试将表单发送到不受支持的地址。未发送任何内容。
 mobile-field-invalid = 此字段不接受输入的内容。请修改，或轻点“取消”恢复原样。
 
 layers = 图层

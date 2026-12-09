@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 48
+    const val ABI = 49
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -119,6 +119,8 @@ object Native {
     external fun outlineStrings(outline: Long): ByteBuffer
     external fun outlineFree(outline: Long)
     external fun linksOpen(doc: Long, page: Int): Long
+    /** A form widget's non-script actions, carried as [linksItems] records (a push button's submit or launch). */
+    external fun widgetActionsOpen(doc: Long, page: Int, widget: Int): Long
     external fun linksItems(links: Long): ByteBuffer
     external fun linksStrings(links: Long): ByteBuffer
     external fun linksFree(links: Long)
@@ -132,6 +134,9 @@ object Native {
     /** [linksItems]' kinds for a viewer command and a place in another file. */
     const val LINK_NAMED = 4
     const val LINK_GOTOR = 5
+    /** A submit action (its JSON in the link's URI field) and a launch action (its target there). */
+    const val LINK_SUBMIT_FORM = 6
+    const val LINK_LAUNCH = 7
     /** A named action's command ([Link.named]'s code). */
     const val NAMED_CUSTOM = 0
     const val NAMED_NEXT_PAGE = 1

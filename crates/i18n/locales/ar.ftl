@@ -817,12 +817,16 @@ script-link-title = هل تريد فتح { $host }؟
 script-link-about = تريد النصوص البرمجية لهذا المستند فتح { $link }.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = يتضمّن هذا العنوان نصًا من النموذج ({ $fields }). فتحه سيشترك بتلك البيانات مع { $host }.
-script-link-refused = حاولت النصوص البرمجية لهذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح.
+script-link-refused = حاول هذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح.
 script-reset-title = هل تريد مسح حقول النموذج؟
 script-reset-about = طلبت النصوص البرمجية لهذا المستند مسح ما تم ملؤه. يمكنك التراجع عن ذلك.
 script-reset = مسح الحقول
 script-submit-refused = حاولت النصوص البرمجية لهذا المستند إرسال النموذج إلى { $host }. لا يرسل { $app } النماذج، لذا لم يُرسل شيء.
-script-launch-refused = حاولت النصوص البرمجية لهذا المستند فتح ملف أو تطبيق آخر. لم يُفتح.
+script-launch-refused = حاول هذا المستند فتح ملف أو تطبيق آخر. لم يُفتح.
+action-submit-auto-refused = حاول هذا المستند إرسال النموذج إلى { $host } تلقائيًا. لم يُرسل شيء.
+action-submit-http-refused = حاول هذا المستند إرسال النموذج إلى { $host } دون تشفير. لم يُرسل شيء.
+action-submit-private-refused = حاول هذا المستند إرسال النموذج إلى عنوان محلي أو خاص ({ $host }). لم يُرسل شيء.
+action-submit-scheme-refused = حاول هذا المستند إرسال النموذج إلى عنوان غير مدعوم. لم يُرسل شيء.
 field-invalid = لا يقبل هذا الحقل ما كُتب. غيّره، أو اضغط Esc للرجوع.
 shortcuts-title = اختصارات لوحة المفاتيح
 shortcuts-search = البحث في الاختصارات
@@ -2324,12 +2328,16 @@ mobile-script-link-about = تريد النصوص البرمجية لهذا ال�
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = يتضمّن هذا العنوان نصًا من النموذج ({ $fields }). فتحه سيشترك بتلك البيانات مع { $host }.
 mobile-script-open-link = فتح الرابط
-mobile-script-link-refused = حاولت النصوص البرمجية لهذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح.
+mobile-script-link-refused = حاول هذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح.
 mobile-script-reset-title = هل تريد مسح حقول النموذج؟
 mobile-script-reset-about = طلبت النصوص البرمجية لهذا المستند مسح ما تم ملؤه. يمكنك التراجع عن ذلك.
 mobile-script-reset = مسح الحقول
 mobile-script-submit-refused = حاولت النصوص البرمجية لهذا المستند إرسال النموذج إلى { $host }. لا يرسل { $app } النماذج، لذا لم يُرسل شيء.
-mobile-script-launch-refused = حاولت النصوص البرمجية لهذا المستند فتح ملف أو تطبيق آخر. لم يُفتح.
+mobile-script-launch-refused = حاول هذا المستند فتح ملف أو تطبيق آخر. لم يُفتح.
+mobile-action-submit-auto-refused = حاول هذا المستند إرسال النموذج إلى { $host } تلقائيًا. لم يُرسل شيء.
+mobile-action-submit-http-refused = حاول هذا المستند إرسال النموذج إلى { $host } دون تشفير. لم يُرسل شيء.
+mobile-action-submit-private-refused = حاول هذا المستند إرسال النموذج إلى عنوان محلي أو خاص ({ $host }). لم يُرسل شيء.
+mobile-action-submit-scheme-refused = حاول هذا المستند إرسال النموذج إلى عنوان غير مدعوم. لم يُرسل شيء.
 mobile-field-invalid = هذا الحقل لا يقبل ما كُتب. غيّره، أو اضغط إلغاء لإعادته كما كان.
 
 layers = الطبقات

@@ -1503,7 +1503,7 @@ enum Strings {
     }
     /// Both apps, that dialog’s button: opens the link.
     static var scriptOpenLink: String { NSLocalizedString("mobile-script-open-link", comment: "") }
-    /// Both apps, neutral pill: a script asked to open something that isn’t a web or email link.
+    /// Both apps, neutral pill: an action asked to open something that isn’t a web or email link.
     static var scriptLinkRefused: String { NSLocalizedString("mobile-script-link-refused", comment: "") }
     /// Both apps, confirmation dialog’s title: a document’s script asked to reset the form.
     static var scriptResetTitle: String { NSLocalizedString("mobile-script-reset-title", comment: "") }
@@ -1515,8 +1515,22 @@ enum Strings {
     static func scriptSubmitRefused(_ host: String, _ app: String) -> String {
         String(format: NSLocalizedString("mobile-script-submit-refused", comment: ""), locale: locale, host, app)
     }
-    /// Both apps, neutral pill: a script asked to open another file or app (a Launch action).
+    /// Both apps, neutral pill: an action asked to open another file or app (a Launch action).
     static var scriptLaunchRefused: String { NSLocalizedString("mobile-script-launch-refused", comment: "") }
+    /// Both apps, neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it.
+    static func actionSubmitAutoRefused(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-action-submit-auto-refused", comment: ""), locale: locale, host)
+    }
+    /// Both apps, neutral pill: a submit to a plain http address; $host is where.
+    static func actionSubmitHttpRefused(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-action-submit-http-refused", comment: ""), locale: locale, host)
+    }
+    /// Both apps, neutral pill: a submit to a local or private address; $host is where.
+    static func actionSubmitPrivateRefused(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-action-submit-private-refused", comment: ""), locale: locale, host)
+    }
+    /// Both apps, neutral pill: a submit to anything that isn’t a valid http(s) address.
+    static var actionSubmitSchemeRefused: String { NSLocalizedString("mobile-action-submit-scheme-refused", comment: "") }
     /// Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
     static var fieldInvalid: String { NSLocalizedString("mobile-field-invalid", comment: "") }
     /// Both apps, the layers panel's title and its button.

@@ -769,6 +769,390 @@
         }
       }
     },
+    "mobile-action-submit-auto-refused" : {
+      "comment" : "Both apps, neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "حاول هذا المستند إرسال النموذج إلى %1$@ تلقائيًا. لم يُرسل شيء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Dokument hat versucht, das Formular automatisch an %1$@ zu senden. Es wurde nichts gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This document tried to send the form to %1$@ automatically. Nothing was sent."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento intentó enviar el formulario a %1$@ automáticamente. No se envió nada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce document a tenté d’envoyer automatiquement le formulaire à %1$@. Rien n’a été envoyé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस दस्तावेज़ ने फ़ॉर्म को अपने आप %1$@ पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dokumen ini mencoba mengirim formulir ke %1$@ secara otomatis. Tidak ada yang terkirim."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo documento ha provato a inviare automaticamente il modulo a %1$@. Non è stato inviato nulla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この文書は、フォームを %1$@ に自動送信しようとしました。何も送信されませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 문서가 양식을 %1$@(으)로 자동 전송하려고 했습니다. 아무것도 전송되지 않았습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento tentou enviar o formulário para %1$@ automaticamente. Nada foi enviado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот документ попытался автоматически отправить форму на %1$@. Ничего не было отправлено."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu belge formu otomatik olarak %1$@ adresine göndermeye çalıştı. Hiçbir şey gönderilmedi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文档尝试自动将表单发送到 %1$@。未发送任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件嘗試自動將表單傳送至 %1$@。並未傳送任何內容。"
+          }
+        }
+      }
+    },
+    "mobile-action-submit-http-refused" : {
+      "comment" : "Both apps, neutral pill: a submit to a plain http address; $host is where.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "حاول هذا المستند إرسال النموذج إلى %1$@ دون تشفير. لم يُرسل شيء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Dokument hat versucht, das Formular ohne Verschlüsselung an %1$@ zu senden. Es wurde nichts gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This document tried to send the form to %1$@ without encryption. Nothing was sent."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento intentó enviar el formulario a %1$@ sin cifrado. No se envió nada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce document a tenté d’envoyer le formulaire à %1$@ sans chiffrement. Rien n’a été envoyé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस दस्तावेज़ ने फ़ॉर्म को बिना एन्क्रिप्शन के %1$@ पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dokumen ini mencoba mengirim formulir ke %1$@ tanpa enkripsi. Tidak ada yang terkirim."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo documento ha provato a inviare il modulo a %1$@ senza crittografia. Non è stato inviato nulla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この文書は、フォームを暗号化なしで %1$@ に送信しようとしました。何も送信されませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 문서가 양식을 암호화하지 않고 %1$@(으)로 전송하려고 했습니다. 아무것도 전송되지 않았습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento tentou enviar o formulário para %1$@ sem criptografia. Nada foi enviado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот документ попытался отправить форму на %1$@ без шифрования. Ничего не было отправлено."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu belge formu şifreleme olmadan %1$@ adresine göndermeye çalıştı. Hiçbir şey gönderilmedi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文档尝试以未加密方式将表单发送到 %1$@。未发送任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件嘗試以未加密的方式將表單傳送至 %1$@。並未傳送任何內容。"
+          }
+        }
+      }
+    },
+    "mobile-action-submit-private-refused" : {
+      "comment" : "Both apps, neutral pill: a submit to a local or private address; $host is where.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "حاول هذا المستند إرسال النموذج إلى عنوان محلي أو خاص (%1$@). لم يُرسل شيء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Dokument hat versucht, das Formular an eine lokale oder private Adresse (%1$@) zu senden. Es wurde nichts gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This document tried to send the form to a local or private address (%1$@). Nothing was sent."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento intentó enviar el formulario a una dirección local o privada (%1$@). No se envió nada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce document a tenté d’envoyer le formulaire à une adresse locale ou privée (%1$@). Rien n’a été envoyé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस दस्तावेज़ ने फ़ॉर्म को किसी स्थानीय या निजी पते (%1$@) पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dokumen ini mencoba mengirim formulir ke alamat lokal atau privat (%1$@). Tidak ada yang terkirim."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo documento ha provato a inviare il modulo a un indirizzo locale o privato (%1$@). Non è stato inviato nulla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この文書は、フォームをローカルまたはプライベート アドレス（%1$@）に送信しようとしました。何も送信されませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 문서가 양식을 로컬 또는 사설 주소(%1$@)(으)로 전송하려고 했습니다. 아무것도 전송되지 않았습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento tentou enviar o formulário para um endereço local ou privado (%1$@). Nada foi enviado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот документ попытался отправить форму на локальный или частный адрес (%1$@). Ничего не было отправлено."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu belge formu yerel veya özel bir adrese (%1$@) göndermeye çalıştı. Hiçbir şey gönderilmedi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文档尝试将表单发送到本地或私有地址（%1$@）。未发送任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件嘗試將表單傳送至本機或私人位址（%1$@）。並未傳送任何內容。"
+          }
+        }
+      }
+    },
+    "mobile-action-submit-scheme-refused" : {
+      "comment" : "Both apps, neutral pill: a submit to anything that isn’t a valid http(s) address.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "حاول هذا المستند إرسال النموذج إلى عنوان غير مدعوم. لم يُرسل شيء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Dokument hat versucht, das Formular an eine nicht unterstützte Adresse zu senden. Es wurde nichts gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This document tried to send the form to an unsupported address. Nothing was sent."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento intentó enviar el formulario a una dirección no compatible. No se envió nada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce document a tenté d’envoyer le formulaire à une adresse non prise en charge. Rien n’a été envoyé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस दस्तावेज़ ने फ़ॉर्म को किसी असमर्थित पते पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dokumen ini mencoba mengirim formulir ke alamat yang tidak didukung. Tidak ada yang terkirim."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo documento ha provato a inviare il modulo a un indirizzo non supportato. Non è stato inviato nulla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この文書は、フォームを未対応のアドレスに送信しようとしました。何も送信されませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 문서가 양식을 지원되지 않는 주소로 전송하려고 했습니다. 아무것도 전송되지 않았습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este documento tentou enviar o formulário para um endereço não compatível. Nada foi enviado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот документ попытался отправить форму на неподдерживаемый адрес. Ничего не было отправлено."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu belge formu desteklenmeyen bir adrese göndermeye çalıştı. Hiçbir şey gönderilmedi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文档尝试将表单发送到不受支持的地址。未发送任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件嘗試將表單傳送至不支援的位址。並未傳送任何內容。"
+          }
+        }
+      }
+    },
     "mobile-add" : {
       "comment" : "Both apps, the reader's Add (iOS's bar, Android's dock), its menu of what can be put on a page; on iOS also the button that puts a note or text box on the page once its text is typed.",
       "extractionState" : "manual",
@@ -50354,97 +50738,97 @@
       }
     },
     "mobile-script-launch-refused" : {
-      "comment" : "Both apps, neutral pill: a script asked to open another file or app (a Launch action).",
+      "comment" : "Both apps, neutral pill: an action asked to open another file or app (a Launch action).",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "حاولت النصوص البرمجية لهذا المستند فتح ملف أو تطبيق آخر. لم يُفتح."
+            "value" : "حاول هذا المستند فتح ملف أو تطبيق آخر. لم يُفتح."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Skripte dieses Dokuments wollten eine andere Datei oder App öffnen. Sie wurde nicht geöffnet."
+            "value" : "Dieses Dokument hat versucht, eine andere Datei oder App zu öffnen. Sie wurde nicht geöffnet."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This document’s scripts tried to open another file or app. It wasn’t opened."
+            "value" : "This document tried to open another file or app. It wasn’t opened."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los scripts de este documento intentaron abrir otro archivo o app. No se ha abierto."
+            "value" : "Este documento intentó abrir otro archivo o aplicación. No se abrió."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les scripts de ce document ont tenté d’ouvrir un autre fichier ou une autre app. Rien n’a été ouvert."
+            "value" : "Ce document a tenté d’ouvrir un autre fichier ou une autre application. Il n’a pas été ouvert."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "इस दस्तावेज़ की स्क्रिप्ट ने कोई दूसरी फ़ाइल या ऐप खोलने की कोशिश की। उसे नहीं खोला गया।"
+            "value" : "इस दस्तावेज़ ने कोई दूसरी फ़ाइल या ऐप खोलने की कोशिश की। इसे नहीं खोला गया।"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Skrip dokumen ini mencoba membuka file atau aplikasi lain. File atau aplikasi itu tidak dibuka."
+            "value" : "Dokumen ini mencoba membuka file atau aplikasi lain. File atau aplikasi itu tidak dibuka."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gli script di questo documento hanno provato ad aprire un altro file o un'altra app. Non è stato aperto nulla."
+            "value" : "Questo documento ha provato ad aprire un altro file o app. Non è stato aperto."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この書類のスクリプトが別のファイルまたはアプリを開こうとしました。開いていません。"
+            "value" : "この文書は、別のファイルまたはアプリを開こうとしました。開かれませんでした。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 문서의 스크립트가 다른 파일이나 앱을 열려고 했습니다. 열지 않았습니다."
+            "value" : "이 문서가 다른 파일이나 앱을 열려고 했습니다. 열지 않았습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Os scripts deste documento tentaram abrir outro arquivo ou app. Nada foi aberto."
+            "value" : "Este documento tentou abrir outro arquivo ou aplicativo. Ele não foi aberto."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Скрипты этого документа пытались открыть другой файл или приложение. Ничего не открыто."
+            "value" : "Этот документ попытался открыть другой файл или приложение. Он не был открыт."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu belgenin betikleri başka bir dosya veya uygulama açmaya çalıştı. Açılmadı."
+            "value" : "Bu belge başka bir dosya veya uygulama açmaya çalıştı. Açılmadı."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文稿的脚本试图打开另一个文件或应用。未打开任何内容。"
+            "value" : "此文档尝试打开另一个文件或应用。它未被打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件的腳本嘗試打開另一個檔案或 App。未打開任何內容。"
+            "value" : "此文件嘗試開啟另一個檔案或應用程式。它並未開啟。"
           }
         }
       }
@@ -50642,97 +51026,97 @@
       }
     },
     "mobile-script-link-refused" : {
-      "comment" : "Both apps, neutral pill: a script asked to open something that isn’t a web or email link.",
+      "comment" : "Both apps, neutral pill: an action asked to open something that isn’t a web or email link.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "حاولت النصوص البرمجية لهذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح."
+            "value" : "حاول هذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Skripte dieses Dokuments wollten einen Link öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet."
+            "value" : "Dieses Dokument hat versucht, einen Link zu öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened."
+            "value" : "This document tried to open a link that isn’t a web or email address. It wasn’t opened."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los scripts de este documento intentaron abrir un enlace que no es una dirección web ni de correo. No se ha abierto."
+            "value" : "Este documento intentó abrir un enlace que no es una dirección web o de correo electrónico. No se abrió."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les scripts de ce document ont tenté d’ouvrir un lien qui n’est ni une adresse web ni une adresse e-mail. Il n’a pas été ouvert."
+            "value" : "Ce document a tenté d’ouvrir un lien qui n’est pas une adresse web ou e-mail. Il n’a pas été ouvert."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "इस दस्तावेज़ की स्क्रिप्ट ने ऐसा लिंक खोलने की कोशिश की जो वेब या ईमेल पता नहीं है। उसे नहीं खोला गया।"
+            "value" : "इस दस्तावेज़ ने ऐसा लिंक खोलने की कोशिश की जो किसी वेब या ईमेल पते का नहीं है। इसे नहीं खोला गया।"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Skrip dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka."
+            "value" : "Dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gli script di questo documento hanno provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto."
+            "value" : "Questo documento ha provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この書類のスクリプトが、Webアドレスでもメールアドレスでもないリンクを開こうとしました。開いていません。"
+            "value" : "この文書は、Web またはメール アドレスではないリンクを開こうとしました。リンクは開かれませんでした。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 문서의 스크립트가 웹 주소나 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다."
+            "value" : "이 문서가 웹 또는 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Os scripts deste documento tentaram abrir um link que não é um endereço web nem de e-mail. Ele não foi aberto."
+            "value" : "Este documento tentou abrir um link que não é um endereço da web ou de e-mail. Ele não foi aberto."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Скрипты этого документа пытались открыть ссылку, которая не является веб-адресом или адресом эл. почты. Она не открыта."
+            "value" : "Этот документ попытался открыть ссылку, которая не является веб- или электронным адресом. Она не была открыта."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu belgenin betikleri web veya e-posta adresi olmayan bir bağlantıyı açmaya çalıştı. Bağlantı açılmadı."
+            "value" : "Bu belge bir web veya e-posta adresi olmayan bir bağlantı açmaya çalıştı. Açılmadı."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文稿的脚本试图打开一个既不是网址也不是电子邮件地址的链接。该链接未被打开。"
+            "value" : "此文档尝试打开一个并非网址或电子邮件地址的链接。它未被打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件的腳本嘗試打開一個既不是網址也不是電子郵件地址的連結。該連結未被打開。"
+            "value" : "此文件嘗試開啟一個不是網址或電子郵件地址的連結。它並未開啟。"
           }
         }
       }

@@ -75,6 +75,10 @@ internal fun DocumentScripts.pillText(): String? = when {
     else -> when (val s = said) {
         DocumentScripts.Said.Link -> stringResource(R.string.script_link_refused)
         is DocumentScripts.Said.Submit -> stringResource(R.string.script_submit_refused, s.host, stringResource(R.string.app_name))
+        is DocumentScripts.Said.SubmitAuto -> stringResource(R.string.action_submit_auto_refused, s.host)
+        is DocumentScripts.Said.SubmitHttp -> stringResource(R.string.action_submit_http_refused, s.host)
+        is DocumentScripts.Said.SubmitPrivate -> stringResource(R.string.action_submit_private_refused, s.host)
+        DocumentScripts.Said.SubmitScheme -> stringResource(R.string.action_submit_scheme_refused)
         DocumentScripts.Said.Launch -> stringResource(R.string.script_launch_refused)
         null -> null
     }

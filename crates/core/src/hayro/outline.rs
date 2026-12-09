@@ -298,6 +298,12 @@ fn action_target(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> {
         "Named" => action.get::<Name<'_>>(b"N").map(|n| LinkTarget::Named(crate::action::NamedAction::from_pdf_name(n.as_str()))),
         "SetOCGState" => ocg_state(action).map(LinkTarget::SetOcgState),
         "JavaScript" => javascript(action).map(LinkTarget::JavaScript),
+        "SubmitForm" => Some(LinkTarget::SubmitForm {
+            url: action.get::<Object<'_>>(b"F").and_then(file_text).unwrap_or_default(),
+            fields: submit_fields(ctx, action),
+            flags: action.get::<i64>(b"Flags").unwrap_or(0).clamp(0, u32::MAX as i64) as u32,
+        }),
+        "Launch" => launch_target(action).map(|target| LinkTarget::Launch { target }),
         _ => None,
     }
 }
@@ -317,6 +323,43 @@ fn javascript(action: &Dict<'_>) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A string or file-spec dictionary's text: its /UF, then /F.
+fn file_text(object: Object<'_>) -> Option<String> {
+    match object {
+        Object::String(s) => Some(decode_text_string(s.as_bytes())),
+        Object::Dict(d) => d.get::<PdfString<'_>>(b"UF").or_else(|| d.get::<PdfString<'_>>(b"F")).map(|s| decode_text_string(s.as_bytes())),
+        _ => None,
+    }
+}
+
+/// A SubmitForm action's /Fields: strings as written, and field references resolved to /T.
+fn submit_fields(ctx: &Ctx<'_>, action: &Dict<'_>) -> Vec<String> {
+    let Some(fields) = action.get::<Array<'_>>(b"Fields") else { return Vec::new() };
+    let text = |s: &PdfString<'_>| decode_text_string(s.as_bytes());
+    let mut out = Vec::new();
+    for item in fields.raw_iter().take(1024) {
+        let name = match item {
+            MaybeRef::NotRef(Object::String(s)) => Some(text(&s)),
+            MaybeRef::NotRef(Object::Dict(d)) => d.get::<PdfString<'_>>(b"T").map(|s| text(&s)),
+            MaybeRef::Ref(r) => ctx.pdf.xref().get::<Dict<'_>>(r.into()).and_then(|d| d.get::<PdfString<'_>>(b"T")).map(|s| text(&s)),
+            _ => None,
+        };
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// A Launch action's target: its /F, or the /F of its /Win.
+fn launch_target(action: &Dict<'_>) -> Option<String> {
+    action
+        .get::<Object<'_>>(b"F")
+        .and_then(file_text)
+        .or_else(|| action.get::<Dict<'_>>(b"Win").and_then(|w| w.get::<Object<'_>>(b"F")).and_then(file_text))
+        .filter(|target| !target.is_empty())
 }
 
 /// One action dictionary's own target, then its `/Next` chain, in order: what a link or a

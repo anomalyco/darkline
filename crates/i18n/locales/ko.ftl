@@ -679,12 +679,16 @@ script-link-title = { $host }을(를) 여시겠습니까?
 script-link-about = 이 문서의 스크립트가 { $link }을(를) 열려고 합니다.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = 이 주소에는 양식에 입력한 내용({ $fields })이 포함되어 있습니다. 열면 그 데이터가 { $host }와(과) 공유됩니다.
-script-link-refused = 이 문서의 스크립트가 웹 주소나 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다.
+script-link-refused = 이 문서가 웹 또는 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다.
 script-reset-title = 양식의 필드를 지우시겠습니까?
 script-reset-about = 이 문서의 스크립트가 입력한 내용을 지우려고 합니다. 실행 취소할 수 있습니다.
 script-reset = 필드 지우기
 script-submit-refused = 이 문서의 스크립트가 양식을 { $host }(으)로 보내려고 했습니다. { $app }은(는) 양식을 보내지 않으므로 아무것도 보내지 않았습니다.
-script-launch-refused = 이 문서의 스크립트가 다른 파일이나 앱을 열려고 했습니다. 열지 않았습니다.
+script-launch-refused = 이 문서가 다른 파일이나 앱을 열려고 했습니다. 열지 않았습니다.
+action-submit-auto-refused = 이 문서가 양식을 { $host }(으)로 자동 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
+action-submit-http-refused = 이 문서가 양식을 암호화하지 않고 { $host }(으)로 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
+action-submit-private-refused = 이 문서가 양식을 로컬 또는 사설 주소({ $host })(으)로 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
+action-submit-scheme-refused = 이 문서가 양식을 지원되지 않는 주소로 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
 field-invalid = 이 필드에는 입력한 내용을 사용할 수 없습니다. 내용을 바꾸거나 Esc 키를 눌러 되돌리세요.
 shortcuts-title = 키보드 단축키
 shortcuts-search = 단축키 검색
@@ -2049,12 +2053,16 @@ mobile-script-link-about = 이 문서의 스크립트가 { $link }을(를) 열�
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = 이 주소에는 양식에 입력한 내용({ $fields })이 포함되어 있습니다. 열면 그 데이터가 { $host }와(과) 공유됩니다.
 mobile-script-open-link = 링크 열기
-mobile-script-link-refused = 이 문서의 스크립트가 웹 주소나 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다.
+mobile-script-link-refused = 이 문서가 웹 또는 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다.
 mobile-script-reset-title = 양식의 필드를 지우시겠습니까?
 mobile-script-reset-about = 이 문서의 스크립트가 입력한 내용을 지우려고 합니다. 실행 취소할 수 있습니다.
 mobile-script-reset = 필드 지우기
 mobile-script-submit-refused = 이 문서의 스크립트가 양식을 { $host }(으)로 보내려고 했습니다. { $app }은(는) 양식을 보내지 않으므로 아무것도 보내지 않았습니다.
-mobile-script-launch-refused = 이 문서의 스크립트가 다른 파일이나 앱을 열려고 했습니다. 열지 않았습니다.
+mobile-script-launch-refused = 이 문서가 다른 파일이나 앱을 열려고 했습니다. 열지 않았습니다.
+mobile-action-submit-auto-refused = 이 문서가 양식을 { $host }(으)로 자동 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
+mobile-action-submit-http-refused = 이 문서가 양식을 암호화하지 않고 { $host }(으)로 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
+mobile-action-submit-private-refused = 이 문서가 양식을 로컬 또는 사설 주소({ $host })(으)로 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
+mobile-action-submit-scheme-refused = 이 문서가 양식을 지원되지 않는 주소로 전송하려고 했습니다. 아무것도 전송되지 않았습니다.
 mobile-field-invalid = 이 필드에는 입력한 내용을 사용할 수 없습니다. 내용을 바꾸거나 취소를 탭하여 되돌리세요.
 
 layers = 레이어

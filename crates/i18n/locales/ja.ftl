@@ -679,12 +679,16 @@ script-link-title = { $host }を開きますか？
 script-link-about = この書類のスクリプトが{ $link }を開こうとしています。
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = このアドレスにはフォームの入力内容（{ $fields }）が含まれています。開くとそのデータが{ $host }と共有されます。
-script-link-refused = この書類のスクリプトが、Webアドレスでもメールアドレスでもないリンクを開こうとしました。開いていません。
+script-link-refused = この文書は、Web またはメール アドレスではないリンクを開こうとしました。リンクは開かれませんでした。
 script-reset-title = フォームのフィールドを消去しますか？
 script-reset-about = この書類のスクリプトが入力内容の消去を求めています。取り消すことができます。
 script-reset = フィールドを消去
 script-submit-refused = この書類のスクリプトがフォームを{ $host }に送信しようとしました。{ $app }はフォームを送信しないため、何も送信されていません。
-script-launch-refused = この書類のスクリプトが別のファイルまたはアプリを開こうとしました。開いていません。
+script-launch-refused = この文書は、別のファイルまたはアプリを開こうとしました。開かれませんでした。
+action-submit-auto-refused = この文書は、フォームを { $host } に自動送信しようとしました。何も送信されませんでした。
+action-submit-http-refused = この文書は、フォームを暗号化なしで { $host } に送信しようとしました。何も送信されませんでした。
+action-submit-private-refused = この文書は、フォームをローカルまたはプライベート アドレス（{ $host }）に送信しようとしました。何も送信されませんでした。
+action-submit-scheme-refused = この文書は、フォームを未対応のアドレスに送信しようとしました。何も送信されませんでした。
 field-invalid = このフィールドには入力した内容を使えません。変更するか、Escキーを押して元に戻してください。
 shortcuts-title = キーボードショートカット
 shortcuts-search = ショートカットを検索
@@ -2049,12 +2053,16 @@ mobile-script-link-about = この書類のスクリプトが{ $link }を開こ�
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = このアドレスにはフォームの入力内容（{ $fields }）が含まれています。開くとそのデータが{ $host }と共有されます。
 mobile-script-open-link = リンクを開く
-mobile-script-link-refused = この書類のスクリプトが、Webアドレスでもメールアドレスでもないリンクを開こうとしました。開いていません。
+mobile-script-link-refused = この文書は、Web またはメール アドレスではないリンクを開こうとしました。リンクは開かれませんでした。
 mobile-script-reset-title = フォームのフィールドを消去しますか？
 mobile-script-reset-about = この書類のスクリプトが入力内容の消去を求めています。取り消すことができます。
 mobile-script-reset = フィールドを消去
 mobile-script-submit-refused = この書類のスクリプトがフォームを{ $host }に送信しようとしました。{ $app }はフォームを送信しないため、何も送信されていません。
-mobile-script-launch-refused = この書類のスクリプトが別のファイルまたはアプリを開こうとしました。開いていません。
+mobile-script-launch-refused = この文書は、別のファイルまたはアプリを開こうとしました。開かれませんでした。
+mobile-action-submit-auto-refused = この文書は、フォームを { $host } に自動送信しようとしました。何も送信されませんでした。
+mobile-action-submit-http-refused = この文書は、フォームを暗号化なしで { $host } に送信しようとしました。何も送信されませんでした。
+mobile-action-submit-private-refused = この文書は、フォームをローカルまたはプライベート アドレス（{ $host }）に送信しようとしました。何も送信されませんでした。
+mobile-action-submit-scheme-refused = この文書は、フォームを未対応のアドレスに送信しようとしました。何も送信されませんでした。
 mobile-field-invalid = このフィールドには入力した内容を使えません。変更するか、「キャンセル」をタップして元に戻してください。
 
 layers = レイヤー

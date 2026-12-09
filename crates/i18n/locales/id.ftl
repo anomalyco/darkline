@@ -679,12 +679,16 @@ script-link-title = Buka { $host }?
 script-link-about = Skrip dokumen ini ingin membuka { $link }.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = Alamat ini memuat teks dari formulir Anda ({ $fields }). Membukanya akan membagikan data itu dengan { $host }.
-script-link-refused = Skrip dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka.
+script-link-refused = Dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka.
 script-reset-title = Kosongkan kolom formulir?
 script-reset-about = Skrip dokumen ini meminta untuk mengosongkan isian. Anda dapat membatalkannya.
 script-reset = Kosongkan kolom
 script-submit-refused = Skrip dokumen ini mencoba mengirim formulir ke { $host }. { $app } tidak mengirim formulir, jadi tidak ada yang terkirim.
-script-launch-refused = Skrip dokumen ini mencoba membuka file atau aplikasi lain. File atau aplikasi itu tidak dibuka.
+script-launch-refused = Dokumen ini mencoba membuka file atau aplikasi lain. File atau aplikasi itu tidak dibuka.
+action-submit-auto-refused = Dokumen ini mencoba mengirim formulir ke { $host } secara otomatis. Tidak ada yang terkirim.
+action-submit-http-refused = Dokumen ini mencoba mengirim formulir ke { $host } tanpa enkripsi. Tidak ada yang terkirim.
+action-submit-private-refused = Dokumen ini mencoba mengirim formulir ke alamat lokal atau privat ({ $host }). Tidak ada yang terkirim.
+action-submit-scheme-refused = Dokumen ini mencoba mengirim formulir ke alamat yang tidak didukung. Tidak ada yang terkirim.
 field-invalid = Kolom ini tidak menerima isian tersebut. Ubah isiannya, atau tekan Esc untuk kembali.
 shortcuts-title = Pintasan papan ketik
 shortcuts-search = Cari pintasan
@@ -2040,12 +2044,16 @@ mobile-script-link-about = Skrip dokumen ini ingin membuka { $link }.
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = Alamat ini memuat teks dari formulir Anda ({ $fields }). Membukanya akan membagikan data itu dengan { $host }.
 mobile-script-open-link = Buka tautan
-mobile-script-link-refused = Skrip dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka.
+mobile-script-link-refused = Dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka.
 mobile-script-reset-title = Kosongkan kolom formulir?
 mobile-script-reset-about = Skrip dokumen ini meminta untuk mengosongkan isian. Anda dapat membatalkannya.
 mobile-script-reset = Kosongkan kolom
 mobile-script-submit-refused = Skrip dokumen ini mencoba mengirim formulir ke { $host }. { $app } tidak mengirim formulir, jadi tidak ada yang terkirim.
-mobile-script-launch-refused = Skrip dokumen ini mencoba membuka file atau aplikasi lain. File atau aplikasi itu tidak dibuka.
+mobile-script-launch-refused = Dokumen ini mencoba membuka file atau aplikasi lain. File atau aplikasi itu tidak dibuka.
+mobile-action-submit-auto-refused = Dokumen ini mencoba mengirim formulir ke { $host } secara otomatis. Tidak ada yang terkirim.
+mobile-action-submit-http-refused = Dokumen ini mencoba mengirim formulir ke { $host } tanpa enkripsi. Tidak ada yang terkirim.
+mobile-action-submit-private-refused = Dokumen ini mencoba mengirim formulir ke alamat lokal atau privat ({ $host }). Tidak ada yang terkirim.
+mobile-action-submit-scheme-refused = Dokumen ini mencoba mengirim formulir ke alamat yang tidak didukung. Tidak ada yang terkirim.
 mobile-field-invalid = Kolom ini tidak menerima yang diketik. Ubah, atau ketuk Batal untuk mengembalikannya.
 
 layers = Lapisan

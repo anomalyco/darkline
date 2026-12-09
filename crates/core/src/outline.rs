@@ -20,7 +20,8 @@ pub struct OutlineItem {
 }
 
 /// A link on a page: a place in the document, a URI, another file, a named action, a media
-/// target, a 3D view or a JavaScript action. Launch actions aren't read.
+/// target, a 3D view, a JavaScript action, a form submit or a launch. Launch and submit are data
+/// only: the host classifies and confirms them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageLink {
     /// The clickable area, `[x0, y0, x1, y1]` in page space.
@@ -106,6 +107,11 @@ pub enum LinkTarget {
     SetOcgState(crate::layers::SetOcgStateAction),
     /// A `JavaScript` action's source, to run in the document's script session.
     JavaScript(String),
+    /// A `SubmitForm` action: the URL, the fields it names, and its ISO 32000-1 Table 237 flags.
+    /// Never sent by the core; the host classifies and confirms it.
+    SubmitForm { url: String, fields: Vec<String>, flags: u32 },
+    /// A `Launch` action's file or command, kept as data and never run.
+    Launch { target: String },
     /// A `GoTo3DView` action: the 3D annotation it drives (its page and place in `/Annots` when
     /// the target resolves) and the view it selects. Never executed by the core; a viewer applies
     /// [`reader_3d::Viewer3D::goto_3d_view`] with `view`.

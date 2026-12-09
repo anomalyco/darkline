@@ -84,7 +84,16 @@ final class DocumentScripts {
     /// A request that was refused, said in a pill until it's closed.
     enum Said: Equatable {
         case link
+        /// A valid public https submit the person clicked: refused until sending exists.
         case submit(String)
+        /// A submit no click asked for, with the host to name.
+        case submitAuto(String)
+        /// A plain http submit, with the host to name.
+        case submitHttp(String)
+        /// A submit to a local or private address, with the host to name.
+        case submitPrivate(String)
+        /// A submit to anything but http(s), or a malformed address.
+        case submitScheme
         case launch
     }
 
@@ -155,6 +164,10 @@ final class DocumentScripts {
         switch said {
         case .link: return Strings.scriptLinkRefused
         case let .submit(host): return Strings.scriptSubmitRefused(host, About.name)
+        case let .submitAuto(host): return Strings.actionSubmitAutoRefused(host)
+        case let .submitHttp(host): return Strings.actionSubmitHttpRefused(host)
+        case let .submitPrivate(host): return Strings.actionSubmitPrivateRefused(host)
+        case .submitScheme: return Strings.actionSubmitSchemeRefused
         case .launch: return Strings.scriptLaunchRefused
         case nil: return nil
         }
@@ -436,7 +449,7 @@ final class DocumentScripts {
         default:
             break
         }
-        act(o.effects)
+        act(o.effects, userInitiated: o.userInitiated)
         if let t = o.timers?.first { arm(t) } else { cancelTimer() }
         done?(.done(accepted: accepted, text: o.text))
     }
@@ -472,7 +485,19 @@ final class DocumentScripts {
     /// The requests a script made, as the reader's own. Nothing a document asks for happens
     /// silently: a link and a reset are asked first, a print opens the print panel, and what's
     /// refused is said.
-    private func act(_ effects: [ScriptOutcome.Effect]) {
+    /// Say why a submit wasn't sent: its own refusal first, then whether this was the document's
+    /// automatic try or a person's click (a public https click waits for sending, with the
+    /// existing submit words).
+    func refuseSubmit(_ action: SubmitAction, userInitiated: Bool) {
+        switch action.refusal {
+        case .some(.http): said = .submitHttp(action.host)
+        case .some(.privateAddress): said = .submitPrivate(action.host)
+        case .some(.scheme): said = .submitScheme
+        case nil: said = userInitiated ? .submit(action.host) : .submitAuto(action.host)
+        }
+    }
+
+    private func act(_ effects: [ScriptOutcome.Effect], userInitiated: Bool) {
         for e in effects {
             // Stopped since (a dialog's Stop scripts, a pause): the rest is dropped.
             guard runs, let session else { return }
@@ -495,7 +520,13 @@ final class DocumentScripts {
             case "reset_form":
                 if mayAsk() { ask = .reset(fields: e.fields ?? [], exclude: e.exclude ?? false) }
             case "submit_form":
-                said = .submit(Self.host(e.url ?? ""))
+                let action = SubmitAction(
+                    url: e.url ?? "",
+                    fields: e.fields ?? [],
+                    flags: e.flags ?? 0,
+                    host: e.displayHost ?? Self.host(e.url ?? ""),
+                    refusal: SubmitRefusal(wire: e.refused))
+                refuseSubmit(action, userInitiated: userInitiated)
             case "launch":
                 said = .launch
             case "focus":

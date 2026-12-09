@@ -80,6 +80,10 @@ pub struct JsOutcome {
     /// unsaved edits, and on a document with none the host takes it as the document as it is
     /// (its clean point). What a script sets `this.dirty` to changes neither.
     pub user: bool,
+    /// The event began with a direct person click: a push button, a link's or widget's script, or
+    /// a mouse down or up. Automatic and non-click triggers (opening, timers, focus, typing, a
+    /// toggle, a reset or a calculation) are false, so a submit they ask for is never silent.
+    pub user_initiated: bool,
 }
 
 impl JsOutcome {
@@ -233,7 +237,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
-        self.run(doc, host, answers, false, |rt| {
+        self.run(doc, host, answers, false, false, |rt| {
             dispatch::start_document(rt.ctx, rt.state)?;
             let _ = dispatch::run(
                 rt.ctx,
@@ -255,7 +259,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
-        self.run(doc, host, answers, false, move |rt| {
+        self.run(doc, host, answers, false, false, move |rt| {
             {
                 let mut st = rt.state.borrow_mut();
                 st.page = page.min(st.pages.saturating_sub(1));
@@ -272,7 +276,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
-        self.run(doc, host, answers, false, move |rt| {
+        self.run(doc, host, answers, false, false, move |rt| {
             dispatch::page_close(rt.ctx, rt.state, page);
             Ok(())
         })
@@ -293,11 +297,12 @@ impl JsSession {
             return JsOutcome {
                 complete: true,
                 converged: true,
+                user_initiated: true,
                 ..JsOutcome::default()
             };
         }
         let source = source.to_string();
-        self.run(doc, host, answers, true, move |rt| {
+        self.run(doc, host, answers, true, true, move |rt| {
             dispatch::run_source(rt.ctx, rt.state, &source)?;
             let (touched, value_touched) = {
                 let st = rt.state.borrow();
@@ -368,7 +373,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
-        self.run(doc, host, answers, false, move |rt| {
+        self.run(doc, host, answers, false, false, move |rt| {
             let _ = dispatch::run(
                 rt.ctx,
                 rt.state,
@@ -459,8 +464,10 @@ impl JsSession {
     ) -> JsOutcome {
         let field = field.to_string();
         // A press is the person's act; focus moving or the pointer passing isn't a change of theirs.
+        // Only a click is user-initiated: focus and the pointer passing are not.
         let user = matches!(trigger, Trigger::MouseDown | Trigger::MouseUp);
-        self.run(doc, host, answers, user, move |rt| {
+        let user_initiated = matches!(trigger, Trigger::MouseDown | Trigger::MouseUp);
+        self.run(doc, host, answers, user, user_initiated, move |rt| {
             let Some(index) = rt.state.borrow().shadow.find(&field) else {
                 return Ok(());
             };
@@ -486,7 +493,7 @@ impl JsSession {
         let text = text.to_string();
         let fallback = text.clone();
         let change = change.to_string();
-        let js = self.run(doc, host, answers, true, move |rt| {
+        let js = self.run(doc, host, answers, true, false, move |rt| {
             let Some(index) = rt.state.borrow().shadow.find(&field) else {
                 return Ok(());
             };
@@ -544,7 +551,7 @@ impl JsSession {
         let field = field.to_string();
         let text = text.to_string();
         let fallback = text.clone();
-        let js = self.run(doc, host, answers, true, move |rt| {
+        let js = self.run(doc, host, answers, true, false, move |rt| {
             let Some(index) = rt.state.borrow().shadow.find(&field) else { return Ok(()) };
             if rt.state.borrow().readonly {
                 rt.state.borrow_mut().diagnostics.push("NotAllowedError: this document is certified read-only; its fields cannot change.".to_string());
@@ -620,7 +627,7 @@ impl JsSession {
         answers: &PromptAnswers,
     ) -> JsOutcome {
         let field = field.to_string();
-        self.run(doc, host, answers, true, move |rt| {
+        self.run(doc, host, answers, true, false, move |rt| {
             let Some(index) = rt.state.borrow().shadow.find(&field) else { return Ok(()) };
             if rt.state.borrow().readonly {
                 rt.state.borrow_mut().diagnostics.push("NotAllowedError: this document is certified read-only; its fields cannot change.".to_string());
@@ -663,7 +670,7 @@ impl JsSession {
     ) -> JsOutcome {
         let field = field.to_string();
         let indices = indices.to_vec();
-        self.run(doc, host, answers, true, move |rt| {
+        self.run(doc, host, answers, true, false, move |rt| {
             let Some(index) = rt.state.borrow().shadow.find(&field) else { return Ok(()) };
             if rt.state.borrow().readonly {
                 rt.state.borrow_mut().diagnostics.push("NotAllowedError: this document is certified read-only; its fields cannot change.".to_string());
@@ -704,7 +711,7 @@ impl JsSession {
         answers: &PromptAnswers,
     ) -> JsOutcome {
         let field = field.to_string();
-        self.run(doc, host, answers, true, move |rt| {
+        self.run(doc, host, answers, true, true, move |rt| {
             let Some(index) = rt.state.borrow().shadow.find(&field) else {
                 return Ok(());
             };
@@ -771,7 +778,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
-        self.run(doc, host, answers, true, |rt| {
+        self.run(doc, host, answers, true, false, |rt| {
             dispatch::calculate(rt.ctx, rt.state);
             Ok(())
         })
@@ -783,7 +790,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
-        self.run(doc, host, answers, true, |rt| {
+        self.run(doc, host, answers, true, false, |rt| {
             dispatch::reset_document(rt.ctx, rt.state);
             Ok(())
         })
@@ -800,7 +807,7 @@ impl JsSession {
         answers: &PromptAnswers,
     ) -> JsOutcome {
         let fields = fields.to_vec();
-        self.run(doc, host, answers, true, move |rt| {
+        self.run(doc, host, answers, true, false, move |rt| {
             let only = if fields.is_empty() {
                 None
             } else if exclude {
@@ -860,7 +867,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
-        self.run(doc, host, answers, false, move |rt| {
+        self.run(doc, host, answers, false, false, move |rt| {
             let Ok(fire) = rt.ctx.get_global("__fireTimer") else {
                 return Ok(());
             };
@@ -881,6 +888,7 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
         user: bool,
+        user_initiated: bool,
         body: F,
     ) -> JsOutcome
     where
@@ -1073,6 +1081,7 @@ impl JsSession {
                 converged,
                 diagnostics: diags,
                 user,
+                user_initiated,
             };
         }
     }

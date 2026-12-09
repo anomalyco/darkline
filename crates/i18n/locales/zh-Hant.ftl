@@ -679,12 +679,16 @@ script-link-title = 要打開 { $host } 嗎？
 script-link-about = 此文件的腳本想要打開 { $link }。
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = 此地址包含您表單中的文字（{ $fields }）。開啟後會將此資料分享給 { $host }。
-script-link-refused = 此文件的腳本嘗試打開一個既不是網址也不是電子郵件地址的連結。該連結未被打開。
+script-link-refused = 此文件嘗試開啟一個不是網址或電子郵件地址的連結。它並未開啟。
 script-reset-title = 要清除表單的欄位嗎？
 script-reset-about = 此文件的腳本要求清除已填寫的內容。你可以還原此操作。
 script-reset = 清除欄位
 script-submit-refused = 此文件的腳本嘗試將表單傳送到 { $host }。{ $app } 不會傳送表單，因此未傳送任何內容。
-script-launch-refused = 此文件的腳本嘗試打開另一個檔案或 App。未打開任何內容。
+script-launch-refused = 此文件嘗試開啟另一個檔案或應用程式。它並未開啟。
+action-submit-auto-refused = 此文件嘗試自動將表單傳送至 { $host }。並未傳送任何內容。
+action-submit-http-refused = 此文件嘗試以未加密的方式將表單傳送至 { $host }。並未傳送任何內容。
+action-submit-private-refused = 此文件嘗試將表單傳送至本機或私人位址（{ $host }）。並未傳送任何內容。
+action-submit-scheme-refused = 此文件嘗試將表單傳送至不支援的位址。並未傳送任何內容。
 field-invalid = 此欄位不接受所輸入的內容。請更改，或按 Esc 鍵返回。
 shortcuts-title = 鍵盤快速鍵
 shortcuts-search = 搜尋快速鍵
@@ -2049,12 +2053,16 @@ mobile-script-link-about = 此文件的腳本想要打開 { $link }。
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = 此地址包含您表單中的文字（{ $fields }）。開啟後會將此資料分享給 { $host }。
 mobile-script-open-link = 打開連結
-mobile-script-link-refused = 此文件的腳本嘗試打開一個既不是網址也不是電子郵件地址的連結。該連結未被打開。
+mobile-script-link-refused = 此文件嘗試開啟一個不是網址或電子郵件地址的連結。它並未開啟。
 mobile-script-reset-title = 要清除表單的欄位嗎？
 mobile-script-reset-about = 此文件的腳本要求清除已填寫的內容。你可以還原此操作。
 mobile-script-reset = 清除欄位
 mobile-script-submit-refused = 此文件的腳本嘗試將表單傳送到 { $host }。{ $app } 不會傳送表單，因此未傳送任何內容。
-mobile-script-launch-refused = 此文件的腳本嘗試打開另一個檔案或 App。未打開任何內容。
+mobile-script-launch-refused = 此文件嘗試開啟另一個檔案或應用程式。它並未開啟。
+mobile-action-submit-auto-refused = 此文件嘗試自動將表單傳送至 { $host }。並未傳送任何內容。
+mobile-action-submit-http-refused = 此文件嘗試以未加密的方式將表單傳送至 { $host }。並未傳送任何內容。
+mobile-action-submit-private-refused = 此文件嘗試將表單傳送至本機或私人位址（{ $host }）。並未傳送任何內容。
+mobile-action-submit-scheme-refused = 此文件嘗試將表單傳送至不支援的位址。並未傳送任何內容。
 mobile-field-invalid = 此欄位不接受輸入的內容。請修改，或點一下「取消」還原。
 
 layers = 圖層

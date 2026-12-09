@@ -70,6 +70,7 @@ import reader.engine.TextBoxSet
 import reader.engine.Field
 import reader.engine.Link
 import reader.engine.NamedAction
+import reader.engine.SubmitTarget
 import reader.engine.GoToRTarget
 import reader.engine.Paragraph
 import reader.engine.ParagraphPreview
@@ -156,6 +157,10 @@ class PageView(context: Context) : View(context) {
         fun onNamed(action: NamedAction) {}
         /** A link to another file tapped ([Link.GOTOR]): the app says it can't be opened, or asks for the file first. */
         fun onRemote(target: GoToRTarget) {}
+        /** A submit action tapped ([Link.SUBMIT_FORM], a link or a push button): the app refuses it in the pill. */
+        fun onLinkSubmit(target: SubmitTarget) {}
+        /** A launch action tapped ([Link.LAUNCH], a link or a push button): the app refuses it in the pill. */
+        fun onLinkLaunch(target: String) {}
         /**
          * A text box typed in place was kept: [id] 0 a new one; its [text] set in [rect] (its
          * top-left and the width it wraps at; one that [grows] is as wide as its text), [size]
@@ -2575,7 +2580,7 @@ class PageView(context: Context) : View(context) {
     }
 
     /** Push buttons take taps: while the document's scripts run (their action is a script's to run). */
-    var pushButtons = false
+
 
     /** The fillable field under a page point, the topmost; a signature field only when [signature]. Hidden and not-shown widgets take none. */
     private fun fieldAt(page: Int, x: Float, y: Float, signature: Boolean): Field? {
@@ -2583,7 +2588,7 @@ class PageView(context: Context) : View(context) {
         val list = fieldsByPage.get(page) ?: return null
         for (i in list.indices.reversed()) {
             val f = list[i]
-            val takes = f.fillable || pushButtons && f.pushButton && !f.readOnly && f.shown
+            val takes = f.fillable || f.pushButton && !f.readOnly && f.shown
             if (!takes || (f.kind == Edit.FIELD_SIGNATURE) != signature) continue
             if (x >= f.rect[0] && x <= f.rect[2] && y >= f.rect[1] && y <= f.rect[3]) return f
         }
@@ -3436,6 +3441,10 @@ class PageView(context: Context) : View(context) {
                         link.named?.let { listener?.onNamed(it) }
                     } else if (link.kind == Link.GOTOR) {
                         link.remote?.let { listener?.onRemote(it) }
+                    } else if (link.kind == Link.SUBMIT_FORM) {
+                        link.submit?.let { listener?.onLinkSubmit(it) }
+                    } else if (link.kind == Link.LAUNCH) {
+                        link.uri?.let { listener?.onLinkLaunch(it) }
                     } else if (uri != null) {
                         listener?.onUri(uri)
                     } else if (link.kind == Link.GOTO && link.page >= 0) {

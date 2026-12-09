@@ -60,6 +60,7 @@ import reader.engine.GoToRTarget
 import reader.engine.PagePlace
 import reader.engine.LayerSnapshot
 import reader.engine.LayerToggleResult
+import reader.engine.Link
 import reader.engine.NeedsPassword
 import reader.engine.OutlineItem
 import reader.engine.PageImage
@@ -612,6 +613,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Runs a SetOCGState action ([json]: a link's, an outline entry's or a script's): the document's own, so a locked layer moves too. */
+    /** A form widget's non-script actions (a push button's submit, launch, layer switch, page or URI). */
+    fun widgetActions(page: Int, widget: Long): List<Link> = doc?.widgetActions(page, widget).orEmpty()
+
     fun applySetOcgState(json: String) {
         val d = doc ?: return
         viewModelScope.launch(layerOps) { if (d.applySetOcgState(json)) layersChanged(d) }

@@ -895,15 +895,15 @@ final class ReaderSession: Hashable, Identifiable {
     /// slack around small ones (check boxes). Hidden and not-shown widgets take none; a push button
     /// takes one while the document's scripts run.
     func field(at p: CGPoint, page: Int) -> DocumentEdit.Field? {
-        let buttons = scripts.runs
-        return fieldsByPage[page]?.last { f in
-            f.shown && (f.kind != .other || buttons && f.pushButton) && f.rect.insetBy(dx: min(0, f.rect.width - 24) / 2, dy: min(0, f.rect.height - 24) / 2).contains(p)
+        fieldsByPage[page]?.last { f in
+            f.shown && (f.kind != .other || f.pushButton) && f.rect.insetBy(dx: min(0, f.rect.width - 24) / 2, dy: min(0, f.rect.height - 24) / 2).contains(p)
         }
     }
 
-    /// Whether a tap on `f` does something: a fillable field, or a push button while scripts run.
+    /// Whether a tap on `f` does something: a fillable field, or a push button (its scripts while
+    /// they run, else its non-script action: a layer switch, a submit, a launch).
     func takesTap(_ f: DocumentEdit.Field) -> Bool {
-        f.fillable || f.pushButton && !f.readOnly && f.shown && scripts.runs
+        f.fillable || f.pushButton && !f.readOnly && f.shown
     }
 
     /// A field tapped: a check box toggles, a radio button turns on, a text field opens the input
@@ -935,7 +935,11 @@ final class ReaderSession: Hashable, Identifiable {
         case .other:
             commitTyping(key: 1) { [weak self] in
                 self?.endTyping()
-                self?.scripts.click(f)
+                guard let self else { return }
+                if self.scripts.runs { self.scripts.click(f) }
+                // The widget's non-script actions (a layer switch, a submit, a launch) always act;
+                // its scripts are not among them, so nothing runs twice.
+                self.followWidgetActions(f, page: page)
             }
         }
     }
@@ -1197,7 +1201,15 @@ final class ReaderSession: Hashable, Identifiable {
             if p != currentPage { history.push(currentPage) }
             if readingText, let flow { flow.show(page: p, point: point) } else { surface?.show(page: p, point: point) }
         // Checked again as it's opened (links are checked as they're read).
-        case let .url(u): if LinkPolicy.allowed(u.absoluteString) { UIApplication.shared.open(u) }
+        case let .url(u):
+            if LinkPolicy.allowed(u.absoluteString) { UIApplication.shared.open(u) } else { scripts.said = .link }
+        // A link the app doesn't open, a submit or a launch: the same pill, never silence.
+        case .disallowedUri:
+            scripts.said = .link
+        case .launch:
+            scripts.said = .launch
+        case let .submit(action):
+            scripts.refuseSubmit(action, userInitiated: true)
         // A model link turns to the page showing its model, and opens the model at the link's view.
         case let .model(p, annot, view):
             if readingText, let flow { flow.show(page: p, point: nil) } else { surface?.show(page: p, point: nil) }
@@ -1268,6 +1280,14 @@ final class ReaderSession: Hashable, Identifiable {
         guard let json = link.ocgAction else { return go(to: link.destination) }
         applySetOcgState(json: json)
         if link.ocgNavigates { go(to: link.destination) }
+    }
+
+    /// A push button's non-script actions while its document's scripts don't run: a layer switch,
+    /// a page, a URI, a submit or a launch, each followed as a link's is (a submit or launch ends
+    /// in the same refused pill).
+    private func followWidgetActions(_ f: DocumentEdit.Field, page: Int) {
+        guard let doc = pagesDocument as? FfiDocument else { return }
+        for link in doc.widgetActions(page: page, widget: f.widget) { follow(link) }
     }
 
     // MARK: Layers

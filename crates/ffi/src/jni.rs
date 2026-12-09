@@ -635,6 +635,14 @@ extern "system" fn links_free(_: *mut JNIEnv, _: jclass, l: jlong) {
     unsafe { reader_links_free(l as *mut ReaderLinks) }
 }
 
+extern "system" fn widget_actions_open(_: *mut JNIEnv, _: jclass, doc: jlong, page: jint, widget: jint) -> jlong {
+    guard(0, || unsafe {
+        let mut l = ptr::null_mut();
+        let s = reader_widget_actions_open(doc as *const ReaderDocument, page.max(0) as u32, widget.max(0) as u32, &mut l);
+        handle(s, l)
+    })
+}
+
 extern "system" fn set_memory_budget(_: *mut JNIEnv, _: jclass, bytes: jlong) {
     reader_set_memory_budget(bytes.max(0) as usize)
 }
@@ -2443,6 +2451,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"linksItems", c"(J)Ljava/nio/ByteBuffer;", links_items as *mut c_void),
             method(c"linksStrings", c"(J)Ljava/nio/ByteBuffer;", links_strings as *mut c_void),
             method(c"linksFree", c"(J)V", links_free as *mut c_void),
+            method(c"widgetActionsOpen", c"(JII)J", widget_actions_open as *mut c_void),
             method(c"pagePresentation", c"(JI)[B", presentation::page_presentation as *mut c_void),
             method(c"resolveRemoteDest", c"(JIFLjava/lang/String;[I[F)I", presentation::resolve_remote_dest as *mut c_void),
             method(c"transitionPlanNew", c"([BZIIFF[F[F)J", presentation::transition_plan_new as *mut c_void),

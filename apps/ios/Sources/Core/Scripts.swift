@@ -116,6 +116,10 @@ struct ScriptOutcome: Decodable, Sendable {
         /// opening it would share with its host (empty or absent when none).
         let leakedFields: [String]?
         let url: String?
+        /// A submit's Table 237 flags and its refusal ("http", "private", "scheme"; nil: a public
+        /// https host), as the core classifies it.
+        let flags: UInt32?
+        let refused: String?
         let field: String?
         let message: String?
         let fields: [String]?
@@ -126,7 +130,7 @@ struct ScriptOutcome: Decodable, Sendable {
         let preserve: Bool?
 
         enum CodingKeys: String, CodingKey {
-            case kind, page, top, uri, url, field, message, fields, exclude, changes, preserve
+            case kind, page, top, uri, url, flags, refused, field, message, fields, exclude, changes, preserve
             case displayHost = "display_host"
             case leakedFields = "leaked_fields"
         }
@@ -139,6 +143,9 @@ struct ScriptOutcome: Decodable, Sendable {
     }
 
     let complete: Bool
+    /// The event began with a direct person click (a push button, a link's or widget's script, a
+    /// mouse down or up), so a submit it asks for is not the document's automatic one.
+    let userInitiated: Bool
     let pending: [Prompt]
     let effects: [Effect]
     let diagnostics: [String]
@@ -150,6 +157,7 @@ struct ScriptOutcome: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case complete, pending, effects, diagnostics, timers, accepted, text
+        case userInitiated = "user_initiated"
         case dirtyPages = "dirty_pages"
     }
 }

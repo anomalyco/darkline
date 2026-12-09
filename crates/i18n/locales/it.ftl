@@ -763,12 +763,16 @@ script-link-title = Aprire { $host }?
 script-link-about = Gli script di questo documento vogliono aprire { $link }.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = Questo indirizzo contiene testo del tuo modulo ({ $fields }). Aprirlo condividerà quei dati con { $host }.
-script-link-refused = Gli script di questo documento hanno provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto.
+script-link-refused = Questo documento ha provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto.
 script-reset-title = Svuotare i campi del modulo?
 script-reset-about = Gli script di questo documento chiedono di svuotare ciò che è stato compilato. Puoi annullare.
 script-reset = Svuota i campi
 script-submit-refused = Gli script di questo documento hanno provato a inviare il modulo a { $host }. { $app } non invia moduli, quindi non è stato inviato nulla.
-script-launch-refused = Gli script di questo documento hanno provato ad aprire un altro file o un'altra app. Non è stato aperto nulla.
+script-launch-refused = Questo documento ha provato ad aprire un altro file o app. Non è stato aperto.
+action-submit-auto-refused = Questo documento ha provato a inviare automaticamente il modulo a { $host }. Non è stato inviato nulla.
+action-submit-http-refused = Questo documento ha provato a inviare il modulo a { $host } senza crittografia. Non è stato inviato nulla.
+action-submit-private-refused = Questo documento ha provato a inviare il modulo a un indirizzo locale o privato ({ $host }). Non è stato inviato nulla.
+action-submit-scheme-refused = Questo documento ha provato a inviare il modulo a un indirizzo non supportato. Non è stato inviato nulla.
 field-invalid = Questo campo non accetta ciò che hai scritto. Modificalo, oppure premi Esc per tornare indietro.
 shortcuts-title = Scorciatoie da tastiera
 shortcuts-search = Cerca scorciatoie
@@ -2191,12 +2195,16 @@ mobile-script-link-about = Gli script di questo documento vogliono aprire { $lin
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = Questo indirizzo contiene testo del tuo modulo ({ $fields }). Aprirlo condividerà quei dati con { $host }.
 mobile-script-open-link = Apri link
-mobile-script-link-refused = Gli script di questo documento hanno provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto.
+mobile-script-link-refused = Questo documento ha provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto.
 mobile-script-reset-title = Svuotare i campi del modulo?
 mobile-script-reset-about = Gli script di questo documento chiedono di svuotare ciò che è stato compilato. Puoi annullare.
 mobile-script-reset = Svuota i campi
 mobile-script-submit-refused = Gli script di questo documento hanno provato a inviare il modulo a { $host }. { $app } non invia moduli, quindi non è stato inviato nulla.
-mobile-script-launch-refused = Gli script di questo documento hanno provato ad aprire un altro file o un'altra app. Non è stato aperto nulla.
+mobile-script-launch-refused = Questo documento ha provato ad aprire un altro file o app. Non è stato aperto.
+mobile-action-submit-auto-refused = Questo documento ha provato a inviare automaticamente il modulo a { $host }. Non è stato inviato nulla.
+mobile-action-submit-http-refused = Questo documento ha provato a inviare il modulo a { $host } senza crittografia. Non è stato inviato nulla.
+mobile-action-submit-private-refused = Questo documento ha provato a inviare il modulo a un indirizzo locale o privato ({ $host }). Non è stato inviato nulla.
+mobile-action-submit-scheme-refused = Questo documento ha provato a inviare il modulo a un indirizzo non supportato. Non è stato inviato nulla.
 mobile-field-invalid = Questo campo non accetta ciò che è stato digitato. Modificalo o tocca Annulla per ripristinarlo.
 
 layers = Livelli

@@ -15,6 +15,7 @@ import reader.engine.Change
 import reader.engine.Document
 import reader.engine.Edit
 import reader.engine.Field
+import reader.engine.SubmitTarget
 
 /**
  * Document scripts (a PDF's JavaScript) in the reader: the thin adapter between the core's wire ([Edit.fire]: one event
@@ -71,7 +72,16 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     /** A request that was refused, said in a pill until it's closed. */
     sealed interface Said {
         data object Link : Said
+        /** A valid public https submit the person clicked: refused until sending exists. */
         data class Submit(val host: String) : Said
+        /** A submit no click asked for, with the host to name. */
+        data class SubmitAuto(val host: String) : Said
+        /** A plain http submit, with the host to name. */
+        data class SubmitHttp(val host: String) : Said
+        /** A submit to a local or private address, with the host to name. */
+        data class SubmitPrivate(val host: String) : Said
+        /** A submit to anything but http(s), or a malformed address. */
+        data object SubmitScheme : Said
         data object Launch : Said
     }
 
@@ -437,7 +447,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
             // A keystroke refused without a word goes back quietly.
             f.alerts.firstOrNull()?.let { fieldError = FieldError(name, cut(it, MAX_WORDS)) }
         }
-        act(o.optJSONArray("effects"))
+        act(o.optJSONArray("effects"), o.optBoolean("user_initiated"))
         val t = o.optJSONArray("timers")?.optJSONObject(0)
         if (t != null) arm(t.getInt("id"), t.getLong("at")) else cancelTimer()
         done?.invoke(Ran.Done(accepted, if (o.has("text")) o.optString("text") else null))
@@ -481,7 +491,17 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
      * The requests a script made, as the reader's own. Nothing a document asks for happens silently: a link and a reset
      * are asked first, a print opens the print dialog, and what's refused is said.
      */
-    private fun act(effects: JSONArray?) {
+    /** Say why a submit wasn't sent: its own refusal first, then whether this was the document's automatic try or a person's click. */
+    fun refuseSubmit(target: SubmitTarget, userInitiated: Boolean) {
+        said = when (target.refusal) {
+            "http" -> Said.SubmitHttp(target.host)
+            "private" -> Said.SubmitPrivate(target.host)
+            "scheme" -> Said.SubmitScheme
+            else -> if (userInitiated) Said.Submit(target.host) else Said.SubmitAuto(target.host)
+        }
+    }
+
+    private fun act(effects: JSONArray?, userInitiated: Boolean) {
         effects ?: return
         for (i in 0 until effects.length()) {
             // Stopped since (a dialog's Stop scripts, a pause): the rest is dropped.
@@ -504,7 +524,19 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
                     val fields = e.optJSONArray("fields")
                     ask = Ask.Reset(List(fields?.length() ?: 0) { fields!!.optString(it) }, e.optBoolean("exclude"))
                 }
-                "submit_form" -> said = Said.Submit(host(e.optString("url")))
+                "submit_form" -> {
+                    val fields = e.optJSONArray("fields")
+                    refuseSubmit(
+                        SubmitTarget(
+                            url = e.optString("url"),
+                            fields = List(fields?.length() ?: 0) { fields!!.optString(it) },
+                            flags = e.optInt("flags"),
+                            host = dialogHost(e, e.optString("url")),
+                            refusal = e.optString("refused").takeIf { it.isNotEmpty() && it != "null" },
+                        ),
+                        userInitiated,
+                    )
+                }
                 "launch" -> said = Said.Launch
                 "focus" -> onFocusField?.invoke(e.optString("field"))
                 "log" -> Log.d(TAG, "document script: ${e.optString("message")}")

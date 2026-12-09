@@ -763,12 +763,16 @@ script-link-title = ¿Abrir { $host }?
 script-link-about = Los scripts de este documento quieren abrir { $link }.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = Esta dirección incluye texto de su formulario ({ $fields }). Abrirla compartirá esos datos con { $host }.
-script-link-refused = Los scripts de este documento intentaron abrir un enlace que no es una dirección web ni de correo. No se ha abierto.
+script-link-refused = Este documento intentó abrir un enlace que no es una dirección web o de correo electrónico. No se abrió.
 script-reset-title = ¿Borrar los campos del formulario?
 script-reset-about = Los scripts de este documento pidieron borrar lo que se ha rellenado. Puedes deshacerlo.
 script-reset = Borrar campos
 script-submit-refused = Los scripts de este documento intentaron enviar el formulario a { $host }. { $app } no envía formularios, así que no se ha enviado nada.
-script-launch-refused = Los scripts de este documento intentaron abrir otro archivo o app. No se ha abierto.
+script-launch-refused = Este documento intentó abrir otro archivo o aplicación. No se abrió.
+action-submit-auto-refused = Este documento intentó enviar el formulario a { $host } automáticamente. No se envió nada.
+action-submit-http-refused = Este documento intentó enviar el formulario a { $host } sin cifrado. No se envió nada.
+action-submit-private-refused = Este documento intentó enviar el formulario a una dirección local o privada ({ $host }). No se envió nada.
+action-submit-scheme-refused = Este documento intentó enviar el formulario a una dirección no compatible. No se envió nada.
 field-invalid = Este campo no acepta lo que has escrito. Cámbialo o pulsa Esc para volver.
 shortcuts-title = Atajos de teclado
 shortcuts-search = Buscar atajos
@@ -2189,12 +2193,16 @@ mobile-script-link-about = Los scripts de este documento quieren abrir { $link }
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = Esta dirección incluye texto de su formulario ({ $fields }). Abrirla compartirá esos datos con { $host }.
 mobile-script-open-link = Abrir enlace
-mobile-script-link-refused = Los scripts de este documento intentaron abrir un enlace que no es una dirección web ni de correo. No se ha abierto.
+mobile-script-link-refused = Este documento intentó abrir un enlace que no es una dirección web o de correo electrónico. No se abrió.
 mobile-script-reset-title = ¿Borrar los campos del formulario?
 mobile-script-reset-about = Los scripts de este documento pidieron borrar lo que se ha rellenado. Puedes deshacerlo.
 mobile-script-reset = Borrar campos
 mobile-script-submit-refused = Los scripts de este documento intentaron enviar el formulario a { $host }. { $app } no envía formularios, así que no se ha enviado nada.
-mobile-script-launch-refused = Los scripts de este documento intentaron abrir otro archivo o app. No se ha abierto.
+mobile-script-launch-refused = Este documento intentó abrir otro archivo o aplicación. No se abrió.
+mobile-action-submit-auto-refused = Este documento intentó enviar el formulario a { $host } automáticamente. No se envió nada.
+mobile-action-submit-http-refused = Este documento intentó enviar el formulario a { $host } sin cifrado. No se envió nada.
+mobile-action-submit-private-refused = Este documento intentó enviar el formulario a una dirección local o privada ({ $host }). No se envió nada.
+mobile-action-submit-scheme-refused = Este documento intentó enviar el formulario a una dirección no compatible. No se envió nada.
 mobile-field-invalid = Este campo no acepta lo que se escribió. Cámbialo o toca Cancelar para dejarlo como estaba.
 
 layers = Capas

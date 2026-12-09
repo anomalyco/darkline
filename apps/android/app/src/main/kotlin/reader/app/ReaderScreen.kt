@@ -183,6 +183,7 @@ import reader.engine.OutlineItem
 import reader.engine.PageMedia
 import reader.engine.PageNote
 import reader.engine.Snippet
+import reader.engine.SubmitTarget
 import reader.engine.TextBlock
 import reader.ffi.Native
 import reader.pages.MediaBackdrop
@@ -422,6 +423,24 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
     // Words the field's scripts took already (Done, Next, a tap elsewhere): not put in a second time.
     var scriptTook by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    // A push button's non-script actions (a layer switch, a page, a URI, a submit, a launch): followed
+    // as a link's is, with the same pill for what's refused.
+    fun followWidgetActions(page: Int, widget: Long) {
+        for (l in model.widgetActions(page, widget)) {
+            when (l.kind) {
+                Link.SUBMIT_FORM -> l.submit?.let { scripts.refuseSubmit(it, userInitiated = true) }
+                Link.LAUNCH -> scripts.said = DocumentScripts.Said.Launch
+                Link.URI -> l.uri?.let { if (linkAllowed(it)) onUri(it) else scripts.said = DocumentScripts.Said.Link }
+                Link.SET_OCG_STATE -> {
+                    l.ocgActionJson?.let(model::applySetOcgState)
+                    if (l.page >= 0) view?.goTo(l.page, 0f)
+                }
+                Link.GOTO -> if (l.page >= 0) view?.goTo(l.page, 0f)
+                Link.GOTO_3D -> model.open3D(l.page, l.annot, l.viewKind, l.viewIndex, l.view)
+                Link.GOTOR -> l.remote?.let(model::followRemote)
+            }
+        }
+    }
     // The words typed go in (if they changed) on Done, Next or Previous, a tap elsewhere, Back or
     // leaving, through the document's scripts while they run; [keep] the keyboard when another field
     // is typed in next.
@@ -473,8 +492,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 model.loadSignatures()
                 signing = SignAt(f.page, f.rect, null)
             }
-            // A push button (it takes taps only while the scripts run): its action.
-            else -> if (f.pushButton) scripts.click(f)
+            // A push button: its scripts while they run, then its non-script actions (a submit or launch included).
+            else -> if (f.pushButton) {
+                if (scripts.runs) scripts.click(f)
+                followWidgetActions(f.page, f.widget)
+            }
         }
     }
     val fill: (Field) -> Unit = { f -> if (filling != null && filling?.widget != f.widget) tryCommit(1) { fillNow(f) } else fillNow(f) }
@@ -1112,7 +1134,16 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     scripts.keystroke(field, before, now) { shown -> view?.putEditingText(field, now, shown) }
                                 }
 
-                                override fun onUri(uri: String) = onUri(uri)
+                                // A link only the web or mail may open: a refused one says so in the pill.
+                                override fun onUri(uri: String) {
+                                    if (linkAllowed(uri)) onUri(uri) else scripts.said = DocumentScripts.Said.Link
+                                }
+
+                                override fun onLinkSubmit(target: SubmitTarget) = scripts.refuseSubmit(target, userInitiated = true)
+
+                                override fun onLinkLaunch(target: String) {
+                                    scripts.said = DocumentScripts.Said.Launch
+                                }
 
                                 override fun onSharp() = onSharp()
 
@@ -1308,7 +1339,6 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.selectedAnnot = annot
                         v.selectedStampName = annot?.takeIf { it.turnable }?.let { frame.context.getString(R.string.stamps_named, it.text.orEmpty().replace(" · ", ", ")) }
                         v.forms = edits != null
-                        v.pushButtons = scripts.runs
                         v.mediaEnabled = playback.enabled
                         v.mediaAccentColor = t.accent.toArgb()
                         v.playLabel = frame.context.getString(R.string.media_play)

@@ -871,3 +871,50 @@ fn a_sessions_scripts_run_whichever_thread_calls() {
         reader_close(d);
     }
 }
+
+
+/// The reader.js/1 wire says whether a click began the event, and a submit effect carries the
+/// host the resolver sees (and its refusal) so every app words the same pill.
+#[test]
+fn outcomes_say_whether_a_click_began_them_and_name_a_submits_host() {
+    let b = pdf(&[
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>"#.into(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.into(),
+        r#"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>"#.into(),
+        format!(
+            r#"<< /FT /Btn /Ff 65536 /T (go) /Type /Annot /Subtype /Widget /Rect [20 240 120 260] /P 3 0 R /A {} >>"#,
+            action(r#"this.submitForm({ cURL: "https://forms.example.org/send", cSubmitAs: "PDF", aFields: ["name"] });"#)
+        ),
+        r#"<< /FT /Tx /T (name) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.into(),
+    ]);
+    let f = Fixture::new("provenance", &b);
+    let d = f.open();
+    let e = unsafe { edit(d) };
+    assert_eq!(unsafe { reader_js_begin(e, true) }, 0);
+    let (opened, timer, focus, clicked) = unsafe {
+        (
+            fire(e, &event("open"), None),
+            fire(e, r#"{"schema":"reader.js_event/1","kind":"timer","id":1}"#, None),
+            fire(e, r#"{"schema":"reader.js_event/1","kind":"focus","name":"name"}"#, None),
+            fire(e, r#"{"schema":"reader.js_event/1","kind":"click","name":"go"}"#, None),
+        )
+    };
+    assert_eq!(opened["user_initiated"], false);
+    assert_eq!(timer["user_initiated"], false);
+    assert_eq!(focus["user_initiated"], false);
+    assert_eq!(clicked["user_initiated"], true);
+    let submit = clicked["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|effect| effect["kind"] == "submit_form")
+        .expect("the click submits");
+    assert_eq!(submit["display_host"], "forms.example.org");
+    assert_eq!(submit["url"], "https://forms.example.org/send");
+    assert!(submit["refused"].is_null());
+    unsafe {
+        reader_js_end(e);
+        reader_edit_end(e);
+        reader_close(d);
+    }
+}

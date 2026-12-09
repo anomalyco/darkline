@@ -102,6 +102,8 @@ struct ScriptsPill: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("scripts-pill")
         .onAppear { UIAccessibility.post(notification: .announcement, argument: words) }
+        // A later refusal is new words in a pill already on screen: announce it too.
+        .onChange(of: words) { _, words in UIAccessibility.post(notification: .announcement, argument: words) }
     }
 }
 

@@ -6,6 +6,7 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import org.json.JSONObject
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 import kotlin.math.max
@@ -196,51 +197,69 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
     fun applySetOcgState(json: String): Boolean = use(false) { Native.layersApplyOcgState(it, json) }
 
     fun links(page: Int): List<Link> = use(emptyList()) { h ->
-        val l = Native.linksOpen(h, page)
-        if (l == 0L) return@use emptyList()
-        try {
-            val items = Native.linksItems(l).order(ByteOrder.nativeOrder())
-            val strings = bytes(Native.linksStrings(l))
-            List(items.capacity() / LINK) { i ->
-                val b = i * LINK
-                val kind = items.getInt(b + 32)
-                val flags = items.getInt(b + 56)
-                // A layers link's action is JSON where a URI sits; its page is >= 0 only when
-                // the action chains to a /Next GoTo (otherwise -1 so tapping toggles layers in place).
-                fun text(offset: Int, len: Int) = if (len > 0) String(strings, items.getInt(b + offset), len, Charsets.UTF_8) else null
-                val uriText = text(24, items.getInt(b + 28))
-                val viewText = text(48, items.getInt(b + 52))
-                val hintText = text(60, items.getInt(b + 64))
-                val y = items.getFloat(b + 20)
-                Link(
-                    items.getFloat(b), items.getFloat(b + 4), items.getFloat(b + 8), items.getFloat(b + 12),
-                    items.getInt(b + 16),
-                    if (y.isNaN()) 0f else y,
-                    // Only a URI link carries a URI; a layers action, a named command and another
-                    // file's name sit in their own fields so no tap opens them as a site.
-                    if (kind == Link.URI) uriText else null,
-                    kind = kind,
-                    annot = items.getInt(b + 36),
-                    viewKind = items.getInt(b + 40),
-                    viewIndex = items.getInt(b + 44),
-                    view = viewText,
-                    ocgActionJson = if (kind == Link.SET_OCG_STATE) uriText else null,
-                    named = if (kind == Link.NAMED) NamedAction(items.getInt(b + 40), viewText.orEmpty()) else null,
-                    remote = if (kind == Link.GOTOR) GoToRTarget(
-                        file = uriText.orEmpty(),
-                        hint = hintText.orEmpty(),
-                        blocked = flags and Native.GOTOR_FLAG_BLOCKED != 0,
-                        newWindow = flags and Native.GOTOR_FLAG_NEW_WINDOW != 0,
-                        destName = if (flags and Native.GOTOR_FLAG_HAS_DEST_NAME != 0) viewText else null,
-                        destPage = items.getInt(b + 16),
-                        destTop = y,
-                    ) else null,
-                )
-            }
-        } finally {
-            Native.linksFree(l)
-        }
+        Native.linksOpen(h, page).takeIf { it != 0L }?.let(::linksFrom) ?: emptyList()
     }
+
+    /** A form widget's non-script actions (a push button's SubmitForm or Launch), as [links] carries them. */
+    fun widgetActions(page: Int, widget: Long): List<Link> = use(emptyList()) { h ->
+        Native.widgetActionsOpen(h, page, widget.toInt()).takeIf { it != 0L }?.let(::linksFrom) ?: emptyList()
+    }
+
+    private fun linksFrom(l: Long): List<Link> = try {
+        val items = Native.linksItems(l).order(ByteOrder.nativeOrder())
+        val strings = bytes(Native.linksStrings(l))
+        List(items.capacity() / LINK) { i -> decodedLink(items, strings, i * LINK) }
+    } finally {
+        Native.linksFree(l)
+    }
+
+    private fun decodedLink(items: ByteBuffer, strings: ByteArray, b: Int): Link {
+        val kind = items.getInt(b + 32)
+        val flags = items.getInt(b + 56)
+        // A layers or submit action is JSON where a URI sits; its page is >= 0 only when the
+        // action chains to a /Next GoTo (otherwise -1 so tapping acts in place).
+        fun text(offset: Int, len: Int) = if (len > 0) String(strings, items.getInt(b + offset), len, Charsets.UTF_8) else null
+        val uriText = text(24, items.getInt(b + 28))
+        val viewText = text(48, items.getInt(b + 52))
+        val hintText = text(60, items.getInt(b + 64))
+        val y = items.getFloat(b + 20)
+        return Link(
+            items.getFloat(b), items.getFloat(b + 4), items.getFloat(b + 8), items.getFloat(b + 12),
+            items.getInt(b + 16),
+            if (y.isNaN()) 0f else y,
+            // Only a URI link or a launch target carries a URI; a layers or submit action, a named
+            // command and another file's name sit in their own fields so no tap opens them as a site.
+            if (kind == Link.URI || kind == Link.LAUNCH) uriText else null,
+            kind = kind,
+            annot = items.getInt(b + 36),
+            viewKind = items.getInt(b + 40),
+            viewIndex = items.getInt(b + 44),
+            view = viewText,
+            ocgActionJson = if (kind == Link.SET_OCG_STATE) uriText else null,
+            named = if (kind == Link.NAMED) NamedAction(items.getInt(b + 40), viewText.orEmpty()) else null,
+            remote = if (kind == Link.GOTOR) GoToRTarget(
+                file = uriText.orEmpty(),
+                hint = hintText.orEmpty(),
+                blocked = flags and Native.GOTOR_FLAG_BLOCKED != 0,
+                newWindow = flags and Native.GOTOR_FLAG_NEW_WINDOW != 0,
+                destName = if (flags and Native.GOTOR_FLAG_HAS_DEST_NAME != 0) viewText else null,
+                destPage = items.getInt(b + 16),
+                destTop = y,
+            ) else null,
+            submit = if (kind == Link.SUBMIT_FORM) uriText?.let(::submitTarget) else null,
+        )
+    }
+
+    private fun submitTarget(json: String): SubmitTarget? = runCatching {
+        val o = JSONObject(json)
+        SubmitTarget(
+            url = o.optString("url"),
+            fields = o.optJSONArray("fields")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList(),
+            flags = o.optInt("flags"),
+            host = o.optString("display_host"),
+            refusal = o.optString("refused").takeIf { it.isNotEmpty() && it != "null" },
+        )
+    }.getOrNull()
 
     /** Whether the catalog asks to open in presentation mode (`/PageMode /FullScreen`). */
     val isFullScreen: Boolean get() = pageHints() and HINT_FULL_SCREEN != 0

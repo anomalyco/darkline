@@ -275,6 +275,53 @@ enum Destination: Sendable, Equatable {
     /// A place in another file (`/S /GoToR`): never opened by the core, and only by the reader
     /// once its name is allowed and the destination resolved against the target document.
     case remote(RemoteDestination)
+    /// A URI the app doesn't open: a tap says why in the pill, never silently nothing.
+    case disallowedUri(String)
+    /// A `/S /SubmitForm` action: classified and refused, never sent here.
+    case submit(SubmitAction)
+    /// A `/S /Launch` action's file or command: data, never run.
+    case launch(String)
+}
+
+/// A form-submit action as the core carries it: its URL, fields, Table 237 flags, the host the
+/// resolver sees, and why it is refused (nil: a public https host).
+struct SubmitAction: Sendable, Equatable {
+    let url: String
+    let fields: [String]
+    let flags: UInt32
+    let host: String
+    let refusal: SubmitRefusal?
+
+    init?(json: String) {
+        guard let data = json.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let url = o["url"] as? String else { return nil }
+        self.url = url
+        self.fields = o["fields"] as? [String] ?? []
+        self.flags = (o["flags"] as? NSNumber)?.uint32Value ?? 0
+        self.host = o["display_host"] as? String ?? ""
+        self.refusal = SubmitRefusal(wire: o["refused"] as? String)
+    }
+
+    init(url: String, fields: [String], flags: UInt32, host: String, refusal: SubmitRefusal?) {
+        self.url = url
+        self.fields = fields
+        self.flags = flags
+        self.host = host
+        self.refusal = refusal
+    }
+}
+
+/// Why a submit is refused, as `reader.js/1` and the link JSON spell it.
+enum SubmitRefusal: String, Sendable {
+    case http
+    case privateAddress = "private"
+    case scheme
+
+    init?(wire: String?) {
+        guard let wire else { return nil }
+        self.init(rawValue: wire)
+    }
 }
 
 /// The view a model link selects (a `GoTo3DView` action's `/V`).

@@ -185,7 +185,7 @@ pub fn display_host_of(uri: &str) -> String {
         // shows it.
         let authority = &rest[..end];
         let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        return escape(&ascii_host(hostport));
+        return bound_host(&escape(&ascii_host(hostport)));
     }
     if lower.starts_with("mailto:") {
         // Only the domain is a host: the local part stays as written (and '/' would end the address).
@@ -196,9 +196,248 @@ pub fn display_host_of(uri: &str) -> String {
             Some((local, domain)) => format!("{local}@{}", ascii_host(domain)),
             None => ascii_host(address),
         };
-        return escape(&ascii);
+        return bound_host(&escape(&ascii));
     }
     String::new()
+}
+
+/// A host shown in a pill or a consent dialog, at most 120 characters: a hostile script or PDF
+/// cannot make one unbounded.
+const MAX_HOST: usize = 120;
+
+fn bound_host(host: &str) -> String {
+    if host.chars().count() <= MAX_HOST {
+        return host.to_string();
+    }
+    host.chars().take(MAX_HOST - 1).chain(['\u{2026}']).collect()
+}
+
+/// Why a form-submit destination is refused, and the host to name when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubmitUrlError {
+    /// Plain http:// is refused without confirmation (never sent unencrypted).
+    Unencrypted { host: String },
+    /// Loopback, private, link-local, CGNAT, ULA, .local, .localhost, .internal, or IPv4-mapped private IPv6.
+    PrivateAddress { host: String },
+    /// Any scheme other than https:// / http://, malformed URL, userinfo, or raw backslash.
+    UnsupportedScheme,
+}
+
+/// Whether a form may be submitted to url: only a valid public https:// address, with no user
+/// name, raw backslash, control or space character, and no local or private host. Returns the
+/// host to show, exactly as display_host_of names it.
+pub fn check_submit_url(url: &str) -> Result<String, SubmitUrlError> {
+    if url.len() > 8192 || url.chars().any(|c| c.is_control() || c.is_whitespace() || format_char(c)) || url.contains('\\') {
+        return Err(SubmitUrlError::UnsupportedScheme);
+    }
+    let lower = url.to_ascii_lowercase();
+    let (scheme, default_port) = if lower.starts_with("https://") {
+        ("https://", 443u32)
+    } else if lower.starts_with("http://") {
+        ("http://", 80)
+    } else {
+        return Err(SubmitUrlError::UnsupportedScheme);
+    };
+    let rest = &url[scheme.len()..];
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(SubmitUrlError::UnsupportedScheme);
+    }
+    // A bracketed IPv6 literal keeps its brackets; anything else has at most one colon.
+    let (raw_host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (inside, after) = inner.split_once(']').ok_or(SubmitUrlError::UnsupportedScheme)?;
+        if inside.is_empty() {
+            return Err(SubmitUrlError::UnsupportedScheme);
+        }
+        (format!("[{inside}]"), after.strip_prefix(':'))
+    } else {
+        if authority.matches(':').count() > 1 {
+            return Err(SubmitUrlError::UnsupportedScheme);
+        }
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    let host = public_host(&raw_host, port, default_port)?;
+    if scheme == "http://" {
+        return Err(SubmitUrlError::Unencrypted { host });
+    }
+    Ok(host)
+}
+
+/// A host that isn't local or private, with its port when it isn't the scheme's own.
+fn public_host(raw: &str, port: Option<&str>, default_port: u32) -> Result<String, SubmitUrlError> {
+    // A trailing dot is the same host to a resolver; it never reaches a dialog.
+    let host = raw.trim_end_matches('.');
+    if host.is_empty() {
+        return Err(SubmitUrlError::UnsupportedScheme);
+    }
+    let port = match port {
+        Some("") => return Err(SubmitUrlError::UnsupportedScheme),
+        Some(p) => {
+            if !p.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(SubmitUrlError::UnsupportedScheme);
+            }
+            match p.parse::<u32>().ok().filter(|n| (1..=65535).contains(n)) {
+                Some(n) if n == default_port => None,
+                Some(n) => Some(n),
+                None => return Err(SubmitUrlError::UnsupportedScheme),
+            }
+        }
+        None => None,
+    };
+    let shown = |host: &str| {
+        let s = match port {
+            Some(p) => format!("{host}:{p}"),
+            None => host.to_string(),
+        };
+        bound_host(&s)
+    };
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        let ip: std::net::Ipv6Addr = inner.parse().map_err(|_| SubmitUrlError::UnsupportedScheme)?;
+        let text = ip.to_string().to_ascii_lowercase();
+        if is_blocked_ip(std::net::IpAddr::V6(ip)) {
+            return Err(SubmitUrlError::PrivateAddress { host: shown(&format!("[{text}]")) });
+        }
+        return Ok(shown(&format!("[{text}]")));
+    }
+    if let Some(ip) = parse_ipv4_loose(host) {
+        if is_blocked_ip(std::net::IpAddr::V4(ip)) {
+            return Err(SubmitUrlError::PrivateAddress { host: shown(&ip.to_string()) });
+        }
+        return Ok(shown(&ip.to_string()));
+    }
+    let labels: Vec<String> = host
+        .split('.')
+        .map(|label| {
+            if label.is_empty() {
+                return Err(SubmitUrlError::UnsupportedScheme);
+            }
+            if label.is_ascii() {
+                if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                    return Err(SubmitUrlError::UnsupportedScheme);
+                }
+                Ok(label.to_ascii_lowercase())
+            } else {
+                let ascii = ascii_label(label);
+                if ascii.is_empty() || !ascii.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                    return Err(SubmitUrlError::UnsupportedScheme);
+                }
+                Ok(ascii)
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let host = labels.join(".");
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || [".local", ".localhost", ".internal", ".home.arpa"].iter().any(|suffix| lower.ends_with(suffix)) {
+        return Err(SubmitUrlError::PrivateAddress { host: shown(&host) });
+    }
+    Ok(shown(&host))
+}
+
+/// Whether ip is local, private, link-local, CGNAT, multicast, reserved or documented: an address
+/// a form must never be submitted to.
+pub fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => blocked_v4(ip),
+        std::net::IpAddr::V6(ip) => {
+            if ip.is_unspecified() || ip.is_loopback() {
+                return true;
+            }
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return blocked_v4(mapped);
+            }
+            let segments = ip.segments();
+            // IPv4-compatible ::/96: the last 32 bits are an IPv4 address.
+            if segments[..6] == [0, 0, 0, 0, 0, 0] {
+                let v4 = std::net::Ipv4Addr::new((segments[6] >> 8) as u8, segments[6] as u8, (segments[7] >> 8) as u8, segments[7] as u8);
+                if blocked_v4(v4) {
+                    return true;
+                }
+            }
+            // Unique-local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8), documentation
+            // (2001:db8::/32).
+            (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] & 0xff00) == 0xff00
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        }
+    }
+}
+
+/// Parse IPv4 literals including WHATWG/POSIX shorthand, decimal integer, octal and hex forms
+/// (`127.1`, `2130706433`, `0x7f000001`, `0177.0.0.1`), so none can slip past the private-IP gate
+/// as an ordinary hostname (including in the browser build where resolved IPs cannot be inspected).
+fn parse_ipv4_loose(host: &str) -> Option<std::net::Ipv4Addr> {
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return Some(ip);
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    // Only numeric-looking final labels can be WHATWG IPv4 addresses.
+    let last = *parts.last()?;
+    parse_ipv4_number(last)?;
+    let mut nums = Vec::with_capacity(parts.len());
+    for part in &parts {
+        nums.push(parse_ipv4_number(part)?);
+    }
+    for &n in &nums[..nums.len() - 1] {
+        if n > 255 {
+            return None;
+        }
+    }
+    let tail = *nums.last()?;
+    let shift = 8 * (5 - nums.len() as u32);
+    if shift < 32 && tail >= (1u64 << shift) {
+        return None;
+    }
+    if shift == 32 && tail > u32::MAX as u64 {
+        return None;
+    }
+    let mut ipv4 = tail as u32;
+    for (i, &n) in nums[..nums.len() - 1].iter().enumerate() {
+        ipv4 |= (n as u32) << (24 - 8 * i);
+    }
+    Some(std::net::Ipv4Addr::from(ipv4))
+}
+
+fn parse_ipv4_number(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    let (radix, digits) = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        (16, hex)
+    } else if part.starts_with('0') && part.len() > 1 {
+        (8, &part[1..])
+    } else {
+        (10, part)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(digits, radix).ok()
+}
+
+fn blocked_v4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0                                   // 0.0.0.0/8, unspecified
+        || a == 10                            // 10.0.0.0/8
+        || (a == 100 && b & 0xc0 == 64)       // 100.64.0.0/10, CGNAT
+        || a == 127                           // 127.0.0.0/8, loopback
+        || (a == 169 && b == 254)             // 169.254.0.0/16, link-local
+        || (a == 172 && (b & 0xf0) == 16)     // 172.16.0.0/12
+        || (a == 192 && b == 0 && c == 0)     // 192.0.0.0/24
+        || (a == 192 && b == 0 && c == 2)     // 192.0.2.0/24, documentation
+        || (a == 192 && b == 168)             // 192.168.0.0/16
+        || (a == 198 && (b & 0xfe) == 18)     // 198.18.0.0/15
+        || (a == 198 && b == 51 && c == 100)  // 198.51.100.0/24, documentation
+        || (a == 203 && b == 0 && c == 113)   // 203.0.113.0/24, documentation
+        || (a & 0xf0) == 224                  // 224.0.0.0/4, multicast
+        || (a & 0xf0) == 240                  // 240.0.0.0/4, reserved and broadcast
 }
 
 /// A shown link's host (`display`'s), or the address of a mail link.
@@ -340,5 +579,111 @@ mod tests {
         assert_eq!(display_host_of("https://bank.example\\@evil.example/"), "bank.example");
         assert_eq!(display_host_of("file:///etc/passwd"), "");
         assert_eq!(display("https://bank.example\\@evil.example/"), "https://bank.example\\@evil.example/");
+    }
+
+    /// A form submits only to a public https address; every local, private, unencrypted or
+    /// non-web destination is refused with the reason a pill names.
+    #[test]
+    fn form_submits_go_only_to_a_public_https_host() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        assert_eq!(check_submit_url("https://forms.example.org/submit"), Ok("forms.example.org".into()));
+        assert_eq!(check_submit_url("HTTPS://Forms.Example.ORG:8443/a"), Ok("forms.example.org:8443".into()));
+        assert_eq!(check_submit_url("https://bücher.example/a"), Ok("xn--bcher-kva.example".into()));
+        assert_eq!(check_submit_url("https://example.org./a"), Ok("example.org".into()));
+
+        assert_eq!(
+            check_submit_url("http://example.org/submit"),
+            Err(SubmitUrlError::Unencrypted { host: "example.org".into() })
+        );
+        for no in ["mailto:a@example.org", "file:///etc/passwd", "javascript:alert(1)", "data:text/plain,x", "ftp://example.org", "//example.org", "https://"] {
+            assert_eq!(check_submit_url(no), Err(SubmitUrlError::UnsupportedScheme), "{no:?}");
+        }
+        for no in [
+            "https://user@example.org/",
+            "https://user:secret@example.org/",
+            "https://attacker.example\\@bank.example/",
+            "https://example.org/a b",
+            "https://exa\u{0}mple.org/",
+            "https://example.org:port/",
+            "https://example.org:70000/",
+            "https://exa..mple.org/",
+        ] {
+            assert_eq!(check_submit_url(no), Err(SubmitUrlError::UnsupportedScheme), "{no:?}");
+        }
+
+        let private = |host: &str| Err(SubmitUrlError::PrivateAddress { host: host.into() });
+        for (url, host) in [
+            ("https://127.0.0.1/", "127.0.0.1"),
+            ("https://10.1.2.3/", "10.1.2.3"),
+            ("https://100.64.0.1/", "100.64.0.1"),
+            ("https://169.254.169.254/latest/meta-data", "169.254.169.254"),
+            ("https://172.16.0.1/", "172.16.0.1"),
+            ("https://172.31.255.255/", "172.31.255.255"),
+            ("https://192.0.0.1/", "192.0.0.1"),
+            ("https://192.0.2.1/", "192.0.2.1"),
+            ("https://192.168.1.1/", "192.168.1.1"),
+            ("https://198.18.0.1/", "198.18.0.1"),
+            ("https://198.51.100.1/", "198.51.100.1"),
+            ("https://203.0.113.1/", "203.0.113.1"),
+            ("https://224.0.0.1/", "224.0.0.1"),
+            ("https://240.0.0.1/", "240.0.0.1"),
+            ("https://0.0.0.0/", "0.0.0.0"),
+            ("https://[::1]/", "[::1]"),
+            ("https://[::]/", "[::]"),
+            ("https://[fc00::1]/", "[fc00::1]"),
+            ("https://[fd12:3456::1]/", "[fd12:3456::1]"),
+            ("https://[fe80::1]/", "[fe80::1]"),
+            ("https://[ff02::1]/", "[ff02::1]"),
+            ("https://[2001:db8::1]/", "[2001:db8::1]"),
+            ("https://[::ffff:127.0.0.1]/", "[::ffff:127.0.0.1]"),
+            ("https://[::ffff:192.168.1.1]/", "[::ffff:192.168.1.1]"),
+            ("https://[::10.0.0.1]/", "[::a00:1]"),
+            ("https://localhost/", "localhost"),
+            ("https://LOCALHOST./", "localhost"),
+            ("https://printer.local/", "printer.local"),
+            ("https://app.localhost/", "app.localhost"),
+            ("https://intranet.internal/", "intranet.internal"),
+            ("https://nas.home.arpa/", "nas.home.arpa"),
+            ("https://127.1/", "127.0.0.1"),
+            ("https://2130706433/", "127.0.0.1"),
+            ("https://0x7f000001/", "127.0.0.1"),
+            ("https://0177.0.0.1/", "127.0.0.1"),
+        ] {
+            assert_eq!(check_submit_url(url), private(host), "{url}");
+        }
+        assert_eq!(check_submit_url("http://192.168.1.1/"), private("192.168.1.1"));
+
+        for (ip, blocked) in [
+            (IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), false),
+            (IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), false),
+            (IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), true),
+            (IpAddr::V4(Ipv4Addr::new(100, 127, 255, 255)), true),
+            (IpAddr::V4(Ipv4Addr::new(100, 128, 0, 1)), false),
+            (IpAddr::V6(Ipv6Addr::LOCALHOST), true),
+            (IpAddr::V6(Ipv6Addr::UNSPECIFIED), true),
+            (IpAddr::V6("::ffff:8.8.8.8".parse().unwrap()), false),
+            (IpAddr::V6("::ffff:10.0.0.1".parse().unwrap()), true),
+            (IpAddr::V6("::8.8.8.8".parse().unwrap()), false),
+            (IpAddr::V6("::10.0.0.1".parse().unwrap()), true),
+            (IpAddr::V6("2001:db8::1".parse().unwrap()), true),
+            (IpAddr::V6("2606:4700:4700::1111".parse().unwrap()), false),
+        ] {
+            assert_eq!(is_blocked_ip(ip), blocked, "{ip}");
+        }
+    }
+
+    /// A hostile document cannot make a displayed host unbounded.
+    #[test]
+    fn a_displayed_host_is_bounded() {
+        let uri = format!("https://{}/", "a".repeat(300));
+        let host = display_host_of(&uri);
+        assert_eq!(host.chars().count(), 120);
+        assert!(host.ends_with('\u{2026}'));
+        assert_eq!(display_host_of("mailto:x@example.org"), "x@example.org");
+        let long_submit = format!("https://{}.example/", "a".repeat(160));
+        let shown = check_submit_url(&long_submit).unwrap();
+        assert_eq!(shown.chars().count(), MAX_HOST);
+        assert!(shown.ends_with('\u{2026}'));
     }
 }

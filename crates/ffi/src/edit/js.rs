@@ -332,6 +332,18 @@ fn ocg_json(changes: &[reader_core::OcgStateChange]) -> Value {
     )
 }
 
+/// A submit destination's refusal, as the phones read it (null: a public https host; "http": no
+/// encryption; "private": a local or private host; "scheme": anything else). The desktop classifies
+/// in reader_core::url itself.
+fn submit_refusal(url: &str) -> Value {
+    match reader_core::url::check_submit_url(url) {
+        Ok(_) => Value::Null,
+        Err(reader_core::url::SubmitUrlError::Unencrypted { .. }) => json!("http"),
+        Err(reader_core::url::SubmitUrlError::PrivateAddress { .. }) => json!("private"),
+        Err(reader_core::url::SubmitUrlError::UnsupportedScheme) => json!("scheme"),
+    }
+}
+
 fn effect_json(effect: &ActionEffect, doc: &EditDoc) -> Value {
     match effect {
         ActionEffect::GoTo { page, top } => json!({"kind": "goto", "page": page, "top": top}),
@@ -345,7 +357,14 @@ fn effect_json(effect: &ActionEffect, doc: &EditDoc) -> Value {
         ActionEffect::Beep => json!({"kind": "beep"}),
         ActionEffect::Print => json!({"kind": "print"}),
         ActionEffect::ResetForm { fields, exclude } => json!({"kind": "reset_form", "fields": fields, "exclude": exclude}),
-        ActionEffect::SubmitForm { url, fields, flags } => json!({"kind": "submit_form", "url": url, "fields": fields, "flags": flags}),
+        ActionEffect::SubmitForm { url, fields, flags } => json!({
+            "kind": "submit_form",
+            "url": url,
+            "fields": fields,
+            "flags": flags,
+            "display_host": reader_core::url::display_host_of(url),
+            "refused": submit_refusal(url),
+        }),
         ActionEffect::SetFocus { field } => json!({"kind": "focus", "field": field}),
         ActionEffect::SetOcgState { changes, preserve_rb } => json!({"kind": "set_ocg_state", "changes": ocg_json(changes), "preserve": preserve_rb}),
         ActionEffect::FieldError { field, message } => json!({"kind": "field_error", "field": field, "message": message}),
@@ -361,6 +380,7 @@ fn outcome_json(outcome: &JsOutcome, key: Option<&Key>, dirty: &[ReaderDirty], t
     o.insert("schema".into(), json!("reader.js/1"));
     o.insert("complete".into(), json!(outcome.complete));
     o.insert("converged".into(), json!(outcome.converged));
+    o.insert("user_initiated".into(), json!(outcome.user_initiated));
     o.insert("pending".into(), Value::Array(outcome.pending.iter().map(prompt_json).collect()));
     o.insert("effects".into(), Value::Array(outcome.effects.iter().map(|e| effect_json(e, doc)).collect()));
     o.insert("diagnostics".into(), json!(outcome.diagnostics));

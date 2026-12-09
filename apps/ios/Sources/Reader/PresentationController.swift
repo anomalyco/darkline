@@ -618,7 +618,7 @@ final class PresentationController: UIViewController {
         case let .page(p, _): turn(to: p, history: true)
         case let .named(a): named(a)
         case .url: session.go(to: link.destination)
-        case .model, .remote:
+        case .model, .remote, .disallowedUri, .submit, .launch:
             let d = link.destination
             exit { [weak session] in session?.go(to: d) }
         }

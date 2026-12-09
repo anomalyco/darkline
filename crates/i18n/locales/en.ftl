@@ -1339,8 +1339,8 @@ script-link-title = Open { $host }?
 script-link-about = This document’s scripts want to open { $link }.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = This address includes text from your form ({ $fields }). Opening it will share that data with { $host }.
-# Neutral pill: a script asked to open something that isn’t a web or email link.
-script-link-refused = This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened.
+# Neutral pill: an action asked to open something that isn’t a web or email link.
+script-link-refused = This document tried to open a link that isn’t a web or email address. It wasn’t opened.
 # Confirmation dialog’s title: a document’s script asked to reset the form.
 script-reset-title = Clear the form’s fields?
 # Under that title.
@@ -1349,8 +1349,16 @@ script-reset-about = This document’s scripts asked to clear what’s filled in
 script-reset = Clear fields
 # Neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
 script-submit-refused = This document’s scripts tried to send the form to { $host }. { $app } doesn’t send forms, so nothing was sent.
-# Neutral pill: a script asked to open another file or app (a Launch action).
-script-launch-refused = This document’s scripts tried to open another file or app. It wasn’t opened.
+# Neutral pill: an action asked to open another file or app (a Launch action).
+script-launch-refused = This document tried to open another file or app. It wasn’t opened.
+# Neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it.
+action-submit-auto-refused = This document tried to send the form to { $host } automatically. Nothing was sent.
+# Neutral pill: a submit to a plain http address; $host is where.
+action-submit-http-refused = This document tried to send the form to { $host } without encryption. Nothing was sent.
+# Neutral pill: a submit to a local or private address; $host is where.
+action-submit-private-refused = This document tried to send the form to a local or private address ({ $host }). Nothing was sent.
+# Neutral pill: a submit to anything that isn’t a valid http(s) address.
+action-submit-scheme-refused = This document tried to send the form to an unsupported address. Nothing was sent.
 # Under a form field, in the danger colour: its scripts refused what was typed and said nothing about why.
 field-invalid = This field doesn’t take what was typed. Change it, or press Esc to go back.
 ## Settings ▸ Keyboard Shortcuts, and the system's own shortcuts it won't take.
@@ -3614,8 +3622,8 @@ mobile-script-link-about = This document’s scripts want to open { $link }.
 mobile-script-link-leak-warning = This address includes text from your form ({ $fields }). Opening it will share that data with { $host }.
 # Both apps, that dialog’s button: opens the link.
 mobile-script-open-link = Open link
-# Both apps, neutral pill: a script asked to open something that isn’t a web or email link.
-mobile-script-link-refused = This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened.
+# Both apps, neutral pill: an action asked to open something that isn’t a web or email link.
+mobile-script-link-refused = This document tried to open a link that isn’t a web or email address. It wasn’t opened.
 # Both apps, confirmation dialog’s title: a document’s script asked to reset the form.
 mobile-script-reset-title = Clear the form’s fields?
 # Both apps, under that title.
@@ -3624,8 +3632,16 @@ mobile-script-reset-about = This document’s scripts asked to clear what’s fi
 mobile-script-reset = Clear fields
 # Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
 mobile-script-submit-refused = This document’s scripts tried to send the form to { $host }. { $app } doesn’t send forms, so nothing was sent.
-# Both apps, neutral pill: a script asked to open another file or app (a Launch action).
-mobile-script-launch-refused = This document’s scripts tried to open another file or app. It wasn’t opened.
+# Both apps, neutral pill: an action asked to open another file or app (a Launch action).
+mobile-script-launch-refused = This document tried to open another file or app. It wasn’t opened.
+# Both apps, neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it.
+mobile-action-submit-auto-refused = This document tried to send the form to { $host } automatically. Nothing was sent.
+# Both apps, neutral pill: a submit to a plain http address; $host is where.
+mobile-action-submit-http-refused = This document tried to send the form to { $host } without encryption. Nothing was sent.
+# Both apps, neutral pill: a submit to a local or private address; $host is where.
+mobile-action-submit-private-refused = This document tried to send the form to a local or private address ({ $host }). Nothing was sent.
+# Both apps, neutral pill: a submit to anything that isn’t a valid http(s) address.
+mobile-action-submit-scheme-refused = This document tried to send the form to an unsupported address. Nothing was sent.
 # Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
 mobile-field-invalid = This field doesn’t take what was typed. Change it, or tap Cancel to put it back.
 ## Layers (optional content): the toolbar's Layers button and its panel.

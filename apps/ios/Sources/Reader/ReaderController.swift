@@ -898,6 +898,9 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         case .model: Strings.scene3dOpen
         case let .named(a): a.name
         case let .remote(r): r.file
+        case let .disallowedUri(u): u
+        case let .submit(s): s.host
+        case let .launch(t): t
         }
     }
 

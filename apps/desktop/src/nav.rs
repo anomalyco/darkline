@@ -415,7 +415,21 @@ fn follow_target(s: &mut App, tx: &mut Tx, page: usize, target: &LinkTarget) -> 
             true
         }
         LinkTarget::Uri(u) => {
-            crate::open_url::open(u, s.trace);
+            if crate::open_url::allowed(u) {
+                crate::open_url::open(u, s.trace);
+            } else {
+                crate::js::refuse_link(s);
+            }
+            true
+        }
+        // A form submit from a link or a non-script button: classified, never sent here.
+        LinkTarget::SubmitForm { url, .. } => {
+            crate::js::refuse_submit(s, url, true);
+            true
+        }
+        // A Launch action: a file or app this viewer never opens.
+        LinkTarget::Launch { .. } => {
+            crate::js::refuse_launch(s);
             true
         }
         // A button or link carrying a rendition, movie, sound or RichMediaExecute action: the

@@ -722,12 +722,16 @@ script-link-title = { $host } खोलें?
 script-link-about = इस दस्तावेज़ की स्क्रिप्ट { $link } खोलना चाहती हैं।
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = इस पते में आपके फ़ॉर्म का टेक्स्ट शामिल है ({ $fields })। इसे खोलने पर वह डेटा { $host } के साथ साझा हो जाएगा।
-script-link-refused = इस दस्तावेज़ की स्क्रिप्ट ने ऐसा लिंक खोलने की कोशिश की जो वेब या ईमेल पता नहीं है। उसे नहीं खोला गया।
+script-link-refused = इस दस्तावेज़ ने ऐसा लिंक खोलने की कोशिश की जो किसी वेब या ईमेल पते का नहीं है। इसे नहीं खोला गया।
 script-reset-title = फ़ॉर्म के फ़ील्ड खाली करें?
 script-reset-about = इस दस्तावेज़ की स्क्रिप्ट ने भरी गई जानकारी खाली करने को कहा है। आप इसे पूर्ववत कर सकते हैं।
 script-reset = फ़ील्ड खाली करें
 script-submit-refused = इस दस्तावेज़ की स्क्रिप्ट ने फ़ॉर्म को { $host } पर भेजने की कोशिश की। { $app } फ़ॉर्म नहीं भेजता, इसलिए कुछ नहीं भेजा गया।
-script-launch-refused = इस दस्तावेज़ की स्क्रिप्ट ने कोई दूसरी फ़ाइल या ऐप खोलने की कोशिश की। उसे नहीं खोला गया।
+script-launch-refused = इस दस्तावेज़ ने कोई दूसरी फ़ाइल या ऐप खोलने की कोशिश की। इसे नहीं खोला गया।
+action-submit-auto-refused = इस दस्तावेज़ ने फ़ॉर्म को अपने आप { $host } पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
+action-submit-http-refused = इस दस्तावेज़ ने फ़ॉर्म को बिना एन्क्रिप्शन के { $host } पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
+action-submit-private-refused = इस दस्तावेज़ ने फ़ॉर्म को किसी स्थानीय या निजी पते ({ $host }) पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
+action-submit-scheme-refused = इस दस्तावेज़ ने फ़ॉर्म को किसी असमर्थित पते पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
 field-invalid = यह फ़ील्ड लिखी गई चीज़ स्वीकार नहीं करता। उसे बदलें, या वापस जाने के लिए Esc दबाएँ।
 shortcuts-title = कीबोर्ड शॉर्टकट
 shortcuts-search = शॉर्टकट खोजें
@@ -2128,12 +2132,16 @@ mobile-script-link-about = इस दस्तावेज़ की स्क�
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = इस पते में आपके फ़ॉर्म का टेक्स्ट शामिल है ({ $fields })। इसे खोलने पर वह डेटा { $host } के साथ साझा हो जाएगा।
 mobile-script-open-link = लिंक खोलें
-mobile-script-link-refused = इस दस्तावेज़ की स्क्रिप्ट ने ऐसा लिंक खोलने की कोशिश की जो वेब या ईमेल पता नहीं है। उसे नहीं खोला गया।
+mobile-script-link-refused = इस दस्तावेज़ ने ऐसा लिंक खोलने की कोशिश की जो किसी वेब या ईमेल पते का नहीं है। इसे नहीं खोला गया।
 mobile-script-reset-title = फ़ॉर्म के फ़ील्ड खाली करें?
 mobile-script-reset-about = इस दस्तावेज़ की स्क्रिप्ट ने भरी गई जानकारी खाली करने को कहा है। आप इसे पूर्ववत कर सकते हैं।
 mobile-script-reset = फ़ील्ड खाली करें
 mobile-script-submit-refused = इस दस्तावेज़ की स्क्रिप्ट ने फ़ॉर्म को { $host } पर भेजने की कोशिश की। { $app } फ़ॉर्म नहीं भेजता, इसलिए कुछ नहीं भेजा गया।
-mobile-script-launch-refused = इस दस्तावेज़ की स्क्रिप्ट ने कोई दूसरी फ़ाइल या ऐप खोलने की कोशिश की। उसे नहीं खोला गया।
+mobile-script-launch-refused = इस दस्तावेज़ ने कोई दूसरी फ़ाइल या ऐप खोलने की कोशिश की। इसे नहीं खोला गया।
+mobile-action-submit-auto-refused = इस दस्तावेज़ ने फ़ॉर्म को अपने आप { $host } पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
+mobile-action-submit-http-refused = इस दस्तावेज़ ने फ़ॉर्म को बिना एन्क्रिप्शन के { $host } पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
+mobile-action-submit-private-refused = इस दस्तावेज़ ने फ़ॉर्म को किसी स्थानीय या निजी पते ({ $host }) पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
+mobile-action-submit-scheme-refused = इस दस्तावेज़ ने फ़ॉर्म को किसी असमर्थित पते पर भेजने की कोशिश की। कुछ भी नहीं भेजा गया।
 mobile-field-invalid = यह फ़ील्ड लिखी गई चीज़ स्वीकार नहीं करता। इसे बदलें, या पहले जैसा करने के लिए रद्द करें पर टैप करें।
 
 layers = परतें

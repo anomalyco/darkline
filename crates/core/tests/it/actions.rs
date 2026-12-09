@@ -83,3 +83,47 @@ fn a_push_buttons_actions_decode_without_scripts() {
     };
     assert!(doc.layers().unwrap().group(id).is_some());
 }
+
+/// A SubmitForm or Launch action on a link or a push button is data: its URL, fields, flags, or
+/// its file, never silently dropped.
+#[test]
+fn submit_and_launch_actions_decode_on_links_and_buttons() {
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>".to_vec(),
+        // A link that submits: a file-spec dictionary's /UF wins over /F, and a field reference
+        // resolves to its /T.
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /SubmitForm /F << /UF (https://forms.example.org/send) /F (ignored.html) >> /Fields [(name) 9 0 R] /Flags 256 >> >>".to_vec(),
+        // Launch: /F, then /Win /F.
+        b"<< /Type /Annot /Subtype /Link /Rect [0 30 100 50] /A << /S /Launch /F (report.exe) >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 60 100 80] /A << /S /Launch /Win << /F (cmd.exe) >> >> >>".to_vec(),
+        // A push button that submits (its /A is data even with no script).
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (send) /Ff 65536 /Rect [0 90 100 110] /P 3 0 R /A << /S /SubmitForm /F (https://forms.example.org/button) /Fields [(name)] /Flags 4 >> >>".to_vec(),
+        // A push button that launches an app.
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (launch) /Ff 65536 /Rect [0 120 100 140] /P 3 0 R /A << /S /Launch /F (helper.exe) >> >>".to_vec(),
+        b"<< /T (email) >>".to_vec(),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let links = doc.links(0);
+    assert_eq!(
+        links[0].target,
+        LinkTarget::SubmitForm {
+            url: "https://forms.example.org/send".into(),
+            fields: vec!["name".into(), "email".into()],
+            flags: 256,
+        }
+    );
+    assert_eq!(links[1].target, LinkTarget::Launch { target: "report.exe".into() });
+    assert_eq!(links[2].target, LinkTarget::Launch { target: "cmd.exe".into() }, "/Win /F");
+
+    assert_eq!(
+        doc.widget_actions(0, 7),
+        vec![LinkTarget::SubmitForm {
+            url: "https://forms.example.org/button".into(),
+            fields: vec!["name".into()],
+            flags: 4,
+        }]
+    );
+    assert_eq!(doc.widget_actions(0, 8), vec![LinkTarget::Launch { target: "helper.exe".into() }]);
+}

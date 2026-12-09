@@ -49,8 +49,9 @@ pub struct Js {
     /// The tab printing, for its Did Print once the print dialog closes (the browser doesn't print).
     #[cfg(feature = "printing")]
     printing: Option<u64>,
-    /// Requests that need the window (a dialog, a page, a field's focus), and the tab that asked.
-    queue: Vec<(u64, ActionEffect)>,
+    /// Requests that need the window (a dialog, a page, a field's focus), the tab that asked, and
+    /// whether the event began with a direct person click.
+    queue: Vec<(u64, ActionEffect, bool)>,
     /// What's typed in answer to a script's question (`app.response`).
     answer: TextEdit,
 }
@@ -150,9 +151,18 @@ enum Ask {
     Reset { fields: Vec<String>, exclude: bool },
 }
 
-enum Said {
+pub(crate) enum Said {
     Link,
+    /// A valid public https submit the person clicked: refused until sending exists.
     Submit(String),
+    /// A submit no click asked for, with the host to name.
+    SubmitAuto(String),
+    /// A plain http submit, with the host to name.
+    SubmitHttp(String),
+    /// A submit to a local or private address, with the host to name.
+    SubmitPrivate(String),
+    /// A submit to anything but http(s), or a malformed address.
+    SubmitScheme,
     Launch,
 }
 
@@ -423,7 +433,14 @@ fn run(s: &mut App, i: usize, event: Event, mut answers: PromptAnswers) -> Ran {
         }
     }
     let id = s.tabs[i].id;
-    s.js.queue.extend(outcome.effects.into_iter().filter(|e| !matches!(e, ActionEffect::FieldError { .. })).map(|e| (id, e)));
+    let user_initiated = outcome.user_initiated;
+    s.js.queue.extend(
+        outcome
+            .effects
+            .into_iter()
+            .filter(|e| !matches!(e, ActionEffect::FieldError { .. }))
+            .map(|e| (id, e, user_initiated)),
+    );
     let tab = &mut s.tabs[i];
     if let Some(js) = tab.js.session.as_mut() {
         tab.js.timer = js.pending_timers().first().copied();
@@ -460,8 +477,8 @@ fn truncate(s: &str, n: usize) -> String {
 /// its first check.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
-    for (tab, effect) in std::mem::take(&mut s.js.queue) {
-        act(s, tab, effect, tx);
+    for (tab, effect, user_initiated) in std::mem::take(&mut s.js.queue) {
+        act(s, tab, effect, user_initiated, tx);
         changed = true;
     }
     let i = s.active;
@@ -509,9 +526,42 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+/// A submit destination's refusal, as the pill says it. A public https submit the person clicked is
+/// refused for now with the existing words until sending exists; every other is the unified refusal.
+fn submit_said(url: &str, user_initiated: bool) -> Said {
+    match reader_core::url::check_submit_url(url) {
+        Ok(host) if user_initiated => Said::Submit(host),
+        Ok(host) => Said::SubmitAuto(host),
+        Err(reader_core::url::SubmitUrlError::Unencrypted { host }) => Said::SubmitHttp(host),
+        Err(reader_core::url::SubmitUrlError::PrivateAddress { host }) => Said::SubmitPrivate(host),
+        Err(reader_core::url::SubmitUrlError::UnsupportedScheme) => Said::SubmitScheme,
+    }
+}
+
+/// Say a refused request in the active tab's pill: a link, a launch or a submit a tap or a script
+/// made. Navigation (a link's or a button's action) goes through here too, so a refused tap is
+/// never silent.
+pub(crate) fn say_refused(s: &mut App, said: Said) {
+    if let Some(t) = s.tab_mut() {
+        t.js.said = Some(said);
+    }
+}
+
+pub(crate) fn refuse_link(s: &mut App) {
+    say_refused(s, Said::Link);
+}
+
+pub(crate) fn refuse_launch(s: &mut App) {
+    say_refused(s, Said::Launch);
+}
+
+pub(crate) fn refuse_submit(s: &mut App, url: &str, user_initiated: bool) {
+    say_refused(s, submit_said(url, user_initiated));
+}
+
 /// A request a script made, as the window's own. Nothing a document asks for happens silently:
 /// a link and a reset are asked first, a print opens the print dialog, and what's refused is said.
-fn act(s: &mut App, tab: u64, effect: ActionEffect, tx: &mut Tx) {
+fn act(s: &mut App, tab: u64, effect: ActionEffect, user_initiated: bool, tx: &mut Tx) {
     let Some(i) = s.tabs.iter().position(|t| t.id == tab) else { return };
     // A request from a tab whose scripts were stopped since it was made is dropped.
     if !runs(s, i) {
@@ -543,7 +593,7 @@ fn act(s: &mut App, tab: u64, effect: ActionEffect, tx: &mut Tx) {
                 s.tabs[i].js.ask = Some(Ask::Reset { fields, exclude });
             }
         }
-        ActionEffect::SubmitForm { url, .. } => s.tabs[i].js.said = Some(Said::Submit(host_of(&crate::open_url::display(&url)))),
+        ActionEffect::SubmitForm { url, .. } => s.tabs[i].js.said = Some(submit_said(&url, user_initiated)),
         ActionEffect::LaunchRequested { .. } => s.tabs[i].js.said = Some(Said::Launch),
         ActionEffect::SetFocus { field } if shown => crate::edit::forms::focus_named(s, &field, tx),
         ActionEffect::ConsoleLog { message } => tracing::debug!("document script: {message}"),
@@ -839,6 +889,21 @@ fn close_button(key: &str, f: fn(&mut App), k: &Kit) -> El {
     IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f).build(k).key(key.to_string())
 }
 
+/// What a refused request says: the unified pill for a submit (automatic, unencrypted, private or
+/// unsupported), a link or a launch, and, until sending exists, the existing submit words for a
+/// public https submit the person clicked.
+fn said_words(said: &Said) -> String {
+    match said {
+        Said::Link => t::script_link_refused().to_string(),
+        Said::Submit(host) => t::script_submit_refused(host, crate::brand::NAME),
+        Said::SubmitAuto(host) => t::action_submit_auto_refused(host),
+        Said::SubmitHttp(host) => t::action_submit_http_refused(host),
+        Said::SubmitPrivate(host) => t::action_submit_private_refused(host),
+        Said::SubmitScheme => t::action_submit_scheme_refused().to_string(),
+        Said::Launch => t::script_launch_refused().to_string(),
+    }
+}
+
 /// A pill where the status pills sit, neutral and staying until it's closed: scripts paused for
 /// asking too often (with Resume), or a request that was refused.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
@@ -846,11 +911,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let (key, words, resume) = if sc.paused {
         ("scripts-paused", t::scripts_paused().to_string(), true)
     } else {
-        let words = match sc.said.as_ref()? {
-            Said::Link => t::script_link_refused().to_string(),
-            Said::Submit(host) => t::script_submit_refused(host, crate::brand::NAME),
-            Said::Launch => t::script_launch_refused().to_string(),
-        };
+        let words = said_words(sc.said.as_ref()?);
         ("scripts-said", words, false)
     };
     let c = &k.c;
@@ -1318,5 +1379,32 @@ mod tests {
         assert_eq!(view.ocgs.len(), 1);
         let ocg = &view.ocgs[0];
         assert_eq!((ocg.id.as_str(), ocg.name.as_str(), ocg.state, ocg.init_state, ocg.locked), ("7 0", "Layer A", false, false, false));
+    }
+
+    /// A refused link, launch or submit says one exact sentence in the bottom pill, whichever
+    /// path made it (a tapped link or button, or a script's submit).
+    #[test]
+    fn refused_actions_say_the_same_pill() {
+        assert_eq!(
+            said_words(&Said::Link),
+            "This document tried to open a link that isn’t a web or email address. It wasn’t opened."
+        );
+        assert_eq!(said_words(&Said::Launch), "This document tried to open another file or app. It wasn’t opened.");
+        assert_eq!(
+            said_words(&submit_said("https://forms.example.org/submit", false)),
+            "This document tried to send the form to forms.example.org automatically. Nothing was sent."
+        );
+        assert_eq!(
+            said_words(&submit_said("http://forms.example.org/submit", false)),
+            "This document tried to send the form to forms.example.org without encryption. Nothing was sent."
+        );
+        assert_eq!(
+            said_words(&submit_said("https://192.168.1.1/submit", false)),
+            "This document tried to send the form to a local or private address (192.168.1.1). Nothing was sent."
+        );
+        assert_eq!(
+            said_words(&submit_said("mailto:forms@example.org", false)),
+            "This document tried to send the form to an unsupported address. Nothing was sent."
+        );
     }
 }

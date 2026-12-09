@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 48
+#define READER_ABI_VERSION 49
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -197,6 +197,18 @@
  * `page`/`top` or (when it names one) in the links' strings for reader_resolve_remote_dest.
  */
 #define READER_LINK_GOTOR 5
+
+/**
+ * A `SubmitForm` action: its URL, fields, Table 237 flags, display host and refusal as JSON in
+ * `uri_offset`/`uri_len` (as `READER_LINK_SET_OCG_STATE` carries its action). Never sent by the
+ * core.
+ */
+#define READER_LINK_SUBMIT_FORM 6
+
+/**
+ * A `Launch` action's file or command in `uri_offset`/`uri_len`: data, never run.
+ */
+#define READER_LINK_LAUNCH 7
 
 /**
  * A named action's command (a READER_LINK_NAMED link's `view_kind`).
@@ -1444,7 +1456,7 @@ typedef struct ReaderLink {
   uint32_t uri_offset;
   uint32_t uri_len;
   /**
-   * READER_LINK_GOTO, _URI, _GOTO_3D, _SET_OCG_STATE, _NAMED or _GOTOR.
+   * READER_LINK_GOTO, _URI, _GOTO_3D, _SET_OCG_STATE, _NAMED, _GOTOR, _SUBMIT_FORM or _LAUNCH.
    */
   uint32_t kind;
   /**
@@ -2855,6 +2867,16 @@ size_t reader_document_note_markers(const struct ReaderDocument *document,
 enum ReaderStatus reader_links_open(const struct ReaderDocument *document,
                                     uint32_t page,
                                     struct ReaderLinks **links);
+
+/**
+ * Form widget `widget` (the annotation object) on page `page`'s non-script actions, as
+ * [reader_links_open] carries them (free them with reader_links_free): a push button's
+ * `SubmitForm` or `Launch` is data the app handles, never a script.
+ */
+enum ReaderStatus reader_widget_actions_open(const struct ReaderDocument *document,
+                                             uint32_t page,
+                                             uint32_t widget,
+                                             struct ReaderLinks **links);
 
 const struct ReaderLink *reader_links_items(const struct ReaderLinks *links, size_t *count);
 

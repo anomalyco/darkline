@@ -763,12 +763,16 @@ script-link-title = Ouvrir { $host } ?
 script-link-about = Les scripts de ce document veulent ouvrir { $link }.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = Cette adresse contient du texte de votre formulaire ({ $fields }). L’ouvrir partagera ces données avec { $host }.
-script-link-refused = Les scripts de ce document ont tenté d’ouvrir un lien qui n’est ni une adresse web ni une adresse e-mail. Il n’a pas été ouvert.
+script-link-refused = Ce document a tenté d’ouvrir un lien qui n’est pas une adresse web ou e-mail. Il n’a pas été ouvert.
 script-reset-title = Effacer les champs du formulaire ?
 script-reset-about = Les scripts de ce document demandent d’effacer ce qui a été rempli. Vous pourrez l’annuler.
 script-reset = Effacer les champs
 script-submit-refused = Les scripts de ce document ont tenté d’envoyer le formulaire à { $host }. { $app } n’envoie pas de formulaires : rien n’a été envoyé.
-script-launch-refused = Les scripts de ce document ont tenté d’ouvrir un autre fichier ou une autre app. Rien n’a été ouvert.
+script-launch-refused = Ce document a tenté d’ouvrir un autre fichier ou une autre application. Il n’a pas été ouvert.
+action-submit-auto-refused = Ce document a tenté d’envoyer automatiquement le formulaire à { $host }. Rien n’a été envoyé.
+action-submit-http-refused = Ce document a tenté d’envoyer le formulaire à { $host } sans chiffrement. Rien n’a été envoyé.
+action-submit-private-refused = Ce document a tenté d’envoyer le formulaire à une adresse locale ou privée ({ $host }). Rien n’a été envoyé.
+action-submit-scheme-refused = Ce document a tenté d’envoyer le formulaire à une adresse non prise en charge. Rien n’a été envoyé.
 field-invalid = Ce champ n’accepte pas ce qui a été saisi. Modifiez-le, ou appuyez sur Échap pour revenir en arrière.
 shortcuts-title = Raccourcis clavier
 shortcuts-search = Rechercher des raccourcis
@@ -2190,12 +2194,16 @@ mobile-script-link-about = Les scripts de ce document veulent ouvrir { $link }.
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = Cette adresse contient du texte de votre formulaire ({ $fields }). L’ouvrir partagera ces données avec { $host }.
 mobile-script-open-link = Ouvrir le lien
-mobile-script-link-refused = Les scripts de ce document ont tenté d’ouvrir un lien qui n’est ni une adresse web ni une adresse e-mail. Il n’a pas été ouvert.
+mobile-script-link-refused = Ce document a tenté d’ouvrir un lien qui n’est pas une adresse web ou e-mail. Il n’a pas été ouvert.
 mobile-script-reset-title = Effacer les champs du formulaire ?
 mobile-script-reset-about = Les scripts de ce document demandent d’effacer ce qui a été rempli. Vous pourrez l’annuler.
 mobile-script-reset = Effacer les champs
 mobile-script-submit-refused = Les scripts de ce document ont tenté d’envoyer le formulaire à { $host }. { $app } n’envoie pas de formulaires : rien n’a été envoyé.
-mobile-script-launch-refused = Les scripts de ce document ont tenté d’ouvrir un autre fichier ou une autre app. Rien n’a été ouvert.
+mobile-script-launch-refused = Ce document a tenté d’ouvrir un autre fichier ou une autre application. Il n’a pas été ouvert.
+mobile-action-submit-auto-refused = Ce document a tenté d’envoyer automatiquement le formulaire à { $host }. Rien n’a été envoyé.
+mobile-action-submit-http-refused = Ce document a tenté d’envoyer le formulaire à { $host } sans chiffrement. Rien n’a été envoyé.
+mobile-action-submit-private-refused = Ce document a tenté d’envoyer le formulaire à une adresse locale ou privée ({ $host }). Rien n’a été envoyé.
+mobile-action-submit-scheme-refused = Ce document a tenté d’envoyer le formulaire à une adresse non prise en charge. Rien n’a été envoyé.
 mobile-field-invalid = Ce champ n’accepte pas ce qui a été saisi. Modifiez-le ou touchez Annuler pour revenir en arrière.
 
 layers = Calques

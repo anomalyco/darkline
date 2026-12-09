@@ -333,9 +333,9 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
         }
 
         override fun uri(uri: String) = object : ClickableSpan() {
-            // Checked again as it's opened.
+            // The reader checks it again: a refused one says so in the pill.
             override fun onClick(v: View) {
-                if (linkAllowed(uri)) host.onUri(uri)
+                host.onUri(uri)
             }
 
             override fun updateDrawState(ds: TextPaint) {

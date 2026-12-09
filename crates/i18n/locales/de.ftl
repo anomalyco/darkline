@@ -740,12 +740,16 @@ script-link-title = { $host } öffnen?
 script-link-about = Die Skripte dieses Dokuments möchten { $link } öffnen.
 # Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 script-link-leak-warning = Diese Adresse enthält Text aus Ihrem Formular ({ $fields }). Wenn Sie sie öffnen, werden diese Daten an { $host } weitergegeben.
-script-link-refused = Die Skripte dieses Dokuments wollten einen Link öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet.
+script-link-refused = Dieses Dokument hat versucht, einen Link zu öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet.
 script-reset-title = Felder des Formulars leeren?
 script-reset-about = Die Skripte dieses Dokuments möchten alle Eingaben leeren. Du kannst das widerrufen.
 script-reset = Felder leeren
 script-submit-refused = Die Skripte dieses Dokuments wollten das Formular an { $host } senden. { $app } sendet keine Formulare, es wurde nichts gesendet.
-script-launch-refused = Die Skripte dieses Dokuments wollten eine andere Datei oder App öffnen. Sie wurde nicht geöffnet.
+script-launch-refused = Dieses Dokument hat versucht, eine andere Datei oder App zu öffnen. Sie wurde nicht geöffnet.
+action-submit-auto-refused = Dieses Dokument hat versucht, das Formular automatisch an { $host } zu senden. Es wurde nichts gesendet.
+action-submit-http-refused = Dieses Dokument hat versucht, das Formular ohne Verschlüsselung an { $host } zu senden. Es wurde nichts gesendet.
+action-submit-private-refused = Dieses Dokument hat versucht, das Formular an eine lokale oder private Adresse ({ $host }) zu senden. Es wurde nichts gesendet.
+action-submit-scheme-refused = Dieses Dokument hat versucht, das Formular an eine nicht unterstützte Adresse zu senden. Es wurde nichts gesendet.
 field-invalid = Dieses Feld nimmt die Eingabe nicht an. Ändere sie oder drücke Esc, um zurückzugehen.
 shortcuts-title = Tastaturkurzbefehle
 shortcuts-search = Kurzbefehle suchen
@@ -2143,12 +2147,16 @@ mobile-script-link-about = Die Skripte dieses Dokuments möchten { $link } öffn
 # Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
 mobile-script-link-leak-warning = Diese Adresse enthält Text aus Ihrem Formular ({ $fields }). Wenn Sie sie öffnen, werden diese Daten an { $host } weitergegeben.
 mobile-script-open-link = Link öffnen
-mobile-script-link-refused = Die Skripte dieses Dokuments wollten einen Link öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet.
+mobile-script-link-refused = Dieses Dokument hat versucht, einen Link zu öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet.
 mobile-script-reset-title = Felder des Formulars leeren?
 mobile-script-reset-about = Die Skripte dieses Dokuments möchten alle Eingaben leeren. Du kannst das widerrufen.
 mobile-script-reset = Felder leeren
 mobile-script-submit-refused = Die Skripte dieses Dokuments wollten das Formular an { $host } senden. { $app } sendet keine Formulare, es wurde nichts gesendet.
-mobile-script-launch-refused = Die Skripte dieses Dokuments wollten eine andere Datei oder App öffnen. Sie wurde nicht geöffnet.
+mobile-script-launch-refused = Dieses Dokument hat versucht, eine andere Datei oder App zu öffnen. Sie wurde nicht geöffnet.
+mobile-action-submit-auto-refused = Dieses Dokument hat versucht, das Formular automatisch an { $host } zu senden. Es wurde nichts gesendet.
+mobile-action-submit-http-refused = Dieses Dokument hat versucht, das Formular ohne Verschlüsselung an { $host } zu senden. Es wurde nichts gesendet.
+mobile-action-submit-private-refused = Dieses Dokument hat versucht, das Formular an eine lokale oder private Adresse ({ $host }) zu senden. Es wurde nichts gesendet.
+mobile-action-submit-scheme-refused = Dieses Dokument hat versucht, das Formular an eine nicht unterstützte Adresse zu senden. Es wurde nichts gesendet.
 mobile-field-invalid = Dieses Feld nimmt die Eingabe nicht an. Ändere sie oder tippe auf „Abbrechen“, um sie zurückzusetzen.
 
 layers = Ebenen

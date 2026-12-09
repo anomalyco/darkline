@@ -1333,3 +1333,51 @@ fn only_the_persons_events_are_edits_and_this_dirty_is_theirs() {
     assert!(!said(false, enter).0);
     assert_eq!(said(false, up), (true, "false".into()));
 }
+
+/// Only a direct person click is user-initiated: a submit it asks for is never treated as the
+/// document's automatic one. The canonical object form of submitForm maps into Table 237 flags.
+#[test]
+fn clicks_are_user_initiated_and_submit_form_takes_the_object_form() {
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>"#.to_string(),
+        format!(
+            r#"<< /FT /Btn /Ff 65536 /T (go) /Type /Annot /Subtype /Widget /Rect [20 240 120 260] /P 3 0 R /A {} >>"#,
+            action(r#"this.submitForm({ cURL: "https://forms.example.org/send", cSubmitAs: "PDF", aFields: ["name", "email"], bEmpty: true, bGet: true, bAnnotations: true });"#)
+        ),
+        r#"<< /FT /Tx /T (name) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+    ];
+    let doc = open(pdf(&objects));
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+
+    assert!(!session.open(&doc, &mut host, &answers()).user_initiated, "opening is the document's own");
+    assert!(!session.page_open(&doc, 0, &mut host, &answers()).user_initiated);
+    assert!(!session.fire_timer(1, &doc, &mut host, &answers()).user_initiated);
+    assert!(!session.focus(&doc, "name", &mut host, &answers()).user_initiated);
+    assert!(!session.blur(&doc, "name", &mut host, &answers()).user_initiated);
+    assert!(!session.mouse_enter(&doc, "name", &mut host, &answers()).user_initiated);
+
+    let down = session.mouse_down(&doc, "name", &mut host, &answers());
+    assert!(down.user_initiated, "a mouse down is the person's");
+    let up = session.mouse_up(&doc, "name", &mut host, &answers());
+    assert!(up.user_initiated, "a mouse up is the person's");
+
+    let click = session.click_pushbutton(&doc, "go", &mut host, &answers());
+    assert!(click.complete, "{:?}", click.diagnostics);
+    assert!(click.user_initiated, "a push button click is the person's");
+    let submit = click.effects.iter().find_map(|e| match e {
+        ActionEffect::SubmitForm { url, fields, flags } => Some((url.as_str(), fields.clone(), *flags)),
+        _ => None,
+    });
+    assert_eq!(
+        submit,
+        Some(("https://forms.example.org/send", vec!["name".into(), "email".into()], 256 | 2 | 8 | 128))
+    );
+
+    // A link's or widget's script is a click too; the positional form still submits.
+    let script = session.run_script(&doc, r#"this.submitForm("https://forms.example.org/send", true, true, ["name"]);"#, &mut host, &answers());
+    assert!(script.user_initiated);
+    assert!(script.effects.iter().any(|e| matches!(e, ActionEffect::SubmitForm { flags, .. } if *flags == 3)), "{:?}", script.effects);
+}

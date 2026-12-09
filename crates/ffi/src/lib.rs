@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 48;
+pub const READER_ABI_VERSION: u32 = 49;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -343,6 +343,12 @@ pub const READER_LINK_NAMED: u32 = 4;
 /// relative hint in `hint_offset`/`hint_len`, READER_GOTOR_FLAG_* in `flags`, and the destination in
 /// `page`/`top` or (when it names one) in the links' strings for reader_resolve_remote_dest.
 pub const READER_LINK_GOTOR: u32 = 5;
+/// A `SubmitForm` action: its URL, fields, Table 237 flags, display host and refusal as JSON in
+/// `uri_offset`/`uri_len` (as `READER_LINK_SET_OCG_STATE` carries its action). Never sent by the
+/// core.
+pub const READER_LINK_SUBMIT_FORM: u32 = 6;
+/// A `Launch` action's file or command in `uri_offset`/`uri_len`: data, never run.
+pub const READER_LINK_LAUNCH: u32 = 7;
 
 /// A named action's command (a READER_LINK_NAMED link's `view_kind`).
 pub const READER_NAMED_CUSTOM: u32 = 0;
@@ -399,7 +405,7 @@ pub struct ReaderLink {
     pub top: f32,
     pub uri_offset: u32,
     pub uri_len: u32,
-    /// READER_LINK_GOTO, _URI, _GOTO_3D, _SET_OCG_STATE, _NAMED or _GOTOR.
+    /// READER_LINK_GOTO, _URI, _GOTO_3D, _SET_OCG_STATE, _NAMED, _GOTOR, _SUBMIT_FORM or _LAUNCH.
     pub kind: u32,
     /// A 3D target's place in its page's `/Annots` (-1 when `/TA` didn't resolve).
     pub annot: i32,
@@ -1376,145 +1382,198 @@ pub unsafe extern "C" fn reader_links_open(document: *const ReaderDocument, page
     call(|| {
         let d = unsafe { doc(document) }?;
         let found = d.links(page_of(d, page)?);
-        let mut strings = Vec::new();
-        let items = found
-            .iter()
-            .filter_map(|l| {
-                let [x0, y0, x1, y1] = l.rect;
-                let rect = ReaderRect { x0, y0, x1, y1 };
-                let mut link = ReaderLink {
-                    rect,
-                    page: -1,
-                    top: f32::NAN,
-                    uri_offset: 0,
-                    uri_len: 0,
-                    kind: READER_LINK_GOTO,
-                    annot: -1,
-                    view_kind: READER_LINK_3D_VIEW_DEFAULT,
-                    view_index: 0,
-                    view_offset: 0,
-                    view_len: 0,
-                    flags: 0,
-                    hint_offset: 0,
-                    hint_len: 0,
-                };
-                match &l.target {
-                    reader_core::LinkTarget::Page { page, top } => {
+        unsafe { out(links, Box::into_raw(Box::new(links_of(found)))) }
+    })
+}
+
+/// Form widget `widget` (the annotation object) on page `page`'s non-script actions, as
+/// [reader_links_open] carries them (free them with reader_links_free): a push button's
+/// `SubmitForm` or `Launch` is data the app handles, never a script.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_widget_actions_open(document: *const ReaderDocument, page: u32, widget: u32, links: *mut *mut ReaderLinks) -> ReaderStatus {
+    call(|| {
+        let d = unsafe { doc(document) }?;
+        let found: Vec<reader_core::PageLink> = d
+            .widget_actions(page_of(d, page)?, widget)
+            .into_iter()
+            .map(|target| reader_core::PageLink { rect: [0.0; 4], target, next: Vec::new() })
+            .collect();
+        unsafe { out(links, Box::into_raw(Box::new(links_of(found)))) }
+    })
+}
+
+/// A submit destination's refusal, as the phones read it (null: a public https host; "http": no
+/// encryption; "private": a local or private host; "scheme": anything else).
+fn submit_refusal(url: &str) -> serde_json::Value {
+    match reader_core::url::check_submit_url(url) {
+        Ok(_) => serde_json::Value::Null,
+        Err(reader_core::url::SubmitUrlError::Unencrypted { .. }) => serde_json::json!("http"),
+        Err(reader_core::url::SubmitUrlError::PrivateAddress { .. }) => serde_json::json!("private"),
+        Err(reader_core::url::SubmitUrlError::UnsupportedScheme) => serde_json::json!("scheme"),
+    }
+}
+
+fn links_of(found: Vec<reader_core::PageLink>) -> ReaderLinks {
+    let mut strings = Vec::new();
+    let items = found
+        .iter()
+        .filter_map(|l| {
+            let [x0, y0, x1, y1] = l.rect;
+            let rect = ReaderRect { x0, y0, x1, y1 };
+            let mut link = ReaderLink {
+                rect,
+                page: -1,
+                top: f32::NAN,
+                uri_offset: 0,
+                uri_len: 0,
+                kind: READER_LINK_GOTO,
+                annot: -1,
+                view_kind: READER_LINK_3D_VIEW_DEFAULT,
+                view_index: 0,
+                view_offset: 0,
+                view_len: 0,
+                flags: 0,
+                hint_offset: 0,
+                hint_len: 0,
+            };
+            match &l.target {
+                reader_core::LinkTarget::Page { page, top } => {
+                    link.page = *page as i32;
+                    link.top = top.unwrap_or(f32::NAN);
+                }
+                reader_core::LinkTarget::Uri(u) => {
+                    link.kind = READER_LINK_URI;
+                    link.uri_offset = strings.len() as u32;
+                    link.uri_len = u.len() as u32;
+                    strings.extend_from_slice(u.as_bytes());
+                }
+                reader_core::LinkTarget::View3D { page, annot, view } => {
+                    use reader_core::reader_3d::GoTo3DViewTarget as V;
+                    link.kind = READER_LINK_GOTO_3D;
+                    link.page = page.map_or(-1, |p| p as i32);
+                    link.annot = annot.map_or(-1, |a| a.min(i32::MAX as u32) as i32);
+                    link.view_kind = match view {
+                        V::Default => READER_LINK_3D_VIEW_DEFAULT,
+                        V::First => READER_LINK_3D_VIEW_FIRST,
+                        V::Last => READER_LINK_3D_VIEW_LAST,
+                        V::Next => READER_LINK_3D_VIEW_NEXT,
+                        V::Prev => READER_LINK_3D_VIEW_PREV,
+                        V::Index(i) => {
+                            link.view_index = (*i).min(u32::MAX as usize) as u32;
+                            READER_LINK_3D_VIEW_INDEX
+                        }
+                        V::Name(name) => {
+                            link.view_offset = strings.len() as u32;
+                            link.view_len = name.len() as u32;
+                            strings.extend_from_slice(name.as_bytes());
+                            READER_LINK_3D_VIEW_NAME
+                        }
+                        // The action's own inline view dictionary: the annotation's default
+                        // is the closest the mobile interface carries (see docs/plans.md).
+                        V::Direct(_) => READER_LINK_3D_VIEW_DEFAULT,
+                    };
+                }
+                reader_core::LinkTarget::SetOcgState(action) => {
+                    // The action as JSON in the strings, and the page it chains to (a
+                    // `/Next` `GoTo`) so a tap both switches the layers and turns there.
+                    link.kind = READER_LINK_SET_OCG_STATE;
+                    let json = layers::action_json(action);
+                    link.uri_offset = strings.len() as u32;
+                    link.uri_len = json.len() as u32;
+                    strings.extend_from_slice(json.as_bytes());
+                    if let Some(reader_core::LinkTarget::Page { page, top }) = l.next.iter().find(|t| matches!(t, reader_core::LinkTarget::Page { .. })) {
                         link.page = *page as i32;
                         link.top = top.unwrap_or(f32::NAN);
                     }
-                    reader_core::LinkTarget::Uri(u) => {
-                        link.kind = READER_LINK_URI;
-                        link.uri_offset = strings.len() as u32;
-                        link.uri_len = u.len() as u32;
-                        strings.extend_from_slice(u.as_bytes());
+                }
+                reader_core::LinkTarget::SubmitForm { url, fields, flags } => {
+                    // The submit as JSON (its URL, fields, Table 237 flags, display host and
+                    // refusal), so both phones show the same pill the desktop does.
+                    link.kind = READER_LINK_SUBMIT_FORM;
+                    let json = serde_json::json!({
+                        "url": url,
+                        "fields": fields,
+                        "flags": flags,
+                        "display_host": reader_core::url::display_host_of(url),
+                        "refused": submit_refusal(url),
+                    })
+                    .to_string();
+                    link.uri_offset = strings.len() as u32;
+                    link.uri_len = json.len() as u32;
+                    strings.extend_from_slice(json.as_bytes());
+                }
+                reader_core::LinkTarget::Launch { target } => {
+                    link.kind = READER_LINK_LAUNCH;
+                    link.uri_offset = strings.len() as u32;
+                    link.uri_len = target.len() as u32;
+                    strings.extend_from_slice(target.as_bytes());
+                }
+                reader_core::LinkTarget::Named(action) => {
+                    // A viewer command: its READER_NAMED_* code in view_kind, its `/N` name in
+                    // the strings (the name a CUSTOM command carries).
+                    link.kind = READER_LINK_NAMED;
+                    link.view_kind = named_action_code(action);
+                    let name = action.as_pdf_name();
+                    link.view_offset = strings.len() as u32;
+                    link.view_len = name.len() as u32;
+                    strings.extend_from_slice(name.as_bytes());
+                }
+                reader_core::LinkTarget::GoToR { file, dest, new_window } => {
+                    // A file in another file: parsed here (never opened), so the app shows a
+                    // pill for a name it may use and a blocked one's reason without trying.
+                    link.kind = READER_LINK_GOTOR;
+                    match reader_core::gotor::parse(file) {
+                        Ok(rp) => {
+                            link.uri_offset = strings.len() as u32;
+                            link.uri_len = rp.display_name.len() as u32;
+                            strings.extend_from_slice(rp.display_name.as_bytes());
+                            link.hint_offset = strings.len() as u32;
+                            link.hint_len = rp.hint.len() as u32;
+                            strings.extend_from_slice(rp.hint.as_bytes());
+                        }
+                        Err(_) => {
+                            link.flags |= READER_GOTOR_FLAG_BLOCKED;
+                            let safe: String = file
+                                .raw_display()
+                                .chars()
+                                .filter(|c| !c.is_control() && !matches!(*c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF))
+                                .take(128)
+                                .collect();
+                            link.uri_offset = strings.len() as u32;
+                            link.uri_len = safe.len() as u32;
+                            strings.extend_from_slice(safe.as_bytes());
+                        }
                     }
-                    reader_core::LinkTarget::View3D { page, annot, view } => {
-                        use reader_core::reader_3d::GoTo3DViewTarget as V;
-                        link.kind = READER_LINK_GOTO_3D;
-                        link.page = page.map_or(-1, |p| p as i32);
-                        link.annot = annot.map_or(-1, |a| a.min(i32::MAX as u32) as i32);
-                        link.view_kind = match view {
-                            V::Default => READER_LINK_3D_VIEW_DEFAULT,
-                            V::First => READER_LINK_3D_VIEW_FIRST,
-                            V::Last => READER_LINK_3D_VIEW_LAST,
-                            V::Next => READER_LINK_3D_VIEW_NEXT,
-                            V::Prev => READER_LINK_3D_VIEW_PREV,
-                            V::Index(i) => {
-                                link.view_index = (*i).min(u32::MAX as usize) as u32;
-                                READER_LINK_3D_VIEW_INDEX
-                            }
-                            V::Name(name) => {
-                                link.view_offset = strings.len() as u32;
-                                link.view_len = name.len() as u32;
-                                strings.extend_from_slice(name.as_bytes());
-                                READER_LINK_3D_VIEW_NAME
-                            }
-                            // The action's own inline view dictionary: the annotation's default
-                            // is the closest the mobile interface carries (see docs/plans.md).
-                            V::Direct(_) => READER_LINK_3D_VIEW_DEFAULT,
-                        };
+                    if let Some(new_window) = new_window {
+                        link.flags |= if *new_window { READER_GOTOR_FLAG_NEW_WINDOW } else { READER_GOTOR_FLAG_SAME_WINDOW };
                     }
-                    reader_core::LinkTarget::SetOcgState(action) => {
-                        // The action as JSON in the strings, and the page it chains to (a
-                        // `/Next` `GoTo`) so a tap both switches the layers and turns there.
-                        link.kind = READER_LINK_SET_OCG_STATE;
-                        let json = layers::action_json(action);
-                        link.uri_offset = strings.len() as u32;
-                        link.uri_len = json.len() as u32;
-                        strings.extend_from_slice(json.as_bytes());
-                        if let Some(reader_core::LinkTarget::Page { page, top }) = l.next.iter().find(|t| matches!(t, reader_core::LinkTarget::Page { .. })) {
-                            link.page = *page as i32;
+                    match dest {
+                        Some(reader_core::RemoteDest::Explicit { page, top }) => {
+                            link.page = (*page).min(i32::MAX as usize) as i32;
                             link.top = top.unwrap_or(f32::NAN);
                         }
-                    }
-                    reader_core::LinkTarget::Named(action) => {
-                        // A viewer command: its READER_NAMED_* code in view_kind, its `/N` name in
-                        // the strings (the name a CUSTOM command carries).
-                        link.kind = READER_LINK_NAMED;
-                        link.view_kind = named_action_code(action);
-                        let name = action.as_pdf_name();
-                        link.view_offset = strings.len() as u32;
-                        link.view_len = name.len() as u32;
-                        strings.extend_from_slice(name.as_bytes());
-                    }
-                    reader_core::LinkTarget::GoToR { file, dest, new_window } => {
-                        // A file in another file: parsed here (never opened), so the app shows a
-                        // pill for a name it may use and a blocked one's reason without trying.
-                        link.kind = READER_LINK_GOTOR;
-                        match reader_core::gotor::parse(file) {
-                            Ok(rp) => {
-                                link.uri_offset = strings.len() as u32;
-                                link.uri_len = rp.display_name.len() as u32;
-                                strings.extend_from_slice(rp.display_name.as_bytes());
-                                link.hint_offset = strings.len() as u32;
-                                link.hint_len = rp.hint.len() as u32;
-                                strings.extend_from_slice(rp.hint.as_bytes());
-                            }
-                            Err(_) => {
-                                link.flags |= READER_GOTOR_FLAG_BLOCKED;
-                                let safe: String = file
-                                    .raw_display()
-                                    .chars()
-                                    .filter(|c| !c.is_control() && !matches!(*c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF))
-                                    .take(128)
-                                    .collect();
-                                link.uri_offset = strings.len() as u32;
-                                link.uri_len = safe.len() as u32;
-                                strings.extend_from_slice(safe.as_bytes());
-                            }
+                        Some(reader_core::RemoteDest::Named(name)) => {
+                            // A named destination resolves against the *target* document
+                            // (reader_resolve_remote_dest), never the one the link is in.
+                            link.flags |= READER_GOTOR_FLAG_HAS_DEST_NAME;
+                            link.view_offset = strings.len() as u32;
+                            link.view_len = name.len() as u32;
+                            strings.extend_from_slice(name.as_bytes());
                         }
-                        if let Some(new_window) = new_window {
-                            link.flags |= if *new_window { READER_GOTOR_FLAG_NEW_WINDOW } else { READER_GOTOR_FLAG_SAME_WINDOW };
-                        }
-                        match dest {
-                            Some(reader_core::RemoteDest::Explicit { page, top }) => {
-                                link.page = (*page).min(i32::MAX as usize) as i32;
-                                link.top = top.unwrap_or(f32::NAN);
-                            }
-                            Some(reader_core::RemoteDest::Named(name)) => {
-                                // A named destination resolves against the *target* document
-                                // (reader_resolve_remote_dest), never the one the link is in.
-                                link.flags |= READER_GOTOR_FLAG_HAS_DEST_NAME;
-                                link.view_offset = strings.len() as u32;
-                                link.view_len = name.len() as u32;
-                                strings.extend_from_slice(name.as_bytes());
-                            }
-                            None => {
-                                link.page = -1;
-                                link.top = f32::NAN;
-                            }
+                        None => {
+                            link.page = -1;
+                            link.top = f32::NAN;
                         }
                     }
-                    // Media targets reach the apps through reader_page_media, not this struct;
-                    // a link's script runs in the app's own session.
-                    reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::JavaScript(_) => return None,
                 }
-                Some(link)
-            })
-            .collect();
-        unsafe { out(links, Box::into_raw(Box::new(ReaderLinks { links: items, strings }))) }
-    })
+                // Media targets reach the apps through reader_page_media, not this struct;
+                // a link's script runs in the app's own session.
+                reader_core::LinkTarget::Media(_) | reader_core::LinkTarget::JavaScript(_) => return None,
+            }
+            Some(link)
+        })
+        .collect();
+    ReaderLinks { links: items, strings }
 }
 
 #[unsafe(no_mangle)]
