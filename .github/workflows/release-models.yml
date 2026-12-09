@@ -73,8 +73,9 @@ jobs:
           ARTIFACT: ${{ inputs.artifact }}
       - name: Prepare the model artifact
         env:
+          ARTIFACT: ${{ inputs.artifact }}
           PYTHON: ${{ runner.temp }}/venv/bin/python
-        run: bash .github/release/prepare-models.sh "${{ inputs.artifact }}" "$RUNNER_TEMP/out"
+        run: bash .github/release/prepare-models.sh "$ARTIFACT" "$RUNNER_TEMP/out"
       - name: Install the pinned Rust toolchain
         if: inputs.artifact == 'ocr-models'
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -260,7 +261,8 @@ jobs:
           digests: models-${{ inputs.artifact }}=${{ needs.prepare.outputs.digest }}
       - name: Verify the artifact and publish
         env:
+          ARTIFACT: ${{ inputs.artifact }}
           RELEASE: https://anoma.ly/release
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RELEASE_VERSION: ${{ inputs.version }}
-        run: bash .github/release/publish-models.sh "${{ inputs.artifact }}" "$RUNNER_TEMP/in/models-${{ inputs.artifact }}"
+        run: bash .github/release/publish-models.sh "$ARTIFACT" "$RUNNER_TEMP/in/models-$ARTIFACT"
