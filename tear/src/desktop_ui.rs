@@ -1717,6 +1717,80 @@ impl Host for DesktopHost {
     }
 }
 
+// ---- A tab opened while another's pages move --------------------------------------------------
+
+/// The layout a tab is opened into must not take a page's place from the tab it left
+/// (`desktop-ui-tab-switch`): 8 pages per row on the deck, then the form opened and its first
+/// field clicked at once, while the deck's pages are still moving to the grid. A page whose
+/// subtree is keyed without its tab is the same element in the new view, and takes the moving
+/// page's scale.
+pub struct TabSwitch;
+
+const HOST_SWITCH: &str = "desktop-ui-tab-switch";
+
+impl Test for TabSwitch {
+    type State = u8;
+    type Action = Action;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: HOST_SWITCH.into(),
+            description: Some("A tab opened while another tab's pages still move to a new layout: the new tab's page is drawn, and its field clicked, where the layout puts it".into()),
+            max_steps: Some(4),
+            ..Default::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST_SWITCH, TabSwitchHost)
+    }
+
+    fn state(&self) -> u8 {
+        0
+    }
+
+    fn choices(&self, w: &World<'_, u8>) -> Vec<Choice<Action>> {
+        use Action::*;
+        match *w.state {
+            0 => vec![Choice::exact(Open { fixture: DECK })],
+            1 => vec![Choice::exact(PagesPerRow { count: Some(8) })],
+            2 => vec![Choice::exact(Open { fixture: FORMS })],
+            3 => vec![Choice::exact(Field { name: "qty".into() })],
+            _ => Vec::new(),
+        }
+    }
+
+    fn act(&self, w: &mut World<'_, u8>, action: Action) -> Result<(), Failure> {
+        w.send(HOST_SWITCH, action);
+        *w.state += 1;
+        Ok(())
+    }
+}
+
+/// The switch test's own folder, so it never shares a trial's with `desktop-ui`.
+pub struct TabSwitchHost;
+
+impl Host for TabSwitchHost {
+    type App = Desktop;
+    type Action = Action;
+    type Reply = Snap;
+    type Snap = Snap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Desktop, Failure> {
+        let dir = common::trial_dir(ctx, HOST_SWITCH)?;
+        write_fixtures(&dir)?;
+        Desktop::start(dir)
+    }
+
+    fn act(&self, app: &mut Desktop, action: Action, ctx: &HostCtx) -> Result<Snap, Failure> {
+        DesktopHost.act(app, action, ctx)
+    }
+
+    fn observe(&self, app: &Desktop, ctx: &HostCtx) -> Option<Snap> {
+        DesktopHost.observe(app, ctx)
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi)]
+    vec![Box::new(DesktopUi), Box::new(TabSwitch)]
 }

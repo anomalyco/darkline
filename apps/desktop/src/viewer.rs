@@ -468,7 +468,12 @@ fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
 /// A pane's pages: `shown` is its tab and view, `side` its place in a split (`None`: the only
 /// pane), `focused` whether it's the focused one.
 fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Tab, &View)>, focused: bool) -> El {
-    let mut world = el().key("world").absolute(0.0, 0.0).origin(0.0, 0.0);
+    // The tab is in the world's key. A page moving to a new layout is a live element (`page`),
+    // and a page keyed by its index alone is the same element in the next tab's view: switching
+    // tabs while one's pages still move handed the newcomer's page the scale they moved from.
+    // Its own subtree per tab keeps that (and the notes' markers) with the tab that made it.
+    let world_key = shown.map_or_else(|| "world".to_string(), |(t, _)| format!("world-{}", t.id));
+    let mut world = el().key(world_key).absolute(0.0, 0.0).origin(0.0, 0.0);
     let mut body = el()
         .key(side.map_or_else(|| "viewport".to_string(), |side| format!("viewport-{side}")))
         .grow(1.0)
