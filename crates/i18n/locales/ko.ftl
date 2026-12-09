@@ -1825,6 +1825,7 @@ mobile-reduce-size-mb = { $size }MB
 mobile-reduce-size-kb = { $size }KB
 mobile-media-play = 재생
 mobile-media-pause = 일시 정지
+mobile-media-play-again = 다시 재생
 mobile-media-mute = 음소거
 mobile-media-unmute = 음소거 해제
 mobile-media-fullscreen = 전체 화면

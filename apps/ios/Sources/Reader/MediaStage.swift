@@ -91,7 +91,8 @@ final class MediaDriver: NSObject, AVPlayerViewControllerDelegate {
                 stage.update(playback)
                 continue
             }
-            let badge = MediaBadgeView(item: item, playing: playback.playing && clip.map { $0.page == page && $0.item.index == item.index } == true)
+            let isCurrent = clip.map { $0.page == page && $0.item.index == item.index } == true
+            let badge = MediaBadgeView(item: item, playing: isCurrent && playback.playing, ended: isCurrent && playback.ended)
             badge.onPlay = { [weak self] in self?.playback.tap(item, page: page) }
             if item.hasVideo { badge.onFullScreen = { [weak self] in self?.playFullScreen(item, page: page) } }
             mediaHost.insertSubview(badge, at: 0)
@@ -252,12 +253,13 @@ final class MediaBadgeView: UIControl, MediaAccessible {
     private let kindIcon = UIImageView()
     private static let height: CGFloat = 44
 
-    init(item: PageMedia, playing: Bool) {
+    init(item: PageMedia, playing: Bool, ended: Bool = false) {
         self.item = item
         pageRect = item.rect
         super.init(frame: .zero)
         let title = MediaPlayback.title(item)
-        glyph.image = symbol(playing ? "pause.fill" : "play.fill")
+        let actionLabel = playing ? Strings.mediaPause : (ended ? Strings.mediaPlayAgain : Strings.mediaPlay)
+        glyph.image = symbol(playing ? "pause.fill" : (ended ? "arrow.clockwise" : "play.fill"))
         glyph.contentMode = .center
         titleLabel.text = title
         titleLabel.lineBreakMode = .byTruncatingMiddle
@@ -291,7 +293,7 @@ final class MediaBadgeView: UIControl, MediaAccessible {
             titleLabel.textAlignment = .center
             pill.backgroundColor = Palette.accent
             glyph.tintColor = .white
-            pillLabel.text = playing ? Strings.mediaPause : Strings.mediaPlay
+            pillLabel.text = actionLabel
             pillLabel.textColor = .white
             pillLabel.font = .systemFont(ofSize: 15, weight: .semibold)
             pill.addSubview(glyph)
@@ -301,7 +303,7 @@ final class MediaBadgeView: UIControl, MediaAccessible {
         isAccessibilityElement = true
         accessibilityLabel = title
         accessibilityTraits = [.button, .startsMediaSession]
-        var actions = [UIAccessibilityCustomAction(name: playing ? Strings.mediaPause : Strings.mediaPlay) { [weak self] _ in
+        var actions = [UIAccessibilityCustomAction(name: actionLabel) { [weak self] _ in
             MainActor.assumeIsolated { self?.onPlay?() }
             return true
         }]

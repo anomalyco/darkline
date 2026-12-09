@@ -578,6 +578,7 @@
     <string name="reduce_size_kb">%1$s KB</string>
     <string name="media_play">Putar</string>
     <string name="media_pause">Jeda</string>
+    <string name="media_play_again">Putar lagi</string>
     <string name="media_mute">Bisukan</string>
     <string name="media_unmute">Bunyikan</string>
     <string name="media_fullscreen">Layar penuh</string>

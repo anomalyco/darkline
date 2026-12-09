@@ -3505,6 +3505,8 @@ media-play-full-screen = Play full screen
 mobile-media-play = Play
 # Both apps, a video or sound playing: its pause button.
 mobile-media-pause = Pause
+# Both apps — replay button on an ended embedded sound or video.
+mobile-media-play-again = Play again
 # Both apps, a video or sound playing: turns its sound off.
 mobile-media-mute = Mute
 # Both apps, a video or sound playing: turns its sound back on.

@@ -1905,6 +1905,7 @@ mobile-reduce-size-mb = { $size } MB
 mobile-reduce-size-kb = { $size } KB
 mobile-media-play = चलाएँ
 mobile-media-pause = रोकें
+mobile-media-play-again = फिर से चलाएँ
 mobile-media-mute = म्यूट करें
 mobile-media-unmute = अनम्यूट करें
 mobile-media-fullscreen = पूर्ण स्क्रीन

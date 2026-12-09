@@ -622,6 +622,7 @@
     <string name="reduce_size_kb">%1$s KB</string>
     <string name="media_play">Riproduci</string>
     <string name="media_pause">Metti in pausa</string>
+    <string name="media_play_again">Riproduci di nuovo</string>
     <string name="media_mute">Disattiva audio</string>
     <string name="media_unmute">Riattiva audio</string>
     <string name="media_fullscreen">Schermo intero</string>

@@ -1269,6 +1269,20 @@ class PageView(context: Context) : View(context) {
             invalidate()
         }
 
+    /** The clip currently active in the audio bar (packed page+index; -1: none) and its state: 0 idle/paused, 1 playing, 2 ended. */
+    var activeMedia = -1L
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+    var activeMediaState = 0
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+
     /** What a card says where a clip has no title, and TalkBack's name for a clip (its kind and title). */
     var videoLabel = "Video"
     var audioLabel = "Audio"
@@ -1282,6 +1296,12 @@ class PageView(context: Context) : View(context) {
         if (a11yOn()) a11y.invalidateRoot()
     }
     private val mediaScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99000000.toInt() }
+    private val mediaStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val mediaArc = RectF()
     private val mediaGlyph = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val mediaCard = Paint().apply { color = 0xFFF2F2F2.toInt() }
     private val mediaFrame = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0x33000000 }
@@ -1329,7 +1349,8 @@ class PageView(context: Context) : View(context) {
             if (!badged(m) || key(page, m.index) == shownMedia) continue
             rf.set(left + m.rect[0] * scale, top + m.rect[1] * scale, left + m.rect[2] * scale, top + m.rect[3] * scale)
             if (rf.width() < 1f || rf.height() < 1f) continue
-            if (m.kind == Native.MEDIA_3D) draw3DPill(canvas, rf) else if (m.hasPoster) drawPlayPill(canvas, rf) else drawMediaCard(canvas, rf, m)
+            val state = if (key(page, m.index) == activeMedia) activeMediaState else 0
+            if (m.kind == Native.MEDIA_3D) draw3DPill(canvas, rf) else if (m.hasPoster) drawPlayPill(canvas, rf, state) else drawMediaCard(canvas, rf, m, state)
         }
     }
 
@@ -1352,7 +1373,7 @@ class PageView(context: Context) : View(context) {
     }
 
     /** Over a poster: a capsule in its bottom corner (its middle on a small one), a play glyph in it. */
-    private fun drawPlayPill(canvas: Canvas, box: RectF) {
+    private fun drawPlayPill(canvas: Canvas, box: RectF, state: Int) {
         val h = 32 * density
         val w = 44 * density
         val inset = 8 * density
@@ -1360,11 +1381,11 @@ class PageView(context: Context) : View(context) {
         val y = if (box.height() >= h + 2 * inset) box.bottom - inset - h else box.centerY() - h / 2
         mediaPill.set(x, y, x + w, y + h)
         canvas.drawRoundRect(mediaPill, h / 2, h / 2, mediaScrim)
-        drawPlayGlyph(canvas, mediaPill.centerX(), mediaPill.centerY(), 14 * density)
+        drawMediaGlyph(canvas, mediaPill.centerX(), mediaPill.centerY(), 14 * density, state)
     }
 
-    /** Where the page draws nothing: a framed card, the play glyph in a dark circle, the title under it if there's room. */
-    private fun drawMediaCard(canvas: Canvas, box: RectF, m: PageMedia) {
+    /** Where the page draws nothing: a framed card, the play/pause/replay glyph in a dark circle, the title under it if there's room. */
+    private fun drawMediaCard(canvas: Canvas, box: RectF, m: PageMedia, state: Int) {
         canvas.drawRect(box, mediaCard)
         mediaFrame.strokeWidth = density
         canvas.drawRect(box, mediaFrame)
@@ -1373,7 +1394,7 @@ class PageView(context: Context) : View(context) {
         val room = box.height() >= d + textSize * 2.5f && box.width() >= 64 * density
         val cy = if (room) box.centerY() - textSize * 0.9f else box.centerY()
         canvas.drawCircle(box.centerX(), cy, d / 2, mediaScrim)
-        drawPlayGlyph(canvas, box.centerX(), cy, d * 0.4f)
+        drawMediaGlyph(canvas, box.centerX(), cy, d * 0.4f, state)
         if (!room) return
         val title = m.title.ifEmpty { if (m.hasVideo) videoLabel else audioLabel }
         mediaTitle.textSize = textSize
@@ -1399,6 +1420,42 @@ class PageView(context: Context) : View(context) {
         mediaPath.lineTo(x, cy + size / 2)
         mediaPath.close()
         canvas.drawPath(mediaPath, mediaGlyph)
+    }
+
+    /** Two vertical pause bars [size] tall, centred at ([cx], [cy]). */
+    private fun drawPauseGlyph(canvas: Canvas, cx: Float, cy: Float, size: Float) {
+        val barW = size * 0.28f
+        val gap = size * 0.24f
+        val top = cy - size / 2
+        val r = barW * 0.35f
+        canvas.drawRoundRect(cx - gap / 2 - barW, top, cx - gap / 2, top + size, r, r, mediaGlyph)
+        canvas.drawRoundRect(cx + gap / 2, top, cx + gap / 2 + barW, top + size, r, r, mediaGlyph)
+    }
+
+    /** A clockwise replay arc with arrowhead, centred at ([cx], [cy]). */
+    private fun drawReplayGlyph(canvas: Canvas, cx: Float, cy: Float, size: Float) {
+        val r = size * 0.44f
+        val stroke = max(1.5f * density, size * 0.14f)
+        mediaStroke.strokeWidth = stroke
+        mediaArc.set(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(mediaArc, -60f, 290f, false, mediaStroke)
+        val ax = cx + r * 0.55f
+        val ay = cy - r * 0.84f
+        val head = size * 0.28f
+        mediaPath.rewind()
+        mediaPath.moveTo(ax, ay - head * 0.5f)
+        mediaPath.lineTo(ax + head * 0.7f, ay + head * 0.45f)
+        mediaPath.lineTo(ax - head * 0.5f, ay + head * 0.45f)
+        mediaPath.close()
+        canvas.drawPath(mediaPath, mediaGlyph)
+    }
+
+    private fun drawMediaGlyph(canvas: Canvas, cx: Float, cy: Float, size: Float, state: Int) {
+        when (state) {
+            1 -> drawPauseGlyph(canvas, cx, cy, size)
+            2 -> drawReplayGlyph(canvas, cx, cy, size)
+            else -> drawPlayGlyph(canvas, cx, cy, size)
+        }
     }
 
     /** The badged clip under a view point, the topmost: its box, or 48 dp around its middle where the box is smaller. */

@@ -92,7 +92,7 @@ internal fun TransportBar(p: Playback, onFullscreen: () -> Unit, onClose: () -> 
     val shown = drag?.toInt() ?: p.position
     val spoken = clock(shown) + " / " + clock(p.duration)
     Pill(modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-        MediaButton(if (p.playing) R.drawable.ic_r_pause else R.drawable.ic_r_play, stringResource(if (p.playing) R.string.media_pause else R.string.media_play), p::toggle)
+        MediaButton(if (p.playing) R.drawable.ic_r_pause else if (p.ended) R.drawable.ic_r_restart else R.drawable.ic_r_play, stringResource(if (p.playing) R.string.media_pause else if (p.ended) R.string.media_play_again else R.string.media_play), p::toggle)
         MediaTime(shown, p.duration)
         Slider(
             value = shown.toFloat().coerceIn(0f, p.duration.coerceAtLeast(1).toFloat()),
@@ -138,7 +138,7 @@ internal fun AudioPill(p: Playback, onClose: () -> Unit, modifier: Modifier = Mo
             },
         )
     }) {
-        MediaButton(if (p.playing) R.drawable.ic_r_pause else R.drawable.ic_r_play, stringResource(if (p.playing) R.string.media_pause else R.string.media_play), p::toggle)
+        MediaButton(if (p.playing) R.drawable.ic_r_pause else if (p.ended) R.drawable.ic_r_restart else R.drawable.ic_r_play, stringResource(if (p.playing) R.string.media_pause else if (p.ended) R.string.media_play_again else R.string.media_play), p::toggle)
         Text(title, Modifier.weight(1f).padding(horizontal = 4.dp), style = MaterialTheme.typography.labelLarge, color = t.text, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         MediaTime(p.position, p.duration)
         MediaButton(if (p.muted) R.drawable.ic_r_volume_off else R.drawable.ic_r_volume_up, stringResource(if (p.muted) R.string.media_unmute else R.string.media_mute), p::toggleMute)

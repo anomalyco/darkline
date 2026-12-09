@@ -578,6 +578,7 @@
     <string name="reduce_size_kb">%1$s KB</string>
     <string name="media_play">再生</string>
     <string name="media_pause">一時停止</string>
+    <string name="media_play_again">もう一度再生</string>
     <string name="media_mute">消音</string>
     <string name="media_unmute">消音解除</string>
     <string name="media_fullscreen">フルスクリーン</string>

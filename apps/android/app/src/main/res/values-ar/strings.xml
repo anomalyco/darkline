@@ -688,6 +688,7 @@
     <string name="reduce_size_kb">⁨%1$s⁩ KB</string>
     <string name="media_play">تشغيل</string>
     <string name="media_pause">إيقاف مؤقت</string>
+    <string name="media_play_again">إعادة التشغيل</string>
     <string name="media_mute">كتم الصوت</string>
     <string name="media_unmute">إلغاء كتم الصوت</string>
     <string name="media_fullscreen">ملء الشاشة</string>

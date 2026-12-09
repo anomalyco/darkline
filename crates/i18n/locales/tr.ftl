@@ -1903,6 +1903,7 @@ mobile-reduce-size-mb = { $size } MB
 mobile-reduce-size-kb = { $size } KB
 mobile-media-play = Oynat
 mobile-media-pause = Duraklat
+mobile-media-play-again = Yeniden Oynat
 mobile-media-mute = Sesi Kapat
 mobile-media-unmute = Sesi Aç
 mobile-media-fullscreen = Tam Ekran

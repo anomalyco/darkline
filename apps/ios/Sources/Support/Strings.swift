@@ -1397,6 +1397,8 @@ enum Strings {
     static var mediaPlay: String { NSLocalizedString("mobile-media-play", comment: "") }
     /// Both apps, a video or sound playing: its pause button.
     static var mediaPause: String { NSLocalizedString("mobile-media-pause", comment: "") }
+    /// Both apps — replay button on an ended embedded sound or video.
+    static var mediaPlayAgain: String { NSLocalizedString("mobile-media-play-again", comment: "") }
     /// Both apps, a video or sound playing: turns its sound off.
     static var mediaMute: String { NSLocalizedString("mobile-media-mute", comment: "") }
     /// Both apps, a video or sound playing: turns its sound back on.

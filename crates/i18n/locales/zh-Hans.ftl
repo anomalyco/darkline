@@ -1825,6 +1825,7 @@ mobile-reduce-size-mb = { $size } MB
 mobile-reduce-size-kb = { $size } KB
 mobile-media-play = 播放
 mobile-media-pause = 暂停
+mobile-media-play-again = 再次播放
 mobile-media-mute = 静音
 mobile-media-unmute = 取消静音
 mobile-media-fullscreen = 全屏幕

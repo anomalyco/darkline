@@ -1133,6 +1133,8 @@
     <string name="media_play">Play</string>
     <!-- Both apps, a video or sound playing: its pause button. -->
     <string name="media_pause">Pause</string>
+    <!-- Both apps — replay button on an ended embedded sound or video. -->
+    <string name="media_play_again">Play again</string>
     <!-- Both apps, a video or sound playing: turns its sound off. -->
     <string name="media_mute">Mute</string>
     <!-- Both apps, a video or sound playing: turns its sound back on. -->

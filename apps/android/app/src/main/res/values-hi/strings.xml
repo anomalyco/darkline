@@ -600,6 +600,7 @@
     <string name="reduce_size_kb">%1$s KB</string>
     <string name="media_play">चलाएँ</string>
     <string name="media_pause">रोकें</string>
+    <string name="media_play_again">फिर से चलाएँ</string>
     <string name="media_mute">म्यूट करें</string>
     <string name="media_unmute">अनम्यूट करें</string>
     <string name="media_fullscreen">पूर्ण स्क्रीन</string>

@@ -40,6 +40,9 @@ final class MediaPlayback: AudioRouteClient {
         // A sound's badge says Pause while it plays: the page lays its badges out again.
         didSet { if playing != oldValue, clip?.isVideo == false { bump() } }
     }
+    private(set) var ended = false {
+        didSet { if ended != oldValue, clip?.isVideo == false { bump() } }
+    }
     /// Global mute shared across every open document and newly started clip, persisted in UserDefaults.
     static let globalMuteChanged = Notification.Name("reader.media.globalMuteChanged")
     nonisolated static let mutedKey = "media-muted"
@@ -172,7 +175,8 @@ final class MediaPlayback: AudioRouteClient {
 
     func resume() {
         guard let c = clip, let player, player.currentItem != nil else { return }
-        if duration > 0, time >= duration - 0.05 { player.seek(to: .zero) }
+        if ended || (duration > 0 && time >= duration - 0.05) { player.seek(to: .zero) }
+        ended = false
         playing = true
         ticked?()
         AudioRoute.take(self, c.isVideo ? .video : .audio) { [weak self] _ in
@@ -187,6 +191,7 @@ final class MediaPlayback: AudioRouteClient {
         let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: exact ? .zero : .positiveInfinity, toleranceAfter: exact ? .zero : .positiveInfinity)
         time = max(0, seconds)
+        if ended, duration > 0, seconds < duration - 0.05 { ended = false }
         ticked?()
     }
 
@@ -209,6 +214,7 @@ final class MediaPlayback: AudioRouteClient {
         opening?.cancel()
         opening = nil
         wantsFullScreen = false
+        ended = false
         if let player {
             player.pause()
             player.replaceCurrentItem(with: nil)
@@ -316,7 +322,7 @@ final class MediaPlayback: AudioRouteClient {
         for o in itemObservers { NotificationCenter.default.removeObserver(o) }
         itemObservers = [
             NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.ended() }
+                MainActor.assumeIsolated { self?.didEnd() }
             },
             NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.failed() }
@@ -361,8 +367,9 @@ final class MediaPlayback: AudioRouteClient {
         ticked?()
     }
 
-    private func ended() {
+    private func didEnd() {
         playing = false
+        ended = true
         if duration > 0 { time = duration }
         ticked?()
     }

@@ -177,6 +177,27 @@ impl MediaHost {
         self.set_global_muted(!self.global_muted);
     }
 
+    #[cfg(test)]
+    pub(crate) fn drive_test_open(&mut self, key: MediaKey, rendition: Arc<MediaRendition>, clip: ActiveClip) -> Ticket {
+        let _ = reader_core::media::machine::step(&mut self.playback, Event::Media { key, rendition });
+        let fx = reader_core::media::machine::step(&mut self.playback, Event::Activate { key, user_gesture: true });
+        let ticket = fx
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Prepare { ticket, .. } => Some(ticket),
+                _ => None,
+            })
+            .expect("Prepare ticket");
+        self.live.insert(key, Live { ticket, clip: clip.clone(), opened: true });
+        self.run(Event::Opened { ticket, clip, duration: Some(6.0) });
+        ticket
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drive_test_ended(&mut self, ticket: Ticket) {
+        self.run(Event::Ended { ticket });
+    }
+
     /// The live player, for a view to draw its surface. `None` before `Opened`: the poster stays.
     pub fn clip(&self, key: &MediaKey) -> Option<&ActiveClip> {
         self.live.get(key).map(|live| &live.clip)

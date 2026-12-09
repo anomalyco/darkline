@@ -1303,6 +1303,13 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         val o = frame.getChildAt(2) as MediaOverlay
                         val c = playback.clip
                         val full = playback.fullscreen
+                        v.activeMedia = if (c != null && !c.video) (c.page.toLong() shl 32) or (c.media.index.toLong() and 0xffffffffL) else -1L
+                        v.activeMediaState = when {
+                            c == null || c.video -> 0
+                            playback.playing -> 1
+                            playback.ended -> 2
+                            else -> 0
+                        }
                         if (c != null && c.video && (playback.live || full)) {
                             o.open(c.width, c.height, playback.turn)
                             v.shownMedia = (c.page.toLong() shl 32) or c.media.index.toLong()

@@ -877,7 +877,9 @@ fn follow_focus(s: &App, key: MediaKey, tx: &mut Tx) {
     let to = match (rendition_of(&m).kind, &m.window, &m.source) {
         // The question takes it (a dialog), or nothing plays.
         (_, _, MediaSource::ExternalUrl { .. } | MediaSource::ExternalFile { .. } | MediaSource::Unsupported { .. }) => return,
-        (MediaKind::Audio, _, _) | (_, reader_core::media::MediaWindow::Hidden, _) => "media-capsule".to_string(),
+        // The in-page pill stays mounted for audio/hidden-window clips and tracks play/pause/replay
+        // directly where the reader pressed it, so keep keyboard focus on the pill.
+        (MediaKind::Audio, _, _) | (_, reader_core::media::MediaWindow::Hidden, _) => return,
         (_, reader_core::media::MediaWindow::Floating { .. }, _) => "media-panel-card".to_string(),
         (_, reader_core::media::MediaWindow::Fullscreen, _) => "media-full".to_string(),
         _ => surface_key(key),
@@ -889,17 +891,32 @@ fn follow_focus(s: &App, key: MediaKey, tx: &mut Tx) {
 enum State {
     /// At rest (or stopped): the poster and its pill. `busy` once its player is late.
     Idle { busy: bool },
+    /// Active without an inline picture (a sound or hidden-window clip): keep the in-page card
+    /// and pill mounted right where the reader pressed it and show its live play/pause/replay state.
+    Live { playing: bool, ended: bool },
     /// Its picture in its rect.
     Picture(rune::NativeSurface),
-    /// Live somewhere else (the audio capsule, the panel, full screen).
+    /// Live in a separate video window (the floating panel or full screen).
     Elsewhere,
+}
+
+#[derive(Clone, Copy)]
+enum PillState {
+    Idle { busy: bool },
+    Playing,
+    Paused,
+    Ended,
 }
 
 fn state(s: &App, key: MediaKey) -> State {
     let host = &s.media.host;
     match host.status(&key) {
-        Some(Status::Playing | Status::Paused | Status::Ended) => match (host.surface(&key), host.window(&key)) {
+        Some(status @ (Status::Playing | Status::Paused | Status::Ended)) => match (host.surface(&key), host.window(&key)) {
             (Some(surface), Some(WindowMode::Inline)) => State::Picture(surface),
+            (_, Some(WindowMode::AudioBar)) | (None, Some(WindowMode::Inline)) => State::Live {
+                playing: status == Status::Playing,
+                ended: status == Status::Ended,
+            },
             _ => State::Elsewhere,
         },
         Some(Status::Preparing) => State::Idle { busy: s.media.busy.is_some_and(|(k, _, shown)| k == key && shown) },
@@ -942,7 +959,7 @@ pub fn page_content(s: &App, doc: &Document, i: usize, z: f32, size: (f32, f32),
                         .child(picture),
                 );
             }
-            State::Idle { .. } if !m.poster && w >= 24.0 && h >= 24.0 => {
+            State::Idle { .. } | State::Live { .. } if !m.poster && w >= 24.0 && h >= 24.0 => {
                 // No poster: a framed card of the rect the PDF gives, in paper colours. Its foot
                 // is the play capsule's (`layer`); what fits above it shows, the icon first.
                 let glyph = if is_sound(m) { &ic::OUTLINE_WAVE_AUDIO } else { &ic::OUTLINE_VIDEO };
@@ -999,42 +1016,11 @@ pub fn layer(s: &App, v: &View, doc: &Document, i: usize, focused: bool, out: &m
         let hovered = s.media.hover == Some(key);
         match state(s, key) {
             State::Idle { busy } => {
-                if !m.poster && w >= 24.0 && y1 - y0 >= 24.0 {
-                    // The card's play capsule, 12 up from its foot, centred.
-                    let pill = play_pill(m, key, CARD_PILL, true, busy, paper);
-                    let row_w = w.max(CARD_PILL);
-                    out.push(fixed(row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(CARD_PILL).justify_center().child(pill), m.index * 4, [row_w / 2.0, CARD_PILL], [(x0 + x1) / 2.0, y1 - 12.0]));
-                } else {
-                    // Outside the poster's bottom-leading corner, 4 pt off; above it when that
-                    // leaves the page; inside the corner, 6 pt in, when both do.
-                    let titled = w >= 200.0;
-                    let pill = play_pill(m, key, PILL, titled, busy, paper);
-                    let below = y1 + 4.0 + PILL <= ph;
-                    let above = y0 - 4.0 - PILL >= 0.0;
-                    let inside = !below && !above;
-                    let (lead, trail) = if inside { (x0 + 6.0, x1 - 6.0) } else { (x0, x1) };
-                    let row_w = (trail - lead).max(if titled { 200.0 } else { PILL }).min(pw.max(PILL));
-                    let (oy, ay) = if below { (0.0, y1 + 4.0) } else if above { (PILL, y0 - 4.0) } else { (PILL, y1 - 6.0) };
-                    let (ox, ax) = if rtl { (row_w, trail) } else { (0.0, lead) };
-                    let holder = row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(PILL).child(pill);
-                    let holder = if rtl { holder.justify_end() } else { holder.justify_start() };
-                    out.push(fixed(holder, m.index * 4, [ox, oy], [ax, ay]));
-                    if hovered && m.poster {
-                        // The pointer on the poster: the play disc centred over it, on the next
-                        // frame, no fade (DESIGN.md: hover lands the frame the pointer arrives).
-                        let disc = el()
-                            .key(format!("media-disc-{i}-{}", m.index))
-                            .size(DISC, DISC)
-                            .radius(DISC / 2.0)
-                            .center()
-                            .fill(paper.c.bg_accent)
-                            .cursor(Cursor::Pointer)
-                            .a11y_hidden()
-                            .on_press(move |s: &mut App| activate(s, key))
-                            .child(icon(&PLAY, 18.0).color(Color::WHITE));
-                        out.push(fixed(disc, m.index * 4 + 1, [DISC / 2.0, DISC / 2.0], [(x0 + x1) / 2.0, (y0 + y1) / 2.0]));
-                    }
-                }
+                render_pill(m, key, i, [x0, y0, x1, y1], (pw, ph), rtl, hovered, PillState::Idle { busy }, paper, &fixed, out);
+            }
+            State::Live { playing, ended } => {
+                let ps = if playing { PillState::Playing } else if ended { PillState::Ended } else { PillState::Paused };
+                render_pill(m, key, i, [x0, y0, x1, y1], (pw, ph), rtl, hovered, ps, paper, &fixed, out);
             }
             State::Picture(_) => {
                 let paused = !s.media.host.is_playing(&key);
@@ -1057,18 +1043,88 @@ pub fn layer(s: &App, v: &View, doc: &Document, i: usize, focused: bool, out: &m
     }
 }
 
-/// The play pill: a capsule `h` high, the play glyph in its own concentric capsule and, when
-/// `titled`, the clip's name cut in the middle. One Tab stop for the clip at rest.
-fn play_pill(m: &PageMedia, key: MediaKey, h: f32, titled: bool, busy: bool, k: &Kit) -> El {
+#[allow(clippy::too_many_arguments)]
+fn render_pill(
+    m: &PageMedia,
+    key: MediaKey,
+    i: usize,
+    rect: [f32; 4],
+    page: (f32, f32),
+    rtl: bool,
+    hovered: bool,
+    ps: PillState,
+    paper: &Kit,
+    fixed: &impl Fn(El, usize, [f32; 2], [f32; 2]) -> El,
+    out: &mut Vec<El>,
+) {
+    let [x0, y0, x1, y1] = rect;
+    let (pw, ph) = page;
+    let w = x1 - x0;
+    if !m.poster && w >= 24.0 && y1 - y0 >= 24.0 {
+        // The card's play/pause/replay capsule, 12 up from its foot, centred.
+        let pill = play_pill(m, key, CARD_PILL, true, ps, paper);
+        let row_w = w.max(CARD_PILL);
+        out.push(fixed(row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(CARD_PILL).justify_center().child(pill), m.index * 4, [row_w / 2.0, CARD_PILL], [(x0 + x1) / 2.0, y1 - 12.0]));
+    } else {
+        // Outside the poster's bottom-leading corner, 4 pt off; above it when that leaves the page;
+        // inside the corner, 6 pt in, when both do.
+        let titled = w >= 200.0;
+        let pill = play_pill(m, key, PILL, titled, ps, paper);
+        let below = y1 + 4.0 + PILL <= ph;
+        let above = y0 - 4.0 - PILL >= 0.0;
+        let inside = !below && !above;
+        let (lead, trail) = if inside { (x0 + 6.0, x1 - 6.0) } else { (x0, x1) };
+        let row_w = (trail - lead).max(if titled { 200.0 } else { PILL }).min(pw.max(PILL));
+        let (oy, ay) = if below { (0.0, y1 + 4.0) } else if above { (PILL, y0 - 4.0) } else { (PILL, y1 - 6.0) };
+        let (ox, ax) = if rtl { (row_w, trail) } else { (0.0, lead) };
+        let holder = row().key(format!("media-play-{i}-{}", m.index)).w(row_w).h(PILL).child(pill);
+        let holder = if rtl { holder.justify_end() } else { holder.justify_start() };
+        out.push(fixed(holder, m.index * 4, [ox, oy], [ax, ay]));
+        if hovered && m.poster {
+            let disc_glyph = match ps {
+                PillState::Playing => &PAUSE,
+                PillState::Ended => &ic::OUTLINE_ROTATE_CLOCKWISE,
+                PillState::Idle { .. } | PillState::Paused => &PLAY,
+            };
+            let disc = el()
+                .key(format!("media-disc-{i}-{}", m.index))
+                .size(DISC, DISC)
+                .radius(DISC / 2.0)
+                .center()
+                .fill(paper.c.bg_accent)
+                .cursor(Cursor::Pointer)
+                .a11y_hidden()
+                .on_press(move |s: &mut App| activate(s, key))
+                .child(icon(disc_glyph, 18.0).color(Color::WHITE));
+            out.push(fixed(disc, m.index * 4 + 1, [DISC / 2.0, DISC / 2.0], [(x0 + x1) / 2.0, (y0 + y1) / 2.0]));
+        }
+    }
+}
+
+/// The in-page media pill: a capsule `h` high, the play/pause/replay glyph in its own concentric
+/// capsule and, when `titled`, the clip's name cut in the middle.
+fn play_pill(m: &PageMedia, key: MediaKey, h: f32, titled: bool, ps: PillState, k: &Kit) -> El {
     let c = &k.c;
     let inner = h - 2.0 * INSET;
-    let glyph = if busy {
-        el().size(inner, inner).center().child(rune_kit::Spinner::new().size(12.0).color(crate::chrome::progress(k, c.icon_muted)).build(k))
-    } else {
-        el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&PLAY, 10.0).color(Color::WHITE))
-    };
     let title = title_of(m);
-    let words = t::media_play_named(&title);
+    let (glyph, words) = match ps {
+        PillState::Idle { busy: true } => (
+            el().size(inner, inner).center().child(rune_kit::Spinner::new().size(12.0).color(crate::chrome::progress(k, c.icon_muted)).build(k)),
+            t::media_play_named(&title),
+        ),
+        PillState::Playing => (
+            el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&PAUSE, 10.0).color(Color::WHITE)),
+            t::media_pause().to_string(),
+        ),
+        PillState::Ended => (
+            el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&ic::OUTLINE_ROTATE_CLOCKWISE, 11.0).color(Color::WHITE)),
+            t::media_play_again().to_string(),
+        ),
+        PillState::Idle { busy: false } | PillState::Paused => (
+            el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&PLAY, 10.0).color(Color::WHITE)),
+            t::media_play_named(&title),
+        ),
+    };
     let mut p = row()
         .key(pill_key(key))
         .h(h)
@@ -1602,6 +1658,89 @@ mod tests {
             // Turning Settings ▸ Active content ▸ Audio and video off hides the button.
             click(&mut rt, "disable-media", 4.0 / 60.0);
             assert!(rt.find("media-global-mute").is_none(), "hidden when Audio and video setting is off");
+        });
+    }
+
+    /// G46: for a sound with no drawn appearance (or a Sound annotation), the in-page Play pill
+    /// and its paper card must stay mounted while the clip is playing, paused, and ended, showing
+    /// live state and letting the reader pause, resume, and replay in place.
+    #[test]
+    fn in_page_sound_pill_stays_mounted_and_tracks_playback_state() {
+        crate::config::with_test("version = 1\n", || {
+            let doc = doc_with_sound_annot();
+            let sizes = Arc::new(doc.page_sizes_quick(&[]).0);
+            let mut app = crate::app::init();
+            app.viewport = [800.0, 600.0];
+            app.canvas = [800.0, 600.0];
+            app.scale = 1.0;
+            let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("sound.pdf"));
+            tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+            tab.view.placed = true;
+            tab.view.viewport = app.viewport;
+            let item = doc.media(0)[0].clone();
+            let key = key_of(&doc, &item);
+            tab.doc = Some(doc.clone());
+            app.tabs = vec![tab];
+            app.active = 0;
+
+            // Seed the media machine in the AudioBar slot with the real decoded WAV stream.
+            let mut r = (*rendition_of(&item)).clone();
+            r.window = reader_core::media::MediaWindow::Hidden;
+            let stream = Arc::new(doc.open_page_media(0, 0, doc.rights()).expect("sound stream"));
+            let clip = backend::ActiveClip::open(backend::ClipSource::new(MediaKind::Audio, stream, false)).expect("open clip");
+            app.media.host.add_document(doc.clone());
+            let ticket = app.media.host.drive_test_open(key, Arc::new(r), clip);
+            assert_eq!(app.media.host.status(&key), Some(Status::Playing));
+            assert_eq!(app.media.host.window(&key), Some(WindowMode::AudioBar));
+
+            fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+                let tab = s.tab().expect("tab");
+                let doc = tab.doc.as_ref().expect("doc");
+                let page = page_content(s, doc, 0, tab.view.layout.zoom, (800.0, 600.0), el().size(800.0, 600.0));
+                let mut overlays = Vec::new();
+                layer(s, &tab.view, doc, 0, true, &mut overlays);
+                el().size(800.0, 600.0).child(page).children(overlays)
+            }
+
+            let mut rt = rune::Runtime::new(app, view, (800.0, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let pkey = pill_key(key);
+            let ckey = format!("media-card-{}", item.index);
+
+            // Playing: both the poster-less card and the in-page pill stay mounted.
+            assert!(rt.find(&ckey).is_some(), "paper card must remain mounted while playing");
+            assert!(rt.find(&pkey).is_some(), "in-page pill must remain mounted while playing");
+            assert!(matches!(state(&rt.state, key), State::Live { playing: true, ended: false }));
+
+            // Pressing the pill pauses in place; pill and card remain mounted.
+            let (x, y) = rt.find(&pkey).expect("pill");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.media.host.status(&key), Some(Status::Paused));
+            assert!(rt.find(&ckey).is_some(), "paper card must remain mounted while paused");
+            assert!(rt.find(&pkey).is_some(), "in-page pill must remain mounted while paused");
+            assert!(matches!(state(&rt.state, key), State::Live { playing: false, ended: false }));
+
+            // Pressing the pill while paused resumes playback in place.
+            let (x, y) = rt.find(&pkey).expect("pill while paused");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(2.0 / 60.0);
+            assert_eq!(rt.state.media.host.status(&key), Some(Status::Playing));
+
+            // Clip ends: pill and card stay mounted in replay (ended) state, and pressing replays.
+            rt.state.media.host.drive_test_ended(ticket);
+            let mut rt2 = rune::Runtime::new(rt.state, view, (800.0, 600.0), rune::Env::new(false, 1.0));
+            rt2.frame(0.0);
+            assert_eq!(rt2.state.media.host.status(&key), Some(Status::Ended));
+            assert!(rt2.find(&ckey).is_some(), "paper card must remain mounted when ended");
+            let (x, y) = rt2.find(&pkey).expect("in-page pill must remain mounted when ended");
+            assert!(matches!(state(&rt2.state, key), State::Live { playing: false, ended: true }));
+            rt2.pointer_down(x, y);
+            rt2.pointer_up(x, y);
+            rt2.frame(1.0 / 60.0);
+            assert_eq!(rt2.state.media.host.status(&key), Some(Status::Playing), "pressing ended pill must replay");
         });
     }
 }

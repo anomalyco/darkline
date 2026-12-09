@@ -644,6 +644,7 @@
     <string name="reduce_size_kb">%1$s КБ</string>
     <string name="media_play">Воспроизвести</string>
     <string name="media_pause">Пауза</string>
+    <string name="media_play_again">Воспроизвести снова</string>
     <string name="media_mute">Выключить звук</string>
     <string name="media_unmute">Включить звук</string>
     <string name="media_fullscreen">Во весь экран</string>

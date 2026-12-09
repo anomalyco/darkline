@@ -578,6 +578,7 @@
     <string name="reduce_size_kb">%1$s KB</string>
     <string name="media_play">播放</string>
     <string name="media_pause">暫停</string>
+    <string name="media_play_again">再播放一次</string>
     <string name="media_mute">靜音</string>
     <string name="media_unmute">取消靜音</string>
     <string name="media_fullscreen">全螢幕</string>

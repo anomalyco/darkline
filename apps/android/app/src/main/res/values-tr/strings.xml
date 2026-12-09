@@ -600,6 +600,7 @@
     <string name="reduce_size_kb">%1$s KB</string>
     <string name="media_play">Oynat</string>
     <string name="media_pause">Duraklat</string>
+    <string name="media_play_again">Yeniden Oynat</string>
     <string name="media_mute">Sesi Kapat</string>
     <string name="media_unmute">Sesi Aç</string>
     <string name="media_fullscreen">Tam Ekran</string>

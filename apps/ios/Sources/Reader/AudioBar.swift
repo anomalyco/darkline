@@ -15,12 +15,12 @@ struct AudioBar: View {
     var body: some View {
         HStack(spacing: 4) {
             Button { media.toggle() } label: {
-                Image(systemName: media.playing ? "pause.fill" : "play.fill")
+                Image(systemName: media.playing ? "pause.fill" : (media.ended ? "arrow.clockwise" : "play.fill"))
                     .font(.body.weight(.semibold))
                     .frame(width: 44, height: 44)
                     .contentShape(.capsule)
             }
-            .accessibilityLabel(media.playing ? Strings.mediaPause : Strings.mediaPlay)
+            .accessibilityLabel(media.playing ? Strings.mediaPause : (media.ended ? Strings.mediaPlayAgain : Strings.mediaPlay))
             .accessibilityIdentifier("audio-play")
             Slider(value: Binding(get: { shown }, set: { s in
                 scrub = s

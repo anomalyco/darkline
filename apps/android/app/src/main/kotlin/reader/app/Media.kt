@@ -177,6 +177,8 @@ internal class Playback(private val app: Application, private val scope: Corouti
         private set
     var playing by mutableStateOf(false)
         private set
+    var ended by mutableStateOf(false)
+        private set
     var position by mutableIntStateOf(0)
         private set
     var duration by mutableIntStateOf(0)
@@ -345,6 +347,7 @@ internal class Playback(private val app: Application, private val scope: Corouti
 
     private fun completed() {
         playing = false
+        ended = true
         wantPlay = false
         position = duration
         resumeAt = 0
@@ -389,6 +392,7 @@ internal class Playback(private val app: Application, private val scope: Corouti
             return
         }
         p.start()
+        ended = false
         playing = true
         focusPaused = false
         noisy(true)
@@ -418,6 +422,7 @@ internal class Playback(private val app: Application, private val scope: Corouti
 
     /** To [ms]: the sync frame before it while the scrub bar is dragged (cheap), the exact frame on release. */
     fun seek(ms: Int, dragging: Boolean) {
+        if (ended && ms < duration) ended = false
         position = ms
         resumeAt = ms
         player?.takeIf { ready }?.seekTo(ms.toLong(), if (dragging) MediaPlayer.SEEK_PREVIOUS_SYNC else MediaPlayer.SEEK_CLOSEST)
@@ -454,6 +459,7 @@ internal class Playback(private val app: Application, private val scope: Corouti
     /** The clip closes: the player, the stream and the controls go. */
     fun close() {
         opens++
+        ended = false
         releasePlayer()
         source?.close()
         source = null

@@ -2105,6 +2105,7 @@ mobile-reduce-size-mb = { $size } MB
 mobile-reduce-size-kb = { $size } KB
 mobile-media-play = تشغيل
 mobile-media-pause = إيقاف مؤقت
+mobile-media-play-again = إعادة التشغيل
 mobile-media-mute = كتم الصوت
 mobile-media-unmute = إلغاء كتم الصوت
 mobile-media-fullscreen = ملء الشاشة

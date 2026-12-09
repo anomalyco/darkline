@@ -1825,6 +1825,7 @@ mobile-reduce-size-mb = { $size } MB
 mobile-reduce-size-kb = { $size } KB
 mobile-media-play = Putar
 mobile-media-pause = Jeda
+mobile-media-play-again = Putar lagi
 mobile-media-mute = Bisukan
 mobile-media-unmute = Bunyikan
 mobile-media-fullscreen = Layar penuh

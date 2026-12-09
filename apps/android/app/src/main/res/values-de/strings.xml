@@ -600,6 +600,7 @@
     <string name="reduce_size_kb">%1$s KB</string>
     <string name="media_play">Abspielen</string>
     <string name="media_pause">Pausieren</string>
+    <string name="media_play_again">Erneut abspielen</string>
     <string name="media_mute">Ton aus</string>
     <string name="media_unmute">Ton ein</string>
     <string name="media_fullscreen">Vollbild</string>

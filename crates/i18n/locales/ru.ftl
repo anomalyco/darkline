@@ -2006,6 +2006,7 @@ mobile-reduce-size-mb = { $size } МБ
 mobile-reduce-size-kb = { $size } КБ
 mobile-media-play = Воспроизвести
 mobile-media-pause = Пауза
+mobile-media-play-again = Воспроизвести снова
 mobile-media-mute = Выключить звук
 mobile-media-unmute = Включить звук
 mobile-media-fullscreen = Во весь экран

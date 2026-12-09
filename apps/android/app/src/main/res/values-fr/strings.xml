@@ -622,6 +622,7 @@
     <string name="reduce_size_kb">%1$s Ko</string>
     <string name="media_play">Lire</string>
     <string name="media_pause">Mettre en pause</string>
+    <string name="media_play_again">Relire</string>
     <string name="media_mute">Couper le son</string>
     <string name="media_unmute">Réactiver le son</string>
     <string name="media_fullscreen">Plein écran</string>

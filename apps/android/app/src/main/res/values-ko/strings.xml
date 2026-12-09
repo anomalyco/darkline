@@ -578,6 +578,7 @@
     <string name="reduce_size_kb">%1$sKB</string>
     <string name="media_play">재생</string>
     <string name="media_pause">일시 정지</string>
+    <string name="media_play_again">다시 재생</string>
     <string name="media_mute">음소거</string>
     <string name="media_unmute">음소거 해제</string>
     <string name="media_fullscreen">전체 화면</string>
