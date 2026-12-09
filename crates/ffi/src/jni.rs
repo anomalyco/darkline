@@ -807,6 +807,11 @@ extern "system" fn export(env: *mut JNIEnv, _: jclass, doc: jlong, format: jint,
     })
 }
 
+/// Whether the document contains any playable audio or video (computed once at open; O(1)).
+extern "system" fn document_has_media(_: *mut JNIEnv, _: jclass, doc: jlong) -> jboolean {
+    guard(0, || u8::from(unsafe { reader_document_has_media(doc as *const ReaderDocument) }))
+}
+
 /// A page's media flags (a bit per READER_MEDIA_* kind; 0: none), or 0 on failure.
 extern "system" fn page_media_flags(_: *mut JNIEnv, _: jclass, doc: jlong, page: jint) -> jint {
     guard(0, || unsafe {
@@ -2406,6 +2411,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"figures", c"(JJ)Ljava/lang/String;", figures as *mut c_void),
             method(c"figureImage", c"(JIFFFFJ[I)[B", figure_image as *mut c_void),
             method(c"export", c"(JIIJ[J)I", export as *mut c_void),
+            method(c"documentHasMedia", c"(J)Z", document_has_media as *mut c_void),
             method(c"pageMediaFlags", c"(JI)I", page_media_flags as *mut c_void),
             method(c"pageMedia", c"(JI)J", page_media as *mut c_void),
             method(c"mediaItems", c"(J)Ljava/nio/ByteBuffer;", media_items as *mut c_void),

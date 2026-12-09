@@ -40,10 +40,12 @@ final class MediaPlayback: AudioRouteClient {
         // A sound's badge says Pause while it plays: the page lays its badges out again.
         didSet { if playing != oldValue, clip?.isVideo == false { bump() } }
     }
-    /// Global mute shared across every open document and newly started clip (not per sound).
+    /// Global mute shared across every open document and newly started clip, persisted in UserDefaults.
     static let globalMuteChanged = Notification.Name("reader.media.globalMuteChanged")
-    private(set) static var globalMuted = false
+    nonisolated static let mutedKey = "media-muted"
+    private(set) static var globalMuted = UserDefaults.standard.bool(forKey: mutedKey)
     private(set) var muted = MediaPlayback.globalMuted
+    private(set) var enabled = MediaPlayback.enabled
     /// Seconds in, and the clip's length (0 until it's known).
     private(set) var time: Double = 0
     private(set) var duration: Double = 0
@@ -102,7 +104,11 @@ final class MediaPlayback: AudioRouteClient {
         let prefsObs = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if !Self.enabled {
+                let on = Self.enabled
+                if self.enabled != on {
+                    self.enabled = on
+                }
+                if !on {
                     self.stop()
                     self.dismissProblem()
                 }
@@ -186,6 +192,7 @@ final class MediaPlayback: AudioRouteClient {
 
     func setMuted(_ on: Bool) {
         Self.globalMuted = on
+        UserDefaults.standard.set(on, forKey: Self.mutedKey)
         muted = on
         player?.isMuted = on
         ticked?()

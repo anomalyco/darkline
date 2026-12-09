@@ -329,6 +329,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // A page's video or sound playing (the model's, one at a time). Full screen hides the chrome
     // and puts it back as it was, on the same frame; a clip closing while full screen does too.
     val playback = model.playback
+    val hasMedia by model.hasMedia.collectAsStateWithLifecycle()
     var chromeBeforeFull by remember { mutableStateOf(true) }
     var wasFull by remember { mutableStateOf(false) }
     val setFullscreen: (Boolean) -> Unit = { on ->
@@ -1393,7 +1394,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             }
                             TopBar(
                                 name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { edits != null && !reading.on },
-                                muted = playback.muted, onMute = if (playback.playing || playback.muted) playback::toggleMute else null,
+                                muted = playback.muted, onMute = if (playback.enabled && hasMedia) playback::toggleMute else null,
                                 onSearch = {
                                     // Pressed again, it closes the search, as the field's ✕.
                                     if (searching) {

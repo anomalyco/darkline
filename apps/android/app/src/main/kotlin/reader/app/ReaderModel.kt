@@ -135,6 +135,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private val _hasLayers = MutableStateFlow<Boolean?>(null)
     /** Whether the document has layers to show (Contents' Layers tab): null until that's known. */
     val hasLayers: StateFlow<Boolean?> = _hasLayers
+    private val _hasMedia = MutableStateFlow(false)
+    /** Whether the open document contains any playable audio or video (computed once at open). */
+    val hasMedia: StateFlow<Boolean> = _hasMedia
     private val _layerSnapshot = MutableStateFlow<LayerSnapshot?>(null)
     /** The document's layers as last read (null: none, or not read yet), read again after every change to them. */
     val layerSnapshot: StateFlow<LayerSnapshot?> = _layerSnapshot
@@ -341,6 +344,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 val layered = d.hasLayers()
                 _layerSnapshot.value = if (layered) d.layers() else null
                 _hasLayers.value = layered
+                _hasMedia.value = d.hasMedia()
                 // Asked while the file is readable (its grant may not last); the recent list keeps the place.
                 val known = recents.find(uri)?.from
                 val source = runCatching { source(uri) }.getOrNull() ?: known?.let { Source(it, null) }
@@ -809,6 +813,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _search.value = Search()
         _outline.value = null
         _hasLayers.value = null
+        _hasMedia.value = false
         _layerSnapshot.value = null
         _source.value = null
         _state.value = State.Opening

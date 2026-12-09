@@ -288,6 +288,12 @@ pub trait Backend: Send + Sync {
     fn form_fields(&self, _page: usize) -> usize {
         0
     }
+    /// Whether the document contains any playable audio or video (Sound, Movie, Screen or
+    /// RichMedia annotations, or sound/rendition actions). Called once at open and cached.
+    fn has_media(&self) -> bool {
+        false
+    }
+
     /// Media targets on `page`: Screen, RichMedia, Movie and Sound annotations, with their
     /// clip, play and window parameters. Dictionaries only; no stream is read or decoded.
     fn media(&self, _page: usize) -> Vec<crate::media::PageMedia> {

@@ -43,6 +43,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("show-notes", Kind::Switch),
     ("scripts", Kind::Switch),
     ("media", Kind::Switch),
+    ("media-muted", Kind::Switch),
     ("models-3d", Kind::Switch),
     // Off by default: models marked to open with their page wait for a click (src/scene3d).
     ("open-3d-automatically", Kind::Switch),
@@ -190,15 +191,29 @@ pub fn entries(key: &str) -> Vec<(String, String)> {
 
 /// Sets `key` (`None` removes it, and a table it leaves empty), and saves the file.
 pub fn set(key: &str, v: Option<impl Into<Value>>) {
+    #[cfg(test)]
+    if TEST_CONFIG.with(|cell| cell.borrow().is_some()) {
+        TEST_CONFIG.with(|cell| {
+            if let Some(c) = cell.borrow_mut().as_mut() {
+                apply_set(&mut c.doc, key, v.map(Into::into));
+            }
+        });
+        return;
+    }
     let Ok(mut c) = config().write() else { return };
-    if c.doc.is_empty() && v.is_some() {
-        c.doc.insert("version", toml_edit::value(VERSION));
+    apply_set(&mut c.doc, key, v.map(Into::into));
+    save(&mut c);
+}
+
+fn apply_set(doc: &mut DocumentMut, key: &str, v: Option<Value>) {
+    if doc.is_empty() && v.is_some() {
+        doc.insert("version", toml_edit::value(VERSION));
     }
     let parts: Vec<&str> = key.split('.').collect();
     let Some((leaf, tables)) = parts.split_last() else { return };
     match v {
         Some(v) => {
-            let mut at: &mut Table = c.doc.as_table_mut();
+            let mut at: &mut Table = doc.as_table_mut();
             for part in tables {
                 let entry = at.entry(part).or_insert_with(|| {
                     let mut t = Table::new();
@@ -211,11 +226,10 @@ pub fn set(key: &str, v: Option<impl Into<Value>>) {
                 };
                 at = t;
             }
-            at.insert(leaf, toml_edit::value(v));
+            at.insert(leaf, Item::Value(v));
         }
-        None => remove(c.doc.as_table_mut(), &parts),
+        None => remove(doc.as_table_mut(), &parts),
     }
-    save(&mut c);
 }
 
 /// Removes the entry at `parts`, then each table that leaves empty.

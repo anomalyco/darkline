@@ -134,8 +134,10 @@ pub struct Media {
 
 impl Default for Media {
     fn default() -> Self {
+        let mut host = MediaHost::default();
+        host.set_global_muted(muted_pref());
         Self {
-            host: MediaHost::default(),
+            host,
             hover: None,
             picked: None,
             focused: None,
@@ -275,9 +277,15 @@ fn at_view_point(tab: &Tab, x: f32, y: f32) -> Option<MediaKey> {
 
 /// Settings ▸ General ▸ Active content: Audio and video (on by default).
 const PREF: &str = "media";
+/// Global mute state, persisted across documents and sessions (off by default).
+const MUTED_PREF: &str = "media-muted";
 
 pub fn enabled() -> bool {
     crate::config::switch(PREF) != Some(false)
+}
+
+pub fn muted_pref() -> bool {
+    crate::config::switch(MUTED_PREF) == Some(true)
 }
 
 pub fn set_enabled(s: &mut App, on: bool) {
@@ -289,6 +297,7 @@ pub fn set_enabled(s: &mut App, on: bool) {
 }
 
 pub fn reread(s: &mut App) {
+    s.media.host.set_global_muted(muted_pref());
     if !enabled() {
         stop_all(s);
     }
@@ -505,25 +514,27 @@ pub fn seek_forward(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn toggle_mute(s: &mut App, _tx: &mut Tx) {
-    s.media.host.toggle_global_mute();
-    s.mark_dirty();
+    toggle_global_mute(s);
 }
 
 pub fn toggle_global_mute(s: &mut App) {
     s.media.host.toggle_global_mute();
+    let muted = s.media.host.global_muted();
+    crate::config::set(MUTED_PREF, muted.then_some(true));
     s.mark_dirty();
 }
 
-/// Global mute button for the toolbar's trailing group: shown while any embedded clip is playing
-/// or while global mute is on, so the muted state is always visible and one click toggles it.
+/// Global mute button for the toolbar's trailing group: shown whenever Audio and video is enabled
+/// and the active document (in tabs or split view) contains playable media, regardless of whether
+/// anything is currently playing, and hidden on documents without media even when muted.
 pub fn toolbar_mute(s: &App, k: &Kit) -> Option<El> {
     if !enabled() {
         return None;
     }
-    let muted = s.media.host.global_muted();
-    if !muted && !s.media.host.any_playing() {
+    if !s.tab().and_then(|t| t.doc.as_ref()).is_some_and(Document::has_media) {
         return None;
     }
+    let muted = s.media.host.global_muted();
     let glyph = if muted { &MUTED } else { &SPEAKER };
     let words = if muted { t::media_unmute() } else { t::media_mute() };
     Some(
@@ -1174,7 +1185,7 @@ fn time_label(s: &App, key: MediaKey, k: &Kit) -> El {
 fn mute_button(s: &App, key: MediaKey, side: f32, k: &Kit) -> El {
     let muted = s.media.host.is_muted(&key);
     let (glyph, words) = if muted { (&MUTED, t::media_unmute()) } else { (&SPEAKER, t::media_mute()) };
-    button(format!("media-mute-{}-{}", key.page, key.annot), glyph, words, side, false, k, move |s: &mut App, _| s.media.host.toggle_mute(key))
+    button(format!("media-mute-{}-{}", key.page, key.annot), glyph, words, side, false, k, move |s: &mut App, _| toggle_global_mute(s))
 }
 
 fn close_button(key: MediaKey, side: f32, k: &Kit) -> El {
@@ -1440,40 +1451,157 @@ fn full_screen(s: &App, layer: &mut Vec<El>) {
 mod tests {
     use super::*;
 
-    /// The global mute toolbar button is hidden while idle and unmuted, appears while globally
-    /// muted (or while embedded media plays), and toggling mute affects every clip globally.
-    #[test]
-    fn global_mute_toolbar_toggle_controls_all_media() {
-        let mut app = crate::app::init();
-        app.viewport = [960.0, 760.0];
-        app.canvas = [1200.0, 800.0];
-        app.scale = 1.0;
-        let k = crate::chrome::kit(false);
-
-        assert!(!app.media.host.global_muted());
-        assert!(toolbar_mute(&app, k).is_none(), "hidden when idle and unmuted");
-
-        let k1 = MediaKey::new(1, 0, 1);
-        let k2 = MediaKey::new(1, 0, 2);
-        app.media.host.toggle_mute(k1);
-        assert!(app.media.host.global_muted());
-        assert!(app.media.host.is_muted(&k1));
-        assert!(app.media.host.is_muted(&k2), "mute must apply globally across all clips");
-        assert!(toolbar_mute(&app, k).is_some(), "visible while globally muted");
-
-        // Clicking the toolbar mute button unmutes globally and hides the button while idle.
-        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
-            row().w_full().h(44.0).children(toolbar_mute(s, crate::chrome::kit(false)))
+    /// Build a minimal valid 1-page PDF with optional extra objects and page `/Annots` entries.
+    fn minimal_pdf(annots: &str, extra_objects: &[(u32, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.7\n");
+        let mut objects: Vec<(u32, String)> = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+            (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+            (
+                3,
+                if annots.is_empty() {
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into()
+                } else {
+                    format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots}] >>")
+                },
+            ),
+        ];
+        for (id, body) in extra_objects {
+            objects.push((*id, (*body).into()));
         }
-        let mut rt = rune::Runtime::new(app, view, (400.0, 60.0), rune::Env::new(false, 1.0));
-        rt.frame(0.0);
-        let (x, y) = rt.find("media-global-mute").expect("global mute button");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
-        assert!(!rt.state.media.host.global_muted(), "clicking toolbar button must unmute");
-        assert!(!rt.state.media.host.is_muted(&k1));
-        assert!(!rt.state.media.host.is_muted(&k2));
-        assert!(rt.find("media-global-mute").is_none(), "hidden again once unmuted and idle");
+        objects.sort_by_key(|(id, _)| *id);
+        let max_id = objects.last().map(|(id, _)| *id).unwrap_or(3);
+        let mut offsets = vec![0usize; max_id as usize + 1];
+        for (id, body) in &objects {
+            offsets[*id as usize] = out.len();
+            out.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", max_id + 1).as_bytes());
+        for off in offsets.iter().skip(1) {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", max_id + 1).as_bytes());
+        out
+    }
+
+    fn sound_stream() -> &'static str {
+        "<< /R 8000 /C 1 /B 8 /E /Raw /Length 4 >>\nstream\n0000\nendstream"
+    }
+
+    fn doc_plain() -> Document {
+        Document::from_bytes(minimal_pdf("", &[]), None).expect("plain pdf")
+    }
+
+    fn doc_with_sound_annot() -> Document {
+        let bytes = minimal_pdf(
+            "4 0 R",
+            &[
+                (4, "<< /Type /Annot /Subtype /Sound /Rect [10 10 40 40] /Sound 5 0 R >>"),
+                (5, sound_stream()),
+            ],
+        );
+        Document::from_bytes(bytes, None).expect("sound annot pdf")
+    }
+
+    fn doc_with_sound_link() -> Document {
+        let bytes = minimal_pdf(
+            "4 0 R",
+            &[
+                (4, "<< /Type /Annot /Subtype /Link /Rect [10 10 80 30] /A << /S /Sound /Sound 5 0 R >> >>"),
+                (5, sound_stream()),
+            ],
+        );
+        Document::from_bytes(bytes, None).expect("sound link pdf")
+    }
+
+    fn doc_with_3d_only() -> Document {
+        let bytes = minimal_pdf(
+            "4 0 R",
+            &[(4, "<< /Type /Annot /Subtype /3D /Rect [10 10 80 80] >>")],
+        );
+        Document::from_bytes(bytes, None).expect("3d pdf")
+    }
+
+    /// Global mute toolbar visibility follows the active document's playable media:
+    /// - shown on a document with playable media even while idle (so a reader can mute before playing);
+    /// - hidden on a document without playable media (including 3D-only) even when global mute is on;
+    /// - mute state stays global and persisted across documents;
+    /// - hidden when Settings ▸ Active content ▸ Audio and video is off.
+    #[test]
+    fn global_mute_toolbar_follows_active_document_media() {
+        crate::config::with_test("version = 1\n", || {
+            let plain = doc_plain();
+            let sound = doc_with_sound_annot();
+            let link = doc_with_sound_link();
+            let only_3d = doc_with_3d_only();
+
+            assert!(!plain.has_media(), "plain PDF has no media");
+            assert!(sound.has_media(), "Sound annotation counts as playable media");
+            assert!(link.has_media(), "Sound action link counts as playable media");
+            assert!(!only_3d.has_media(), "3D annotation alone is not playable audio/video");
+
+            let mut app = crate::app::init();
+            app.viewport = [960.0, 760.0];
+            app.canvas = [1200.0, 800.0];
+            app.scale = 1.0;
+
+            let mut tab_sound = crate::tab::Tab::new(1, "sound.pdf".into());
+            tab_sound.doc = Some(sound);
+            let mut tab_plain = crate::tab::Tab::new(2, "plain.pdf".into());
+            tab_plain.doc = Some(plain);
+            app.tabs.clear();
+            app.tabs.push(tab_sound);
+            app.tabs.push(tab_plain);
+            app.active = 0;
+
+            fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+                row()
+                    .w_full()
+                    .h(44.0)
+                    .child(el().key("to-plain").w(20.0).h(20.0).on_press(|s: &mut App| s.activate(1)))
+                    .child(el().key("to-sound").w(20.0).h(20.0).on_press(|s: &mut App| s.activate(0)))
+                    .child(el().key("disable-media").w(20.0).h(20.0).on_press(|s: &mut App| set_enabled(s, false)))
+                    .children(toolbar_mute(s, crate::chrome::kit(false)))
+            }
+            let mut rt = rune::Runtime::new(app, view, (400.0, 60.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let click = |rt: &mut rune::Runtime<App>, key: &str, t: f64| {
+                let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(t);
+            };
+
+            // Media document, idle: mute button is shown so a reader can mute before playing.
+            assert!(!rt.state.media.host.global_muted());
+            assert!(rt.find("media-global-mute").is_some(), "shown on media doc while idle");
+
+            // Clicking toggles global mute and persists it across documents and sessions.
+            click(&mut rt, "media-global-mute", 1.0 / 60.0);
+            assert!(rt.state.media.host.global_muted(), "clicking toolbar button must mute globally");
+            assert!(muted_pref(), "global mute must persist in config");
+            let k1 = MediaKey::new(1, 0, 1);
+            let k2 = MediaKey::new(2, 0, 2);
+            assert!(rt.state.media.host.is_muted(&k1));
+            assert!(rt.state.media.host.is_muted(&k2), "mute applies globally across all clips");
+            assert!(rt.find("media-global-mute").is_some(), "still shown while muted on media doc");
+
+            // Carrying global mute into a document without media hides the button, while keeping
+            // global mute active and persisted.
+            click(&mut rt, "to-plain", 2.0 / 60.0);
+            assert!(rt.state.media.host.global_muted(), "global mute stays on");
+            assert!(muted_pref(), "persisted mute stays on");
+            assert!(rt.find("media-global-mute").is_none(), "hidden on plain PDF even when muted");
+
+            // Returning to the media document shows the button again in muted state.
+            click(&mut rt, "to-sound", 3.0 / 60.0);
+            assert!(rt.find("media-global-mute").is_some(), "reappears muted on media doc");
+
+            // Turning Settings ▸ Active content ▸ Audio and video off hides the button.
+            click(&mut rt, "disable-media", 4.0 / 60.0);
+            assert!(rt.find("media-global-mute").is_none(), "hidden when Audio and video setting is off");
+        });
     }
 }

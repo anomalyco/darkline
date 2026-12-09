@@ -444,6 +444,10 @@ impl Backend for HayroBackend {
         outline::form_fields(&self.pdf, page)
     }
 
+    fn has_media(&self) -> bool {
+        crate::error::contained(ErrorKind::InvalidPdf, "checking the document's media", || Ok(media::has_playable_media(&self.pdf))).unwrap_or(false)
+    }
+
     fn media(&self, page: usize) -> Vec<crate::media::PageMedia> {
         if self.check(page).is_err() {
             return Vec::new();

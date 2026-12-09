@@ -311,6 +311,9 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
      * Whether [page] has media, as a bit per kind ([Native.MEDIA_SOUND] ... [Native.MEDIA_3D]; 0:
      * none). Cheap: it reuses the page's media list, read once and kept, so the scroll path may ask.
      */
+    /** Whether the document contains any playable audio or video (computed once at open; O(1)). */
+    fun hasMedia(): Boolean = use(false) { Native.documentHasMedia(it) }
+
     fun mediaFlags(page: Int): Int = use(0) { Native.pageMediaFlags(it, page) }
 
     /** Whether [page] has any media at all. */

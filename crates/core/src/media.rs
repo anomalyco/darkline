@@ -402,6 +402,20 @@ impl PageMedia {
     }
 }
 
+impl MediaAction {
+    /// Whether this action itself carries a playable audio or video clip (a Sound action with a
+    /// valid stream, or a Rendition action with a playable audio/video rendition).
+    pub fn is_playable(&self) -> bool {
+        match self {
+            Self::Sound { .. } => true,
+            Self::Rendition { op: Some(_), rendition: Some(r), .. } => {
+                r.kind != MediaKind::Unsupported && r.kind != MediaKind::ThreeD && r.source.is_playable()
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The annotation subtypes that are media, never markup or notes.
 pub const MEDIA_SUBTYPES: [&str; 5] = ["Screen", "RichMedia", "Movie", "Sound", "3D"];
 

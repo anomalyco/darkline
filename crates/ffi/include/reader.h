@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 43
+#define READER_ABI_VERSION 44
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -4110,6 +4110,12 @@ bool reader_layers_reset(const struct ReaderDocument *document, uint64_t *out_ge
 bool reader_layers_apply_ocg_state(const struct ReaderDocument *document,
                                    const char *json,
                                    uint64_t *out_generation);
+
+/**
+ * Whether the document contains any playable audio or video (Sound, Movie, Screen or RichMedia
+ * annotations, or sound/rendition actions). Computed once at open; O(1).
+ */
+bool reader_document_has_media(const struct ReaderDocument *document);
 
 /**
  * Whether `page` has media, as a bitmask (bit 1 `READER_MEDIA_SOUND`, ... bit 5 `_3D`; 0: none),

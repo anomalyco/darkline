@@ -595,4 +595,88 @@ pub(crate) fn write(pdf: &Arc<Pdf>, source: &MediaSource, w: &mut dyn std::io::W
     stream.write_to(w)
 }
 
+/// Whether an action dictionary (or anything in its `/Next` chain) carries playable audio/video.
+fn action_has_playable_media(pdf: &Pdf, action: &Dict<'_>, caps: &Capabilities) -> bool {
+    let mut actions = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    rendition::walk_next(pdf, action, None, caps, 0, &mut seen, &mut actions);
+    actions.iter().any(MediaAction::is_playable)
+}
+
+/// Whether an `/AA` (additional actions) dictionary carries any playable audio/video action.
+fn aa_has_playable_media(pdf: &Pdf, aa: &Dict<'_>, caps: &Capabilities) -> bool {
+    for key in aa.keys() {
+        if let Some(act) = aa.get::<Dict<'_>>(key.as_ref())
+            && action_has_playable_media(pdf, &act, caps)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the document contains any playable audio or video: Sound, Movie, Screen or RichMedia
+/// annotations with a playable clip, or sound/rendition actions on links, annotations, pages or
+/// the catalog (`/OpenAction`, `/AA`). Computed once at open and cached on `Document`.
+pub(crate) fn has_playable_media(pdf: &Arc<Pdf>) -> bool {
+    let caps = Capabilities::default();
+    let xref = pdf.xref();
+    if let Some(root) = xref.get::<Dict<'_>>(xref.root_id()) {
+        if root.contains_key(b"OpenAction")
+            && let Some(open) = root.get::<Dict<'_>>(b"OpenAction")
+            && action_has_playable_media(pdf, &open, &caps)
+        {
+            return true;
+        }
+        if root.contains_key(b"AA")
+            && let Some(aa) = root.get::<Dict<'_>>(b"AA")
+            && aa_has_playable_media(pdf, &aa, &caps)
+        {
+            return true;
+        }
+    }
+    for (page, p) in pdf.pages().iter().enumerate() {
+        let raw = p.raw();
+        if raw.contains_key(b"AA")
+            && let Some(aa) = raw.get::<Dict<'_>>(b"AA")
+            && aa_has_playable_media(pdf, &aa, &caps)
+        {
+            return true;
+        }
+        let Some(list) = raw.get::<Array<'_>>(b"Annots") else { continue };
+        let mut checked_media_annots = false;
+        for item in list.raw_iter().take(MAX_ANNOTS) {
+            let d = match item {
+                MaybeRef::Ref(r) => xref.get::<Dict<'_>>(r.into()),
+                MaybeRef::NotRef(Object::Dict(d)) => Some(d),
+                _ => None,
+            };
+            let Some(d) = d else { continue };
+            let subtype = d.get::<Name<'_>>(b"Subtype");
+            if matches!(subtype.as_ref().map(|n| n.as_str()), Some("Screen" | "RichMedia" | "Movie" | "Sound")) {
+                if !checked_media_annots {
+                    checked_media_annots = true;
+                    if read(pdf, page).iter().any(PageMedia::playable) {
+                        return true;
+                    }
+                }
+                continue;
+            }
+            if d.contains_key(b"A")
+                && let Some(a) = d.get::<Dict<'_>>(b"A")
+                && action_has_playable_media(pdf, &a, &caps)
+            {
+                return true;
+            }
+            if d.contains_key(b"AA")
+                && let Some(aa) = d.get::<Dict<'_>>(b"AA")
+                && aa_has_playable_media(pdf, &aa, &caps)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 

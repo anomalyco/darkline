@@ -221,6 +221,13 @@ fn place_of(d: &Document, page: usize, index: u32) -> Result<usize, Fail> {
         .ok_or_else(|| Fail(ReaderStatus::InvalidArgument, format!("page {page} has no media at place {index}")))
 }
 
+/// Whether the document contains any playable audio or video (Sound, Movie, Screen or RichMedia
+/// annotations, or sound/rendition actions). Computed once at open; O(1).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_has_media(document: *const ReaderDocument) -> bool {
+    get(false, || unsafe { doc(document) }.is_ok_and(|d| d.has_media()))
+}
+
 /// Whether `page` has media, as a bitmask (bit 1 `READER_MEDIA_SOUND`, ... bit 5 `_3D`; 0: none),
 /// in `out_flags`. The scroll path's question: it reuses the page's media list, read once and kept
 /// (a page without media included, as nothing), and allocates no records or strings.

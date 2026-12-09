@@ -141,7 +141,7 @@ struct ReaderScreen: View {
                         }
                 }
             }
-            if session.media.playing || session.media.muted {
+            if session.media.enabled, session.hasMedia {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(
                         session.media.muted ? Strings.mediaUnmute : Strings.mediaMute,

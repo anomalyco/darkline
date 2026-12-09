@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 43
+    const val ABI = 44
     /** [export]'s formats (READER_EXPORT_*). */
     const val EXPORT_MARKDOWN = 0
     const val EXPORT_TEXT = 1
@@ -283,6 +283,8 @@ object Native {
      * Whether [page] has media, as a bit per kind (1 shl MEDIA_SOUND ... 1 shl MEDIA_3D; 0: none):
      * the scroll path's question, reusing the page's media list (read once and kept) and allocating no records.
      */
+    /** Whether the document contains any playable audio or video (computed once at open; O(1)). */
+    external fun documentHasMedia(doc: Long): Boolean
     external fun pageMediaFlags(doc: Long, page: Int): Int
     /** Page [page]'s media (dictionaries only, nothing decoded): a list for [mediaItems], [mediaStrings] and [mediaListFree]; 0: [lastStatus]. */
     external fun pageMedia(doc: Long, page: Int): Long

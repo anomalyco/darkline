@@ -165,6 +165,7 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
 
     /// Whether the document declares layers the panel can show.
     var hasLayers: Bool { reader_document_has_layers(doc) }
+    var hasMedia: Bool { reader_document_has_media(doc) }
 
     /// Bumped on every change to the layer state: tiles of another generation are stale.
     var layerGeneration: UInt64 { reader_document_layer_generation(doc) }

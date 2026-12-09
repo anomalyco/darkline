@@ -44,6 +44,8 @@ protocol PdfDocument: AnyObject, Sendable {
     func openScene3D(page: Int, annotIndex: Int, cancel: Cancel) throws -> Scene3D
     /// Whether the document declares layers the panel can show.
     var hasLayers: Bool { get }
+    /// Whether the document contains any playable audio or video (computed once at open; O(1)).
+    var hasMedia: Bool { get }
     /// Bumped on every change to the layer state: tiles of another generation are stale.
     var layerGeneration: UInt64 { get }
     /// The layers panel's rows and state, when the document has any.
@@ -243,6 +245,7 @@ extension PdfDocument {
 
     /// A document without layers (every implementation but the core's).
     var hasLayers: Bool { false }
+    var hasMedia: Bool { false }
     var layerGeneration: UInt64 { 0 }
     func layers() -> LayerSnapshot? { nil }
     func setLayerVisible(id: UInt64, visible: Bool) -> LayerToggleResult { .notFound }

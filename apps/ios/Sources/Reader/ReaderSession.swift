@@ -361,6 +361,8 @@ final class ReaderSession: Hashable, Identifiable {
     var outline: [OutlineItem] = []
     /// The document declares layers: the Layers tab shows.
     let hasLayers: Bool
+    /// Whether the open document contains any playable audio or video (computed once at open).
+    private(set) var hasMedia: Bool
     /// The Layers tab's rows and state, read again on every change (nil: no layers).
     private(set) var layerSnapshot: LayerSnapshot?
     /// Moves on with every change to the layers: the panel's, a link's, a bookmark's, a script's.
@@ -404,6 +406,7 @@ final class ReaderSession: Hashable, Identifiable {
         self.document = document
         pagesDocument = document
         hasLayers = document.hasLayers
+        hasMedia = document.hasMedia
         if hasLayers {
             layerSnapshot = document.layers()
             layerGeneration = document.layerGeneration
@@ -650,6 +653,7 @@ final class ReaderSession: Hashable, Identifiable {
         carryLayers(to: c.document)
         document = c.document
         pagesDocument = c.document
+        hasMedia = c.document.hasMedia
         sizes = c.document.pageSizes
         editState = c.state
         fieldsByPage = [:]

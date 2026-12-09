@@ -54,7 +54,7 @@ unsafe fn records(list: *const ReaderMediaList) -> (*const ReaderMedia, *const u
 
 #[test]
 fn the_abi_and_record_layout_are_what_the_apps_read() {
-    assert_eq!(reader_abi_version(), 43);
+    assert_eq!(reader_abi_version(), 44);
     assert_eq!(reader_media_record_size(), 72);
     assert_eq!(std::mem::size_of::<ReaderMedia>(), 72);
     // The offsets Kotlin reads at (Native.kt, Document.kt) and Swift gets from the header.
@@ -76,6 +76,7 @@ fn a_plain_page_answers_no_media_without_a_list() {
     let (s, d) = open(&plain_page());
     assert_eq!(s, ReaderStatus::Ok);
     unsafe {
+        assert!(!reader_document_has_media(d));
         let mut flags = 7u32;
         assert_eq!(reader_page_media_flags(d, 0, &mut flags), ReaderStatus::Ok);
         assert_eq!(flags, 0);
@@ -91,6 +92,7 @@ fn a_page_lists_its_sound_and_movie() {
     let (s, d) = open(&page_with_media());
     assert_eq!(s, ReaderStatus::Ok);
     unsafe {
+        assert!(reader_document_has_media(d));
         let mut flags = 0u32;
         assert_eq!(reader_page_media_flags(d, 0, &mut flags), ReaderStatus::Ok);
         assert_eq!(flags, (1 << READER_MEDIA_SOUND) | (1 << READER_MEDIA_MOVIE));
