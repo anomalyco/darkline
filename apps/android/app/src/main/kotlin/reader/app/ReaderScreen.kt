@@ -411,8 +411,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     var signing by remember { mutableStateOf<SignAt?>(null) }
     // An annotation picked (a signature just placed among them): the field is done with.
     LaunchedEffect(annot) { if (annot != null && filling == null) focus = null }
-    // The document's scripts (Scripts.kt): nothing runs for a document without them.
-    val scripts = model.scripts
+    // The document's scripts (Scripts.kt): nothing runs for a document without them. The latest instance, read at
+    // every use: a switch or a reopen (ReaderModel.restart) makes a new one, and the page's listener, made once by
+    // AndroidView's factory, outlives this composition; a captured instance would take form and button taps to the
+    // closed document's scripts.
+    val scripts by rememberUpdatedState(model.scripts)
     // Back in front: Settings may have switched active-content options on or off.
     LifecycleResumeEffect(scripts, playback, model) {
         scripts.refresh()
@@ -1908,7 +1911,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
     // A script's alert or question, and a link or a reset it asked for, confirmed first.
     scripts.prompt?.let { q -> key(q) { ScriptDialog(scripts, q) } }
-    scripts.ask?.let { a -> ScriptConfirm(a, onConfirm = { scripts.confirm(onUri) }, onCancel = { scripts.ask = null }) }
+    scripts.ask?.let { a -> ScriptConfirm(a, onConfirm = { scripts.confirm(a, onUri) }, onCancel = { scripts.cancelAsk(a) }) }
     (remote as? ReaderModel.Remote.Pick)?.takeIf { !it.picking }?.let { r ->
         RemoteFileDialog(r.target.file, onPick = {
             model.pickingRemote()

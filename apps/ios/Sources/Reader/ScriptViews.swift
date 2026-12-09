@@ -101,9 +101,10 @@ struct ScriptsPill: View {
         .padding(.horizontal, 16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("scripts-pill")
+        // Said when it shows, and again when one refusal replaces another (a second link refused
+        // while the first's pill is up): VoiceOver would otherwise read the first one's words only.
         .onAppear { UIAccessibility.post(notification: .announcement, argument: words) }
-        // A later refusal is new words in a pill already on screen: announce it too.
-        .onChange(of: words) { _, words in UIAccessibility.post(notification: .announcement, argument: words) }
+        .onChange(of: words) { _, next in UIAccessibility.post(notification: .announcement, argument: next) }
     }
 }
 
@@ -244,17 +245,19 @@ struct ScriptsLayer: ViewModifier {
     let scripts: DocumentScripts
 
     func body(content: Content) -> some View {
-        let shown = Binding(get: { scripts.ask != nil }, set: { if !$0 { scripts.ask = nil } })
+        // The alert's own dismissal changes nothing: its buttons answer, and a request answered or
+        // cancelled is the one that moves the queue on (never one the system took away late).
+        let shown = Binding(get: { scripts.ask != nil }, set: { _ in })
         return content
             .overlay { if let p = scripts.prompt { ScriptDialog(scripts: scripts, prompt: p).id(p.id) } }
             .alert(scriptAskTitle(scripts.ask), isPresented: shown, presenting: scripts.ask) { a in
-                switch a {
-                case .link: Button(Strings.scriptOpenLink) { scripts.confirm() }
-                case .reset: Button(Strings.scriptReset, role: .destructive) { scripts.confirm() }
+                switch a.kind {
+                case .link: Button(Strings.scriptOpenLink) { scripts.confirm(a) }
+                case .reset: Button(Strings.scriptReset, role: .destructive) { scripts.confirm(a) }
                 }
-                Button(Strings.cancel, role: .cancel) { scripts.ask = nil }
+                Button(Strings.cancel, role: .cancel) { scripts.cancelAsk(a) }
             } message: { a in
-                switch a {
+                switch a.kind {
                 case let .link(uri, host, leakedFields):
                     // The whole address: its query or fragment is where a script puts what it took
                     // from the form, and a cut one would hide it.
@@ -269,7 +272,7 @@ struct ScriptsLayer: ViewModifier {
     }
 
     private func scriptAskTitle(_ a: DocumentScripts.Ask?) -> String {
-        switch a {
+        switch a?.kind {
         case let .link(_, host, _): Strings.scriptLinkTitle(host)
         case .reset: Strings.scriptResetTitle
         case nil: ""

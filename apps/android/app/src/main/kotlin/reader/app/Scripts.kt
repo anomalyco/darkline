@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.net.IDN
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 import reader.engine.Change
@@ -59,14 +60,31 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         val response get() = question.kind == "response"
     }
 
-    /** A link to open or a reset to make, asked first. */
-    sealed interface Ask {
+    /**
+     * A link to open or a reset to make, asked first. [id] names the request the dialog showed: an answer that arrives
+     * after another request replaced it is ignored, so a stale tap never opens a link the person isn't looking at.
+     */
+    sealed class Ask {
+        abstract val id: Long
+
         /**
          * `host` is the punycode name the dialog shows (the core's `display_host`), never the link's native-script form.
          * [leakedFields] are the form's fields whose text the address carries in its query or fragment, which opening it would share with [host].
          */
-        data class Link(val uri: String, val host: String, val leakedFields: List<String>) : Ask
-        data class Reset(val fields: List<String>, val exclude: Boolean) : Ask
+        data class Link(val uri: String, val host: String, val leakedFields: List<String>) : Ask() {
+            override val id = nextAskId()
+        }
+
+        data class Reset(val fields: List<String>, val exclude: Boolean) : Ask() {
+            override val id = nextAskId()
+        }
+
+        private companion object {
+            /** Every request's own name, from one counter: a new instance never shares one. */
+            val ids = AtomicLong()
+
+            fun nextAskId() = ids.incrementAndGet()
+        }
     }
 
     /** A request that was refused, said in a pill until it's closed. */
@@ -107,7 +125,9 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     var dismissed by mutableStateOf(false)
     var prompt by mutableStateOf<Prompt?>(null)
         private set
-    var ask by mutableStateOf<Ask?>(null)
+    /** The confirmation showing, and the ones behind it (the scripts may ask twice in one event). */
+    private val asks = AskQueue()
+    val ask: Ask? get() = asks.ask
     var said by mutableStateOf<Said?>(null)
     var fieldError by mutableStateOf<FieldError?>(null)
         private set
@@ -214,6 +234,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     /** Closing (WC): the scripts run a last time, ahead of the session's end; then the VM goes. */
     internal fun closing() {
         cancelTimer()
+        asks.clear()
         if (!begun) return
         begun = false
         model.endScripts()
@@ -311,7 +332,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         val p = prompt
         stopped = true
         prompt = null
-        ask = null
+        asks.clear()
         dismissed = false
         cancelTimer()
         p?.done?.invoke(Ran.Off)
@@ -328,18 +349,39 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         prompt = null
         answer = ""
         if (SystemClock.elapsedRealtime() - p.since >= DWELL_MS) shown.clear()
-        val event = p.event ?: return p.done?.invoke(Ran.Done(true, null)) ?: Unit
+        val event = p.event
+        if (event == null) {
+            p.done?.invoke(Ran.Done(true, null))
+            // Nothing replays to arm the timers again: one that came due behind the dialog runs now.
+            return fireHeld()
+        }
         run(event, p.answers + (p.question.id to a), p.done)
     }
 
-    /** The confirmation's verb: the link opened, or the fields cleared (one step to undo). [open] opens a link. */
-    fun confirm(open: (String) -> Unit) {
-        val a = ask ?: return
-        ask = null
+    /**
+     * The confirmation's verb: the link opened, or the fields cleared (one step to undo). [a] is the request the dialog
+     * showed: one answered after another request replaced it does nothing, so a stale tap opens nothing. [open] opens a link.
+     */
+    fun confirm(a: Ask, open: (String) -> Unit) {
+        if (!asks.answer(a)) return
         when (a) {
             is Ask.Link -> if (linkAllowed(a.uri)) open(a.uri)
             is Ask.Reset -> run(event("reset").put("fields", JSONArray(a.fields)).put("exclude", a.exclude))
         }
+        fireHeld()
+    }
+
+    /** The dialog's Cancel: the request showing goes, and the one behind it shows. */
+    fun cancelAsk(a: Ask) {
+        if (!asks.answer(a)) return
+        fireHeld()
+    }
+
+    /** A timer that came due while a dialog or a confirmation showed runs now that none does. */
+    private fun fireHeld() {
+        if (!runs || prompt != null) return
+        val id = asks.takeHeld() ?: return
+        run(event("timer").put("id", id))
     }
 
     // ---- Running ----
@@ -415,7 +457,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
             failed = true
             dismissed = false
             prompt = null
-            ask = null
+            asks.clear()
             cancelTimer()
             begun = false
             model.onSession({ e -> e.scriptsBegin(false) }) {}
@@ -480,7 +522,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         stopped = true
         val p = prompt
         prompt = null
-        ask = null
+        asks.clear()
         shown.clear()
         cancelTimer()
         p?.done?.invoke(Ran.Off)
@@ -513,7 +555,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
                     val uri = e.optString("uri")
                     if (linkAllowed(uri)) {
                         // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
-                        if (mayAsk()) ask = Ask.Link(uri, dialogHost(e, uri), leakedFields(e))
+                        if (mayAsk()) asks.add(Ask.Link(uri, dialogHost(e, uri), leakedFields(e)))
                     } else {
                         said = Said.Link
                     }
@@ -522,7 +564,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
                 "print" -> if (mayAsk()) onPrint?.invoke()
                 "reset_form" -> if (mayAsk()) {
                     val fields = e.optJSONArray("fields")
-                    ask = Ask.Reset(List(fields?.length() ?: 0) { fields!!.optString(it) }, e.optBoolean("exclude"))
+                    asks.add(Ask.Reset(List(fields?.length() ?: 0) { fields!!.optString(it) }, e.optBoolean("exclude")))
                 }
                 "submit_form" -> {
                     val fields = e.optJSONArray("fields")
@@ -551,12 +593,18 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         }
     }
 
-    /** The next timer the scripts armed: fired when it's due (epoch ms), while their document is open. */
+    /**
+     * The next timer the scripts armed: fired when it's due (epoch ms), while their document is open. One that comes
+     * due while a dialog or a confirmation shows waits (its effects would show unseen behind it, or replace what's
+     * asked): it runs once they close.
+     */
     private fun arm(id: Int, at: Long) {
         cancelTimer()
         val r = Runnable {
             timer = null
-            if (runs && prompt == null) run(event("timer").put("id", id))
+            if (!runs) return@Runnable
+            if (prompt != null || asks.hold(id)) return@Runnable
+            run(event("timer").put("id", id))
         }
         timer = r
         main.postDelayed(r, (at - System.currentTimeMillis()).coerceAtLeast(0))
@@ -565,6 +613,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     private fun cancelTimer() {
         timer?.let(main::removeCallbacks)
         timer = null
+        asks.dropHeld()
     }
 
     companion object {
@@ -576,6 +625,8 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         /** The most of a script's message or title a dialog shows (a hostile one can be megabytes). */
         private const val MAX_WORDS = 2000
         private const val MAX_TITLE = 120
+        /** The most of a link's host a dialog's title shows, its `…` included (a hostile name can be megabytes). */
+        private const val MAX_HOST = 120
 
         private fun cut(s: String, n: Int) = if (s.codePointCount(0, s.length) > n) s.substring(0, s.offsetByCodePoints(0, n)) + "…" else s
 
@@ -604,8 +655,9 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
             // A web link's user name (…@) isn't its host; a mail address names a host after its '@'.
             val named = if (web) authority.substringAfterLast('@') else authority
             val at = named.lastIndexOf('@')
-            if (at >= 0) return named.substring(0, at + 1) + asciiHost(named.substring(at + 1))
-            return asciiHost(named)
+            val h = if (at >= 0) named.substring(0, at + 1) + asciiHost(named.substring(at + 1)) else asciiHost(named)
+            // `cut` adds the ellipsis after the characters it keeps: 119 + `…` makes the 120.
+            return cut(h, MAX_HOST - 1)
         }
 
         /** `host[:port]` with its DNS labels in ASCII; an IPv6 literal has no labels to convert. */
@@ -629,5 +681,63 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
             }
             return labels.joinToString(".") + port
         }
+    }
+}
+
+/**
+ * The confirmations a document's scripts asked for: the one showing, and the ones behind it in the order they were
+ * asked. A script can ask twice in one event (two links, a link and a reset), and the second must wait for the first
+ * rather than replace it unseen.
+ *
+ * A timer that comes due while one shows waits here too, so its effects never run behind a dialog (unseen) or replace
+ * what's being asked. The head is Compose state, so the reader shows it at once; the rest is plain, so the order, the
+ * identity every answer is checked against, and the held timer are tested on the JVM (AskQueueTest).
+ */
+internal class AskQueue {
+    var ask by mutableStateOf<DocumentScripts.Ask?>(null)
+        private set
+
+    private val queued = ArrayDeque<DocumentScripts.Ask>()
+
+    /** A timer that came due while a confirmation showed: it runs once the last one goes. */
+    private var held: Int? = null
+
+    /** A request asked first: it shows now, or waits behind the ones asked before it (it never replaces one). */
+    fun add(a: DocumentScripts.Ask) {
+        if (ask == null) ask = a else queued.addLast(a)
+    }
+
+    /** [a] was answered or cancelled: false when it isn't the one showing (a stale tap on a replaced request does nothing). */
+    fun answer(a: DocumentScripts.Ask): Boolean {
+        if (ask !== a) return false
+        ask = queued.removeFirstOrNull()
+        return true
+    }
+
+    /** Not even the one showing: the scripts stopped, paused or failed. */
+    fun clear() {
+        ask = null
+        queued.clear()
+        held = null
+    }
+
+    /** Holds a timer that came due while a confirmation showed: false when none shows, so it may fire at once. */
+    fun hold(id: Int): Boolean {
+        if (ask == null) return false
+        held = id
+        return true
+    }
+
+    /** The timer held while a confirmation showed, once none does. */
+    fun takeHeld(): Int? {
+        if (ask != null) return null
+        val id = held ?: return null
+        held = null
+        return id
+    }
+
+    /** The timer goes with the armed one (the scripts' event says none is left, or they stopped). */
+    fun dropHeld() {
+        held = null
     }
 }

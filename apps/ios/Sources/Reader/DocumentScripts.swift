@@ -39,6 +39,8 @@ final class DocumentScripts {
     /// The most of a script's message or title a dialog shows (a hostile one can be megabytes).
     private static let maxWords = 2000
     private static let maxTitle = 120
+    /// The most of a link's host a dialog's title shows, its `…` included (a hostile name can be megabytes).
+    private static let maxHost = 120
 
     /// What running an event did.
     enum Ran {
@@ -65,20 +67,19 @@ final class DocumentScripts {
         var response: Bool { question.kind == "response" }
     }
 
-    /// A link to open or a reset to make, asked first.
-    enum Ask: Identifiable {
-        /// `host` is the punycode name the dialog shows (the core's `display_host`), never the
-        /// link's native-script form. `leakedFields` are the form's fields whose text the address
-        /// carries in its query or fragment, which opening it would share with `host`.
-        case link(uri: String, host: String, leakedFields: [String])
-        case reset(fields: [String], exclude: Bool)
-
-        var id: String {
-            switch self {
-            case let .link(uri, _, _): "link " + uri
-            case let .reset(f, e): "reset \(e) " + f.joined(separator: ",")
-            }
+    /// A link to open or a reset to make, asked first. `id` names the request the alert showed: an
+    /// answer that arrives after another request replaced it is ignored.
+    struct Ask: Identifiable {
+        enum Kind {
+            /// `host` is the punycode name the dialog shows (the core's `display_host`), never the
+            /// link's native-script form. `leakedFields` are the form's fields whose text the address
+            /// carries in its query or fragment, which opening it would share with `host`.
+            case link(uri: String, host: String, leakedFields: [String])
+            case reset(fields: [String], exclude: Bool)
         }
+
+        let id = UUID()
+        let kind: Kind
     }
 
     /// A request that was refused, said in a pill until it's closed.
@@ -134,7 +135,12 @@ final class DocumentScripts {
     /// The page the scripts last saw open.
     @ObservationIgnored private var page: Int?
     private(set) var prompt: Prompt?
-    var ask: Ask?
+    /// The request the confirmation shows, and the ones behind it in the order the scripts asked: a
+    /// script can ask twice in one event, and neither may replace the other unseen.
+    private(set) var ask: Ask?
+    @ObservationIgnored private var askQueue: [Ask] = []
+    /// A timer that came due while a dialog or a confirmation showed: it fires when they close.
+    @ObservationIgnored private var heldTimer: ScriptOutcome.Timer?
     var said: Said?
     private(set) var fieldError: FieldError?
     /// What's typed in answer to `app.response`.
@@ -232,6 +238,7 @@ final class DocumentScripts {
     /// Closing (`WC`): the scripts run a last time, ahead of the save on leaving, then the VM goes.
     func closing() {
         cancelTimer()
+        clearAsks()
         guard begun, let editing = session?.editing else { return }
         begun = false
         editing.run({ $0.endScripts() }) { _ in }
@@ -322,7 +329,7 @@ final class DocumentScripts {
         let p = prompt
         stopped = true
         prompt = nil
-        ask = nil
+        clearAsks()
         dismissed = false
         cancelTimer()
         p?.done?(.off)
@@ -340,20 +347,54 @@ final class DocumentScripts {
         prompt = nil
         typed = ""
         if Date().timeIntervalSince(p.since) >= Self.dwell { shown = [] }
-        guard let event = p.event else { p.done?(.done(accepted: true, text: nil)); return }
+        guard let event = p.event else {
+            p.done?(.done(accepted: true, text: nil))
+            // Nothing replays to arm the timers again: one that came due behind the dialog runs now.
+            return fireHeldTimer()
+        }
         var answers = p.answers
         answers[p.question.id] = a
         run(event, answers: answers, done: p.done)
     }
 
-    /// The confirmation's verb: the link opened, or the fields cleared (one step to undo).
-    func confirm() {
-        guard let a = ask else { return }
-        ask = nil
-        switch a {
+    /// The confirmation's verb: the link opened, or the fields cleared (one step to undo). `target` is
+    /// the request the alert showed: one answered after another request replaced it does nothing, so
+    /// a stale tap never opens a link the person isn't looking at.
+    func confirm(_ target: Ask) {
+        guard ask?.id == target.id else { return }
+        advanceAsk()
+        switch target.kind {
         case let .link(uri, _, _): if LinkPolicy.allowed(uri), let url = URL(string: uri) { UIApplication.shared.open(url) }
         case let .reset(fields, exclude): run(.reset(fields: fields, exclude: exclude))
         }
+    }
+
+    /// The alert's Cancel: the request showing goes, and the next shows after it.
+    func cancelAsk(_ target: Ask) {
+        guard ask?.id == target.id else { return }
+        advanceAsk()
+    }
+
+    /// A request asked first shows now, or waits behind the one showing or about to: it never
+    /// replaces one.
+    private func enqueueAsk(_ a: Ask) {
+        if ask == nil, askQueue.isEmpty { ask = a } else { askQueue.append(a) }
+    }
+
+    /// The showing request is answered or cancelled: it goes, and the one behind it shows once this
+    /// alert has gone (SwiftUI dismisses it after the button's action, and one alert shows at a time).
+    private func advanceAsk() {
+        ask = nil
+        Task { @MainActor in
+            if self.ask == nil, !self.askQueue.isEmpty { self.ask = self.askQueue.removeFirst() }
+            self.fireHeldTimer()
+        }
+    }
+
+    /// The scripts stopped, paused or failed: nothing they asked for shows.
+    private func clearAsks() {
+        ask = nil
+        askQueue.removeAll()
     }
 
     // MARK: Running
@@ -410,7 +451,7 @@ final class DocumentScripts {
             failed = true
             dismissed = false
             prompt = nil
-            ask = nil
+            clearAsks()
             cancelTimer()
             begun = false
             session?.editing?.run({ try? $0.beginScripts(false) }) { _ in }
@@ -475,7 +516,7 @@ final class DocumentScripts {
         stopped = true
         let p = prompt
         prompt = nil
-        ask = nil
+        clearAsks()
         shown = []
         cancelTimer()
         p?.done?(.off)
@@ -509,7 +550,7 @@ final class DocumentScripts {
                 if LinkPolicy.allowed(uri) {
                     // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
                     let host = e.displayHost ?? Self.host(uri)
-                    if mayAsk() { ask = .link(uri: uri, host: host, leakedFields: e.leakedFields ?? []) }
+                    if mayAsk() { enqueueAsk(Ask(kind: .link(uri: uri, host: host, leakedFields: e.leakedFields ?? []))) }
                 } else {
                     said = .link
                 }
@@ -518,7 +559,7 @@ final class DocumentScripts {
             case "print":
                 if mayAsk() { session.print() }
             case "reset_form":
-                if mayAsk() { ask = .reset(fields: e.fields ?? [], exclude: e.exclude ?? false) }
+                if mayAsk() { enqueueAsk(Ask(kind: .reset(fields: e.fields ?? [], exclude: e.exclude ?? false))) }
             case "submit_form":
                 let action = SubmitAction(
                     url: e.url ?? "",
@@ -559,14 +600,17 @@ final class DocumentScripts {
         AudioServicesPlaySystemSound(1057)
     }
 
-    /// The next timer the scripts armed: fired when it's due, while their document is open.
+    /// The next timer the scripts armed: fired when it's due, while their document is open. One that
+    /// comes due while a dialog or a confirmation shows waits (its effects would show unseen behind
+    /// it, or replace what's asked): it runs once they close.
     private func arm(_ t: ScriptOutcome.Timer) {
         cancelTimer()
         let wait = max(0, Double(t.at) / 1000 - Date().timeIntervalSince1970)
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.runs, self.prompt == nil else { return }
+                guard let self, self.runs else { return }
                 self.timer = nil
+                guard self.prompt == nil, self.ask == nil else { return self.heldTimer = t }
                 self.run(.timer(t.id))
             }
         }
@@ -574,9 +618,17 @@ final class DocumentScripts {
         DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: item)
     }
 
+    /// A timer that came due while a dialog or a confirmation showed runs now that none does.
+    private func fireHeldTimer() {
+        guard let t = heldTimer, runs, prompt == nil, ask == nil else { return }
+        heldTimer = nil
+        run(.timer(t.id))
+    }
+
     private func cancelTimer() {
         timer?.cancel()
         timer = nil
+        heldTimer = nil
     }
 
     private static func cut(_ s: String, _ n: Int) -> String {
@@ -593,6 +645,7 @@ final class DocumentScripts {
         let host = rest.prefix { !"/?#\\".contains($0) }
         // A web link's user name (…@) isn't its host; a mail address is shown whole.
         let named = web ? String(host.split(separator: "@").last ?? host) : String(host)
-        return HostText.ascii(named) ?? ""
+        // `cut` adds the ellipsis after the characters it keeps: 119 + `…` makes the 120.
+        return cut(HostText.ascii(named) ?? "", maxHost - 1)
     }
 }
