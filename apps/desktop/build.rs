@@ -205,7 +205,9 @@ END
     );
     let resource = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("app.rc");
     std::fs::write(&resource, script).expect("write the Windows resource script");
-    embed_resource::compile(&resource, embed_resource::NONE).manifest_optional().expect("compile the Windows resources");
+    // Required: a host without rc.exe fails instead of shipping a binary without the manifest
+    // (per-monitor DPI, the segment heap and asInvoker).
+    embed_resource::compile(&resource, embed_resource::NONE).manifest_required().expect("compile the Windows resources");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // OpenGL (wgpu's fallback) and Winsock are imported but not called opening a PDF on
         // Direct3D 12: they load when first called. And DLLs only from System32, not the app's
