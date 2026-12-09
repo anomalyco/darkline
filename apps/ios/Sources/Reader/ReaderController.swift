@@ -544,7 +544,10 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     private func trackPage(_ vis: CGRect) {
-        let p = pageLayout.pageAt(y: vis.midY)
+        guard !frames.isEmpty else { return }
+        let top = pageLayout.pageAt(y: vis.minY)
+        let probe = vis.minY + min(vis.height * 0.3, frames[top].height * 0.5)
+        let p = pageLayout.pageAt(y: probe)
         if p != session.currentPage { session.currentPage = p }
     }
 

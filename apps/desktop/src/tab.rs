@@ -817,7 +817,10 @@ impl View {
         if let Some(c) = self.current.filter(|c| *c < l.len() && l.arrange.grid() && l.range(self.scroll[1], self.scroll[1] + viewport[1]).contains(c)) {
             return c;
         }
-        l.row_of(l.page_at(self.scroll[1] + viewport[1] * 0.3)).start
+        let top_row = l.row_of(l.page_at(self.scroll[1]));
+        let row_h = (l.row_bottoms[top_row.start] - l.row_tops[top_row.start]).max(0.0);
+        let probe = self.scroll[1] + (viewport[1] * 0.3).min(row_h * 0.5);
+        l.row_of(l.page_at(probe)).start
     }
 
     pub fn go_to(&mut self, page: usize, top: Option<f32>, viewport: [f32; 2], scale: f32) {
@@ -1070,5 +1073,24 @@ mod tests {
         let r = shown(&v, 24);
         assert!((v.zoom() - (VP[0] - 2.0 * GAP) / 2382.0).abs() < 0.01, "{}", v.zoom());
         assert!((r.y0 - GAP).abs() < 1.0 && centred(&v, 24) && r.x0 >= 0.0, "{r:?}");
+    }
+
+    /// Short landscape pages in a tall viewport must report page 0 at scroll 0 and advance to
+    /// page 1 once page 0 scrolls halfway past the top, rather than opening on page 2.
+    #[test]
+    fn short_landscape_pages_start_on_page_1_at_top() {
+        let tall_vp = [390.0, 900.0];
+        let sizes = Arc::new(vec![Size::new(794.0, 496.0); 5]);
+        let mut v = View {
+            layout: Layout::new(sizes, 1.0, tall_vp, SCALE),
+            placed: true,
+            viewport: tall_vp,
+            scroll: [0.0, 0.0],
+            ..Default::default()
+        };
+        assert_eq!(v.current_page(tall_vp), 0, "fresh open at top must report page 1 (index 0)");
+        let row_h = v.layout.row_bottoms[0] - v.layout.row_tops[0];
+        v.scroll[1] = v.layout.row_tops[0] + row_h * 0.6;
+        assert_eq!(v.current_page(tall_vp), 1, "scrolling past half of page 1 advances to page 2");
     }
 }

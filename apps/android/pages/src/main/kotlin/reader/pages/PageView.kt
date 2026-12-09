@@ -468,10 +468,14 @@ class PageView(context: Context) : View(context) {
         return i to y - tops[i]
     }
 
-    /** The page being read: the first of the row a third of the way down the space under the chrome. */
+    /** The page being read: at most a third down the viewport, capped at half the top row's height so short landscape pages start on page 1. */
     fun currentPage(): Int {
         if (sizes.isEmpty()) return 0
-        return rowAt((sy + (height - padTop - padBottom) / 3f) / scale)
+        val topY = sy / scale
+        val topRow = rowAt(topY)
+        val rowH = max(0f, rowBottoms[topRow] - rowTops[topRow])
+        val probe = topY + min(max(0f, (height - padTop - padBottom).toFloat()) / 3f / scale, rowH * 0.5f)
+        return rowAt(probe)
     }
 
     /** Scrolls so [page]'s point [offset] (from its top, in points) is just under the chrome. */
