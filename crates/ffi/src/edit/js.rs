@@ -332,11 +332,16 @@ fn ocg_json(changes: &[reader_core::OcgStateChange]) -> Value {
     )
 }
 
-fn effect_json(effect: &ActionEffect) -> Value {
+fn effect_json(effect: &ActionEffect, doc: &EditDoc) -> Value {
     match effect {
         ActionEffect::GoTo { page, top } => json!({"kind": "goto", "page": page, "top": top}),
-        // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
-        ActionEffect::OpenUri { uri } => json!({"kind": "open_uri", "uri": uri, "display_host": reader_core::url::display_host_of(uri)}),
+        // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses; and it must say when the address carries the form's own text, which opening it would share.
+        ActionEffect::OpenUri { uri } => json!({
+            "kind": "open_uri",
+            "uri": uri,
+            "display_host": reader_core::url::display_host_of(uri),
+            "leaked_fields": reader_ops::action::leaked_fields_in_doc(uri, doc),
+        }),
         ActionEffect::Beep => json!({"kind": "beep"}),
         ActionEffect::Print => json!({"kind": "print"}),
         ActionEffect::ResetForm { fields, exclude } => json!({"kind": "reset_form", "fields": fields, "exclude": exclude}),
@@ -351,13 +356,13 @@ fn effect_json(effect: &ActionEffect) -> Value {
 
 /// `reader.js/1`: the run's outcome, the prompts still waiting, the effects, and (for a text
 /// event) the text and selection to show.
-fn outcome_json(outcome: &JsOutcome, key: Option<&Key>, dirty: &[ReaderDirty], timers: &[(u32, i64)]) -> Result<Vec<u8>, Fail> {
+fn outcome_json(outcome: &JsOutcome, key: Option<&Key>, dirty: &[ReaderDirty], timers: &[(u32, i64)], doc: &EditDoc) -> Result<Vec<u8>, Fail> {
     let mut o = Map::new();
     o.insert("schema".into(), json!("reader.js/1"));
     o.insert("complete".into(), json!(outcome.complete));
     o.insert("converged".into(), json!(outcome.converged));
     o.insert("pending".into(), Value::Array(outcome.pending.iter().map(prompt_json).collect()));
-    o.insert("effects".into(), Value::Array(outcome.effects.iter().map(effect_json).collect()));
+    o.insert("effects".into(), Value::Array(outcome.effects.iter().map(|e| effect_json(e, doc)).collect()));
     o.insert("diagnostics".into(), json!(outcome.diagnostics));
     let mut pages: Vec<u32> = dirty.iter().map(|d| d.page).collect();
     pages.sort_unstable();
@@ -409,7 +414,7 @@ unsafe fn fire(edit: *mut ReaderEdit, event: *const c_char, answers: *const c_ch
                 }
                 dirty = s.dirty.clone();
             }
-            outcome_json(&outcome, key.as_ref(), &dirty, &timers)
+            outcome_json(&outcome, key.as_ref(), &dirty, &timers, &s.doc)
         })
     }
 }
@@ -510,7 +515,9 @@ pub unsafe extern "C" fn reader_js_state(edit: *const ReaderEdit) -> u32 {
 /// JSON, null for none), synchronously, and return `reader.js/1` JSON: `complete` (false: a prompt
 /// waits), `pending` (each with `id`, and an alert's icon, title and message or a response's
 /// question, default and password), `effects` (goto, open_uri, beep, print, reset_form,
-/// submit_form, focus, set_ocg_state, field_error, log, launch), `converged`, `diagnostics`,
+/// submit_form, focus, set_ocg_state, field_error, log, launch; an `open_uri` also carries
+/// `display_host` and `leaked_fields`, the form's fields whose values its query or fragment
+/// holds), `converged`, `diagnostics`,
 /// `dirty_pages`, `timers` (each armed timer's `id` and when it's due, `at` in epoch ms, earliest
 /// first: fire it as a `timer` event), and for a keystroke or a commit `accepted`, `text`,
 /// `sel_start`, `sel_end`. Kinds besides the page's, the document's and a field's own: `toggle` (a

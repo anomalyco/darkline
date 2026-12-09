@@ -640,6 +640,7 @@
     <string name="scripts_resume">Fortsetzen</string>
     <string name="script_link_title">%1$s öffnen?</string>
     <string name="script_link_about">Die Skripte dieses Dokuments möchten %1$s öffnen.</string>
+    <string name="script_link_leak_warning">Diese Adresse enthält Text aus Ihrem Formular (%1$s). Wenn Sie sie öffnen, werden diese Daten an %2$s weitergegeben.</string>
     <string name="script_open_link">Link öffnen</string>
     <string name="script_link_refused">Die Skripte dieses Dokuments wollten einen Link öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet.</string>
     <string name="script_reset_title">Felder des Formulars leeren?</string>

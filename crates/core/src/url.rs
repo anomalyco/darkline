@@ -55,14 +55,31 @@ fn format_char(c: char) -> bool {
         | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
 }
 
-/// How a link is shown (the hover pill), at most about 120 characters: a web link's host in full,
-/// as the system will resolve it (punycode for letters outside ASCII), with any user name before
-/// it reduced to `…@` (it can push the host out of sight), and control and format characters
-/// written as `\u{…}`.
+/// How a link is shown in full, for a consent dialog: a web link's host as the system will
+/// resolve it (punycode for letters outside ASCII), with any user name before it reduced to
+/// `…@` (it can push the host out of sight), and control and format characters written as
+/// `\u{…}`. Never truncated: a script's link can carry the form's own text in its query or
+/// fragment, and the pill's 120 characters would cut that off.
+pub fn display_full(uri: &str) -> String {
+    let (head, rest) = shown_parts(uri);
+    head + &rest
+}
+
+/// How a link is shown (the hover pill), at most about 120 characters: [`display_full`], cut to
+/// fit with `…` where it must be.
 pub fn display(uri: &str) -> String {
+    let (head, rest) = shown_parts(uri);
+    let room = 120usize.saturating_sub(head.chars().count()).max(1);
+    let rest: String = if rest.chars().count() > room { rest.chars().take(room - 1).chain(['\u{2026}']).collect() } else { rest };
+    head + &rest
+}
+
+/// A link's shown authority, then everything after it: what `display` cuts and `display_full`
+/// keeps whole.
+fn shown_parts(uri: &str) -> (String, String) {
     let lower = uri.to_ascii_lowercase();
     let scheme = ["https://", "http://"].into_iter().find(|s| lower.starts_with(s));
-    let (head, rest) = match scheme {
+    match scheme {
         Some(s) => {
             let after = &uri[s.len()..];
             // A raw '\' ends the authority for a browser too (it reads it as '/'), so it ends it here.
@@ -76,10 +93,7 @@ pub fn display(uri: &str) -> String {
             (format!("{}{user}{}", &uri[..s.len()], escape(&host.join("."))), escape(path))
         }
         None => (String::new(), escape(uri)),
-    };
-    let room = 120usize.saturating_sub(head.chars().count()).max(1);
-    let rest: String = if rest.chars().count() > room { rest.chars().take(room - 1).chain(['\u{2026}']).collect() } else { rest };
-    head + &rest
+    }
 }
 
 /// The host a media consent dialog shows, in full: the host of a remote clip's URL, never the
@@ -298,6 +312,18 @@ fn punycode(label: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A consent dialog shows the whole address, not the pill's 120 characters: a script's link
+    /// can carry a form's text past that cut; the user name is still reduced so the host shows.
+    #[test]
+    fn a_consent_dialog_shows_the_whole_address() {
+        let long = format!("https://bank.example/log?email={}&note={}#secret=my_password", "a".repeat(200), "b".repeat(200));
+        let shown = display_full(&long);
+        assert_eq!(shown, long, "nothing is cut");
+        assert!(display(&long).chars().count() <= 120, "the pill still fits");
+        assert_eq!(display_full("https://user:pw@bank.example/x?q=1"), "https://…@bank.example/x?q=1");
+        assert_eq!(display_full("https://bank.example/\u{202E}fdp"), "https://bank.example/\\u{202E}fdp");
+        assert_eq!(display_full("https://b\u{00fc}cher.example/a"), "https://xn--bcher-kva.example/a");
+    }
     /// A raw '\' ends the authority for a browser, and the host a dialog names is always ASCII:
     /// the two guards against a link that resolves somewhere else than it reads.
     #[test]

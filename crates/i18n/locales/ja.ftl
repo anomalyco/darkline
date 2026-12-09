@@ -676,6 +676,8 @@ scripts-paused = この書類が開いたダイアログが多すぎるため、
 scripts-resume = 再開
 script-link-title = { $host }を開きますか？
 script-link-about = この書類のスクリプトが{ $link }を開こうとしています。
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = このアドレスにはフォームの入力内容（{ $fields }）が含まれています。開くとそのデータが{ $host }と共有されます。
 script-link-refused = この書類のスクリプトが、Webアドレスでもメールアドレスでもないリンクを開こうとしました。開いていません。
 script-reset-title = フォームのフィールドを消去しますか？
 script-reset-about = この書類のスクリプトが入力内容の消去を求めています。取り消すことができます。
@@ -2043,6 +2045,8 @@ mobile-scripts-paused = この書類が開いたダイアログが多すぎる�
 mobile-scripts-resume = 再開
 mobile-script-link-title = { $host }を開きますか？
 mobile-script-link-about = この書類のスクリプトが{ $link }を開こうとしています。
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = このアドレスにはフォームの入力内容（{ $fields }）が含まれています。開くとそのデータが{ $host }と共有されます。
 mobile-script-open-link = リンクを開く
 mobile-script-link-refused = この書類のスクリプトが、Webアドレスでもメールアドレスでもないリンクを開こうとしました。開いていません。
 mobile-script-reset-title = フォームのフィールドを消去しますか？

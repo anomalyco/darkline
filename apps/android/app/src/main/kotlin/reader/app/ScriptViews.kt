@@ -160,18 +160,27 @@ internal fun ScriptDialog(scripts: DocumentScripts, p: DocumentScripts.Prompt) {
 internal fun ScriptConfirm(a: DocumentScripts.Ask, onConfirm: () -> Unit, onCancel: () -> Unit) {
     val t = LocalTokens.current
     val (title, about, verb) = when (a) {
-        is DocumentScripts.Ask.Link -> Triple(
-            stringResource(R.string.script_link_title, a.host),
-            stringResource(R.string.script_link_about, if (a.uri.length > 300) a.uri.take(300) + "…" else a.uri),
-            stringResource(R.string.script_open_link),
-        )
+        // The whole address, never a cut one: the query or fragment is where a script puts what it took from the form.
+        is DocumentScripts.Ask.Link -> Triple(stringResource(R.string.script_link_title, a.host), stringResource(R.string.script_link_about, a.uri), stringResource(R.string.script_open_link))
         is DocumentScripts.Ask.Reset -> Triple(stringResource(R.string.script_reset_title), stringResource(R.string.script_reset_about), stringResource(R.string.script_reset))
     }
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = t.bgBase,
         title = { Text(title, color = t.text) },
-        text = { Text(about, color = t.textMuted) },
+        text = {
+            // A long address wraps and scrolls, so every character stays inspectable.
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                Text(about, color = t.textMuted)
+                if (a is DocumentScripts.Ask.Link && a.leakedFields.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.script_link_leak_warning, a.leakedFields.joinToString(", "), a.host),
+                        color = t.danger,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
+            }
+        },
         confirmButton = {
             TextButton(onClick = onConfirm, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(verb, color = if (a is DocumentScripts.Ask.Reset) t.danger else t.text)

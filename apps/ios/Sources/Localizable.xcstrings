@@ -50545,6 +50545,102 @@
         }
       }
     },
+    "mobile-script-link-leak-warning" : {
+      "comment" : "Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتضمّن هذا العنوان نصًا من النموذج (%1$@). فتحه سيشترك بتلك البيانات مع %2$@."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Adresse enthält Text aus Ihrem Formular (%1$@). Wenn Sie sie öffnen, werden diese Daten an %2$@ weitergegeben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This address includes text from your form (%1$@). Opening it will share that data with %2$@."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta dirección incluye texto de su formulario (%1$@). Abrirla compartirá esos datos con %2$@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette adresse contient du texte de votre formulaire (%1$@). L’ouvrir partagera ces données avec %2$@."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस पते में आपके फ़ॉर्म का टेक्स्ट शामिल है (%1$@)। इसे खोलने पर वह डेटा %2$@ के साथ साझा हो जाएगा।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alamat ini memuat teks dari formulir Anda (%1$@). Membukanya akan membagikan data itu dengan %2$@."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo indirizzo contiene testo del tuo modulo (%1$@). Aprirlo condividerà quei dati con %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアドレスにはフォームの入力内容（%1$@）が含まれています。開くとそのデータが%2$@と共有されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 주소에는 양식에 입력한 내용(%1$@)이 포함되어 있습니다. 열면 그 데이터가 %2$@와(과) 공유됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este endereço inclui texto do seu formulário (%1$@). Abri-lo compartilhará esses dados com %2$@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот адрес содержит текст из вашей формы (%1$@). Если открыть его, эти данные будут переданы %2$@."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu adres formunuzdaki metni içeriyor (%1$@). Açıldığında bu veriler %2$@ ile paylaşılır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此地址包含您表单中的文本（%1$@）。打开后会将此数据共享给 %2$@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此地址包含您表單中的文字（%1$@）。開啟後會將此資料分享給 %2$@。"
+          }
+        }
+      }
+    },
     "mobile-script-link-refused" : {
       "comment" : "Both apps, neutral pill: a script asked to open something that isn’t a web or email link.",
       "extractionState" : "manual",

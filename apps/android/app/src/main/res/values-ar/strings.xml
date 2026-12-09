@@ -728,6 +728,7 @@
     <string name="scripts_resume">استئناف</string>
     <string name="script_link_title">هل تريد فتح ⁨%1$s⁩؟</string>
     <string name="script_link_about">تريد النصوص البرمجية لهذا المستند فتح ⁨%1$s⁩.</string>
+    <string name="script_link_leak_warning">يتضمّن هذا العنوان نصًا من النموذج (⁨%1$s⁩). فتحه سيشترك بتلك البيانات مع ⁨%2$s⁩.</string>
     <string name="script_open_link">فتح الرابط</string>
     <string name="script_link_refused">حاولت النصوص البرمجية لهذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح.</string>
     <string name="script_reset_title">هل تريد مسح حقول النموذج؟</string>

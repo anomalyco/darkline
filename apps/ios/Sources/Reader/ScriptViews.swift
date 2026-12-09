@@ -253,7 +253,14 @@ struct ScriptsLayer: ViewModifier {
                 Button(Strings.cancel, role: .cancel) { scripts.ask = nil }
             } message: { a in
                 switch a {
-                case let .link(uri, _): Text(Strings.scriptLinkAbout(uri.count > 300 ? String(uri.prefix(300)) + "…" : uri))
+                case let .link(uri, host, leakedFields):
+                    // The whole address: its query or fragment is where a script puts what it took
+                    // from the form, and a cut one would hide it.
+                    if leakedFields.isEmpty {
+                        Text(Strings.scriptLinkAbout(uri))
+                    } else {
+                        Text(Strings.scriptLinkAbout(uri) + "\n\n" + Strings.scriptLinkLeakWarning(leakedFields.joined(separator: ", "), host))
+                    }
                 case .reset: Text(Strings.scriptResetAbout)
                 }
             }
@@ -261,7 +268,7 @@ struct ScriptsLayer: ViewModifier {
 
     private func scriptAskTitle(_ a: DocumentScripts.Ask?) -> String {
         switch a {
-        case let .link(_, host): Strings.scriptLinkTitle(host)
+        case let .link(_, host, _): Strings.scriptLinkTitle(host)
         case .reset: Strings.scriptResetTitle
         case nil: ""
         }

@@ -684,6 +684,7 @@
     <string name="scripts_resume">Возобновить</string>
     <string name="script_link_title">Открыть %1$s?</string>
     <string name="script_link_about">Скрипты этого документа хотят открыть %1$s.</string>
+    <string name="script_link_leak_warning">Этот адрес содержит текст из вашей формы (%1$s). Если открыть его, эти данные будут переданы %2$s.</string>
     <string name="script_open_link">Открыть ссылку</string>
     <string name="script_link_refused">Скрипты этого документа пытались открыть ссылку, которая не является веб-адресом или адресом эл. почты. Она не открыта.</string>
     <string name="script_reset_title">Очистить поля формы?</string>

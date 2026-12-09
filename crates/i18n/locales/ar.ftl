@@ -814,6 +814,8 @@ scripts-paused = فتح هذا المستند مربعات حوار كثيرة �
 scripts-resume = استئناف
 script-link-title = هل تريد فتح { $host }؟
 script-link-about = تريد النصوص البرمجية لهذا المستند فتح { $link }.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = يتضمّن هذا العنوان نصًا من النموذج ({ $fields }). فتحه سيشترك بتلك البيانات مع { $host }.
 script-link-refused = حاولت النصوص البرمجية لهذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح.
 script-reset-title = هل تريد مسح حقول النموذج؟
 script-reset-about = طلبت النصوص البرمجية لهذا المستند مسح ما تم ملؤه. يمكنك التراجع عن ذلك.
@@ -2318,6 +2320,8 @@ mobile-scripts-paused = فتح هذا المستند مربعات حوار كث�
 mobile-scripts-resume = استئناف
 mobile-script-link-title = هل تريد فتح { $host }؟
 mobile-script-link-about = تريد النصوص البرمجية لهذا المستند فتح { $link }.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = يتضمّن هذا العنوان نصًا من النموذج ({ $fields }). فتحه سيشترك بتلك البيانات مع { $host }.
 mobile-script-open-link = فتح الرابط
 mobile-script-link-refused = حاولت النصوص البرمجية لهذا المستند فتح رابط ليس عنوان ويب أو بريد إلكتروني. لم يُفتح.
 mobile-script-reset-title = هل تريد مسح حقول النموذج؟

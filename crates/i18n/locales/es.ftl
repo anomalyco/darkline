@@ -760,6 +760,8 @@ scripts-paused = Este documento abrió demasiados diálogos, así que sus script
 scripts-resume = Reanudar
 script-link-title = ¿Abrir { $host }?
 script-link-about = Los scripts de este documento quieren abrir { $link }.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = Esta dirección incluye texto de su formulario ({ $fields }). Abrirla compartirá esos datos con { $host }.
 script-link-refused = Los scripts de este documento intentaron abrir un enlace que no es una dirección web ni de correo. No se ha abierto.
 script-reset-title = ¿Borrar los campos del formulario?
 script-reset-about = Los scripts de este documento pidieron borrar lo que se ha rellenado. Puedes deshacerlo.
@@ -2183,6 +2185,8 @@ mobile-scripts-paused = Este documento abrió demasiados diálogos, así que sus
 mobile-scripts-resume = Reanudar
 mobile-script-link-title = ¿Abrir { $host }?
 mobile-script-link-about = Los scripts de este documento quieren abrir { $link }.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = Esta dirección incluye texto de su formulario ({ $fields }). Abrirla compartirá esos datos con { $host }.
 mobile-script-open-link = Abrir enlace
 mobile-script-link-refused = Los scripts de este documento intentaron abrir un enlace que no es una dirección web ni de correo. No se ha abierto.
 mobile-script-reset-title = ¿Borrar los campos del formulario?

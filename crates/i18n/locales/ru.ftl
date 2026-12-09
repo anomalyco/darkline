@@ -765,6 +765,8 @@ scripts-paused = Этот документ открыл слишком мног�
 scripts-resume = Возобновить
 script-link-title = Открыть { $host }?
 script-link-about = Скрипты этого документа хотят открыть { $link }.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = Этот адрес содержит текст из вашей формы ({ $fields }). Если открыть его, эти данные будут переданы { $host }.
 script-link-refused = Скрипты этого документа пытались открыть ссылку, которая не является веб-адресом или адресом эл. почты. Она не открыта.
 script-reset-title = Очистить поля формы?
 script-reset-about = Скрипты этого документа просят очистить заполненное. Это можно отменить.
@@ -2221,6 +2223,8 @@ mobile-scripts-paused = Этот документ открыл слишком м
 mobile-scripts-resume = Возобновить
 mobile-script-link-title = Открыть { $host }?
 mobile-script-link-about = Скрипты этого документа хотят открыть { $link }.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = Этот адрес содержит текст из вашей формы ({ $fields }). Если открыть его, эти данные будут переданы { $host }.
 mobile-script-open-link = Открыть ссылку
 mobile-script-link-refused = Скрипты этого документа пытались открыть ссылку, которая не является веб-адресом или адресом эл. почты. Она не открыта.
 mobile-script-reset-title = Очистить поля формы?

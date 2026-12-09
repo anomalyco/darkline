@@ -676,6 +676,8 @@ scripts-paused = 이 문서가 대화상자를 너무 많이 열어 스크립트
 scripts-resume = 다시 시작
 script-link-title = { $host }을(를) 여시겠습니까?
 script-link-about = 이 문서의 스크립트가 { $link }을(를) 열려고 합니다.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = 이 주소에는 양식에 입력한 내용({ $fields })이 포함되어 있습니다. 열면 그 데이터가 { $host }와(과) 공유됩니다.
 script-link-refused = 이 문서의 스크립트가 웹 주소나 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다.
 script-reset-title = 양식의 필드를 지우시겠습니까?
 script-reset-about = 이 문서의 스크립트가 입력한 내용을 지우려고 합니다. 실행 취소할 수 있습니다.
@@ -2043,6 +2045,8 @@ mobile-scripts-paused = 이 문서가 대화상자를 너무 많이 열어 스�
 mobile-scripts-resume = 다시 시작
 mobile-script-link-title = { $host }을(를) 여시겠습니까?
 mobile-script-link-about = 이 문서의 스크립트가 { $link }을(를) 열려고 합니다.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = 이 주소에는 양식에 입력한 내용({ $fields })이 포함되어 있습니다. 열면 그 데이터가 { $host }와(과) 공유됩니다.
 mobile-script-open-link = 링크 열기
 mobile-script-link-refused = 이 문서의 스크립트가 웹 주소나 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다.
 mobile-script-reset-title = 양식의 필드를 지우시겠습니까?

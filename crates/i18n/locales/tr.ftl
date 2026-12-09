@@ -722,6 +722,8 @@ scripts-paused = Bu belge çok fazla iletişim kutusu açtı, bu yüzden betikle
 scripts-resume = Sürdür
 script-link-title = { $host } açılsın mı?
 script-link-about = Bu belgenin betikleri { $link } adresini açmak istiyor.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = Bu adres formunuzdaki metni içeriyor ({ $fields }). Açıldığında bu veriler { $host } ile paylaşılır.
 script-link-refused = Bu belgenin betikleri web veya e-posta adresi olmayan bir bağlantıyı açmaya çalıştı. Bağlantı açılmadı.
 script-reset-title = Formun alanları temizlensin mi?
 script-reset-about = Bu belgenin betikleri doldurulanları temizlemek istiyor. Bunu geri alabilirsiniz.
@@ -2112,6 +2114,8 @@ mobile-scripts-paused = Bu belge çok fazla iletişim kutusu açtı, bu yüzden 
 mobile-scripts-resume = Sürdür
 mobile-script-link-title = { $host } açılsın mı?
 mobile-script-link-about = Bu belgenin betikleri { $link } adresini açmak istiyor.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = Bu adres formunuzdaki metni içeriyor ({ $fields }). Açıldığında bu veriler { $host } ile paylaşılır.
 mobile-script-open-link = Bağlantıyı Aç
 mobile-script-link-refused = Bu belgenin betikleri web veya e-posta adresi olmayan bir bağlantıyı açmaya çalıştı. Bağlantı açılmadı.
 mobile-script-reset-title = Formun alanları temizlensin mi?

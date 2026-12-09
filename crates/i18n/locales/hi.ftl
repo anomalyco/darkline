@@ -719,6 +719,8 @@ scripts-paused = इस दस्तावेज़ ने बहुत सा�
 scripts-resume = फिर से शुरू करें
 script-link-title = { $host } खोलें?
 script-link-about = इस दस्तावेज़ की स्क्रिप्ट { $link } खोलना चाहती हैं।
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = इस पते में आपके फ़ॉर्म का टेक्स्ट शामिल है ({ $fields })। इसे खोलने पर वह डेटा { $host } के साथ साझा हो जाएगा।
 script-link-refused = इस दस्तावेज़ की स्क्रिप्ट ने ऐसा लिंक खोलने की कोशिश की जो वेब या ईमेल पता नहीं है। उसे नहीं खोला गया।
 script-reset-title = फ़ॉर्म के फ़ील्ड खाली करें?
 script-reset-about = इस दस्तावेज़ की स्क्रिप्ट ने भरी गई जानकारी खाली करने को कहा है। आप इसे पूर्ववत कर सकते हैं।
@@ -2122,6 +2124,8 @@ mobile-scripts-paused = इस दस्तावेज़ ने बहुत �
 mobile-scripts-resume = फिर से शुरू करें
 mobile-script-link-title = { $host } खोलें?
 mobile-script-link-about = इस दस्तावेज़ की स्क्रिप्ट { $link } खोलना चाहती हैं।
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = इस पते में आपके फ़ॉर्म का टेक्स्ट शामिल है ({ $fields })। इसे खोलने पर वह डेटा { $host } के साथ साझा हो जाएगा।
 mobile-script-open-link = लिंक खोलें
 mobile-script-link-refused = इस दस्तावेज़ की स्क्रिप्ट ने ऐसा लिंक खोलने की कोशिश की जो वेब या ईमेल पता नहीं है। उसे नहीं खोला गया।
 mobile-script-reset-title = फ़ॉर्म के फ़ील्ड खाली करें?

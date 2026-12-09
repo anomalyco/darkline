@@ -1213,6 +1213,8 @@
     <string name="script_link_title">Open %1$s?</string>
     <!-- Both apps, under that title; $link is the link as it will open. -->
     <string name="script_link_about">This document’s scripts want to open %1$s.</string>
+    <!-- Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go. -->
+    <string name="script_link_leak_warning">This address includes text from your form (%1$s). Opening it will share that data with %2$s.</string>
     <!-- Both apps, that dialog’s button: opens the link. -->
     <string name="script_open_link">Open link</string>
     <!-- Both apps, neutral pill: a script asked to open something that isn’t a web or email link. -->

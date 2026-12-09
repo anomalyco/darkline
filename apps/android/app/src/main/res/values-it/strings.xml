@@ -662,6 +662,7 @@
     <string name="scripts_resume">Riprendi</string>
     <string name="script_link_title">Aprire %1$s?</string>
     <string name="script_link_about">Gli script di questo documento vogliono aprire %1$s.</string>
+    <string name="script_link_leak_warning">Questo indirizzo contiene testo del tuo modulo (%1$s). Aprirlo condividerà quei dati con %2$s.</string>
     <string name="script_open_link">Apri link</string>
     <string name="script_link_refused">Gli script di questo documento hanno provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto.</string>
     <string name="script_reset_title">Svuotare i campi del modulo?</string>

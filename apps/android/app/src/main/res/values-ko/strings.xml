@@ -618,6 +618,7 @@
     <string name="scripts_resume">다시 시작</string>
     <string name="script_link_title">%1$s을(를) 여시겠습니까?</string>
     <string name="script_link_about">이 문서의 스크립트가 %1$s을(를) 열려고 합니다.</string>
+    <string name="script_link_leak_warning">이 주소에는 양식에 입력한 내용(%1$s)이 포함되어 있습니다. 열면 그 데이터가 %2$s와(과) 공유됩니다.</string>
     <string name="script_open_link">링크 열기</string>
     <string name="script_link_refused">이 문서의 스크립트가 웹 주소나 이메일 주소가 아닌 링크를 열려고 했습니다. 열지 않았습니다.</string>
     <string name="script_reset_title">양식의 필드를 지우시겠습니까?</string>

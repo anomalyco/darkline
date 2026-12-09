@@ -676,6 +676,8 @@ scripts-paused = Dokumen ini membuka terlalu banyak dialog, jadi skripnya dijeda
 scripts-resume = Lanjutkan kembali
 script-link-title = Buka { $host }?
 script-link-about = Skrip dokumen ini ingin membuka { $link }.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = Alamat ini memuat teks dari formulir Anda ({ $fields }). Membukanya akan membagikan data itu dengan { $host }.
 script-link-refused = Skrip dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka.
 script-reset-title = Kosongkan kolom formulir?
 script-reset-about = Skrip dokumen ini meminta untuk mengosongkan isian. Anda dapat membatalkannya.
@@ -2034,6 +2036,8 @@ mobile-scripts-paused = Dokumen ini membuka terlalu banyak dialog, jadi skripnya
 mobile-scripts-resume = Lanjutkan kembali
 mobile-script-link-title = Buka { $host }?
 mobile-script-link-about = Skrip dokumen ini ingin membuka { $link }.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = Alamat ini memuat teks dari formulir Anda ({ $fields }). Membukanya akan membagikan data itu dengan { $host }.
 mobile-script-open-link = Buka tautan
 mobile-script-link-refused = Skrip dokumen ini mencoba membuka tautan yang bukan alamat web atau email. Tautan itu tidak dibuka.
 mobile-script-reset-title = Kosongkan kolom formulir?

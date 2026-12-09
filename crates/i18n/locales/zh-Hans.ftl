@@ -676,6 +676,8 @@ scripts-paused = 此文稿打开的对话框过多，因此其脚本已暂停。
 scripts-resume = 恢复
 script-link-title = 要打开 { $host } 吗？
 script-link-about = 此文稿的脚本想要打开 { $link }。
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = 此地址包含您表单中的文本（{ $fields }）。打开后会将此数据共享给 { $host }。
 script-link-refused = 此文稿的脚本试图打开一个既不是网址也不是电子邮件地址的链接。该链接未被打开。
 script-reset-title = 要清除表单的字段吗？
 script-reset-about = 此文稿的脚本请求清除已填写的内容。您可以撤销此操作。
@@ -2043,6 +2045,8 @@ mobile-scripts-paused = 此文稿打开的对话框过多，因此其脚本已�
 mobile-scripts-resume = 恢复
 mobile-script-link-title = 要打开 { $host } 吗？
 mobile-script-link-about = 此文稿的脚本想要打开 { $link }。
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = 此地址包含您表单中的文本（{ $fields }）。打开后会将此数据共享给 { $host }。
 mobile-script-open-link = 打开链接
 mobile-script-link-refused = 此文稿的脚本试图打开一个既不是网址也不是电子邮件地址的链接。该链接未被打开。
 mobile-script-reset-title = 要清除表单的字段吗？

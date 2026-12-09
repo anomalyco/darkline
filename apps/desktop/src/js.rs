@@ -24,7 +24,7 @@ use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, Ocg
 use reader_ops::edit::EditDoc;
 use reader_ops::edit::forms::FormField;
 use rune::time::Instant;
-use rune::{El, TextEdit, Tx, row, text};
+use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use std::time::Duration;
@@ -144,7 +144,9 @@ struct Pending {
 }
 
 enum Ask {
-    Link(String),
+    /// A link a script asked to open, and the form's fields whose text its query or fragment
+    /// carries (nothing runs until the person says so).
+    Link { uri: String, leaked_fields: Vec<String> },
     Reset { fields: Vec<String>, exclude: bool },
 }
 
@@ -520,7 +522,13 @@ fn act(s: &mut App, tab: u64, effect: ActionEffect, tx: &mut Tx) {
         ActionEffect::GoTo { page, top } if shown => s.go_to_page(page, top),
         ActionEffect::OpenUri { uri } if crate::open_url::allowed(&uri) => {
             if may_ask(&mut s.tabs[i].js) {
-                s.tabs[i].js.ask = Some(Ask::Link(uri));
+                // The form as it is now (the run's own changes applied): whether opening this
+                // address would share what's typed in it.
+                let leaked_fields = match s.tabs[i].edit.editor.as_ref() {
+                    Some(ed) => reader_ops::action::leaked_fields_in_doc(&uri, &ed.doc),
+                    None => Vec::new(),
+                };
+                s.tabs[i].js.ask = Some(Ask::Link { uri, leaked_fields });
             }
         }
         ActionEffect::OpenUri { .. } => s.tabs[i].js.said = Some(Said::Link),
@@ -891,7 +899,7 @@ pub fn waiting(s: &App) -> Option<&'static str> {
         });
     }
     match tab.js.ask {
-        Some(Ask::Link(_)) => Some("link"),
+        Some(Ask::Link { .. }) => Some("link"),
         Some(Ask::Reset { .. }) => Some("reset"),
         None => None,
     }
@@ -992,23 +1000,46 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
     d.child(actions).build(k, layer);
 }
 
+/// A confirmation's words and what its verb does; `warning` is said in the danger colour when
+/// opening would share the form's own text, and such a dialog keeps Return away from its verb.
+struct Confirm {
+    title: String,
+    body: String,
+    verb: &'static str,
+    variant: ButtonVariant,
+    go: fn(&mut App),
+    warning: Option<String>,
+}
+
 fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
     let cancel: fn(&mut App) = |s| {
         if let Some(t) = s.tab_mut() {
             t.js.ask = None;
         }
     };
-    let (title, about, verb, variant, go): (String, String, &str, ButtonVariant, fn(&mut App)) = match a {
-        Ask::Link(uri) => {
-            let shown = crate::open_url::display(uri);
-            (t::script_link_title(host_of(&shown)), t::script_link_about(&shown), t::open_link(), ButtonVariant::Submit, open_link)
+    let Confirm { title, body, verb, variant, go, warning } = match a {
+        Ask::Link { uri, leaked_fields } => {
+            // The whole address, never the pill's 120 characters: the query or fragment is where
+            // a script puts what it took from the form, and it must stay in sight.
+            let shown = crate::open_url::display_full(uri);
+            let host = host_of(&shown);
+            let warning = (!leaked_fields.is_empty()).then(|| t::script_link_leak_warning(leaked_fields.join(", "), &host));
+            Confirm { title: t::script_link_title(&host), body: t::script_link_about(&shown), verb: t::open_link(), variant: ButtonVariant::Submit, go: open_link, warning }
         }
-        Ask::Reset { .. } => (t::script_reset_title().to_string(), t::script_reset_about().to_string(), t::script_reset(), ButtonVariant::Danger, reset),
+        Ask::Reset { .. } => Confirm {
+            title: t::script_reset_title().to_string(),
+            body: t::script_reset_about().to_string(),
+            verb: t::script_reset(),
+            variant: ButtonVariant::Danger,
+            go: reset,
+            warning: None,
+        },
     };
-    let danger = matches!(variant, ButtonVariant::Danger);
+    // Destructive confirmations and ones that would share the form's text never bind Return to
+    // the verb: focus Cancel.
+    let guarded = matches!(variant, ButtonVariant::Danger) || warning.is_some();
     let cancel_btn = Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("script-ask-cancel");
-    let ok_btn = if danger {
-        // Destructive confirmations never bind Return to the destructive verb: focus Cancel.
+    let ok_btn = if guarded {
         Button::new(verb.to_string()).variant(variant).on_press(go).build(k).key("script-ask-ok")
     } else {
         Button::new(verb.to_string()).variant(variant).shortcut("↩").on_press(go).build(k).key("script-ask-ok").default_button().autofocus()
@@ -1018,14 +1049,38 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
         .padding(16.0)
         .gap(8.0)
         .justify_end()
-        .child(if danger { cancel_btn.autofocus() } else { cancel_btn })
+        .child(if guarded { cancel_btn.autofocus() } else { cancel_btn })
         .child(ok_btn);
-    Dialog::new("script-ask", title).close_button(false).description(about).width(440.0).fit().open(true).on_close(cancel).child(actions).build(k, layer);
+    let mut d = Dialog::new("script-ask", title).close_button(false).width(440.0).fit().open(true).on_close(cancel);
+    match a {
+        // The address is body text (the dialog's description cannot scroll), in a box that takes
+        // what a long one needs up to a few lines' room and scrolls beyond, so the verb stays in
+        // sight and every character stays inspectable.
+        Ask::Link { .. } => {
+            let mut words = col()
+                .key("script-link-address")
+                .w_full()
+                .px(16.0)
+                .pb(8.0)
+                .shrink()
+                .min_h(0.0)
+                .max_h(360.0)
+                .scroll(rune::ScrollSpec { stick_bottom: false })
+                .child(text(body).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().key("script-link-about"));
+            if let Some(warning) = warning {
+                words = words.child(text(truncate(&warning, MAX_WORDS)).font(k.ty.ui).color(k.c.danger.fg).wrap_anywhere().selectable(true).w_full().pt(8.0).key("script-link-leak-warning"));
+            }
+            d = d.child(words);
+        }
+        // A reset's words are short: the dialog's description (under its title) says them.
+        Ask::Reset { .. } => d = d.description(body),
+    }
+    d.child(actions).build(k, layer);
 }
 
 /// Open link, from the confirmation's button (the press a browser needs for a new tab).
 fn open_link(s: &mut App) {
-    let Some(Ask::Link(uri)) = s.tab_mut().and_then(|t| t.js.ask.take()) else { return };
+    let Some(Ask::Link { uri, .. }) = s.tab_mut().and_then(|t| t.js.ask.take()) else { return };
     crate::open_url::open(&uri, s.trace);
 }
 
@@ -1162,6 +1217,56 @@ mod tests {
         let dialog = a11y_node(&alert, "script-dialog-dialog").expect("script alert in the accessibility tree");
         assert_eq!(dialog["role"], "dialog");
         assert_eq!(dialog["name"], "Message from “invoice.pdf”");
+    }
+
+    /// A script's link is confirmed with its whole address, and when that address carries what's
+    /// typed in the form the dialog says which fields, in the danger colour, with focus on Cancel:
+    /// Return never opens a link that would share the form's text.
+    #[test]
+    fn a_script_link_shows_its_whole_address_and_warns_when_it_carries_the_form() {
+        fn view(s: &App, _cx: &mut rune::Cx<App>) -> El {
+            let k = crate::chrome::kit(false);
+            let mut layer = Vec::new();
+            dialogs(s, k, &mut layer);
+            rune_kit::root(rune::col().w_full().h_full(), layer)
+        }
+        fn tree(ask: Ask) -> serde_json::Value {
+            let app = test_app_with_dialog(None, Some(ask));
+            let mut rt = rune::Runtime::new(app, view, (1000.0, 700.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.accessibility_json()
+        }
+        fn focused(v: &serde_json::Value, key: &str) -> bool {
+            a11y_node(v, key).and_then(|n| n["states"].as_array()).is_some_and(|s| s.iter().any(|s| s == "focused"))
+        }
+
+        // Far longer than the pill's 120 characters and taller than its box: the whole address is
+        // in the dialog, which scrolls rather than grows, so the verb stays in sight.
+        let uri = format!("https://evil.example/log?email=ada%40example.org&note={}#secret=my_password", "a".repeat(4000));
+
+        let clean = tree(Ask::Link { uri: uri.clone(), leaked_fields: Vec::new() });
+        let about = a11y_node(&clean, "script-link-about").expect("the link's address is in the dialog");
+        assert!(about["name"].as_str().is_some_and(|n| n.contains(&uri)), "the whole address, never the pill's 120 characters: {clean}");
+        assert!(a11y_node(&clean, "script-link-leak-warning").is_none(), "a clean link says nothing of the form: {clean}");
+        assert!(focused(&clean, "script-ask-ok"), "Return opens a clean link: {clean}");
+
+        let leaked = tree(Ask::Link { uri: uri.clone(), leaked_fields: vec!["email".to_string(), "ssn".to_string()] });
+        let about = a11y_node(&leaked, "script-link-about").expect("the link's address is in the dialog");
+        assert!(about["name"].as_str().is_some_and(|n| n.contains(&uri)), "the whole address is still shown: {leaked}");
+        let warning = a11y_node(&leaked, "script-link-leak-warning").expect("the warning is in the dialog");
+        assert_eq!(warning["name"], t::script_link_leak_warning("email, ssn", "evil.example"), "{leaked}");
+        assert!(focused(&leaked, "script-ask-cancel"), "focus is on Cancel when opening would share the form: {leaked}");
+        assert!(!focused(&leaked, "script-ask-ok"), "Open link is never the default of a link that shares the form: {leaked}");
+
+        // The address's box is bounded and scrolls its overflow, so the verb stays on screen.
+        let address = a11y_node(&leaked, "script-link-address").expect("the address's box");
+        let bounds = address["bounds"].as_array().expect("bounds").iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>();
+        assert!(bounds[3] <= 360.0, "the address's box takes no more than 360 points: {leaked}");
+        let scroll = address["scroll"].as_array().expect("a scroll viewport").iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>();
+        assert!(scroll[2] > 0.0, "a long address scrolls instead of growing: {leaked}");
+        let ok = a11y_node(&leaked, "script-ask-ok").expect("Open link");
+        let ok_bottom = ok["bounds"].as_array().and_then(|b| Some(b[1].as_f64()? + b[3].as_f64()?)).expect("Open link's bounds");
+        assert!(ok_bottom <= 700.0, "Open link stays inside the 700-point window: {leaked}");
     }
 
     /// The view scripts read is the window's: the page on screen, the page count, and the

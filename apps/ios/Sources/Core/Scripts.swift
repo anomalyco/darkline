@@ -112,6 +112,9 @@ struct ScriptOutcome: Decodable, Sendable {
         /// The `open_uri` target's host the way the resolver sees it (punycode); nil from a core
         /// older than the field.
         let displayHost: String?
+        /// The form's fields whose text the `open_uri` target's query or fragment carries, which
+        /// opening it would share with its host (empty or absent when none).
+        let leakedFields: [String]?
         let url: String?
         let field: String?
         let message: String?
@@ -125,6 +128,7 @@ struct ScriptOutcome: Decodable, Sendable {
         enum CodingKeys: String, CodingKey {
             case kind, page, top, uri, url, field, message, fields, exclude, changes, preserve
             case displayHost = "display_host"
+            case leakedFields = "leaked_fields"
         }
     }
 

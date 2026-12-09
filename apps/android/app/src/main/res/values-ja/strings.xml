@@ -618,6 +618,7 @@
     <string name="scripts_resume">再開</string>
     <string name="script_link_title">%1$sを開きますか？</string>
     <string name="script_link_about">この書類のスクリプトが%1$sを開こうとしています。</string>
+    <string name="script_link_leak_warning">このアドレスにはフォームの入力内容（%1$s）が含まれています。開くとそのデータが%2$sと共有されます。</string>
     <string name="script_open_link">リンクを開く</string>
     <string name="script_link_refused">この書類のスクリプトが、Webアドレスでもメールアドレスでもないリンクを開こうとしました。開いていません。</string>
     <string name="script_reset_title">フォームのフィールドを消去しますか？</string>

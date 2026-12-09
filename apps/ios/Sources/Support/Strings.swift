@@ -1497,6 +1497,10 @@ enum Strings {
     static func scriptLinkAbout(_ link: String) -> String {
         String(format: NSLocalizedString("mobile-script-link-about", comment: ""), locale: locale, link)
     }
+    /// Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+    static func scriptLinkLeakWarning(_ fields: String, _ host: String) -> String {
+        String(format: NSLocalizedString("mobile-script-link-leak-warning", comment: ""), locale: locale, fields, host)
+    }
     /// Both apps, that dialog’s button: opens the link.
     static var scriptOpenLink: String { NSLocalizedString("mobile-script-open-link", comment: "") }
     /// Both apps, neutral pill: a script asked to open something that isn’t a web or email link.

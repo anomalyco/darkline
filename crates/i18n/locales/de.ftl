@@ -737,6 +737,8 @@ scripts-paused = Dieses Dokument hat zu viele Dialoge geöffnet, daher sind sein
 scripts-resume = Fortsetzen
 script-link-title = { $host } öffnen?
 script-link-about = Die Skripte dieses Dokuments möchten { $link } öffnen.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = Diese Adresse enthält Text aus Ihrem Formular ({ $fields }). Wenn Sie sie öffnen, werden diese Daten an { $host } weitergegeben.
 script-link-refused = Die Skripte dieses Dokuments wollten einen Link öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet.
 script-reset-title = Felder des Formulars leeren?
 script-reset-about = Die Skripte dieses Dokuments möchten alle Eingaben leeren. Du kannst das widerrufen.
@@ -2137,6 +2139,8 @@ mobile-scripts-paused = Dieses Dokument hat zu viele Dialoge geöffnet, daher si
 mobile-scripts-resume = Fortsetzen
 mobile-script-link-title = { $host } öffnen?
 mobile-script-link-about = Die Skripte dieses Dokuments möchten { $link } öffnen.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = Diese Adresse enthält Text aus Ihrem Formular ({ $fields }). Wenn Sie sie öffnen, werden diese Daten an { $host } weitergegeben.
 mobile-script-open-link = Link öffnen
 mobile-script-link-refused = Die Skripte dieses Dokuments wollten einen Link öffnen, der keine Web- oder E-Mail-Adresse ist. Er wurde nicht geöffnet.
 mobile-script-reset-title = Felder des Formulars leeren?

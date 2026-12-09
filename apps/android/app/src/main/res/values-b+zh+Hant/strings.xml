@@ -618,6 +618,7 @@
     <string name="scripts_resume">繼續執行</string>
     <string name="script_link_title">要打開 %1$s 嗎？</string>
     <string name="script_link_about">此文件的腳本想要打開 %1$s。</string>
+    <string name="script_link_leak_warning">此地址包含您表單中的文字（%1$s）。開啟後會將此資料分享給 %2$s。</string>
     <string name="script_open_link">打開連結</string>
     <string name="script_link_refused">此文件的腳本嘗試打開一個既不是網址也不是電子郵件地址的連結。該連結未被打開。</string>
     <string name="script_reset_title">要清除表單的欄位嗎？</string>

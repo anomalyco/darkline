@@ -640,6 +640,7 @@
     <string name="scripts_resume">फिर से शुरू करें</string>
     <string name="script_link_title">%1$s खोलें?</string>
     <string name="script_link_about">इस दस्तावेज़ की स्क्रिप्ट %1$s खोलना चाहती हैं।</string>
+    <string name="script_link_leak_warning">इस पते में आपके फ़ॉर्म का टेक्स्ट शामिल है (%1$s)। इसे खोलने पर वह डेटा %2$s के साथ साझा हो जाएगा।</string>
     <string name="script_open_link">लिंक खोलें</string>
     <string name="script_link_refused">इस दस्तावेज़ की स्क्रिप्ट ने ऐसा लिंक खोलने की कोशिश की जो वेब या ईमेल पता नहीं है। उसे नहीं खोला गया।</string>
     <string name="script_reset_title">फ़ॉर्म के फ़ील्ड खाली करें?</string>

@@ -60,8 +60,11 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
 
     /** A link to open or a reset to make, asked first. */
     sealed interface Ask {
-        /** `host` is the punycode name the dialog shows (the core's `display_host`), never the link's native-script form. */
-        data class Link(val uri: String, val host: String) : Ask
+        /**
+         * `host` is the punycode name the dialog shows (the core's `display_host`), never the link's native-script form.
+         * [leakedFields] are the form's fields whose text the address carries in its query or fragment, which opening it would share with [host].
+         */
+        data class Link(val uri: String, val host: String, val leakedFields: List<String>) : Ask
         data class Reset(val fields: List<String>, val exclude: Boolean) : Ask
     }
 
@@ -490,7 +493,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
                     val uri = e.optString("uri")
                     if (linkAllowed(uri)) {
                         // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
-                        if (mayAsk()) ask = Ask.Link(uri, dialogHost(e, uri))
+                        if (mayAsk()) ask = Ask.Link(uri, dialogHost(e, uri), leakedFields(e))
                     } else {
                         said = Said.Link
                     }
@@ -548,6 +551,12 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
          * The host a link's consent dialog names: the core's `display_host` (punycode, port kept), or the same
          * computed here for a core older than the field. Never the native-script form a homograph uses.
          */
+        /** The form's fields whose text the link's query or fragment carries (the core's `leaked_fields`), as names to show. */
+        fun leakedFields(e: JSONObject): List<String> {
+            val a = e.optJSONArray("leaked_fields") ?: return emptyList()
+            return List(a.length()) { a.optString(it) }.filter { it.isNotEmpty() }
+        }
+
         fun dialogHost(e: JSONObject, uri: String): String {
             val given = e.optString("display_host")
             return if (given.isEmpty() || given == "null") host(uri) else given

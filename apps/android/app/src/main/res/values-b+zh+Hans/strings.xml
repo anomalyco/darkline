@@ -618,6 +618,7 @@
     <string name="scripts_resume">恢复</string>
     <string name="script_link_title">要打开 %1$s 吗？</string>
     <string name="script_link_about">此文稿的脚本想要打开 %1$s。</string>
+    <string name="script_link_leak_warning">此地址包含您表单中的文本（%1$s）。打开后会将此数据共享给 %2$s。</string>
     <string name="script_open_link">打开链接</string>
     <string name="script_link_refused">此文稿的脚本试图打开一个既不是网址也不是电子邮件地址的链接。该链接未被打开。</string>
     <string name="script_reset_title">要清除表单的字段吗？</string>

@@ -3786,7 +3786,9 @@ uint32_t reader_js_state(const struct ReaderEdit *edit);
  * JSON, null for none), synchronously, and return `reader.js/1` JSON: `complete` (false: a prompt
  * waits), `pending` (each with `id`, and an alert's icon, title and message or a response's
  * question, default and password), `effects` (goto, open_uri, beep, print, reset_form,
- * submit_form, focus, set_ocg_state, field_error, log, launch), `converged`, `diagnostics`,
+ * submit_form, focus, set_ocg_state, field_error, log, launch; an `open_uri` also carries
+ * `display_host` and `leaked_fields`, the form's fields whose values its query or fragment
+ * holds), `converged`, `diagnostics`,
  * `dirty_pages`, `timers` (each armed timer's `id` and when it's due, `at` in epoch ms, earliest
  * first: fire it as a `timer` event), and for a keystroke or a commit `accepted`, `text`,
  * `sel_start`, `sel_end`. Kinds besides the page's, the document's and a field's own: `toggle` (a

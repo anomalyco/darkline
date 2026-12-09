@@ -662,6 +662,7 @@
     <string name="scripts_resume">Reprendre</string>
     <string name="script_link_title">Ouvrir %1$s ?</string>
     <string name="script_link_about">Les scripts de ce document veulent ouvrir %1$s.</string>
+    <string name="script_link_leak_warning">Cette adresse contient du texte de votre formulaire (%1$s). L’ouvrir partagera ces données avec %2$s.</string>
     <string name="script_open_link">Ouvrir le lien</string>
     <string name="script_link_refused">Les scripts de ce document ont tenté d’ouvrir un lien qui n’est ni une adresse web ni une adresse e-mail. Il n’a pas été ouvert.</string>
     <string name="script_reset_title">Effacer les champs du formulaire ?</string>

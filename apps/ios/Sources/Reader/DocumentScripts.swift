@@ -68,13 +68,14 @@ final class DocumentScripts {
     /// A link to open or a reset to make, asked first.
     enum Ask: Identifiable {
         /// `host` is the punycode name the dialog shows (the core's `display_host`), never the
-        /// link's native-script form.
-        case link(uri: String, host: String)
+        /// link's native-script form. `leakedFields` are the form's fields whose text the address
+        /// carries in its query or fragment, which opening it would share with `host`.
+        case link(uri: String, host: String, leakedFields: [String])
         case reset(fields: [String], exclude: Bool)
 
         var id: String {
             switch self {
-            case let .link(uri, _): "link " + uri
+            case let .link(uri, _, _): "link " + uri
             case let .reset(f, e): "reset \(e) " + f.joined(separator: ",")
             }
         }
@@ -337,7 +338,7 @@ final class DocumentScripts {
         guard let a = ask else { return }
         ask = nil
         switch a {
-        case let .link(uri, _): if LinkPolicy.allowed(uri), let url = URL(string: uri) { UIApplication.shared.open(url) }
+        case let .link(uri, _, _): if LinkPolicy.allowed(uri), let url = URL(string: uri) { UIApplication.shared.open(url) }
         case let .reset(fields, exclude): run(.reset(fields: fields, exclude: exclude))
         }
     }
@@ -483,7 +484,7 @@ final class DocumentScripts {
                 if LinkPolicy.allowed(uri) {
                     // The dialog must show the host the way the resolver sees it (punycode), never the native-script form a homograph uses.
                     let host = e.displayHost ?? Self.host(uri)
-                    if mayAsk() { ask = .link(uri: uri, host: host) }
+                    if mayAsk() { ask = .link(uri: uri, host: host, leakedFields: e.leakedFields ?? []) }
                 } else {
                     said = .link
                 }

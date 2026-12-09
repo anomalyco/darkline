@@ -760,6 +760,8 @@ scripts-paused = Questo documento ha aperto troppe finestre di dialogo, quindi i
 scripts-resume = Riprendi
 script-link-title = Aprire { $host }?
 script-link-about = Gli script di questo documento vogliono aprire { $link }.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = Questo indirizzo contiene testo del tuo modulo ({ $fields }). Aprirlo condividerà quei dati con { $host }.
 script-link-refused = Gli script di questo documento hanno provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto.
 script-reset-title = Svuotare i campi del modulo?
 script-reset-about = Gli script di questo documento chiedono di svuotare ciò che è stato compilato. Puoi annullare.
@@ -2185,6 +2187,8 @@ mobile-scripts-paused = Questo documento ha aperto troppe finestre di dialogo, q
 mobile-scripts-resume = Riprendi
 mobile-script-link-title = Aprire { $host }?
 mobile-script-link-about = Gli script di questo documento vogliono aprire { $link }.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = Questo indirizzo contiene testo del tuo modulo ({ $fields }). Aprirlo condividerà quei dati con { $host }.
 mobile-script-open-link = Apri link
 mobile-script-link-refused = Gli script di questo documento hanno provato ad aprire un link che non è un indirizzo web o email. Non è stato aperto.
 mobile-script-reset-title = Svuotare i campi del modulo?

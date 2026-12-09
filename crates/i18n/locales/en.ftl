@@ -1335,6 +1335,8 @@ scripts-resume = Resume
 script-link-title = Open { $host }?
 # Under that title; $link is the link as it will open.
 script-link-about = This document’s scripts want to open { $link }.
+# Under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+script-link-leak-warning = This address includes text from your form ({ $fields }). Opening it will share that data with { $host }.
 # Neutral pill: a script asked to open something that isn’t a web or email link.
 script-link-refused = This document’s scripts tried to open a link that isn’t a web or email address. It wasn’t opened.
 # Confirmation dialog’s title: a document’s script asked to reset the form.
@@ -3606,6 +3608,8 @@ mobile-scripts-resume = Resume
 mobile-script-link-title = Open { $host }?
 # Both apps, under that title; $link is the link as it will open.
 mobile-script-link-about = This document’s scripts want to open { $link }.
+# Both apps, under that title, when the address carries what's typed in the form; $fields names those fields, $host is where it would go.
+mobile-script-link-leak-warning = This address includes text from your form ({ $fields }). Opening it will share that data with { $host }.
 # Both apps, that dialog’s button: opens the link.
 mobile-script-open-link = Open link
 # Both apps, neutral pill: a script asked to open something that isn’t a web or email link.

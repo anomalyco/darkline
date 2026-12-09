@@ -6,7 +6,7 @@
 //! What may open and how a link is named is shared with the phones through `reader_core::url`
 //! (one allowlist and one punycode host for every app); this module adds the system's opener.
 
-pub use reader_core::url::{allowed, display, display_host};
+pub use reader_core::url::{allowed, display, display_full, display_host};
 
 fn dry() -> bool {
     std::env::args().any(|a| matches!(a.as_str(), "--script" | "--window-script" | "--snap"))
