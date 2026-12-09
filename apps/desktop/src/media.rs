@@ -513,9 +513,14 @@ pub fn toggle_mute(s: &mut App, tx: &mut Tx) {
 }
 
 /// Toggle per-tab mute for `tab_id` directly from whichever tab is active, without switching tabs.
+/// A tab without playable media has nothing to mute (an already muted one can still be cleared).
 pub fn toggle_tab_mute(s: &mut App, tab_id: u64) {
-    let Some(doc) = s.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.doc.as_ref()).map(Document::id) else { return };
-    s.media.host.toggle_doc_mute(doc);
+    let Some(doc) = s.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.doc.as_ref()) else { return };
+    let id = doc.id();
+    if !doc.has_media() && !s.media.host.is_doc_muted(id) {
+        return;
+    }
+    s.media.host.toggle_doc_mute(id);
     s.mark_dirty();
 }
 
@@ -532,7 +537,7 @@ pub fn tab_mark(s: &App, tab_id: u64, k: &Kit) -> Option<El> {
     }
     let doc = s.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.doc.as_ref())?;
     let audio = s.media.host.tab_audio_state(doc.id());
-    if audio == reader_core::media::TabAudio::None {
+    if audio == reader_core::media::TabAudio::None || !doc.has_media() {
         return None;
     }
     let muted = audio == reader_core::media::TabAudio::Muted;
@@ -1651,6 +1656,14 @@ mod tests {
         Document::from_bytes(bytes, None).expect("3d pdf")
     }
 
+    /// The accessibility node keyed `key`, as Rune's headless tree nests it.
+    fn a11y_node<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| a11y_node(c, key))
+    }
+
     /// Per-tab mute lives on the tab itself:
     /// - background tab keeps playing audio and shows its speaker icon;
     /// - clicking the icon on the background tab mutes ONLY that tab without switching active tab;
@@ -1714,6 +1727,14 @@ mod tests {
             assert!(rt.find("tab-mute-2").is_none(), "idle unmuted plain tab has no speaker icon");
             let (x, y) = rt.find("tab-mute-1").expect("background playing tab must show speaker icon");
 
+            // The speaker is a real button in the accessibility tree, under the tab, not pruned
+            // with the tab's leading avatar.
+            let tree = rt.accessibility_json();
+            let mark = a11y_node(&tree, "tab-mute-1").expect("speaker button must be in the accessibility tree");
+            assert_eq!(mark["role"], "button", "the speaker mark is a button");
+            assert_eq!(mark["name"].as_str(), Some(t::mute_tab()), "a playing tab's button names Mute tab");
+            assert!(a11y_node(&tree, "tab-mute-2").is_none(), "the plain tab has no speaker button");
+
             // Clicking tab 1's speaker icon from tab 2 mutes tab 1 without switching away from tab 2.
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
@@ -1724,6 +1745,16 @@ mod tests {
             assert!(!rt.state.media.host.is_doc_muted(plain.id()), "tab 2 must stay unmuted");
             assert_eq!(rt.state.media.host.tab_audio_state(sound_id), reader_core::media::TabAudio::Muted);
             assert!(rt.find("tab-mute-1").is_some(), "muted tab keeps its crossed-out speaker icon");
+            let tree = rt.accessibility_json();
+            let mark = a11y_node(&tree, "tab-mute-1").expect("muted speaker button stays in the accessibility tree");
+            assert_eq!(mark["name"].as_str(), Some(t::unmute_tab()), "a muted tab's button names Unmute tab");
+
+            // The overlay covers only its own 18 pt box: clicking the tab's title selects it.
+            let (tx0, ty0) = rt.find("t-1").expect("tab 1's slot");
+            rt.pointer_down(tx0, ty0);
+            rt.pointer_up(tx0, ty0);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.active, 0, "clicking the tab's title still selects the tab");
 
             // Muting survives an edit overlay swap on tab 1 and clears when tab 1 closes.
             let sound_edited = doc_with_sound_annot();
@@ -1732,6 +1763,29 @@ mod tests {
             assert!(rt.state.media.host.is_doc_muted(edited_id), "per-tab mute survives document edits");
             closed(&mut rt.state.media, edited_id);
             assert!(!rt.state.media.host.is_doc_muted(edited_id), "per-tab mute clears on close");
+        });
+    }
+
+    /// The tab's context menu offers Mute tab only when its document has playable audio/video:
+    /// a plain PDF (like one with only a 3D annotation) has nothing to mute, a sound PDF does.
+    #[test]
+    fn tab_menu_offers_mute_only_for_documents_with_media() {
+        crate::config::with_test("version = 1\n", || {
+            let mut app = crate::app::init();
+            let mut tab_plain = crate::tab::Tab::new(1, std::path::PathBuf::from("plain.pdf"));
+            tab_plain.doc = Some(doc_plain());
+            let mut tab_sound = crate::tab::Tab::new(2, std::path::PathBuf::from("sound.pdf"));
+            tab_sound.doc = Some(doc_with_sound_annot());
+            let mut tab_3d = crate::tab::Tab::new(3, std::path::PathBuf::from("only-3d.pdf"));
+            tab_3d.doc = Some(doc_with_3d_only());
+            app.tabs = vec![tab_plain, tab_sound, tab_3d];
+            app.active = 0;
+
+            assert!(!crate::chrome::tab_can_mute(&app, 1), "a plain PDF must not offer Mute tab");
+            assert!(crate::chrome::tab_can_mute(&app, 2), "a PDF with playable media offers Mute tab");
+            assert!(!crate::chrome::tab_can_mute(&app, 3), "a 3D-only PDF must not offer Mute tab");
+            app.tabs[1].doc = None;
+            assert!(!crate::chrome::tab_can_mute(&app, 2), "a document-less tab must not offer Mute tab");
         });
     }
 

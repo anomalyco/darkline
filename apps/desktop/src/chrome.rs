@@ -249,16 +249,24 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         };
         let tab_id = tab.id;
         let grouped = paired == Some(tab_id);
+        // The speaker button must stay out of `lead()`, which hides its avatar from the
+        // accessibility tree; it is painted over a transparent spacer in `decorate` instead.
+        let audio_mark = crate::media::tab_mark(s, tab_id, k);
         let item = TabItem::new(id.as_str(), tab.title.as_str());
         // Playing/muted audio icon on the tab (or an agent working in it), seen from any tab.
-        let item = match crate::media::tab_mark(s, tab_id, k).or_else(|| crate::agents::view::tab_mark(s, tab_id, k)) {
-            Some(mark) => item.avatar(mark),
-            None => item.icon(&ic::FILE_DOCUMENT),
+        let item = match (&audio_mark, crate::agents::view::tab_mark(s, tab_id, k)) {
+            (Some(_), _) => item.avatar(el().size(k.text_size(16.0), k.text_size(16.0))),
+            (None, Some(mark)) => item.avatar(mark),
+            (None, None) => item.icon(&ic::FILE_DOCUMENT),
         };
         item
             .status(status)
-            .decorate(move |e: El, _: TabDensity| {
+            .decorate(move |e: El, density: TabDensity| {
                 let e = e.on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| tab_menu(s, tab_id, p, tx));
+                let e = match audio_mark {
+                    Some(mark) => e.child(tab_audio_button(mark, density, k)),
+                    None => e,
+                };
                 if grouped { e.fill(hover) } else { e }
             })
     });
@@ -314,6 +322,21 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
     bar.tabs(strip).build(k).role("navigation").label(t::tabs())
 }
 
+/// The tab's speaker button over the 16 pt spacer `lead()` reserves in its leading slot: the
+/// mark is 18 pt, centred on that box (6 pt in from the pill's edge, 5 pt left), so the layout
+/// and the title's room are unchanged while the control stays in the accessibility tree.
+fn tab_audio_button(mark: El, density: TabDensity, k: &Kit) -> El {
+    match density {
+        // The avatar is centred in the whole pill, so the mark is too.
+        TabDensity::IconOnly => row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(mark),
+        // Horizontal pill: 6 pt padding + a 16 pt box, so an 18 pt mark centres at 5 pt.
+        TabDensity::Compact | TabDensity::Full => {
+            let top = (k.text_size(28.0) - 18.0) / 2.0;
+            row().pin(Some(5.0), Some(top), None, None).child(mark)
+        }
+    }
+}
+
 /// The titlebar's ≡, the main menu: the app's, with or without a document (the toolbar's ⋯ is the
 /// document's). It carries the update's one dot.
 fn menu_button(s: &App, k: &Kit) -> El {
@@ -345,6 +368,11 @@ pub fn open_recent(s: &mut App, tx: &mut Tx) {
     crate::own_menu::show_sub(s, "open-recent");
 }
 
+/// Whether tab `id`'s menu offers Mute tab: its document has playable audio or video.
+pub(crate) fn tab_can_mute(s: &App, id: u64) -> bool {
+    crate::media::enabled() && s.tabs.iter().find(|t| t.id == id).and_then(|t| t.doc.as_ref()).is_some_and(|d| d.has_media())
+}
+
 fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     use crate::own_menu::{Item, Rows};
     let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return };
@@ -353,7 +381,7 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     // What the tab can do: closing others or those to its right only when there are some, the
     // split and comparing only against another tab while one with a document is active.
     let other = i != s.active && s.tab().is_some_and(|t| t.doc.is_some());
-    let can_mute = crate::media::enabled() && s.tabs[i].doc.is_some();
+    let can_mute = tab_can_mute(s, id);
     let muted = crate::media::tab_muted(s, id);
     let rows = Rows::new()
         .item(Item::new("close", t::close_tab()).icon(&ic::CLOSE).shortcut_of("close-tab"))
