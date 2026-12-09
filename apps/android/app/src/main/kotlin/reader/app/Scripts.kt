@@ -16,6 +16,7 @@ import reader.engine.Change
 import reader.engine.Document
 import reader.engine.Edit
 import reader.engine.Field
+import reader.engine.SubmitConfirmation
 import reader.engine.SubmitTarget
 
 /**
@@ -79,6 +80,11 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
             override val id = nextAskId()
         }
 
+        /** A form submit a person clicked, serialized and ready to confirm. */
+        data class Submit(val prepared: SubmitConfirmation) : Ask() {
+            override val id = nextAskId()
+        }
+
         private companion object {
             /** Every request's own name, from one counter: a new instance never shares one. */
             val ids = AtomicLong()
@@ -90,8 +96,6 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
     /** A request that was refused, said in a pill until it's closed. */
     sealed interface Said {
         data object Link : Said
-        /** A valid public https submit the person clicked: refused until sending exists. */
-        data class Submit(val host: String) : Said
         /** A submit no click asked for, with the host to name. */
         data class SubmitAuto(val host: String) : Said
         /** A plain http submit, with the host to name. */
@@ -100,8 +104,22 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         data class SubmitPrivate(val host: String) : Said
         /** A submit to anything but http(s), or a malformed address. */
         data object SubmitScheme : Said
+        /** A submit in flight, with the host to name. */
+        data class SubmitSending(val host: String) : Said
+        /** The server accepted the form. */
+        data class SubmitSent(val host: String, val status: Int) : Said
+        /** The server answered with an error status. */
+        data class SubmitFailed(val host: String, val status: Int) : Said
+        /** No connection was made. */
+        data class SubmitNetwork(val host: String) : Said
+        /** The destination resolves to a local or private address. */
+        data class SubmitPrivateFailed(val host: String) : Said
         data object Launch : Said
     }
+
+    /** A failed send says its words in the danger colour; a refusal and a receipt stay neutral. */
+    val pillFailed: Boolean
+        get() = said is Said.SubmitFailed || said is Said.SubmitNetwork || said is Said.SubmitPrivateFailed
 
     /** A value a field's scripts refused: the field's name and what's said under it. */
     class FieldError(val field: String, val words: String)
@@ -367,6 +385,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         when (a) {
             is Ask.Link -> if (linkAllowed(a.uri)) open(a.uri)
             is Ask.Reset -> run(event("reset").put("fields", JSONArray(a.fields)).put("exclude", a.exclude))
+            is Ask.Submit -> Unit
         }
         fireHeld()
     }
@@ -533,14 +552,64 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
      * The requests a script made, as the reader's own. Nothing a document asks for happens silently: a link and a reset
      * are asked first, a print opens the print dialog, and what's refused is said.
      */
-    /** Say why a submit wasn't sent: its own refusal first, then whether this was the document's automatic try or a person's click. */
-    fun refuseSubmit(target: SubmitTarget, userInitiated: Boolean) {
-        said = when (target.refusal) {
-            "http" -> Said.SubmitHttp(target.host)
-            "private" -> Said.SubmitPrivate(target.host)
-            "scheme" -> Said.SubmitScheme
-            else -> if (userInitiated) Said.Submit(target.host) else Said.SubmitAuto(target.host)
+    /**
+     * A submit a person clicked (a script's submitForm, a non-script SubmitForm link or button): refused quietly if the
+     * destination may never be sent to, else serialized off the main thread and confirmed with the whole destination
+     * and every field. A script no click asked for is refused the same quiet way.
+     */
+    fun requestSubmit(target: SubmitTarget, userInitiated: Boolean) {
+        val (fields, flags) = target.fields to target.flags
+        model.onSession({ e -> e.submitPrepare(target.url, fields, flags, userInitiated) }) { json ->
+            if (json == null) said = Said.SubmitScheme else handlePrepared(json, flags)
         }
+    }
+
+    private fun handlePrepared(json: JSONObject, flags: Int) {
+        if (json.optString("decision") == "refused") {
+            val host = json.optString("host")
+            said = when (json.optString("reason")) {
+                "http" -> Said.SubmitHttp(host)
+                "private" -> Said.SubmitPrivate(host)
+                "auto" -> Said.SubmitAuto(host)
+                else -> Said.SubmitScheme
+            }
+            return
+        }
+        val array = json.optJSONArray("fields")
+        val fields = List(array?.length() ?: 0) { i ->
+            val f = array!!.optJSONObject(i)
+            SubmitConfirmation.Field(f.optString("name"), f.optString("value"))
+        }
+        val prepared = SubmitConfirmation(
+            url = json.optString("url"),
+            displayUrl = json.optString("display_url"),
+            host = json.optString("host"),
+            format = json.optString("format"),
+            wholeDocument = json.optBoolean("whole_document"),
+            fields = fields,
+            flags = flags,
+        )
+        if (mayAsk()) asks.add(Ask.Submit(prepared))
+    }
+
+    /** Send form: serialized already; the network runs on the session's thread and the outcome replaces the sending pill. */
+    fun send(a: Ask) {
+        if (!asks.answer(a)) return
+        val prepared = (a as? Ask.Submit)?.prepared ?: return
+        said = Said.SubmitSending(prepared.host)
+        val fields = prepared.fields.map { it.name }
+        model.onSession({ e -> e.submitSend(prepared.url, fields, prepared.flags) }) { json ->
+            val host = json?.optString("host")?.takeIf { it.isNotEmpty() } ?: prepared.host
+            val status = json?.optInt("status") ?: 0
+            said = when (json?.optString("outcome")) {
+                "sent" -> Said.SubmitSent(host, status)
+                "http_error" -> Said.SubmitFailed(host, status)
+                "unencrypted" -> Said.SubmitHttp(host)
+                "private" -> Said.SubmitPrivateFailed(host)
+                else -> Said.SubmitNetwork(host)
+            }
+        }
+        fireHeld()
     }
 
     private fun act(effects: JSONArray?, userInitiated: Boolean) {
@@ -568,7 +637,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
                 }
                 "submit_form" -> {
                     val fields = e.optJSONArray("fields")
-                    refuseSubmit(
+                    requestSubmit(
                         SubmitTarget(
                             url = e.optString("url"),
                             fields = List(fields?.length() ?: 0) { fields!!.optString(it) },

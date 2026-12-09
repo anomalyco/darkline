@@ -128,7 +128,7 @@ js-sys = "0.3"
 rune = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee", default-features = false, features = ["web-video"] }
 # The document's own bytes as one Blob the element streams from (media/web_source.rs), and the
 # object URL that owns them until a frame after the clip leaves the tree. The version wgpu uses.
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "Response"] }
 
 # Windows system calls, the version Rune uses: local time for the "Saved 14:32" receipt
 # (src/recovery.rs), whether a process runs (src/print), and agents' same-user checks and pipe

@@ -3,6 +3,8 @@ package reader.engine
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import org.json.JSONArray
+import org.json.JSONObject
 import reader.ffi.Native
 
 /** A session's state after a change (ReaderEditState). */
@@ -498,6 +500,18 @@ class Edit private constructor(private var handle: Long) : Closeable {
 
     /** The print job of the document as edited, with no form, actions or scripts left, written to [path]: READER_STATUS_*. */
     fun printCopy(path: String): Int = Native.editPrintCopy(handle, path)
+
+    /**
+     * A form submit prepared for its confirmation (reader.edit_submit/1): a refused decision with its reason, or the
+     * whole destination, format and fields. Reads the document only: no undo step, journal write or dirty change.
+     * Call it off the main thread.
+     */
+    fun submitPrepare(url: String, fields: List<String>, flags: Int, userInitiated: Boolean): JSONObject? =
+        Native.submitPrepare(handle, url, JSONArray(fields).toString(), flags, userInitiated)?.let { runCatching { JSONObject(String(it, Charsets.UTF_8)) }.getOrNull() }
+
+    /** Prepares and sends a form submit, re-checking the destination and every redirect in the core; the body is ignored. Call it off the main thread. */
+    fun submitSend(url: String, fields: List<String>, flags: Int): JSONObject? =
+        Native.submitSend(handle, url, JSONArray(fields).toString(), flags)?.let { runCatching { JSONObject(String(it, Charsets.UTF_8)) }.getOrNull() }
 
     /** How many digital signatures the document has (0: not signed); a reduced copy is a rewrite, so it has none. */
     fun signatures(): Int = Native.editSignatures(handle)

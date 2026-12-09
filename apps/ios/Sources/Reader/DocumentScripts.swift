@@ -67,6 +67,24 @@ final class DocumentScripts {
         var response: Bool { question.kind == "response" }
     }
 
+    /// A form submit a person clicked, serialized and ready to confirm.
+    struct SubmitConfirmation: Sendable, Equatable {
+        struct Field: Sendable, Equatable {
+            let name: String
+            let value: String
+        }
+
+        let url: String
+        let displayURL: String
+        let host: String
+        /// "html", "fdf", "xfdf" or "pdf".
+        let format: String
+        let wholeDocument: Bool
+        let fields: [Field]
+        /// The action's Table 237 flags: send re-prepares with the same set.
+        let flags: UInt32
+    }
+
     /// A link to open or a reset to make, asked first. `id` names the request the alert showed: an
     /// answer that arrives after another request replaced it is ignored.
     struct Ask: Identifiable {
@@ -76,6 +94,7 @@ final class DocumentScripts {
             /// carries in its query or fragment, which opening it would share with `host`.
             case link(uri: String, host: String, leakedFields: [String])
             case reset(fields: [String], exclude: Bool)
+            case submit(SubmitConfirmation)
         }
 
         let id = UUID()
@@ -85,8 +104,6 @@ final class DocumentScripts {
     /// A request that was refused, said in a pill until it's closed.
     enum Said: Equatable {
         case link
-        /// A valid public https submit the person clicked: refused until sending exists.
-        case submit(String)
         /// A submit no click asked for, with the host to name.
         case submitAuto(String)
         /// A plain http submit, with the host to name.
@@ -95,6 +112,16 @@ final class DocumentScripts {
         case submitPrivate(String)
         /// A submit to anything but http(s), or a malformed address.
         case submitScheme
+        /// A submit in flight, with the host to name.
+        case submitSending(String)
+        /// The server accepted the form.
+        case submitSent(String, UInt16)
+        /// The server answered with an error status.
+        case submitFailed(String, UInt16)
+        /// No connection was made.
+        case submitNetwork(String)
+        /// The destination resolves to a local or private address.
+        case submitPrivateFailed(String)
         case launch
     }
 
@@ -169,13 +196,25 @@ final class DocumentScripts {
         if paused { return Strings.scriptsPaused }
         switch said {
         case .link: return Strings.scriptLinkRefused
-        case let .submit(host): return Strings.scriptSubmitRefused(host, About.name)
         case let .submitAuto(host): return Strings.actionSubmitAutoRefused(host)
         case let .submitHttp(host): return Strings.actionSubmitHttpRefused(host)
         case let .submitPrivate(host): return Strings.actionSubmitPrivateRefused(host)
         case .submitScheme: return Strings.actionSubmitSchemeRefused
+        case let .submitSending(host): return Strings.submitSending(host)
+        case let .submitSent(host, status): return Strings.submitSent(host, Int(status))
+        case let .submitFailed(host, status): return Strings.submitHttpError(host, Int(status))
+        case let .submitNetwork(host): return Strings.submitNetworkError(host)
+        case let .submitPrivateFailed(host): return Strings.submitPrivateError(host)
         case .launch: return Strings.scriptLaunchRefused
         case nil: return nil
+        }
+    }
+
+    /// A send that failed says its words in the danger colour; a refusal and a receipt stay neutral.
+    var pillFailed: Bool {
+        switch said {
+        case .submitFailed, .submitNetwork, .submitPrivateFailed: true
+        default: false
         }
     }
 
@@ -366,6 +405,7 @@ final class DocumentScripts {
         switch target.kind {
         case let .link(uri, _, _): if LinkPolicy.allowed(uri), let url = URL(string: uri) { UIApplication.shared.open(url) }
         case let .reset(fields, exclude): run(.reset(fields: fields, exclude: exclude))
+        case .submit: break
         }
     }
 
@@ -526,15 +566,80 @@ final class DocumentScripts {
     /// The requests a script made, as the reader's own. Nothing a document asks for happens
     /// silently: a link and a reset are asked first, a print opens the print panel, and what's
     /// refused is said.
-    /// Say why a submit wasn't sent: its own refusal first, then whether this was the document's
-    /// automatic try or a person's click (a public https click waits for sending, with the
-    /// existing submit words).
-    func refuseSubmit(_ action: SubmitAction, userInitiated: Bool) {
-        switch action.refusal {
-        case .some(.http): said = .submitHttp(action.host)
-        case .some(.privateAddress): said = .submitPrivate(action.host)
-        case .some(.scheme): said = .submitScheme
-        case nil: said = userInitiated ? .submit(action.host) : .submitAuto(action.host)
+    /// A submit a person clicked (a script's submitForm, a non-script SubmitForm link or
+    /// button): refused quietly if the destination may never be sent to, else serialized off the
+    /// main thread and confirmed with the whole destination and every field. A script no click
+    /// asked for is refused the same quiet way.
+    func requestSubmit(_ action: SubmitAction, userInitiated: Bool) {
+        guard let editing = session?.editing else { return }
+        let (url, fields, flags) = (action.url, action.fields, action.flags)
+        editing.run { e in try e.submitPrepare(url: url, fields: fields, flags: flags, userInitiated: userInitiated) } done: { [weak self] result in
+            switch result {
+            case let .success(data): self?.handlePrepared(data, flags: flags)
+            case .failure: self?.said = .submitScheme
+            }
+        }
+    }
+
+    private func handlePrepared(_ data: Data, flags: UInt32) {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let decision = json["decision"] as? String else {
+            said = .submitScheme
+            return
+        }
+        if decision == "refused" {
+            let host = json["host"] as? String ?? ""
+            switch json["reason"] as? String {
+            case "http": said = .submitHttp(host)
+            case "private": said = .submitPrivate(host)
+            case "auto": said = .submitAuto(host)
+            default: said = .submitScheme
+            }
+            return
+        }
+        let raw = json["fields"] as? [[String: Any]] ?? []
+        let fields = raw.map { SubmitConfirmation.Field(name: $0["name"] as? String ?? "", value: $0["value"] as? String ?? "") }
+        let confirmation = SubmitConfirmation(
+            url: json["url"] as? String ?? "",
+            displayURL: json["display_url"] as? String ?? "",
+            host: json["host"] as? String ?? "",
+            format: json["format"] as? String ?? "html",
+            wholeDocument: json["whole_document"] as? Bool ?? false,
+            fields: fields,
+            flags: flags
+        )
+        if mayAsk() { enqueueAsk(Ask(kind: .submit(confirmation))) }
+    }
+
+    /// Send form: the request is serialized already; the network runs off the main thread and the
+    /// outcome replaces the sending pill. The response body is never read.
+    func send(_ target: Ask) {
+        guard ask?.id == target.id, case let .submit(c) = target.kind else { return }
+        advanceAsk()
+        guard let editing = session?.editing else { return }
+        said = .submitSending(c.host)
+        editing.run { e in try e.submitSend(url: c.url, fields: c.fields.map(\.name), flags: c.flags) } done: { [weak self] result in
+            switch result {
+            case let .success(data): self?.handleOutcome(data, host: c.host)
+            case .failure: self?.said = .submitNetwork(c.host)
+            }
+        }
+    }
+
+    private func handleOutcome(_ data: Data, host: String) {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let outcome = json["outcome"] as? String else {
+            said = .submitNetwork(host)
+            return
+        }
+        let status = UInt16(json["status"] as? Int ?? 0)
+        let name = json["host"] as? String ?? host
+        switch outcome {
+        case "sent": said = .submitSent(name, status)
+        case "http_error": said = .submitFailed(name, status)
+        case "unencrypted": said = .submitHttp(name)
+        case "private": said = .submitPrivateFailed(name)
+        default: said = .submitNetwork(name)
         }
     }
 
@@ -567,7 +672,7 @@ final class DocumentScripts {
                     flags: e.flags ?? 0,
                     host: e.displayHost ?? Self.host(e.url ?? ""),
                     refusal: SubmitRefusal(wire: e.refused))
-                refuseSubmit(action, userInitiated: userInitiated)
+                requestSubmit(action, userInitiated: userInitiated)
             case "launch":
                 said = .launch
             case "focus":

@@ -422,9 +422,10 @@ fn follow_target(s: &mut App, tx: &mut Tx, page: usize, target: &LinkTarget) -> 
             }
             true
         }
-        // A form submit from a link or a non-script button: classified, never sent here.
-        LinkTarget::SubmitForm { url, .. } => {
-            crate::js::refuse_submit(s, url, true);
+        // A form submit from a link or a non-script button: a person's click, classified and
+        // confirmed with the whole destination and every field before anything is sent.
+        LinkTarget::SubmitForm { url, fields, flags } => {
+            crate::js::follow_submit(s, url, fields, *flags, true);
             true
         }
         // A Launch action: a file or app this viewer never opens.

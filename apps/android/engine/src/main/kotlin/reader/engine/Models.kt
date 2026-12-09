@@ -70,6 +70,21 @@ data class SubmitTarget(
     val refusal: String?,
 )
 
+/** A form submit serialized for its confirmation: the whole destination, the format and every field it sends. */
+@Immutable
+data class SubmitConfirmation(
+    val url: String,
+    val displayUrl: String,
+    val host: String,
+    /** html, fdf, xfdf or pdf. */
+    val format: String,
+    val wholeDocument: Boolean,
+    val fields: List<Field>,
+    val flags: Int,
+) {
+    @Immutable data class Field(val name: String, val value: String)
+}
+
 /** A page and a place on it (page points from the top-left); [top] is NaN when it names none. */
 @Immutable
 data class PagePlace(val page: Int, val top: Float) {

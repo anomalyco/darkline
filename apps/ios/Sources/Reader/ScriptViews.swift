@@ -75,6 +75,7 @@ struct ScriptsPill: View {
             Text(words)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(scripts.pillFailed ? Color(.danger) : .primary)
                 .padding(.leading, 14)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,6 +240,89 @@ struct ScriptDialog: View {
     }
 }
 
+/// A form submit confirmed before anything leaves the app: the whole destination (never cut) in a
+/// box that scrolls, every field it would send or the whole document, Cancel and Send form. No
+/// always-allow, and Send form is never the default.
+struct ScriptSubmitDialog: View {
+    let scripts: DocumentScripts
+    let ask: DocumentScripts.Ask
+    let confirmation: DocumentScripts.SubmitConfirmation
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.32).ignoresSafeArea().accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 14) {
+                Text(Strings.submitTitle(confirmation.host)).font(.headline).accessibilityAddTraits(.isHeader)
+                ScrollView {
+                    Text(Strings.submitAbout(confirmation.displayURL))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("submit-about")
+                }
+                .frame(maxHeight: 120)
+                if confirmation.wholeDocument {
+                    Text(Strings.submitWholeHeading).font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("submit-whole-heading")
+                    Text(Strings.submitWholePdf).accessibilityIdentifier("submit-whole-pdf")
+                } else {
+                    Text(Strings.submitFieldsHeading(formatLabel)).font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("submit-fields-heading")
+                    if confirmation.fields.isEmpty {
+                        Text(Strings.submitFieldsEmpty).foregroundStyle(.secondary).accessibilityIdentifier("submit-fields-empty")
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(confirmation.fields.enumerated()), id: \.offset) { i, f in
+                                    Text("\(f.name): \(f.value)")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .accessibilityIdentifier("submit-field-\(i)")
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 240)
+                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        buttons(stacked: false)
+                    }
+                    VStack(spacing: 8) { buttons(stacked: true) }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 480)
+            .background(Color(.bgBase), in: .rect(cornerRadius: 24))
+            .padding(24)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityIdentifier("script-submit")
+        }
+    }
+
+    private var formatLabel: String {
+        switch confirmation.format {
+        case "pdf": return Strings.submitWholePdf
+        case "fdf": return Strings.submitFormatFdf
+        case "xfdf": return Strings.submitFormatXfdf
+        default: return Strings.submitFormatHtml
+        }
+    }
+
+    @ViewBuilder private func buttons(stacked: Bool) -> some View {
+        Button { scripts.cancelAsk(ask) } label: {
+            Text(Strings.cancel).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30)
+        }
+        .buttonStyle(.glass)
+        .accessibilityIdentifier("script-ask-cancel")
+        Button { scripts.send(ask) } label: {
+            Text(Strings.submitSend).frame(maxWidth: stacked ? .infinity : nil, minHeight: 30).onPrimaryInk()
+        }
+        .buttonStyle(.glassProminent)
+        .primaryTint()
+        .accessibilityIdentifier("submit-send")
+    }
+}
+
 /// Over the reader: a script's dialog, and a link or a reset it asked for, confirmed first (the real
 /// question with the thing's name, Cancel, and the verb; no × beside Cancel).
 struct ScriptsLayer: ViewModifier {
@@ -247,13 +331,19 @@ struct ScriptsLayer: ViewModifier {
     func body(content: Content) -> some View {
         // The alert's own dismissal changes nothing: its buttons answer, and a request answered or
         // cancelled is the one that moves the queue on (never one the system took away late).
-        let shown = Binding(get: { scripts.ask != nil }, set: { _ in })
+        let shown = Binding(get: { askingLinkOrReset }, set: { _ in })
         return content
             .overlay { if let p = scripts.prompt { ScriptDialog(scripts: scripts, prompt: p).id(p.id) } }
+            .overlay {
+                if let ask = scripts.ask, case let .submit(c) = ask.kind {
+                    ScriptSubmitDialog(scripts: scripts, ask: ask, confirmation: c).id(ask.id)
+                }
+            }
             .alert(scriptAskTitle(scripts.ask), isPresented: shown, presenting: scripts.ask) { a in
                 switch a.kind {
                 case .link: Button(Strings.scriptOpenLink) { scripts.confirm(a) }
                 case .reset: Button(Strings.scriptReset, role: .destructive) { scripts.confirm(a) }
+                case .submit: EmptyView()
                 }
                 Button(Strings.cancel, role: .cancel) { scripts.cancelAsk(a) }
             } message: { a in
@@ -267,14 +357,24 @@ struct ScriptsLayer: ViewModifier {
                         Text(Strings.scriptLinkAbout(uri) + "\n\n" + Strings.scriptLinkLeakWarning(leakedFields.joined(separator: ", "), host))
                     }
                 case .reset: Text(Strings.scriptResetAbout)
+                case let .submit(c): Text(Strings.submitAbout(c.displayURL))
                 }
             }
+    }
+
+    private var askingLinkOrReset: Bool {
+        guard let ask = scripts.ask else { return false }
+        switch ask.kind {
+        case .link, .reset: return true
+        case .submit: return false
+        }
     }
 
     private func scriptAskTitle(_ a: DocumentScripts.Ask?) -> String {
         switch a?.kind {
         case let .link(_, host, _): Strings.scriptLinkTitle(host)
         case .reset: Strings.scriptResetTitle
+        case let .submit(c): Strings.submitTitle(c.host)
         case nil: ""
         }
     }

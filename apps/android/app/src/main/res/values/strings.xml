@@ -1225,9 +1225,7 @@
     <string name="script_reset_about">This document’s scripts asked to clear what’s filled in. You can undo it.</string>
     <!-- Both apps, that dialog’s button. -->
     <string name="script_reset">Clear fields</string>
-    <!-- Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name. -->
-    <string name="script_submit_refused">This document’s scripts tried to send the form to %1$s. %2$s doesn’t send forms, so nothing was sent.</string>
-    <!-- Both apps, neutral pill: an action asked to open another file or app (a Launch action). -->
+    <!-- Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name. Both apps, neutral pill: an action asked to open another file or app (a Launch action). -->
     <string name="script_launch_refused">This document tried to open another file or app. It wasn’t opened.</string>
     <!-- Both apps, neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it. -->
     <string name="action_submit_auto_refused">This document tried to send the form to %1$s automatically. Nothing was sent.</string>
@@ -1237,6 +1235,36 @@
     <string name="action_submit_private_refused">This document tried to send the form to a local or private address (%1$s). Nothing was sent.</string>
     <!-- Both apps, neutral pill: a submit to anything that isn’t a valid http(s) address. -->
     <string name="action_submit_scheme_refused">This document tried to send the form to an unsupported address. Nothing was sent.</string>
+    <!-- Both apps, confirmation dialog’s title: a person clicked to send the form; $host is where. -->
+    <string name="submit_title">Send form to %1$s?</string>
+    <!-- Both apps, under that title; $url is the whole destination, never shortened. -->
+    <string name="submit_about">This document wants to send form data to %1$s.</string>
+    <!-- Both apps, above the fields that will be sent; $format is the data format. -->
+    <string name="submit_fields_heading">Fields to send (%1$s)</string>
+    <!-- Both apps, under that heading when the form has no filled fields. -->
+    <string name="submit_fields_empty">No filled fields.</string>
+    <!-- Both apps, above what is sent when the whole document goes. -->
+    <string name="submit_whole_heading">What’s sent</string>
+    <!-- Both apps, under that heading: the whole document is sent as a PDF. -->
+    <string name="submit_whole_pdf">The whole document (PDF)</string>
+    <!-- Both apps, the form data format. -->
+    <string name="submit_format_html">HTML form</string>
+    <!-- Both apps, the form data format. -->
+    <string name="submit_format_fdf">FDF</string>
+    <!-- Both apps, the form data format. -->
+    <string name="submit_format_xfdf">XFDF</string>
+    <!-- Both apps, that dialog’s button. -->
+    <string name="submit_send">Send form</string>
+    <!-- Both apps, status pill while the request is in flight; $host is where. -->
+    <string name="submit_sending">Sending form to %1$s…</string>
+    <!-- Both apps, status pill: the server accepted the form; $status is the HTTP status. -->
+    <string name="submit_sent">Form sent to %1$s (HTTP %2$d).</string>
+    <!-- Both apps, status pill: the server answered with an error; $status is the HTTP status. -->
+    <string name="submit_http_error">Couldn’t send form to %1$s. The server returned HTTP %2$d.</string>
+    <!-- Both apps, status pill: no connection was made. -->
+    <string name="submit_network_error">Couldn’t send form to %1$s. Check your connection and try again.</string>
+    <!-- Both apps, status pill: the destination resolves to a local or private address. -->
+    <string name="submit_private_error">Didn’t send form to %1$s. It points to a local or private network address.</string>
     <!-- Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was. -->
     <string name="field_invalid">This field doesn’t take what was typed. Change it, or tap Cancel to put it back.</string>
     <!-- Both apps, the layers panel's title and its button. -->

@@ -1511,11 +1511,7 @@ enum Strings {
     static var scriptResetAbout: String { NSLocalizedString("mobile-script-reset-about", comment: "") }
     /// Both apps, that dialog’s button.
     static var scriptReset: String { NSLocalizedString("mobile-script-reset", comment: "") }
-    /// Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
-    static func scriptSubmitRefused(_ host: String, _ app: String) -> String {
-        String(format: NSLocalizedString("mobile-script-submit-refused", comment: ""), locale: locale, host, app)
-    }
-    /// Both apps, neutral pill: an action asked to open another file or app (a Launch action).
+    /// Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name. Both apps, neutral pill: an action asked to open another file or app (a Launch action).
     static var scriptLaunchRefused: String { NSLocalizedString("mobile-script-launch-refused", comment: "") }
     /// Both apps, neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it.
     static func actionSubmitAutoRefused(_ host: String) -> String {
@@ -1531,6 +1527,52 @@ enum Strings {
     }
     /// Both apps, neutral pill: a submit to anything that isn’t a valid http(s) address.
     static var actionSubmitSchemeRefused: String { NSLocalizedString("mobile-action-submit-scheme-refused", comment: "") }
+    /// Both apps, confirmation dialog’s title: a person clicked to send the form; $host is where.
+    static func submitTitle(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-submit-title", comment: ""), locale: locale, host)
+    }
+    /// Both apps, under that title; $url is the whole destination, never shortened.
+    static func submitAbout(_ url: String) -> String {
+        String(format: NSLocalizedString("mobile-submit-about", comment: ""), locale: locale, url)
+    }
+    /// Both apps, above the fields that will be sent; $format is the data format.
+    static func submitFieldsHeading(_ format: String) -> String {
+        String(format: NSLocalizedString("mobile-submit-fields-heading", comment: ""), locale: locale, format)
+    }
+    /// Both apps, under that heading when the form has no filled fields.
+    static var submitFieldsEmpty: String { NSLocalizedString("mobile-submit-fields-empty", comment: "") }
+    /// Both apps, above what is sent when the whole document goes.
+    static var submitWholeHeading: String { NSLocalizedString("mobile-submit-whole-heading", comment: "") }
+    /// Both apps, under that heading: the whole document is sent as a PDF.
+    static var submitWholePdf: String { NSLocalizedString("mobile-submit-whole-pdf", comment: "") }
+    /// Both apps, the form data format.
+    static var submitFormatHtml: String { NSLocalizedString("mobile-submit-format-html", comment: "") }
+    /// Both apps, the form data format.
+    static var submitFormatFdf: String { NSLocalizedString("mobile-submit-format-fdf", comment: "") }
+    /// Both apps, the form data format.
+    static var submitFormatXfdf: String { NSLocalizedString("mobile-submit-format-xfdf", comment: "") }
+    /// Both apps, that dialog’s button.
+    static var submitSend: String { NSLocalizedString("mobile-submit-send", comment: "") }
+    /// Both apps, status pill while the request is in flight; $host is where.
+    static func submitSending(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-submit-sending", comment: ""), locale: locale, host)
+    }
+    /// Both apps, status pill: the server accepted the form; $status is the HTTP status.
+    static func submitSent(_ host: String, _ status: Int) -> String {
+        String(format: NSLocalizedString("mobile-submit-sent", comment: ""), locale: locale, host, status)
+    }
+    /// Both apps, status pill: the server answered with an error; $status is the HTTP status.
+    static func submitHttpError(_ host: String, _ status: Int) -> String {
+        String(format: NSLocalizedString("mobile-submit-http-error", comment: ""), locale: locale, host, status)
+    }
+    /// Both apps, status pill: no connection was made.
+    static func submitNetworkError(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-submit-network-error", comment: ""), locale: locale, host)
+    }
+    /// Both apps, status pill: the destination resolves to a local or private address.
+    static func submitPrivateError(_ host: String) -> String {
+        String(format: NSLocalizedString("mobile-submit-private-error", comment: ""), locale: locale, host)
+    }
     /// Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
     static var fieldInvalid: String { NSLocalizedString("mobile-field-invalid", comment: "") }
     /// Both apps, the layers panel's title and its button.

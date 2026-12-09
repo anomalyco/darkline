@@ -431,7 +431,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     fun followWidgetActions(page: Int, widget: Long) {
         for (l in model.widgetActions(page, widget)) {
             when (l.kind) {
-                Link.SUBMIT_FORM -> l.submit?.let { scripts.refuseSubmit(it, userInitiated = true) }
+                Link.SUBMIT_FORM -> l.submit?.let { scripts.requestSubmit(it, userInitiated = true) }
                 Link.LAUNCH -> scripts.said = DocumentScripts.Said.Launch
                 Link.URI -> l.uri?.let { if (linkAllowed(it)) onUri(it) else scripts.said = DocumentScripts.Said.Link }
                 Link.SET_OCG_STATE -> {
@@ -1142,7 +1142,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     if (linkAllowed(uri)) onUri(uri) else scripts.said = DocumentScripts.Said.Link
                                 }
 
-                                override fun onLinkSubmit(target: SubmitTarget) = scripts.refuseSubmit(target, userInitiated = true)
+                                override fun onLinkSubmit(target: SubmitTarget) = scripts.requestSubmit(target, userInitiated = true)
 
                                 override fun onLinkLaunch(target: String) {
                                     scripts.said = DocumentScripts.Said.Launch
@@ -1734,7 +1734,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                     Box(Modifier.fillMaxSize().then(at).padding(start = 16.dp, end = 16.dp), contentAlignment = Alignment.BottomCenter) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (failing && shownFailure != null) ErrorPill(shownFailure.text, shownFailure.fix, shownFailure.onFix, shownFailure.onClose)
-                            if (scriptsPill != null) ScriptsPill(scriptsPill, resume = scripts.paused, onResume = scripts::turnOn, onClose = scripts::closePill)
+                            if (scriptsPill != null) ScriptsPill(scriptsPill, resume = scripts.paused, error = scripts.pillFailed, onResume = scripts::turnOn, onClose = scripts::closePill)
                             if (clip != null) {
                                 if (clip.video) TransportBar(playback, onFullscreen = { setFullscreen(!playback.fullscreen) }, onClose = playback::close)
                                 else AudioPill(playback, onClose = playback::close)
@@ -1911,7 +1911,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
     // A script's alert or question, and a link or a reset it asked for, confirmed first.
     scripts.prompt?.let { q -> key(q) { ScriptDialog(scripts, q) } }
-    scripts.ask?.let { a -> ScriptConfirm(a, onConfirm = { scripts.confirm(a, onUri) }, onCancel = { scripts.cancelAsk(a) }) }
+    scripts.ask?.let { a ->
+        when (a) {
+            is DocumentScripts.Ask.Submit -> SubmitConfirmDialog(scripts, a, onCancel = { scripts.cancelAsk(a) })
+            else -> ScriptConfirm(a, onConfirm = { scripts.confirm(a, onUri) }, onCancel = { scripts.cancelAsk(a) })
+        }
+    }
     (remote as? ReaderModel.Remote.Pick)?.takeIf { !it.picking }?.let { r ->
         RemoteFileDialog(r.target.file, onPick = {
             model.pickingRemote()

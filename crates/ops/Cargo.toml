@@ -70,8 +70,11 @@ rayon = { version = "1", optional = true }
 # Extended attributes carried across a save (pdf/durable.rs).
 libc = "0.2"
 
-# Native: the interpreter's standard fonts and cmaps stay compiled in.
+# Native: the interpreter's standard fonts and cmaps stay compiled in, and the HTTPS client a
+# form submit uses (action/submit.rs), using ureq's default rustls provider (aws-lc-rs +
+# webpki-roots; wasm uses browser fetch).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 hayro-font = { version = "0.5", default-features = false, features = ["embed-fonts"] }
 

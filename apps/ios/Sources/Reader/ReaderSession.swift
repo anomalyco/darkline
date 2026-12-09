@@ -1209,7 +1209,7 @@ final class ReaderSession: Hashable, Identifiable {
         case .launch:
             scripts.said = .launch
         case let .submit(action):
-            scripts.refuseSubmit(action, userInitiated: true)
+            scripts.requestSubmit(action, userInitiated: true)
         // A model link turns to the page showing its model, and opens the model at the link's view.
         case let .model(p, annot, view):
             if readingText, let flow { flow.show(page: p, point: nil) } else { surface?.show(page: p, point: nil) }

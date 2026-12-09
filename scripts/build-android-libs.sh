@@ -33,8 +33,11 @@ for pair in $PAIRS; do
   abi=${pair%%:*}; triple=${pair#*:}
   rustup target add "$triple" >/dev/null 2>&1 || true
   var=$(echo "$triple" | tr 'a-z-' 'A-Z_')
+  uvar=$(echo "$triple" | tr '-' '_')
   env "CARGO_TARGET_${var}_LINKER=$BIN/$triple$API-clang" \
       "CARGO_TARGET_${var}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
+      "CC_${uvar}=$BIN/$triple$API-clang" \
+      "AR_${uvar}=$BIN/llvm-ar" \
       cargo build -q --profile "$PROFILE" --locked -p "$FFI" --features jni --target "$triple"
   mkdir -p "$OUT/$abi"
   cp "$TARGET/$triple/$PROFILE/lib$LIB.so" "$OUT/$abi/"

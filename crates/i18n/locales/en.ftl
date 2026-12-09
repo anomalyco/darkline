@@ -1348,7 +1348,6 @@ script-reset-about = This document’s scripts asked to clear what’s filled in
 # That dialog’s button.
 script-reset = Clear fields
 # Neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
-script-submit-refused = This document’s scripts tried to send the form to { $host }. { $app } doesn’t send forms, so nothing was sent.
 # Neutral pill: an action asked to open another file or app (a Launch action).
 script-launch-refused = This document tried to open another file or app. It wasn’t opened.
 # Neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it.
@@ -1359,6 +1358,36 @@ action-submit-http-refused = This document tried to send the form to { $host } w
 action-submit-private-refused = This document tried to send the form to a local or private address ({ $host }). Nothing was sent.
 # Neutral pill: a submit to anything that isn’t a valid http(s) address.
 action-submit-scheme-refused = This document tried to send the form to an unsupported address. Nothing was sent.
+# Confirmation dialog’s title: a person clicked a button or link that sends the form; $host is where.
+submit-title = Send form to { $host }?
+# Under that title; $url is the whole destination, never shortened.
+submit-about = This document wants to send form data to { $url }.
+# Above the fields that will be sent; $format is the data format (HTML form, FDF or XFDF).
+submit-fields-heading = Fields to send ({ $format })
+# Under that heading when the form has no filled fields.
+submit-fields-empty = No filled fields.
+# Above what is sent when the whole document goes, rather than its fields.
+submit-whole-heading = What’s sent
+# Under that heading: the whole document is sent as a PDF.
+submit-whole-pdf = The whole document (PDF)
+# The form data format, in the fields heading.
+submit-format-html = HTML form
+submit-format-fdf = FDF
+submit-format-xfdf = XFDF
+# That dialog’s button: sends the form after it is confirmed.
+submit-send = Send form
+# Status pill while the request is in flight; $host is where.
+submit-sending = Sending form to { $host }…
+# Status pill: the server accepted the form; $status is the HTTP status.
+submit-sent = Form sent to { $host } (HTTP { $status }).
+# Status pill: the server answered with an error; $status is the HTTP status.
+submit-http-error = Couldn’t send form to { $host }. The server returned HTTP { $status }.
+# Status pill: no connection was made.
+submit-network-error = Couldn’t send form to { $host }. Check your connection and try again.
+# Status pill: the destination resolves to a local or private address.
+submit-private-error = Didn’t send form to { $host }. It points to a local or private network address.
+# Status pill in the browser: the site’s CORS policy hides whether the form arrived.
+submit-web-cors-error = Couldn’t confirm whether { $host } received the form. This site doesn’t allow form submissions from a web browser.
 # Under a form field, in the danger colour: its scripts refused what was typed and said nothing about why.
 field-invalid = This field doesn’t take what was typed. Change it, or press Esc to go back.
 ## Settings ▸ Keyboard Shortcuts, and the system's own shortcuts it won't take.
@@ -3631,7 +3660,6 @@ mobile-script-reset-about = This document’s scripts asked to clear what’s fi
 # Both apps, that dialog’s button.
 mobile-script-reset = Clear fields
 # Both apps, neutral pill: a script asked to send the form to a server; $host is where, $app the app’s name.
-mobile-script-submit-refused = This document’s scripts tried to send the form to { $host }. { $app } doesn’t send forms, so nothing was sent.
 # Both apps, neutral pill: an action asked to open another file or app (a Launch action).
 mobile-script-launch-refused = This document tried to open another file or app. It wasn’t opened.
 # Both apps, neutral pill: a submit no click asked for; $host is where, shown as the resolver sees it.
@@ -3642,6 +3670,36 @@ mobile-action-submit-http-refused = This document tried to send the form to { $h
 mobile-action-submit-private-refused = This document tried to send the form to a local or private address ({ $host }). Nothing was sent.
 # Both apps, neutral pill: a submit to anything that isn’t a valid http(s) address.
 mobile-action-submit-scheme-refused = This document tried to send the form to an unsupported address. Nothing was sent.
+# Both apps, confirmation dialog’s title: a person clicked to send the form; $host is where.
+mobile-submit-title = Send form to { $host }?
+# Both apps, under that title; $url is the whole destination, never shortened.
+mobile-submit-about = This document wants to send form data to { $url }.
+# Both apps, above the fields that will be sent; $format is the data format.
+mobile-submit-fields-heading = Fields to send ({ $format })
+# Both apps, under that heading when the form has no filled fields.
+mobile-submit-fields-empty = No filled fields.
+# Both apps, above what is sent when the whole document goes.
+mobile-submit-whole-heading = What’s sent
+# Both apps, under that heading: the whole document is sent as a PDF.
+mobile-submit-whole-pdf = The whole document (PDF)
+# Both apps, the form data format.
+mobile-submit-format-html = HTML form
+# Both apps, the form data format.
+mobile-submit-format-fdf = FDF
+# Both apps, the form data format.
+mobile-submit-format-xfdf = XFDF
+# Both apps, that dialog’s button.
+mobile-submit-send = Send form
+# Both apps, status pill while the request is in flight; $host is where.
+mobile-submit-sending = Sending form to { $host }…
+# Both apps, status pill: the server accepted the form; $status is the HTTP status.
+mobile-submit-sent = Form sent to { $host } (HTTP { $status }).
+# Both apps, status pill: the server answered with an error; $status is the HTTP status.
+mobile-submit-http-error = Couldn’t send form to { $host }. The server returned HTTP { $status }.
+# Both apps, status pill: no connection was made.
+mobile-submit-network-error = Couldn’t send form to { $host }. Check your connection and try again.
+# Both apps, status pill: the destination resolves to a local or private address.
+mobile-submit-private-error = Didn’t send form to { $host }. It points to a local or private network address.
 # Both apps, under a form field, in the danger colour: its scripts refused what was typed and said nothing about why; Cancel puts the field back as it was.
 mobile-field-invalid = This field doesn’t take what was typed. Change it, or tap Cancel to put it back.
 ## Layers (optional content): the toolbar's Layers button and its panel.

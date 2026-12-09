@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 49
+    const val ABI = 50
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -593,6 +593,10 @@ object Native {
     external fun jsState(edit: Long): Int
     /** reader.js/1 JSON for one reader.js_event/1 event with reader.js_answers/1 answers; null on failure. */
     external fun jsFire(edit: Long, event: String, answers: String?): ByteArray?
+    /** reader.edit_submit/1 JSON: a refused or confirm decision for the confirmation dialog. */
+    external fun submitPrepare(edit: Long, url: String, fields: String?, flags: Int, userInitiated: Boolean): ByteArray?
+    /** reader.edit_submit/1 JSON: the send's outcome (the body is never read). */
+    external fun submitSend(edit: Long, url: String, fields: String?, flags: Int): ByteArray?
     /** A scripted document's print job (no form, actions or scripts left) written to path. */
     external fun editPrintCopy(edit: Long, path: String): Int
 

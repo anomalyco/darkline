@@ -234,6 +234,9 @@
 //!     external fun jsState(edit: Long): Int
 //!     external fun jsFire(edit: Long, event: String, answers: String?): ByteArray?
 //!     external fun editPrintCopy(edit: Long, path: String): Int
+//!     // form submits (edit/submit.rs): reader.edit_submit/1 JSON (prepare, send)
+//!     external fun submitPrepare(edit: Long, url: String, fields: String?, flags: Int, userInitiated: Boolean): ByteArray?
+//!     external fun submitSend(edit: Long, url: String, fields: String?, flags: Int): ByteArray?
 //!     // camera scanning: scan*, editInsertScan, detector*, ocr* (Native.kt)
 //!     // content: editTextRuns, runs*, editSetText, editReplace, editTextBlocks, textBlocks*,
 //!     // paragraph*, editSetParagraph, editCloseUp, editPageImages, editImageAt,
@@ -1549,6 +1552,39 @@ extern "system" fn js_fire(env: *mut JNIEnv, _: jclass, e: jlong, event: jstring
     })
 }
 
+extern "system" fn submit_prepare(env: *mut JNIEnv, _: jclass, e: jlong, url: jstring, fields: jstring, flags: jint, user_initiated: jboolean) -> jbyteArray {
+    guard(ptr::null_mut(), || unsafe {
+        let u = opt_c(env, url);
+        let f = opt_c(env, fields);
+        let json = reader_edit_submit_prepare(ed(e), opt_ptr(&u), opt_ptr(&f), flags as u32, user_initiated != 0);
+        json_bytes(env, json)
+    })
+}
+
+extern "system" fn submit_send(env: *mut JNIEnv, _: jclass, e: jlong, url: jstring, fields: jstring, flags: jint) -> jbyteArray {
+    guard(ptr::null_mut(), || unsafe {
+        let u = opt_c(env, url);
+        let f = opt_c(env, fields);
+        let json = reader_edit_submit_send(ed(e), opt_ptr(&u), opt_ptr(&f), flags as u32);
+        json_bytes(env, json)
+    })
+}
+
+/// A thread-local JSON string as a new Java byte array, or null.
+unsafe fn json_bytes(env: *mut JNIEnv, json: *mut std::ffi::c_char) -> jbyteArray {
+    unsafe {
+        if json.is_null() {
+            return ptr::null_mut();
+        }
+        let bytes = CStr::from_ptr(json).to_bytes();
+        let a = (**env).NewByteArray.unwrap()(env, bytes.len() as jint);
+        if !a.is_null() {
+            (**env).SetByteArrayRegion.unwrap()(env, a, 0, bytes.len() as jint, bytes.as_ptr().cast());
+        }
+        a
+    }
+}
+
 extern "system" fn edit_print_copy(env: *mut JNIEnv, _: jclass, e: jlong, path: jstring) -> jint {
     guard(ReaderStatus::Internal as jint, || unsafe {
         let p = opt_c(env, path);
@@ -2603,6 +2639,8 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"jsState", c"(J)I", js_state as *mut c_void),
             method(c"jsFire", c"(JLjava/lang/String;Ljava/lang/String;)[B", js_fire as *mut c_void),
             method(c"editPrintCopy", c"(JLjava/lang/String;)I", edit_print_copy as *mut c_void),
+            method(c"submitPrepare", c"(JLjava/lang/String;Ljava/lang/String;IZ)[B", submit_prepare as *mut c_void),
+            method(c"submitSend", c"(JLjava/lang/String;Ljava/lang/String;I)[B", submit_send as *mut c_void),
             method(c"scanOpen", c"(Ljava/lang/String;)J", scan_open as *mut c_void),
             method(c"scanClose", c"(J)V", scan_close as *mut c_void),
             method(c"scanDiscard", c"(J)I", scan_discard as *mut c_void),

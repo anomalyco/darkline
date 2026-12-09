@@ -20,6 +20,7 @@ use crate::app::App;
 use reader_core::url::host_of;
 use reader_i18n::t;
 use reader_js::{JsOutcome, JsSession, PromptAnswers};
+use reader_ops::action::submit::{self, PreparedSubmit, SubmitDecision, SubmitFormat, SubmitOutcome, SubmitRefusal};
 use reader_ops::action::{ActionEffect, ActionHost, DocViewState, HostPrompt, OcgViewState, PromptAnswer};
 use reader_ops::edit::EditDoc;
 use reader_ops::edit::forms::FormField;
@@ -54,6 +55,9 @@ pub struct Js {
     queue: Vec<(u64, ActionEffect, bool)>,
     /// What's typed in answer to a script's question (`app.response`).
     answer: TextEdit,
+    /// A form submit in flight: the tab that asked, and the outcome its worker (on the desktop) or
+    /// the page's fetch (in the browser) sends back. The request was already serialized.
+    submit: Option<(u64, std::sync::mpsc::Receiver<SubmitOutcome>)>,
 }
 
 /// A tab's scripts.
@@ -149,12 +153,12 @@ enum Ask {
     /// carries (nothing runs until the person says so).
     Link { uri: String, leaked_fields: Vec<String> },
     Reset { fields: Vec<String>, exclude: bool },
+    /// A form submit a person clicked: confirmed with its whole destination and every field.
+    Submit(PreparedSubmit),
 }
 
 pub(crate) enum Said {
     Link,
-    /// A valid public https submit the person clicked: refused until sending exists.
-    Submit(String),
     /// A submit no click asked for, with the host to name.
     SubmitAuto(String),
     /// A plain http submit, with the host to name.
@@ -163,6 +167,18 @@ pub(crate) enum Said {
     SubmitPrivate(String),
     /// A submit to anything but http(s), or a malformed address.
     SubmitScheme,
+    /// A submit in flight, with the host to name.
+    SubmitSending(String),
+    /// The server accepted the form.
+    SubmitSent { host: String, status: u16 },
+    /// The server answered with an error status.
+    SubmitFailed { host: String, status: u16 },
+    /// No connection was made.
+    SubmitNetwork(String),
+    /// The destination resolves to a local or private address.
+    SubmitPrivateFailed(String),
+    /// The browser's fetch was refused by the site's CORS policy.
+    SubmitBrowserBlocked(String),
     Launch,
 }
 
@@ -477,6 +493,18 @@ fn truncate(s: &str, n: usize) -> String {
 /// its first check.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
+    // A form send that finished (a worker thread on the desktop, the page's fetch in the browser):
+    // its outcome replaces the sending pill. The response body was never read.
+    if let Some((tab, rx)) = &s.js.submit
+        && let Ok(outcome) = rx.try_recv()
+    {
+        let tab = *tab;
+        s.js.submit = None;
+        if let Some(i) = s.tabs.iter().position(|t| t.id == tab) {
+            s.tabs[i].js.said = Some(outcome_said(outcome));
+        }
+        changed = true;
+    }
     for (tab, effect, user_initiated) in std::mem::take(&mut s.js.queue) {
         act(s, tab, effect, user_initiated, tx);
         changed = true;
@@ -526,15 +554,47 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// A submit destination's refusal, as the pill says it. A public https submit the person clicked is
-/// refused for now with the existing words until sending exists; every other is the unified refusal.
-fn submit_said(url: &str, user_initiated: bool) -> Said {
-    match reader_core::url::check_submit_url(url) {
-        Ok(host) if user_initiated => Said::Submit(host),
-        Ok(host) => Said::SubmitAuto(host),
-        Err(reader_core::url::SubmitUrlError::Unencrypted { host }) => Said::SubmitHttp(host),
-        Err(reader_core::url::SubmitUrlError::PrivateAddress { host }) => Said::SubmitPrivate(host),
-        Err(reader_core::url::SubmitUrlError::UnsupportedScheme) => Said::SubmitScheme,
+/// A submit destination's refusal, as the pill says it.
+fn refusal_said(refusal: &SubmitRefusal) -> Said {
+    match refusal {
+        SubmitRefusal::Automatic { host } => Said::SubmitAuto(host.clone()),
+        SubmitRefusal::Unencrypted { host } => Said::SubmitHttp(host.clone()),
+        SubmitRefusal::PrivateAddress { host } => Said::SubmitPrivate(host.clone()),
+        SubmitRefusal::UnsupportedScheme => Said::SubmitScheme,
+    }
+}
+
+/// A submit a person clicked (a script's submitForm, a non-script SubmitForm link or button):
+/// refused quietly if the destination may never be sent to, else confirmed with the whole
+/// destination and every field before anything leaves the app. A script no click asked for is
+/// refused the same quiet way.
+pub(crate) fn follow_submit(s: &mut App, url: &str, fields: &[String], flags: u32, user_initiated: bool) {
+    let i = s.active;
+    follow_submit_at(s, i, url, fields, flags, user_initiated);
+}
+
+fn follow_submit_at(s: &mut App, i: usize, url: &str, fields: &[String], flags: u32, user_initiated: bool) {
+    if s.tabs.get(i).is_none_or(|t| t.doc.is_none()) {
+        return;
+    }
+    let decision = match crate::edit::editor_at(s, i) {
+        Some(ed) => match submit::prepare_submit(&ed.doc, url, fields, flags, user_initiated) {
+            Ok(decision) => decision,
+            Err(e) => {
+                tracing::warn!("a form couldn't be prepared: {e}");
+                s.tabs[i].js.said = Some(Said::SubmitScheme);
+                return;
+            }
+        },
+        None => return,
+    };
+    match decision {
+        SubmitDecision::Refused(refusal) => s.tabs[i].js.said = Some(refusal_said(&refusal)),
+        SubmitDecision::Confirm(prepared) => {
+            if may_ask(&mut s.tabs[i].js) {
+                s.tabs[i].js.ask = Some(Ask::Submit(prepared));
+            }
+        }
     }
 }
 
@@ -553,10 +613,6 @@ pub(crate) fn refuse_link(s: &mut App) {
 
 pub(crate) fn refuse_launch(s: &mut App) {
     say_refused(s, Said::Launch);
-}
-
-pub(crate) fn refuse_submit(s: &mut App, url: &str, user_initiated: bool) {
-    say_refused(s, submit_said(url, user_initiated));
 }
 
 /// A request a script made, as the window's own. Nothing a document asks for happens silently:
@@ -593,7 +649,7 @@ fn act(s: &mut App, tab: u64, effect: ActionEffect, user_initiated: bool, tx: &m
                 s.tabs[i].js.ask = Some(Ask::Reset { fields, exclude });
             }
         }
-        ActionEffect::SubmitForm { url, .. } => s.tabs[i].js.said = Some(submit_said(&url, user_initiated)),
+        ActionEffect::SubmitForm { url, fields, flags } => follow_submit_at(s, i, &url, &fields, flags, user_initiated),
         ActionEffect::LaunchRequested { .. } => s.tabs[i].js.said = Some(Said::Launch),
         ActionEffect::SetFocus { field } if shown => crate::edit::forms::focus_named(s, &field, tx),
         ActionEffect::ConsoleLog { message } => tracing::debug!("document script: {message}"),
@@ -889,30 +945,40 @@ fn close_button(key: &str, f: fn(&mut App), k: &Kit) -> El {
     IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f).build(k).key(key.to_string())
 }
 
-/// What a refused request says: the unified pill for a submit (automatic, unencrypted, private or
-/// unsupported), a link or a launch, and, until sending exists, the existing submit words for a
-/// public https submit the person clicked.
+/// What a refused request, a send in flight or its outcome says in the pill: the unified refusal
+/// for a submit (automatic, unencrypted, private or unsupported), a link or a launch; and a form
+/// submit's own words, from the moment Send form is pressed until the server answers.
 fn said_words(said: &Said) -> String {
     match said {
         Said::Link => t::script_link_refused().to_string(),
-        Said::Submit(host) => t::script_submit_refused(host, crate::brand::NAME),
         Said::SubmitAuto(host) => t::action_submit_auto_refused(host),
         Said::SubmitHttp(host) => t::action_submit_http_refused(host),
         Said::SubmitPrivate(host) => t::action_submit_private_refused(host),
         Said::SubmitScheme => t::action_submit_scheme_refused().to_string(),
+        Said::SubmitSending(host) => t::submit_sending(host),
+        Said::SubmitSent { host, status } => t::submit_sent(host, status),
+        Said::SubmitFailed { host, status } => t::submit_http_error(host, status),
+        Said::SubmitNetwork(host) => t::submit_network_error(host),
+        Said::SubmitPrivateFailed(host) => t::submit_private_error(host),
+        Said::SubmitBrowserBlocked(host) => t::submit_web_cors_error(host),
         Said::Launch => t::script_launch_refused().to_string(),
     }
+}
+
+/// A send that failed says its words in the danger colour; a refusal and a receipt stay neutral.
+fn said_failed(said: &Said) -> bool {
+    matches!(said, Said::SubmitFailed { .. } | Said::SubmitNetwork(_) | Said::SubmitPrivateFailed(_) | Said::SubmitBrowserBlocked(_))
 }
 
 /// A pill where the status pills sit, neutral and staying until it's closed: scripts paused for
 /// asking too often (with Resume), or a request that was refused.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let sc = &s.tab()?.js;
-    let (key, words, resume) = if sc.paused {
-        ("scripts-paused", t::scripts_paused().to_string(), true)
+    let (key, words, resume, failed) = if sc.paused {
+        ("scripts-paused", t::scripts_paused().to_string(), true, false)
     } else {
-        let words = said_words(sc.said.as_ref()?);
-        ("scripts-said", words, false)
+        let said = sc.said.as_ref()?;
+        ("scripts-said", said_words(said), false, said_failed(said))
     };
     let c = &k.c;
     let mut p = row()
@@ -927,7 +993,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         .shrink()
         .min_w(0.0)
         .fill(c.bg_base)
-        .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0).py(5.0));
+        .child(text(words).font(k.ty.small_medium).color(if failed { c.danger.fg } else { c.text_muted }).wrap().shrink().min_w(0.0).py(5.0));
     if resume {
         p = p.child(Button::new(t::scripts_resume()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(k).key("scripts-resume"));
     }
@@ -962,6 +1028,7 @@ pub fn waiting(s: &App) -> Option<&'static str> {
     match tab.js.ask {
         Some(Ask::Link { .. }) => Some("link"),
         Some(Ask::Reset { .. }) => Some("reset"),
+        Some(Ask::Submit(_)) => Some("submit"),
         None => None,
     }
 }
@@ -1095,6 +1162,10 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
             go: reset,
             warning: None,
         },
+        Ask::Submit(prepared) => {
+            submit_confirm(prepared, k, layer);
+            return;
+        }
     };
     // Destructive confirmations and ones that would share the form's text never bind Return to
     // the verb: focus Cancel.
@@ -1135,10 +1206,141 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
         }
         // A reset's words are short: the dialog's description (under its title) says them.
         Ask::Reset { .. } => d = d.description(body),
+        Ask::Submit(_) => {}
     }
     d.child(actions).build(k, layer);
 }
 
+/// The format's name in the fields heading.
+fn submit_format_label(format: SubmitFormat) -> String {
+    match format {
+        SubmitFormat::HtmlPost | SubmitFormat::HtmlGet => t::submit_format_html().to_string(),
+        SubmitFormat::Fdf => t::submit_format_fdf().to_string(),
+        SubmitFormat::Xfdf => t::submit_format_xfdf().to_string(),
+        SubmitFormat::Pdf => t::submit_whole_pdf().to_string(),
+    }
+}
+
+/// What a person sees before a form leaves: the whole destination in a box that scrolls rather
+/// than grows, then every field it would send (or the whole document), with Cancel focused and
+/// no Return shortcut and no always-allow on Send form.
+fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
+    let cancel: fn(&mut App) = |s| {
+        if let Some(t) = s.tab_mut() {
+            t.js.ask = None;
+        }
+    };
+    let mut d = Dialog::new("script-submit", t::submit_title(&p.host)).close_button(false).width(480.0).fit().open(true).on_close(cancel);
+    let address = col()
+        .key("submit-address")
+        .w_full()
+        .px(16.0)
+        .pb(8.0)
+        .shrink()
+        .min_h(0.0)
+        .max_h(120.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(text(t::submit_about(&p.display_url)).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().key("submit-about"));
+    d = d.child(address);
+    if p.whole_document {
+        d = d.child(text(t::submit_whole_heading()).font(k.ty.small_medium).color(k.c.text_muted).w_full().px(16.0).pt(4.0).key("submit-whole-heading"));
+        d = d.child(text(t::submit_whole_pdf()).font(k.ty.ui).color(k.c.text_base).w_full().px(16.0).pb(8.0).key("submit-whole-pdf"));
+    } else {
+        d = d.child(text(t::submit_fields_heading(submit_format_label(p.format))).font(k.ty.small_medium).color(k.c.text_muted).w_full().px(16.0).pt(4.0).key("submit-fields-heading"));
+        if p.fields.is_empty() {
+            d = d.child(text(t::submit_fields_empty()).font(k.ty.ui).color(k.c.text_muted).w_full().px(16.0).pb(8.0).key("submit-fields-empty"));
+        } else {
+            let mut list = col().key("submit-fields").w_full().px(16.0).pb(8.0).shrink().min_h(0.0).max_h(240.0).scroll(rune::ScrollSpec { stick_bottom: false });
+            for (i, (name, value)) in p.fields.iter().enumerate() {
+                list = list.child(text(format!("{name}: {value}")).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().py(2.0).key(format!("submit-field-{i}")));
+            }
+            d = d.child(list);
+        }
+    }
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("script-ask-cancel").autofocus())
+        .child(Button::new(t::submit_send()).variant(ButtonVariant::Submit).on_press(start_submit).build(k).key("submit-send"));
+    d.child(actions).build(k, layer);
+}
+
+/// Send form: the request is already serialized; the network runs off the window (a worker thread
+/// on the desktop, fetch in the browser) and the outcome replaces the sending pill in `poll`.
+fn start_submit(s: &mut App) {
+    let Some(Ask::Submit(prepared)) = s.tab_mut().and_then(|t| t.js.ask.take()) else { return };
+    let Some(tab) = s.tab() else { return };
+    let id = tab.id;
+    s.tabs[s.active].js.said = Some(Said::SubmitSending(prepared.host.clone()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::spawn(move || {
+            let _ = tx.send(submit::send_submit(&prepared));
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = tx.send(submit_web(&prepared).await);
+        });
+    }
+    s.js.submit = Some((id, rx));
+}
+
+fn outcome_said(outcome: SubmitOutcome) -> Said {
+    match outcome {
+        SubmitOutcome::Sent { host, status } => Said::SubmitSent { host, status },
+        SubmitOutcome::HttpError { host, status } => Said::SubmitFailed { host, status },
+        SubmitOutcome::Unencrypted { host } => Said::SubmitHttp(host),
+        SubmitOutcome::PrivateAddress { host } => Said::SubmitPrivateFailed(host),
+        SubmitOutcome::NetworkError { host } => Said::SubmitNetwork(host),
+        SubmitOutcome::BrowserBlocked { host } => Said::SubmitBrowserBlocked(host),
+    }
+}
+
+/// The browser's own request: CORS mode, no credentials, redirects refused (the core cannot check
+/// a hop it never sees), and the response body never read. A rejected fetch is the site's CORS
+/// policy (whether the form arrived cannot be known); a 2xx is a receipt, anything else an error.
+#[cfg(target_arch = "wasm32")]
+async fn submit_web(p: &PreparedSubmit) -> SubmitOutcome {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else { return SubmitOutcome::NetworkError { host: p.host.clone() } };
+    let init = web_sys::RequestInit::new();
+    init.set_method(p.method);
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_redirect(web_sys::RequestRedirect::Error);
+    if p.method != "GET" {
+        init.set_body(&js_sys::Uint8Array::from(p.body.as_slice()));
+    }
+    if let Some(ct) = p.content_type
+        && let Ok(headers) = web_sys::Headers::new()
+    {
+        let _ = headers.set("Content-Type", ct);
+        init.set_headers(&headers);
+    }
+    let request = match web_sys::Request::new_with_str_and_init(&p.url, &init) {
+        Ok(request) => request,
+        Err(_) => return SubmitOutcome::NetworkError { host: p.host.clone() },
+    };
+    match wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&request)).await {
+        Ok(value) => match value.dyn_into::<web_sys::Response>() {
+            Ok(response) => {
+                let status = response.status();
+                if (200..300).contains(&status) {
+                    SubmitOutcome::Sent { host: p.host.clone(), status }
+                } else {
+                    SubmitOutcome::HttpError { host: p.host.clone(), status }
+                }
+            }
+            Err(_) => SubmitOutcome::NetworkError { host: p.host.clone() },
+        },
+        Err(_) => SubmitOutcome::BrowserBlocked { host: p.host.clone() },
+    }
+}
 /// Open link, from the confirmation's button (the press a browser needs for a new tab).
 fn open_link(s: &mut App) {
     let Some(Ask::Link { uri, .. }) = s.tab_mut().and_then(|t| t.js.ask.take()) else { return };
@@ -1385,26 +1587,184 @@ mod tests {
     /// path made it (a tapped link or button, or a script's submit).
     #[test]
     fn refused_actions_say_the_same_pill() {
+        fn automatic(url: &str) -> Said {
+            match reader_core::url::check_submit_url(url) {
+                Ok(host) => Said::SubmitAuto(host),
+                Err(reader_core::url::SubmitUrlError::Unencrypted { host }) => Said::SubmitHttp(host),
+                Err(reader_core::url::SubmitUrlError::PrivateAddress { host }) => Said::SubmitPrivate(host),
+                Err(reader_core::url::SubmitUrlError::UnsupportedScheme) => Said::SubmitScheme,
+            }
+        }
         assert_eq!(
             said_words(&Said::Link),
             "This document tried to open a link that isn’t a web or email address. It wasn’t opened."
         );
         assert_eq!(said_words(&Said::Launch), "This document tried to open another file or app. It wasn’t opened.");
         assert_eq!(
-            said_words(&submit_said("https://forms.example.org/submit", false)),
+            said_words(&automatic("https://forms.example.org/submit")),
             "This document tried to send the form to forms.example.org automatically. Nothing was sent."
         );
         assert_eq!(
-            said_words(&submit_said("http://forms.example.org/submit", false)),
+            said_words(&automatic("http://forms.example.org/submit")),
             "This document tried to send the form to forms.example.org without encryption. Nothing was sent."
         );
         assert_eq!(
-            said_words(&submit_said("https://192.168.1.1/submit", false)),
+            said_words(&automatic("https://192.168.1.1/submit")),
             "This document tried to send the form to a local or private address (192.168.1.1). Nothing was sent."
         );
         assert_eq!(
-            said_words(&submit_said("mailto:forms@example.org", false)),
+            said_words(&automatic("mailto:forms@example.org")),
             "This document tried to send the form to an unsupported address. Nothing was sent."
         );
+    }
+
+    /// A small form: a text field with a value, a check box that is on, and a push button.
+    fn form_bytes() -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R] >>",
+            "<< /FT /Tx /T (name) /V (Ada) /Type /Annot /Subtype /Widget /Rect [10 10 100 30] /P 3 0 R >>",
+            "<< /FT /Btn /T (agree) /V /Yes /Type /Annot /Subtype /Widget /Rect [10 40 30 60] /P 3 0 R /AP << /N << /Yes 7 0 R /Off 7 0 R >> >> >>",
+            "<< /FT /Btn /T (send) /Ff 65536 /Type /Annot /Subtype /Widget /Rect [10 70 100 90] /P 3 0 R >>",
+            "<< /Length 0 >>\nstream\n\nendstream",
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    /// The active tab with an editor on a form holding Ada and a checked box.
+    fn app_with_form() -> App {
+        let bytes = form_bytes();
+        let core_doc = reader_core::Document::from_bytes(bytes.clone(), None).expect("open");
+        let ed = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, None).expect("edit");
+        let (keys, ckeys) = (ed.page_keys(), ed.content_keys());
+        let mut app = crate::app::init();
+        app.viewport = [800.0, 600.0];
+        app.canvas = [800.0, 600.0];
+        app.scale = 1.0;
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(core_doc);
+        tab.js.present = true;
+        app.tabs = vec![tab];
+        app.active = 0;
+        assert!(crate::edit::restore(&mut app, 0, ed, false, None, keys, ckeys));
+        app
+    }
+
+    fn prepared_submit(whole: bool) -> PreparedSubmit {
+        PreparedSubmit {
+            url: "https://forms.example.org/submit".into(),
+            display_url: "https://forms.example.org/submit?token=abcdef&note=a%20long%20address".into(),
+            host: "forms.example.org".into(),
+            format: if whole { SubmitFormat::Pdf } else { SubmitFormat::HtmlPost },
+            method: "POST",
+            content_type: Some(if whole { "application/pdf" } else { "application/x-www-form-urlencoded" }),
+            body: vec![1, 2, 3],
+            whole_document: whole,
+            fields: if whole { Vec::new() } else { vec![("name".to_string(), "Ada".to_string()), ("agree".to_string(), "Yes".to_string())] },
+        }
+    }
+
+    fn submit_tree(p: PreparedSubmit) -> serde_json::Value {
+        fn view(s: &App, _cx: &mut rune::Cx<App>) -> El {
+            let k = crate::chrome::kit(false);
+            let mut layer = Vec::new();
+            dialogs(s, k, &mut layer);
+            rune_kit::root(rune::col().w_full().h_full(), layer)
+        }
+        let app = test_app_with_dialog(None, Some(Ask::Submit(p)));
+        let mut rt = rune::Runtime::new(app, view, (1000.0, 700.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.accessibility_json()
+    }
+
+    fn focused(v: &serde_json::Value, key: &str) -> bool {
+        a11y_node(v, key).and_then(|n| n["states"].as_array()).is_some_and(|s| s.iter().any(|s| s == "focused"))
+    }
+
+    /// A submit is confirmed with the whole destination and every field, Cancel focused, and no
+    /// always-allow and no Return shortcut on Send form.
+    #[test]
+    fn a_submit_is_confirmed_with_its_whole_address_and_fields() {
+        let tree = submit_tree(prepared_submit(false));
+        let dialog = a11y_node(&tree, "script-submit-dialog").expect("the confirmation dialog");
+        assert_eq!(dialog["role"], "dialog");
+        assert_eq!(dialog["name"], "Send form to forms.example.org?");
+        let about = a11y_node(&tree, "submit-about").expect("the whole address");
+        assert!(about["name"].as_str().is_some_and(|n| n.contains("https://forms.example.org/submit?token=abcdef&note=a%20long%20address")), "{tree}");
+        assert_eq!(a11y_node(&tree, "submit-fields-heading").expect("fields heading")["name"], "Fields to send (HTML form)");
+        assert_eq!(a11y_node(&tree, "submit-field-0").expect("first field")["name"], "name: Ada");
+        assert_eq!(a11y_node(&tree, "submit-field-1").expect("second field")["name"], "agree: Yes");
+        assert!(focused(&tree, "script-ask-cancel"), "Cancel has focus: {tree}");
+        assert!(!focused(&tree, "submit-send"), "Send form never has focus: {tree}");
+        assert!(!tree.to_string().to_lowercase().contains("always"), "no always-allow: {tree}");
+    }
+
+    /// The whole-document form of the dialog says what is sent instead of listing fields.
+    #[test]
+    fn a_submit_of_the_whole_document_says_so() {
+        let tree = submit_tree(prepared_submit(true));
+        assert_eq!(a11y_node(&tree, "submit-whole-heading").expect("heading")["name"], "What’s sent");
+        assert_eq!(a11y_node(&tree, "submit-whole-pdf").expect("the PDF")["name"], "The whole document (PDF)");
+        assert!(a11y_node(&tree, "submit-fields-heading").is_none());
+    }
+
+    /// Plain http, a private address and an automatic submit never open the confirmation: their
+    /// exact refusal stays in the pill.
+    #[test]
+    fn a_refused_submit_never_opens_the_dialog() {
+        for (url, user_initiated, words) in [
+            ("http://forms.example.org/submit", true, "This document tried to send the form to forms.example.org without encryption. Nothing was sent."),
+            ("https://192.168.1.1/submit", true, "This document tried to send the form to a local or private address (192.168.1.1). Nothing was sent."),
+            ("https://forms.example.org/submit", false, "This document tried to send the form to forms.example.org automatically. Nothing was sent."),
+            ("mailto:forms@example.org", true, "This document tried to send the form to an unsupported address. Nothing was sent."),
+        ] {
+            let mut app = app_with_form();
+            follow_submit(&mut app, url, &[], 0, user_initiated);
+            let tab = app.tab().unwrap();
+            assert!(tab.js.ask.is_none(), "{url} opened a dialog");
+            assert_eq!(said_words(tab.js.said.as_ref().unwrap()), words, "{url}");
+        }
+    }
+
+    /// A click on a public https destination asks; Send form is the only way it leaves.
+    #[test]
+    fn a_public_https_submit_asks_before_sending() {
+        let mut app = app_with_form();
+        follow_submit(&mut app, "https://forms.example.org/submit", &[], 1 << 2, true);
+        let tab = app.tab().unwrap();
+        assert!(matches!(tab.js.ask, Some(Ask::Submit(_))), "the confirmation opens");
+        assert!(tab.js.said.is_none());
+    }
+
+    /// Every outcome says its exact words; only the failures are the danger colour.
+    #[test]
+    fn submit_outcomes_say_their_own_words() {
+        let sent = outcome_said(SubmitOutcome::Sent { host: "forms.example.org".into(), status: 200 });
+        assert_eq!(said_words(&sent), "Form sent to forms.example.org (HTTP 200).");
+        assert!(!said_failed(&sent));
+        let http = outcome_said(SubmitOutcome::HttpError { host: "forms.example.org".into(), status: 500 });
+        assert_eq!(said_words(&http), "Couldn’t send form to forms.example.org. The server returned HTTP 500.");
+        assert!(said_failed(&http));
+        let network = outcome_said(SubmitOutcome::NetworkError { host: "forms.example.org".into() });
+        assert_eq!(said_words(&network), "Couldn’t send form to forms.example.org. Check your connection and try again.");
+        let private = outcome_said(SubmitOutcome::PrivateAddress { host: "forms.example.org".into() });
+        assert_eq!(said_words(&private), "Didn’t send form to forms.example.org. It points to a local or private network address.");
+        let blocked = outcome_said(SubmitOutcome::BrowserBlocked { host: "forms.example.org".into() });
+        assert_eq!(said_words(&blocked), "Couldn’t confirm whether forms.example.org received the form. This site doesn’t allow form submissions from a web browser.");
+        let unencrypted = outcome_said(SubmitOutcome::Unencrypted { host: "forms.example.org".into() });
+        assert_eq!(said_words(&unencrypted), "This document tried to send the form to forms.example.org without encryption. Nothing was sent.");
     }
 }

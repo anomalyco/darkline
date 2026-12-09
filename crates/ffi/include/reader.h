@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 49
+#define READER_ABI_VERSION 50
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -4113,6 +4113,32 @@ enum ReaderStatus reader_stamps_add_placed(const struct ReaderStamps *stamps,
                                            uint32_t page,
                                            uint64_t id,
                                            const char *label);
+
+/**
+ * Prepare a form submit (`reader.edit_submit/1`): `url`, `fields_json` (see
+ * [`parse_fields`]), ISO 32000-1 Table 237 `flags`, and whether a person's click asked for it.
+ * Returns `{"decision":"refused","reason":"auto"|"http"|"private"|"scheme","host":"…"}` or
+ * `{"decision":"confirm","host":"…","url":"…","display_url":"…","format":"html"|"fdf"|"xfdf"|"pdf",
+ * "whole_document":bool,"fields":[{"name":"…","value":"…"}]}`. The document is read only: no
+ * undo step, journal write or clean-state change. Null on failure (reader_last_error).
+ */
+char *reader_edit_submit_prepare(const struct ReaderEdit *edit,
+                                 const char *url,
+                                 const char *fields_json,
+                                 uint32_t flags,
+                                 bool user_initiated);
+
+/**
+ * Prepare and send a form submit, re-checking the destination (and every redirect) inside the
+ * core; the response body is ignored. Returns `{"outcome":"sent"|"http_error"|"unencrypted"|
+ * "private"|"network"|"browser_blocked","host":"…","status":200}` (`status` only for the first
+ * two). Called on a background thread by the apps; never touches save, dirty or journal state.
+ * Null on failure (reader_last_error).
+ */
+char *reader_edit_submit_send(const struct ReaderEdit *edit,
+                              const char *url,
+                              const char *fields_json,
+                              uint32_t flags);
 
 /**
  * `text` (UTF-8; null: none) set in a text box at `rect` (page points; its width the width it

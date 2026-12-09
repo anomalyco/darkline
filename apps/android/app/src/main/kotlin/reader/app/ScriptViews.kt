@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import reader.app.ui.LocalTokens
+import reader.engine.SubmitConfirmation
 
 // What a document's scripts show (Scripts.kt): the neutral notice under the top bar while they don't run, the pill where
 // the status pills sit (paused, or a request refused), a script's alert or question, and the confirmations for a link or
@@ -74,11 +75,15 @@ internal fun DocumentScripts.pillText(): String? = when {
     paused -> stringResource(R.string.scripts_paused)
     else -> when (val s = said) {
         DocumentScripts.Said.Link -> stringResource(R.string.script_link_refused)
-        is DocumentScripts.Said.Submit -> stringResource(R.string.script_submit_refused, s.host, stringResource(R.string.app_name))
         is DocumentScripts.Said.SubmitAuto -> stringResource(R.string.action_submit_auto_refused, s.host)
         is DocumentScripts.Said.SubmitHttp -> stringResource(R.string.action_submit_http_refused, s.host)
         is DocumentScripts.Said.SubmitPrivate -> stringResource(R.string.action_submit_private_refused, s.host)
         DocumentScripts.Said.SubmitScheme -> stringResource(R.string.action_submit_scheme_refused)
+        is DocumentScripts.Said.SubmitSending -> stringResource(R.string.submit_sending, s.host)
+        is DocumentScripts.Said.SubmitSent -> stringResource(R.string.submit_sent, s.host, s.status)
+        is DocumentScripts.Said.SubmitFailed -> stringResource(R.string.submit_http_error, s.host, s.status)
+        is DocumentScripts.Said.SubmitNetwork -> stringResource(R.string.submit_network_error, s.host)
+        is DocumentScripts.Said.SubmitPrivateFailed -> stringResource(R.string.submit_private_error, s.host)
         DocumentScripts.Said.Launch -> stringResource(R.string.script_launch_refused)
         null -> null
     }
@@ -86,12 +91,12 @@ internal fun DocumentScripts.pillText(): String? = when {
 
 /** Where the status pills sit, neutral (not an error) and staying until it's closed: its words, Resume while the scripts are paused, and Close. */
 @Composable
-internal fun ScriptsPill(text: String, resume: Boolean, onResume: () -> Unit, onClose: () -> Unit) {
+internal fun ScriptsPill(text: String, resume: Boolean, error: Boolean, onResume: () -> Unit, onClose: () -> Unit) {
     val t = LocalTokens.current
     // A capsule while its words take a line or two: its radius half its least height.
     Surface(Modifier.widthIn(max = 640.dp).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, shape = RoundedCornerShape(28.dp), color = t.bgBase, border = BorderStroke(1.dp, t.border)) {
         Row(Modifier.padding(PILL_INSET).heightIn(min = PILL_ITEM), verticalAlignment = Alignment.CenterVertically) {
-            Text(text, Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium, color = t.text, maxLines = 4)
+            Text(text, Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.bodyMedium, color = if (error) t.danger else t.text, maxLines = 4)
             if (resume) PillButton(stringResource(R.string.scripts_resume), onResume, Modifier.heightIn(min = PILL_ITEM))
             Box(Modifier.size(PILL_ITEM).clip(CAPSULE).clickable(role = Role.Button, onClick = onClose), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = t.icon)
@@ -159,6 +164,50 @@ internal fun ScriptDialog(scripts: DocumentScripts, p: DocumentScripts.Prompt) {
     }
 }
 
+/** A form submit confirmed before anything leaves the app: the whole destination, every field or the whole document, Cancel and Send form. */
+@Composable
+internal fun SubmitConfirmDialog(scripts: DocumentScripts, ask: DocumentScripts.Ask.Submit, onCancel: () -> Unit) {
+    val t = LocalTokens.current
+    val prepared: SubmitConfirmation = ask.prepared
+    val format = when (prepared.format) {
+        "pdf" -> stringResource(R.string.submit_whole_pdf)
+        "fdf" -> stringResource(R.string.submit_format_fdf)
+        "xfdf" -> stringResource(R.string.submit_format_xfdf)
+        else -> stringResource(R.string.submit_format_html)
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = t.bgBase,
+        title = { Text(stringResource(R.string.submit_title, prepared.host), color = t.text) },
+        text = {
+            Column {
+                Column(Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.submit_about, prepared.displayUrl), color = t.text, modifier = Modifier.testTag("submit-about"))
+                }
+                if (prepared.wholeDocument) {
+                    Text(stringResource(R.string.submit_whole_heading), modifier = Modifier.padding(top = 12.dp).testTag("submit-whole-heading"), color = t.textMuted, style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(R.string.submit_whole_pdf), modifier = Modifier.padding(top = 2.dp).testTag("submit-whole-pdf"), color = t.text)
+                } else {
+                    Text(stringResource(R.string.submit_fields_heading, format), modifier = Modifier.padding(top = 12.dp).testTag("submit-fields-heading"), color = t.textMuted, style = MaterialTheme.typography.labelMedium)
+                    if (prepared.fields.isEmpty()) {
+                        Text(stringResource(R.string.submit_fields_empty), modifier = Modifier.padding(top = 2.dp).testTag("submit-fields-empty"), color = t.textMuted)
+                    } else {
+                        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                            prepared.fields.forEachIndexed { i, f ->
+                                Text("${f.name}: ${f.value}", modifier = Modifier.testTag("submit-field-$i"), color = t.text)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { scripts.send(ask) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.submit_send), color = t.text) }
+        },
+        dismissButton = { TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.cancel), color = t.text) } },
+    )
+}
+
 /** A link or a reset a document's scripts asked for, confirmed first: the real question with the thing's name, Cancel, and the verb (no × beside Cancel). */
 @Composable
 internal fun ScriptConfirm(a: DocumentScripts.Ask, onConfirm: () -> Unit, onCancel: () -> Unit) {
@@ -167,6 +216,7 @@ internal fun ScriptConfirm(a: DocumentScripts.Ask, onConfirm: () -> Unit, onCanc
         // The whole address, never a cut one: the query or fragment is where a script puts what it took from the form.
         is DocumentScripts.Ask.Link -> Triple(stringResource(R.string.script_link_title, a.host), stringResource(R.string.script_link_about, a.uri), stringResource(R.string.script_open_link))
         is DocumentScripts.Ask.Reset -> Triple(stringResource(R.string.script_reset_title), stringResource(R.string.script_reset_about), stringResource(R.string.script_reset))
+        is DocumentScripts.Ask.Submit -> Triple(stringResource(R.string.submit_title, a.prepared.host), stringResource(R.string.submit_about, a.prepared.displayUrl), stringResource(R.string.submit_send))
     }
     AlertDialog(
         onDismissRequest = onCancel,

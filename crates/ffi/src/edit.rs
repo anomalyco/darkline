@@ -38,12 +38,14 @@ mod forms;
 mod js;
 mod paragraph;
 mod stamps;
+mod submit;
 mod text_box;
 pub use content::*;
 pub use forms::*;
 pub use js::*;
 pub use paragraph::*;
 pub use stamps::*;
+pub use submit::*;
 pub use text_box::*;
 
 /// Annotation kinds (`ReaderAnnot::kind`, and what reader_edit_mark_selection and

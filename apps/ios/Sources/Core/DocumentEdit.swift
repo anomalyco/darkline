@@ -421,6 +421,36 @@ final class DocumentEdit: @unchecked Sendable {
         guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
     }
 
+
+    // MARK: Form submits
+
+    /// Prepares a form submit (reader.edit_submit/1): `decision` is refused (with its reason) or
+    /// confirm (with the whole destination, format and fields). Reads the document only: no undo
+    /// step, journal write or clean-state change. Call it off the main thread.
+    func submitPrepare(url: String, fields: [String], flags: UInt32, userInitiated: Bool) throws -> Data {
+        let fieldsJSON = String(data: try JSONSerialization.data(withJSONObject: fields), encoding: .utf8)
+        let json: UnsafeMutablePointer<CChar>? = url.withCString { u in
+            fieldsJSON!.withCString { f in reader_edit_submit_prepare(handle, u, f, flags, userInitiated) }
+        }
+        return try Self.submitJSON(json)
+    }
+
+    /// Prepares and sends a form submit, re-checking the destination and every redirect in the
+    /// core; the response body is ignored. Call it off the main thread.
+    func submitSend(url: String, fields: [String], flags: UInt32) throws -> Data {
+        let fieldsJSON = String(data: try JSONSerialization.data(withJSONObject: fields), encoding: .utf8)
+        let json: UnsafeMutablePointer<CChar>? = url.withCString { u in
+            fieldsJSON!.withCString { f in reader_edit_submit_send(handle, u, f, flags) }
+        }
+        return try Self.submitJSON(json)
+    }
+
+    private static func submitJSON(_ json: UnsafeMutablePointer<CChar>?) throws -> Data {
+        guard let json else { throw Failure(status: READER_STATUS_INVALID_ARGUMENT, detail: FfiDocument.lastError) }
+        // Valid until this thread's next submit call: copied at once.
+        return Data(bytes: json, count: strlen(json))
+    }
+
     // MARK: Text
 
     /// A line of the page's text as the core edits it (a run): what `setText` takes, its
