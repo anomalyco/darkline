@@ -282,6 +282,31 @@ fn a_journal_after_a_rewrite_save_replays_the_state() {
     let _ = std::fs::remove_dir_all(&w);
 }
 
+/// A save over the document's own file, appended or written whole, refuses a file another app
+/// changed since (it was written whole over it, the other app's version lost); saving over it on
+/// purpose (`in_place` false) writes it, and a save's own file is the document's.
+fn a_save_never_replaces_a_file_another_app_changed() {
+    let w = dir("changed");
+    let path = w.join("a.pdf");
+    std::fs::write(&path, tiny("A")).unwrap();
+    let mut d = open(&path);
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    let theirs = tiny("Theirs");
+    std::fs::write(&path, &theirs).unwrap();
+    for mode in [edit::SaveMode::Rewrite, Default::default()] {
+        let e = d.save(&path, true, &SaveOptions { mode, ..Default::default() }).unwrap_err();
+        assert_eq!(e.kind, reader_core::ErrorKind::Changed);
+        assert_eq!(std::fs::read(&path).unwrap(), theirs, "the other app's version stays");
+    }
+    assert!(!d.file_fits(&path, None));
+    d.save(&path, false, &SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), theirs);
+    let m = std::fs::metadata(&path).unwrap();
+    let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+    assert!(d.file_fits(&path, Some((m.len(), at))), "the file its save wrote is its own");
+    let _ = std::fs::remove_dir_all(&w);
+}
+
 /// Recovery: a journal brings the same document back; saves replace the file whole.
 #[test]
 fn recovery() {
@@ -293,6 +318,7 @@ fn recovery() {
         ("saving_after_undoing_past_a_save_writes_the_undone_state", saving_after_undoing_past_a_save_writes_the_undone_state),
         ("a_journal_after_an_appended_save_replays_the_state", a_journal_after_an_appended_save_replays_the_state),
         ("a_journal_after_a_rewrite_save_replays_the_state", a_journal_after_a_rewrite_save_replays_the_state),
+        ("a_save_never_replaces_a_file_another_app_changed", a_save_never_replaces_a_file_another_app_changed),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

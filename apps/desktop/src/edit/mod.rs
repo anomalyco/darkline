@@ -788,7 +788,13 @@ pub fn extract(s: &mut App, pages: &[usize], path: &Path) {
     let mut doc = ed.doc.clone();
     let all = doc.picks();
     let picks: Vec<Pick> = pages.iter().filter_map(|&i| all.get(i).copied()).collect();
-    let res = doc.apply(Op::SetPages { picks, options: Default::default() }).map_err(|e| e.to_string()).and_then(|_| write(&doc, path, false, false, None));
+    let res = doc.apply(Op::SetPages { picks, options: Default::default() }).map_err(|e| e.to_string()).and_then(|_| {
+        // A new file: no other app's version to meet.
+        write(&doc, path, false, false, None).map_err(|e| match e {
+            Unsaved::Failed(why) => why,
+            Unsaved::Changed => t::cant_save(path.display(), "changed"),
+        })
+    });
     s.edit.error = res.err();
 }
 
@@ -845,16 +851,30 @@ fn write_redacted(doc: &EditDoc, path: &Path, in_place: bool, areas: &[(usize, V
 /// read-back that checks the save would trip on the original's own cross-reference data), and so
 /// does a file that no longer begins with the document as opened (a save wrote it whole, or to
 /// another file): an update appended to the document's own bytes would drop what that file holds.
-fn write(doc: &EditDoc, path: &Path, in_place: bool, whole: bool, saved_file: Option<(u64, i128)>) -> Result<reader_ops::edit::SaveReport, String> {
+fn write(doc: &EditDoc, path: &Path, in_place: bool, whole: bool, saved_file: Option<(u64, i128)>) -> Result<reader_ops::edit::SaveReport, Unsaved> {
     if doc.history().iter().any(|o| matches!(o, Op::Redact { .. })) {
-        return write_redacted(doc, path, in_place, &redactions(doc));
+        // Written beside it and renamed over it, past `EditDoc::save`'s own question.
+        if in_place && !doc.file_fits(path, saved_file) {
+            return Err(Unsaved::Changed);
+        }
+        return write_redacted(doc, path, in_place, &redactions(doc)).map_err(Unsaved::Failed);
     }
     let mode = if whole { reader_ops::edit::SaveMode::Rewrite } else { Default::default() };
     let mut o = SaveOptions { new_file: !in_place, mode, saved_file, ..Default::default() };
-    document::keep_encrypted(doc, doc.source(0).path.as_deref().unwrap_or(path), &mut o).map_err(|e| t::cant_save(path.display(), e))?;
+    document::keep_encrypted(doc, doc.source(0).path.as_deref().unwrap_or(path), &mut o).map_err(|e| Unsaved::Failed(t::cant_save(path.display(), e)))?;
     // `EditDoc::save` reads the new file back (it parses, with every page) before it replaces
-    // the old one, so a bad write never reaches the file.
-    crate::files::save_doc(doc, path, in_place, &o).map_err(|e| t::cant_save(path.display(), e))
+    // the old one, so a bad write never reaches the file; nor over one another app changed.
+    crate::files::save_doc(doc, path, in_place, &o).map_err(|e| match e.kind {
+        reader_core::ErrorKind::Changed => Unsaved::Changed,
+        _ => Unsaved::Failed(t::cant_save(path.display(), e)),
+    })
+}
+
+/// Why a save didn't write the file.
+enum Unsaved {
+    /// Another app changed the file since: the person chooses what to do (recovery::changed_dialog).
+    Changed,
+    Failed(String),
 }
 
 /// What's being typed into a form field, a text edit, a text box or a note, taken into the
@@ -873,6 +893,16 @@ pub(crate) fn commit_typing(s: &mut App) {
 /// clean point (undoing back to it makes the tab clean, a new edit from before it doesn't). A
 /// save that wrote redactions starts the history again: what they removed is gone once saved.
 pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
+    save_to(s, i, to, false)
+}
+
+/// Save tab `i` over its file that another app changed since: the person's version replaces
+/// that app's (Save anyway), written whole.
+pub fn save_over(s: &mut App, i: usize) -> bool {
+    save_to(s, i, None, true)
+}
+
+fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     if i == s.active {
         commit_typing(s);
     }
@@ -911,14 +941,19 @@ pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
     let whole = ed.rebased || tab.damaged.is_some();
     let saved_file = ed.saved_file;
     let t0 = rune::time::now();
-    let mode = match write(&ed.doc, &path, in_place, whole, saved_file) {
+    let mode = match write(&ed.doc, &path, in_place && !over, whole || over, saved_file) {
         Ok(r) => {
             if s.trace {
                 eprintln!("trace: {:>7.1} ms saved {} ({}: {}) in {:.1} ms", crate::app::process_ms(), path.display(), r.mode, r.reason, t0.elapsed().as_secs_f32() * 1000.0);
             }
             r.mode
         }
-        Err(e) => {
+        Err(Unsaved::Changed) => {
+            // Nothing written, the edits stay (journaled): the person chooses.
+            crate::recovery::file_changed(s, i);
+            return false;
+        }
+        Err(Unsaved::Failed(e)) => {
             // The file is as it was and the edits stay, journaled (recovery.rs).
             reader_log::error!("can't save {}: {e}", path.display());
             crate::recovery::save_failed(s, i, &e);
@@ -946,8 +981,9 @@ pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
     let tab = &mut s.tabs[i];
     tab.damaged = None;
     if let Some(ed) = tab.edit.editor.as_mut() {
-        let file = if mode == "incremental" { file_stamp(&path) } else { None };
-        ed.mark_saved(mode == "rewrite", file);
+        // The file as this save left it, appended or whole: the next save over it knows it as
+        // its own (`EditDoc::file_fits`), not another app's.
+        ed.mark_saved(mode == "rewrite", file_stamp(&path));
     }
     if tab.path != path {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
@@ -1016,6 +1052,12 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
 }
 
 pub fn save_as_dialog(s: &mut App, tx: &mut Tx) {
+    save_as_then(s, tx, |_, _| {});
+}
+
+/// Save As, then `then` once the file is written (a picker cancelled, or a save that failed,
+/// doesn't go on).
+pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
     let Some(tab) = s.tab() else { return };
     if tab.doc.is_none() {
         return;
@@ -1024,9 +1066,11 @@ pub fn save_as_dialog(s: &mut App, tx: &mut Tx) {
     // An untitled document's file is under the cache: the dialog starts where it likes.
     let (name, directory) = if tab.edit.untitled { (Some(format!("{}.pdf", tab.title)), None) } else { (name, tab.path.parent().map(Path::to_path_buf)) };
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, directory, ..Default::default() }.filter("PDF", &["pdf"]);
-    crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
-        if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
-            save(s, i, Some(crate::files::path_of(&target)));
+    crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
+        if let Some(i) = s.tabs.iter().position(|t| t.id == id)
+            && save(s, i, Some(crate::files::path_of(&target)))
+        {
+            then(s, tx);
         }
     });
 }
@@ -1037,6 +1081,10 @@ pub fn save_as_dialog(s: &mut App, tx: &mut Tx) {
 pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
     use rune_kit::{Button, ButtonVariant, Dialog};
     let Some(closing) = s.edit.closing else { return };
+    // Its Save met a file another app changed: that question first (recovery::changed_dialog).
+    if s.recovery.changed.is_some() {
+        return;
+    }
     let Some(tab) = asked(s, closing).and_then(|i| s.tabs.get(i)) else { return };
     let title = t::save_changes(&tab.title);
     let actions = rune::row()
@@ -1132,7 +1180,8 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     }
     if keep {
         if !save(s, i, None) {
-            // The question stays, with why the save failed under it.
+            // The question stays, with why the save failed under it; or, the file changed, goes
+            // on from the changed file's question (closing_dialog waits behind it).
             s.edit.closing = Some(closing);
             s.recovery.failed = None;
             return;
@@ -1144,6 +1193,12 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
             crate::recovery::discard(s, i);
         }
     }
+    go_on(s, closing, tx);
+}
+
+/// Closing or quitting goes on after the tab it asked about is saved or let go: the next edited
+/// tab is asked about, or the tab, the window or the app closes.
+pub fn go_on(s: &mut App, closing: Closing, tx: &mut Tx) {
     match closing {
         Closing::Tab(id) => s.close_tab_id(id),
         // The window asks about each edited tab in turn.

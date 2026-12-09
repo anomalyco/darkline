@@ -514,6 +514,7 @@ impl From<reader_core::Error> for Fail {
             // The decoder's message says which limit, so the app can tell a huge model from a
             // broken one.
             ErrorKind::Limit => ReaderStatus::Limit,
+            ErrorKind::Changed => ReaderStatus::Changed,
         };
         Fail(s, e.message)
     }

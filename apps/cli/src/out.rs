@@ -222,7 +222,7 @@ impl From<Error> for Fail {
     fn from(e: Error) -> Self {
         let exit = match e.kind {
             ErrorKind::InvalidArgument | ErrorKind::PageOutOfRange => 2,
-            ErrorKind::Io => 3,
+            ErrorKind::Io | ErrorKind::Changed => 3,
             ErrorKind::InvalidPdf | ErrorKind::Truncated => 4,
             ErrorKind::Encrypted => 5,
             ErrorKind::Render | ErrorKind::Unsupported | ErrorKind::Cancelled | ErrorKind::Limit => 6,

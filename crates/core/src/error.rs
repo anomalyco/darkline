@@ -24,6 +24,9 @@ pub enum ErrorKind {
     Unsupported,
     /// A count, byte or operation budget was exceeded (a 3D model past its limits).
     Limit,
+    /// The document's file changed on disk since it was opened (another app wrote it): not
+    /// written over unless the person chooses to.
+    Changed,
 }
 
 impl ErrorKind {
@@ -39,6 +42,7 @@ impl ErrorKind {
             ErrorKind::Render => "render_failed",
             ErrorKind::Unsupported => "unsupported",
             ErrorKind::Limit => "limit",
+            ErrorKind::Changed => "changed",
         }
     }
 }

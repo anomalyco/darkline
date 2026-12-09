@@ -154,6 +154,10 @@ impl SaveReport {
 pub const COMPACT_DEAD_SHARE: f64 = 0.25;
 pub const COMPACT_SECTIONS: usize = 10;
 
+fn changed(path: &Path) -> Error {
+    Error::new(ErrorKind::Changed, format!("{} changed on disk since it was opened", path.display()))
+}
+
 /// Whether `file` on disk is still `data` (the source as it was opened), by length and its first
 /// and last 64 KiB: a file another program saved over since must not be replaced by this one.
 fn same_start(file: &Path, data: &[u8]) -> bool {
@@ -765,6 +769,15 @@ impl EditDoc {
         (true, "only the changed objects are appended".into())
     }
 
+    /// Whether the file at `path` is still the one this document's edits are on: the source as
+    /// it was opened, or the file its last save wrote (`saved_file`, its length and modified
+    /// time). A file that isn't there fits (saving makes it again). Ask before writing the
+    /// document's own file some other way than `save` (a redacted copy renamed over it).
+    pub fn file_fits(&self, path: &Path, saved_file: Option<(u64, i128)>) -> bool {
+        let ours = || saved_file.is_some_and(|(len, at)| std::fs::metadata(path).is_ok_and(|m| m.len() == len && (at == 0 || modified(&m) == at)));
+        !path.exists() || same_start(path, self.sources[0].data()) || ours()
+    }
+
     /// Save to `path` atomically. `in_place` means `path` is the base document's file.
     ///
     /// The new file is written beside `path` (an incremental update onto a copy of the file as it
@@ -773,6 +786,12 @@ impl EditDoc {
     /// renamed over `path` (`durable::replace`). A crash or a kill at any moment leaves the
     /// old file or the new one, never a torn mix; a failure leaves `path` untouched.
     pub fn save(&self, path: &Path, in_place: bool, o: &SaveOptions) -> Result<SaveReport> {
+        // Appended or written whole, a save over the document's own file never replaces what
+        // another app wrote there since: the person chooses (save a copy, or over it, which is
+        // `in_place` false).
+        if in_place && !self.file_fits(path, o.saved_file) {
+            return Err(changed(path));
+        }
         let (incremental, reason) = self.decide(o);
         if matches!(o.mode, SaveMode::Incremental) && !incremental {
             return Err(Error::new(ErrorKind::Unsupported, format!("can't append an update: {reason}")));
@@ -799,7 +818,7 @@ impl EditDoc {
                         std::fs::metadata(&src_path).is_ok_and(|m| m.len() == len && (at == 0 || modified(&m) == at))
                     });
                     if !ours || !begins_with(&src_path, base.data()) {
-                        return Err(Error::new(ErrorKind::Io, format!("{} changed on disk since it was opened", src_path.display())));
+                        return Err(changed(&src_path));
                     }
                 }
                 f.write_all(base.data()).map_err(io)?;

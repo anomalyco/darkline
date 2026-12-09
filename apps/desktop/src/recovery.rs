@@ -73,6 +73,8 @@ pub struct Recovery {
     saved: HashMap<u64, u64>,
     /// A save that failed, and why: asked about in a dialog, never only logged.
     pub failed: Option<(u64, String)>,
+    /// The tab whose save met a file another app changed since: asked about (changed_dialog).
+    pub changed: Option<u64>,
     /// What a restore couldn't do (a title and why), asked about in a dialog: the sidebar,
     /// where edit errors go, may be closed.
     pub result: Option<(String, String)>,
@@ -440,6 +442,115 @@ pub fn saved(s: &mut App, i: usize) {
 pub fn save_failed(s: &mut App, i: usize, why: &str) {
     if let Some(tab) = s.tabs.get(i) {
         s.recovery.failed = Some((tab.id, why.to_string()));
+    }
+}
+
+/// Saving tab `i` met its file changed by another app since the edits were made on it: nothing
+/// was written, the edits stay (journaled), and the person chooses (changed_dialog).
+pub fn file_changed(s: &mut App, i: usize) {
+    if let Some(tab) = s.tabs.get(i) {
+        s.recovery.changed = Some(tab.id);
+        s.recovery.failed = None;
+        s.edit.error = None;
+    }
+}
+
+/// "Another app changed “…”": saving would replace what that app wrote, so the person chooses:
+/// a copy (both versions kept), their version over it, or the file as it is now (their changes
+/// discarded). A close or quit waiting on the save goes on after any of those, and stops at
+/// Cancel.
+pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    let Some(id) = s.recovery.changed else { return };
+    let Some(tab) = s.tabs.iter().find(|t| t.id == id) else { return };
+    // Two rows, so four buttons fit in the longest languages: letting the edits go or not
+    // deciding yet, then the ways to keep them, the default last (bottom right, where the
+    // close prompt has its own; its key tip shows below the dialog, over none of its buttons).
+    let other = row()
+        .w_full()
+        .px(16.0)
+        .pt(16.0)
+        .gap(8.0)
+        .child(
+            Button::new(t::discard_changes())
+                .variant(ButtonVariant::Danger)
+                .on_press(|s: &mut App, tx: &mut Tx| changed_answer(s, tx, Answer::Discard))
+                .build(k)
+                .key("changed-discard"),
+        )
+        .child(rune::el().grow(1.0))
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, _: &mut Tx| changed_cancel(s)).build(k).key("changed-cancel"));
+    let keep = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .child(rune::el().grow(1.0))
+        .child(Button::new(t::save_anyway()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, tx: &mut Tx| changed_answer(s, tx, Answer::Over)).build(k).key("changed-save-anyway"))
+        .child(Button::new(t::save_copy()).shortcut("↩").on_press(|s: &mut App, tx: &mut Tx| changed_answer(s, tx, Answer::Copy)).build(k).key("changed-save-copy").default_button().autofocus());
+    let mut d = Dialog::new("file-changed", t::file_changed(&tab.title))
+        .close_button(false)
+        .description(t::file_changed_about())
+        .width(500.0)
+        .fit()
+        .open(true)
+        // Esc or a click outside cancels as Cancel does.
+        .on_close(changed_cancel);
+    if let Some(e) = &s.edit.error {
+        d = d.child(row().w_full().px(16.0).child(crate::chrome::inline_error("changed-error", e.clone(), k).grow(1.0)));
+    }
+    d.child(other).child(keep).build(k, layer);
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Copy,
+    Over,
+    Discard,
+}
+
+fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
+    let Some(id) = s.recovery.changed else { return };
+    let Some(i) = s.tabs.iter().position(|t| t.id == id) else {
+        s.recovery.changed = None;
+        return;
+    };
+    match answer {
+        // The question stays until the copy is written (a picker cancelled leaves it).
+        Answer::Copy => {
+            if i != s.active {
+                s.activate(i);
+            }
+            crate::edit::save_as_then(s, tx, changed_settled);
+            return;
+        }
+        Answer::Over => {
+            if !crate::edit::save_over(s, i) {
+                // Why, under the question (edit.error), which stays.
+                s.recovery.failed = None;
+                return;
+            }
+        }
+        Answer::Discard => {
+            discard(s, i);
+            let path = s.tabs[i].path.clone();
+            crate::edit::reopen(s, i, path);
+        }
+    }
+    changed_settled(s, tx);
+}
+
+/// The changed file's question is answered: a close or quit waiting on the save goes on.
+fn changed_settled(s: &mut App, tx: &mut Tx) {
+    s.recovery.changed = None;
+    if let Some(closing) = s.edit.closing.take() {
+        crate::edit::go_on(s, closing, tx);
+    }
+}
+
+fn changed_cancel(s: &mut App) {
+    s.recovery.changed = None;
+    s.edit.error = None;
+    if matches!(s.edit.closing.take(), Some(crate::edit::Closing::Quit)) {
+        crate::updater::view::quit_cancelled(s);
     }
 }
 

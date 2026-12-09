@@ -212,6 +212,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     about::dialog(s, k, &mut layer);
     recovery::dialog(s, k, &mut layer);
     recovery::failed_dialog(s, k, &mut layer);
+    recovery::changed_dialog(s, k, &mut layer);
     recovery::result_dialog(s, k, &mut layer);
     reading::images::layer(s, cx.layout_with("root", |r| [r[2], r[3]]), insets, cx.is_reduced_motion(), &mut layer);
     // A video in full screen, and the question before a clip on the web is opened.
