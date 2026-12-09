@@ -271,11 +271,15 @@ pub enum Event<C> {
     /// A rendition action's `/OP` (ISO 32000-2 Table 218).
     Rendition { key: MediaKey, op: RenditionOp, rendition: Option<Arc<MediaRendition>>, user_gesture: bool },
     /// A `/RichMediaExecute` command (Table 222). Closed set; unknown names are no-ops.
-    Execute { key: MediaKey, command: Arc<str>, args: Vec<f64> },
+    Execute { key: MediaKey, command: Arc<str>, args: Vec<f64>, user_gesture: bool },
     /// The prepared player is ready.
     Opened { ticket: Ticket, clip: C, duration: Option<f64> },
     /// The player reached the end of the section it was given.
     Ended { ticket: Ticket },
+    /// The browser's autoplay gate rejected an unmuted `play()` (`NotAllowedError`): fall back
+    /// to muted playback so the muted state is visible and one click unmutes; if already muted,
+    /// pause rather than retrying in a loop.
+    AutoplayBlocked { ticket: Ticket },
     /// The player failed after it was issued.
     BackendError { ticket: Ticket, message: Arc<str> },
     Seek { key: MediaKey, seconds: f64 },
@@ -832,9 +836,12 @@ impl<C> Playback<C> {
         }
     }
 
-    fn execute(&mut self, key: MediaKey, command: &str, args: &[f64], fx: &mut Effects<Effect<C>>) {
+    fn execute(&mut self, key: MediaKey, command: &str, args: &[f64], user_gesture: bool, fx: &mut Effects<Effect<C>>) {
         match command {
             "play" => {
+                if !user_gesture {
+                    return;
+                }
                 if let Some(at) = args.first().copied() {
                     self.seek_to(key, at, fx);
                 }
@@ -853,6 +860,7 @@ impl<C> Playback<C> {
             "playPause" | "togglePause" => {
                 if self.slots.get(&key).is_some_and(Slot::playing) {
                     self.pause(key, fx);
+                } else if !user_gesture {
                 } else if self.slots.get(&key).is_some_and(Slot::ended) {
                     self.restart(key, fx);
                 } else if self.slots.get(&key).is_some_and(Slot::paused) {
@@ -896,6 +904,25 @@ impl<C> Playback<C> {
             "unmute" => self.set_muted(key, false, fx),
             // The command comes from the document: an unknown one is data, not an error.
             _ => {}
+        }
+    }
+
+    fn autoplay_blocked(&mut self, ticket: Ticket, fx: &mut Effects<Effect<C>>) {
+        let key = ticket.key;
+        let Some(slot) = self.slots.get(&key) else { return };
+        if slot.generation != ticket.generation || !slot.playing() {
+            return;
+        }
+        if !slot.muted {
+            if let Some(slot) = self.slots.get_mut(&key) {
+                slot.muted = true;
+            }
+            self.touch();
+            fx.push(Effect::SetMuted { ticket, muted: true });
+            fx.push(Effect::Play { ticket });
+        } else {
+            // Even muted playback was refused: pause cleanly rather than looping.
+            self.pause(key, fx);
         }
     }
 
@@ -1154,7 +1181,7 @@ pub fn step<C>(p: &mut Playback<C>, event: Event<C>) -> Effects<Effect<C>> {
         Event::Rendition { key, op, rendition, user_gesture } => {
             // A document-driven play (page open, page visible, an OpenAction) is not a person's
             // click: it neither starts nor replaces an association.
-            if !user_gesture && matches!(op, RenditionOp::Play | RenditionOp::PlayOrResume) {
+            if !user_gesture && matches!(op, RenditionOp::Play | RenditionOp::PlayOrResume | RenditionOp::Resume) {
                 return fx;
             }
             let provided = rendition.clone();
@@ -1226,9 +1253,10 @@ pub fn step<C>(p: &mut Playback<C>, event: Event<C>) -> Effects<Effect<C>> {
                 }
             }
         }
-        Event::Execute { key, command, args } => p.execute(key, &command, &args, &mut fx),
+        Event::Execute { key, command, args, user_gesture } => p.execute(key, &command, &args, user_gesture, &mut fx),
         Event::Opened { ticket, clip, duration } => p.opened(ticket, clip, duration, &mut fx),
         Event::Ended { ticket } => p.ended(ticket, &mut fx),
+        Event::AutoplayBlocked { ticket } => p.autoplay_blocked(ticket, &mut fx),
         Event::BackendError { ticket, message } => {
             let key = ticket.key;
             let current = p.slots.get(&key).is_some_and(|s| s.generation == ticket.generation);
@@ -1285,4 +1313,60 @@ pub fn step<C>(p: &mut Playback<C>, event: Event<C>) -> Effects<Effect<C>> {
         p.pending_url = None;
     }
     fx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{MediaPlayParams, MediaWindow, ObjId, TempFile};
+
+    fn clip_rendition(kind: MediaKind, auto_play: bool) -> Arc<MediaRendition> {
+        Arc::new(MediaRendition {
+            source: MediaSource::Embedded { obj: ObjId::new(10, 0), filename: Some("clip.mp4".into()), mime: Some("video/mp4".into()), size: Some(1024) },
+            kind,
+            play: MediaPlayParams { auto_play, ..Default::default() },
+            window: MediaWindow::Inline,
+            temp_file: TempFile::Access,
+        })
+    }
+
+    #[test]
+    fn autoplay_policy_requires_user_gesture_and_falls_back_to_muted_when_blocked() {
+        let mut p: Playback<()> = Playback::new(Caps::default());
+        let key = MediaKey { doc: 1, page: 0, annot: 1 };
+        step(&mut p, Event::Media { key, rendition: clip_rendition(MediaKind::Video, true) });
+
+        // Document-driven triggers (no user gesture) never start playback, even when auto_play is set.
+        assert!(step(&mut p, Event::Activate { key, user_gesture: false }).is_empty());
+        assert!(step(&mut p, Event::Rendition { key, op: RenditionOp::Play, rendition: None, user_gesture: false }).is_empty());
+        assert!(step(&mut p, Event::Rendition { key, op: RenditionOp::PlayOrResume, rendition: None, user_gesture: false }).is_empty());
+        assert!(step(&mut p, Event::Rendition { key, op: RenditionOp::Resume, rendition: None, user_gesture: false }).is_empty());
+        assert!(step(&mut p, Event::Execute { key, command: Arc::from("play"), args: Vec::new(), user_gesture: false }).is_empty());
+        assert_eq!(p.status(&key), Some(Status::Idle));
+
+        // Explicit user gesture prepares, opens, and plays unmuted.
+        let fx = step(&mut p, Event::Activate { key, user_gesture: true });
+        let ticket = fx.iter().find_map(Effect::ticket).expect("prepare ticket");
+        let fx = step(&mut p, Event::Opened { ticket, clip: (), duration: Some(10.0) });
+        assert!(fx.iter().any(|e| matches!(e, Effect::Play { .. })));
+        assert_eq!(p.status(&key), Some(Status::Playing));
+        assert_eq!(p.is_muted(&key), Some(false));
+
+        // Browser autoplay rejection on an unmuted clip falls back to muted playback and surfaces muted state.
+        let fx = step(&mut p, Event::AutoplayBlocked { ticket });
+        assert_eq!(p.is_muted(&key), Some(true), "muted fallback must visibly mark clip muted");
+        assert_eq!(p.status(&key), Some(Status::Playing));
+        assert!(fx.iter().any(|e| matches!(e, Effect::SetMuted { muted: true, .. })));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Play { .. })));
+
+        // A second rejection while already muted pauses cleanly rather than looping.
+        let fx = step(&mut p, Event::AutoplayBlocked { ticket });
+        assert_eq!(p.status(&key), Some(Status::Paused));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Play { .. })));
+
+        // A user toggle unmutes cleanly.
+        let fx = step(&mut p, Event::ToggleMute { key });
+        assert_eq!(p.is_muted(&key), Some(false));
+        assert!(fx.iter().any(|e| matches!(e, Effect::SetMuted { muted: false, .. })));
+    }
 }

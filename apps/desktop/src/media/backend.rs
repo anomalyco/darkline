@@ -62,6 +62,11 @@ pub trait ClipBackend: Send {
     /// Whether the state changed since the last call. The host turns `Ready` into
     /// `Event::Opened`, `Ended` into `Event::Ended` and `Failed` into `Event::BackendError`.
     fn poll(&mut self) -> bool;
+    /// Whether the platform's autoplay gate rejected the last unmuted `play()` attempt (consumed
+    /// once per rejection).
+    fn take_autoplay_blocked(&mut self) -> bool {
+        false
+    }
 }
 
 /// `/F` of media play parameters (ISO 32000-2 Table 291) as the element draws it.
@@ -355,6 +360,15 @@ impl ClipBackend for ActiveClip {
             Self::Player(clip) => clip.set_waker(waker),
             #[cfg(target_arch = "wasm32")]
             Self::Web(clip) => clip.set_waker(waker),
+        }
+    }
+
+    fn take_autoplay_blocked(&mut self) -> bool {
+        match self {
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(c) => c.take_autoplay_blocked(),
+            #[cfg(not(target_arch = "wasm32"))]
+            _ => false,
         }
     }
 

@@ -16,7 +16,6 @@
 //! page comes back with its URLs), and no seek or play ever makes a second one: a fresh URL per
 //! seek would both leak and throw away the element's buffered ranges.
 
-
 use super::backend::{ClipBackend, ClipState};
 use reader_core::media::{MediaByteSource, MediaKind, MediaStream};
 use rune::{MediaSource, Player, PlayerState};
@@ -83,6 +82,10 @@ struct Inner {
     /// Whether `requestVideoFrameCallback` was armed; otherwise fall back to `time() > 0`.
     rvfc_armed: bool,
     waker: Arc<Mutex<Option<rune::Waker>>>,
+    /// True while playback was asked for and not paused by us; if Rune reverts `PlayerState` to
+    /// `Ready` (its `NotAllowedError` handler), the browser's autoplay gate blocked playback.
+    play_requested: AtomicBool,
+    autoplay_blocked: AtomicBool,
 }
 
 impl WebClip {
@@ -147,6 +150,8 @@ impl WebClip {
                 frame_ready,
                 rvfc_armed,
                 waker,
+                play_requested: AtomicBool::new(false),
+                autoplay_blocked: AtomicBool::new(false),
             }),
         })
     }
@@ -172,10 +177,14 @@ impl WebClip {
 
 impl ClipBackend for WebClip {
     fn play(&mut self) {
+        self.inner.autoplay_blocked.store(false, Ordering::Release);
+        self.inner.play_requested.store(true, Ordering::Release);
         self.inner.player.play();
     }
 
     fn pause(&mut self) {
+        self.inner.play_requested.store(false, Ordering::Release);
+        self.inner.autoplay_blocked.store(false, Ordering::Release);
         self.inner.player.pause();
     }
 
@@ -227,10 +236,24 @@ impl ClipBackend for WebClip {
         self.inner.player.set_waker(waker);
     }
 
+    fn take_autoplay_blocked(&mut self) -> bool {
+        self.inner.autoplay_blocked.swap(false, Ordering::AcqRel)
+    }
+
     fn poll(&mut self) -> bool {
         let now = self.state_of();
         let mut last = self.inner.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if *last == now {
+        let blocked = if self.inner.play_requested.load(Ordering::Acquire) && now == ClipState::Ready {
+            self.inner.play_requested.store(false, Ordering::Release);
+            self.inner.autoplay_blocked.store(true, Ordering::Release);
+            true
+        } else {
+            if matches!(now, ClipState::Ended | ClipState::Failed(_)) {
+                self.inner.play_requested.store(false, Ordering::Release);
+            }
+            false
+        };
+        if *last == now && !blocked {
             return false;
         }
         *last = now;

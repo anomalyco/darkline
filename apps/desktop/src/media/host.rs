@@ -222,7 +222,7 @@ impl MediaHost {
     pub fn toggle_play(&mut self, key: MediaKey) {
         match self.playback.status(&key) {
             Some(Status::Playing | Status::Paused | Status::Ended) => {
-                self.run(Event::Execute { key, command: Arc::from("playPause"), args: Vec::new() });
+                self.run(Event::Execute { key, command: Arc::from("playPause"), args: Vec::new(), user_gesture: true });
             }
             _ => self.activate(key),
         }
@@ -342,7 +342,7 @@ impl MediaHost {
                         reader_core::media::RichMediaArg::String(_) => 0.0,
                     })
                     .collect();
-                self.run(Event::Execute { key, command: Arc::from(command.as_str()), args });
+                self.run(Event::Execute { key, command: Arc::from(command.as_str()), args, user_gesture });
             }
         }
     }
@@ -360,6 +360,10 @@ impl MediaHost {
                 continue;
             }
             let ticket = live.ticket;
+            if live.clip.take_autoplay_blocked() && live.opened {
+                events.push(Event::AutoplayBlocked { ticket });
+                continue;
+            }
             match live.clip.state() {
                 // The first picture (or the preroll) landed: the machine can play it.
                 ClipState::Ready | ClipState::Playing if !live.opened => {

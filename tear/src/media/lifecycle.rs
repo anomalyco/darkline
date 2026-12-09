@@ -416,7 +416,7 @@ impl Host for LifeHost {
                 app.gesture.insert(slot);
                 let command: Arc<str> = Arc::from(COMMANDS[cmd as usize % COMMANDS.len()]);
                 let args = vec![arg as f64 / 1000.0];
-                let fx = step(&mut app.p, Event::Execute { key: key(slot), command, args });
+                let fx = step(&mut app.p, Event::Execute { key: key(slot), command, args, user_gesture: true });
                 app.execute(fx);
             }
             Action::Seek { slot, milli, weird } => {
