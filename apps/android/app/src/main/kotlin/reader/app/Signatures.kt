@@ -326,7 +326,9 @@ private fun NewSignature(onCancel: () -> Unit, onSave: (Signature) -> Unit) {
                         mode = i
                         error = null
                     },
-                    shape = SegmentedButtonDefaults.itemShape(i, 3),
+                    // As the Contents sheet's tabs: the controls' radius, the selected one's fill neutral.
+                    shape = SegmentedButtonDefaults.itemShape(i, 3, MaterialTheme.shapes.small),
+                    colors = SegmentedButtonDefaults.colors(activeContainerColor = t.layer03, activeContentColor = t.text, inactiveContainerColor = t.bgBase, inactiveContentColor = t.textMuted, activeBorderColor = t.border, inactiveBorderColor = t.border),
                     icon = {},
                 ) { Text(stringResource(label)) }
             }

@@ -144,7 +144,7 @@ private fun LayerItem(row: LayerRow, tree: Tree, i: Int, open: Boolean, onFold: 
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).then(behaviour).then(folding)
-            .padding(start = (if (tree.nested) 0 else 12).dp + (row.depth.coerceAtMost(10) * 16).dp, end = 4.dp),
+            .padding(start = (if (tree.nested) 0 else 16).dp + (row.depth.coerceAtMost(10) * 16).dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (tree.nested) {

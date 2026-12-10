@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -166,7 +167,8 @@ internal fun ScriptDialog(scripts: DocumentScripts, p: DocumentScripts.Prompt) {
                     TextButton(onClick = ok, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(okLabel), color = t.text, style = MaterialTheme.typography.labelLarge) }
                 }
                 HorizontalDivider(Modifier.padding(top = 8.dp), color = t.border, thickness = 1.dp)
-                TextButton(onClick = scripts::stop, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.scripts_stop), color = t.textMuted) }
+                // Its words on the dialog's text's edge (the button's own 12 in pulled back), its ripple as wide as before.
+                TextButton(onClick = scripts::stop, modifier = Modifier.heightIn(min = 48.dp).offset(x = (-12).dp)) { Text(stringResource(R.string.scripts_stop), color = t.textMuted) }
                 Spacer(Modifier.size(0.dp))
             }
         }

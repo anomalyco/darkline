@@ -355,15 +355,18 @@ private fun Home() {
     val clear = if (wide) 24.dp else if (stacked) 200.dp else 96.dp
     Box(Modifier.fillMaxSize().background(t.bgBase)) {
         val name = stringResource(R.string.app_name)
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).semantics { paneTitle = name }) {
+        // Wide, the search, the tabs and the lists in one column, their left edges lined up (the lists alone were
+        // centred under a search and tabs across the whole window).
+        Column(Modifier.align(Alignment.TopCenter).then(if (wide) Modifier.widthIn(max = COLUMN) else Modifier).fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).semantics { paneTitle = name }) {
             // The search where the title was, Settings beside it; the app's name stays the screen's
             // (its window title, and the pane's for TalkBack), unshown.
             Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 SearchField(query, searchFocus, Modifier.weight(1f).padding(end = 4.dp)) { query = it }
                 if (wide && any) {
-                    NeutralButton(stringResource(R.string.scan_document), scan, icon = R.drawable.ic_scan)
+                    // As tall as the search beside them (an outlined field's 56).
+                    NeutralButton(stringResource(R.string.scan_document), scan, Modifier.heightIn(min = 56.dp), icon = R.drawable.ic_scan)
                     Spacer(Modifier.width(8.dp))
-                    MainButton(stringResource(R.string.open_a_pdf), open, icon = R.drawable.ic_plus)
+                    MainButton(stringResource(R.string.open_a_pdf), open, Modifier.heightIn(min = 56.dp), icon = R.drawable.ic_plus)
                     Spacer(Modifier.width(4.dp))
                 }
                 IconButton(onClick = settings) { Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.settings), Modifier.size(22.dp), tint = t.icon) }
