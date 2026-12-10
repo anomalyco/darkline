@@ -250,9 +250,13 @@ struct ReduceSheet: View {
     let folder: URL?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     /// Target size's field: a size other than the presets, and whether what's typed isn't one.
     @State private var other = ""
     @State private var otherBad = false
+    /// The sheet's height: Target size's sizes, field and Apply take it to large (at the medium height
+    /// they had a few points between the choices and the outcome, the field cut to a sliver).
+    @State private var detent = PresentationDetent.medium
 
     /// Each level's name and what it does, in the order the desktop offers them, then Target size.
     private static let levels: [(String, String)] = [
@@ -272,6 +276,7 @@ struct ReduceSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("reduce-levels")
+                .padding(.horizontal, 20)
                 // Target size's sizes, then what the choice does: scrolled when the sheet is too
                 // short for them (at its medium height, with the keyboard up), rather than pushing
                 // the choices under the title or the outcome off its lines; the sizes first, so
@@ -284,15 +289,17 @@ struct ReduceSheet: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("reduce-about")
+                        if short { footer.padding(.top, 4) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // Inside the scroll view, the sheet's whole width: Apply's glass isn't cut at its edge.
+                    .padding(.horizontal, 20)
                     .padding(.top, 2)
                     .padding(.bottom, 8)
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollEdgeEffectStyle(.soft, for: .vertical)
             }
-            .padding(.horizontal, 20)
             .padding(.top, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .navigationTitle(Strings.reduceTitle)
@@ -302,23 +309,16 @@ struct ReduceSheet: View {
                     Button(Strings.cancel) { dismiss() }
                 }
             }
-            // What it comes to, then what can be done with it: both always in view.
+            // What it comes to, then what can be done with it: both always in view, under what
+            // scrolls (on a phone held sideways, too short for both, they scroll with the rest).
             .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 10) {
-                    outcome
-                    actions
-                    if model.smaller != nil, model.replaceable {
-                        Divider()
-                        Button(Strings.reduceReplace, role: .destructive) { model.confirmingReplace = true }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .accessibilityIdentifier("reduce-replace")
-                    }
+                if !short {
+                    footer
+                        .padding(.horizontal, 20)
+                        .padding(.top, 10)
+                        .padding(.bottom, 12)
+                        .background(Color(.systemGroupedBackground))
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.systemGroupedBackground))
             }
             .confirmationDialog(Strings.reduceReplaceQuestion(model.documentName), isPresented: $model.confirmingReplace, titleVisibility: .visible) {
                 Button(Strings.reduceReplaceButton(model.documentName), role: .destructive) { model.replace() }
@@ -337,9 +337,27 @@ struct ReduceSheet: View {
                 }
             }
         }
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large], selection: $detent)
+        .onChange(of: model.level, initial: true) { if model.level == ReduceModel.target { detent = .large } }
         .presentationBackground(Color(.systemGroupedBackground))
         .onDisappear { model.close() }
+    }
+
+    /// A phone held sideways: the outcome and actions scroll with the choices.
+    private var short: Bool { heightClass == .compact }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            outcome
+            actions
+            if model.smaller != nil, model.replaceable {
+                Divider()
+                Button(Strings.reduceReplace, role: .destructive) { model.confirmingReplace = true }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("reduce-replace")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Target size's sizes: the presets, ringed in the accent when picked (a tap makes its copy at
