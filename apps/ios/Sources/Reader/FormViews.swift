@@ -267,9 +267,19 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         // The error under the field where it's on the page and the pages can scroll the two above
         // the bar, else over it (a field at the page's foot), else as wide as the view (too little
         // height). Failing all (a phone on its side: the field alone about fills what the keyboard
-        // leaves), beside it where there's room, else over it, the field kept in view.
+        // leaves), beside it where there's room, else over it, the field kept in view. Of those, the
+        // ones that cover none of the page's other fields first (Android's rule, and wider is fewer
+        // lines): the next field's box stays readable where the page leaves room.
         let r = host.rectInScroll(f.rect, page: e.entry.page), page = host.pageInScroll(e.entry.page)
-        for (place, wide) in [(ErrorPlace.below, false), (.above, false), (.below, true), (.above, true)] {
+        let others = (session.fields(on: e.entry.page) ?? []).filter { $0.id != f.id }.map { host.rectInScroll($0.rect, page: e.entry.page) }
+        let covers = { (place: ErrorPlace, wide: Bool) -> Bool in
+            e.errorPlace = place
+            e.errorWide = wide
+            self.placeError(e)
+            return others.contains { $0.intersects(card.frame) }
+        }
+        let places = [(ErrorPlace.below, false), (.above, false), (.below, true), (.above, true)]
+        for (place, wide) in places.filter({ !covers($0.0, $0.1) }) + places.filter({ covers($0.0, $0.1) }) {
             e.errorPlace = place
             e.errorWide = wide
             placeError(e)
