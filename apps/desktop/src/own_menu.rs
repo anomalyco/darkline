@@ -153,6 +153,16 @@ pub fn show_sub(s: &mut App, id: &str) {
     }
 }
 
+/// Whether the open menu is the one under the element keyed `key` (its button): the button holds
+/// its pressed fill while it's open (`.expanded`), as the triggers of Rune's own menus do.
+pub fn open_under(s: &App, key: &str) -> bool {
+    s.own_menu.as_ref().is_some_and(|o| matches!(&o.at, At::Under(k) if k == key))
+}
+
+/// The gap under a menu's or popover's button, Rune's `Menu`'s: with 4 one under the toolbar
+/// covered the toolbar's foot and its hairline.
+pub const GUTTER: f32 = 6.0;
+
 /// A window narrower than this can't hold a menu and its submenu side by side (a menu with
 /// shortcuts is about 300 pt wide, and a squeezed submenu cuts its words to a letter): there a
 /// submenu opens in its menu's place, as the phones' menus do, under a row back to its parent.
@@ -165,7 +175,7 @@ pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, window_w: Option<f32>, l
     let (x, y) = match &o.at {
         At::Point(x, y) => (*x, *y),
         At::Under(_) | At::Selection(_) => match under {
-            Some([x, y, _, h]) => (x, y + h + 4.0),
+            Some([x, y, _, h]) => (x, y + h + GUTTER),
             None => return,
         },
     };

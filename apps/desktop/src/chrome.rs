@@ -345,6 +345,7 @@ fn menu_button(s: &App, k: &Kit) -> El {
         .control_size(ControlSize::Large)
         .help(t::main_menu())
         .shortcut(crate::keymap::label("menu"))
+        .expanded(crate::own_menu::open_under(s, "app-menu"))
         .on_press(|s: &mut App, tx: &mut Tx| open_menu(s, tx, false))
         .build(k)
         .key("app-menu")
@@ -555,6 +556,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .control_size(ControlSize::Large)
                     .label_with(move |font, ink| text(pct).font(font.features(TNUM)).color(ink))
                     .help(t::zoom())
+                    .expanded(crate::own_menu::open_under(s, "zoom"))
                     .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
                     .build(k)
                     .key("zoom").preserve_focus_on_press(true)
@@ -734,8 +736,8 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At) {
     });
 }
 
-/// OpenCode's find card, pinned at the top right of the pages: it floats over them, so opening
-/// it moves nothing.
+/// OpenCode's find bar, pinned at the top right of the pages: it floats over them, so opening
+/// it moves nothing. A capsule, its items concentric with it (DESIGN.md: bars and pills).
 pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
     if !s.search_open {
         return None;
@@ -751,15 +753,16 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         // it), in reading mode as on the pages.
         (n, Some(i), done) => {
             let page = found.current.map_or(String::new(), |(p, _)| format!(" · {}", t::find_hit_page(p + 1)));
-            format!("{}/{n}{}{page}", i + 1, if done { "" } else { "+" })
+            format!("{} / {n}{}{page}", i + 1, if done { "" } else { "+" })
         }
         (n, None, done) => format!("{n}{}", if done { "" } else { "+" }),
     };
     let hits = found.total() > 0;
+    let ck = capsule_kit(k.dark);
     // No matches, and scans whose words aren't read yet (the browser build): reading them, the
     // hits showing as they're found.
     let recognise = (found.done && found.error.is_none() && !hits && !found.query.trim().is_empty() && crate::ocr::has_unread_scans(s) && crate::ocr::web_prompt(s).is_none()).then(|| {
-        Button::new(t::ocr_web_find()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(crate::ocr::recognize_for_search).build(k).key("find-recognise").preserve_focus_on_press(true)
+        Button::new(t::ocr_web_find()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(crate::ocr::recognize_for_search).build(ck).key("find-recognise").preserve_focus_on_press(true)
     });
     let step = |glyph: &'static Icon, help: &str, keys: String, forward: bool| {
         IconButton::new(glyph)
@@ -767,7 +770,7 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
             .help(help.to_string())
             .shortcut(keys)
             .on_press(move |s: &mut App| s.next_hit(forward))
-            .build(k)
+            .build(ck)
     };
     let narrow = narrow_frame(s);
     let input = text_input(&s.search_edit, k.ty.ui)
@@ -791,7 +794,18 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
             s.start_search(q);
         });
     // The replace row's chevron first, where the build has replace.
-    let chevron = crate::edit::replace::chevron(s, k);
+    let chevron = crate::edit::replace::chevron(s, ck);
+    // Shown once there's a hit to step to (DESIGN.md: no greyed-out buttons); till then their room
+    // stays, so the bar keeps its width and its field doesn't move as the hits come and go.
+    let steps = if hits {
+        vec![
+            step(&CHEVRON_UP, t::previous_match(), crate::keymap::label("find-previous"), false).key("find-prev").preserve_focus_on_press(true),
+            step(&ic::CHEVRON_DOWN, t::next_match(), crate::keymap::label("find-next"), true).key("find-next").preserve_focus_on_press(true),
+        ]
+    } else {
+        let side = ck.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(ck)).get(ControlSize::Regular).size;
+        vec![el().w(side), el().w(side)]
+    };
     let find = row()
         .h(32.0)
         .pl(if chevron.is_some() { 4.0 } else { 10.0 })
@@ -812,15 +826,13 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
             }
         })
         .children(recognise)
-        // Shown once there's a hit to step to (DESIGN.md: no greyed-out buttons).
-        .children(hits.then(|| step(&CHEVRON_UP, t::previous_match(), crate::keymap::label("find-previous"), false).key("find-prev").preserve_focus_on_press(true)))
-        .children(hits.then(|| step(&ic::CHEVRON_DOWN, t::next_match(), crate::keymap::label("find-next"), true).key("find-next").preserve_focus_on_press(true)))
+        .children(steps)
         .child(
             IconButton::new(&ic::XMARK_SMALL)
                 .variant(IconButtonVariant::GhostMuted)
                 .help(t::close())
                 .on_press(crate::commands::close_search)
-                .build(k)
+                .build(ck)
                 .key("find-close").preserve_focus_on_press(true),
         );
     let bar = col()
@@ -830,12 +842,13 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .focus_return("find")
         .shrink()
         .min_w(0.0)
-        .radius(k.radius.md)
+        // Half the find row's 32: the replace row under it makes it taller, never rounder.
+        .radius(16.0)
         .fill(c.bg_base)
         .border(1.0, c.border_base)
         .hit()
         .child(find)
-        .children(crate::edit::replace::rows(s, k, hits));
+        .children(crate::edit::replace::rows(s, ck, hits));
     Some(row().pin(Some(INSET), Some(INSET), Some(INSET), None).justify_end().child(k.elevate(bar, &k.elevation.floating)))
 }
 
@@ -845,7 +858,7 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
 /// text, the bar widened, and its field moved, each time the count passed 80 pt.
 fn count_room(tab: &Tab, k: &Kit) -> f32 {
     let pages = tab.doc.as_ref().map_or(1, |d| d.page_count());
-    let widest = format!("88888/88888+ · {}", t::find_hit_page("8".repeat(pages.to_string().len())));
+    let widest = format!("88888 / 88888+ · {}", t::find_hit_page("8".repeat(pages.to_string().len())));
     rune::text::measure(&widest, &[], k.ty.small.features(TNUM), None).0.ceil().clamp(80.0, 180.0)
 }
 

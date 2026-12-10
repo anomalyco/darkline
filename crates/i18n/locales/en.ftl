@@ -75,7 +75,7 @@ find = Find
 find-invalid = Invalid pattern
 # The find bar's count when nothing matches (short: about 15 characters).
 find-no-matches = No matches
-# The find bar, after the place of the match stepped to: the page it's on ("3/97 · page 12"); the same words as after "Table ·" in reading mode.
+# The find bar, after the place of the match stepped to: the page it's on ("3 / 97 · page 12"); the same words as after "Table ·" in reading mode.
 find-hit-page = page { $page }
 # Find bar tooltip.
 previous-match = Previous match

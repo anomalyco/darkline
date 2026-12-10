@@ -14,7 +14,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 
 use super::{Notice, Page};
 
-pub(super) const PAGE: Page = Page { id: "shortcuts", title: t::shortcuts_title, icon: &rune_theme_opencode::icons::KEYBOARD, shown: |_| true, view };
+pub(super) const PAGE: Page = Page { id: "shortcuts", title: t::shortcuts_title, icon: &rune_kit::glyphs::KEYBOARD, shown: |_| true, view };
 
 /// On macOS the pop-up's own items (Undo, Redo, Copy, Select All, Quit) are AppKit's standard
 /// Edit and app menu items, with their chords there; and a command the system runs by a chord of

@@ -66,8 +66,9 @@ fn items(s: &App) -> Vec<&'static Command> {
 /// is worked out from these without reading the layout back. The group sits in the middle, so it
 /// has what's left of twice the wider end.
 fn tool_w(k: &Kit, e: &Command, labels: bool) -> f32 {
-    // Highlight, Draw, Sign and Stamp have an 18 pt ▾.
-    let arrow = if matches!(e.tool, Some(("highlight" | "draw" | "sign" | "stamps", _))) { 20.0 } else { 0.0 };
+    // Highlight, Draw, Sign and Stamp have a 28 pt ▾, their words 4 from it rather than 14
+    // (`tool_button`).
+    let arrow = if matches!(e.tool, Some(("highlight" | "draw" | "sign" | "stamps", _))) { if labels { 18.0 } else { 28.0 } } else { 0.0 };
     arrow + if labels { button_w(k, label(e), true) + 2.0 } else { 30.0 }
 }
 
@@ -184,14 +185,16 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
         _ => None,
     };
     match arrow {
-        Some(a) => row().center_y().child(main).child(a),
+        // One control, two targets: the words give up their trailing padding to the ▾ beside them,
+        // keeping one inset (4), so the two read as one.
+        Some(a) => row().center_y().child(if labels { main.pr(4.0) } else { main }).child(a),
         None => main,
     }
 }
 
-/// A tool's ▾: its options' trigger.
+/// A tool's ▾: its options' trigger, as large a target as the toolbar's other buttons.
 pub fn arrow_button(k: &Kit, key: &str, name: &str, open: bool, f: impl Fn(&mut App) + 'static) -> El {
-    IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::tool_options(name)).expanded(open).on_press(f).build(k).key(key.to_string()).preserve_focus_on_press(true).w(18.0)
+    IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::tool_options(name)).expanded(open).on_press(f).build(k).key(key.to_string()).preserve_focus_on_press(true)
 }
 
 /// Highlight's and Draw's ▾ menus: the mark or the drawing tool, and the colour; with Rectangle,

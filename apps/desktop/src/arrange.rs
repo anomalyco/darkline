@@ -340,7 +340,7 @@ fn popover(s: &App, k: &Kit) -> Popover {
         .build(k)
         .key("page-layout")
         .preserve_focus_on_press(true);
-    Popover::new("page-layouts").label(t::page_layout()).trigger(trigger).open(s.layout_open).placement(Placement::BottomEnd).on_close(|s: &mut App| s.layout_open = false)
+    Popover::new("page-layouts").label(t::page_layout()).trigger(trigger).open(s.layout_open).placement(Placement::BottomEnd).gutter(crate::own_menu::GUTTER).on_close(|s: &mut App| s.layout_open = false)
 }
 
 pub fn button(s: &App, k: &Kit) -> El {

@@ -13,6 +13,7 @@ use crate::keymap::Layer;
 use crate::own_menu::{Item, Row, Rows};
 use reader_i18n::{Msg, t};
 use rune::{MenuItem, Tx};
+use rune_kit::glyphs;
 use rune_theme_opencode::icons as ic;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -39,8 +40,9 @@ const MENUS: [&str; 5] = ["File", "Edit", "View", "Bookmarks", "Window"];
 /// menus, the app's own below them (macOS's app menu, and View ▸ All commands). The menus leave
 /// these out, and Quit (Exit on Windows) comes last, off macOS.
 const TOP: [&[(&str, Option<&rune::Icon>)]; 2] = [
-    &[("open", Some(&ic::FOLDER)), ("open-recent", Some(&ic::FILE_DOCUMENT)), ("new-from-scanner", None)],
-    &[("all-commands", Some(&ic::MAGNIFYING_GLASS_MENU)), ("settings", Some(&ic::SETTINGS_GEAR)), ("keyboard-shortcuts", Some(&ic::KEYBOARD)), ("check-for-updates", None), ("about", Some(&ic::INFO))],
+    &[("open", Some(&ic::FOLDER)), ("open-recent", Some(&ic::FILE_DOCUMENT)), ("new-from-scanner", Some(&crate::tools::SCANNER))],
+    // The kit's keyboard: the theme's KEYBOARD is an arrow up, which reads as Shift.
+    &[("all-commands", Some(&ic::MAGNIFYING_GLASS_MENU)), ("settings", Some(&ic::SETTINGS_GEAR)), ("keyboard-shortcuts", Some(&glyphs::KEYBOARD)), ("check-for-updates", None), ("about", Some(&ic::INFO))],
 ];
 const QUIT: [&str; 2] = ["quit", "exit"];
 
