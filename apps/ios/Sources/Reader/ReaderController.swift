@@ -754,6 +754,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         let pick = UIAlertAction(title: Strings.gotorSandboxedPick, style: .default) { [weak self] _ in self?.pickRemote(target) }
         a.addAction(pick)
         a.preferredAction = pick
+        // The theme's accent, not the app's neutral accent colour.
+        a.view.tintColor = Palette.adaptiveAccent
         top.present(a, animated: true)
     }
 

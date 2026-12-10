@@ -373,7 +373,8 @@ final class MediaBadgeView: UIControl, MediaAccessible {
             let gap = max(3, floor(pillH * 0.16))
             let iconW = max(iconSize + 2, floor(pillH * 0.45))
             let labeledW = sidePad + iconW + gap + textW + sidePad
-            let showLabel = pillH >= 14 && labeledW <= availW
+            let soundCompact = compact && item.kind == UInt32(READER_MEDIA_SOUND)
+            let showLabel = !soundCompact && pillH >= 14 && labeledW <= availW
             pillLabel.isHidden = !showLabel
             let pillW = showLabel ? min(max(labeledW, min(availW, pillH * 2.2)), availW) : min(availW, max(pillH, iconW + 2 * sidePad))
             let w = compact ? pillW : max(min(availW, 240), pillW)
@@ -382,6 +383,12 @@ final class MediaBadgeView: UIControl, MediaAccessible {
             content.bounds = CGRect(x: 0, y: 0, width: w, height: h)
             content.transform = CGAffineTransform(scaleX: k, y: k)
             content.center = CGPoint(x: rect.width / 2, y: rect.height / 2)
+            // No card over a sound: the page shows its own icon and words, which a worded pill in the
+            // middle covered. Its glyph alone at the rect's trailing side, where the rect is wide
+            // enough to leave the rest clear.
+            if soundCompact, screen.width >= 2 * w + 16 {
+                content.center = CGPoint(x: rect.width - (8 + w / 2) * k, y: rect.height / 2)
+            }
             var y: CGFloat = 0
             if withIcon {
                 kindIcon.frame = CGRect(x: 0, y: 0, width: w, height: 32)
@@ -678,7 +685,9 @@ final class MediaControlsView: UIView {
     let close = MediaControlsView.button("xmark", Strings.mediaClose, "media-close")
     let slider = UISlider()
     private let timeLabel = UILabel()
-    private let back = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    // A thin material took the frame's tone, so the white glyphs sank into a bright one: the
+    // thickest dark style with a black wash under them holds over any frame.
+    private let back = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
     private var showsMute = true, showsTime = true, showsScrub = true
     private var time: Double = 0, duration: Double = 0
 
@@ -687,6 +696,7 @@ final class MediaControlsView: UIView {
         // The time reads left to right in every language, its digits tabular.
         semanticContentAttribute = .forceLeftToRight
         back.clipsToBounds = true
+        back.contentView.backgroundColor = UIColor.black.withAlphaComponent(0.4)
         back.isUserInteractionEnabled = false
         addSubview(back)
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)

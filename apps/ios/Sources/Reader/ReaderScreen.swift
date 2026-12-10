@@ -598,9 +598,11 @@ private struct ToolGroup: ViewModifier {
         }
     }
 
-    /// A tool, its word beside its icon where they fit (a Label's title the bar would drop).
+    /// A tool, its word beside its icon where they fit (a Label's title the bar would drop); on, in
+    /// the theme's accent (DESIGN.md: the accent marks the active tool).
+    @ViewBuilder
     private func tool(_ title: String, _ symbol: String, on: Bool = false, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: symbol).symbolVariant(on ? .fill : .none)
                 if labels { Text(title).lineLimit(1) }
@@ -609,6 +611,7 @@ private struct ToolGroup: ViewModifier {
         }
         .accessibilityLabel(title)
         .accessibilityAddTraits(on ? .isSelected : [])
+        if on { button.accentInk() } else { button }
     }
 }
 

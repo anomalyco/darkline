@@ -18,7 +18,7 @@ final class PresentationController: UIViewController {
     private let model = PresentationModel()
     private let stage = PresentationStage()
     private let slots = [Slot(), Slot()]
-    private var hud: UIHostingController<PresentationHUD>?
+    private var hud: UIViewController?
     private var noticeHost: UIHostingController<PresentationNotice>?
     /// The page turned to (the counter's), and the one wholly on screen (a transition's start).
     private var page: Int
@@ -112,7 +112,8 @@ final class PresentationController: UIViewController {
             tap.require(toFail: swipe)
         }
 
-        let hud = UIHostingController(rootView: PresentationHUD(model: model))
+        // A tree of its own: the theme colour comes in here, as the 3D viewer's does.
+        let hud = UIHostingController(rootView: PresentationHUD(model: model).environment(\.themeColor, ThemeColor.chosen))
         hud.sizingOptions = .intrinsicContentSize
         hud.view.backgroundColor = .clear
         hud.view.translatesAutoresizingMaskIntoConstraints = false

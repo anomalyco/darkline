@@ -22,13 +22,18 @@ struct FieldBar: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .padding(.horizontal, 10)
             }
-            Button(Strings.done) { session.commitTyping(key: 0) { session.endTyping() } }
-                .fontWeight(.semibold)
-                // Legible on the glass over white paper in dark mode too (the accent is near-white there).
-                .foregroundStyle(.primary)
-                .accessibilityIdentifier("field-done")
-                .frame(minWidth: 44, minHeight: 44)
-                .padding(.horizontal, 10)
+            // The trailing item in the primary style (the theme colour, its ink on it), as the bars' Done.
+            Button { session.commitTyping(key: 0) { session.endTyping() } } label: {
+                Text(Strings.done)
+                    .fontWeight(.semibold)
+                    .onPrimaryInk()
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .primaryBackground(in: .capsule)
+            .accessibilityIdentifier("field-done")
         }
         .padding(4)
         .surface(in: .capsule)

@@ -379,7 +379,7 @@ struct ReduceSheet: View {
                             .foregroundStyle(.primary)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemGroupedBackground)))
-                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(picked ? Color(.accent) : Color(.separator), lineWidth: picked ? 2 : 1))
+                            .overlay(WithThemeColor { _ in RoundedRectangle(cornerRadius: 10).strokeBorder(picked ? Color(Palette.adaptiveAccent) : Color(.separator), lineWidth: picked ? 2 : 1) })
                             .contentShape(RoundedRectangle(cornerRadius: 10))
                     }
                     .buttonStyle(.plain)

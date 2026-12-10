@@ -153,6 +153,11 @@ struct BarLabel<Icon: View>: View {
     }
 
     var body: some View {
+        // Redrawn when the theme colour changes.
+        WithThemeColor { _ in label }
+    }
+
+    private var label: some View {
         VStack(spacing: 3) {
             icon.font(.system(size: 19)).frame(height: 24)
             if !typeSize.isAccessibilitySize {
@@ -162,10 +167,11 @@ struct BarLabel<Icon: View>: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .foregroundStyle(danger ? AnyShapeStyle(Color(.danger)) : AnyShapeStyle(.primary))
+        .foregroundStyle(danger ? AnyShapeStyle(Color(.danger)) : on ? AnyShapeStyle(Color(Palette.adaptiveAccent)) : AnyShapeStyle(.primary))
         .frame(maxWidth: .infinity, minHeight: ToolBar.item)
-        // While it's on, its cell's own capsule: concentric with the bar's.
-        .background(on ? Color.primary.opacity(0.12) : .clear, in: .capsule)
+        // While it's on, its cell's own capsule, concentric with the bar's, in the theme's accent
+        // (DESIGN.md: the accent marks the active tool).
+        .background(on ? Color(Palette.adaptiveAccent).opacity(0.14) : .clear, in: .capsule)
         .contentShape(.capsule)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
