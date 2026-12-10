@@ -11,15 +11,18 @@ import SwiftUI
 enum Surface {
     static let darkTint = 0.65
     static let lightTint = 0.65
+    /// The phone's dock in dark mode, a step more opaque than a pill: a highlight's yellow under it
+    /// doesn't lift through its words.
+    static let dockTint = 0.8
     /// The reader's top bar in dark mode, the system's own bar tinted (8.6:1 over a white page).
     static let barTint = 0.35
 }
 
 extension View {
     /// This view as a surface in `shape`; `interactive`: its glass answers a touch; `glass` false: a state with a fill of its own,
-    /// no glass.
-    func surface(in shape: some Shape, interactive: Bool = false, glass: Bool = true) -> some View {
-        modifier(SurfaceModifier(shape: shape, interactive: interactive, glass: glass))
+    /// no glass; `darkTint`: its tint in dark mode (nil: a pill's).
+    func surface(in shape: some Shape, interactive: Bool = false, glass: Bool = true, darkTint: Double? = nil) -> some View {
+        modifier(SurfaceModifier(shape: shape, interactive: interactive, glass: glass, darkTint: darkTint))
     }
 }
 
@@ -27,12 +30,13 @@ private struct SurfaceModifier<S: Shape>: ViewModifier {
     let shape: S
     let interactive: Bool
     let glass: Bool
+    let darkTint: Double?
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         let dark = scheme == .dark
         let ink = dark ? Color.white : Color(white: 0.086)
-        let tinted: Glass = dark ? .regular.tint(.black.opacity(Surface.darkTint)) : .regular.tint(.white.opacity(Surface.lightTint))
+        let tinted: Glass = dark ? .regular.tint(.black.opacity(darkTint ?? Surface.darkTint)) : .regular.tint(.white.opacity(Surface.lightTint))
         content
             .foregroundStyle(ink, ink.opacity(0.72))
             .tint(ink)

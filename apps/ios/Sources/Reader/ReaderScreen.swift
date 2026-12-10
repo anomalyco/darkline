@@ -34,6 +34,9 @@ struct ReaderScreen: View {
     @State private var leaving = false
     /// The file notices' height under the top bar, the pages' room under them.
     @State private var notices: CGFloat = 0
+    /// Search's field's height under the top bar: the pages' room under it (the commands it offers
+    /// float over them).
+    @State private var searchHeight: CGFloat = 0
     @State private var goToText = ""
     /// Rename…: its sheet shows; the name chosen (renamed once the sheet's gone); one it couldn't take.
     @State private var renaming = false
@@ -60,6 +63,11 @@ struct ReaderScreen: View {
     private var sidebarWidth: CGFloat { DocumentSidebar.width(sidebarAsked, screen: width) }
     /// Back asks first: edited, and the only document (with more tabs it goes Home, the edits kept).
     private var asksOnBack: Bool { session.editState.unsaved && !(tabs?.stripShown ?? false) }
+    /// The pages' and the flow's room under the top bar: the file notices, and search's field (8
+    /// over it, 8 under it) while it's open, so it covers no heading.
+    private var topRoom: CGFloat { notices + (session.searchShown && !session.chromeHidden ? searchHeight + 16 : 0) }
+    /// A script's dialog is over the reader: the bars under its scrim don't show.
+    private var scriptDialog: Bool { session.scripts.prompt != nil || session.scripts.ask != nil }
     /// The phone at the accessibility text sizes: the bar drops its title (its own, or one put in its
     /// middle) for its buttons, so the title shows under it.
     private var ownTitle: Bool { !regular && typeSize.isAccessibilitySize }
@@ -101,12 +109,12 @@ struct ReaderScreen: View {
             // Reading mode's flow lies over the pages, which keep their place under it.
             ZStack {
                 if let tabs {
-                    TabSurface(session: session, tabs: tabs, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, strip: (tabs.stripShown ? TabStrip.height : 0) + notices)
+                    TabSurface(session: session, tabs: tabs, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, strip: (tabs.stripShown ? TabStrip.height : 0) + topRoom)
                 } else {
-                    PageSurface(session: session, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, top: notices)
+                    PageSurface(session: session, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, top: topRoom)
                 }
                 if session.readingText {
-                    FlowSurface(session: session, style: readingStyle)
+                    FlowSurface(session: session, style: readingStyle, top: topRoom)
                         .id(session)
                         // Aa's sheet leaves the flow live, to see each change; a tap on it closes the sheet.
                         .simultaneousGesture(TapGesture().onEnded { if readingPanelShown { readingPanelShown = false } })
@@ -147,7 +155,8 @@ struct ReaderScreen: View {
                         }
                         if !session.chromeHidden {
                             if session.drawing {
-                                DrawPill(session: session).frame(maxWidth: regular ? 480 : .infinity)
+                                // The iPad's: as wide as its items, not stretched with blank cells before Done.
+                                DrawPill(session: session).fixedSize(horizontal: regular, vertical: false)
                             } else if !regular, !session.searchShown, !session.readingText {
                                 // Search's own bar takes its place (not riding up on the keyboard).
                                 ToolBar(session: session) { pagesShown = true }
@@ -156,6 +165,9 @@ struct ReaderScreen: View {
                     }
                 }
                 .padding(.bottom, 8)
+                // A script's dialog over the reader: the dock and pills don't show under its scrim.
+                .opacity(scriptDialog ? 0 : 1)
+                .accessibilityHidden(scriptDialog)
             }
             .overlay(alignment: .bottom) {
                 if let n = session.added { AddedPill(count: n) { session.undo() }.padding(.bottom, 96) }
@@ -164,7 +176,7 @@ struct ReaderScreen: View {
                 // Over the pages, under the bar: it moves nothing as it comes and goes.
                 VStack(spacing: 8) {
                     if ownTitle, !session.searchShown, !session.chromeHidden { Menu { renameItem } label: { ReaderTitle(session: session) }.buttonStyle(.plain) }
-                    if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown).frame(maxWidth: 560) }
+                    if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown) { searchHeight = $0 }.frame(maxWidth: 560) }
                     if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
                     // A document that asks to open as a presentation: Present offered, for this time.
                     if session.presentOffered, !session.chromeHidden, !session.searchShown { PresentNotice(session: session) }
@@ -623,6 +635,8 @@ private struct SearchPanel: View {
     @Bindable var session: ReaderSession
     /// A panel came up over the pages (Aa's): the keyboard goes, or it would hide it.
     var covered = false
+    /// The field's height, for the pages' room under it.
+    var fieldHeight: (CGFloat) -> Void = { _ in }
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -646,6 +660,7 @@ private struct SearchPanel: View {
             .padding(.leading, 16)
             .padding(.trailing, 2)
             .surface(in: .capsule, interactive: true)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: fieldHeight)
             let found = focused ? session.commands(matching: session.query) : []
             if !found.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
@@ -674,6 +689,9 @@ private struct SearchPanel: View {
         }
         .onAppear { focused = true }
         .onChange(of: covered) { if covered { focused = false } }
+        // Page ⇄ text turned while it's open: the keyboard goes, as for Aa's panel, or it would hide
+        // the text.
+        .onChange(of: session.readingText) { focused = false }
     }
 }
 

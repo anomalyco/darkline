@@ -197,14 +197,16 @@ final class PresentationController: UIViewController {
 
     private var sizes: [CGSize] { session.sizes }
 
-    /// Page `i` fitted whole in the stage, centred, its corner on the pixel grid.
+    /// Page `i` fitted whole in the stage, centred, its edges on the pixel grid (between pixels the
+    /// page's edge blends with what's behind it: a light hairline on a dark slide).
     private func fit(_ i: Int) -> CGRect {
         guard sizes.indices.contains(i), size.width > 0, size.height > 0 else { return .zero }
         let p = sizes[i]
         let f = min(size.width / max(p.width, 1), size.height / max(p.height, 1))
         let w = p.width * f, h = p.height * f
         let s = screenScale
-        return CGRect(x: ((size.width - w) / 2 * s).rounded() / s, y: ((size.height - h) / 2 * s).rounded() / s, width: w, height: h)
+        let snap = { (v: CGFloat) in (v * s).rounded() / s }
+        return CGRect(x: snap((size.width - w) / 2), y: snap((size.height - h) / 2), width: snap(w), height: snap(h))
     }
 
     /// Pixels a point for page `i`: the screen's at its fitted size, capped at `maxPixels`.
@@ -241,7 +243,9 @@ final class PresentationController: UIViewController {
         let doc = self.doc, p = sizes[i]
         let qos: DispatchQoS.QoSClass = i == page ? .userInteractive : .userInitiated
         DispatchQueue.global(qos: qos).async {
-            let px = CGRect(x: 0, y: 0, width: (p.width * s).rounded(.up), height: (p.height * s).rounded(.up))
+            // Whole pixels: a part-covered last pixel is the page drawn over the render's white,
+            // stretched over the page's edge as a light hairline.
+            let px = CGRect(x: 0, y: 0, width: (p.width * s).rounded(.down), height: (p.height * s).rounded(.down))
             let r = doc.render(page: i, scale: s, rect: px, cancel: cancel)
             DispatchQueue.main.async { MainActor.assumeIsolated { self.rendered(i, s, cancel, r) } }
         }

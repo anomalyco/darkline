@@ -38,6 +38,8 @@ struct OutlineList: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        // Faded at the sheet's foot, not cut at its corners.
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
     }
 
     /// Each entry's pages: from its page to the page before the next entry at its level or above

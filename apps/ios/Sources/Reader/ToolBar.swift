@@ -33,7 +33,7 @@ struct ToolBar: View {
         .padding(.horizontal, Self.inset)
         .frame(height: Self.height)
         .contentShape(.capsule)
-        .surface(in: .capsule)
+        .surface(in: .capsule, darkTint: Surface.dockTint)
         .padding(.horizontal, 16)
     }
 }
@@ -168,7 +168,7 @@ struct BarLabel<Icon: View>: View {
             }
         }
         .foregroundStyle(danger ? AnyShapeStyle(Color(.danger)) : on ? AnyShapeStyle(Color(Palette.adaptiveAccent)) : AnyShapeStyle(.primary))
-        .frame(maxWidth: .infinity, minHeight: ToolBar.item)
+        .frame(minWidth: ToolBar.item, maxWidth: .infinity, minHeight: ToolBar.item)
         // While it's on, its cell's own capsule, concentric with the bar's, in the theme's accent
         // (DESIGN.md: the accent marks the active tool).
         .background(on ? Color(Palette.adaptiveAccent).opacity(0.14) : .clear, in: .capsule)

@@ -60,7 +60,8 @@ enum Tiles {
     static func work(_ doc: PdfDocument, _ key: TileStore.Key, _ size: CGSize, previewScale: CGFloat) -> TileStore.Work {
         let page = key.page
         if key.level == TileStore.preview {
-            let rect = CGRect(x: 0, y: 0, width: (size.width * previewScale).rounded(.up), height: (size.height * previewScale).rounded(.up))
+            // Whole pixels: a part-covered last pixel carries the render's white (a hairline).
+            let rect = CGRect(x: 0, y: 0, width: (size.width * previewScale).rounded(.down), height: (size.height * previewScale).rounded(.down))
             return { doc.render(page: page, scale: previewScale, rect: rect, cancel: $0) }
         }
         let s = CGFloat(key.level) / 64, rect = rect(key, size)

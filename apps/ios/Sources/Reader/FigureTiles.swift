@@ -151,7 +151,10 @@ final class GalleryCell: UITableViewCell {
         for (n, b) in figures.enumerated() {
             let t = tiles[n]
             t.isHidden = false
-            t.frame = l.tiles[n].offsetBy(dx: origin.x, dy: origin.y)
+            // On whole pixels: between two, its edge blends with the line colour behind it.
+            let k = max(traitCollection.displayScale, 1), f = l.tiles[n].offsetBy(dx: origin.x, dy: origin.y)
+            let x = (f.minX * k).rounded() / k, y = (f.minY * k).rounded() / k
+            t.frame = CGRect(x: x, y: y, width: (f.maxX * k).rounded() / k - x, height: (f.maxY * k).rounded() / k - y)
             t.layer.contents = nil
             t.backgroundColor = colors.line
             t.key = keys[n]

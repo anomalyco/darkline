@@ -84,6 +84,8 @@ struct HomeView: View {
             }
             .padding(.bottom, 16)
         }
+        // The phone's Open and Scan float over the lists' foot: the rows fade under them, not cut.
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         // At the top, where the title was: the screen shows none (`header`).
         .safeAreaInset(edge: .top, spacing: 0) { header }
         // VoiceOver hears how many match once typing stops, not at every key.
@@ -127,7 +129,8 @@ struct HomeView: View {
                 .buttonBorderShape(.circle)
                 .menuStyle(.button)
                 .controlSize(.large)
-                if sizeClass == .regular, !empty || tab != 0 { openButton }
+                // One height across the row: Open as large as the circles beside it.
+                if sizeClass == .regular, !empty || tab != 0 { openButton.controlSize(.large) }
             }
             // The tabs fit the width; where even title-wide segments can't (German at the largest text
             // sizes on an iPhone SE), they scroll.
@@ -348,7 +351,8 @@ private struct HomeSearch: View {
             }
         }
         .padding(.leading, 12)
-        .frame(minHeight: 44)
+        // Level with the header's large circles (48) beside it.
+        .frame(minHeight: 48)
         .background(.fill.tertiary, in: .capsule)
     }
 }

@@ -47,6 +47,7 @@ struct LayersList: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .transaction { $0.disablesAnimations = true }
         }
         .accessibilityIdentifier("layers-list")

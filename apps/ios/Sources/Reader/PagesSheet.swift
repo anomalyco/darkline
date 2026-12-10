@@ -348,6 +348,8 @@ final class ThumbnailController: UICollectionViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         collectionView.backgroundColor = .clear
+        // The sheet's thumbnails fade into its foot rather than being cut at its corners.
+        if !sidebar { collectionView.bottomEdgeEffect.style = .soft }
         collectionView.allowsMultipleSelectionDuringEditing = true
         collectionView.allowsFocus = true
         collectionView.register(ThumbnailCell.self, forCellWithReuseIdentifier: "t")
@@ -523,7 +525,8 @@ final class ThumbnailController: UICollectionViewController {
         let size = session.sizes[page]
         let fit = min(width / size.width, width * 1.414 / size.height)
         let s = fit * (view.window?.screen.scale ?? 3)
-        let rect = CGRect(x: 0, y: 0, width: (size.width * s).rounded(.up), height: (size.height * s).rounded(.up))
+        // Whole pixels: a part-covered last pixel carries the render's white (a hairline).
+        let rect = CGRect(x: 0, y: 0, width: (size.width * s).rounded(.down), height: (size.height * s).rounded(.down))
         let doc = session.pagesDocument
         store.request(Tiles.previewKey(page, rev: session.revision(of: page)), priority: Double(abs(page - current))) { doc.render(page: page, scale: s, rect: rect, cancel: $0) }
     }
@@ -718,12 +721,16 @@ private final class ThumbnailCell: UICollectionViewCell {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(page: Int, size: CGSize, current: Bool, keepImage: Bool = false) {
-        let kept = keepImage && paper.bounds.size == size
         self.page = page
         let w = contentView.bounds.width
+        // On whole pixels: an edge between two blends the image with the white paper under it.
+        let k = max(traitCollection.displayScale, 1)
+        let snap = { (v: CGFloat) in (v * k).rounded() / k }
+        let frame = CGRect(x: snap((w - size.width) / 2), y: snap(contentView.bounds.height - 24 - size.height), width: snap(size.width), height: snap(size.height))
+        let kept = keepImage && paper.bounds.size == frame.size
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        paper.frame = CGRect(x: (w - size.width) / 2, y: contentView.bounds.height - 24 - size.height, width: size.width, height: size.height)
+        paper.frame = frame
         paper.layer.shadowPath = UIBezierPath(rect: paper.bounds).cgPath
         image.frame = paper.bounds
         if !kept {

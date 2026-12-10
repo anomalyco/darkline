@@ -162,6 +162,17 @@ final class FlowController: UIViewController, UITableViewDataSource, UITableView
         }
     }
 
+    /// What's under the top bar (the file notices, search's field): the flow starts under it, its
+    /// place kept as it comes and goes (the pages' setStrip).
+    func setStrip(_ height: CGFloat) {
+        let delta = height - additionalSafeAreaInsets.top
+        guard delta != 0 else { return }
+        additionalSafeAreaInsets.top = height
+        guard view.bounds.width > 0 else { return }
+        view.layoutIfNeeded()
+        table.contentOffset.y -= delta
+    }
+
     // MARK: Style
 
     /// The text's width: the view's less its margins, at most a comfortable line's.
@@ -1687,8 +1698,13 @@ final class NoteController: UIViewController {
 struct FlowSurface: UIViewControllerRepresentable {
     let session: ReaderSession
     let style: ReadingStyle
+    /// The file notices' and search's room under the top bar.
+    var top: CGFloat = 0
     func makeUIViewController(context: Context) -> FlowController { FlowController(session: session) }
-    func updateUIViewController(_ c: FlowController, context: Context) { c.setStyle(style) }
+    func updateUIViewController(_ c: FlowController, context: Context) {
+        c.setStyle(style)
+        c.setStrip(top)
+    }
 }
 
 

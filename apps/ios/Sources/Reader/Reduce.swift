@@ -164,9 +164,11 @@ final class ReduceModel: Identifiable {
     }
 
     /// Sizes in binary units, as the core counts Target size's (so a copy said to fit under 2 MB
-    /// never reads as more) and the desktop and Android show them.
+    /// never reads as more) and the desktop and Android show them, with the app's language's
+    /// separator (not the device region's: "25,1 KB" in an English app).
     static func size(_ bytes: Int64) -> String {
         let number = NumberFormatter()
+        number.locale = Strings.locale
         number.minimumFractionDigits = 1
         number.maximumFractionDigits = 1
         let mb = Double(bytes) / Double(1 << 20)

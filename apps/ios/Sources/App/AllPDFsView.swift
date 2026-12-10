@@ -15,6 +15,7 @@ struct AllPDFsView: View {
     @AppStorage("all-pdfs-sort") private var sort = Order.date
     @AppStorage("all-pdfs-ascending") private var ascending = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     enum Order: String, CaseIterable {
         case name, date, size, folder
@@ -84,6 +85,9 @@ struct AllPDFsView: View {
             }
         }
         .listStyle(.plain)
+        // Recents' column on the iPad, so the three tabs line up.
+        .frame(maxWidth: sizeClass == .regular ? 680 : .infinity)
+        .frame(maxWidth: .infinity)
     }
 
     /// The list in the order chosen, made again only when the list or the order changes (a search
@@ -117,13 +121,15 @@ struct ScansView: View {
     /// Delete, with Undo in Home's pill.
     let delete: (PdfIndex.Item) -> Void
     @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         let scans = pdfs.shown.filter { $0.isScan }
         let shown = (query.isEmpty ? scans : scans.filter { $0.name.localizedStandardContains(query) }).sorted { $0.modified > $1.modified }
         Group {
-            // With none, what goes here, centred (Scan a document is in the bar below).
-            if scans.isEmpty {
+            // With none, what goes here, centred (Scan a document is in the bar below); a search with
+            // none says it found none, as the other tabs do.
+            if scans.isEmpty, query.isEmpty {
                 HomeEmpty {
                     Text(Strings.scansEmpty)
                         .foregroundStyle(.secondary)
@@ -154,6 +160,9 @@ struct ScansView: View {
             }
         }
         .listStyle(.plain)
+        // Recents' column on the iPad, as All PDFs.
+        .frame(maxWidth: sizeClass == .regular ? 680 : .infinity)
+        .frame(maxWidth: .infinity)
     }
 }
 

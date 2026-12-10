@@ -562,7 +562,8 @@ struct ReviewSheet: View {
         .padding(EdgeInsets(top: 10, leading: 20, bottom: 14, trailing: 20))
     }
 
-    static func bytes(_ n: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
+    /// In the app's language (as All PDFs' sizes), not the device region's.
+    static func bytes(_ n: Int) -> String { Int64(n).formatted(.byteCount(style: .file).locale(Strings.locale)) }
 
     private func mode(_ page: ScanPage) -> Binding<ScanMode> {
         Binding(get: { page.mode }, set: { m in

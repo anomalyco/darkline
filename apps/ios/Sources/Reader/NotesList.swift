@@ -86,6 +86,7 @@ struct NotesList: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
