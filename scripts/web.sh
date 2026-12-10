@@ -140,6 +140,7 @@ dev=$dev python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
 import base64, gzip, hashlib, html, json, os, pathlib, shutil, sys
 out, web, icon, name, version = sys.argv[1:]
 out, web = pathlib.Path(out), pathlib.Path(web)
+sha = lambda b: hashlib.sha256(b).hexdigest()
 wasm = (out / "app_bg.wasm").read_bytes()
 wasm_sha = sha(wasm)
 wasm_rel = f"wasm/{wasm_sha}/app_bg.wasm"
@@ -162,7 +163,6 @@ manifest = (web / "manifest.webmanifest").read_text(encoding="utf-8").replace("%
 # SHA-256, which the worker checks before it keeps a build. The build's version is the app's and
 # a digest of all of it, the worker's own code and the page included, so any change to a file is
 # a new worker for the browser to find, and the page names the build it belongs to.
-sha = lambda b: hashlib.sha256(b).hexdigest()
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".wasm": "application/wasm",
          ".png": "image/png", ".webmanifest": "application/manifest+json", ".ttf": "font/ttf", ".woff2": "font/woff2",
          ".json": "application/json", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
