@@ -303,7 +303,7 @@ pub fn hover(s: &mut App, p: PointerEvent, tx: &mut Tx) {
 /// The address of the web or mail link under the pointer, or the name of a remote file, for the
 /// pill over the pages (and over a presentation's page, whose links the session tracks).
 pub fn pill(s: &App) -> Option<String> {
-    if s.edit.cr.on {
+    if s.edit.cr.on || s.pending_gotor.is_some() {
         return None;
     }
     let over = if crate::present::is_active(s) {
@@ -313,7 +313,8 @@ pub fn pill(s: &App) -> Option<String> {
     };
     match over {
         LinkTarget::Uri(u) => Some(pill_text(u)),
-        LinkTarget::GoToR { file, .. } => Some(gotor_pill_text(file)),
+        // Not while a remote link's error pill shows: it would sit on it, saying its name again.
+        LinkTarget::GoToR { file, .. } if s.gotor_notice.is_none() => Some(gotor_pill_text(file)),
         _ => None,
     }
 }
@@ -536,7 +537,11 @@ fn goto_remote(s: &mut App, tx: &mut Tx, file: &reader_core::gotor::FileSpec, de
                 s.pending_gotor = Some(PendingGoToR::ConfirmOutside { source_tab_id, resolved, display_name, reason, dest: dest.clone(), new_window });
             }
         }
-        reader_core::gotor::Resolution::NotFound { display_name, .. } => notice(s, t::gotor_not_found(&display_name)),
+        // Its fix: choose the file where it is now, the link's destination applied.
+        reader_core::gotor::Resolution::NotFound { display_name, .. } => {
+            let words = t::gotor_not_found(&display_name);
+            s.gotor_notice = Some((words, Some(PendingGoToR::PickSandboxed { file_name: display_name, relative_hint: String::new(), dest: dest.clone(), new_window })));
+        }
         reader_core::gotor::Resolution::Blocked { .. } => notice(s, t::gotor_blocked(gotor_pill_text(file))),
         reader_core::gotor::Resolution::Sandboxed { file_name, relative_hint } => match tab_by_name(s, &file_name) {
             Some(i) => {
@@ -692,7 +697,20 @@ pub fn cancel_gotor(s: &mut App) {
 
 /// The last remote link that couldn't be followed, in words, for the error pill.
 pub fn gotor_notice(s: &App) -> Option<&str> {
-    s.gotor_notice.as_deref()
+    s.gotor_notice.as_ref().map(|(words, _)| words.as_str())
+}
+
+/// Whether the error pill has a fix: a file that isn't where the link says can be chosen.
+pub fn gotor_findable(s: &App) -> bool {
+    s.gotor_notice.as_ref().is_some_and(|(_, find)| find.is_some())
+}
+
+/// The error pill's fix: the file picker for the missing file, as the browser's is.
+pub fn find_gotor(s: &mut App, tx: &mut Tx) {
+    if let Some((_, Some(find))) = s.gotor_notice.take() {
+        s.pending_gotor = Some(find);
+        pick_gotor_sandboxed(s, tx);
+    }
 }
 
 /// Put the remote link's pill away.
@@ -701,7 +719,7 @@ pub fn dismiss_gotor_notice(s: &mut App) {
 }
 
 fn notice(s: &mut App, words: String) {
-    s.gotor_notice = Some(words);
+    s.gotor_notice = Some((words, None));
 }
 
 #[cfg(test)]

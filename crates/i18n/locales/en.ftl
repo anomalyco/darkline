@@ -3766,21 +3766,21 @@ pause-auto-advance = Pause auto-advance
 resume-auto-advance = Resume auto-advance
 # Settings' name for presentation's keys (Esc, the arrows, Space, P).
 scope-presentation = Presentation
-# A notice over the first presentation of a document: the window went full screen.
-fullscreen-notice = You’re presenting in full screen. Press Esc to leave.
-# That notice's button.
-fullscreen-notice-action = Got it
+# A notice over a document that asks to open full screen (/PageMode /FullScreen), before it is presented.
+fullscreen-notice = This document is set to open as a full-screen presentation.
+# That notice's button: it starts the presentation (Close puts the notice away).
+fullscreen-notice-action = Present
 
 ## Links to other documents (/GoToR).
 
 # The question about a file outside this document’s folder; $name is the file’s name.
 gotor-confirm-title = Open { $name }?
 # Why the question is asked: the link climbs out of this document’s folder.
-gotor-confirm-body-parent = { $name } is outside this document’s folder. Open it?
+gotor-confirm-body-parent = { $name } is outside this document’s folder.
 # Why the question is asked: the link names an absolute path.
-gotor-confirm-body-absolute = { $name } is elsewhere on this computer. Open it?
+gotor-confirm-body-absolute = { $name } is elsewhere on this computer.
 # Why the question is asked: the link goes through a shortcut out of the folder.
-gotor-confirm-body-symlink = { $name } links to a file outside this document’s folder. Open it?
+gotor-confirm-body-symlink = { $name } links to a file outside this document’s folder.
 # The question's button that opens the file.
 gotor-confirm-open = Open file
 # The file picker's title for a document link a platform without folders can only match by name.

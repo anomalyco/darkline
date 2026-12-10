@@ -189,8 +189,9 @@ pub struct App {
     pub pending_gotor: Option<crate::nav::PendingGoToR>,
     /// The destination to apply to the file the sandboxed GoToR file picker opens next.
     pub pending_gotor_pick_dest: Option<reader_core::gotor::RemoteDest>,
-    /// The last remote link that couldn't be followed, in words, for the error pill.
-    pub gotor_notice: Option<String>,
+    /// The last remote link that couldn't be followed, in words, for the error pill, and for a
+    /// file that isn't where the link says, the picker its fix opens.
+    pub gotor_notice: Option<(String, Option<crate::nav::PendingGoToR>)>,
 }
 
 /// How many recent files the empty window lists.

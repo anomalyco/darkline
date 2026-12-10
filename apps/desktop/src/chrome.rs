@@ -1029,10 +1029,11 @@ pub fn fullscreen_notice(s: &App, k: &Kit) -> Option<El> {
 }
 
 /// A document link (`/GoToR`) that couldn't be followed: its error pill, until it's closed or a
-/// link opens.
+/// link opens; a file that isn't where the link says has Choose file… as its fix.
 pub fn gotor_pill(s: &App, k: &Kit) -> Option<El> {
     let title = crate::nav::gotor_notice(s)?.to_string();
-    Some(error_pill(Failed { key: "gotor-error", title, about: None, fix: None, details: None, close: crate::nav::dismiss_gotor_notice }, k))
+    let fix = crate::nav::gotor_findable(s).then(|| fix("gotor-error-find", t::gotor_sandboxed_pick(), crate::nav::find_gotor, k));
+    Some(error_pill(Failed { key: "gotor-error", title, about: None, fix, details: None, close: crate::nav::dismiss_gotor_notice }, k))
 }
 
 /// A document link's next step, asked in a dialog: open a file outside this document's folder,

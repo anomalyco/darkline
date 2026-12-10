@@ -350,9 +350,14 @@ fn pre_render(s: &mut App, page: usize) {
     let wanted = rect.w * sess.scale;
     let capped = (MAX_FRAME_PIXELS / (size.w * size.h)).sqrt();
     let scale = (wanted / size.w).clamp(0.1, 8.0).min(capped.max(0.1));
+    // Whole pixels only: a page's size at `scale` is rarely whole, and a render rounds it up, its
+    // last column or row only partly page and the rest paper white, which the black stage showed
+    // as a light seam along the slide's edge. A part of a pixel less of the page is never seen.
+    let whole = |v: f32| (v + 1e-3).floor().max(1.0) as u32;
+    let region = reader_core::PixelRect::new(0, 0, whole(size.w * scale), whole(size.h * scale));
     let _ = crate::background::spawn("present-page", move || {
         reader_core::memtag::set(reader_core::memtag::Tag::Render);
-        let req = reader_core::RenderRequest::page(page, scale);
+        let req = reader_core::RenderRequest::page(page, scale).region(region);
         // A worker that fails sends nothing: the machine's ready deadline keeps the show going.
         if let Ok(bitmap) = doc.render(&req, &cancel) {
             let _ = send.send((page, bitmap));
