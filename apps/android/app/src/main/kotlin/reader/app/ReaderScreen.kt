@@ -1034,10 +1034,30 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         val step = (s.step + d).coerceIn(ReadingStyle.STEPS)
         if (step != s.step) reading.restyle(s.copy(step = step))
     }
-    // Where reading is, saved with the document: the flow's place while reading.
+    // Where reading is, saved with the document: the flow's place while reading. And the page view's other ties to the
+    // model, here rather than in its factory: a document handed to the reader showing one (a new intent) makes this
+    // screen again in the frame the old one goes (key(pages)), and the old one's onDispose, which lets go of them, runs
+    // after the new view's factory; side effects run after it, so the new view keeps them (its form fields came, then).
     SideEffect {
         model.where = if (reading.on) ({ reading.flow?.pagePlace() ?: (model.page to 0f) }) else view?.let { v -> v::position }
         model.lens = if (reading.on) null else view?.let { v -> { ReaderModel.Lens(v.zoomed, v.across, v.shownPages) } }
+        val v = view
+        model.onEditFailed = v?.let { it::dropPending }
+        model.onChanged = v?.let {
+            {
+                it.clearSelection()
+                it.refreshFields()
+            }
+        }
+        model.onFields = v?.let { it::setFields }
+        // Pages moved (a delete, a reorder, their undo): the page shown stays, where it went.
+        model.onPagesMoved = v?.let {
+            { map ->
+                val (p, o) = it.position()
+                val now = map.indexOf(p)
+                if (now >= 0 && now != p) it.goTo(now, o)
+            }
+        }
     }
 
     // A keyboard: the activity hands every key here first. Reading mode as off the Mac on the desktop:
@@ -1281,24 +1301,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (m.title.isEmpty()) kind else "$kind, ${m.title}"
                             }
                             stampActionLabels = arrayOf(R.string.stamps_turn_right, R.string.stamps_turn_left, R.string.move_left, R.string.move_right, R.string.stamps_move_up, R.string.stamps_move_down, R.string.stamps_bigger, R.string.stamps_smaller, R.string.delete).map(resources::getString).toTypedArray()
-                            model.onEditFailed = ::dropPending
-                            model.onChanged = {
-                                clearSelection()
-                                refreshFields()
-                            }
-                            model.onFields = ::setFields
-                            // Pages moved (a delete, a reorder, their undo): the page shown stays, where it went.
-                            model.onPagesMoved = { map ->
-                                val (p, o) = position()
-                                val now = map.indexOf(p)
-                                if (now >= 0 && now != p) goTo(now, o)
-                            }
                             setPages(pages)
                             // A tab shown again: as it was left, its zoom too (1, and the left edge, otherwise).
                             goTo(model.page, model.offset, model.zoom, model.across)
                             view = this
-                            model.where = ::position
-                            model.lens = { ReaderModel.Lens(zoomed, across, shownPages) }
                         }
                         // The clip playing, over its page's box: after the pages (drawn just after them, the
                         // same frame), under the editors; full screen, the black between it and the pages.

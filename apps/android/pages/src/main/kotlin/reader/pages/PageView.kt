@@ -22,6 +22,7 @@ import android.animation.ValueAnimator
 import android.animation.AnimatorListenerAdapter
 import android.animation.Animator
 import android.graphics.Bitmap
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -264,9 +265,11 @@ class PageView(context: Context) : View(context) {
     private val nearest = Paint()
     private var surround = Color.TRANSPARENT
     private val surroundPaint = Paint()
-    private val hitPaint = Paint()
-    private val currentHitPaint = Paint()
-    private val selectionPaint = Paint()
+    // Search's matches and the selection multiply into the page, as a highlighter's ink does: the words under them stay
+    // as dark as they were (the current match's ember drawn over its glyphs was 1.8:1 with them).
+    private val hitPaint = Paint().apply { blendMode = BlendMode.MULTIPLY }
+    private val currentHitPaint = Paint().apply { blendMode = BlendMode.MULTIPLY }
+    private val selectionPaint = Paint().apply { blendMode = BlendMode.MULTIPLY }
     private val r = Rect()
     private val rf = RectF()
 
@@ -1102,11 +1105,22 @@ class PageView(context: Context) : View(context) {
     private var placeFade: ValueAnimator? = null
     private val placePaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    /** Shows match [index], scrolled to just under [clearTop] if it's out of the space between it and [clearBottom] (pixels from the foot). */
+    /**
+     * Shows match [index], scrolled to just under [clearTop] if it's out of the space between it and [clearBottom] (pixels
+     * from the foot); and across, to the middle, if it's out of the width (zoomed in, or the other page of a spread).
+     */
     fun showHit(index: Int, clearTop: Int = padTop, clearBottom: Int = padBottom) {
         val h = hits.getOrNull(index) ?: return
         currentHit = index
         if (h.rects.size >= 4) {
+            val left = pageLeft(h.page) + h.rects[0] * scale
+            val right = pageLeft(h.page) + h.rects[2] * scale
+            val edge = 16 * density
+            if (left < edge || right > width - edge) {
+                sx += (left + right) / 2 - width / 2f
+                clamp()
+                changed()
+            }
             val top = pageTop(h.page) + h.rects[1] * scale
             val bottom = pageTop(h.page) + h.rects[3] * scale
             if (top < clearTop || bottom > height - clearBottom) goTo(h.page, max(0f, h.rects[1] - 48 / fit - (clearTop - padTop) / scale))
@@ -2795,8 +2809,15 @@ class PageView(context: Context) : View(context) {
         errorText.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
         val layout = StaticLayout.Builder.obtain(words, 0, words.length, errorText, max(1, (w - 2 * pad - icon - gap).roundToInt())).build()
         val x = rf.left.coerceIn(margin, max(margin, width - margin - w))
-        val y = rf.bottom + 4 * density
-        errorBox.set(x, y, x + w, y + layout.height + 2 * pad)
+        // Under the field; over it instead where under would hide another of the page's fields (a check box right below)
+        // and over hides none and stays under the top bar. Never over the field itself.
+        val h = layout.height + 2 * pad
+        var y = rf.bottom + 4 * density
+        if (coversField(f, x, y, w, h)) {
+            val above = rf.top - 4 * density - h
+            if (above >= padTop && !coversField(f, x, above, w, h)) y = above
+        }
+        errorBox.set(x, y, x + w, y + h)
         errorFill.color = errorBackground
         canvas.drawRoundRect(errorBox, 8 * density, 8 * density, errorFill)
         errorIcon?.let { d ->
@@ -2810,6 +2831,17 @@ class PageView(context: Context) : View(context) {
         canvas.translate(x + pad + icon + gap, y + pad)
         layout.draw(canvas)
         canvas.restore()
+    }
+
+    /** Whether a box at ([x], [y]), [w] by [h] in the view, would cover any of [f]'s page's other fields shown. */
+    private fun coversField(f: Field, x: Float, y: Float, w: Float, h: Float): Boolean {
+        val list = fieldsByPage.get(f.page) ?: return false
+        val left = pageLeft(f.page)
+        val top = pageTop(f.page)
+        return list.any { o ->
+            o.widget != f.widget && o.shown &&
+                left + o.rect[0] * scale < x + w && left + o.rect[2] * scale > x && top + o.rect[1] * scale < y + h && top + o.rect[3] * scale > y
+        }
     }
 
     /** The size [f]'s text is drawn at, in points: its /DA's, else as its appearance fits it to the box. */
