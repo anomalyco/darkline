@@ -9,6 +9,8 @@
 
 const WASM_PATH = /^\/darkline\/app\/wasm\/([0-9a-f]{64})\/app_bg\.wasm$/;
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
+// How a body kept in caches.default is encoded (see the miss path below); never sent to a client.
+const CACHED_ENCODING = "x-wasm-cached-encoding";
 const APP_CSP =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https://anoma.ly; frame-ancestors 'none'";
 
@@ -85,10 +87,16 @@ export default {
     if (!head && cache) {
       const hit = await cache.match(cacheReq);
       if (hit) {
-        if (etagMatches(request.headers.get("if-none-match"), hit.headers.get("etag"))) {
-          return new Response(null, { status: 304, headers: hit.headers });
+        const headers = new Headers(hit.headers);
+        const brotli = headers.get(CACHED_ENCODING) === "br";
+        headers.delete(CACHED_ENCODING);
+        headers.set("vary", "Accept-Encoding");
+        if (brotli) headers.set("content-encoding", "br");
+        if (etagMatches(request.headers.get("if-none-match"), headers.get("etag"))) {
+          if (hit.body) await hit.body.cancel();
+          return new Response(null, { status: 304, headers });
         }
-        return hit;
+        return new Response(hit.body, { status: 200, headers, encodeBody: brotli ? "manual" : "automatic" });
       }
     }
 
@@ -113,17 +121,28 @@ export default {
       return new Response(null, { status: 200, headers });
     }
 
+    // The .br object is already Brotli: "manual" sends its bytes as they are. The default,
+    // "automatic", compresses a body to match its Content-Encoding, so the page would get Brotli
+    // inside Brotli. encodeBody has no getter and a rebuilt Response loses it, so every Response
+    // carrying the .br below sets it. The edge cache keeps the bytes with no Content-Encoding at
+    // all (the encoding rides in CACHED_ENCODING), so nothing between put and match can decode or
+    // re-encode them, and a hit is rebuilt exactly as this miss answers.
+    const init = { status: 200, headers, encodeBody: brotli ? "manual" : "automatic" };
     if (cache && ctx && typeof obj.body?.tee === "function") {
       const [clientBody, cacheBody] = obj.body.tee();
       const cacheKey = `${url.origin}${url.pathname}?enc=${brotli ? "br" : "raw"}`;
+      const stored = new Headers(headers);
+      stored.delete("content-encoding");
+      stored.delete("vary");
+      if (brotli) stored.set(CACHED_ENCODING, "br");
       ctx.waitUntil(
         cache
-          .put(new Request(cacheKey, { method: "GET" }), new Response(cacheBody, { status: 200, headers }))
+          .put(new Request(cacheKey, { method: "GET" }), new Response(cacheBody, { status: 200, headers: stored }))
           .catch(() => {}),
       );
-      return new Response(clientBody, { status: 200, headers });
+      return new Response(clientBody, init);
     }
 
-    return new Response(obj.body, { status: 200, headers });
+    return new Response(obj.body, init);
   },
 };

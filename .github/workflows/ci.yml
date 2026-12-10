@@ -47,7 +47,7 @@ jobs:
       # The deploy's R2 client: SigV4 against AWS's published vectors, the token's S3 credentials,
       # the upload's checks and the prune's paging and keep set, against an in-memory S3 bucket.
       - name: Test the site deploy's R2 scripts
-        run: node --test .github/site/test/
+        run: node --test ".github/site/test/*.test.mjs"
       - name: Check placeholder site build
         run: |
           SITE_URL=https://anoma.ly/darkline bash site/build.sh

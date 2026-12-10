@@ -236,7 +236,9 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.target.outputs.account }}
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
-        run: node_modules/.bin/wrangler deploy --config wrangler.json --env "$GITHUB_REF_NAME" --no-autoconfig
+        # No provisioning: the bucket is named in wrangler.json, and provisioning would look it up
+        # through the REST API (GET .../r2/buckets/<bucket>), which this bucket-scoped token can't use.
+        run: node_modules/.bin/wrangler deploy --config wrangler.json --env "$GITHUB_REF_NAME" --no-autoconfig --experimental-provision=false
       - name: Prune old wasm builds from R2 (keep live + 10 previous)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.target.outputs.account }}
