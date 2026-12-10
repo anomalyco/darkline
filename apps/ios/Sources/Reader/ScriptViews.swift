@@ -180,11 +180,16 @@ struct ScriptDialog: View {
                 VStack(spacing: 8) { buttons(stacked: true) }
             }
             Divider()
-            Button(Strings.scriptsStop) { scripts.stop() }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("scripts-stop")
+            // In the text's colour (grey read as turned off) and 44 points high where it's tapped:
+            // the frame inside the button, which a frame on it only sized around.
+            Button { scripts.stop() } label: {
+                Text(Strings.scriptsStop)
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("scripts-stop")
         }
         .padding(20)
     }
