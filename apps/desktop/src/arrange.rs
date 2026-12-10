@@ -194,7 +194,15 @@ pub fn zoom_step(s: &mut App, up: bool) -> bool {
         1 if !up && z <= single * 1.01 => to(s, 2, 0.0, Fit::Page, None, None, None),
         1 => return false,
         2 if z > fits(Arrange { per_row: 2, ..Arrange::default() }) * 1.01 => return false,
-        2 if up => back_or_to(s, 1, None),
+        2 if up => {
+            back_or_to(s, 1, None);
+            // A portrait page's height can limit both fits, so the column's fit page is no
+            // bigger than the spread's: dropping the second page alone would leave the zoom
+            // where it was. Let the free step above zoom the column now in view.
+            if s.tab().is_some_and(|t| t.view.zoom() <= z * 1.01) {
+                return false;
+            }
+        }
         2 => to(s, 4, 0.0, Fit::Page, None, None, None),
         16 if !up => {}
         _ if up => back_or_to(s, n / 2, None),
@@ -435,5 +443,22 @@ mod tests {
         assert!(auto(&app) && app.tab().unwrap().view.zoom() == fit, "Auto moved the view");
         app.zoom_step(false);
         assert_eq!(app.tab().unwrap().view.layout.arrange.per_row, 2);
+    }
+
+    /// ⌘+ from a fitted spread still zooms when the column's fit page is the spread's own: the
+    /// page's height, not its width, fills the view at either count, so dropping the second page
+    /// alone would leave the zoom where it was.
+    #[test]
+    fn zooming_in_from_a_fitted_spread_zooms_the_column() {
+        let mut app = locked(2);
+        (app.viewport, app.canvas) = ([1164.0, 760.0], [1164.0, 760.0]);
+        app.tabs[0].view.viewport = app.viewport;
+        app.tabs[0].view.per_row_locked = false;
+        app.fit(Fit::Page);
+        let before = app.tab().unwrap().view.zoom();
+        app.zoom_step(true);
+        let view = &app.tab().unwrap().view;
+        assert_eq!(view.layout.arrange.per_row, 1, "the spread became {} per row", view.layout.arrange.per_row);
+        assert!(view.zoom() > before, "the column zoomed from {before} to {}", view.zoom());
     }
 }
