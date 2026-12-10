@@ -154,12 +154,14 @@ fn color3(d: &Dict<'_>, key: &[u8], default: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn background_of(v: &Dict<'_>) -> [f32; 3] {
-    let Some(bg) = v.get::<Dict<'_>>(b"BG") else { return [1.0; 3] };
+/// The view's `/BG`, or `None` when it names none: white then means "no ground", which is not
+/// the same as an explicit white.
+fn background_of(v: &Dict<'_>) -> Option<[f32; 3]> {
+    let bg = v.get::<Dict<'_>>(b"BG")?;
     if name_of(&bg, b"Subtype").as_deref().is_some_and(|s| s != "SC") {
-        return [1.0; 3];
+        return None;
     }
-    color3(&bg, b"C", [1.0; 3])
+    Some(color3(&bg, b"C", [1.0; 3]))
 }
 
 fn cross_sections_of(pdf: &Pdf, v: &Dict<'_>) -> Vec<CrossSection> {
@@ -237,7 +239,10 @@ pub(crate) fn read_view(pdf: &Pdf, d: &Dict<'_>, index: usize) -> ViewSpec {
         view.projection = projection_of(&p);
         view.clipping = clipping_of(&p);
     }
-    view.background = background_of(d);
+    if let Some(bg) = background_of(d) {
+        view.background = bg;
+        view.has_background = true;
+    }
     view.lighting = d.get::<Dict<'_>>(b"LS").and_then(|ls| name_of(&ls, b"Subtype")).and_then(|s| LightingScheme::from_name(&s));
     view.render_mode = d.get::<Dict<'_>>(b"RM").and_then(|rm| name_of(&rm, b"Subtype")).and_then(|s| RenderMode::from_name(&s));
     view.cross_sections = cross_sections_of(pdf, d);

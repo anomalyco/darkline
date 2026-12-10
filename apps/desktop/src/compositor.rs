@@ -244,6 +244,10 @@ impl Scene3DGpu {
 
         let (device, queue) = (f.device, f.queue);
         let encoder = &mut *f.encoder;
+        // Filling the window, a model whose view names no `/BG` stands on the window's own ground
+        // (dark in dark mode) rather than a slab of white; in its place on the page, on the paper's
+        // white. An opaque one only: a see-through window's clear is nothing to stand on.
+        let window = Some(f.rt.clear_color()).filter(|c| c[3] >= 1.0);
         let state = &mut f.rt.state;
         let mut fresh = false;
         let mut drawable = false;
@@ -256,11 +260,12 @@ impl Scene3DGpu {
                 if vp.key == slot.key
                     && let LoadState::Ready(viewer) = &mut vp.state
                 {
-                    found = Some((&mut vp.rev, viewer));
+                    found = Some((&mut vp.rev, viewer, vp.expanded));
                     break;
                 }
             }
-            let Some((rev, viewer)) = found else { continue };
+            let Some((rev, viewer, expanded)) = found else { continue };
+            let ground = window.filter(|_| expanded);
             let Some(renderer) = self.renderer.as_mut() else { break };
 
             // The scene's identity: a new decode of the same annotation is another `Arc`.
@@ -289,6 +294,10 @@ impl Scene3DGpu {
                 target.rendered = u64::MAX;
             }
             drawable = true;
+            // Expanding, or the theme changing, clears to another ground: render again.
+            if target.target.set_ground(ground) {
+                target.rendered = u64::MAX;
+            }
             if target.rendered == *rev {
                 // The camera, view and mode are the ones these pixels show.
                 continue;

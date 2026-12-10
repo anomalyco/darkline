@@ -274,8 +274,9 @@ impl Renderer3D {
 
     /// Render `scene` for `viewer` into `target`, inside the host's encoder.
     ///
-    /// Resizes `target` first (clamped), then clears to `/BG` and draws every mode's
-    /// faces, edges and points, transparent batches back to front.
+    /// Resizes `target` first (clamped), then clears to `/BG` (or, for a view that names
+    /// none, the target's ground when it has one: `RenderTarget::set_ground`) and draws every
+    /// mode's faces, edges and points, transparent batches back to front.
     ///
     /// Transparent sorting is per node, the order `Viewer3D::draw_batches` gives: a
     /// per-triangle order would need a CPU pass over every triangle each frame, and a
@@ -576,11 +577,14 @@ impl Renderer3D {
         let white = &self.white.as_ref().expect("just created").bind;
 
         let background = viewer.background();
-        let clear = wgpu::Color {
-            r: encode(background[0]),
-            g: encode(background[1]),
-            b: encode(background[2]),
-            a: f64::from(viewer.background_alpha()),
+        let clear = match target.ground().filter(|_| !viewer.background_is_set()) {
+            Some(g) => wgpu::Color { r: f64::from(g[0]), g: f64::from(g[1]), b: f64::from(g[2]), a: f64::from(g[3]) },
+            None => wgpu::Color {
+                r: encode(background[0]),
+                g: encode(background[1]),
+                b: encode(background[2]),
+                a: f64::from(viewer.background_alpha()),
+            },
         };
         let (color, resolve) = target.color_attachment();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

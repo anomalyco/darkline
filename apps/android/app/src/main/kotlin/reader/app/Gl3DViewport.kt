@@ -35,6 +35,7 @@ import reader.engine.Camera3DFrame
 import reader.engine.Draw3DInfo
 import reader.engine.Node3DInfo
 import reader.engine.Scene3D
+import reader.ffi.Native
 
 private const val VERTEX_SHADER = """#version 300 es
 precision highp float;
@@ -296,6 +297,13 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
      * it, false when the viewport fell back to software. Set before [attach].
      */
     var onReady: ((Boolean) -> Unit)? = null
+
+    /**
+     * The viewer's own ground, linear RGBA, for a view that names no `/BG` (the core's white would be a
+     * slab of paper in the dark viewer); null keeps the white. Set before [attach].
+     */
+    @Volatile
+    var ground: FloatArray? = null
 
     /** Every software frame drawn (on the main thread), for a host that wants to place the image itself. */
     var onSoftwareFrame: ((Bitmap) -> Unit)? = null
@@ -1274,7 +1282,7 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
         }
 
         private fun drawFrame() {
-            val bg = camera.background
+            val bg = ground?.takeIf { camera.flags and Native.MODEL_3D_CAMERA_NO_BACKGROUND != 0 } ?: camera.background
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glClearColor(encode(bg[0]), encode(bg[1]), encode(bg[2]), bg[3].coerceIn(0f, 1f))
             GLES30.glClearDepthf(1f)

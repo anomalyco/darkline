@@ -31,6 +31,8 @@ pub struct ViewSpec {
     pub clipping: Clipping,
     /// `/BG` colour.
     pub background: [f32; 3],
+    /// The view names a `/BG`; without one the reader draws its own ground.
+    pub has_background: bool,
     /// `/LS`; `None` for the artwork's lighting.
     pub lighting: Option<LightingScheme>,
     /// `/RM`; `None` for the artwork's render mode.
@@ -54,6 +56,7 @@ impl ViewSpec {
             projection: None,
             clipping: Clipping::Auto,
             background: [1.0, 1.0, 1.0],
+            has_background: false,
             lighting: None,
             render_mode: None,
             cross_sections: Vec::new(),
@@ -259,6 +262,7 @@ pub struct Viewer3D {
     projection: Projection,
     clipping: Clipping,
     background: [f32; 3],
+    has_background: bool,
     background_alpha: f32,
     decoded_textures: Vec<Option<TextureImage>>,
     render_mode: RenderMode,
@@ -303,6 +307,7 @@ impl Viewer3D {
             projection: Projection::default(),
             clipping: Clipping::Auto,
             background: [1.0, 1.0, 1.0],
+            has_background: false,
             background_alpha: 1.0,
             decoded_textures: vec![None; texture_count],
             render_mode: RenderMode::default(),
@@ -356,6 +361,11 @@ impl Viewer3D {
     /// The current background colour.
     pub fn background(&self) -> [f32; 3] {
         self.background
+    }
+
+    /// Whether the current view names a `/BG`.
+    pub fn background_is_set(&self) -> bool {
+        self.has_background
     }
 
     /// The background's alpha: 1 for paper, 0 for a transparent poster.
@@ -743,6 +753,7 @@ impl Viewer3D {
             self.reset_nodes();
             self.cross_sections.clear();
             self.background = [1.0, 1.0, 1.0];
+            self.has_background = false;
             self.background_alpha = 1.0;
             self.render_mode = RenderMode::default();
             self.lighting = LightingScheme::Artwork;
@@ -783,6 +794,7 @@ impl Viewer3D {
         self.clipping = view.clipping;
         self.camera.clipping = view.clipping;
         self.background = view.background.map(|c| c.clamp(0.0, 1.0));
+        self.has_background = view.has_background;
         self.lighting = view.lighting.unwrap_or(LightingScheme::Artwork);
         self.resolved = self.lighting.resolve();
         self.render_mode = view.render_mode.unwrap_or(RenderMode::Solid);

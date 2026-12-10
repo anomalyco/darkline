@@ -34,7 +34,7 @@ fn opened() -> *mut ReaderDocument {
 
 #[test]
 fn the_abi_and_presentation_record_layouts_are_what_the_apps_read() {
-    assert_eq!(reader_abi_version(), 50);
+    assert_eq!(reader_abi_version(), 51);
     assert_eq!(std::mem::size_of::<ReaderPagePresentation>(), 40);
     assert_eq!(std::mem::align_of::<ReaderPagePresentation>(), 4);
     assert_eq!(std::mem::offset_of!(ReaderPagePresentation, has_transition), 0);

@@ -230,7 +230,14 @@ fn stream(data: &[u8], dict: &str) -> Vec<u8> {
 
 /// One page: a 3D annotation at place 0 and a `GoTo3DView` link to its first view.
 fn fixture() -> Vec<u8> {
-    let view = "<</Type/3DView/XN(Iso)/IN(iso)/C2W[1 0 0 0 1 0 0 0 1 0 0 -5]/CO 5/P<</Subtype/P/FOV 45/PS/W/CS/ANF>>/RM<</Subtype/Solid>>/LS<</Subtype/CAD>>>>".to_string();
+    fixture_with("")
+}
+
+/// `fixture`, with `bg` (a `/BG` entry, or empty) in the view.
+fn fixture_with(bg: &str) -> Vec<u8> {
+    let view = format!(
+        "<</Type/3DView/XN(Iso)/IN(iso)/C2W[1 0 0 0 1 0 0 0 1 0 0 -5]/CO 5/P<</Subtype/P/FOV 45/PS/W/CS/ANF>>/RM<</Subtype/Solid>>/LS<</Subtype/CAD>>{bg}>>"
+    );
     pdf(&[
         "<</Type/Catalog/Pages 2 0 R>>".into(),
         "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>".into(),
@@ -249,7 +256,7 @@ fn fixture() -> Vec<u8> {
 
 #[test]
 fn the_abi_and_3d_record_layouts_are_what_the_apps_read() {
-    assert_eq!(reader_abi_version(), 50);
+    assert_eq!(reader_abi_version(), 51);
     assert_eq!(std::mem::size_of::<ReaderPageModel3D>(), 40);
     assert_eq!(std::mem::size_of::<Reader3DVertex>(), 36);
     assert_eq!(std::mem::size_of::<Reader3DDraw>(), 24);
@@ -440,5 +447,38 @@ fn a_page_lists_its_model_and_a_scene_outlives_the_document() {
         assert_eq!(reader_3d_open(ptr::null(), 0, 0, ptr::null(), &mut ptr::null_mut()), ReaderStatus::InvalidArgument);
         assert!(reader_3d_vertices(ptr::null(), &mut 0).is_null());
         assert_eq!(reader_3d_camera(ptr::null(), ptr::null_mut()), ReaderStatus::InvalidArgument);
+    }
+}
+
+// A view with no `/BG` is not the same as a white one: the camera says so, and an explicit colour
+// survives, so an app can draw its own dark-aware ground only when the file names none.
+#[test]
+fn a_view_without_bg_is_flagged_and_an_explicit_one_keeps_its_colour() {
+    let cases = [
+        ("", false, [1.0, 1.0, 1.0]),
+        ("/BG<</Subtype/SC/C[0.2 0.4 0.6]>>", true, [0.2, 0.4, 0.6]),
+    ];
+    for (bg, has_bg, rgb) in cases {
+        let (s, d) = open(&fixture_with(bg));
+        assert_eq!(s, ReaderStatus::Ok, "bg {bg:?}");
+        unsafe {
+            let mut scene = ptr::null_mut();
+            assert_eq!(
+                reader_3d_open(d, 0, 0, ptr::null(), &mut scene),
+                ReaderStatus::Ok
+            );
+            let mut camera = Reader3DCamera::default();
+            assert_eq!(reader_3d_camera(scene, &mut camera), ReaderStatus::Ok);
+            assert_eq!(
+                camera.flags & READER_3D_CAMERA_NO_BACKGROUND != 0,
+                !has_bg,
+                "bg {bg:?}"
+            );
+            for (got, want) in camera.background[..3].iter().zip(rgb) {
+                assert!((got - want).abs() < 1e-5, "bg {bg:?}: {got} != {want}");
+            }
+            reader_3d_free(scene);
+            reader_close(d);
+        }
     }
 }

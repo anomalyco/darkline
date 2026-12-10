@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -255,7 +256,9 @@ private fun Failed(reason: String, onClose: () -> Unit) {
 @Composable
 private fun Live(scene: Scene3D, setTrim: (((Int) -> Unit)?) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
-    val viewport = remember { Gl3DViewportView(context) }
+    // The dark viewer's surround under a model whose view names no `/BG`, in the linear light the GL clear takes.
+    val surround = LocalTokens.current.surround.convert(ColorSpaces.LinearSrgb)
+    val viewport = remember { Gl3DViewportView(context).apply { ground = floatArrayOf(surround.red, surround.green, surround.blue, 1f) } }
     var rev by remember { mutableIntStateOf(0) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     // The cross-section as the sheet set it (the core's camera says only whether one cuts): off, or an axis and where.

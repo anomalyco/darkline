@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 50
+    const val ABI = 51
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -363,6 +363,8 @@ object Native {
     /** Camera flags (READER_3D_CAMERA_*). */
     const val MODEL_3D_CAMERA_ORTHOGRAPHIC = 1
     const val MODEL_3D_CAMERA_MIRROR_X = 2
+    /** The view names no `/BG`: the background is white, so draw the app's own ground. */
+    const val MODEL_3D_CAMERA_NO_BACKGROUND = 4
     /** Draw batch flags (READER_3D_DRAW_*). */
     const val MODEL_3D_DRAW_TRIANGLES = 1
     const val MODEL_3D_DRAW_LINES = 2

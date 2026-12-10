@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 50
+#define READER_ABI_VERSION 51
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -867,6 +867,11 @@
  * The file's camera frame is mirrored: the projection negates x.
  */
 #define READER_3D_CAMERA_MIRROR_X 2
+
+/**
+ * The view names no `/BG`: the background is white, and an app may draw its own ground instead.
+ */
+#define READER_3D_CAMERA_NO_BACKGROUND 4
 
 /**
  * `reader_3d_set_view`'s `kind`: the annotation's default view.
@@ -2309,7 +2314,8 @@ typedef struct Reader3DCamera {
    */
   float ambient[4];
   /**
-   * Background RGBA (alpha 0 only for `/3DA /Transparent` posters).
+   * Background RGBA (alpha 0 only for `/3DA /Transparent` posters; white unless the view names
+   * a `/BG`, see `READER_3D_CAMERA_NO_BACKGROUND`).
    */
   float background[4];
   /**

@@ -21,6 +21,8 @@ pub struct RenderTarget {
     depth_view: wgpu::TextureView,
     msaa: Option<(wgpu::Texture, wgpu::TextureView)>,
     bytes: usize,
+    /// The host's colour (in this target's encoding) for a view that names no `/BG`.
+    ground: Option<[f32; 4]>,
 }
 
 impl RenderTarget {
@@ -42,6 +44,20 @@ impl RenderTarget {
         self.requested = (width.max(1), height.max(1));
     }
 
+    /// The host's own ground, in this target's encoding, for a view that names no `/BG` (a
+    /// window's background where the viewer's white would be a slab of paper in a dark one);
+    /// `None` keeps the white. Whether it changed: the pixels then need a render.
+    pub fn set_ground(&mut self, ground: Option<[f32; 4]>) -> bool {
+        let changed = self.ground != ground;
+        self.ground = ground;
+        changed
+    }
+
+    /// The ground `set_ground` gave, if any.
+    pub fn ground(&self) -> Option<[f32; 4]> {
+        self.ground
+    }
+
     /// Reallocate if the requested size or the sample count changed. `render` calls
     /// this; a host that draws the target itself (a snapshot, a test) can too.
     pub fn ensure(&mut self, device: &wgpu::Device, samples: u32) {
@@ -50,7 +66,9 @@ impl RenderTarget {
         if samples == self.samples && size == self.size {
             return;
         }
+        let ground = self.ground;
         *self = Self::allocate(device, size, samples, self.requested);
+        self.ground = ground;
     }
 
     /// The pixel size the textures actually have.
@@ -152,6 +170,7 @@ impl RenderTarget {
             depth_view,
             msaa,
             bytes,
+            ground: None,
         }
     }
 }

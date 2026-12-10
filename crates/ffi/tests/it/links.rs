@@ -42,7 +42,7 @@ fn string(bytes: &[u8], offset: u32, len: u32) -> String {
 /// refusals the JSON carries.
 #[test]
 fn submit_and_launch_reach_the_phones_as_data() {
-    assert_eq!(READER_ABI_VERSION, 50);
+    assert_eq!(READER_ABI_VERSION, 51);
     let bytes = pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),

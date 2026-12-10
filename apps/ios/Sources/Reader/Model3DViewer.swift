@@ -343,6 +343,9 @@ final class Model3DViewerController: UIViewController, UIGestureRecognizerDelega
     private func showModel() {
         guard metalView == nil, let scene = state.scene else { return }
         let m = Model3DMetalView(frame: view.bounds)
+        // Under a model whose view names no `/BG`: the viewer's own canvas (dark in dark mode), not
+        // a slab of white.
+        m.ground = Palette.canvas
         m.isAccessibilityElement = true
         m.accessibilityLabel = Strings.scene3dModel
         // VoiceOver passes touches through, so the model can be turned with it on.

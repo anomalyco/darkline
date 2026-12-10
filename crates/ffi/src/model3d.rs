@@ -82,6 +82,8 @@ pub const READER_3D_TEXTURE_UNDECODABLE: u32 = 4;
 pub const READER_3D_CAMERA_ORTHOGRAPHIC: u32 = 1;
 /// The file's camera frame is mirrored: the projection negates x.
 pub const READER_3D_CAMERA_MIRROR_X: u32 = 2;
+/// The view names no `/BG`: the background is white, and an app may draw its own ground instead.
+pub const READER_3D_CAMERA_NO_BACKGROUND: u32 = 4;
 
 /// `reader_3d_set_view`'s `kind`: the annotation's default view.
 pub const READER_3D_VIEW_DEFAULT: u32 = 0;
@@ -303,7 +305,8 @@ pub struct Reader3DCamera {
     pub pad1: f32,
     /// Ambient RGB, alpha unused.
     pub ambient: [f32; 4],
-    /// Background RGBA (alpha 0 only for `/3DA /Transparent` posters).
+    /// Background RGBA (alpha 0 only for `/3DA /Transparent` posters; white unless the view names
+    /// a `/BG`, see `READER_3D_CAMERA_NO_BACKGROUND`).
     pub background: [f32; 4],
     /// Up to four resolved lights (the first of the viewer's eight).
     pub lights: [Reader3DLight; 4],
@@ -1105,7 +1108,8 @@ pub unsafe extern "C" fn reader_3d_camera(scene: *const Reader3DScene, out_cam: 
         cam.render_mode = render_mode_index(viewer.render_mode());
         cam.lighting = lighting_index(viewer.lighting());
         cam.flags = if matches!(camera.projection, Projection::Orthographic { .. }) { READER_3D_CAMERA_ORTHOGRAPHIC } else { 0 }
-            | if camera.mirror_x { READER_3D_CAMERA_MIRROR_X } else { 0 };
+            | if camera.mirror_x { READER_3D_CAMERA_MIRROR_X } else { 0 }
+            | if viewer.background_is_set() { 0 } else { READER_3D_CAMERA_NO_BACKGROUND };
         cam.active_view = viewer.current_view().map_or(u32::MAX, |i| i.min(u32::MAX as usize) as u32);
         *out = cam;
         Ok(())

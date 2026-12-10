@@ -134,9 +134,11 @@ final class Model3DRenderer {
     // MARK: - Rendering
 
     /// Draw one frame of `scene` into `layer`'s next drawable, on demand. Returns false when there
-    /// was no drawable (the layer is out of them, or has no size).
+    /// was no drawable (the layer is out of them, or has no size). `ground`: the viewer's own
+    /// colour (linear RGBA) under a view that names no `/BG`, where the core's white would be a
+    /// slab of paper in the dark; nil keeps the white.
     @discardableResult
-    func render(_ scene: Scene3D, into layer: CAMetalLayer) -> Bool {
+    func render(_ scene: Scene3D, into layer: CAMetalLayer, ground: SIMD4<Float>? = nil) -> Bool {
         let size = layer.drawableSize
         guard size.width >= 1, size.height >= 1 else { return false }
         if self.scene !== scene {
@@ -155,7 +157,8 @@ final class Model3DRenderer {
         let batches = batches(scene: scene, camera: camera)
         let commands = commands(scene: scene, camera: camera, batches: batches, gpu: gpu)
         let frame = frameUniforms(camera)
-        layer.isOpaque = camera.background.w >= 0.999
+        let background = (camera.hasBackground ? nil : ground) ?? camera.background
+        layer.isOpaque = background.w >= 0.999
 
         guard let drawable = layer.nextDrawable() else { return false }
         guard inFlight.wait(timeout: .now() + 0.5) == .success else { return false }
@@ -184,7 +187,7 @@ final class Model3DRenderer {
         color.resolveTexture = attachments.resolve ? drawable.texture : nil
         color.loadAction = .clear
         color.storeAction = attachments.resolve ? .multisampleResolve : .store
-        color.clearColor = Self.clearColor(camera.background)
+        color.clearColor = Self.clearColor(background)
         let depth = pass.depthAttachment!
         depth.texture = attachments.depth
         depth.loadAction = .clear
@@ -582,6 +585,8 @@ final class Model3DRenderer {
         var forward = SIMD3<Float>(0, 0, -1)
         var ambient = SIMD4<Float>(0, 0, 0, 1)
         var background = SIMD4<Float>(1, 1, 1, 1)
+        /// The view names a `/BG` (without one, `background` is the core's white).
+        var hasBackground = true
         var lightDirections: [SIMD4<Float>] = []
         var lightColors: [SIMD4<Float>] = []
         var planes: [SIMD4<Float>] = []
@@ -596,6 +601,7 @@ final class Model3DRenderer {
             forward = SIMD3(view.columns.2.x, view.columns.2.y, view.columns.2.z)
             ambient = SIMD4(cam.ambient.0, cam.ambient.1, cam.ambient.2, 1)
             background = SIMD4(cam.background.0, cam.background.1, cam.background.2, cam.background.3)
+            hasBackground = cam.flags & UInt32(READER_3D_CAMERA_NO_BACKGROUND) == 0
             let lights = Model3DRenderer.floats(cam.lights)
             let count = min(Int(cam.light_count), 4)
             lightDirections.reserveCapacity(count)
@@ -911,6 +917,17 @@ final class Model3DRenderer {
         }
     }
 
+    /// A UIKit colour (resolved) as the linear RGBA `clearColor` encodes from.
+    static func linear(_ colour: UIColor) -> SIMD4<Float> {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        colour.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func decode(_ v: CGFloat) -> Float {
+            let v = Float(min(max(v, 0), 1))
+            return v <= 0.040_45 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return SIMD4(decode(r), decode(g), decode(b), Float(a))
+    }
+
     private static func clearColor(_ background: SIMD4<Float>) -> MTLClearColor {
         // The drawable is bgra8Unorm and the shader writes sRGB-encoded bytes, so the clear is the
         // encoded background too (as the wgsl renderer's encode() does), premultiplied because a
@@ -1055,6 +1072,12 @@ final class Model3DMetalView: UIView {
         }
     }
 
+    /// The viewer's own colour under a model whose view names no `/BG` (it follows light and dark);
+    /// nil keeps the core's white.
+    var ground: UIColor? {
+        didSet { setNeedsRender() }
+    }
+
     /// True when the device has Metal and the pipelines built; false means the software fallback.
     var isHardwareAccelerated: Bool { renderer != nil }
 
@@ -1095,6 +1118,8 @@ final class Model3DMetalView: UIView {
                                                name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
+        // The ground follows light and dark: drawn again when the appearance changes.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in self.setNeedsRender() }
     }
 
     override func layoutSubviews() {
@@ -1119,7 +1144,7 @@ final class Model3DMetalView: UIView {
     func setNeedsRender() {
         guard window != nil, let scene else { return }
         if let renderer {
-            renderer.render(scene, into: metalLayer)
+            renderer.render(scene, into: metalLayer, ground: ground.map { Model3DRenderer.linear($0.resolvedColor(with: traitCollection)) })
         } else {
             renderSoftware(scene)
         }
