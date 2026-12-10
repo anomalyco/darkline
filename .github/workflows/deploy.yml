@@ -188,6 +188,9 @@ jobs:
           for file in index.html privacy/index.html index.md app/index.html app/app.js; do
             test -s "dist/darkline/$file"
           done
+          # The R2 key is only ever wasm/<sha256>/app_bg.wasm for the digest checked below.
+          [[ "$WASM_DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo "bad wasm digest: $WASM_DIGEST" >&2; exit 1; }
+          [ "$WASM_PATH" = "wasm/$WASM_DIGEST/app_bg.wasm" ] || { echo "bad wasm path: $WASM_PATH" >&2; exit 1; }
           test -s "wasm-r2/$WASM_PATH"
           test -s "wasm-r2/$WASM_PATH.br"
           printf '%s  %s\n' "$WASM_DIGEST" "wasm-r2/$WASM_PATH" | sha256sum --check --status
