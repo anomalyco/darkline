@@ -410,7 +410,7 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let working = st.result.is_none();
     let actions = actions(k)
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, k).variant(ButtonVariant::Submit).on_press(save_copy).build(k).key("reduce-ok")));
+        .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, ButtonVariant::Submit, k).on_press(save_copy).build(k).key("reduce-ok")));
     d.child(body).child(actions)
 }
 

@@ -23,23 +23,15 @@ pub(crate) fn reveal_words() -> &'static str {
 }
 
 /// A path as the platform writes it for people: `~/Library/…` on macOS and Linux, `%APPDATA%\…`
-/// on Windows (where `~` means nothing), else whole. A zero-width space after each separator
-/// lets it wrap there, not mid-name (Unicode breaks after `/` but not after `\`); `copied`
-/// takes them out again.
+/// on Windows (where `~` means nothing), else whole.
 fn shown(path: &std::path::Path) -> String {
     let sep = std::path::MAIN_SEPARATOR;
     let (var, name) = if cfg!(windows) { ("APPDATA", "%APPDATA%") } else { ("HOME", "~") };
     let base = std::env::var_os(var).map(std::path::PathBuf::from);
-    let whole = match base.as_deref().and_then(|b| path.strip_prefix(b).ok()) {
+    match base.as_deref().and_then(|b| path.strip_prefix(b).ok()) {
         Some(rest) => format!("{name}{sep}{}", rest.display()),
         None => path.display().to_string(),
-    };
-    whole.replace(sep, &format!("{sep}\u{200B}"))
-}
-
-/// A shown path's selection as it's copied: without `shown`'s break points.
-fn copied(sel: &rune::TextSelection) -> Option<String> {
-    Some(sel.text().replace('\u{200B}', ""))
+    }
 }
 
 /// The default PDF reader: whether it's this app, else the button that makes it so (and what
@@ -138,8 +130,11 @@ fn settings_file(s: &App, k: &Kit) -> El {
         .child(button(t::settings_file_export(), "settings-file-export", export));
     let mut about = rune::col().w_full().gap(4.0).child(text(t::settings_file_about()).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
     if let Some(p) = crate::config::path() {
-        // A path reads left to right in every language (right to left its "~/" landed at the end).
-        about = about.child(text(shown(&p)).font(k.ty.small).color(k.c.text_muted).wrap().selectable(true).selection_copy(copied).selection_copy_html(|_| None).w_full().dir(rune::Direction::Ltr));
+        // A path reads left to right in every language (right to left its "~/" landed at the end),
+        // on one line cut in the middle (DESIGN.md): wrapped, it broke mid-name over two or three
+        // lines. Copying and its tooltip keep it whole.
+        let path = shown(&p);
+        about = about.child(text(path.clone()).font(k.ty.small).color(k.c.text_muted).truncate_middle().help(path).selectable(true).selection_copy_html(|_| None).w_full().dir(rune::Direction::Ltr));
     }
     let storage_note = crate::store::unavailable().then(|| t::settings_storage_unavailable_about().to_string());
     for p in storage_note.into_iter().chain(s.settings.file_note.iter().cloned()).chain(crate::config::problems()).chain(crate::keymap::problems()) {

@@ -182,11 +182,14 @@ pub fn help_look(k: &Kit) -> rune::HelpLook {
 
 /// A button that can be busy with its own action (DESIGN.md: a running action keeps its button's
 /// width, with a spinner). It's as wide as its label with a spinner's room beside it, busy or not,
-/// so nothing around it moves; busy, the spinner shows and it waits, disabled, for the action.
-pub fn busy_button(label: &str, busy: bool, k: &Kit) -> Button {
+/// so nothing around it moves; busy, the spinner shows and it waits for the action in the kit's
+/// busy look (`Loading`: its words at full strength, no hover, no press), never greyed out as a
+/// disabled one is. At rest it's in `variant`, which is why it's given here: set after, it
+/// would make a busy button pressable again.
+pub fn busy_button(label: &str, busy: bool, variant: ButtonVariant, k: &Kit) -> Button {
     let label = label.to_string();
     let spin = busy.then(|| rune_kit::Spinner::new().size(12.0).color(progress(k, k.c.text_muted)).build(k));
-    Button::new(label.clone()).disabled(busy).label_with(move |font, ink| {
+    Button::new(label.clone()).variant(if busy { ButtonVariant::Loading } else { variant }).label_with(move |font, ink| {
         let room = row().gap(6.0).child(el().size(12.0, 12.0)).child(text(label.clone()).font(font).color(Color::TRANSPARENT)).a11y_hidden();
         let shown = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).gap(6.0).center().children(spin).child(text(label).font(font).color(ink)).a11y_hidden();
         el().child(room).child(shown)

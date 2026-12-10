@@ -125,7 +125,7 @@ pub fn controls(s: &App, k: &Kit, tool: bool) -> Option<El> {
             r = r.child(Button::new(t::redact_mark_hit()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_hit_help()).on_press(mark_hit).build(k).key("redact-hit").preserve_focus_on_press(true));
         }
         // Busy while the search still counts its hits.
-        r = r.child(crate::chrome::busy_button(&t::redact_mark_all(hits), !done, k).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_all_help()).on_press(mark_all).build(k).key("redact-all").preserve_focus_on_press(true));
+        r = r.child(crate::chrome::busy_button(&t::redact_mark_all(hits), !done, ButtonVariant::GhostMuted, k).control_size(ControlSize::Large).help(t::redact_mark_all_help()).on_press(mark_all).build(k).key("redact-all").preserve_focus_on_press(true));
     }
     if n > 0 {
         r = r

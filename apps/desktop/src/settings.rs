@@ -397,7 +397,7 @@ pub fn setting(k: &Kit, key: &str, label: &str, about: Option<&str>, control: Op
     setting_with(k, key, label, about.map(|a| text(a.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap().w_full()), control)
 }
 
-/// [`setting`] with what it does already drawn (a colour of its own, a path that wraps anywhere).
+/// [`setting`] with what it does already drawn (a colour of its own, a path cut in the middle).
 pub fn setting_with(k: &Kit, key: &str, label: &str, about: Option<El>, control: Option<El>) -> El {
     setting_titled(key, text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_strong), about, control)
 }
