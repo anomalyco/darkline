@@ -49,6 +49,12 @@ struct ReaderScreen: View {
     @State private var width: CGFloat = 0
 
     private var regular: Bool { sizeClass == .regular }
+    /// A document with sound or video: its Mute in the top bar takes the place of one button there
+    /// (Page ⇄ text on the phone, Share on the iPad), which goes into ⋯ where the other has it: with
+    /// one more, iOS drops the title from the bar instead of cutting it short.
+    private var muteInBar: Bool { session.media.enabled && session.hasMedia && !(tabs?.stripShown ?? false) }
+    private var readingInBar: Bool { !regular && !muteInBar }
+    private var shareInBar: Bool { regular && !muteInBar }
     private var sidebarWidth: CGFloat { DocumentSidebar.width(sidebarAsked, screen: width) }
     /// Back asks first: edited, and the only document (with more tabs it goes Home, the edits kept).
     private var asksOnBack: Bool { session.editState.unsaved && !(tabs?.stripShown ?? false) }
@@ -145,15 +151,15 @@ struct ReaderScreen: View {
                 }
             }
             // Page ⇄ text in the phone's top bar (the iPad's is in ⋯ and its tool group).
-            if !regular {
+            if readingInBar {
                 ToolbarItem(placement: .topBarTrailing) { readingToggle }
             }
             // On the phone Share is in ⋯, so the title keeps its room beside Page ⇄ text.
-            if regular {
+            if shareInBar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
                         .accessibilityIdentifier("share")
-                        .popover(isPresented: Binding(get: { regular && session.shareShown }, set: { session.shareShown = $0 })) {
+                        .popover(isPresented: Binding(get: { shareInBar && session.shareShown }, set: { session.shareShown = $0 })) {
                             ShareFile(url: session.url, activities: session.shareActivities) { session.shareShown = false }
                                 .frame(minWidth: 340, idealWidth: 380, minHeight: 520)
                         }
@@ -181,7 +187,7 @@ struct ReaderScreen: View {
                 }
             }
             // With the iPad's strip, each tab's speaker mutes it instead.
-            if session.media.enabled, session.hasMedia, !(tabs?.stripShown ?? false) {
+            if muteInBar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(
                         session.media.muted ? Strings.mediaUnmute : Strings.mediaMute,
@@ -325,7 +331,7 @@ struct ReaderScreen: View {
         .sheet(isPresented: $exportShown) { ExportSheet(session: session) }
         .sheet(item: $session.reducing) { ReduceSheet(model: $0, folder: session.revealable ? session.url.deletingLastPathComponent() : nil) }
         // Share on the phone (the iPad's is a popover by its button).
-        .sheet(isPresented: Binding(get: { !regular && session.shareShown }, set: { session.shareShown = $0 })) {
+        .sheet(isPresented: Binding(get: { !shareInBar && session.shareShown }, set: { session.shareShown = $0 })) {
             ShareFile(url: session.url, activities: session.shareActivities) { session.shareShown = false }
                 .presentationDetents([.medium, .large])
                 .ignoresSafeArea()
@@ -445,12 +451,12 @@ struct ReaderScreen: View {
 
     private var moreMenuReady: some View {
         // Every platform's ⋯ alike (Android's android-export c1cb5d26): an icon on every command, the
-        // same symbols for the same commands, groups between dividers, toggles with their check mark,
-        // the fit's two words with the one in use marked, and only what applies.
+        // same symbols for the same commands, groups between dividers, the view's toggles and the fit's
+        // two words each marked while on, and only what applies.
         Menu {
             // iOS 26 stops a bar button's menu at about 520 points, however tall the screen, and cuts
-            // the row there: the commands go three to a row (a fourth and more as rows under them)
-            // and the fit is one row, so the whole menu shows, Save included, on the phone and the
+            // the row there: the commands and the view's toggles go three to a row (a fourth and more
+            // as rows under them) and the fit is one row, so the whole menu shows, Save included, on the phone and the
             // iPad (a phone held sideways, shorter than that, scrolls it).
             // Save while the person's edits aren't saved (Android's); Redo when there's something to
             // redo (Undo is in the bar).
@@ -469,8 +475,8 @@ struct ReaderScreen: View {
             Section {
                 ControlGroup {
                     Button(Strings.exportMenu, systemImage: "arrow.up.doc") { exportShown = true }
-                    // The iPad's Share is in the top bar.
-                    if !regular {
+                    // The iPad's Share is in the top bar (unless Mute took its place).
+                    if !shareInBar {
                         Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
                     }
                     Button(Strings.printDialog, systemImage: "printer") { session.print() }
@@ -493,8 +499,8 @@ struct ReaderScreen: View {
             if regular, !session.readingText {
                 Section { Menu(Strings.add, systemImage: "plus.circle") { AddItems(session: session) } }
             }
-            Section {
-                if regular {
+            ControlGroup {
+                if !readingInBar {
                     Toggle(isOn: readingOn) { Label(Strings.readingMode, systemImage: "doc.plaintext") }
                 }
                 Toggle(isOn: $dimmed) { Label(Strings.dimPages, systemImage: "moon") }
