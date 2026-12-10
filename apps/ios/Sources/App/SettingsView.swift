@@ -49,7 +49,7 @@ struct SettingsView: View {
                         .toolbar { done }
                 } detail: {
                     NavigationStack {
-                        Form { PaneSection(pane: picked ?? .general) }
+                        Form { PaneSection(pane: picked ?? .general, titled: false) }
                             .navigationTitle((picked ?? .general).title)
                             .navigationBarTitleDisplayMode(.inline)
                     }
@@ -74,6 +74,8 @@ struct SettingsView: View {
 /// One group's rows.
 private struct PaneSection: View {
     let pane: SettingsView.Pane
+    /// The pane's name over its group: the iPad's detail names it in its bar, so it leaves it out.
+    var titled = true
     @AppStorage(Appearance.key) private var appearance = 0
     @AppStorage("dim-pages") private var dim = false
     @AppStorage("fit-page") private var fitPage = false
@@ -93,7 +95,7 @@ private struct PaneSection: View {
     var body: some View {
         switch pane {
         case .general:
-            Section(pane.title) {
+            section {
                 Picker(Strings.appearance, selection: $appearance) {
                     Text(Strings.appearanceSystem).tag(0)
                     Text(Strings.appearanceLight).tag(1)
@@ -134,7 +136,7 @@ private struct PaneSection: View {
                 .accessibilityIdentifier("models-3d-switch")
             }
         case .reading:
-            Section(pane.title) {
+            section {
                 Toggle(isOn: $dim) {
                     Text(Strings.dimPages)
                     Text(Strings.dimPagesAbout)
@@ -149,7 +151,7 @@ private struct PaneSection: View {
                     .onChange(of: screenOn) { ScreenOn.update() }
             }
         case .sounds:
-            Section(pane.title) {
+            section {
                 Toggle(isOn: $sounds) {
                     Text(Strings.playSounds)
                     Text(Strings.playSoundsAbout)
@@ -176,7 +178,7 @@ private struct PaneSection: View {
             }
             .transaction { $0.animation = nil }
         case .signatures:
-            Section(pane.title) {
+            section {
                 NavigationLink {
                     SavedSignatures(library: signatures)
                 } label: {
@@ -189,9 +191,9 @@ private struct PaneSection: View {
                 }
             }
         case .stamps:
-            StampsSection(title: pane.title)
+            StampsSection(title: titled ? pane.title : nil)
         case .troubleshooting:
-            Section(pane.title) {
+            section {
                 Toggle(isOn: $debugLogs) {
                     Text(Strings.debugLogs)
                     Text(Strings.debugLogsAbout)
@@ -206,11 +208,16 @@ private struct PaneSection: View {
             }
             .alert(Strings.logEmpty, isPresented: $nothingLogged) { Button(Strings.ok) {} }
         case .about:
-            Section(pane.title) {
+            section {
                 LabeledContent(Strings.version) { Text(About.version).monospacedDigit().textSelection(.enabled) }
                 NavigationLink(Strings.licences) { Licences() }
             }
         }
+    }
+
+    /// A group under the pane's name, or without it (`titled`).
+    private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Section { content() } header: { if titled { Text(pane.title) } }
     }
 
     /// The app's language, in itself (as the system's Settings names it).
@@ -228,7 +235,8 @@ private struct ThemeColorRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(Strings.themeColour)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 44), spacing: 0)], alignment: .leading, spacing: 0) {
+            // Ten, five to a row: an adaptive grid fitted nine on the iPad and left the tenth alone.
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(44), spacing: 0), count: 5), alignment: .leading, spacing: 0) {
                 swatch(nil)
                 ForEach(ThemeColor.allCases) { swatch($0) }
             }
@@ -263,7 +271,7 @@ private struct ThemeColorRow: View {
 /// The name standard stamps carry, and the stamps one has made in one file (to share, or to
 /// bring another device's in).
 private struct StampsSection: View {
-    let title: String
+    let title: String?
     @State private var library = StampLibrary.shared
     @State private var name = StampLibrary.shared.name
     @State private var file: URL?
@@ -279,7 +287,7 @@ private struct StampsSection: View {
                 .onSubmit { library.setName(name) }
                 .onChange(of: name) { _, n in library.setName(n) }
                 .accessibilityIdentifier("stamps-name")
-        } header: { Text(title) } footer: { Text(Strings.stampsYourNameAbout) }
+        } header: { if let title { Text(title) } } footer: { Text(Strings.stampsYourNameAbout) }
         Section {
             if let file {
                 ShareLink(item: file) { Label(Strings.stampsExport, systemImage: "square.and.arrow.up") }

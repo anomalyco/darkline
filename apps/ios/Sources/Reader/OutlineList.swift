@@ -33,6 +33,8 @@ struct OutlineList: View {
                     }
                 }
             }
+            // Over the sidebar's (and the sheet's) own ground, not a plain list's black rows.
+            .listRowBackground(Color.clear)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)

@@ -78,11 +78,14 @@ struct NotesList: View {
                                 ForEach(rows) { n in
                                     Button { pick(n) } label: { NoteRow(note: n) }
                                         .buttonStyle(.plain)
+                                        // Over the sidebar's (and the sheet's) own ground.
+                                        .listRowBackground(Color.clear)
                                 }
                             }
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)

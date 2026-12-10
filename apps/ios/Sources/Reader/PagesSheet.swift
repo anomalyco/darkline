@@ -49,7 +49,7 @@ struct PagesSheet: View {
                     if session.sharePagesShown { SharePagesBar(session: session).padding(.bottom, 8) } else { PageActions(session: session).padding(.bottom, 8) }
                 }
             }
-            .navigationTitle(!session.selectingPages ? Strings.pages : session.selectedPages.isEmpty ? Strings.selectPages : Strings.pageCount(session.selectedPages.count))
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -59,8 +59,8 @@ struct PagesSheet: View {
                         Button(Strings.close, systemImage: "xmark") { dismiss() }
                     }
                 }
-                // Share pages… is picking already.
-                if !session.sharePagesShown {
+                // Share pages… is picking already; + and Select are the pages' own.
+                if shown == .pages, !session.sharePagesShown {
                     ToolbarItem(placement: .topBarTrailing) {
                         InsertMenu(session: session) {
                             scanWhenClosed = true
@@ -90,6 +90,28 @@ struct PagesSheet: View {
             session.selectingPages = false
             session.sharePagesShown = false
             if scanWhenClosed { session.onScan?() }
+        }
+    }
+
+    /// The tab the sheet shows: the one picked, or the pages when it has nothing (no outline or
+    /// layers) or pages are being picked.
+    private var shown: SideTab {
+        if session.selectingPages { return .pages }
+        switch tab {
+        case .outline where !session.outline.isEmpty, .notes: return tab
+        case .layers where session.hasLayers: return tab
+        default: return .pages
+        }
+    }
+
+    /// The shown tab's name, or the picks' count while picking.
+    private var title: String {
+        if session.selectingPages { return session.selectedPages.isEmpty ? Strings.selectPages : Strings.pageCount(session.selectedPages.count) }
+        return switch shown {
+        case .pages: Strings.pages
+        case .outline: Strings.outline
+        case .notes: Strings.notes
+        case .layers: Strings.layers
         }
     }
 }

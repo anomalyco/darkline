@@ -41,7 +41,9 @@ struct LayersList: View {
                 LayerRowView(row: rows[i], name: Self.name(rows[i], number: numbers[i]), disclosure: disclosure, folded: folded.contains(i), fold: { fold(i) }, toggle: {
                     session.setLayerVisible(id: rows[i].id, visible: !rows[i].isVisible)
                 })
-                .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+                // In line with Reset above them and the outline's and notes' rows; over the sidebar's ground.
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
