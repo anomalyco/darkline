@@ -65,6 +65,7 @@ function pageFor(boot: string): string {
     .replace("%NAME%", name)
     .replace("%ICON%", "data:image/png;base64," + icon)
     .replace("%WASM_BYTES%", String(WASM.length))
+    .replace("%WASM_PATH%", "./app_bg.wasm")
     .replace("%MODULES%", '<link rel="modulepreload" href="./app.js">')
     .replace("%VERSION%", "0.0.0+tear")
     .replace('"./boot.js"', JSON.stringify(boot));

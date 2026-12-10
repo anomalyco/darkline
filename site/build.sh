@@ -42,14 +42,22 @@ render llms.txt "$OUT/llms.txt"
 render site.webmanifest "$OUT/site.webmanifest"
 
 if [ -n "$APP" ]; then
-  [ -s "$APP/index.html" ] && [ -s "$APP/app_bg.wasm" ] || { echo "no web app build in $APP (run scripts/web.sh --opt --out $APP)" >&2; exit 1; }
+  wasm_src=$(find "$APP/wasm" -mindepth 2 -maxdepth 2 -name app_bg.wasm -size +0c 2>/dev/null | head -n 1 || true)
+  [ -s "$APP/index.html" ] && [ -n "$wasm_src" ] || { echo "no web app build in $APP (run scripts/web.sh --opt --out $APP)" >&2; exit 1; }
   mkdir -p "$OUT/app"
   cp -R "$APP"/. "$OUT/app/"
   # wasm-bindgen's declarations are for a bundler, and --watch's two files are for a local page.
   rm -f "$OUT/app"/*.d.ts "$OUT/app/reload.js" "$OUT/app/.stamp"
-  # Cloudflare Workers Assets, which serves the site, refuses a file over 25 MiB.
-  big=$(find "$OUT/app" -type f -size +26214400c)
-  [ -z "$big" ] || { echo "over the 25 MiB a file may have: $big" >&2; exit 1; }
+  # When deploying to Cloudflare, move wasm/<sha256>/app_bg.wasm out of Workers Static Assets
+  # into WASM_R2_OUT so deploy.yml uploads it to R2 and the Worker serves it at the same URL.
+  if [ -n "${WASM_R2_OUT:-}" ]; then
+    rm -rf "$WASM_R2_OUT/wasm"
+    mkdir -p "$WASM_R2_OUT"
+    mv "$OUT/app/wasm" "$WASM_R2_OUT/wasm"
+    # Every file remaining in Workers Static Assets must stay under 25 MiB.
+    big=$(find "$OUT/app" -type f -size +26214400c)
+    [ -z "$big" ] || { echo "over the 25 MiB a static asset may have: $big" >&2; exit 1; }
+  fi
   app_path="/${OUT#dist/}/app"
 fi
 

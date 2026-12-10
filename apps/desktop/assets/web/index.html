@@ -19,6 +19,8 @@
 <!-- What app_bg.wasm weighs in this build, stamped by scripts/web.sh: the real length of the
      download, which a compressed response's Content-Length (the compressed size) can't give. -->
 <meta name="wasm-bytes" content="%WASM_BYTES%">
+<!-- Content-addressed path to app_bg.wasm, stamped by scripts/web.sh (served from R2 behind the Worker). -->
+<meta name="wasm-path" content="%WASM_PATH%">
 <!-- app.js and every module it imports, stamped by scripts/web.sh: fetched while the page is read
      rather than one after another once boot.js asks for app.js, so the app's code is in when the
      download starts arriving (on a 10 Mbit/s line the compile waited 451 ms for them). -->

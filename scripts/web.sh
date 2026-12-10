@@ -137,14 +137,22 @@ packed = b"DLF1" + b"".join(struct.pack("<I", len(font)) for font in fonts) + b"
 (out / "assets" / "standard-fonts.bin").write_bytes(packed)
 PY
 dev=$dev python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
-import base64, gzip, hashlib, html, json, os, pathlib, sys
+import base64, gzip, hashlib, html, json, os, pathlib, shutil, sys
 out, web, icon, name, version = sys.argv[1:]
 out, web = pathlib.Path(out), pathlib.Path(web)
 wasm = (out / "app_bg.wasm").read_bytes()
+wasm_sha = sha(wasm)
+wasm_rel = f"wasm/{wasm_sha}/app_bg.wasm"
+wasm_dir = out / "wasm"
+if wasm_dir.exists():
+    shutil.rmtree(wasm_dir)
+(wasm_dir / wasm_sha).mkdir(parents=True, exist_ok=True)
+(out / "app_bg.wasm").replace(out / wasm_rel)
 page = (web / "index.html").read_text(encoding="utf-8")
 page = page.replace("%NAME%", html.escape(name))
 page = page.replace("%ICON%", "data:image/png;base64," + base64.b64encode(pathlib.Path(icon).read_bytes()).decode())
 page = page.replace("%WASM_BYTES%", str(len(wasm)))
+page = page.replace("%WASM_PATH%", f"./{wasm_rel}")
 modules = ["app.js"] + sorted(p.relative_to(out).as_posix() for p in (out / "snippets").rglob("*.js"))
 page = page.replace("%MODULES%", "\n".join(f'<link rel="modulepreload" href="./{html.escape(m)}">' for m in modules))
 manifest = (web / "manifest.webmanifest").read_text(encoding="utf-8").replace("%NAME%", json.dumps(name)[1:-1])
@@ -181,12 +189,9 @@ worker = worker.replace("%VERSION%", build).replace("%PRECACHE%", json.dumps(ent
 print(f"{out}: build {build}, {len(entries)} files for offline use")
 if os.environ["dev"] == "true":
     sys.exit()
-# Cloudflare Workers Assets, which serves the site, refuses a file over 25 MiB.
-limit = 25 * 1024 * 1024
-print(f"{out}/app_bg.wasm: {len(wasm):,} bytes raw, {len(gzip.compress(wasm, mtime=0)):,} bytes gzip"
-      f", {len(wasm) * 100 / limit:.0f}% of the 25 MiB a file may have")
+# app_bg.wasm is served from R2 behind the Worker (content-addressed under wasm/<sha256>/),
+# so it is not bound by Workers Static Assets' 25 MiB per-file limit.
+print(f"{out}/{wasm_rel}: {len(wasm):,} bytes raw, {len(gzip.compress(wasm, mtime=0)):,} bytes gzip")
 ocr_wasm = (out / "ocr" / "ocr_bg.wasm").read_bytes()
 print(f"{out}/ocr/ocr_bg.wasm: {len(ocr_wasm):,} bytes raw, {len(gzip.compress(ocr_wasm, mtime=0)):,} bytes gzip")
-if len(wasm) > limit:
-    sys.exit(f"app_bg.wasm is over the 25 MiB the site's host allows for one file")
 PY

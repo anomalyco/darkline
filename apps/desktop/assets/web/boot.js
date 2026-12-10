@@ -25,7 +25,10 @@ const note = document.getElementById("note");
 // Where app_bg.wasm comes from: beside this module in the build. tear's web test (tear/web) points
 // it at tear's switch instead, which then decides the download's chunks, so the states this screen
 // goes through are driven the way a slow network drives them.
-const wasmUrl = globalThis.__webAppWasmUrl ?? new URL("app_bg.wasm", import.meta.url).href;
+const stampedPath = document.querySelector('meta[name="wasm-path"]')?.content;
+const wasmUrl =
+  globalThis.__webAppWasmUrl ??
+  new URL(stampedPath && !stampedPath.startsWith("%") ? stampedPath : "app_bg.wasm", import.meta.url).href;
 // What the build says app_bg.wasm weighs: the number of bytes the body yields, whether or not the
 // server compressed it on the way.
 const stamped = Number(document.querySelector('meta[name="wasm-bytes"]')?.content) || 0;
