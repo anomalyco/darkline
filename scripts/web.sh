@@ -141,7 +141,7 @@ import base64, gzip, hashlib, html, json, os, pathlib, shutil, sys
 out, web, icon, name, version = sys.argv[1:]
 out, web = pathlib.Path(out), pathlib.Path(web)
 wasm = (out / "app_bg.wasm").read_bytes()
-wasm_sha = sha(wasm)
+wasm_sha = hashlib.sha256(wasm).hexdigest()
 wasm_rel = f"wasm/{wasm_sha}/app_bg.wasm"
 wasm_dir = out / "wasm"
 if wasm_dir.exists():
