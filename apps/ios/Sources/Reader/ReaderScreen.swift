@@ -118,6 +118,63 @@ struct ReaderScreen: View {
                 VStack(spacing: 0) { FileNotices(session: session) }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { notices = $0 }
             }
+            // The document's bars and pills over its pages, not the iPad's sidebar: centred on the pages
+            // and moving with the sidebar's edge.
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    // An action that failed, above the dock till it's closed or its fix works (bars hidden too).
+                    if let e = session.actionError {
+                        ErrorPill(error: e) { session.actionError = nil }.frame(maxWidth: 640).id(e.id)
+                    }
+                    // The document's scripts paused, or a request of theirs refused (it stays till closed).
+                    ScriptsPill.Slot(scripts: session.scripts)
+                    // A page's sound, playing on while the pages are read (bars hidden too).
+                    if let clip = session.media.audio { AudioBar(media: session.media, clip: clip) }
+                    if session.typing != nil {
+                        FieldBar(session: session)
+                    } else if let b = session.textBox, b.selected || b.problem != nil {
+                        TextBoxBar(session: session, state: b).frame(maxWidth: 640)
+                    } else if let e = session.textEdit {
+                        TextEditBar(entry: e, session: session).frame(maxWidth: 640)
+                    } else if session.closeUp != nil {
+                        CloseUpBar(session: session).frame(maxWidth: 640)
+                    } else {
+                        if session.searchShown, session.searched {
+                            // What a replace did, the replace row (its chevron opens it), then the count.
+                            if let n = session.replaceNotice { ReplaceNoticePill(notice: n, session: session).frame(maxWidth: 640).id(n.id) }
+                            if session.replaceShown, session.editing != nil { ReplaceBar(session: session).frame(maxWidth: 640) }
+                            SearchBar(session: session)
+                        }
+                        if !session.chromeHidden {
+                            if session.drawing {
+                                DrawPill(session: session).frame(maxWidth: regular ? 480 : .infinity)
+                            } else if !regular, !session.searchShown, !session.readingText {
+                                // Search's own bar takes its place (not riding up on the keyboard).
+                                ToolBar(session: session) { pagesShown = true }
+                            }
+                        }
+                    }
+                }
+                .padding(.bottom, 8)
+            }
+            .overlay(alignment: .bottom) {
+                if let n = session.added { AddedPill(count: n) { session.undo() }.padding(.bottom, 96) }
+            }
+            .overlay(alignment: .top) {
+                // Over the pages, under the bar: it moves nothing as it comes and goes.
+                VStack(spacing: 8) {
+                    if ownTitle, !session.searchShown, !session.chromeHidden { Menu { renameItem } label: { ReaderTitle(session: session) }.buttonStyle(.plain) }
+                    if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown).frame(maxWidth: 560) }
+                    if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
+                    // A document that asks to open as a presentation: Present offered, for this time.
+                    if session.presentOffered, !session.chromeHidden, !session.searchShown { PresentNotice(session: session) }
+                    if !session.chromeHidden { ScriptsNotice.Slot(scripts: session.scripts) }
+                    if session.certifiedNotice, session.certification > 0, !session.chromeHidden { CertifiedPill(level: session.certification) }
+                    if let h = session.hint, !session.chromeHidden { HintPill(text: h, time: session.hintTime, hold: session.holdHint) }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+            }
         }
         .background(Color(Palette.canvas).ignoresSafeArea())
         // The page number is read only by this small view, so a page change while scrolling
@@ -211,46 +268,6 @@ struct ReaderScreen: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .modifier(ToolGroup(session: session, regular: regular, labels: labelsFit))
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                // An action that failed, above the dock till it's closed or its fix works (bars hidden too).
-                if let e = session.actionError {
-                    ErrorPill(error: e) { session.actionError = nil }.frame(maxWidth: 640).id(e.id)
-                }
-                // The document's scripts paused, or a request of theirs refused (it stays till closed).
-                ScriptsPill.Slot(scripts: session.scripts)
-                // A page's sound, playing on while the pages are read (bars hidden too).
-                if let clip = session.media.audio { AudioBar(media: session.media, clip: clip) }
-                if session.typing != nil {
-                    FieldBar(session: session)
-                } else if let b = session.textBox, b.selected || b.problem != nil {
-                    TextBoxBar(session: session, state: b).frame(maxWidth: 640)
-                } else if let e = session.textEdit {
-                    TextEditBar(entry: e, session: session).frame(maxWidth: 640)
-                } else if session.closeUp != nil {
-                    CloseUpBar(session: session).frame(maxWidth: 640)
-                } else {
-                    if session.searchShown, session.searched {
-                        // What a replace did, the replace row (its chevron opens it), then the count.
-                        if let n = session.replaceNotice { ReplaceNoticePill(notice: n, session: session).frame(maxWidth: 640).id(n.id) }
-                        if session.replaceShown, session.editing != nil { ReplaceBar(session: session).frame(maxWidth: 640) }
-                        SearchBar(session: session)
-                    }
-                    if !session.chromeHidden {
-                        if session.drawing {
-                            DrawPill(session: session).frame(maxWidth: regular ? 480 : .infinity)
-                        } else if !regular, !session.searchShown, !session.readingText {
-                            // Search's own bar takes its place (not riding up on the keyboard).
-                            ToolBar(session: session) { pagesShown = true }
-                        }
-                    }
-                }
-            }
-            .padding(.bottom, 8)
-        }
-        .overlay(alignment: .bottom) {
-            if let n = session.added { AddedPill(count: n) { session.undo() }.padding(.bottom, 96) }
-        }
         .sheet(item: $session.textEntry) { TextEntrySheet(entry: $0, session: session) }
         .alert(Strings.textSavedSigned, isPresented: $session.keptText) {
             Button(Strings.ok) {
@@ -271,21 +288,6 @@ struct ReaderScreen: View {
                 .keyboardType(.numberPad)
             Button(Strings.go) { goToTyped() }
             Button(Strings.cancel, role: .cancel) { goToText = "" }
-        }
-        .overlay(alignment: .top) {
-            // Over the pages, under the bar: it moves nothing as it comes and goes.
-            VStack(spacing: 8) {
-                if ownTitle, !session.searchShown, !session.chromeHidden { Menu { renameItem } label: { ReaderTitle(session: session) }.buttonStyle(.plain) }
-                if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown).frame(maxWidth: 560) }
-                if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
-                // A document that asks to open as a presentation: Present offered, for this time.
-                if session.presentOffered, !session.chromeHidden, !session.searchShown { PresentNotice(session: session) }
-                if !session.chromeHidden { ScriptsNotice.Slot(scripts: session.scripts) }
-                if session.certifiedNotice, session.certification > 0, !session.chromeHidden { CertifiedPill(level: session.certification) }
-                if let h = session.hint, !session.chromeHidden { HintPill(text: h, time: session.hintTime, hold: session.holdHint) }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
         }
         .alert(Strings.saveFailed(session.name), isPresented: Binding(get: { session.saveFailure != nil }, set: { if !$0 { session.saveFailure = nil } }), presenting: session.saveFailure) { f in
             Button(Strings.saveCopy) { session.saveCopy() }
