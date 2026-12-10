@@ -208,12 +208,18 @@ struct InsertFileFlow: ViewModifier {
 /// Select, and Done while selecting: pages picked for their commands.
 struct SelectButton: View {
     @Bindable var session: ReaderSession
+    /// Its height where it's tapped (the iPad sidebar's row; the sheet's bar sizes its own).
+    var height: CGFloat?
 
     var body: some View {
-        Button(session.selectingPages ? Strings.done : Strings.select) {
+        Button {
             var t = Transaction()
             t.disablesAnimations = true
             withTransaction(t) { session.selectingPages.toggle() }
+        } label: {
+            Text(session.selectingPages ? Strings.done : Strings.select)
+                .frame(minHeight: height)
+                .contentShape(.rect)
         }
         .fontWeight(session.selectingPages ? .semibold : .regular)
         .accessibilityIdentifier("select-pages")

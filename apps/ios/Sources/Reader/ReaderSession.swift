@@ -898,13 +898,15 @@ final class ReaderSession: Hashable, Identifiable {
         }
     }
 
-    /// The field a tap at `p` (page points) of `page` lands on: the widget containing it, a little
-    /// slack around small ones (check boxes). Hidden and not-shown widgets take none; a push button
-    /// takes one while the document's scripts run.
-    func field(at p: CGPoint, page: Int) -> DocumentEdit.Field? {
-        fieldsByPage[page]?.last { f in
-            f.shown && (f.kind != .other || f.pushButton) && f.rect.insetBy(dx: min(0, f.rect.width - 24) / 2, dy: min(0, f.rect.height - 24) / 2).contains(p)
-        }
+    /// The field a tap at `p` (page points) of `page` lands on: the widget containing it, else the
+    /// one nearest it (by its middle) of the small ones grown to `reach` page points (44 on screen:
+    /// a check box or a radio button), so two side by side each take their own taps. Hidden and
+    /// not-shown widgets take none; a push button takes one while the document's scripts run.
+    func field(at p: CGPoint, page: Int, reach: CGFloat = 24) -> DocumentEdit.Field? {
+        let fields = (fieldsByPage[page] ?? []).filter { $0.shown && ($0.kind != .other || $0.pushButton) }
+        if let f = fields.last(where: { $0.rect.contains(p) }) { return f }
+        let near = fields.filter { f in f.rect.insetBy(dx: min(0, f.rect.width - reach) / 2, dy: min(0, f.rect.height - reach) / 2).contains(p) }
+        return near.min { hypot($0.rect.midX - p.x, $0.rect.midY - p.y) < hypot($1.rect.midX - p.x, $1.rect.midY - p.y) }
     }
 
     /// Whether a tap on `f` does something: a fillable field, or a push button (its scripts while

@@ -186,8 +186,18 @@ final class Model3DBadge: UIButton {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        target.contains(point)
+    }
+
+    /// The 44 points around it that take a tap, as VoiceOver and the accessibility tree see it.
+    override var accessibilityFrame: CGRect {
+        get { UIAccessibility.convertToScreenCoordinates(target, in: self) }
+        set {}
+    }
+
+    private var target: CGRect {
         let dx = max(0, (44 - bounds.width) / 2), dy = max(0, (44 - bounds.height) / 2)
-        return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+        return bounds.insetBy(dx: -dx, dy: -dy)
     }
 
     /// Its tap is its own, not the page's (the bars, a pick).

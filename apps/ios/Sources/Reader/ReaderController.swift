@@ -1185,7 +1185,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         // A picked annotation (a signature just placed) lets go first.
         if markup.picked != nil { return markup.unpick() }
         // A read-only field ignores the tap (a fillable one's is fieldTap's).
-        if let (page, point) = pagePoint(g.location(in: scroll)), session.field(at: point, page: page) != nil { return }
+        if let (page, point) = pagePoint(g.location(in: scroll)), session.field(at: point, page: page, reach: reach(page)) != nil { return }
         if session.typing != nil { return session.endTyping() }
         if selection.isActive { return selection.clear() }
         // A link under the tap is followed: annotations and links sit above the page's content, an
@@ -1219,8 +1219,16 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     /// The fillable field under `p` (in the scroll view), outside markup mode.
     private func fillable(at p: CGPoint) -> (page: Int, point: CGPoint, field: DocumentEdit.Field)? {
-        guard session.tool == nil, let (page, point) = pagePoint(p), let f = session.field(at: point, page: page), session.takesTap(f) else { return nil }
+        guard session.tool == nil, let (page, point) = pagePoint(p), let f = session.field(at: point, page: page, reach: reach(page)), session.takesTap(f) else { return nil }
         return (page, point, f)
+    }
+
+    /// 44 points on screen, in page `page`'s points at the zoom it shows at: how far a tap reaches
+    /// for a small field.
+    private func reach(_ page: Int) -> CGFloat {
+        let shown = pageInScroll(page).width, size = session.sizes.indices.contains(page) ? session.sizes[page].width : 0
+        guard shown > 0, size > 0 else { return 24 }
+        return 44 * size / shown
     }
 
     /// A fillable field tapped: a signature field's signature picked (else the signatures), any

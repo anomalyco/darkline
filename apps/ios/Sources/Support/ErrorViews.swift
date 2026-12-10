@@ -71,8 +71,9 @@ struct ErrorPill: View {
             } else if let d = error.detail, !d.isEmpty {
                 button(Strings.showDetails, id: "error-details") { detailsShown = true }
             }
+            // Drawn 36 as the pill's items are, taken 44 (out to the pill's edge) where it's tapped.
             Button(action: close) {
-                Image(systemName: "xmark").frame(width: 36, height: 36).contentShape(.rect)
+                Image(systemName: "xmark").frame(width: 36, height: 36).contentShape(Rectangle().inset(by: -4))
             }
             .foregroundStyle(.primary)
             .accessibilityLabel(Strings.close)

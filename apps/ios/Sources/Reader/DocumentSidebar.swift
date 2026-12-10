@@ -52,7 +52,7 @@ struct DocumentSidebar: View {
                     Spacer(minLength: 0)
                     InsertMenu(session: session) { session.onScan?() }
                         .frame(width: 44, height: 44)
-                    SelectButton(session: session).frame(minHeight: 44)
+                    SelectButton(session: session, height: 44)
                 }
                 .padding(.horizontal, 16)
                 ThumbnailGrid(session: session, current: session.currentPage, selecting: session.selectingPages, picked: session.selectedPages, line: session.insertLine, sidebar: true) { session.go(to: .page($0, nil)) }
