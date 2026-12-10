@@ -494,8 +494,9 @@ final class MediaProblemView: UIView, MediaAccessible {
 
 /// The video playing on its page: an opaque black backdrop (letterbox bars never show the poster
 /// under it), the player's layer over the clip's rect, and the controls: play or pause, the place
-/// (a scrubber and the time), mute, full screen and close, 44 points each on screen. A tap on the
-/// video shows or hides them; they hide by themselves 3 s into playing, but not under VoiceOver.
+/// (a scrubber and the time), mute, full screen and close, 44 points each on screen. While it plays
+/// a tap on the video shows or hides them, and they hide by themselves 3 s on, but not under
+/// VoiceOver; paused, they stay, its only way back to playing or closing.
 @MainActor
 final class MediaStageView: UIView, MediaAccessible {
     let playerLayer = AVPlayerLayer()
@@ -515,6 +516,7 @@ final class MediaStageView: UIView, MediaAccessible {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var zoom: CGFloat = 1
     private var controlsShown = true
+    private var playing = false
     private var hideAfter = 0
     private var loadingSince: CFTimeInterval?
 
@@ -600,6 +602,7 @@ final class MediaStageView: UIView, MediaAccessible {
 
     /// The controls show the clip's state now.
     func update(_ p: MediaPlayback) {
+        playing = p.playing
         controls.update(time: p.time, duration: p.duration, playing: p.playing, muted: p.muted)
         controls.slider.accessibilityLabel = title
         // Progress only past 150 ms of opening, never a flash of a spinner for a quick one.
@@ -619,7 +622,7 @@ final class MediaStageView: UIView, MediaAccessible {
     }
 
     @objc private func tapped() {
-        if controlsShown { hideControls(fade: false) } else {
+        if controlsShown, playing { hideControls(fade: false) } else {
             showControls()
             scheduleHide()
         }
@@ -633,12 +636,12 @@ final class MediaStageView: UIView, MediaAccessible {
         controls.isHidden = zooming
     }
 
-    /// Hides the controls 3 s from now if the clip's still playing and nothing touched them since.
+    /// Hides the controls 3 s from now if the clip's playing then and nothing touched them since.
     private func scheduleHide() {
         hideAfter += 1
         let n = hideAfter
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.hideAfter == n, !UIAccessibility.isVoiceOverRunning, !self.controls.slider.isTracking else { return }
+            guard let self, self.hideAfter == n, self.playing, !UIAccessibility.isVoiceOverRunning, !self.controls.slider.isTracking else { return }
             self.hideControls(fade: true)
         }
     }
