@@ -171,8 +171,9 @@ pub fn validate(params: SoundParams) -> Result<()> {
     Ok(())
 }
 
-/// Decode a sound stream's bytes as `params` says. Trailing bytes short of a whole frame are
-/// zero-padded (and counted in `padded_samples`); nothing else is guessed or clamped.
+/// Decode a sound stream's bytes as `params` says. A trailing partial frame is zero-padded (and
+/// counted in `padded_samples`); a 16-bit stream's trailing odd byte is half a sample and is
+/// dropped, never made up. Nothing else is guessed or clamped.
 pub fn decode_sound(params: SoundParams, raw: &[u8]) -> Result<DecodedSound> {
     validate(params)?;
     let frame = params.frame_bytes();

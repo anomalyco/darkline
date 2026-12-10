@@ -532,8 +532,9 @@ impl Test for SafetyTest {
                 expect_eq!("media-safety/movie-a", got.activate, false);
             }
             Case::SoundTruncated => {
-                // Seven bytes of 16-bit PCM pad to four frames: 44 + 4*2*2 bytes.
-                expect_eq!("media-safety/sound", got.bytes_len, 44 + 4 * 2);
+                // Seven bytes are three whole 16-bit samples and half of a fourth. The half
+                // sample is dropped rather than made up, so three frames: 44 + 3*2*1 bytes.
+                expect_eq!("media-safety/sound", got.bytes_len, 44 + 3 * 2);
             }
             _ => {}
         }
