@@ -431,19 +431,19 @@ struct ReaderScreen: View {
     }
 
     private var moreMenuReady: some View {
-        // Every platform's ⋯ alike (Android's android-export c1cb5d26): an icon on every row, the same
-        // symbols for the same commands, groups between dividers, toggles and the fit with their
-        // check mark, and only what applies.
+        // Every platform's ⋯ alike (Android's android-export c1cb5d26): an icon on every command, the
+        // same symbols for the same commands, groups between dividers, toggles with their check mark,
+        // the fit's two words with the one in use marked, and only what applies.
         Menu {
+            // iOS 26 stops a bar button's menu at about 520 points, however tall the screen, and cuts
+            // the row there: the commands go three to a row (a fourth and more as rows under them)
+            // and the fit is one row, so the whole menu shows, Save included, on the phone and the
+            // iPad (a phone held sideways, shorter than that, scrolls it).
             // Save while the person's edits aren't saved (Android's); Redo when there's something to
             // redo (Undo is in the bar).
-            if session.editState.unsaved || session.editState.canRedo {
-                Section {
-                    if session.editState.unsaved { Button(Strings.save, systemImage: "square.and.arrow.down") { session.saveNow() }.accessibilityIdentifier("save") }
-                    if session.editState.canRedo { Button(Strings.redo, systemImage: "arrow.uturn.forward") { session.redo() } }
-                }
-            }
-            Section {
+            ControlGroup {
+                if session.editState.unsaved { Button(Strings.save, systemImage: "square.and.arrow.down") { session.saveNow() }.accessibilityIdentifier("save") }
+                if session.editState.canRedo { Button(Strings.redo, systemImage: "arrow.uturn.forward") { session.redo() } }
                 // The document full screen, a page at a time, from the page in view.
                 Button(Strings.present, systemImage: "play.rectangle") { session.present() }
                     .accessibilityIdentifier("present")
@@ -454,26 +454,29 @@ struct ReaderScreen: View {
                 Button(Strings.copyPageText, systemImage: "doc.on.clipboard") { session.copyPageText() }
             }
             Section {
-                Button(Strings.exportMenu, systemImage: "arrow.up.doc") { exportShown = true }
-            }
-            Section {
-                // The iPad's Share is in the top bar.
-                if !regular {
-                    Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
+                ControlGroup {
+                    Button(Strings.exportMenu, systemImage: "arrow.up.doc") { exportShown = true }
+                    // The iPad's Share is in the top bar.
+                    if !regular {
+                        Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
+                    }
+                    Button(Strings.printDialog, systemImage: "printer") { session.print() }
+                    if session.editing != nil {
+                        Button(Strings.reduceFileSize, systemImage: "arrow.down.right.and.arrow.up.left") { session.beginReducing() }
+                            .accessibilityIdentifier("reduce-open")
+                    }
                 }
-                Button(Strings.printDialog, systemImage: "printer") { session.print() }
-                if session.editing != nil {
-                    Button(Strings.reduceFileSize, systemImage: "arrow.down.right.and.arrow.up.left") { session.beginReducing() }
-                        .accessibilityIdentifier("reduce-open")
-                }
-            }
-            if let folder = session.folderName, session.revealable {
-                Section(Strings.inFolder(folder)) {
-                    Button(Strings.showInFiles, systemImage: "folder") { session.revealInFiles() }
+                // Its folder under it, the row's second line.
+                if let folder = session.folderName, session.revealable {
+                    Button { session.revealInFiles() } label: {
+                        Image(systemName: "folder")
+                        Text(Strings.showInFiles)
+                        Text(Strings.inFolder(folder))
+                    }
                 }
             }
             // The iPad's tool group has no Add: what it holds is here, one row (five would push the
-            // view toggles past the menu's height).
+            // menu past its height).
             if regular, !session.readingText {
                 Section { Menu(Strings.add, systemImage: "plus.circle") { AddItems(session: session) } }
             }
@@ -488,10 +491,10 @@ struct ReaderScreen: View {
                 }
             }
             Picker(selection: $fitPage) {
-                Label(Strings.fitWidth, systemImage: "arrow.left.and.right").tag(false)
-                Label(Strings.fitPage, systemImage: "doc").tag(true)
+                Text(Strings.fitWidth).tag(false)
+                Text(Strings.fitPage).tag(true)
             } label: { EmptyView() }
-                .pickerStyle(.inline)
+                .pickerStyle(.palette)
         } label: {
             Label(Strings.more, systemImage: "ellipsis")
         }
