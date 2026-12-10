@@ -947,6 +947,15 @@ fn clock(seconds: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+/// A clip's time and length as the bar shows them: the length rounded up to its whole second,
+/// so a sound under a second reads "0:00 / 0:01" while its fill moves, never "0:00 / 0:00";
+/// at its end the time is the length.
+fn times(at: f64, length: f64) -> (String, String) {
+    let whole = if length.is_finite() { length.max(0.0).ceil() } else { 0.0 };
+    let at = if length > 0.0 && at >= length { whole } else { at };
+    (clock(at), clock(whole))
+}
+
 fn pill_key(key: MediaKey) -> String {
     format!("media-pill-{}-{}", key.page, key.annot)
 }
@@ -1169,21 +1178,24 @@ fn render_pill(
         let holder = if rtl { holder.justify_end() } else { holder.justify_start() };
         out.push(fixed(holder, m.index * 4, [ox, oy], [ax, ay]));
         if hovered && m.poster {
-            let disc_glyph = match ps {
-                PillState::Playing => &PAUSE,
-                PillState::Ended => &ic::OUTLINE_ROTATE_CLOCKWISE,
-                PillState::Idle { .. } | PillState::Paused => &PLAY,
+            // What the pill's own disc shows: a clip getting ready spins here too, not Play.
+            let (fill, ink) = filled(paper);
+            let face = match ps {
+                PillState::Idle { busy: true } => rune_kit::Spinner::new().size(18.0).color(ink).build(paper),
+                PillState::Playing => icon(&PAUSE, 18.0).color(ink),
+                PillState::Ended => icon(&ic::OUTLINE_ROTATE_CLOCKWISE, 18.0).color(ink),
+                PillState::Idle { busy: false } | PillState::Paused => icon(&PLAY, 18.0).color(ink),
             };
             let disc = el()
                 .key(format!("media-disc-{i}-{}", m.index))
                 .size(DISC, DISC)
                 .radius(DISC / 2.0)
                 .center()
-                .fill(paper.c.bg_accent)
+                .fill(fill)
                 .cursor(Cursor::Pointer)
                 .a11y_hidden()
                 .on_press(move |s: &mut App| activate(s, key))
-                .child(icon(disc_glyph, 18.0).color(Color::WHITE));
+                .child(face);
             out.push(fixed(disc, m.index * 4 + 1, [DISC / 2.0, DISC / 2.0], [(x0 + x1) / 2.0, (y0 + y1) / 2.0]));
         }
     }
@@ -1202,23 +1214,15 @@ fn play_pill(m: &PageMedia, key: MediaKey, h: f32, titled: bool, ps: PillState, 
     let c = &k.c;
     let inner = h - 2.0 * INSET;
     let title = title_of(m);
+    // The glyph's disc stays filled while the clip gets ready, the spinner in Play's place
+    // (DESIGN.md: a running action keeps its button, with a spinner).
+    let (fill, ink) = filled(k);
+    let disc = || el().size(inner, inner).radius(inner / 2.0).center().fill(fill);
     let (glyph, words) = match ps {
-        PillState::Idle { busy: true } => (
-            el().size(inner, inner).center().child(rune_kit::Spinner::new().size(12.0).color(crate::chrome::progress(k, c.icon_muted)).build(k)),
-            t::media_play_named(&title),
-        ),
-        PillState::Playing => (
-            el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&PAUSE, 10.0).color(Color::WHITE)),
-            t::media_pause().to_string(),
-        ),
-        PillState::Ended => (
-            el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&ic::OUTLINE_ROTATE_CLOCKWISE, 11.0).color(Color::WHITE)),
-            t::media_play_again().to_string(),
-        ),
-        PillState::Idle { busy: false } | PillState::Paused => (
-            el().size(inner, inner).radius(inner / 2.0).center().fill(c.bg_accent).child(icon(&PLAY, 10.0).color(Color::WHITE)),
-            t::media_play_named(&title),
-        ),
+        PillState::Idle { busy: true } => (disc().child(rune_kit::Spinner::new().size(12.0).color(ink).build(k)), t::media_play_named(&title)),
+        PillState::Playing => (disc().child(icon(&PAUSE, 10.0).color(ink)), t::media_pause().to_string()),
+        PillState::Ended => (disc().child(icon(&ic::OUTLINE_ROTATE_CLOCKWISE, 11.0).color(ink)), t::media_play_again().to_string()),
+        PillState::Idle { busy: false } | PillState::Paused => (disc().child(icon(&PLAY, 10.0).color(ink)), t::media_play_named(&title)),
     };
     let mut p = row()
         .key(pill_key(key))
@@ -1257,12 +1261,29 @@ enum Mode {
     Full,
 }
 
-/// One of a bar's buttons: an icon in a concentric capsule `side` high, its tooltip and
-/// accessible name the action. A pointer control: the clip is the one Tab stop.
-fn button(key: String, glyph: &'static Icon, words: &str, side: f32, accent: bool, k: &Kit, then: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+/// What a filled play, pause or replay disc is drawn in: the primary button's colour and what's
+/// on it, as every filled control is (DESIGN.md: the theme colour fills the primary buttons, white
+/// on it; Black and white's near-white in dark, ink on it). The accent is for marks (the scrub's
+/// fill): dark's is light, and white on it is about 2:1.
+fn filled(k: &Kit) -> (Color, Color) {
+    (k.c.bg_icon_button_contrast, k.c.submit_icon)
+}
+
+/// One of a bar's buttons: an icon in a concentric capsule `side` high in a bar `bar` high, its
+/// tooltip and accessible name the action. The tooltip goes against the bar's whole height across
+/// the button, so it clears the bar's rim instead of sitting on it. A pointer control: the clip is
+/// the one Tab stop.
+#[allow(clippy::too_many_arguments)]
+fn button(key: String, glyph: &'static Icon, words: &str, side: f32, bar: f32, accent: bool, k: &Kit, then: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     let c = &k.c;
-    let b = el().key(key).size(side, side).radius(side / 2.0).center().role("button").label(words.to_string()).help(words.to_string()).focusable(false).cursor(Cursor::Pointer).on_press(then);
-    if accent { b.fill(c.bg_accent).child(icon(glyph, 12.0).color(Color::WHITE)) } else { b.hover_fill(c.pressed).child(icon(glyph, 14.0).color(c.icon_base)) }
+    let tip = el().key("tip").absolute(0.0, (side - bar) / 2.0).size(side, bar).a11y_hidden();
+    let b = el().key(key).size(side, side).radius(side / 2.0).center().role("button").label(words.to_string()).help(words.to_string()).help_anchor("tip").focusable(false).cursor(Cursor::Pointer).on_press(then).child(tip);
+    if accent {
+        let (fill, ink) = filled(k);
+        b.fill(fill).child(icon(glyph, 12.0).color(ink))
+    } else {
+        b.hover_fill(c.pressed).child(icon(glyph, 14.0).color(c.icon_base))
+    }
 }
 
 /// A bar's button moved the clip (`floating`, `full`): the keyboard goes with it.
@@ -1272,13 +1293,13 @@ fn moved(s: &mut App, key: MediaKey, tx: &mut Tx, change: fn(&mut App, MediaKey)
 }
 
 /// The play or pause button, or Play again at the end.
-fn play_button(s: &App, key: MediaKey, side: f32, k: &Kit) -> El {
+fn play_button(s: &App, key: MediaKey, side: f32, bar: f32, k: &Kit) -> El {
     let (glyph, words) = match s.media.host.status(&key) {
         Some(Status::Playing) => (&PAUSE, t::media_pause()),
         Some(Status::Ended) => (&ic::OUTLINE_ROTATE_CLOCKWISE, t::media_play_again()),
         _ => (&PLAY, t::media_play()),
     };
-    button(format!("media-pp-{}-{}", key.page, key.annot), glyph, words, side, true, k, move |s: &mut App, _| s.media.host.toggle_play(key))
+    button(format!("media-pp-{}-{}", key.page, key.annot), glyph, words, side, bar, true, k, move |s: &mut App, _| s.media.host.toggle_play(key))
 }
 
 /// The scrub: a knobless 4 pt track, its fill the position (a live value: the 10 Hz tick never
@@ -1288,7 +1309,8 @@ fn scrub(s: &App, key: MediaKey, k: &Kit) -> El {
     let c = &k.c;
     let at = s.media.host.position(&key);
     let length = s.media.host.duration(&key).filter(|d| d.is_finite() && *d > 0.0);
-    let said = t::media_time_said(clock(at), clock(length.unwrap_or(0.0)));
+    let (now, whole) = times(at, length.unwrap_or(0.0));
+    let said = t::media_time_said(now, whole);
     let fill = el().absolute(0.0, 0.0).live_rect(&s.media.fill(key)).radius(TRACK_H / 2.0).fill(c.bg_accent);
     let track = el().h(TRACK_H).w_full().radius(TRACK_H / 2.0).fill(c.text_faint.alpha(0.35)).child(fill);
     el().key(format!("media-scrub-{}-{}", key.page, key.annot))
@@ -1331,20 +1353,21 @@ fn scrub(s: &App, key: MediaKey, k: &Kit) -> El {
 fn time_label(s: &App, key: MediaKey, k: &Kit) -> El {
     let at = s.media.host.position(&key);
     let length = s.media.host.duration(&key).filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0);
-    text(t::media_time(clock(at), clock(length))).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).dir(Direction::Ltr).a11y_hidden()
+    let (now, whole) = times(at, length);
+    text(t::media_time(now, whole)).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).dir(Direction::Ltr).a11y_hidden()
 }
 
-fn mute_button(s: &App, key: MediaKey, side: f32, k: &Kit) -> El {
+fn mute_button(s: &App, key: MediaKey, side: f32, bar: f32, k: &Kit) -> El {
     let muted = s.media.host.is_muted(&key);
     let (glyph, words) = if muted { (&MUTED, t::media_unmute()) } else { (&SPEAKER, t::media_mute()) };
-    button(format!("media-mute-{}-{}", key.page, key.annot), glyph, words, side, false, k, move |s: &mut App, _| {
+    button(format!("media-mute-{}-{}", key.page, key.annot), glyph, words, side, bar, false, k, move |s: &mut App, _| {
         s.media.host.toggle_doc_mute(key.doc);
         s.mark_dirty();
     })
 }
 
-fn close_button(key: MediaKey, side: f32, k: &Kit) -> El {
-    button(format!("media-close-{}-{}", key.page, key.annot), &ic::XMARK_SMALL, t::media_close_player(), side, false, k, move |s: &mut App, tx: &mut Tx| close(s, key, Some(tx)))
+fn close_button(key: MediaKey, side: f32, bar: f32, k: &Kit) -> El {
+    button(format!("media-close-{}-{}", key.page, key.annot), &ic::XMARK_SMALL, t::media_close_player(), side, bar, false, k, move |s: &mut App, tx: &mut Tx| close(s, key, Some(tx)))
 }
 
 /// The transport bar, `w` wide: a 32 pt capsule, its items 24 pt and concentric. A narrow bar
@@ -1353,27 +1376,27 @@ fn transport(s: &App, key: MediaKey, w: f32, mode: Mode, k: &Kit) -> El {
     let c = &k.c;
     let side = BAR - 2.0 * INSET;
     let id = |what: &str| format!("media-{what}-{}-{}", key.page, key.annot);
-    let mut bar = row().w(w).h(BAR).padding(INSET).pr(INSET + 2.0).gap(6.0).center_y().radius(BAR / 2.0).fill(c.bg_base.alpha(0.92)).dir(Direction::Ltr).child(play_button(s, key, side, k)).child(scrub(s, key, k)).child(time_label(s, key, k));
+    let mut bar = row().w(w).h(BAR).padding(INSET).pr(INSET + 2.0).gap(6.0).center_y().radius(BAR / 2.0).fill(c.bg_base.alpha(0.92)).dir(Direction::Ltr).child(play_button(s, key, side, BAR, k)).child(scrub(s, key, k)).child(time_label(s, key, k));
     if w >= BAR_MUTE || mode != Mode::Inline {
-        bar = bar.child(mute_button(s, key, side, k));
+        bar = bar.child(mute_button(s, key, side, BAR, k));
     }
     match mode {
         Mode::Inline if w >= BAR_POP => {
             bar = bar
-                .child(button(id("pop"), &POP_OUT, t::media_open_floating(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, floating)))
-                .child(button(id("full"), &ic::OUTLINE_MAXIMIZE, t::media_enter_full_screen(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
+                .child(button(id("pop"), &POP_OUT, t::media_open_floating(), side, BAR, false, k, move |s: &mut App, tx| moved(s, key, tx, floating)))
+                .child(button(id("full"), &ic::OUTLINE_MAXIMIZE, t::media_enter_full_screen(), side, BAR, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
         }
         Mode::Panel => {
             bar = bar
-                .child(button(id("back"), &PUT_BACK, t::media_put_back(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, floating)))
-                .child(button(id("full"), &ic::OUTLINE_MAXIMIZE, t::media_enter_full_screen(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
+                .child(button(id("back"), &PUT_BACK, t::media_put_back(), side, BAR, false, k, move |s: &mut App, tx| moved(s, key, tx, floating)))
+                .child(button(id("full"), &ic::OUTLINE_MAXIMIZE, t::media_enter_full_screen(), side, BAR, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
         }
         Mode::Full => {
-            bar = bar.child(button(id("full"), &LEAVE_FULL, t::media_leave_full_screen(), side, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
+            bar = bar.child(button(id("full"), &LEAVE_FULL, t::media_leave_full_screen(), side, BAR, false, k, move |s: &mut App, tx| moved(s, key, tx, full)));
         }
         Mode::Inline => {}
     }
-    k.elevate(bar.child(close_button(key, side, k)), &k.elevation.floating)
+    k.elevate(bar.child(close_button(key, side, BAR, k)), &k.elevation.floating)
 }
 
 /// What a clip that won't play says, under its rect, the poster left as it is (DESIGN.md:
@@ -1482,12 +1505,12 @@ pub fn capsule(s: &App, k: &Kit, foot: f32) -> Option<El> {
         .focusable(true)
         .focus_ring(2.0, 1.0, c.border_focus)
         .on_focus_change(move |s: &mut App, on: bool, _tx: &mut Tx| focus(s, key, on))
-        .child(play_button(s, key, side, k))
+        .child(play_button(s, key, side, CAPSULE, k))
         .child(text(title).font(k.ty.ui_medium).color(c.text_base).truncate_middle().shrink().min_w(60.0).max_w(160.0).a11y_hidden())
         .child(scrub(s, key, k).min_w(96.0))
         .child(time_label(s, key, k))
-        .child(mute_button(s, key, small, k))
-        .child(close_button(key, small, k));
+        .child(mute_button(s, key, small, CAPSULE, k))
+        .child(close_button(key, small, CAPSULE, k));
     Some(row().key("media-bar").pin(Some(16.0), None, Some(16.0), Some(foot)).justify_center().child(k.elevate(bar, &k.elevation.floating)))
 }
 

@@ -352,7 +352,13 @@ impl Renderer3D {
                 let material = batch
                     .material
                     .and_then(|index| model.materials.get(index as usize));
-                let draw = surface(batch.model_rel, material, batch.opacity, unlit, mode);
+                let mut draw = surface(batch.model_rel, material, batch.opacity, unlit, mode);
+                // The opaque pipeline doesn't blend: a face's own alpha (a material's opacity,
+                // a texture's) would be written as is and let the page under the viewport
+                // through the solid model. Opaque modes draw it whole, as `raster` does.
+                if target == Pipeline::Opaque {
+                    draw.mode[1] = 1.0;
+                }
                 push(
                     &mut draws,
                     &mut commands,

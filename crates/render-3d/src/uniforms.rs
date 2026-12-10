@@ -138,7 +138,7 @@ pub struct DrawUniforms {
     /// Straight sRGB emissive RGB and the emissive lift (ShadedIllustration).
     pub emissive: [f32; 4],
     /// `x` lit (1) or flat (0), `y` vertex colour instead of `/AC` (lines and
-    /// points), `z` clip-space depth bias, `w` unused.
+    /// points) or drawn opaque (faces), `z` clip-space depth bias, `w` unused.
     pub mode: [f32; 4],
 }
 

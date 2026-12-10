@@ -26,7 +26,7 @@ struct Frame {
     lights: array<Light, 4>,
 };
 
-// 128 bytes. x lit, y vertex colour, z depth bias, w emissive lift.
+// 128 bytes. x lit, y vertex colour (lines, points) or opaque (faces), z depth bias, w emissive lift.
 struct Draw {
     model: mat4x4<f32>,
     diffuse: vec4<f32>,
@@ -127,6 +127,7 @@ fn fs_surface(input: VsOut, @builtin(front_facing) front: bool) -> @location(0) 
     let albedo = to_linear(draw.diffuse.rgb) * to_linear(input.color.rgb) * to_linear(texel.rgb);
     var alpha = draw.diffuse.a * input.color.a * texel.a;
     if (frame.params.z > 0.0) { alpha = frame.params.z; }
+    if (draw.mode.y > 0.5) { alpha = 1.0; }
     // Open shells are common in exported models: turn the normal, never cull.
     var n = unit(input.normal);
     if (!front) { n = -n; }
