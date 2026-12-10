@@ -476,6 +476,10 @@ pub fn panel(s: &App, k: &Kit, dark: bool) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        // Thumbnails at an edge with more beyond it fade rather than cut, as rune-kit's sidebars
+        // do (DESIGN.md: controls); one the keyboard moves to stops clear of the fade.
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
         // Dropped below the last page: at the end.
         .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx: &mut Tx| dropped(s, files, usize::MAX, usize::MAX))
         .on_drop_hover(move |s: &mut App, over: bool, _tx: &mut Tx| hover(s, usize::MAX, over.then_some(n)))

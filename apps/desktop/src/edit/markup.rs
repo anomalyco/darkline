@@ -153,10 +153,12 @@ impl Default for State {
 
 /// Colour `i`: a highlight's at the scale's step 9; ink, shapes and stamps a step darker (11),
 /// to read as lines on paper, except Yellow, whose 11 is olive: it's the highlight's yellow too,
-/// so a colour is one colour whatever draws with it.
+/// so a colour is one colour whatever draws with it; and Black, whose 11 is a mid grey: its ink
+/// is the scale's darkest, 12, as a signature's (`sign::ink_color`).
 pub fn color(i: usize, highlight: bool) -> Color {
     let i = i % COLORS.len();
-    rune_theme_opencode::scale(COLORS[i].1, false, if highlight || i == YELLOW { 9 } else { 11 })
+    let step = if highlight || i == YELLOW { 9 } else if i == BLACK { 12 } else { 11 };
+    rune_theme_opencode::scale(COLORS[i].1, false, step)
 }
 
 fn rgb(c: Color) -> [f64; 3] {

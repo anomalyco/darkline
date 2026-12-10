@@ -169,9 +169,13 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                     .label(label)
                     .absolute(x, y)
                     .size(ww, hh)
+                    // The appearance's own 2 pt padding (reader-ops' `pad`), all round.
                     .px(2.0 * z)
+                    .py(2.0 * z)
                     .fill(paper.c.bg_base)
-                    .border(1.5, if refused.is_some() { paper.c.danger.border } else { k.c.border_focus })
+                    // A value the field's script refused: its outline in the danger colour, as the
+                    // words under it (DESIGN.md: errors); `danger.border` is a tint for a danger fill.
+                    .border(1.5, if refused.is_some() { paper.c.danger.fg } else { k.c.border_focus })
                     .color(paper.c.text_base)
                     .caret(paper.c.text_base, paper.selection())
                     .on_edit(|s: &mut App| &mut s.edit.fm.text)
@@ -193,7 +197,9 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 if multiline {
                     input = input.on_submit(|s: &mut App, _tx: &mut Tx| s.edit.fm.text.insert("\n"));
                 } else {
-                    input = input.single_line().on_submit(|s: &mut App, _tx: &mut Tx| {
+                    // Its line centred, as the appearance draws it once committed: typing in it
+                    // and leaving it, the words don't jump.
+                    input = input.single_line().align_y(rune::Align::Center).on_submit(|s: &mut App, _tx: &mut Tx| {
                         if leave(s, 2) {
                             s.edit.fm.focus = None;
                         }

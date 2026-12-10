@@ -840,7 +840,9 @@ pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
     let mut side = col().key("notes").role("complementary").label(t::notes()).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0).child(head);
     if !notes.is_empty() {
         side = side.child(
-            row().key("notes-search-row").w_full().px(6.0).pb(6.0).child(
+            // One inset (8) from the sidebar's sides for the field and the rows, as rune-kit's
+            // sidebars have.
+            row().key("notes-search-row").w_full().px(8.0).pb(6.0).child(
                 text_input(&s.edit.nt.query, k.ty.ui)
                     .key("notes-search")
                     .single_line()
@@ -848,7 +850,9 @@ pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
                     .placeholder(t::search_notes().to_string(), c.text_faint)
                     .w_full()
                     .h(28.0)
+                    // The kit's 20 pt line centred in the field, as the go-to-page field's.
                     .px(8.0)
+                    .py(4.0)
                     .radius(k.radius.md)
                     .fill(c.bg_base)
                     .border(1.0, c.border_base)
@@ -867,7 +871,7 @@ pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
         let clear = Button::new(t::clear_search()).variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut App| s.edit.nt.query = TextEdit::default()).build(k).key("notes-clear");
         return Some(side.child(empty(t::notes_no_match(s.edit.nt.query.text.trim()), clear)));
     }
-    let mut list = col().key("notes-list").role("listbox").label(t::notes()).focus_group().w_full().grow(1.0).min_h(0.0).px(4.0).pb(8.0).scroll(ScrollSpec::default());
+    let mut list = col().key("notes-list").role("listbox").label(t::notes()).focus_group().w_full().grow(1.0).min_h(0.0).px(8.0).pb(8.0).scroll(ScrollSpec::default());
     let mut page = usize::MAX;
     for n in shown {
         if n.page != page {
