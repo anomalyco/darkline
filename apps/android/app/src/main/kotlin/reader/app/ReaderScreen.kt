@@ -161,6 +161,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -402,6 +403,17 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val certified by model.certified.collectAsStateWithLifecycle()
     val signatures by model.signatures.collectAsStateWithLifecycle()
     var view by remember { mutableStateOf<PageView?>(null) }
+    // The playing clip's page across the view (pixels), where it last settled: the video's bar goes under that page,
+    // not across a spread's gutter (a tablet's two pages) or past the page's sides.
+    var clipSpan by remember { mutableStateOf<IntRange?>(null) }
+    val spanOf: (Int) -> IntRange? = { page ->
+        view?.let { v ->
+            pages.doc.pageSizes.getOrNull(page)?.let { s ->
+                val r = v.viewRect(page, floatArrayOf(0f, 0f, s.width, s.height))
+                (max(0f, r.left).toInt()..min(v.width.toFloat(), r.right).toInt()).takeIf { it.last - it.first >= 1 }
+            }
+        }
+    }
     // A text box typed in where it is: its place in /Annots first (the page under it is drawn without it).
     val typeInBox: (Annot, FloatArray?) -> Unit = { a, at -> model.annotPlace(a) { i -> view?.editTextBox(a, i ?: -1, at) } }
     var focus by remember { mutableStateOf<Field?>(null) }
@@ -1152,6 +1164,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
                                 override fun onSettled(page: Int) {
                                     settledPage = page
+                                    playback.clip?.let { clipSpan = spanOf(it.page) }
                                 }
 
                                 override fun onShareText(text: String) {
@@ -1736,8 +1749,21 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             if (failing && shownFailure != null) ErrorPill(shownFailure.text, shownFailure.fix, shownFailure.onFix, shownFailure.onClose)
                             if (scriptsPill != null) ScriptsPill(scriptsPill, resume = scripts.paused, error = scripts.pillFailed, onResume = scripts::turnOn, onClose = scripts::closePill)
                             if (clip != null) {
-                                if (clip.video) TransportBar(playback, onFullscreen = { setFullscreen(!playback.fullscreen) }, onClose = playback::close)
-                                else AudioPill(playback, onClose = playback::close)
+                                if (clip.video) {
+                                    LaunchedEffect(clip) { clipSpan = spanOf(clip.page) }
+                                    // No wider than its page, under it (a phone's page, its margins in the bar's 16, leaves it as it was).
+                                    val span = clipSpan.takeIf { !playback.fullscreen }
+                                    val under = if (span == null) Modifier else with(density) {
+                                        val sides = 16.dp.roundToPx()
+                                        val w = view?.width ?: 0
+                                        Modifier.fillMaxWidth().padding(start = max(0, span.first - sides).toDp(), end = max(0, w - span.last - sides).toDp())
+                                    }
+                                    Box(under, contentAlignment = Alignment.Center) {
+                                        TransportBar(playback, onFullscreen = { setFullscreen(!playback.fullscreen) }, onClose = playback::close)
+                                    }
+                                } else {
+                                    AudioPill(playback, onClose = playback::close)
+                                }
                             }
                         }
                     }

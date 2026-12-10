@@ -105,7 +105,8 @@ internal fun TransportBar(p: Playback, onFullscreen: () -> Unit, onClose: () -> 
                 drag = null
             },
             valueRange = 0f..p.duration.coerceAtLeast(1).toFloat(),
-            colors = SliderDefaults.colors(thumbColor = t.text, activeTrackColor = t.text, inactiveTrackColor = t.layer03),
+            // How far it's played, in the theme's accent (DESIGN.md: progress), Black and white's ink.
+            colors = SliderDefaults.colors(thumbColor = t.active, activeTrackColor = t.active, inactiveTrackColor = t.layer03),
             modifier = Modifier.weight(1f).semantics { stateDescription = spoken },
         )
         MediaButton(if (p.muted) R.drawable.ic_r_volume_off else R.drawable.ic_r_volume_up, stringResource(if (p.muted) R.string.media_unmute else R.string.media_mute), p::toggleMute)
@@ -128,7 +129,7 @@ internal fun AudioPill(p: Playback, onClose: () -> Unit, modifier: Modifier = Mo
     val c = p.clip ?: return
     val title = c.media.title.ifEmpty { stringResource(R.string.media_audio) }
     val played = if (p.duration > 0) (p.position.toFloat() / p.duration).coerceIn(0f, 1f) else 0f
-    val line = t.text
+    val line = t.active
     Pill(modifier.widthIn(max = 480.dp).fillMaxWidth(), overlay = {
         Box(
             Modifier.matchParentSize().drawBehind {

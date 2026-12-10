@@ -240,10 +240,11 @@ private fun RowTool(icon: Int, label: String, on: Boolean, labels: Boolean, togg
             Modifier.height(40.dp).clip(RoundedCornerShape(20.dp)).background(if (on) t.layer03 else Color.Transparent).padding(horizontal = if (labels) 12.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(painterResource(icon), null, Modifier.size(20.dp), tint = if (on) t.text else t.icon)
+            // On, in the theme's accent (DESIGN.md: it marks the active tool), Black and white's ink.
+            Icon(painterResource(icon), null, Modifier.size(20.dp), tint = if (on) t.active else t.icon)
             if (labels) {
                 Spacer(Modifier.width(6.dp))
-                Text(label, Modifier.clearAndSetSemantics {}, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(label, Modifier.clearAndSetSemantics {}, color = if (on) t.active else t.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }
