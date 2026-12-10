@@ -1,11 +1,11 @@
 {
   "name": "Darkline",
   "short_name": "Darkline",
-  "description": "A fast, native PDF reader built in Rust on Rune by Anomaly.",
+  "description": "A fast, native PDF reader for macOS, Windows and Linux, by Anomaly.",
   "start_url": "%SITE_URL%/",
   "display": "standalone",
-  "background_color": "#0a0a0a",
-  "theme_color": "#0a0a0a",
+  "background_color": "#f6f1e7",
+  "theme_color": "#f6f1e7",
   "icons": [
     { "src": "%SITE_URL%/icon-256.png", "sizes": "256x256", "type": "image/png" },
     { "src": "%SITE_URL%/icon-512.png", "sizes": "512x512", "type": "image/png" }

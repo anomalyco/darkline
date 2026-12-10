@@ -4,48 +4,246 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Privacy — Darkline</title>
-    <meta name="description" content="Darkline privacy policy: documents, OCR, editing and signatures stay on your device. No accounts, no analytics, no telemetry." />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0a0a0a" />
+    <meta name="description" content="Darkline keeps your documents on your device. No account, no ads, no analytics SDKs, no crash reports. What does connect to the internet, and when." />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f6f1e7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)" />
     <link rel="canonical" href="%SITE_URL%/privacy/" />
     <link rel="icon" href="%SITE_URL%/icon.svg" type="image/svg+xml" />
     <link rel="icon" href="%SITE_URL%/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="%SITE_URL%/apple-touch-icon.png" />
     <style>
-      :root { color-scheme: dark; }
-      html, body { margin: 0; background: #0a0a0a; color: #f3f3f1; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
-      body { max-width: 680px; margin: 0 auto; padding: 40px 24px 80px; }
-      header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 56px; }
-      .brand { display: inline-flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; font-weight: 600; }
-      a { color: #a1a1aa; text-decoration: none; }
-      a:hover { color: #f3f3f1; }
-      h1 { font-size: 32px; letter-spacing: -0.02em; margin: 0 0 12px; }
-      h2 { font-size: 16px; margin: 32px 0 10px; color: #e4e4e7; }
-      p { font-size: 15px; line-height: 1.65; color: #a1a1aa; margin: 0 0 16px; }
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f1e7;
+        --surface: #fcf9f3;
+        --raised: #ffffff;
+        --fg: #18181b;
+        --fg-2: #5f5a51;
+        --fg-3: #8a8378;
+        --line: rgb(24 24 27 / 0.1);
+        --line-2: rgb(24 24 27 / 0.16);
+        --theme: #218467;
+        --on-theme: #ffffff;
+        --accent: #0a7659;
+        --accent-wash: rgb(33 132 103 / 0.09);
+        --term: #18181b;
+        --term-fg: #f3efe6;
+        --term-2: #9a948a;
+        --shadow: 0 1px 2px rgb(24 24 27 / 0.04), 0 8px 24px -12px rgb(24 24 27 / 0.12);
+        --sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Helvetica, Arial, sans-serif;
+        --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "IBM Plex Mono", monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #121214;
+          --surface: #19191c;
+          --raised: #202024;
+          --fg: #f3efe6;
+          --fg-2: #aaa398;
+          --fg-3: #7d776e;
+          --line: rgb(243 239 230 / 0.08);
+          --line-2: rgb(243 239 230 / 0.14);
+          --theme: #006f53;
+          --accent: #3fcfa4;
+          --accent-wash: rgb(63 207 164 / 0.08);
+          --term: #0b0b0c;
+          --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px -16px rgb(0 0 0 / 0.6);
+        }
+      }
+      * { box-sizing: border-box; }
+      html { background: var(--bg); color: var(--fg); -webkit-text-size-adjust: 100%; }
+      body {
+        margin: 0; font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
+        background: radial-gradient(ellipse 60% 360px at 50% 0, var(--accent-wash), transparent 70%) no-repeat;
+      }
+      a { color: inherit; }
+      svg { display: block; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+      .wrap { width: min(100% - 48px, 760px); margin: 0 auto; }
+      code { font-family: var(--mono); font-size: 0.88em; padding: 1px 5px; border-radius: 5px; background: var(--accent-wash); }
+
+      .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 24px 0; }
+      .brand { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; text-decoration: none; font-weight: 650; font-size: 17px; letter-spacing: -0.01em; }
+      .brand img { width: 32px; height: 32px; }
+      .beta {
+        font: 600 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase;
+        color: var(--accent); background: var(--accent-wash); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+        border-radius: 999px; padding: 4px 8px 3px;
+      }
+      .back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--fg-2); text-decoration: none; font-weight: 500; font-size: 15px; }
+      .back:hover { color: var(--fg); }
+      .back svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+      .head { padding: 48px 0 32px; }
+      .eyebrow { margin: 0 0 12px; font: 600 12px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
+      h1 { margin: 0; font-size: 44px; line-height: 1.08; font-weight: 700; letter-spacing: -0.03em; text-wrap: balance; }
+      .lede { margin: 16px 0 0; font-size: 19px; line-height: 1.5; color: var(--fg-2); letter-spacing: -0.01em; }
+      .meta { margin: 16px 0 0; font: 12px/1.5 var(--mono); color: var(--fg-3); }
+
+      .short { margin: 8px 0 0; padding: 8px 24px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); }
+      .short ul { display: grid; grid-template-columns: 1fr 1fr; gap: 0 32px; margin: 0; padding: 0; list-style: none; }
+      .short li { display: flex; gap: 12px; align-items: flex-start; padding: 14px 0; border-top: 1px solid var(--line); }
+      .short li:nth-child(-n + 2) { border-top: 0; }
+      .short svg { flex: none; width: 20px; height: 20px; margin-top: 2px; color: var(--accent); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .short b { display: block; font-weight: 650; }
+      .short span { display: block; font-size: 14px; color: var(--fg-2); line-height: 1.45; }
+
+      article h2 { margin: 56px 0 12px; font-size: 24px; line-height: 1.25; font-weight: 700; letter-spacing: -0.02em; }
+      article h3 { margin: 0; font-size: 16px; font-weight: 650; }
+      article p, article li { color: var(--fg-2); }
+      article p { margin: 0 0 14px; }
+      article ul.plain { margin: 0 0 14px; padding-left: 1.2em; }
+      article ul.plain li + li { margin-top: 6px; }
+      article strong { color: var(--fg); font-weight: 600; }
+
+      .net { margin: 20px 0 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
+      .net > li { padding: 20px 24px; }
+      .net > li + li { border-top: 1px solid var(--line); }
+      .net h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .net h3 small { font: 500 11px/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-3); }
+      .net dl { display: grid; grid-template-columns: 7.5em 1fr; gap: 6px 16px; margin: 12px 0 0; font-size: 15px; }
+      .net dt { font: 500 12px/1.9 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-3); }
+      .net dd { margin: 0; color: var(--fg-2); }
+      .net p { margin: 10px 0 0; font-size: 15px; }
+
+      footer { margin-top: 88px; padding: 40px 0 48px; border-top: 1px solid var(--line); }
+      .foot { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+      .foot nav { display: flex; gap: 4px 28px; flex-wrap: wrap; justify-content: center; font-size: 14px; }
+      .foot nav a { display: inline-flex; align-items: center; min-height: 44px; color: var(--fg-2); text-decoration: none; }
+      .foot nav a:hover { color: var(--fg); }
+      .signature { display: block; width: 200px; height: auto; color: var(--fg); opacity: 0.4; margin: 8px 0 -2px; transition: opacity 0.1s ease-out; }
+      .signature-link:hover .signature { opacity: 0.7; }
+      .copyright { margin: 0; font: 500 11px/1.2 var(--mono); letter-spacing: 0.02em; color: var(--fg-3); }
+      .copyright a { text-decoration-color: var(--line-2); text-underline-offset: 2px; }
+
+      @media (max-width: 640px) {
+        .wrap { width: min(100% - 32px, 760px); }
+        .head { padding: 24px 0 24px; }
+        h1 { font-size: 34px; }
+        .lede { font-size: 17px; }
+        .short { padding: 4px 18px; }
+        .short ul { grid-template-columns: 1fr; }
+        .short li:nth-child(2) { border-top: 1px solid var(--line); }
+        .net > li { padding: 18px; }
+        .net dl { grid-template-columns: 1fr; gap: 0; }
+        .net dd + dt { margin-top: 8px; }
+        footer { margin-top: 56px; }
+      }
+      @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
     </style>
   </head>
   <body>
-    <header>
+    <header class="top wrap">
       <a class="brand" href="%SITE_URL%/">
-        <img src="%SITE_URL%/icon.svg" width="24" height="24" alt="" />
-        <span>Darkline</span>
+        <img src="%SITE_URL%/icon.svg" width="32" height="32" alt="" />
+        Darkline
+        <span class="beta">Beta</span>
       </a>
-      <a href="%SITE_URL%/">Home</a>
+      <a class="back" href="%SITE_URL%/">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3.5M7.5 4 3.5 8l4 4" /></svg>
+        Downloads
+      </a>
     </header>
-    <main>
-      <h1>Privacy Policy</h1>
-      <p>Darkline is built by Anomaly Innovations, Inc. It processes your PDFs completely on your device.</p>
-      <h2>Documents and files</h2>
-      <p>Files you open, scan, edit, annotate, OCR or sign stay on your device. Darkline never uploads your documents, text, images or signatures to Anomaly or any third party.</p>
-      <h2>Text recognition models</h2>
-      <p>On-device text recognition downloads its open-source OCR models once from Anomaly's release service and keeps them cached on your device. Your documents, pages and images are never uploaded to fetch them.</p>
-      <h2>Camera access</h2>
-      <p>On mobile devices, camera access is used only when you choose to scan pages into a PDF. Photos stay on your device inside the document you create.</p>
-      <h2>On-device models</h2>
-      <p>Some platforms don't bundle the text recognition models in the app itself. There, Darkline downloads the open-source recognition models once from Anomaly's release service (anoma.ly/release) and verifies their checksums on your device. Only the model files are downloaded; no document data is sent.</p>
-      <h2>Accounts and telemetry</h2>
-      <p>Darkline has no accounts, no analytics, no advertising SDKs and no crash-telemetry uploads.</p>
-      <h2>Contact</h2>
-      <p>Questions: <a href="mailto:help@anoma.ly">help@anoma.ly</a>.</p>
+
+    <main class="wrap">
+      <section class="head">
+        <p class="eyebrow">Privacy policy</p>
+        <h1>Your documents stay on your device.</h1>
+        <p class="lede">Darkline is a PDF reader made by Anomaly Innovations, Inc. It opens, edits, signs and recognises text in your documents on your device, and never sends them to Anomaly. This page says exactly what does connect to the internet, and when.</p>
+        <p class="meta">Last updated December 10, 2026 · Darkline on macOS, Windows, Linux, iOS, Android and in the browser</p>
+      </section>
+
+      <section class="short" aria-label="In short">
+        <ul>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No account</b><span>There is nothing to sign up for or sign in to.</span></div></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No ads</b><span>No advertising, and no advertising SDKs.</span></div></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No analytics SDKs</b><span>No usage events, no tracking, no identifiers. Update checks are counted; see below.</span></div></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No crash reports</b><span>Errors go to a log file on your device, and only you can share it.</span></div></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No AI features</b><span>Darkline has no AI of its own. Agents you connect yourself are covered below.</span></div></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>Documents stay local</b><span>Darkline never uploads your files, pages, text, signatures or scans.</span></div></li>
+        </ul>
+      </section>
+
+      <article>
+        <h2 id="documents">Your documents</h2>
+        <p>Everything Darkline does to a document happens on your device: opening, reading, searching, editing, annotating, filling in forms, signing, stamping, redacting, scanning and recognising text. Your documents, their contents, your signatures and your scans are never sent to Anomaly or to anyone else, unless you send something yourself, as described under <a href="#you-choose">What you choose to send</a>.</p>
+        <p>Text recognition runs on your device. On macOS and iOS it uses Apple's Vision framework, and on Windows, Windows' own text recognition until Darkline's models are in place. Elsewhere it uses open-source PP-OCR models, run locally.</p>
+
+        <h2 id="internet">What connects to the internet</h2>
+        <p>Darkline makes these requests on its own. None of them carries document data, and none carries an identifier for you or your device.</p>
+        <ul class="net">
+          <li>
+            <h3>Update checks <small>macOS · Windows · Linux</small></h3>
+            <dl>
+              <dt>When</dt><dd>10 seconds after the app starts, then every hour (every 10 minutes on beta builds), and when you choose Check for updates.</dd>
+              <dt>Where</dt><dd><code>anoma.ly/release/darkline</code></dd>
+              <dt>Sent</dt><dd>The app's name, its update channel and its version, plus your IP address, as with any web request.</dd>
+            </dl>
+            <p>Anomaly counts these checks to know how many copies of each version are running. When a new version is out, Darkline downloads it from the same place, checks its SHA-256 and Anomaly's signature, and by default installs it when you quit or restart. You can turn automatic downloads off in Settings. To turn update checks off, set <code>READER_DISABLE_UPDATES=1</code>, or an administrator can set the <code>DisableUpdates</code> policy (macOS and Windows). The phone apps update through the App Store and Google Play instead.</p>
+          </li>
+          <li>
+            <h3>Text recognition models <small>Windows · Android · browser</small></h3>
+            <dl>
+              <dt>When</dt><dd>Once. On Windows, the first time you view a scanned page (about 31 MB). On Android, the first time you scan pages with the camera. In the browser app, only after you agree to the download.</dd>
+              <dt>Where</dt><dd><code>anoma.ly/release/darkline/files/</code></dd>
+              <dt>Sent</dt><dd>A request for the model files, with your browser's or system's standard request headers. Nothing about your pages.</dd>
+            </dl>
+            <p>Every file is checked against its SHA-256 and kept on your device, so it is downloaded only once. macOS and iOS download no models. On Linux, Darkline downloads no models: text recognition works only with models you install yourself. Darkline never contacts Hugging Face or any other model host.</p>
+          </li>
+          <li>
+            <h3>The browser app <small>browser</small></h3>
+            <dl>
+              <dt>When</dt><dd>When you open it, and when your browser checks it for a new version.</dd>
+              <dt>Where</dt><dd><code>%SITE_URL%/app/</code>, which Cloudflare serves for Anomaly.</dd>
+              <dt>Sent</dt><dd>Requests for the app's own files, with your browser's standard request headers and your IP address.</dd>
+            </dl>
+            <p>Documents you open in the browser app are read in memory and never uploaded, and they are not stored in your browser either. The app keeps only your settings, your saved signatures and stamps, the text recognition models and an offline copy of itself in your browser's storage. Darkline sets no cookies, and its pages load nothing from other sites.</p>
+          </li>
+        </ul>
+
+        <h2 id="you-choose">What you choose to send</h2>
+        <p>These happen only when you ask for them.</p>
+        <ul class="plain">
+          <li><strong>Links in a PDF</strong> open in your browser when you click them, and only <code>https</code>, <code>http</code> and <code>mailto</code> links open. A script in a PDF that wants to open an address has to ask you first.</li>
+          <li><strong>Media in a PDF</strong> that lives on another site is never fetched by Darkline. When you click it, Darkline names the site and asks you; if you agree, it opens in your browser.</li>
+          <li><strong>Submitting a PDF form</strong> needs your click and then your confirmation, in a dialog that shows the address and everything that will be sent: the form's fields or the whole PDF, as the form asks. Darkline sends forms only to public <code>https</code> addresses.</li>
+          <li><strong>Scanners.</strong> When you open Scan on a computer, Darkline looks for scanners on your local network (and through Image Capture on macOS or SANE on Linux) and talks to the one you use. It looks only while Scan is open. If you type in a scanner's address, it connects to that address.</li>
+          <li><strong>AI agents you connect.</strong> Darkline has no AI of its own. On a computer, you can switch on the connection in Settings ▸ Agents so that an agent you run yourself (OpenCode, or another app through a local MCP server) can work in Darkline. It's off until you switch it on, and the connection stays on your device. An agent you connect can read the documents you open and the pages it asks for, and what it does with them is up to that agent and its provider.</li>
+          <li><strong>Sharing and exporting.</strong> When you share or export a document, it goes where you send it.</li>
+        </ul>
+
+        <h2 id="phones">Camera, photos and files on phones</h2>
+        <ul class="plain">
+          <li>The <strong>camera</strong> is used only when you scan pages or take a photo to make a stamp. Darkline asks for camera access the first time.</li>
+          <li><strong>Photos</strong> come through the system's photo picker, so Darkline sees only the photos you pick and never your whole library.</li>
+          <li>On Android, the All PDFs tab lists the PDFs on your device only after you grant All files access.</li>
+          <li>Scans, signatures and stamps stay in the app. Your phone's own backup (iCloud or Google) may include documents and settings you keep in Darkline, under your account and your backup settings. Darkline keeps drafts, saved signatures and model files out of those backups.</li>
+        </ul>
+
+        <h2 id="on-device">What stays on your device</h2>
+        <p>Darkline keeps your settings, recent files, unsaved-changes recovery, saved signatures and stamps, text recognition results and models, and a log file on your device. None of it is synced or sent anywhere. To share the log with us, you send it yourself.</p>
+
+        <h2 id="changes">Changes and contact</h2>
+        <p>If Darkline's handling of your data changes, we'll update this page and the date at the top. Questions: <a href="mailto:help@anoma.ly">help@anoma.ly</a>.</p>
+      </article>
     </main>
+
+    <footer>
+      <div class="foot wrap">
+        <nav aria-label="Site">
+          <a href="%SITE_URL%/">Downloads</a>
+          <!--app-->
+          <a href="%SITE_URL%/app/">Open in browser</a>
+          <!--/app-->
+          <a href="mailto:help@anoma.ly">help@anoma.ly</a>
+        </nav>
+        <a class="signature-link" href="https://anoma.ly" aria-label="Anomaly">
+          <!-- apps/desktop/assets/about/anomaly-wordmark.svg, in the text colour -->
+          <svg class="signature" viewBox="0 0 1639 719" fill="currentColor" aria-hidden="true"><path d="M1385.59 324.626C1373.84 326.638 1330.65 350.903 1305.16 365.786C1331.24 311.151 1399.46 179.159 1427.61 138.047C1433.83 128.996 1428.77 102.643 1415.21 116.887C1393.43 139.776 1339.85 214.935 1300.13 280.709C1298.56 274.553 1293.26 270.517 1290.11 270.296C1283.77 269.853 1271.64 271.801 1256.88 275.115C1270.24 233.46 1282.92 196.783 1285.42 184.109C1286 181.202 1286.38 177.979 1285.97 176.287C1284.96 172.4 1278.03 161.976 1278.03 161.976C1278.03 161.976 1278.88 159.542 1278.62 157.369C1277.58 147.471 1266.9 137.239 1261.85 142.025C1213.75 187.865 1120.67 301.491 1092.14 369.709C1087.7 380.283 1081.71 394.716 1083.97 403.452C1085.54 409.57 1095.31 411.765 1100.72 412.03C1106.77 406.898 1116.54 394.581 1124.98 380.735C1134.09 365.841 1144.75 349.279 1156.17 332.165C1171.95 326.579 1193.04 319.514 1214.28 312.571C1212.45 320.871 1211 328.101 1210.13 333.557C1204.82 367.461 1213.71 384.899 1216.52 385.096C1218.29 385.22 1222.99 382.11 1225.8 378.187C1225.8 378.187 1228.88 372.923 1229.74 369.279C1234.67 348.348 1241.45 324.713 1248.67 301.372C1270.86 294.231 1289.45 288.352 1297.01 285.97C1272.49 327.034 1253.93 363.715 1252.75 380.638C1251.45 399.216 1274.94 410.042 1306.05 404.81C1338.57 391.325 1391.99 356.742 1410.88 347.141C1415.53 339.984 1404.45 321.41 1385.59 324.626ZM1180.05 297.102C1201.61 266.073 1223.52 236.012 1240.8 213.828C1233.68 236.874 1226.67 262.119 1221.04 284.361C1206.95 288.365 1192.69 292.809 1180.05 297.102Z" /><path d="M1620.25 167.239C1592.79 177.524 1526.03 242.163 1469.82 302.135C1459.39 264.561 1440.72 214.317 1419.24 204.313C1412.85 204.584 1397.98 212.84 1402.88 227.996C1405.17 235.11 1428.55 302.651 1439.01 335.957C1396.75 383.641 1360.43 430.417 1344.36 461.113C1333.26 482.368 1343.8 500.414 1363.09 499.722C1439.46 392.561 1585.27 225.672 1634.14 174.218C1634.14 174.218 1629.82 163.675 1620.29 167.241L1620.25 167.239Z" /><path d="M1108.1 167.817C1087.38 189.042 1052.77 227.624 1020.74 268.201C1040.69 207.242 1074.94 100.424 1075.46 93.0531C1076.17 82.8995 1050.23 64.8362 1043.51 71.962C957.708 162.931 805.15 428.509 772.579 539.338C774.866 550.872 788.197 545.796 792.666 537.454C826.524 474.029 939.674 291.366 1003.8 192.721C984.347 247.517 961.387 318.015 958.632 342.31C956.247 363.457 964.733 375.35 973.555 375.967C979.148 376.358 987.07 366.104 990.948 361.349C1009.93 337.999 1044.57 293.675 1072.24 259.974C1056.01 309.138 1036.87 369.775 1031.49 399.707C1028.78 414.822 1045.43 427.475 1048.98 420.996C1070.79 381.027 1139.47 219.289 1145.62 193.417C1149.83 175.762 1114.8 161.03 1108.1 167.893L1108.1 167.817Z" /><path d="M736.551 71.6975C736.551 71.6975 642.351 270.878 605.009 335.571C607.434 287.407 615.475 210.726 618.762 187.45C621.168 170.311 587.2 180.822 583.846 182.93C558.73 214.127 527.638 259.568 499.264 304.444C497.781 301.922 495.894 300.316 493.596 300.269C482.783 300.079 467.314 300.66 448.712 301.816C487.126 207.759 524.831 110.366 531.474 82.2608C535.542 65.0862 505.352 34.5192 479.554 36.0786C434.974 75.3617 325.879 202.719 228.051 326.481C146.237 338.824 68.4652 354.321 29.3172 370.403C15.0615 381.688 7.8238 408.051 22.9579 411.717C53.4964 404.934 115.797 398.142 176.28 393.075C117.319 470.239 68.755 538.984 51.1086 574.482C45.606 593.295 48.3635 621.83 61.505 605.441C110.814 543.852 175.519 465.995 241.05 388.194C290.237 384.983 327.896 383.724 329.234 385.631C332.589 390.514 333.608 470.889 329.682 503.832L329.257 505.05C328.537 515.354 359.394 506.175 363.189 499.373C372.633 482.461 400.407 418.648 430.763 345.418C445.186 344.159 460.449 342.732 476.598 341.065C446.563 390.813 423.217 434.453 419.704 449.625C416.133 465.096 426.889 478.508 432.232 470.606C480.366 399.374 537.158 321.945 577.204 266.587C570.929 318.563 566.17 397.4 570.079 412.714C573.801 427.448 604.153 417.402 609.525 412.865C632.941 393.037 736.2 152.241 748.233 91.8252C750.917 78.2572 744.424 57.2832 736.669 71.6302L736.551 71.6975ZM465.806 124.793C443.005 186.535 419.978 247.732 398.759 305.73C369.298 308.431 336.155 312.009 301.83 316.297C364.433 242.601 423.448 173.83 465.769 124.79L465.806 124.793ZM357.16 423.22C359.489 393.68 358.428 375.958 357.707 368.463C357.046 361.199 342.363 356.469 321.225 353.97C340.84 352.356 361.12 350.94 382.925 349.291C373.746 374.837 365.112 399.591 357.12 423.255L357.16 423.22Z" /><path d="M893.882 254.115C905.2 190.437 812.153 175.692 748.603 196.038C747.901 206.079 764.495 207.202 774.565 206.697C774.827 206.715 775.055 206.693 775.321 206.674C732.873 234.883 675.071 290.625 671.655 339.475C669.895 364.634 705.516 386.586 723.722 387.859C776.388 391.542 884.62 306.185 893.844 254.113L893.882 254.115ZM717.879 361.376C719.076 323.216 788.299 237.927 821.571 208.245C841.78 212.153 849.405 221.793 849.845 239.774C847.152 278.283 763.588 348.02 717.876 361.413L717.879 361.376Z" /></svg>
+        </a>
+        <p class="copyright">©2026 <a href="https://anoma.ly">anomaly</a>. all rights reserved</p>
+      </div>
+    </footer>
   </body>
 </html>

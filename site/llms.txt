@@ -1,11 +1,11 @@
 # Darkline
 
-> A free, native PDF reader and CLI built in Rust on Rune by Anomaly.
+> A fast, native PDF reader for macOS, Windows and Linux, and a `darkline` command for scripts and agents, by Anomaly. In beta: free, no account, no ads, no AI features.
 
 ## Docs
 
-- [Homepage as Markdown](%SITE_URL%/index.md): overview of Darkline
+- [Downloads as Markdown](%SITE_URL%/index.md): every desktop download and the install commands
 <!--app-->
-- [Web app](%SITE_URL%/app/): Darkline itself, running in the browser
+- [Browser app](%SITE_URL%/app/): Darkline itself, running in the browser
 <!--/app-->
-- [Privacy policy](%SITE_URL%/privacy/): local-only document handling
+- [Privacy policy](%SITE_URL%/privacy/): what stays on your device and what connects to the internet
