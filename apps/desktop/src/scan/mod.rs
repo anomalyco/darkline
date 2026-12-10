@@ -1630,7 +1630,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(text(t::scan_address_title()).font(k.ty.ui_medium).color(c.text_base))
             .child(field)
             .child(if s.scan.address_failed { crate::chrome::inline_error("scan-address-error", t::scan_address_failed().into(), k).w_full() } else { small(t::scan_address_hint().into()) })
-            .child(row().w_full().gap(8.0).justify_end().child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.scan.address_open = false).build(k)).child(crate::chrome::busy_button(t::scan_address_add(), s.scan.adding.is_some(), k).on_press(add_address).build(k).key("scan-address-add")))
+            .child(row().w_full().gap(8.0).justify_end().child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.scan.address_open = false).build(k)).child(crate::chrome::busy_button(t::scan_address_add(), s.scan.adding.is_some(), k).variant(ButtonVariant::Submit).on_press(add_address).build(k).key("scan-address-add")))
             .on_press(|_: &mut App| {})
             .role("group");
         let target = if s.scan.device.is_none() { address_popover(s, k) } else { Popover::new("scan-address-pop").label(t::scan_address_title()).trigger(el().key("scan-scanner")).open(true).placement(Placement::BottomStart).on_close(|s: &mut App| s.scan.address_open = false) };

@@ -1557,6 +1557,7 @@ fn question(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(move |s: &mut App| s.media.host.dismiss_prompt(key)).build(k).key("media-ask-cancel"))
         .child(
             Button::new(t::media_open_in_browser())
+                .variant(ButtonVariant::Submit)
                 .on_press(move |s: &mut App| {
                     if let Some(uri) = s.media.host.open_external(key) {
                         crate::open_url::open(&uri, s.trace);

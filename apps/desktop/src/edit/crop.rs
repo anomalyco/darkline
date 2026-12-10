@@ -314,7 +314,7 @@ pub fn row_el(s: &App, k: &Kit) -> Option<El> {
         .gap(4.0)
         .center_y()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).control_size(ControlSize::Large).help("Esc").on_press(close).build(k).key("crop-cancel").preserve_focus_on_press(true))
-        .child(Button::new(t::crop_button()).control_size(ControlSize::Large).help(t::crop_button_help()).on_press(apply).build(k).key("crop-apply").preserve_focus_on_press(true));
+        .child(Button::new(t::crop_button()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).help(t::crop_button_help()).on_press(apply).build(k).key("crop-apply").preserve_focus_on_press(true));
     Some(crate::chrome::mode_row("crop-row", k, left, right))
 }
 
@@ -595,7 +595,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .center_y()
         .child(note.grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.cr.size_open = false).build(k).key("size-cancel"))
-        .child(Button::new(t::page_size_change()).on_press(resize).build(k).key("size-ok"));
+        .child(Button::new(t::page_size_change()).variant(ButtonVariant::Submit).on_press(resize).build(k).key("size-ok"));
     Dialog::new("page-size", t::page_size_title()).close_button(false)
         .description(t::page_size_about())
         .width(500.0)

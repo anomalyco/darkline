@@ -410,7 +410,7 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let working = st.result.is_none();
     let actions = actions(k)
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, k).on_press(save_copy).build(k).key("reduce-ok")));
+        .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, k).variant(ButtonVariant::Submit).on_press(save_copy).build(k).key("reduce-ok")));
     d.child(body).child(actions)
 }
 
@@ -519,7 +519,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let label = if encrypted(s) { t::password_change() } else { t::encrypt_button() };
     let actions = actions
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .child(Button::new(label).on_press(encrypt).build(k).key("encrypt-ok"));
+        .child(Button::new(label).variant(ButtonVariant::Submit).on_press(encrypt).build(k).key("encrypt-ok"));
     d.child(body).child(actions)
 }
 
@@ -610,7 +610,7 @@ fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     body = body.child(grid);
     let actions = actions(k)
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .child(Button::new(t::apply()).on_press(apply_properties).build(k).key("properties-ok"));
+        .child(Button::new(t::apply()).variant(ButtonVariant::Submit).on_press(apply_properties).build(k).key("properties-ok"));
     d.child(body).child(actions)
 }
 

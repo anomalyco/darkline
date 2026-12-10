@@ -1038,13 +1038,13 @@ pub fn gotor_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 Outside::Symlink => t::gotor_confirm_body_symlink(display_name),
             };
             let path = text(resolved.display().to_string()).font(k.ty.small).color(c.text_muted).truncate_middle().grow(1.0).shrink().min_w(0.0).key("gotor-path");
-            let open = Button::new(t::gotor_confirm_open()).shortcut("↩").on_press(crate::nav::confirm_gotor_outside).build(k).key("gotor-open").default_button();
+            let open = Button::new(t::gotor_confirm_open()).variant(ButtonVariant::Submit).shortcut("↩").on_press(crate::nav::confirm_gotor_outside).build(k).key("gotor-open").default_button();
             ("gotor-confirm", t::gotor_confirm_title(display_name), body, path, open)
         }
         PendingGoToR::PickSandboxed { file_name, relative_hint, .. } => {
             let name = if relative_hint.is_empty() { file_name } else { relative_hint };
             let hint = text(t::gotor_sandboxed_body_hint(name)).font(k.ty.small).color(c.text_muted).wrap().grow(1.0).shrink().min_w(0.0).key("gotor-hint");
-            let pick = Button::new(t::gotor_sandboxed_pick()).shortcut("↩").on_press(crate::nav::pick_gotor_sandboxed).build(k).key("gotor-pick").default_button();
+            let pick = Button::new(t::gotor_sandboxed_pick()).variant(ButtonVariant::Submit).shortcut("↩").on_press(crate::nav::pick_gotor_sandboxed).build(k).key("gotor-pick").default_button();
             ("gotor-find", t::gotor_sandboxed_title(file_name), t::gotor_sandboxed_body().to_string(), hint, pick)
         }
     };

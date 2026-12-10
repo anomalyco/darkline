@@ -501,7 +501,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     foot = foot
         .child(note.grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("stamp-cancel"))
-        .child(Button::new(ok).on_press(apply).build(k).key("stamp-ok"));
+        .child(Button::new(ok).variant(ButtonVariant::Submit).on_press(apply).build(k).key("stamp-ok"));
     let body = row().w_full().px(16.0).gap(20.0).items_start().child(controls(s, k, layer)).child(preview(s, k));
     Dialog::new("stamps", title).close_button(false).description(desc).width(600.0).fit().open(true).on_close(close).child(body).child(foot).build(k, layer);
 }

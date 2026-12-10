@@ -929,7 +929,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .center_y()
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.sp.create = None).build(k).key("stamps-cancel"))
-        .child(Button::new(t::stamps_save()).on_press(save).build(k).key("stamps-save"));
+        .child(Button::new(t::stamps_save()).variant(ButtonVariant::Submit).on_press(save).build(k).key("stamps-save"));
     Dialog::new("new-stamp", t::stamps_new_title()).close_button(false).description(t::stamps_new_about()).width(BODY_W + 32.0).fit().open(true).on_close(|s: &mut App| s.edit.sp.create = None).child(body).child(foot).build(k, layer);
 }
 

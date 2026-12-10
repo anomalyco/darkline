@@ -672,7 +672,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .center_y()
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.sg.create = None).build(k).key("sign-cancel"))
-        .child(Button::new(t::sign_save()).on_press(save).build(k).key("sign-save"));
+        .child(Button::new(t::sign_save()).variant(ButtonVariant::Submit).on_press(save).build(k).key("sign-save"));
     Dialog::new("signature", t::sign_new_title()).close_button(false)
         .description(t::sign_new_about())
         .width(PAD[0] + 32.0)
