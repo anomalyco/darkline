@@ -775,4 +775,121 @@ mod tests {
         assert!(app.tabs[0].js.present);
         assert_eq!(value(&app, "out"), Some(Value::Text("ran".into())));
     }
+    /// Regression for desktop-ui tear replay: jumping back to page 0 right after leaving the grid
+    /// on page 1 (`GoTo(1) -> PagesPerRow(8) -> PagesPerRow(1) -> Fit(Width) + GoTo(0)`) must not
+    /// leave page 0 suppressed by its stale `leaving` flip, so its form field stays live and
+    /// clickable immediately.
+    fn forms_two_page_pdf() -> Vec<u8> {
+        pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 700] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+            b"<< /FT /Tx /T (qty) /V (2) /Type /Annot /Subtype /Widget /Rect [40 560 260 594] /P 3 0 R /F 4 >>".to_vec(),
+        ])
+    }
+
+    #[test]
+    fn returning_to_a_page_after_leaving_the_grid_keeps_its_fields_live() {
+        let bytes = forms_two_page_pdf();
+        let mut app = app_with(bytes);
+        app.viewport = [1164.0, 760.0];
+        app.canvas = [1164.0, 760.0];
+        app.tabs[0].view.viewport = app.viewport;
+        app.fit(crate::tab::Fit::Width);
+
+        // Exact sequence from the shrunk 6-step desktop-ui replay:
+        app.go_to_page(1, None);
+        crate::arrange::set(&mut app, 8);
+        crate::arrange::set(&mut app, 1);
+        assert!(app.tabs[0].view.flip(0).is_some_and(|f| f.leaving), "leaving the grid on page 1 marks page 0 as leaving");
+
+        // Jumping back to page 0 immediately invalidates the stale leaving flip.
+        app.fit(crate::tab::Fit::Width);
+        app.go_to_page(0, None);
+        assert!(app.tabs[0].view.flip(0).is_none(), "stale leaving flip must not survive navigation back to page 0");
+
+        let mut rt = rune::Runtime::new(
+            app,
+            |s, _cx| {
+                let k = crate::chrome::kit(false);
+                crate::viewer::viewer(s, k, false)
+            },
+            (1164.0, 760.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(1.0 / 60.0);
+        rt.try_click("form-0-0").expect("form-0-0 must be live and clickable after returning to page 0");
+    }
+
+    #[test]
+    fn interrupting_a_page_flip_mid_flight_lands_page_at_layout_rect() {
+        // Second shrunk desktop-ui replay: switching from 8-per-row grid back to 1-per-row while
+        // scrolled starts a live offset+scale flip on page-0 (origin (0, 0), heading toward
+        // [0, 0] and 1.0). Interrupting that flip mid-flight with fit + go_to_page(0) via an
+        // instant/poll commit drops the live bindings and origin(0, 0); page-0 must land at its
+        // full layout rect immediately with no orphaned spring shifting its drawn box off screen.
+        let bytes = forms_two_page_pdf();
+        let mut app = app_with(bytes);
+        app.viewport = [1164.0, 760.0];
+        app.canvas = [1164.0, 760.0];
+        app.tabs[0].view.viewport = app.viewport;
+        app.fit(crate::tab::Fit::Width);
+
+        let mut rt = rune::Runtime::new(
+            app,
+            |s, _cx| {
+                let k = crate::chrome::kit(false);
+                crate::viewer::viewer(s, k, false)
+            },
+            (1164.0, 760.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(1.0 / 60.0);
+
+        // Enter 8-per-row grid, settle layout, scroll down, then switch back to 1-per-row so
+        // page-0 starts a live MOVE flip from the small grid rect while scroll.y > 0.
+        rt.update(|s, tx| {
+            tx.instant();
+            crate::arrange::set(s, 8);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.scroll_by(0.0, 200.0);
+            crate::arrange::set(s, 1);
+        });
+        // Mirror app::settle's poll steps: arm (frame 1), release live springs to rest (frame 2),
+        // then advance a frame mid-flight.
+        for _ in 0..3 {
+            let mut tx = rune::Tx::default();
+            crate::app::settle(&mut rt.state, &mut tx);
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.tabs[0].view.flip(0).is_some(), "page-0 flip should still be active before jump");
+        let mid = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("page-0")).expect("page-0 mid-flight");
+        let expected_w = rt.state.tabs[0].view.layout.page_rect(0).width();
+        assert!(mid.rect[2] < expected_w - 50.0, "expected page-0 to be mid-flight before jump, got {:?}", mid.rect);
+
+        // Interrupt the mid-flight flip with fit + go_to_page(0) on an instant/poll commit
+        // (enabling keep_flights in Rune while unbinding live_offset/live_scale and origin(0, 0)).
+        rt.update(|s, tx| {
+            tx.instant();
+            s.fit(crate::tab::Fit::Width);
+            s.go_to_page(0, None);
+        });
+        let mut tx = rune::Tx::default();
+        crate::app::settle(&mut rt.state, &mut tx);
+        rt.frame(1.0 / 60.0);
+
+        assert!(rt.state.tabs[0].view.flip(0).is_none(), "jump must invalidate the active flip");
+        let expected_w = rt.state.tabs[0].view.layout.page_rect(0).width();
+        let page0 = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("page-0")).expect("page-0 after jump");
+        assert!(
+            (page0.rect[2] - expected_w).abs() < 1.0,
+            "page-0 kept a mid-flight scale spring after jump: {:?} vs expected width {expected_w}",
+            page0.rect
+        );
+        assert!(page0.rect[1] < 200.0, "page-0 kept a mid-flight offset spring after jump: {:?}", page0.rect);
+    }
 }

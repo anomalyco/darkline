@@ -106,13 +106,8 @@ vello = { path = "vendor/vello" }
 # past the segments buffer), so too-small buffers or corrupt data end a frame wrong in
 # milliseconds instead of keeping the GPU busy.
 vello_shaders = { path = "vendor/vello_shaders" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
-# Rune's TableCell interface on Linux (a merged table cell's span for Orca), with its own patched adapter.
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "47954e152173a948ad0273505fea426967f067ee" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }

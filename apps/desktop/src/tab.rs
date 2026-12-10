@@ -52,6 +52,19 @@ pub struct Flip {
     released: std::sync::atomic::AtomicBool,
 }
 
+/// The view state a set of layout flips belongs to (`View::rearrange`). Checked in one place
+/// (`View::flips_live`): any scroll, layout or viewport change invalidates the flips so a
+/// `leaving` flip can never suppress or displace a page that is now in view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FlipKey {
+    scroll: [u32; 2],
+    zoom: u32,
+    size: [u32; 2],
+    arrange: Arrange,
+    pages: usize,
+    viewport: [u32; 2],
+}
+
 /// What's drawn over a moving page at one size (`Flip::mark`): its key, the page point it's held
 /// at, its offset, and where that goes and how fast it starts.
 struct Mark {
@@ -369,11 +382,12 @@ pub struct View {
     /// layout, untouched meanwhile, the view lands there again (`arrange::back_or_to`).
     pub zoomed_from: Option<(Place, Place)>,
     /// Pages moving to a new layout, `flip_first` onwards; released after `flip_arm` polls,
-    /// at `flip_at`.
+    /// at `flip_at`, and valid only while the view still matches `flip_for`.
     pub flips: Vec<Flip>,
     pub flip_first: usize,
     pub flip_arm: u8,
     pub flip_at: Option<Instant>,
+    flip_for: Option<FlipKey>,
     /// When the last trackpad or wheel scroll came (`nav::hover` waits for the view to stop).
     pub wheel_at: Option<Instant>,
     /// The overlay scroll bars' thumbs (vertical, horizontal) in the viewer's points, and how
@@ -512,6 +526,7 @@ impl View {
             flip_first: 0,
             flip_arm: 0,
             flip_at: None,
+            flip_for: None,
             wheel_at: None,
             bars: [Live::new([0.0; 4]), Live::new([0.0; 4])],
             bars_shown: Live::new(0.0),
@@ -842,10 +857,10 @@ impl View {
     /// Where page `i` of layout `l` is drawn now, in view points: through the camera (`off`,
     /// the pinch `f`), and any move to a new layout still under way; with how fast its corner
     /// and its width are moving (points a second).
-    fn drawn(&self, l: &Layout, (off, f): ([f32; 2], f32), i: usize, now: Instant) -> (Rect, [f32; 2], f32) {
+    fn drawn(&self, l: &Layout, (off, f): ([f32; 2], f32), i: usize, had_flips: bool, now: Instant) -> (Rect, [f32; 2], f32) {
         let r = l.page_rect(i);
         let (mut d, mut s, mut vd, mut vs) = ([0.0, 0.0], 1.0, [0.0, 0.0], 0.0);
-        if let (Some(fl), Some(at)) = (self.flip(i), self.flip_at) {
+        if let (Some(fl), Some(at)) = (had_flips.then(|| self.flip_raw(i)).flatten(), self.flip_at) {
             let t = now.saturating_duration_since(at).as_secs_f32();
             let (x, y) = (fl.spring.sample(fl.from.0[0], fl.speed.0[0], fl.to.0[0], t), fl.spring.sample(fl.from.0[1], fl.speed.0[1], fl.to.0[1], t));
             (d, vd) = ([x.0, y.0], [x.1, y.1]);
@@ -868,6 +883,7 @@ impl View {
             return;
         }
         let now = Instant::now();
+        let had_flips = self.flips_live();
         let vh = viewport[1] / self.pinch.min(1.0);
         let was = self.layout.range(self.scroll[1] - 1.0, self.scroll[1] + vh + 1.0);
         let camera = (self.offset.get(), self.pinch);
@@ -900,7 +916,7 @@ impl View {
             .map(|i| {
                 let r = self.layout.page_rect(i);
                 let place = [r.x0 - self.scroll[0], r.y0 - self.scroll[1]];
-                let (o, v, vw) = self.drawn(&before, camera, i, now);
+                let (o, v, vw) = self.drawn(&before, camera, i, had_flips, now);
                 let s = if r.width() > 0.0 { o.width() / r.width() } else { 1.0 };
                 let leaving = !vis.contains(&i);
                 let ((start, s0), (end, s1)) = match (was.contains(&i), leaving) {
@@ -916,14 +932,46 @@ impl View {
                 Flip { offset: Live::new(from.0), scale: Live::new(from.1), opacity: Live::new(1.0), spring: if leaving { EXIT } else { MOVE }, passing, leaving, from, to, speed, marks: Default::default(), released: Default::default() }
             })
             .collect();
+        self.viewport = viewport;
         self.flips = flips;
         self.flip_first = span.start;
         self.flip_arm = 2;
         self.flip_at = None;
+        self.flip_for = Some(self.flip_key());
+    }
+
+    fn flip_key(&self) -> FlipKey {
+        FlipKey {
+            scroll: [self.scroll[0].to_bits(), self.scroll[1].to_bits()],
+            zoom: self.layout.zoom.to_bits(),
+            size: [self.layout.width.to_bits(), self.layout.height.to_bits()],
+            arrange: self.layout.arrange,
+            pages: self.layout.len(),
+            viewport: [self.viewport[0].to_bits(), self.viewport[1].to_bits()],
+        }
+    }
+
+    /// Whether `self.flips` still belongs to the view's current scroll, layout and viewport.
+    fn flips_live(&self) -> bool {
+        !self.flips.is_empty() && self.flip_for == Some(self.flip_key())
+    }
+
+    fn flip_raw(&self, i: usize) -> Option<&Flip> {
+        i.checked_sub(self.flip_first).and_then(|k| self.flips.get(k))
     }
 
     /// One poll after the view bound the flips: they go to rest. True while there's more to do.
+    /// Drops stale flips immediately once the view has moved or laid out again.
     pub fn release_flips(&mut self) -> bool {
+        if !self.flips_live() {
+            if !self.flips.is_empty() {
+                self.flips.clear();
+                self.flip_for = None;
+                self.flip_arm = 0;
+                self.flip_at = None;
+            }
+            return false;
+        }
         match self.flip_arm {
             0 => false,
             1 => {
@@ -947,15 +995,18 @@ impl View {
         }
     }
 
-    /// The flip binding page `i`, while there is one.
+    /// The flip binding page `i`, while it still belongs to the current view.
     pub fn flip(&self, i: usize) -> Option<&Flip> {
-        i.checked_sub(self.flip_first).and_then(|k| self.flips.get(k))
+        self.flips_live().then(|| self.flip_raw(i)).flatten()
     }
 
     /// The pages to draw over `vis`: with those still moving off it, while they're beside it.
     pub fn with_flips(&self, vis: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        if !self.flips_live() {
+            return vis;
+        }
         let end = self.flip_first + self.flips.len();
-        if self.flips.is_empty() || end < vis.start || vis.end < self.flip_first {
+        if end < vis.start || vis.end < self.flip_first {
             return vis;
         }
         vis.start.min(self.flip_first)..vis.end.max(end)
