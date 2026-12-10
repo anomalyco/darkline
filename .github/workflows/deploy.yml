@@ -221,24 +221,17 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
         run: bash cloudflare-token.sh
+      # R2's S3 API with the token's S3 credentials (id, sha256 of the value): the token is scoped
+      # to this stage's bucket, and R2 takes a bucket-scoped token only over S3 (r2.mjs).
       - name: Upload content-addressed wasm to R2 before Worker deploy
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.target.outputs.account }}
-          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
+          R2_ACCESS_KEY_ID: ${{ steps.cloudflare.outputs.id }}
+          R2_SECRET_ACCESS_KEY: ${{ steps.cloudflare.outputs.r2_secret }}
           R2_BUCKET: ${{ steps.target.outputs.bucket }}
+          WASM_DIGEST: ${{ needs.build.outputs.wasm-digest }}
           WASM_PATH: ${{ needs.build.outputs.wasm-path }}
-        run: |
-          node_modules/.bin/wrangler r2 object put "$R2_BUCKET/$WASM_PATH" \
-            --file "wasm-r2/$WASM_PATH" \
-            --content-type application/wasm \
-            --cache-control "public, max-age=31536000, immutable" \
-            --remote
-          node_modules/.bin/wrangler r2 object put "$R2_BUCKET/$WASM_PATH.br" \
-            --file "wasm-r2/$WASM_PATH.br" \
-            --content-type application/wasm \
-            --content-encoding br \
-            --cache-control "public, max-age=31536000, immutable" \
-            --remote
+        run: node upload-wasm.mjs
       - name: Deploy Worker and static assets
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.target.outputs.account }}
@@ -247,7 +240,8 @@ jobs:
       - name: Prune old wasm builds from R2 (keep live + 10 previous)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.target.outputs.account }}
-          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
+          R2_ACCESS_KEY_ID: ${{ steps.cloudflare.outputs.id }}
+          R2_SECRET_ACCESS_KEY: ${{ steps.cloudflare.outputs.r2_secret }}
           R2_BUCKET: ${{ steps.target.outputs.bucket }}
           WASM_DIGEST: ${{ needs.build.outputs.wasm-digest }}
         run: node prune-wasm.mjs

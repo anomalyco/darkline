@@ -40,6 +40,14 @@ jobs:
       - run: rustup toolchain install
       - name: Run repository guardrails
         run: bash scripts/guardrails.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The deploy's R2 client: SigV4 against AWS's published vectors, the token's S3 credentials,
+      # the upload's checks and the prune's paging and keep set, against an in-memory S3 bucket.
+      - name: Test the site deploy's R2 scripts
+        run: node --test .github/site/test/
       - name: Check placeholder site build
         run: |
           SITE_URL=https://anoma.ly/darkline bash site/build.sh
