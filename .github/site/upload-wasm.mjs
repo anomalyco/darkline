@@ -30,6 +30,8 @@ export async function uploadWasm(bucket, objects, { log = console.log } = {}) {
     const got = await bucket.head(key);
     const md5 = createHash("md5").update(body).digest("hex");
     const want = { size: body.length, etag: md5, contentType: meta.contentType, contentEncoding: meta.contentEncoding ?? null, cacheControl: meta.cacheControl };
+    // A HEAD without Content-Length leaves the size to the ETag, the MD5 of every byte sent.
+    if (got && got.size === null) delete want.size;
     for (const [field, value] of Object.entries(want)) {
       if (!got || got[field] !== value) throw new Error(`R2 has ${key} with ${field} ${got ? got[field] : "(missing)"}, not ${value}`);
     }

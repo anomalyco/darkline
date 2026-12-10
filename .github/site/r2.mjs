@@ -121,11 +121,14 @@ export function r2Bucket({ accountId, bucket, credentials, fetchFn = fetch, now 
     },
     /** HeadObject: what R2 kept, or null when there is no such object. */
     async head(key) {
-      const res = await send("HEAD", objectUrl(key));
+      // identity: a HEAD that may be compressed comes back without Content-Length.
+      const res = await send("HEAD", objectUrl(key), { headers: { "accept-encoding": "identity" } });
       if (res.status === 404) return null;
       if (!res.ok) await fail(`HeadObject ${key}`, res);
       const h = (n) => res.headers.get(n);
-      return { size: Number(h("content-length")), etag: (h("etag") || "").replace(/"/g, ""), contentType: h("content-type"), contentEncoding: h("content-encoding"), cacheControl: h("cache-control") };
+      // null when the answer carries no Content-Length (not 0, which Number(null) would give).
+      const length = h("content-length");
+      return { size: length === null ? null : Number(length), etag: (h("etag") || "").replace(/"/g, ""), contentType: h("content-type"), contentEncoding: h("content-encoding"), cacheControl: h("cache-control") };
     },
     /** ListObjectsV2, one page. */
     async listPage(prefix, continuationToken, maxKeys = 1000) {
