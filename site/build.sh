@@ -24,6 +24,7 @@ cp ../apps/desktop/assets/icon/png/icon-32.png "$OUT/favicon-32.png"
 cp ../apps/desktop/assets/icon/png/apple-touch-icon.png "$OUT/apple-touch-icon.png"
 cp ../apps/desktop/assets/icon/png/icon-256.png "$OUT/icon-256.png"
 cp ../apps/desktop/assets/icon/png/icon-512.png "$OUT/icon-512.png"
+cp download.js "$OUT/download.js"
 
 # What only the web app can answer goes between <!--app--> and <!--/app-->: with no app in this
 # build, the pages drop it rather than link to a page that isn't there. The two lines go either
@@ -40,6 +41,21 @@ render privacy.html "$OUT/privacy/index.html"
 render index.md "$OUT/index.md"
 render llms.txt "$OUT/llms.txt"
 render site.webmanifest "$OUT/site.webmanifest"
+
+# The sizes of the downloads the page offers first, and the dev build they're from, as the release
+# service has them now. Best effort: when it can't be reached, the page leaves them out.
+release=https://anoma.ly/release/darkline/desktop/dev
+fill=()
+for target in $(grep -o '%SIZE:[a-z0-9-]*%' index.html | sed 's/%SIZE:\(.*\)%/\1/' | sort -u); do
+  bytes=$(curl -fsIL --max-time 10 "$release/$target" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }') || bytes=
+  size=
+  [ -z "$bytes" ] || size="$(((bytes + 500000) / 1000000)) MB"
+  fill+=(-e "s|%SIZE:$target%|$size|g")
+done
+build=$(curl -fsI --max-time 10 "$release/macos-arm64-dmg" 2>/dev/null | tr -d '\r' | sed -n 's/^[Ll]ocation:.*-dev-\([0-9][0-9]*\)-.*/\1/p') || build=
+fill+=(-e "s|%BUILD%|$build|g")
+sed -i.bak "${fill[@]}" "$OUT/index.html"
+rm "$OUT/index.html.bak"
 
 if [ -n "$APP" ]; then
   wasm_src=$(find "$APP/wasm" -mindepth 2 -maxdepth 2 -name app_bg.wasm -size +0c 2>/dev/null | head -n 1 || true)
