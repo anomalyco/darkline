@@ -15,6 +15,7 @@ struct ReaderScreen: View {
     /// sound.
     var tabs: WindowTabs?
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
     @SceneStorage("sidebar") private var sidebarShown = true
@@ -166,21 +167,17 @@ struct ReaderScreen: View {
                         .accessibilityIdentifier("undo")
                 }
             }
-            // Aa while reading: size, font, theme.
+            // Aa while reading: size, font, theme. A popover from it on the iPad and a phone held
+            // sideways; on a phone held upright a sheet from the screen, as Share's: one from the bar's
+            // button there hid the bar's whole group of buttons while it was up (iOS 26 turns the
+            // button into what it presents). Sideways a sheet from the screen fills it, its height
+            // ignored, where the button's stays a card under the bar.
             if session.readingText {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(Strings.textOptions, systemImage: "textformat") { readingPanelShown = true }
                         .accessibilityLabel(Strings.textOptions)
                         .accessibilityIdentifier("reading-options")
-                        .popover(isPresented: $readingPanelShown) {
-                            ReadingPanel(style: $readingStyle)
-                                // As tall as what it holds (the text size changes it).
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readingPanelHeight = max($0 + 16, 200) }
-                                .presentationCompactAdaptation(.sheet)
-                                .presentationDetents([.height(readingPanelHeight)])
-                                // The flow stays clear above it, to see each change.
-                                .presentationBackgroundInteraction(.enabled(upThrough: .height(readingPanelHeight)))
-                        }
+                        .popover(isPresented: readingPanelOn(popover: true)) { readingPanel }
                 }
             }
             // With the iPad's strip, each tab's speaker mutes it instead.
@@ -265,7 +262,7 @@ struct ReaderScreen: View {
             // Over the pages, under the bar: it moves nothing as it comes and goes.
             VStack(spacing: 8) {
                 if ownTitle, !session.searchShown, !session.chromeHidden { Menu { renameItem } label: { ReaderTitle(session: session) }.buttonStyle(.plain) }
-                if session.searchShown, !session.chromeHidden { SearchPanel(session: session).frame(maxWidth: 560) }
+                if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown).frame(maxWidth: 560) }
                 if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
                 // A document that asks to open as a presentation: Present offered, for this time.
                 if session.presentOffered, !session.chromeHidden, !session.searchShown { PresentNotice(session: session) }
@@ -346,6 +343,7 @@ struct ReaderScreen: View {
             Button(Strings.cancel, role: .cancel) {}
         }
         .sheet(isPresented: $contentsShown) { ContentsSheet(session: session) }
+        .sheet(isPresented: readingPanelOn(popover: false)) { readingPanel }
         // A page's media on the web: asked before the browser opens it (never fetched here).
         .alert(Strings.mediaExternalTitle, isPresented: Binding(get: { session.media.remote != nil }, set: { if !$0 { session.media.remote = nil } }), presenting: session.media.remote) { _ in
             Button(Strings.mediaExternalOpen) { session.media.openRemote() }
@@ -399,6 +397,21 @@ struct ReaderScreen: View {
         let room = width - 380 - (sidebarShown ? sidebarWidth : 0)
         let words = [Strings.highlight, Strings.note, Strings.draw, Strings.textBox, Strings.sign]
         return room >= words.reduce(0) { $0 + 44 + CGFloat($1.count) * 8.5 }
+    }
+
+    /// Aa's panel shown, as the button's popover or the upright phone's sheet.
+    private func readingPanelOn(popover: Bool) -> Binding<Bool> {
+        Binding(get: { (regular || heightClass == .compact) == popover && readingPanelShown }, set: { readingPanelShown = $0 })
+    }
+
+    /// Aa's panel, as tall as what it holds (the text size changes it), the flow live above it to see
+    /// each change.
+    private var readingPanel: some View {
+        ReadingPanel(style: $readingStyle)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readingPanelHeight = max($0 + 16, 200) }
+            .presentationCompactAdaptation(.sheet)
+            .presentationDetents([.height(readingPanelHeight)])
+            .presentationBackgroundInteraction(.enabled(upThrough: .height(readingPanelHeight)))
     }
 
     /// Reading mode on or off, the same on every platform: one toggle with the reader's icon (a page
@@ -589,6 +602,8 @@ private struct ToolGroup: ViewModifier {
 /// pages steps through what it found.
 private struct SearchPanel: View {
     @Bindable var session: ReaderSession
+    /// A panel came up over the pages (Aa's): the keyboard goes, or it would hide it.
+    var covered = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -639,6 +654,7 @@ private struct SearchPanel: View {
             }
         }
         .onAppear { focused = true }
+        .onChange(of: covered) { if covered { focused = false } }
     }
 }
 
