@@ -44,9 +44,9 @@
 	     only its known INFOPLIST_KEY_* settings into one. The simulator caps at 60 either way. -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
-	<!-- The core encrypts PDFs with its own AES (and reads RC4), so App Store Connect asks for export compliance. -->
+	<!-- The core's PDF encryption (AES, reading RC4) is standard encryption, exempt by App Store Connect's export compliance answers (Dec 2026). -->
 	<key>ITSAppUsesNonExemptEncryption</key>
-	<true/>
+	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>
