@@ -812,7 +812,6 @@ about-website = वेबसाइट
 about-source = सोर्स कोड
 about-licence = लाइसेंस
 about-acknowledgements = आभार
-about-by = निर्माता
 about-icon = { $app } आइकन
 about-licence-text = { $app } मुफ़्त सॉफ़्टवेयर है, जो आपकी पसंद के अनुसार MIT या Apache 2.0 लाइसेंस के अंतर्गत उपलब्ध है।
 about-crates = { $count ->

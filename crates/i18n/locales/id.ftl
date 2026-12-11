@@ -768,7 +768,6 @@ about-website = Situs web
 about-source = Kode sumber
 about-licence = Lisensi
 about-acknowledgements = Ucapan terima kasih
-about-by = oleh
 about-icon = Ikon { $app }
 about-licence-text = { $app } adalah perangkat lunak bebas, di bawah lisensi MIT atau Apache 2.0, sesuai pilihan Anda.
 about-crates = { $count ->

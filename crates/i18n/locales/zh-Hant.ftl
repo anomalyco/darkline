@@ -768,7 +768,6 @@ about-website = 網站
 about-source = 原始碼
 about-licence = 授權
 about-acknowledgements = 致謝
-about-by = 開發者
 about-icon = { $app } 圖示
 about-licence-text = { $app } 為自由軟體，可依你的選擇採用 MIT 或 Apache 2.0 授權。
 about-crates = { $count ->

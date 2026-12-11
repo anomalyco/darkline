@@ -768,7 +768,6 @@ about-website = Webサイト
 about-source = ソース
 about-licence = ライセンス
 about-acknowledgements = 謝辞
-about-by = 制作：
 about-icon = { $app }のアイコン
 about-licence-text = { $app }はフリーソフトウェアです。MITまたはApache 2.0ライセンスのいずれかを選択して利用できます。
 about-crates = { $count ->

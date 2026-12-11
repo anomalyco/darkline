@@ -31,7 +31,9 @@ const CRATES: &str = include_str!(concat!(env!("OUT_DIR"), "/acknowledgements.ts
 /// browser fetches it beside the page instead of carrying it in app_bg.wasm (`load_icon`).
 #[cfg(not(target_arch = "wasm32"))]
 const ICON_512: &[u8] = include_bytes!("../assets/icon/png/icon-512.png");
-const SIZE: (f32, f32) = (360.0, 480.0);
+/// 520 high: the version's three lines (`version`) and, under Copy version, the room the
+/// card had when they were one.
+const SIZE: (f32, f32) = (360.0, 520.0);
 /// Seconds "Copied" stays before the button says Copy version again.
 const COPIED_FOR: f64 = 2.0;
 
@@ -232,13 +234,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     true
 }
 
-/// "Version 0.1.0 · 0992c51ab · 2026-11-27": selectable, for whoever would rather copy a part.
+/// "Version 0.1.0", then the commit and the day it was made, each on a line of its own (when the
+/// build knows them): selectable, for whoever would rather copy a part.
 fn version(k: &Kit) -> El {
-    let mut line = format!("{} · {}", t::about_version(VERSION), reader_log::COMMIT);
-    if !reader_log::COMMIT_DATE.is_empty() {
-        line = format!("{line} · {}", reader_log::COMMIT_DATE);
-    }
-    text(line).font(k.ty.mono).color(k.c.text_faint).selectable(true).key("version")
+    let lines = [t::about_version(VERSION), reader_log::COMMIT.to_string(), reader_log::COMMIT_DATE.to_string()];
+    let line = |l: String| text(l).font(k.ty.mono).color(k.c.text_faint).selectable(true);
+    col().key("version").items_center().gap(2.0).children(lines.into_iter().filter(|l| !l.is_empty()).map(line))
 }
 
 /// "Built on hayro, vello, Rune and 521 other open-source crates.", opening Acknowledgements.
@@ -248,7 +249,7 @@ fn built_on(k: &Kit) -> El {
 }
 
 // The card's front and Settings' About page are made of the same three pieces, so they can't
-// drift apart: `head`, `sources` and `by`.
+// drift apart: `head`, `sources` and `foot`.
 
 /// The icon (`icon` points), the name and tagline, the version and Copy version.
 fn head(s: &App, k: &Kit, icon: f32) -> El {
@@ -267,9 +268,9 @@ fn sources(k: &Kit) -> El {
     col().items_center().children((!CRATES.is_empty()).then(|| built_on(k).mb(14.0))).child(links(k))
 }
 
-/// "by" and the maker's wordmark.
-fn by(k: &Kit) -> El {
-    row().h(64.0).gap(10.0).center_y().child(text(t::about_by()).font(k.ty.small).color(k.c.text_faint)).child(maker(104.0, k.c.text_strong))
+/// The maker's wordmark, on its own.
+fn foot(k: &Kit) -> El {
+    row().h(64.0).center_y().child(maker(104.0, k.c.text_strong))
 }
 
 fn front(s: &App, k: &Kit) -> El {
@@ -281,7 +282,7 @@ fn front(s: &App, k: &Kit) -> El {
         .child(el().grow(1.0))
         .child(sources(k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).mt(20.0))
-        .child(by(k))
+        .child(foot(k))
 }
 
 /// Settings' About page: the card's front, unboxed and centred in the page's column, as Rune's
@@ -295,7 +296,7 @@ pub(crate) fn page(s: &App, k: &Kit) -> El {
         .gap(36.0)
         .child(head(s, k, 112.0))
         .child(sources(k))
-        .child(col().items_center().child(el().w(SIZE.0 - 32.0).h(1.0).fill(k.c.border_muted)).child(by(k)))
+        .child(col().items_center().child(el().w(SIZE.0 - 32.0).h(1.0).fill(k.c.border_muted)).child(foot(k)))
 }
 
 /// The licence and the crates it's built with, all of them listed.

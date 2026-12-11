@@ -860,7 +860,6 @@ about-website = Сайт
 about-source = Исходный код
 about-licence = Лицензия
 about-acknowledgements = Благодарности
-about-by = от
 about-icon = Значок { $app }
 about-licence-text = { $app } — свободное ПО, распространяемое по лицензии MIT или Apache 2.0 на ваш выбор.
 about-crates = { $count ->

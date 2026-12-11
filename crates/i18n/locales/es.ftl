@@ -854,7 +854,6 @@ about-website = Sitio web
 about-source = Código fuente
 about-licence = Licencia
 about-acknowledgements = Agradecimientos
-about-by = por
 about-icon = Icono de { $app }
 about-licence-text = { $app } es software libre, bajo la licencia MIT o Apache 2.0, a tu elección.
 about-crates = { $count ->

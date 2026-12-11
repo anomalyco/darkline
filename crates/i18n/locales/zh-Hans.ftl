@@ -768,7 +768,6 @@ about-website = 网站
 about-source = 源代码
 about-licence = 许可证
 about-acknowledgements = 致谢
-about-by = 来自
 about-icon = { $app } 图标
 about-licence-text = { $app } 是自由软件，可任选 MIT 或 Apache 2.0 许可证。
 about-crates = { $count ->

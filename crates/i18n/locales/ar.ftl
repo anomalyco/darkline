@@ -911,7 +911,6 @@ about-website = الموقع الإلكتروني
 about-source = الشيفرة المصدرية
 about-licence = الترخيص
 about-acknowledgements = شكر وتقدير
-about-by = من
 about-icon = أيقونة { $app }
 about-licence-text = { $app } برنامج حر، مرخّص بموجب ترخيص MIT أو Apache 2.0، حسب اختيارك.
 about-crates = { $count ->

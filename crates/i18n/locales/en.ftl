@@ -1483,8 +1483,6 @@ about-website = Website
 about-source = Source
 about-licence = Licence
 about-acknowledgements = Acknowledgements
-# Before the maker's wordmark at the foot: "by Anomaly".
-about-by = by
 # The app's icon in About, to a screen reader; $app is the app's name.
 about-icon = { $app } icon
 # Acknowledgements: the app's own licence; $app is the app's name.

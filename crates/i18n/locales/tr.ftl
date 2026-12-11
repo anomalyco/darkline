@@ -815,7 +815,6 @@ about-website = Web Sitesi
 about-source = Kaynak Kodu
 about-licence = Lisans
 about-acknowledgements = Teşekkürler
-about-by = geliştiren
 about-icon = { $app } simgesi
 about-licence-text = { $app }, tercihinize göre MIT veya Apache 2.0 lisansı altında sunulan özgür bir yazılımdır.
 about-crates = { $count ->
