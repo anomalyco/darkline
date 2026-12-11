@@ -17,6 +17,8 @@ use std::sync::OnceLock;
 
 /// The sample both phone apps offer (scripts/mobile-sample.sh): 1.6 KB, so the browser carries it too.
 const SAMPLE: &[u8] = include_bytes!("../../sample/Sample.pdf");
+/// Its file name, wherever it's kept.
+const SAMPLE_NAME: &str = "Sample.pdf";
 /// The app icon's stroke alone, without its tile (`stroke`).
 const ICON_MONO: &str = include_str!("../assets/icon/icon-mono.svg");
 
@@ -429,15 +431,15 @@ pub fn open_sample(s: &mut App) {
     #[cfg(feature = "fs")]
     let path = {
         let dir = s.dirs.as_ref().map(|d| d.data().to_path_buf()).unwrap_or_else(std::env::temp_dir).join("sample");
-        let path = dir.join("Sample.pdf");
+        let path = dir.join(SAMPLE_NAME);
         if !path.exists() && let Err(e) = reader_core::private::dir(&dir).and_then(|_| reader_core::private::write(&path, SAMPLE)) {
             tracing::warn!("can't copy the sample to {}: {e}", path.display());
-            s.edit.error = Some(t::cant_open("Sample.pdf"));
+            s.edit.error = Some(t::cant_open(SAMPLE_NAME));
             return;
         }
         path
     };
     #[cfg(not(feature = "fs"))]
-    let path = crate::files::hold("Sample.pdf", SAMPLE.to_vec());
+    let path = crate::files::hold(SAMPLE_NAME, SAMPLE.to_vec());
     s.open_path(path);
 }
