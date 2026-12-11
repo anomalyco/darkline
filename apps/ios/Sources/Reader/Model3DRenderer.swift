@@ -212,8 +212,9 @@ final class Model3DRenderer {
                 current = command.pipeline
             }
             if Self.usesTexture(command.pipeline) {
-                let texture = command.texture.flatMap { texture(for: $0) } ?? whiteTexture
-                encoder.setFragmentTexture(texture, index: 0)
+                // Named apart from texture(for:): Xcode 26's compiler took the call for this constant.
+                let bound = command.texture.flatMap { self.texture(for: $0) } ?? whiteTexture
+                encoder.setFragmentTexture(bound, index: 0)
             }
             guard let indices = indexBuffer(command.source, gpu) else { continue }
             // The bounding-box modes index the unit cube's corners, not the model's vertices.

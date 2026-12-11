@@ -83,7 +83,35 @@ struct ReaderScreen: View {
         session.rename(to: name) { ok in if !ok { renameFailed = name } }
     }
 
+    // The screen is built in steps (the pages, their bar, what editing and sharing show over them),
+    // each its own expression: as one chain of some 30 modifiers it took the type checker 11 s on
+    // Xcode 27, and Xcode 26's gave up ("unable to type-check this expression in reasonable time").
     var body: some View {
+        sharing
+            .onChange(of: readingStyle) { _, s in s.save() }
+            // Another tab's document: what this screen had open over the last one goes.
+            .onChange(of: ObjectIdentifier(session)) {
+                (asking, renaming, pagesShown, readingPanelShown, contentsShown, exportShown, goToText) = (false, false, false, false, false, false, "")
+            }
+            // The iPad's screen goes on from tab to tab: only a nudge of the same document's counts.
+            .onChange(of: Nudge(session: ObjectIdentifier(session), nudge: session.readingSizeNudge)) { old, n in
+                guard old.session == n.session else { return }
+                readingStyle.step = min(max(readingStyle.step + n.nudge.by, ReadingStyle.steps.lowerBound), ReadingStyle.steps.upperBound)
+            }
+
+            // A reading theme other than Auto: the bars over the flow take its light or dark, so their
+            // words stay legible over its paper (Sepia under a dark system's white words otherwise); not
+            // with the iPad's sidebar, whose paper (the app's) is under the title.
+            .toolbarColorScheme(session.readingText && readingStyle.theme != .auto && !(regular && sidebarShown) ? (readingStyle.theme == .dark ? .dark : .light) : nil, for: .navigationBar)
+            .focusedSceneValue(\.reader, session)
+            // With the document, in one go: the menu bar is made once as the reader shows.
+            .focusedSceneValue(\.tabs, tabs)
+            // A tab's document lives as long as its tab.
+            .onDisappear { if tabs == nil { session.close() } }
+    }
+
+    /// The pages beside the iPad's sidebar, with the document's bars and pills over them.
+    private var pages: some View {
         // The pages keep their place in the tree whether or not the sidebar shows, so a change of
         // width re-lays them out instead of making them again.
         HStack(spacing: 0) {
@@ -189,228 +217,226 @@ struct ReaderScreen: View {
             }
         }
         .background(Color(Palette.canvas).ignoresSafeArea())
-        // The page number is read only by this small view, so a page change while scrolling
-        // re-evaluates it and not this whole screen.
-        .navigationTitle(session.title)
-        .navigationBarTitleDisplayMode(.inline)
-        // In dark mode the bar's glass tinted dark: over a white page its words keep their contrast
-        // (on hardware the glass lightens there); elsewhere the system's own.
-        .toolbarBackground(Color.black.opacity(Surface.barTint), for: .navigationBar)
-        .toolbarBackgroundVisibility(scheme == .dark ? .visible : .hidden, for: .navigationBar)
-        .toolbar(session.chromeHidden ? .hidden : .visible, for: .navigationBar)
-        .statusBarHidden(session.chromeHidden)
-        // Edited, Back closes the document by asking first: the system's Back (and its swipe, which
-        // goes with it) gives way to one that asks.
-        .navigationBarBackButtonHidden(asksOnBack)
-        .toolbar {
-            if asksOnBack {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(Strings.back, systemImage: "chevron.backward") { if let tabs { tabs.closeActive() } else { asking = true } }
-                        .accessibilityIdentifier("reader-back")
+    }
+
+    /// The pages under the top bar: the title, its buttons and the iPad's tools.
+    private var barred: some View {
+        pages
+            // The page number is read only by this small view, so a page change while scrolling
+            // re-evaluates it and not this whole screen.
+            .navigationTitle(session.title)
+            .navigationBarTitleDisplayMode(.inline)
+            // In dark mode the bar's glass tinted dark: over a white page its words keep their contrast
+            // (on hardware the glass lightens there); elsewhere the system's own.
+            .toolbarBackground(Color.black.opacity(Surface.barTint), for: .navigationBar)
+            .toolbarBackgroundVisibility(scheme == .dark ? .visible : .hidden, for: .navigationBar)
+            .toolbar(session.chromeHidden ? .hidden : .visible, for: .navigationBar)
+            .statusBarHidden(session.chromeHidden)
+            // Edited, Back closes the document by asking first: the system's Back (and its swipe, which
+            // goes with it) gives way to one that asks.
+            .navigationBarBackButtonHidden(asksOnBack)
+            .toolbar { barItems }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .modifier(ToolGroup(session: session, regular: regular, labels: labelsFit))
+    }
+
+    @ToolbarContentBuilder private var barItems: some ToolbarContent {
+        if asksOnBack {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(Strings.back, systemImage: "chevron.backward") { if let tabs { tabs.closeActive() } else { asking = true } }
+                    .accessibilityIdentifier("reader-back")
+            }
+        }
+        // The title, a menu: a tap or a long press offers Rename…. Drawn here (not the system's title
+        // menu, which keeps its width and pushed Search and ⋯ into the overflow on a 390-point
+        // phone): it's cut short as the plain title was.
+        if !ownTitle {
+            ToolbarItem(placement: .principal) { BarTitle(session: session) { renaming = true } }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        if regular {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(sidebarShown ? Strings.hideSidebar : Strings.showSidebar, systemImage: "sidebar.leading") {
+                    // Lands at once: animating it would lay the pages out on every frame.
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { sidebarShown.toggle() }
                 }
             }
-            // The title, a menu: a tap or a long press offers Rename…. Drawn here (not the system's title
-            // menu, which keeps its width and pushed Search and ⋯ into the overflow on a 390-point
-            // phone): it's cut short as the plain title was.
-            if !ownTitle {
-                ToolbarItem(placement: .principal) { BarTitle(session: session) { renaming = true } }
-                .sharedBackgroundVisibility(.hidden)
+        }
+        // Page ⇄ text in the phone's top bar (the iPad's is in ⋯ and its tool group).
+        if readingInBar {
+            ToolbarItem(placement: .topBarTrailing) { readingToggle }
+        }
+        // On the phone Share is in ⋯, so the title keeps its room beside Page ⇄ text.
+        if shareInBar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
+                    .accessibilityIdentifier("share")
+                    .popover(isPresented: Binding(get: { shareInBar && session.shareShown }, set: { session.shareShown = $0 })) {
+                        ShareFile(url: session.url, activities: session.shareActivities) { session.shareShown = false }
+                            .frame(minWidth: 340, idealWidth: 380, minHeight: 520)
+                    }
             }
-            if regular {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(sidebarShown ? Strings.hideSidebar : Strings.showSidebar, systemImage: "sidebar.leading") {
-                        // Lands at once: animating it would lay the pages out on every frame.
-                        var t = Transaction()
-                        t.disablesAnimations = true
-                        withTransaction(t) { sidebarShown.toggle() }
+        }
+        // Undo beside Search wherever the document can be edited: always there (it says so
+        // when there's nothing to undo), never greyed. Redo is in ⋯.
+        if session.editing != nil, !session.readingText {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(Strings.undo, systemImage: "arrow.uturn.backward") { session.undoOrSay() }
+                    .accessibilityIdentifier("undo")
+            }
+        }
+        // Aa while reading: size, font, theme. A popover from it on the iPad and a phone held
+        // sideways; on a phone held upright a sheet from the screen, as Share's: one from the bar's
+        // button there hid the bar's whole group of buttons while it was up (iOS 26 turns the
+        // button into what it presents). Sideways a sheet from the screen fills it, its height
+        // ignored, where the button's stays a card under the bar.
+        if session.readingText {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(Strings.textOptions, systemImage: "textformat") { readingPanelShown = true }
+                    .accessibilityLabel(Strings.textOptions)
+                    .accessibilityIdentifier("reading-options")
+                    .popover(isPresented: readingPanelOn(popover: true)) { readingPanel }
+            }
+        }
+        // With the iPad's strip, each tab's speaker mutes it instead.
+        if muteInBar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(
+                    session.media.muted ? Strings.mediaUnmute : Strings.mediaMute,
+                    systemImage: session.media.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+                ) { session.media.toggleMute() }
+                    .accessibilityIdentifier("media-global-mute")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(Strings.search, systemImage: "magnifyingglass") { session.searchShown = true }
+                .accessibilityIdentifier("search")
+        }
+        ToolbarItem(placement: .topBarTrailing) { moreMenu }
+    }
+
+    /// What editing asks and shows over the reader: text entry, choices, signing, stamps, saving,
+    /// renaming.
+    private var editing: some View {
+        barred
+            .sheet(item: $session.textEntry) { TextEntrySheet(entry: $0, session: session) }
+            .alert(Strings.textSavedSigned, isPresented: $session.keptText) {
+                Button(Strings.ok) {
+                    if leaving { dismiss() }
+                    tabs?.signedAlertRead()
+                }
+            } message: {
+                Text(Strings.textSavedSignedAbout)
+            }
+            .sheet(item: $session.choosing) { ChoiceSheet(entry: $0, session: session) }
+            .modifier(ScriptsLayer(scripts: session.scripts))
+            .modifier(FileFitLayer(session: session))
+            .sheet(item: $session.signing) { _ in SignSheet(session: session) }
+            .sheet(item: $session.stamping) { StampSheet(entry: $0, session: session) }
+            .sheet(isPresented: $session.stampsOpen) { StampsSheet(session: session) }
+            .alert(Strings.goToPage, isPresented: $session.goToShown) {
+                TextField(Strings.pageNumber(session.document.pageCount), text: $goToText)
+                    .keyboardType(.numberPad)
+                Button(Strings.go) { goToTyped() }
+                Button(Strings.cancel, role: .cancel) { goToText = "" }
+            }
+            .alert(Strings.saveFailed(session.name), isPresented: Binding(get: { session.saveFailure != nil }, set: { if !$0 { session.saveFailure = nil } }), presenting: session.saveFailure) { f in
+                Button(Strings.saveCopy) { session.saveCopy() }
+                if !f.readOnly { Button(Strings.tryAgain) { session.saveNow() } }
+                Button(Strings.cancel, role: .cancel) {}
+            } message: { f in
+                Text(f.readOnly ? Strings.saveReadOnly : Strings.saveFailedAbout)
+            }
+            // Save leaves once it's saved (a failure's alert shows, and the reader stays); Don't Save
+            // drops the edits as it closes.
+            .alert(Strings.saveChanges(session.title), isPresented: $asking) {
+                Button(Strings.save) {
+                    session.saveNow { ok in
+                        guard ok else { return }
+                        if session.keptText { leaving = true } else { dismiss() }
                     }
                 }
+                .accessibilityIdentifier("close-save")
+                Button(Strings.dontSave, role: .destructive) {
+                    session.discarding = true
+                    dismiss()
+                }
+                .accessibilityIdentifier("close-dont-save")
+                Button(Strings.cancel, role: .cancel) {}
+                    .accessibilityIdentifier("close-cancel")
+            } message: {
+                Text(Strings.saveChangesAbout)
             }
-            // Page ⇄ text in the phone's top bar (the iPad's is in ⋯ and its tool group).
-            if readingInBar {
-                ToolbarItem(placement: .topBarTrailing) { readingToggle }
-            }
-            // On the phone Share is in ⋯, so the title keeps its room beside Page ⇄ text.
-            if shareInBar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
-                        .accessibilityIdentifier("share")
-                        .popover(isPresented: Binding(get: { shareInBar && session.shareShown }, set: { session.shareShown = $0 })) {
-                            ShareFile(url: session.url, activities: session.shareActivities) { session.shareShown = false }
-                                .frame(minWidth: 340, idealWidth: 380, minHeight: 520)
-                        }
+            .sheet(isPresented: $renaming, onDismiss: renameChosen) {
+                NameSheet(title: Strings.renameTitle, action: Strings.renameTitle, ext: session.url.pathExtension, name: session.name, taken: { FileName.taken(session.url, $0) }) { name, _ in
+                    newName = name
                 }
             }
-            // Undo beside Search wherever the document can be edited: always there (it says so
-            // when there's nothing to undo), never greyed. Redo is in ⋯.
-            if session.editing != nil, !session.readingText {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(Strings.undo, systemImage: "arrow.uturn.backward") { session.undoOrSay() }
-                        .accessibilityIdentifier("undo")
-                }
+            .alert(Strings.cantRename, isPresented: Binding(get: { renameFailed != nil }, set: { if !$0 { renameFailed = nil } }), presenting: renameFailed) { name in
+                Button(Strings.saveCopy) { session.saveCopy(as: name) }
+                Button(Strings.cancel, role: .cancel) {}
+            } message: { _ in
+                Text(Strings.cantRenameAbout)
             }
-            // Aa while reading: size, font, theme. A popover from it on the iPad and a phone held
-            // sideways; on a phone held upright a sheet from the screen, as Share's: one from the bar's
-            // button there hid the bar's whole group of buttons while it was up (iOS 26 turns the
-            // button into what it presents). Sideways a sheet from the screen fills it, its height
-            // ignored, where the button's stays a card under the bar.
-            if session.readingText {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(Strings.textOptions, systemImage: "textformat") { readingPanelShown = true }
-                        .accessibilityLabel(Strings.textOptions)
-                        .accessibilityIdentifier("reading-options")
-                        .popover(isPresented: readingPanelOn(popover: true)) { readingPanel }
-                }
+            .fileMover(isPresented: Binding(get: { session.copyToPlace != nil }, set: { if !$0 { session.copyToPlace = nil } }), file: session.copyToPlace) { result in
+                if case let .success(placed) = result { session.onReopen?(placed) }
             }
-            // With the iPad's strip, each tab's speaker mutes it instead.
-            if muteInBar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(
-                        session.media.muted ? Strings.mediaUnmute : Strings.mediaMute,
-                        systemImage: session.media.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
-                    ) { session.media.toggleMute() }
-                        .accessibilityIdentifier("media-global-mute")
-                }
+            .onChange(of: phase) { _, p in
+                if p != .active { session.media.backgrounded() }
+                if p == .background { session.backgrounded() }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(Strings.search, systemImage: "magnifyingglass") { session.searchShown = true }
-                    .accessibilityIdentifier("search")
-            }
-            ToolbarItem(placement: .topBarTrailing) { moreMenu }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .modifier(ToolGroup(session: session, regular: regular, labels: labelsFit))
-        .sheet(item: $session.textEntry) { TextEntrySheet(entry: $0, session: session) }
-        .alert(Strings.textSavedSigned, isPresented: $session.keptText) {
-            Button(Strings.ok) {
-                if leaving { dismiss() }
-                tabs?.signedAlertRead()
-            }
-        } message: {
-            Text(Strings.textSavedSignedAbout)
-        }
-        .sheet(item: $session.choosing) { ChoiceSheet(entry: $0, session: session) }
-        .modifier(ScriptsLayer(scripts: session.scripts))
-        .modifier(FileFitLayer(session: session))
-        .sheet(item: $session.signing) { _ in SignSheet(session: session) }
-        .sheet(item: $session.stamping) { StampSheet(entry: $0, session: session) }
-        .sheet(isPresented: $session.stampsOpen) { StampsSheet(session: session) }
-        .alert(Strings.goToPage, isPresented: $session.goToShown) {
-            TextField(Strings.pageNumber(session.document.pageCount), text: $goToText)
-                .keyboardType(.numberPad)
-            Button(Strings.go) { goToTyped() }
-            Button(Strings.cancel, role: .cancel) { goToText = "" }
-        }
-        .alert(Strings.saveFailed(session.name), isPresented: Binding(get: { session.saveFailure != nil }, set: { if !$0 { session.saveFailure = nil } }), presenting: session.saveFailure) { f in
-            Button(Strings.saveCopy) { session.saveCopy() }
-            if !f.readOnly { Button(Strings.tryAgain) { session.saveNow() } }
-            Button(Strings.cancel, role: .cancel) {}
-        } message: { f in
-            Text(f.readOnly ? Strings.saveReadOnly : Strings.saveFailedAbout)
-        }
-        // Save leaves once it's saved (a failure's alert shows, and the reader stays); Don't Save
-        // drops the edits as it closes.
-        .alert(Strings.saveChanges(session.title), isPresented: $asking) {
-            Button(Strings.save) {
-                session.saveNow { ok in
-                    guard ok else { return }
-                    if session.keptText { leaving = true } else { dismiss() }
-                }
-            }
-            .accessibilityIdentifier("close-save")
-            Button(Strings.dontSave, role: .destructive) {
-                session.discarding = true
-                dismiss()
-            }
-            .accessibilityIdentifier("close-dont-save")
-            Button(Strings.cancel, role: .cancel) {}
-                .accessibilityIdentifier("close-cancel")
-        } message: {
-            Text(Strings.saveChangesAbout)
-        }
-        .sheet(isPresented: $renaming, onDismiss: renameChosen) {
-            NameSheet(title: Strings.renameTitle, action: Strings.renameTitle, ext: session.url.pathExtension, name: session.name, taken: { FileName.taken(session.url, $0) }) { name, _ in
-                newName = name
-            }
-        }
-        .alert(Strings.cantRename, isPresented: Binding(get: { renameFailed != nil }, set: { if !$0 { renameFailed = nil } }), presenting: renameFailed) { name in
-            Button(Strings.saveCopy) { session.saveCopy(as: name) }
-            Button(Strings.cancel, role: .cancel) {}
-        } message: { _ in
-            Text(Strings.cantRenameAbout)
-        }
-        .fileMover(isPresented: Binding(get: { session.copyToPlace != nil }, set: { if !$0 { session.copyToPlace = nil } }), file: session.copyToPlace) { result in
-            if case let .success(placed) = result { session.onReopen?(placed) }
-        }
-        .onChange(of: phase) { _, p in
-            if p != .active { session.media.backgrounded() }
-            if p == .background { session.backgrounded() }
-        }
-        .sheet(isPresented: $session.resultsShown) { ResultsSheet(session: session) }
-        .sheet(isPresented: $pagesShown) { PagesSheet(session: session) }
-        // Share's export: its progress over the reader (the Export sheet's is in its button).
-        .overlay { if let job = session.exporting, !job.toFiles { ExportProgress(job: job) { session.cancelExport() } } }
-        .sheet(isPresented: $exportShown) { ExportSheet(session: session) }
-        .sheet(item: $session.reducing) { ReduceSheet(model: $0, folder: session.revealable ? session.url.deletingLastPathComponent() : nil) }
-        // Share on the phone (the iPad's is a popover by its button).
-        .sheet(isPresented: Binding(get: { !shareInBar && session.shareShown }, set: { session.shareShown = $0 })) {
-            ShareFile(url: session.url, activities: session.shareActivities) { session.shareShown = false }
-                .presentationDetents([.medium, .large])
-                .ignoresSafeArea()
-        }
-        .onChange(of: session.shareShown) { _, shown in if !shown { session.shareClosed() } }
-        .sheet(isPresented: $session.sharePagesShown) { PagesSheet(session: session) }
-        .sheet(item: $session.exported, onDismiss: { session.exportShared() }) { f in
-            ShareFile(url: f.url) { session.exportShared() }
-                .presentationDetents([.medium, .large])
-                .ignoresSafeArea()
-        }
-        // Share's Excel with no tables: a choice, Word instead (a failure is the error pill's).
-        .alert(session.exportProblem?.message ?? "", isPresented: Binding(get: { session.exportProblem != nil }, set: { if !$0 { session.exportProblem = nil } }), presenting: session.exportProblem) { _ in
-            Button(Strings.exportToWord) { session.export(.word, toFiles: false) }
-            Button(Strings.cancel, role: .cancel) {}
-        }
-        .sheet(isPresented: $contentsShown) { ContentsSheet(session: session) }
-        .sheet(isPresented: readingPanelOn(popover: false)) { readingPanel }
-        // A page's media on the web: asked before the browser opens it (never fetched here).
-        .alert(Strings.mediaExternalTitle, isPresented: Binding(get: { session.media.remote != nil }, set: { if !$0 { session.media.remote = nil } }), presenting: session.media.remote) { _ in
-            Button(Strings.mediaExternalOpen) { session.media.openRemote() }
-            Button(Strings.cancel, role: .cancel) {}
-        } message: { r in
-            Text(Strings.mediaExternalBody(r.host))
-        }
-        // Save media…: its file, for the share sheet; gone with it.
-        .sheet(item: Binding(get: { session.media.shared }, set: { session.media.shared = $0 }), onDismiss: { session.media.sharedDone() }) { f in
-            ShareFile(url: f.url) { session.media.shared = nil }
-                .presentationDetents([.medium, .large])
-                .ignoresSafeArea()
-        }
-        .photosPicker(isPresented: $session.imagePicking, selection: $photo, matching: .images)
-        .onChange(of: photo) { _, item in
-            guard let item else { return }
-            photo = nil
-            Task { if let data = try? await item.loadTransferable(type: Data.self) { session.addImage(data) } }
-        }
-        .onChange(of: readingStyle) { _, s in s.save() }
-        // Another tab's document: what this screen had open over the last one goes.
-        .onChange(of: ObjectIdentifier(session)) {
-            (asking, renaming, pagesShown, readingPanelShown, contentsShown, exportShown, goToText) = (false, false, false, false, false, false, "")
-        }
-        // The iPad's screen goes on from tab to tab: only a nudge of the same document's counts.
-        .onChange(of: Nudge(session: ObjectIdentifier(session), nudge: session.readingSizeNudge)) { old, n in
-            guard old.session == n.session else { return }
-            readingStyle.step = min(max(readingStyle.step + n.nudge.by, ReadingStyle.steps.lowerBound), ReadingStyle.steps.upperBound)
-        }
+    }
 
-        // A reading theme other than Auto: the bars over the flow take its light or dark, so their
-        // words stay legible over its paper (Sepia under a dark system's white words otherwise); not
-        // with the iPad's sidebar, whose paper (the app's) is under the title.
-        .toolbarColorScheme(session.readingText && readingStyle.theme != .auto && !(regular && sidebarShown) ? (readingStyle.theme == .dark ? .dark : .light) : nil, for: .navigationBar)
-        .focusedSceneValue(\.reader, session)
-        // With the document, in one go: the menu bar is made once as the reader shows.
-        .focusedSceneValue(\.tabs, tabs)
-        // A tab's document lives as long as its tab.
-        .onDisappear { if tabs == nil { session.close() } }
+    /// Results, pages, export, share and media over the reader.
+    private var sharing: some View {
+        editing
+            .sheet(isPresented: $session.resultsShown) { ResultsSheet(session: session) }
+            .sheet(isPresented: $pagesShown) { PagesSheet(session: session) }
+            // Share's export: its progress over the reader (the Export sheet's is in its button).
+            .overlay { if let job = session.exporting, !job.toFiles { ExportProgress(job: job) { session.cancelExport() } } }
+            .sheet(isPresented: $exportShown) { ExportSheet(session: session) }
+            .sheet(item: $session.reducing) { ReduceSheet(model: $0, folder: session.revealable ? session.url.deletingLastPathComponent() : nil) }
+            // Share on the phone (the iPad's is a popover by its button).
+            .sheet(isPresented: Binding(get: { !shareInBar && session.shareShown }, set: { session.shareShown = $0 })) {
+                ShareFile(url: session.url, activities: session.shareActivities) { session.shareShown = false }
+                    .presentationDetents([.medium, .large])
+                    .ignoresSafeArea()
+            }
+            .onChange(of: session.shareShown) { _, shown in if !shown { session.shareClosed() } }
+            .sheet(isPresented: $session.sharePagesShown) { PagesSheet(session: session) }
+            .sheet(item: $session.exported, onDismiss: { session.exportShared() }) { f in
+                ShareFile(url: f.url) { session.exportShared() }
+                    .presentationDetents([.medium, .large])
+                    .ignoresSafeArea()
+            }
+            // Share's Excel with no tables: a choice, Word instead (a failure is the error pill's).
+            .alert(session.exportProblem?.message ?? "", isPresented: Binding(get: { session.exportProblem != nil }, set: { if !$0 { session.exportProblem = nil } }), presenting: session.exportProblem) { _ in
+                Button(Strings.exportToWord) { session.export(.word, toFiles: false) }
+                Button(Strings.cancel, role: .cancel) {}
+            }
+            .sheet(isPresented: $contentsShown) { ContentsSheet(session: session) }
+            .sheet(isPresented: readingPanelOn(popover: false)) { readingPanel }
+            // A page's media on the web: asked before the browser opens it (never fetched here).
+            .alert(Strings.mediaExternalTitle, isPresented: Binding(get: { session.media.remote != nil }, set: { if !$0 { session.media.remote = nil } }), presenting: session.media.remote) { _ in
+                Button(Strings.mediaExternalOpen) { session.media.openRemote() }
+                Button(Strings.cancel, role: .cancel) {}
+            } message: { r in
+                Text(Strings.mediaExternalBody(r.host))
+            }
+            // Save media…: its file, for the share sheet; gone with it.
+            .sheet(item: Binding(get: { session.media.shared }, set: { session.media.shared = $0 }), onDismiss: { session.media.sharedDone() }) { f in
+                ShareFile(url: f.url) { session.media.shared = nil }
+                    .presentationDetents([.medium, .large])
+                    .ignoresSafeArea()
+            }
+            .photosPicker(isPresented: $session.imagePicking, selection: $photo, matching: .images)
+            .onChange(of: photo) { _, item in
+                guard let item else { return }
+                photo = nil
+                Task { if let data = try? await item.loadTransferable(type: Data.self) { session.addImage(data) } }
+            }
     }
 
     private struct Nudge: Equatable {
