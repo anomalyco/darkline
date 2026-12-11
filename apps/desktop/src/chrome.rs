@@ -50,7 +50,7 @@ pub fn kit(dark: bool) -> &'static Kit {
         // A checked box in the primary button's colours, not the kit's neutral grey, which read
         // as disabled.
         let c = &k.c;
-        k.metrics.checkbox = Some(rune_kit::CheckboxColors { fill: c.bg_icon_button_contrast, border: c.bg_icon_button_contrast, mark: c.submit_fg });
+        k.metrics.checkbox = Some(rune_kit::CheckboxColors { fill: c.bg_icon_button_contrast, border: c.bg_icon_button_contrast, mark: c.submit_fg, ..rune_kit::CheckboxColors::kit(&k) });
         k
     })
 }

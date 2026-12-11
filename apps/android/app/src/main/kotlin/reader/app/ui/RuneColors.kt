@@ -1,4 +1,4 @@
-// Made by scripts/mobile-theme.sh from Rune's theme (rune-theme-opencode b4a466c): edit the script, not this.
+// Made by scripts/mobile-theme.sh from Rune's theme (rune-theme-opencode 32e23e6): edit the script, not this.
 package reader.app.ui
 
 import androidx.compose.ui.graphics.Color

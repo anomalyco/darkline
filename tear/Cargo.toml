@@ -50,8 +50,8 @@ hayro-cmap = { path = "../vendor/hayro-cmap" }
 hayro-jpeg2000 = { path = "../vendor/hayro-jpeg2000" }
 hayro-jbig2 = { path = "../vendor/hayro-jbig2" }
 zune-jpeg = { path = "../vendor/zune-jpeg" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "b4a466ce01e7d767919645dd16b447cf9ab9bc0c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
