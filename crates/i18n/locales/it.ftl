@@ -82,8 +82,23 @@ outline-empty = Nessun segnalibro. Aggiungine uno per la pagina visualizzata ({ 
 collapse = Comprimi
 expand = Espandi
 outline-row-matches = Corrisponde
-empty-hint = { $keys }, oppure trascina i file qui
 recent = Recenti
+start-drop-hint = Trascina i file qui oppure premi { $keys }
+start-scan = Scansiona…
+start-new-blank = Documento vuoto
+start-try-sample = Prova l’esempio
+start-drop-pdfs = Trascina qui i PDF
+start-open-another = Apri un altro
+start-or-press = oppure premi { $keys }
+start-more-recent = { $count ->
+    [one] { $count } altro in Apri recenti
+   *[other] Altri { $count } in Apri recenti
+}
+start-recent-detail = { $folder } · { $pages } pp.
+start-recent-pages = { $count ->
+    [one] { $count } pagina
+   *[other] { $count } pagine
+}
 cant-open = Impossibile aprire { $name }
 open-missing = Il file non c’è più. Potrebbe essere stato spostato, rinominato o eliminato.
 open-denied = Non hai l’autorizzazione per leggere questo file.

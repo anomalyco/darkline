@@ -1108,7 +1108,7 @@ fn header(s: &App, k: &Kit, side: usize, alone: bool) -> El {
     e.child(if sp.hover == Some(side) { close } else { close.opacity(0.0) })
 }
 
-/// The new pane's chooser: the other open tabs and This Document over the empty window's own
+/// The new pane's chooser: the other open tabs and This Document over the start screen's own
 /// Open… and recent files.
 fn chooser(s: &App, k: &Kit) -> El {
     let c = &k.c;
@@ -1129,10 +1129,11 @@ fn chooser(s: &App, k: &Kit) -> El {
         .key("choices")
         .role("list")
         .label(t::open_in_split_view())
-        .w(360.0)
+        .w_full()
+        .max_w(360.0)
         .child(text(t::open_in_split_view()).font(k.ty.small_medium).color(c.text_faint).px(8.0).pb(4.0))
         .children(rows);
-    el().key("chooser").w_full().grow(1.0).min_h(0.0).fill(c.bg_base).clip_soft(0.0).child(crate::chrome::empty_with(s, k, Some(list)))
+    el().key("chooser").w_full().grow(1.0).min_h(0.0).fill(c.bg_base).clip_soft(0.0).child(crate::start::view(s, k, Some(list)))
 }
 
 /// The panes as the session keeps them.

@@ -64,8 +64,23 @@ outline-empty = कोई बुकमार्क नहीं। दिख र
 collapse = संकुचित करें
 expand = विस्तार करें
 outline-row-matches = मिलान है
-empty-hint = { $keys }, या फ़ाइलें यहाँ छोड़ें
 recent = हाल ही के
+start-drop-hint = फ़ाइलें यहाँ छोड़ें, या { $keys } दबाएँ
+start-scan = स्कैन करें…
+start-new-blank = खाली दस्तावेज़
+start-try-sample = नमूना आज़माएँ
+start-drop-pdfs = PDF यहाँ छोड़ें
+start-open-another = दूसरी फ़ाइल खोलें
+start-or-press = या { $keys } दबाएँ
+start-more-recent = { $count ->
+    [one] { $count } और, हाल की फ़ाइल खोलें में
+   *[other] { $count } और, हाल की फ़ाइल खोलें में
+}
+start-recent-detail = { $folder } · { $pages } पृ.
+start-recent-pages = { $count ->
+    [one] { $count } पृष्ठ
+   *[other] { $count } पृष्ठ
+}
 cant-open = { $name } खोला नहीं जा सका।
 open-missing = फ़ाइल अब वहाँ नहीं है। हो सकता है उसे हटाया, उसका नाम बदला या मिटाया गया हो।
 open-denied = आपको यह फ़ाइल पढ़ने की अनुमति नहीं है।

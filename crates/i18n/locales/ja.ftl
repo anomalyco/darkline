@@ -64,8 +64,21 @@ outline-empty = ブックマークはありません。表示中のページに�
 collapse = 折りたたむ
 expand = 展開
 outline-row-matches = 一致
-empty-hint = ファイルをここにドロップするか、{ $keys }を押します
 recent = 最近使った項目
+start-drop-hint = ファイルをここにドロップするか、{ $keys }を押します
+start-scan = スキャン…
+start-new-blank = 白紙で新規作成
+start-try-sample = サンプルを試す
+start-drop-pdfs = PDFをここにドロップ
+start-open-another = ほかのファイルを開く
+start-or-press = または{ $keys }を押します
+start-more-recent = { $count ->
+   *[other] ほか{ $count }件は「最近使った項目を開く」から
+}
+start-recent-detail = { $folder } · { $pages }ページ
+start-recent-pages = { $count ->
+   *[other] { $count }ページ
+}
 cant-open = { $name }を開けません
 open-missing = ファイルが見つかりません。移動、名前の変更、または削除された可能性があります。
 open-denied = このファイルを読み取る権限がありません。

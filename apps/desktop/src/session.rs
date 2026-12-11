@@ -70,6 +70,10 @@ pub struct Session {
     /// Files closed most recently, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<PathBuf>,
+    /// What the start screen shows of them (recents.rs), by path: a list beside `recent` rather
+    /// than in it, so a build from before it still reads the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_meta: Vec<RecentMeta>,
     /// Outline entries the reader folded or unfolded, per document, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folds: Vec<Folds>,
@@ -84,6 +88,16 @@ pub struct Session {
     /// The Settings page last open (its id), opened first next time.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub settings_page: String,
+}
+
+/// A recent file's page count and its thumbnail's name (recents.rs), as it was when it closed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RecentMeta {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
 }
 
 /// A document's outline entries whose open state the reader changed from the file's (rows in

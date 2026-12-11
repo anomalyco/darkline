@@ -64,8 +64,27 @@ outline-empty = Закладок нет. Добавьте закладку дл�
 collapse = Свернуть
 expand = Развернуть
 outline-row-matches = Совпадение
-empty-hint = { $keys } или перетащите файлы сюда
 recent = Недавние
+start-drop-hint = Перетащите файлы сюда или нажмите { $keys }
+start-scan = Сканировать…
+start-new-blank = Пустой документ
+start-try-sample = Попробовать пример
+start-drop-pdfs = Перетащите PDF сюда
+start-open-another = Открыть другой
+start-or-press = или нажмите { $keys }
+start-more-recent = { $count ->
+    [one] Ещё { $count } — в «Открыть недавние»
+    [few] Ещё { $count } — в «Открыть недавние»
+    [many] Ещё { $count } — в «Открыть недавние»
+   *[other] Ещё { $count } — в «Открыть недавние»
+}
+start-recent-detail = { $folder } · { $pages } стр.
+start-recent-pages = { $count ->
+    [one] { $count } страница
+    [few] { $count } страницы
+    [many] { $count } страниц
+   *[other] { $count } страницы
+}
 cant-open = Не удалось открыть { $name }
 open-missing = Файла больше нет. Возможно, его переместили, переименовали или удалили.
 open-denied = У вас нет прав на чтение этого файла.

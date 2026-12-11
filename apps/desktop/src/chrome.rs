@@ -133,7 +133,7 @@ const FRAME_RADIUS: f32 = 10.0;
 /// Tabular figures, so a page number or a zoom that changes keeps its width.
 pub const TNUM: &str = "'tnum' 1";
 /// The empty state's title (Deadbolt's card title).
-const TITLE: TextStyle = TextStyle::new(17.0, 500.0).lh(22.0);
+pub const TITLE: TextStyle = TextStyle::new(17.0, 500.0).lh(22.0);
 
 /// The theme has a chevron down (an up one turned) but none up.
 static CHEVRON_UP: Icon = Icon { name: "chevron-up", view: 16.0, body: r#"<path d="M4.5 9.5L8 6.5L11.5 9.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"# };
@@ -1520,51 +1520,6 @@ pub fn body(s: &App, k: &Kit, dark: bool, content: El) -> El {
     let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes);
     // Under Settings: Tab doesn't walk into the toolbar and pages it covers.
     if s.settings.open { body.inert() } else { body }
-}
-
-/// No document: what to do, the files closed last, and the drop target (the whole window).
-pub fn empty(s: &App, k: &Kit) -> El {
-    empty_with(s, k, None)
-}
-
-/// `empty` with `top` over it (a split's chooser: the open tabs and This Document).
-pub fn empty_with(s: &App, k: &Kit, top: Option<El>) -> El {
-    let c = &k.c;
-    let gap = top.is_some().then(|| el().h(28.0));
-    let mut e = col()
-        .key("empty")
-        // The interface's direction (it sits in the pages' viewport, which keeps left to right).
-        .dir(crate::i18n::direction())
-        .w_full()
-        .h_full()
-        .center()
-        .gap(6.0)
-        .children(top)
-        .children(gap)
-        .child(icon(&ic::FILE_DOCUMENT, 32.0).color(c.icon_faint))
-        .child(el().h(6.0))
-        .child(text(t::open_a_pdf()).font(TITLE).color(c.text_base))
-        .child(text(t::empty_hint(crate::keymap::label("open"))).font(k.ty.ui).color(c.text_muted))
-        .child(el().h(10.0))
-        .child(Button::new(t::open()).control_size(ControlSize::Large).on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx)).build(k).key("open"));
-    if !s.recent.is_empty() {
-        let rows = s.recent.iter().enumerate().map(|(i, path)| {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let dir = path.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-            let open = path.clone();
-            SidebarRow::new(name).icon(&ic::FILE_DOCUMENT).detail(dir).on_select(move |s: &mut App, _tx: &mut Tx| s.open_path(open.clone())).build(k).key(format!("recent-{i}"))
-        });
-        e = e.child(el().h(28.0)).child(
-            col()
-                .key("recent")
-                .role("list")
-                .label(t::recent())
-                .w(360.0)
-                .child(text(t::recent()).font(k.ty.small_medium).color(c.text_faint).px(8.0).pb(4.0))
-                .children(rows),
-        );
-    }
-    e
 }
 
 /// Why a document couldn't be opened, as a person reads it: worked out once, when it failed

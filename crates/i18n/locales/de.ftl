@@ -82,8 +82,23 @@ outline-empty = Keine Lesezeichen. Für die angezeigte Seite eines hinzufügen (
 collapse = Einklappen
 expand = Ausklappen
 outline-row-matches = Treffer
-empty-hint = { $keys } oder Dateien hier ablegen
 recent = Zuletzt verwendet
+start-drop-hint = Dateien hier ablegen oder { $keys } drücken
+start-scan = Scannen …
+start-new-blank = Leeres Dokument
+start-try-sample = Beispiel ausprobieren
+start-drop-pdfs = PDFs hier ablegen
+start-open-another = Weitere öffnen
+start-or-press = oder { $keys } drücken
+start-more-recent = { $count ->
+    [one] { $count } weitere unter „Zuletzt geöffnet“
+   *[other] { $count } weitere unter „Zuletzt geöffnet“
+}
+start-recent-detail = { $folder } · { $pages } S.
+start-recent-pages = { $count ->
+    [one] { $count } Seite
+   *[other] { $count } Seiten
+}
 cant-open = { $name } kann nicht geöffnet werden
 open-missing = Die Datei ist nicht mehr da. Sie wurde vielleicht verschoben, umbenannt oder gelöscht.
 open-denied = Du hast keine Berechtigung, diese Datei zu lesen.

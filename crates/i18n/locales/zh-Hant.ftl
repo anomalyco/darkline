@@ -64,8 +64,21 @@ outline-empty = 沒有書籤。為目前頁面加入書籤（{ $keys }），或�
 collapse = 收合
 expand = 展開
 outline-row-matches = 符合
-empty-hint = 按 { $keys }，或將檔案拖放到這裡
 recent = 最近使用
+start-drop-hint = 將檔案拖放到這裡，或按 { $keys }
+start-scan = 掃描…
+start-new-blank = 新增空白文件
+start-try-sample = 試用範例
+start-drop-pdfs = 將 PDF 拖放到這裡
+start-open-another = 打開其他檔案
+start-or-press = 或按 { $keys }
+start-more-recent = { $count ->
+   *[other] 另有 { $count } 個在「打開最近使用」中
+}
+start-recent-detail = { $folder } · { $pages } 頁
+start-recent-pages = { $count ->
+   *[other] { $count } 頁
+}
 cant-open = 無法打開 { $name }
 open-missing = 檔案已不在原處，可能已被移動、重新命名或刪除。
 open-denied = 你沒有讀取此檔案的權限。

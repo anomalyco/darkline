@@ -86,6 +86,10 @@ pub struct App {
     pub reveal_tab: bool,
     /// Files closed most recently, newest first: the empty window offers them.
     pub recent: Vec<PathBuf>,
+    /// Their page counts and first pages, as the start screen shows them.
+    pub recents: crate::recents::Recents,
+    /// The start screen's own state.
+    pub start: crate::start::Start,
     /// The toolbar's own list of tool ids (`tools.rs`; unset: the default), and its tools without
     /// their words.
     pub tool_ids: Option<Vec<String>>,
@@ -358,6 +362,8 @@ pub fn init_with(headless: bool) -> App {
         gotor_notice: None,
         gpu: crate::gpu::Scenes::new(std::env::var_os(brand::env_var("TRACE")).is_some()),
         recent: Vec::new(),
+        recents: Default::default(),
+        start: Default::default(),
         tool_ids: None,
         hide_labels: false,
         folds: Vec::new(),
@@ -391,6 +397,7 @@ pub fn init_with(headless: bool) -> App {
     if let Some(b) = boot {
         app.sidebar = b.sidebar;
         app.recent = b.recent.clone();
+        crate::recents::restore(&mut app, &b.recent_meta);
         app.folds = b.folds.clone();
         app.reading_docs = b.reading.clone();
         app.viewport = crate::boot::viewport_guess(b.sidebar);
@@ -433,6 +440,7 @@ pub fn init_with(headless: bool) -> App {
     if let Some(sess) = restored {
         app.sidebar = sess.sidebar;
         app.recent = sess.recent.clone();
+        crate::recents::restore(&mut app, &sess.recent_meta);
         app.folds = sess.folds.clone();
         app.reading_docs = sess.reading.clone();
         for t in &sess.tabs {
@@ -607,6 +615,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::scan::poll(s, tx);
     // Files the browser read for an open (files/memory.rs; nothing with paths on disk).
     changed |= crate::files::poll(s, tx);
+    changed |= crate::recents::poll(s);
     changed |= crate::default_app::news();
     changed |= crate::updater::view::poll(s, tx);
     changed |= crate::agents::poll(s, tx);
@@ -1029,6 +1038,7 @@ impl App {
             self.recent.retain(|p| *p != tab.path);
             self.recent.insert(0, tab.path.clone());
             self.recent.truncate(RECENT);
+            crate::recents::closed(self, &tab);
         }
         if let Some(doc) = &tab.doc {
             // Its clips stop and their players go now, before the document does.
@@ -1139,6 +1149,7 @@ impl App {
             active,
             sidebar: self.sidebar,
             recent: self.recent.clone(),
+            recent_meta: crate::recents::saved(self),
             folds: self.folds.clone(),
             reading: self.reading_docs.clone(),
             tabs: kept()

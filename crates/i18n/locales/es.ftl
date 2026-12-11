@@ -82,8 +82,23 @@ outline-empty = No hay marcadores. Añade uno para la página visible ({ $keys }
 collapse = Contraer
 expand = Expandir
 outline-row-matches = Coincide
-empty-hint = Pulsa { $keys } o suelta archivos aquí
 recent = Recientes
+start-drop-hint = Suelta archivos aquí o pulsa { $keys }
+start-scan = Escanear…
+start-new-blank = Documento en blanco
+start-try-sample = Probar el ejemplo
+start-drop-pdfs = Suelta PDF aquí
+start-open-another = Abrir otro
+start-or-press = o pulsa { $keys }
+start-more-recent = { $count ->
+    [one] { $count } más en Abrir recientes
+   *[other] { $count } más en Abrir recientes
+}
+start-recent-detail = { $folder } · { $pages } págs.
+start-recent-pages = { $count ->
+    [one] { $count } página
+   *[other] { $count } páginas
+}
 cant-open = No se puede abrir { $name }
 open-missing = El archivo ya no está. Puede que se haya movido, renombrado o eliminado.
 open-denied = No tienes permiso para leer este archivo.

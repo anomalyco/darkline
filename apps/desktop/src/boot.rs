@@ -32,6 +32,7 @@ pub struct Boot {
     pub active: usize,
     pub sidebar: bool,
     pub recent: Vec<PathBuf>,
+    pub recent_meta: Vec<crate::session::RecentMeta>,
     pub folds: Vec<crate::session::Folds>,
     pub reading: Vec<PathBuf>,
     /// The split the session left, and whether the next split of two documents starts synced.
@@ -142,8 +143,8 @@ pub fn start(session_on: bool) {
     }
     let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
     let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
-    let (recent, folds, reading) = sess.map(|s| (s.recent, s.folds, s.reading)).unwrap_or_default();
-    let _ = BOOT.set(Boot { renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, recent, folds, reading, split, sync_two, settings_page });
+    let (recent, recent_meta, folds, reading) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading)).unwrap_or_default();
+    let _ = BOOT.set(Boot { renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, recent, recent_meta, folds, reading, split, sync_two, settings_page });
 }
 
 /// Open a document on a worker: send it as soon as it parses (queuing its first view's renders

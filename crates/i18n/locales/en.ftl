@@ -148,10 +148,34 @@ collapse = Collapse
 expand = Expand
 # A filtered outline entry that matches (screen reader).
 outline-row-matches = Matches
-# Under "Open a PDF" in the empty window; $keys is the shortcut (⌘O).
-empty-hint = { $keys }, or drop files here
 # Heading of the recently closed files in the empty window.
 recent = Recent
+# The start screen (no document open): under “Open a PDF” on the card files drop on; $keys is the shortcut (⌘O).
+start-drop-hint = Drop files here, or press { $keys }
+# The start screen's button that starts a document from the scanner.
+start-scan = Scan…
+# The start screen's button that opens a new untitled document of one blank page.
+start-new-blank = New blank
+# The start screen with no recent files: opens a two-page sample to try highlighting, filling and signing on.
+start-try-sample = Try the sample
+# The start screen: in the dashed tile beside the recent files' pages, where more PDFs can be dropped.
+start-drop-pdfs = Drop PDFs here
+# Under that tile (a press on it opens the file dialog).
+start-open-another = Open another
+# Under “Open another”; $keys is the shortcut (⌘O).
+start-or-press = or press { $keys }
+# Under the recent files' pages when not all of them fit; the rest are in the File menu's Open recent.
+start-more-recent = { $count ->
+    [one] { $count } more under Open recent
+   *[other] { $count } more under Open recent
+}
+# Under a recent file's page: the folder it's in, and how many pages it has (pp: pages, abbreviated).
+start-recent-detail = { $folder } · { $pages } pp
+# A recent file's page count, as a screen reader says it.
+start-recent-pages = { $count ->
+    [one] { $count } page
+   *[other] { $count } pages
+}
 # In place of the pages when a document can't be opened; $name is its file name.
 cant-open = Can’t open { $name }
 # Why a document couldn’t be opened, under “Can’t open”: the file is gone, unreadable for this user, a folder, empty, not a PDF, or damaged past repair; the error itself is behind Details.

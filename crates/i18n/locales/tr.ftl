@@ -67,8 +67,23 @@ outline-empty = Yer imi yok. Görüntülenen sayfa için bir yer imi ekleyin ({ 
 collapse = Daralt
 expand = Genişlet
 outline-row-matches = Eşleşiyor
-empty-hint = Dosyaları buraya bırakın veya { $keys } ile açın
 recent = Son Kullanılanlar
+start-drop-hint = Dosyaları buraya bırakın veya { $keys } tuşlarına basın
+start-scan = Tara…
+start-new-blank = Boş Belge
+start-try-sample = Örnek belgeyi dene
+start-drop-pdfs = PDF’leri buraya bırakın
+start-open-another = Başka birini aç
+start-or-press = veya { $keys } tuşlarına basın
+start-more-recent = { $count ->
+    [one] { $count } tane daha: Son kullanılanı aç
+   *[other] { $count } tane daha: Son kullanılanı aç
+}
+start-recent-detail = { $folder } · { $pages } sf.
+start-recent-pages = { $count ->
+    [one] { $count } sayfa
+   *[other] { $count } sayfa
+}
 cant-open = Açılamıyor: { $name }
 open-missing = Dosya artık orada değil. Taşınmış, yeniden adlandırılmış veya silinmiş olabilir.
 open-denied = Bu dosyayı okuma izniniz yok.

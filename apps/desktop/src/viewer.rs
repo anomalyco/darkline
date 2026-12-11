@@ -529,7 +529,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| crate::split::route(s, side, |s| crate::nav::hover(s, p, tx)));
     let Some((tab, v)) = shown else {
-        return body.child(crate::chrome::empty(app, k));
+        return body.child(crate::start::view(app, k, None));
     };
     if let Some(err) = &tab.error {
         // A locked file: its password dialog says so, over nothing.

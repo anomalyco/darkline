@@ -82,6 +82,7 @@ pub mod print;
 #[path = "off/print.rs"]
 pub mod print;
 pub mod reading;
+pub mod recents;
 pub mod recovery;
 pub mod repair;
 pub mod rest;
@@ -93,6 +94,7 @@ pub mod settings;
 #[cfg(feature = "agents")]
 pub mod sounds;
 pub mod split;
+pub mod start;
 pub mod store;
 #[cfg(feature = "updates")]
 pub mod updater;

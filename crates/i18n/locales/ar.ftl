@@ -67,8 +67,31 @@ outline-empty = لا توجد إشارات مرجعية. يمكن إضافة إ�
 collapse = طي
 expand = توسيع
 outline-row-matches = مطابق
-empty-hint = استخدم { $keys }، أو أفلت الملفات هنا
 recent = الحديثة
+start-drop-hint = أفلت الملفات هنا، أو اضغط { $keys }
+start-scan = مسح ضوئي…
+start-new-blank = مستند فارغ
+start-try-sample = تجربة الملف النموذجي
+start-drop-pdfs = أفلت ملفات PDF هنا
+start-open-another = فتح ملف آخر
+start-or-press = أو اضغط { $keys }
+start-more-recent = { $count ->
+    [zero] لا ملفات أخرى في «فتح ملف حديث»
+    [one] ملف آخر في «فتح ملف حديث»
+    [two] ملفان آخران في «فتح ملف حديث»
+    [few] { $count } ملفات أخرى في «فتح ملف حديث»
+    [many] { $count } ملفًا آخر في «فتح ملف حديث»
+   *[other] { $count } ملف آخر في «فتح ملف حديث»
+}
+start-recent-detail = { $folder } · { $pages } ص
+start-recent-pages = { $count ->
+    [zero] لا صفحات
+    [one] صفحة واحدة
+    [two] صفحتان
+    [few] { $count } صفحات
+    [many] { $count } صفحة
+   *[other] { $count } صفحة
+}
 cant-open = تعذر فتح { $name }
 open-missing = لم يعد الملف موجودًا. ربما نُقل أو أُعيدت تسميته أو حُذف.
 open-denied = ليس لديك إذن بقراءة هذا الملف.

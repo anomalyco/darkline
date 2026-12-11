@@ -82,8 +82,23 @@ outline-empty = Aucun signet. Ajoutez-en un pour la page affichée ({ $keys }), 
 collapse = Réduire
 expand = Développer
 outline-row-matches = Correspond
-empty-hint = { $keys }, ou déposez des fichiers ici
 recent = Récents
+start-drop-hint = Déposez des fichiers ici ou appuyez sur { $keys }
+start-scan = Numériser…
+start-new-blank = Document vierge
+start-try-sample = Essayer l’exemple
+start-drop-pdfs = Déposez des PDF ici
+start-open-another = Ouvrir un autre
+start-or-press = ou appuyez sur { $keys }
+start-more-recent = { $count ->
+    [one] { $count } autre dans Ouvrir un fichier récent
+   *[other] { $count } autres dans Ouvrir un fichier récent
+}
+start-recent-detail = { $folder } · { $pages } p.
+start-recent-pages = { $count ->
+    [one] { $count } page
+   *[other] { $count } pages
+}
 cant-open = Impossible d’ouvrir { $name }
 open-missing = Le fichier n’est plus là. Il a peut-être été déplacé, renommé ou supprimé.
 open-denied = Vous n’avez pas l’autorisation de lire ce fichier.

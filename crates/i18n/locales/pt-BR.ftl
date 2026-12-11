@@ -82,8 +82,23 @@ outline-empty = Nenhum favorito. Adicione um para a página em exibição ({ $ke
 collapse = Recolher
 expand = Expandir
 outline-row-matches = Corresponde
-empty-hint = { $keys } ou solte arquivos aqui
 recent = Recentes
+start-drop-hint = Solte arquivos aqui ou pressione { $keys }
+start-scan = Digitalizar…
+start-new-blank = Documento em branco
+start-try-sample = Experimentar o exemplo
+start-drop-pdfs = Solte PDFs aqui
+start-open-another = Abrir outro
+start-or-press = ou pressione { $keys }
+start-more-recent = { $count ->
+    [one] Mais { $count } em Abrir recentes
+   *[other] Mais { $count } em Abrir recentes
+}
+start-recent-detail = { $folder } · { $pages } págs.
+start-recent-pages = { $count ->
+    [one] { $count } página
+   *[other] { $count } páginas
+}
 cant-open = Não é possível abrir { $name }
 open-missing = O arquivo não está mais lá. Ele pode ter sido movido, renomeado ou apagado.
 open-denied = Você não tem permissão para ler este arquivo.

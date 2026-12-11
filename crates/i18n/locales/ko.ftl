@@ -64,8 +64,21 @@ outline-empty = 책갈피가 없습니다. 현재 보이는 페이지에 책갈�
 collapse = 접기
 expand = 펼치기
 outline-row-matches = 일치
-empty-hint = 파일을 여기로 드래그하거나 { $keys } 키를 누르면 됩니다.
 recent = 최근 사용
+start-drop-hint = 파일을 여기로 드래그하거나 { $keys } 키를 누르세요
+start-scan = 스캔…
+start-new-blank = 빈 문서
+start-try-sample = 샘플 사용해 보기
+start-drop-pdfs = PDF를 여기로 드래그
+start-open-another = 다른 파일 열기
+start-or-press = 또는 { $keys } 키
+start-more-recent = { $count ->
+   *[other] 나머지 { $count }개는 최근 사용 열기에서
+}
+start-recent-detail = { $folder } · { $pages }쪽
+start-recent-pages = { $count ->
+   *[other] { $count }페이지
+}
 cant-open = “{ $name }” 파일을 열 수 없습니다.
 open-missing = 파일이 더 이상 없습니다. 이동되었거나 이름이 바뀌었거나 삭제되었을 수 있습니다.
 open-denied = 이 파일을 읽을 권한이 없습니다.

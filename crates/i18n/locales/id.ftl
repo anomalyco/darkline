@@ -64,8 +64,21 @@ outline-empty = Tidak ada penanda. Tambahkan satu untuk halaman yang sedang dili
 collapse = Ciutkan
 expand = Bentangkan
 outline-row-matches = Cocok
-empty-hint = { $keys }, atau letakkan file di sini
 recent = Terbaru
+start-drop-hint = Letakkan file di sini, atau tekan { $keys }
+start-scan = Pindai…
+start-new-blank = Dokumen kosong
+start-try-sample = Coba contohnya
+start-drop-pdfs = Letakkan PDF di sini
+start-open-another = Buka yang lain
+start-or-press = atau tekan { $keys }
+start-more-recent = { $count ->
+   *[other] { $count } lainnya di Buka terbaru
+}
+start-recent-detail = { $folder } · { $pages } hlm.
+start-recent-pages = { $count ->
+   *[other] { $count } halaman
+}
 cant-open = Tidak dapat membuka { $name }
 open-missing = File sudah tidak ada. Mungkin telah dipindahkan, diganti namanya, atau dihapus.
 open-denied = Anda tidak punya izin untuk membaca file ini.

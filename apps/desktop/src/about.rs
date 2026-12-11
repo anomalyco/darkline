@@ -140,7 +140,7 @@ fn mark(size: f32) -> El {
 
 /// The wordmark as an icon: its paths in the current colour, on a square view as wide as the art,
 /// which fills its top (1639 × 719), so an icon `w` wide draws it `w` × 0.439 at its top.
-fn wordmark() -> &'static Icon {
+pub(crate) fn wordmark() -> &'static Icon {
     static ICON: OnceLock<Icon> = OnceLock::new();
     ICON.get_or_init(|| {
         let inner = WORDMARK.split_once('>').map_or("", |(_, rest)| rest).rsplit_once("</svg>").map_or("", |(body, _)| body);
