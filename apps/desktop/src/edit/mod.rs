@@ -928,7 +928,9 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     let Some(tab) = s.tabs.get_mut(i) else { return false };
     let path = to.clone().unwrap_or_else(|| tab.path.clone());
     let in_place = to.as_ref().is_none_or(|p| *p == tab.path);
-    if (tab.edit.editor.is_none() || !tab.edit.dirty()) && in_place {
+    // Google Drive's New: an untitled document whose first save makes the file, edited or not.
+    let new_place = tab.edit.untitled && crate::files::new_place(&tab.path);
+    if (tab.edit.editor.is_none() || !tab.edit.dirty()) && in_place && !new_place {
         return true;
     }
     if tab.edit.editor.is_none() {
@@ -941,7 +943,7 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         }
     }
     let tab = &mut s.tabs[i];
-    if tab.edit.untitled && in_place {
+    if tab.edit.untitled && in_place && !new_place {
         // It has no place of its own yet: Save asks (save_command).
         return false;
     }
@@ -1014,13 +1016,32 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
 
 /// ⌘S: save the active tab where it is, or ask where for an untitled one.
 pub fn save_command(s: &mut App, tx: &mut Tx) {
-    // In the browser a file opened has nowhere to be written back: Save asks where (files.rs).
-    if s.tab().is_some_and(|t| t.edit.untitled || !crate::files::has_place(&t.path)) {
+    // In the browser a file opened has nowhere to be written back: Save asks where (files.rs),
+    // and a Google Drive file the person can only view says so as it does.
+    if s.tab().is_some_and(|t| (t.edit.untitled && !crate::files::new_place(&t.path)) || !crate::files::has_place(&t.path)) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(t) = s.tab() {
+            crate::drive::saving_copy(&t.path);
+        }
         save_as_dialog(s, tx);
     } else {
         let i = s.active;
         save(s, i, None);
     }
+}
+
+/// A save that never reached its place (the browser's upload to Google Drive failed, or its
+/// sign-in was cancelled, src/drive): the tab's changes count as unsaved again, so closing asks
+/// and Save sends them once more.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn not_saved(s: &mut App, path: &Path) {
+    for tab in s.tabs.iter_mut().filter(|t| t.path == path) {
+        if let Some(ed) = tab.edit.editor.as_mut() {
+            // No state's mark: the document is at none the file holds.
+            ed.saved = u64::MAX;
+        }
+    }
+    s.mark_dirty();
 }
 
 /// Show a file an operation wrote whole (a compressed, encrypted or repaired copy, which the

@@ -151,17 +151,17 @@
         <p class="eyebrow">Privacy policy</p>
         <h1>Your documents stay on your device.</h1>
         <p class="lede">Darkline is a PDF reader made by Anomaly Innovations, Inc. It opens, edits, signs and recognises text in your documents on your device, and never sends them to Anomaly. This page says exactly what does connect to the internet, and when.</p>
-        <p class="meta">Last updated December 10, 2026 · Darkline on macOS, Windows, Linux, iOS, Android and in the browser</p>
+        <p class="meta">Last updated December 11, 2026 · Darkline on macOS, Windows, Linux, iOS, Android and in the browser</p>
       </section>
 
       <section class="short" aria-label="In short">
         <ul>
-          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No account</b><span>There is nothing to sign up for or sign in to.</span></div></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No account</b><span>There is nothing to sign up for. You sign in to Google only to open a file from Google Drive.</span></div></li>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No ads</b><span>No advertising, and no advertising SDKs.</span></div></li>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No analytics SDKs</b><span>No usage events, no tracking, no identifiers. Update checks are counted; see below.</span></div></li>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No crash reports</b><span>Errors go to a log file on your device, and only you can share it.</span></div></li>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>No AI features</b><span>Darkline has no AI of its own. Agents you connect yourself are covered below.</span></div></li>
-          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>Documents stay local</b><span>Darkline never uploads your files, pages, text, signatures or scans.</span></div></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8" /></svg><div><b>Documents stay local</b><span>Darkline never uploads your files, pages, text, signatures or scans, except a file you save back to your own Google Drive.</span></div></li>
         </ul>
       </section>
 
@@ -198,7 +198,7 @@
               <dt>Where</dt><dd><code>%SITE_URL%/app/</code>, which Cloudflare serves for Anomaly.</dd>
               <dt>Sent</dt><dd>Requests for the app's own files, with your browser's standard request headers and your IP address.</dd>
             </dl>
-            <p>Documents you open in the browser app are read in memory and never uploaded, and they are not stored in your browser either. The app keeps only your settings, your saved signatures and stamps, the text recognition models and an offline copy of itself in your browser's storage. Darkline sets no cookies, and its pages load nothing from other sites.</p>
+            <p>Documents you open in the browser app are read in memory and never uploaded to Anomaly, and they are not stored in your browser either. The app keeps only your settings, your saved signatures and stamps, the text recognition models and an offline copy of itself in your browser's storage. Darkline sets no cookies, and its pages load nothing from other sites, except Google's sign-in when Google Drive opens the app (see <a href="#google-drive">Google Drive</a>).</p>
           </li>
         </ul>
 
@@ -211,6 +211,21 @@
           <li><strong>Scanners.</strong> When you open Scan on a computer, Darkline looks for scanners on your local network (and through Image Capture on macOS or SANE on Linux) and talks to the one you use. It looks only while Scan is open. If you type in a scanner's address, it connects to that address.</li>
           <li><strong>AI agents you connect.</strong> Darkline has no AI of its own. On a computer, you can switch on the connection in Settings ▸ Agents so that an agent you run yourself (OpenCode, or another app through a local MCP server) can work in Darkline. It's off until you switch it on, and the connection stays on your device. An agent you connect can read the documents you open and the pages it asks for, and what it does with them is up to that agent and its provider.</li>
           <li><strong>Sharing and exporting.</strong> When you share or export a document, it goes where you send it.</li>
+        </ul>
+
+        <h2 id="google-drive">Google Drive</h2>
+        <p>In the browser app you can open a PDF from Google Drive (Open with ▸ Darkline) or create one there (New ▸ More ▸ Darkline). It is optional, and it runs only when Google Drive opens the app: any other visit loads nothing from Google.</p>
+        <ul class="net">
+          <li>
+            <h3>Opening and saving Drive files <small>browser</small></h3>
+            <dl>
+              <dt>When</dt><dd>Only after Google Drive opens the app for a file or a new PDF and you choose Sign in with Google, and when you save that file.</dd>
+              <dt>Where</dt><dd><code>accounts.google.com</code> for Google's sign-in, and <code>www.googleapis.com</code> for Google Drive.</dd>
+              <dt>Sent</dt><dd>Your sign-in goes to Google. Darkline asks only for Drive's per-file access (<code>drive.file</code>: the files you open or create with Darkline) and to be listed in Drive's Open with and New menus (<code>drive.install</code>). It reads the file's name, its type, whether you may edit it, and its contents. When you save, it sends the PDF back to that file, or as a new file into the Drive folder you created it in.</dd>
+            </dl>
+            <p>Your PDFs and Google's access token go directly between your browser and Google; Anomaly's servers never receive them. The token is kept only in the page's memory, never in your browser's storage, and is gone when you close the tab or after an hour. A file you may only view is never written back: Save keeps a copy on your device instead. To remove Darkline's access, open your Google Account's <a href="https://myaccount.google.com/connections">Third-party apps &amp; services</a>.</p>
+            <p>Darkline's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Darkline uses Google Drive data only to open, show, edit and save the files you choose: it never uses it for advertising, never sells or shares it, and no one at Anomaly reads it.</p>
+          </li>
         </ul>
 
         <h2 id="phones">Camera, photos and files on phones</h2>

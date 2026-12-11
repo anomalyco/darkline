@@ -112,6 +112,11 @@ pub fn has_place(_path: &Path) -> bool {
     true
 }
 
+/// An untitled document's first save asks where (only the browser's Google Drive knows already).
+pub fn new_place(_path: &Path) -> bool {
+    false
+}
+
 /// The target's file, standing for the document saved there.
 pub fn path_of(target: &Target) -> PathBuf {
     target.clone()

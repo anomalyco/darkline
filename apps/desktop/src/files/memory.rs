@@ -159,15 +159,34 @@ pub fn release(path: &Path) {
 /// Hands `bytes` out through the place saves of `path` go (`has_place`; Save asks for one
 /// first when there's none). A checked save's file beside it (`temp_beside`) has none.
 fn deliver(path: &Path, bytes: &[u8]) {
+    #[cfg(target_arch = "wasm32")]
+    if crate::drive::send(path, bytes) {
+        return;
+    }
     if let Some(t) = with(|h| h.targets.get(path).cloned()) {
         write_async(t, bytes.to_vec());
     }
 }
 
-/// Whether saves of `path` have somewhere to go: a file the browser's save picker gave. A file
-/// that was opened has none (the browser lends it to read only), so its first Save asks where.
+/// Whether saves of `path` have somewhere to go: a file the browser's save picker gave, or a
+/// Google Drive file the person may change (src/drive). A file that was opened has none (the
+/// browser lends it to read only), so its first Save asks where.
 pub fn has_place(path: &Path) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if crate::drive::writable(path) {
+        return true;
+    }
     with(|h| h.targets.contains_key(path))
+}
+
+/// Whether an untitled document's first save goes somewhere without asking: Google Drive's New
+/// made it, for a folder in Drive (src/drive).
+pub fn new_place(_path: &Path) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if crate::drive::new_place(_path) {
+        return true;
+    }
+    false
 }
 
 /// `bytes` written to `target` (in the background: the browser's writes are asynchronous).
@@ -183,7 +202,7 @@ static WRITING: AtomicUsize = AtomicUsize::new(0);
 /// Whether a save is still being written: reloading the page now would lose it.
 #[cfg(target_arch = "wasm32")]
 pub fn writing() -> bool {
-    WRITING.load(Ordering::Acquire) > 0
+    WRITING.load(Ordering::Acquire) > 0 || crate::drive::sending()
 }
 
 /// The browser's writes are asynchronous: this one finishes on the page's microtask queue (a
@@ -279,9 +298,9 @@ fn read_all(handles: Vec<FileHandle>, then: Then) {
     arrived(handles.iter().filter_map(|h| h.read_bytes().ok().map(|b| (h.name().to_string(), b))).collect());
 }
 
-/// Files read since the last frame, kept and handed to whoever asked, and the PDFs an installed
-/// copy was opened with (the browser's launch queue, `crate::pwa`), opened as dropped ones are.
-/// True when any came.
+/// Files read since the last frame, kept and handed to whoever asked, the PDFs an installed copy
+/// was opened with (the browser's launch queue, `crate::pwa`), opened as dropped ones are, and
+/// Google Drive's (`crate::drive`). True when any came.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let arrived = ARRIVED.with(|a| std::mem::take(&mut *a.borrow_mut()));
     let any = !arrived.is_empty();
@@ -291,6 +310,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     #[cfg(target_arch = "wasm32")]
     let any = open_launched(s) || any;
+    #[cfg(target_arch = "wasm32")]
+    let any = crate::drive::poll(s, tx) || any;
     any
 }
 

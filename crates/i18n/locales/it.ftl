@@ -2334,3 +2334,20 @@ mobile-show-last-tab = Mostra ultima scheda
 mobile-tab-of = Scheda { $current } di { $count }
 mobile-tab-playing = In riproduzione
 mobile-tab-muted = Audio disattivato
+
+## Google Drive
+drive-open-title = Aprire questo PDF da Google Drive?
+drive-open-about = Accedi con Google per aprirlo. { $app } vede solo i file che apri o crei con l’app.
+drive-save-title = Salvare “{ $name }” su Google Drive?
+drive-save-about = Accedi con Google per salvarlo. Fino ad allora le modifiche restano qui.
+drive-sign-in = Accedi con Google
+drive-opening = Apertura da Google Drive…
+drive-saving = Salvataggio di “{ $name }” su Google Drive…
+drive-saved = Salvato su Google Drive
+drive-read-only = “{ $name }” è di sola lettura su Google Drive
+drive-read-only-about = Il salvataggio crea invece una copia su questo dispositivo.
+drive-open-failed = Impossibile aprire il file da Google Drive
+drive-save-failed = Impossibile salvare “{ $name }” su Google Drive
+drive-not-pdf = “{ $name }” non è un PDF.
+drive-unreachable = Impossibile raggiungere Google Drive
+drive-try-again = Riprova

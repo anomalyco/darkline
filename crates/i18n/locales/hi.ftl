@@ -2271,3 +2271,20 @@ mobile-show-last-tab = अंतिम टैब दिखाएँ
 mobile-tab-of = टैब { $current } / { $count }
 mobile-tab-playing = चल रहा है
 mobile-tab-muted = म्यूट
+
+## Google Drive
+drive-open-title = क्या यह PDF Google Drive से खोलें?
+drive-open-about = इसे खोलने के लिए Google से साइन इन करें। { $app } सिर्फ़ वही फ़ाइलें देखता है जिन्हें आप इससे खोलते या बनाते हैं।
+drive-save-title = क्या “{ $name }” को Google Drive में सहेजें?
+drive-save-about = इसे सहेजने के लिए Google से साइन इन करें। तब तक आपके बदलाव यहीं रहेंगे।
+drive-sign-in = Google से साइन इन करें
+drive-opening = Google Drive से खोला जा रहा है…
+drive-saving = “{ $name }” को Google Drive में सहेजा जा रहा है…
+drive-saved = Google Drive में सहेजा गया
+drive-read-only = “{ $name }” Google Drive में सिर्फ़ देखने के लिए है
+drive-read-only-about = सहेजें इसके बजाय इस डिवाइस पर एक कॉपी रखता है।
+drive-open-failed = Google Drive से फ़ाइल नहीं खोली जा सकी
+drive-save-failed = “{ $name }” को Google Drive में सहेजा नहीं जा सका
+drive-not-pdf = “{ $name }” PDF नहीं है।
+drive-unreachable = Google Drive तक नहीं पहुँचा जा सका
+drive-try-again = फिर से कोशिश करें

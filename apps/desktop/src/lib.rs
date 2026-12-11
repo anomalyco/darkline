@@ -30,6 +30,10 @@ pub mod default_app;
 #[cfg(not(feature = "fs"))]
 #[path = "off/default_app.rs"]
 pub mod default_app;
+// Google Drive's Open with and New in the browser build (assets/web/drive.js): only a visit Drive
+// opened (`?state=`) loads anything for it.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod drive;
 pub mod edit;
 pub mod export;
 pub mod files;
@@ -194,6 +198,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     layer.extend(agents::view::offer(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(updater::view::toast(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(store::toast(s, k, cx.layout_with("root", |r| r[2])));
+    #[cfg(target_arch = "wasm32")]
+    layer.extend(drive::toast(s, k, cx.layout_with("root", |r| r[2])));
     // The toolbar's menus (and the palette, later, over them).
     tools::layers(s, k, &mut layer);
     edit::pages::layers(s, k, &mut layer);
@@ -207,6 +213,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::dialogs(s, k, &mut layer);
     export::dialog(s, k, &mut layer);
     edit::closing_dialog(s, k, &mut layer);
+    // Google Drive's sign-in, asked before Google's own window opens.
+    #[cfg(target_arch = "wasm32")]
+    drive::dialog(s, k, &mut layer);
     // A document script's alert or question, or a link or reset it asked for.
     js::dialogs(s, k, &mut layer);
     // A document link's question: a file outside the folder, or the file to choose.

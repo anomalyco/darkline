@@ -2190,3 +2190,20 @@ mobile-show-last-tab = 顯示最後一個標籤頁
 mobile-tab-of = 第 { $current } 個標籤頁，共 { $count } 個
 mobile-tab-playing = 正在播放
 mobile-tab-muted = 已靜音
+
+## Google Drive
+drive-open-title = 要從 Google 雲端硬碟開啟這份 PDF 嗎？
+drive-open-about = 使用 Google 帳戶登入即可開啟。{ $app } 只看得到用它開啟或建立的檔案。
+drive-save-title = 要將「{ $name }」儲存到 Google 雲端硬碟嗎？
+drive-save-about = 使用 Google 帳戶登入即可儲存。在那之前，變更會保留在這裡。
+drive-sign-in = 使用 Google 帳戶登入
+drive-opening = 正在從 Google 雲端硬碟開啟…
+drive-saving = 正在將「{ $name }」儲存到 Google 雲端硬碟…
+drive-saved = 已儲存到 Google 雲端硬碟
+drive-read-only = 「{ $name }」在 Google 雲端硬碟中僅供檢視
+drive-read-only-about = 儲存時會改為在這部裝置上保留一份副本。
+drive-open-failed = 無法從 Google 雲端硬碟開啟檔案
+drive-save-failed = 無法將「{ $name }」儲存到 Google 雲端硬碟
+drive-not-pdf = 「{ $name }」不是 PDF。
+drive-unreachable = 無法連線至 Google 雲端硬碟
+drive-try-again = 再試一次

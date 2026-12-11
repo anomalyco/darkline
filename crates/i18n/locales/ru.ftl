@@ -2374,3 +2374,20 @@ mobile-show-last-tab = Показать последнюю вкладку
 mobile-tab-of = Вкладка { $current } из { $count }
 mobile-tab-playing = Воспроизводится
 mobile-tab-muted = Звук выключен
+
+## Google Drive
+drive-open-title = Открыть этот PDF из Google Диска?
+drive-open-about = Войдите через Google, чтобы открыть его. { $app } видит только файлы, которые вы открываете или создаёте в нём.
+drive-save-title = Сохранить «{ $name }» на Google Диск?
+drive-save-about = Войдите через Google, чтобы сохранить его. До тех пор изменения остаются здесь.
+drive-sign-in = Войти через Google
+drive-opening = Открытие из Google Диска…
+drive-saving = Сохранение «{ $name }» на Google Диск…
+drive-saved = Сохранено на Google Диске
+drive-read-only = «{ $name }» на Google Диске доступен только для просмотра
+drive-read-only-about = Сохранение создаст копию на этом устройстве.
+drive-open-failed = Не удалось открыть файл из Google Диска
+drive-save-failed = Не удалось сохранить «{ $name }» на Google Диск
+drive-not-pdf = «{ $name }» — не PDF.
+drive-unreachable = Не удалось подключиться к Google Диску
+drive-try-again = Попробовать ещё раз

@@ -81,12 +81,14 @@ fi
 # ('wasm-unsafe-eval' is WebAssembly compile, not JS eval) and may not be framed. The app needs
 # WebAssembly compilation and plays embedded clips from blob: object URLs; the pages don't. The
 # host applies matching paths in sorted order and joins a header set twice, so the app's block
-# unsets the pages' policy before setting its own (a second policy would enforce both).
+# unsets the pages' policy before setting its own (a second policy would enforce both). The app's
+# also lets in Google's sign-in script and Drive's API, which only a launch from Google Drive loads
+# (apps/desktop/src/drive): the sources Google's sign-in documents for a page's CSP, and Drive.
 site_path="/${OUT#dist/}"
 {
   printf '%s/*\n  Content-Security-Policy: %s\n' "$site_path" "default-src 'self'; script-src 'self'; worker-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
   if [ -n "$APP" ]; then
-    printf '%s/*\n  ! Content-Security-Policy\n  Content-Security-Policy: %s\n' "$app_path" "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https://anoma.ly; frame-ancestors 'none'"
+    printf '%s/*\n  ! Content-Security-Policy\n  Content-Security-Policy: %s\n' "$app_path" "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; worker-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https://anoma.ly https://accounts.google.com/gsi/ https://www.googleapis.com; frame-src https://accounts.google.com/gsi/; frame-ancestors 'none'"
   fi
 } > "$OUT/_headers"
 

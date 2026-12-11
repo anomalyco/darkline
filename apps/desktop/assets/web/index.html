@@ -21,6 +21,9 @@
 <meta name="wasm-bytes" content="%WASM_BYTES%">
 <!-- Content-addressed path to app_bg.wasm, stamped by scripts/web.sh (served from R2 behind the Worker). -->
 <meta name="wasm-path" content="%WASM_PATH%">
+<!-- Another Google OAuth client than the host's for Google Drive (drive.js), stamped by
+     scripts/web.sh from READER_GOOGLE_CLIENT_ID; empty for the site's own. -->
+<meta name="google-client-id" content="%GOOGLE_CLIENT_ID%">
 <!-- app.js and every module it imports, stamped by scripts/web.sh: fetched while the page is read
      rather than one after another once boot.js asks for app.js, so the app's code is in when the
      download starts arriving (on a 10 Mbit/s line the compile waited 451 ms for them). -->

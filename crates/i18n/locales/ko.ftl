@@ -2190,3 +2190,20 @@ mobile-show-last-tab = 마지막 탭 보기
 mobile-tab-of = 탭 { $current }/{ $count }
 mobile-tab-playing = 재생 중
 mobile-tab-muted = 음소거됨
+
+## Google Drive
+drive-open-title = Google 드라이브에서 이 PDF를 여시겠습니까?
+drive-open-about = 열려면 Google 계정으로 로그인하세요. { $app }은(는) 이 앱으로 열거나 만든 파일만 볼 수 있습니다.
+drive-save-title = “{ $name }”을(를) Google 드라이브에 저장하시겠습니까?
+drive-save-about = 저장하려면 Google 계정으로 로그인하세요. 그때까지 변경 사항은 여기에 남아 있습니다.
+drive-sign-in = Google 계정으로 로그인
+drive-opening = Google 드라이브에서 여는 중…
+drive-saving = “{ $name }”을(를) Google 드라이브에 저장하는 중…
+drive-saved = Google 드라이브에 저장됨
+drive-read-only = “{ $name }”은(는) Google 드라이브에서 보기 전용입니다
+drive-read-only-about = 저장하면 대신 이 기기에 사본이 저장됩니다.
+drive-open-failed = Google 드라이브에서 파일을 열 수 없습니다
+drive-save-failed = “{ $name }”을(를) Google 드라이브에 저장할 수 없습니다
+drive-not-pdf = “{ $name }”은(는) PDF가 아닙니다.
+drive-unreachable = Google 드라이브에 연결할 수 없습니다
+drive-try-again = 다시 시도

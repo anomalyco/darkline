@@ -2261,3 +2261,20 @@ mobile-show-last-tab = Son Sekmeyi Göster
 mobile-tab-of = Sekme { $current }/{ $count }
 mobile-tab-playing = Oynatılıyor
 mobile-tab-muted = Sessiz
+
+## Google Drive
+drive-open-title = Bu PDF Google Drive’dan açılsın mı?
+drive-open-about = Açmak için Google ile oturum açın. { $app } yalnızca onunla açtığınız veya oluşturduğunuz dosyaları görür.
+drive-save-title = “{ $name }” Google Drive’a kaydedilsin mi?
+drive-save-about = Kaydetmek için Google ile oturum açın. Değişiklikleriniz o zamana kadar burada kalır.
+drive-sign-in = Google ile oturum açın
+drive-opening = Google Drive’dan açılıyor…
+drive-saving = “{ $name }” Google Drive’a kaydediliyor…
+drive-saved = Google Drive’a kaydedildi
+drive-read-only = “{ $name }” Google Drive’da salt okunur
+drive-read-only-about = Kaydet, bunun yerine bu cihazda bir kopya tutar.
+drive-open-failed = Dosya Google Drive’dan açılamadı
+drive-save-failed = “{ $name }” Google Drive’a kaydedilemedi
+drive-not-pdf = “{ $name }” bir PDF değil.
+drive-unreachable = Google Drive’a ulaşılamadı
+drive-try-again = Yeniden Dene

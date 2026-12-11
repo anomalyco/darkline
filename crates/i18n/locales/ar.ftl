@@ -2475,3 +2475,20 @@ mobile-show-last-tab = إظهار علامة التبويب الأخيرة
 mobile-tab-of = علامة التبويب { $current } من { $count }
 mobile-tab-playing = قيد التشغيل
 mobile-tab-muted = مكتوم
+
+## Google Drive
+drive-open-title = هل تريد فتح ملف PDF هذا من Google Drive؟
+drive-open-about = سجّل الدخول باستخدام Google لفتحه. لا يرى { $app } إلا الملفات التي تفتحها أو تنشئها به.
+drive-save-title = هل تريد حفظ “{ $name }” في Google Drive؟
+drive-save-about = سجّل الدخول باستخدام Google لحفظه. تبقى تغييراتك هنا حتى ذلك الحين.
+drive-sign-in = تسجيل الدخول باستخدام Google
+drive-opening = جارٍ الفتح من Google Drive…
+drive-saving = جارٍ حفظ “{ $name }” في Google Drive…
+drive-saved = تم الحفظ في Google Drive
+drive-read-only = “{ $name }” للعرض فقط في Google Drive
+drive-read-only-about = يحتفظ الحفظ بنسخة على هذا الجهاز بدلاً من ذلك.
+drive-open-failed = تعذّر فتح الملف من Google Drive
+drive-save-failed = تعذّر حفظ “{ $name }” في Google Drive
+drive-not-pdf = “{ $name }” ليس ملف PDF.
+drive-unreachable = تعذّر الوصول إلى Google Drive
+drive-try-again = إعادة المحاولة

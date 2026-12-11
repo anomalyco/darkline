@@ -23,6 +23,9 @@ export function webAssetsReady() {
   const assets = globalThis.__webAssets;
   return assets && assets.ready ? assets.ready : Promise.resolve();
 }
+export function readerImport(path) {
+  return import(new URL(path, document.baseURI).href);
+}
 export function readerFetchBytes(url) {
   return fetch(new URL(url, document.baseURI)).then((response) => {
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
@@ -37,6 +40,9 @@ extern "C" {
     fn web_asset_locale() -> JsValue;
     #[wasm_bindgen(js_name = webAssetsReady)]
     fn web_assets_ready() -> js_sys::Promise;
+    /// A module beside the page, imported only when it's needed (src/drive: drive.js).
+    #[wasm_bindgen(js_name = readerImport)]
+    pub(crate) fn import(path: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = readerFetchBytes)]
     fn reader_fetch_bytes(url: &str) -> js_sys::Promise;
 }

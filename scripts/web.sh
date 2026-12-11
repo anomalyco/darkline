@@ -107,7 +107,7 @@ sed "s|%OCR_MODEL_BASE%|https://anoma.ly/release/$LOWER/files/|g" \
 cp "$web/ocr/ocr-worker.js" "$web/ocr/ocr-bridge.js" "$out/ocr/"
 cp "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" "$icons/icon-192.png" "$icons/icon-512.png" \
   "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
-cp "$web/boot.js" "$web/pwa.js" "$out/"
+cp "$web/boot.js" "$web/pwa.js" "$web/drive.js" "$out/"
 # The fonts an edit of page text falls back to, which the browser build fetches after its first
 # page rather than carry in app_bg.wasm (crates/ops/src/edit/chain.rs), with their licences.
 mkdir -p "$out/fonts"
@@ -136,7 +136,10 @@ fonts = [(pathlib.Path("vendor/hayro-font/assets") / name).read_bytes() for name
 packed = b"DLF1" + b"".join(struct.pack("<I", len(font)) for font in fonts) + b"".join(fonts)
 (out / "assets" / "standard-fonts.bin").write_bytes(packed)
 PY
-dev=$dev python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
+# Google Drive's Open with and New (src/drive): drive.js picks the site's OAuth client by host;
+# READER_GOOGLE_CLIENT_ID stamps another into the page instead (a test's, a fork's).
+google_client_id=${READER_GOOGLE_CLIENT_ID:-}
+dev=$dev google_client_id=$google_client_id python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
 import base64, gzip, hashlib, html, json, os, pathlib, shutil, sys
 out, web, icon, name, version = sys.argv[1:]
 out, web = pathlib.Path(out), pathlib.Path(web)
@@ -154,6 +157,7 @@ page = page.replace("%NAME%", html.escape(name))
 page = page.replace("%ICON%", "data:image/png;base64," + base64.b64encode(pathlib.Path(icon).read_bytes()).decode())
 page = page.replace("%WASM_BYTES%", str(len(wasm)))
 page = page.replace("%WASM_PATH%", f"./{wasm_rel}")
+page = page.replace("%GOOGLE_CLIENT_ID%", html.escape(os.environ["google_client_id"]))
 modules = ["app.js"] + sorted(p.relative_to(out).as_posix() for p in (out / "snippets").rglob("*.js"))
 page = page.replace("%MODULES%", "\n".join(f'<link rel="modulepreload" href="./{html.escape(m)}">' for m in modules))
 manifest = (web / "manifest.webmanifest").read_text(encoding="utf-8").replace("%NAME%", json.dumps(name)[1:-1])

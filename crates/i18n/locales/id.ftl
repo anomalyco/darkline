@@ -2181,3 +2181,20 @@ mobile-show-last-tab = Tampilkan tab terakhir
 mobile-tab-of = Tab { $current } dari { $count }
 mobile-tab-playing = Diputar
 mobile-tab-muted = Dibisukan
+
+## Google Drive
+drive-open-title = Buka PDF ini dari Google Drive?
+drive-open-about = Masuk dengan Google untuk membukanya. { $app } hanya melihat berkas yang dibuka atau dibuat dengannya.
+drive-save-title = Simpan “{ $name }” ke Google Drive?
+drive-save-about = Masuk dengan Google untuk menyimpannya. Sampai saat itu, perubahan tetap di sini.
+drive-sign-in = Masuk dengan Google
+drive-opening = Membuka dari Google Drive…
+drive-saving = Menyimpan “{ $name }” ke Google Drive…
+drive-saved = Disimpan ke Google Drive
+drive-read-only = “{ $name }” hanya dapat dilihat di Google Drive
+drive-read-only-about = Simpan akan menyimpan salinan di perangkat ini.
+drive-open-failed = Tidak dapat membuka berkas dari Google Drive
+drive-save-failed = Tidak dapat menyimpan “{ $name }” ke Google Drive
+drive-not-pdf = “{ $name }” bukan PDF.
+drive-unreachable = Tidak dapat menjangkau Google Drive
+drive-try-again = Coba lagi

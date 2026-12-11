@@ -2190,3 +2190,20 @@ mobile-show-last-tab = 显示最后一个标签页
 mobile-tab-of = 第 { $current } 个标签页，共 { $count } 个
 mobile-tab-playing = 正在播放
 mobile-tab-muted = 已静音
+
+## Google Drive
+drive-open-title = 要从 Google 云端硬盘打开此 PDF 吗？
+drive-open-about = 使用 Google 账号登录即可打开。{ $app } 只能看到您用它打开或创建的文件。
+drive-save-title = 要将“{ $name }”保存到 Google 云端硬盘吗？
+drive-save-about = 使用 Google 账号登录即可保存。在此之前，您的更改会保留在这里。
+drive-sign-in = 使用 Google 账号登录
+drive-opening = 正在从 Google 云端硬盘打开…
+drive-saving = 正在将“{ $name }”保存到 Google 云端硬盘…
+drive-saved = 已保存到 Google 云端硬盘
+drive-read-only = “{ $name }”在 Google 云端硬盘中仅可查看
+drive-read-only-about = 保存时会改为在此设备上保留一份副本。
+drive-open-failed = 无法从 Google 云端硬盘打开文件
+drive-save-failed = 无法将“{ $name }”保存到 Google 云端硬盘
+drive-not-pdf = “{ $name }”不是 PDF。
+drive-unreachable = 无法连接 Google 云端硬盘
+drive-try-again = 重试

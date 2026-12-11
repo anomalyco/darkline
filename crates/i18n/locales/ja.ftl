@@ -2190,3 +2190,20 @@ mobile-show-last-tab = 最後のタブを表示
 mobile-tab-of = タブ { $current }/{ $count }
 mobile-tab-playing = 再生中
 mobile-tab-muted = ミュート中
+
+## Google Drive
+drive-open-title = このPDFをGoogle ドライブから開きますか？
+drive-open-about = 開くにはGoogleでログインしてください。{ $app }が見られるのは、このアプリで開いたり作成したりしたファイルだけです。
+drive-save-title = 「{ $name }」をGoogle ドライブに保存しますか？
+drive-save-about = 保存するにはGoogleでログインしてください。それまで変更内容はここに残ります。
+drive-sign-in = Googleでログイン
+drive-opening = Google ドライブから開いています…
+drive-saving = 「{ $name }」をGoogle ドライブに保存しています…
+drive-saved = Google ドライブに保存しました
+drive-read-only = 「{ $name }」はGoogle ドライブで閲覧のみ可能です
+drive-read-only-about = 保存すると、代わりにこのデバイスにコピーが保存されます。
+drive-open-failed = Google ドライブからファイルを開けませんでした
+drive-save-failed = 「{ $name }」をGoogle ドライブに保存できませんでした
+drive-not-pdf = 「{ $name }」はPDFではありません。
+drive-unreachable = Google ドライブに接続できませんでした
+drive-try-again = 再試行

@@ -3899,3 +3899,35 @@ mobile-tab-of = Tab { $current } of { $count }
 mobile-tab-playing = Playing
 # Both apps, a tablet reader's tab, to a screen reader: its sound is off.
 mobile-tab-muted = Muted
+
+## Google Drive, in the browser app: a PDF opened with Drive's "Open with" or made by its "New" menu, and saved back to Drive.
+# The browser app, a dialog's title before Google's sign-in window: Google Drive's "Open with" asked the app to open one of the person's files.
+drive-open-title = Open this PDF from Google Drive?
+# Under drive-open-title. $app is the app's name; it can reach only the Drive files opened or created with it.
+drive-open-about = Sign in with Google to open it. { $app } sees only the files you open or create with it.
+# The browser app, a dialog's title before Google's sign-in window: a save to Google Drive needs a sign-in (a new file's first save, or the last sign-in ran out after its hour).
+drive-save-title = Save “{ $name }” to Google Drive?
+# Under drive-save-title: nothing is lost while it waits.
+drive-save-about = Sign in with Google to save it. Your changes stay here until then.
+# The dialog's button that opens Google's sign-in window: Google's own wording for it in this language.
+drive-sign-in = Sign in with Google
+# Toast while a file downloads from Google Drive.
+drive-opening = Opening from Google Drive…
+# Toast while a file uploads to Google Drive.
+drive-saving = Saving “{ $name }” to Google Drive…
+# Toast once a save reached Google Drive.
+drive-saved = Saved to Google Drive
+# Toast: the person may view this Google Drive file but not change it.
+drive-read-only = “{ $name }” is view-only in Google Drive
+# Under drive-read-only: Save downloads a copy instead of changing the Drive file.
+drive-read-only-about = Save keeps a copy on this device instead.
+# Toast title: a file from Google Drive didn't open; Drive's reason follows under it.
+drive-open-failed = Couldn’t open the file from Google Drive
+# Toast title: a save didn't reach Google Drive (the changes stay unsaved); Drive's reason follows under it.
+drive-save-failed = Couldn’t save “{ $name }” to Google Drive
+# Under drive-open-failed: the Drive file isn't a PDF.
+drive-not-pdf = “{ $name }” isn’t a PDF.
+# Toast title: Google's sign-in or Google Drive couldn't be reached; the reason follows under it.
+drive-unreachable = Couldn’t reach Google Drive
+# Button on the toast after drive-open-failed or drive-save-failed.
+drive-try-again = Try again
