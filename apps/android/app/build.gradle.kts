@@ -16,6 +16,9 @@ android {
         versionCode = System.getenv("READER_ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = System.getenv("READER_ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
         resValue("string", "app_name", brandConst("NAME"))
+        // Home's empty state links the maker's wordmark (its name to TalkBack).
+        resValue("string", "maker", brandConst("MAKER"))
+        resValue("string", "maker_url", brandConst("MAKER_URL"))
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // The ABIs the Rust core is built for (scripts/build-android-libs.sh); anything else would install and crash.

@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -89,12 +90,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -130,6 +133,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.io.File
 import kotlin.math.roundToInt
@@ -495,11 +499,26 @@ private fun Home() {
  * the line offering to open PDFs from other apps (Android can't make the app the default by
  * itself: Set up leads to the steps), set off by a hairline as the bar of Open and Scan is.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FirstRun(offerDefault: Boolean, open: () -> Unit, scan: () -> Unit, sample: () -> Unit, onSetUp: () -> Unit, onCloseOffer: () -> Unit) {
     val t = LocalTokens.current
+    val context = LocalContext.current
+    // Only here, with nothing at all to list (the first start, every recent removed): the app's stroke over the words and
+    // the maker's wordmark at the foot, both the text's ink dimmed (the desktop's), never the theme colour. A short window
+    // (a phone on its side) has a smaller stroke and no wordmark, as the keyboard up has none: nothing crowds the buttons.
+    val dark = t.bgBase.luminance() < 0.5f
+    val tall = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } >= 560.dp
+    val maker = stringResource(R.string.maker)
+    val makerUrl = stringResource(R.string.maker_url)
     Column(Modifier.fillMaxSize()) {
         EmptyBlock(Modifier.weight(1f)) {
+            Icon(
+                painterResource(R.drawable.ic_brand_stroke), null,
+                Modifier.widthIn(max = if (tall) 240.dp else 160.dp).fillMaxWidth().aspectRatio(270f / 36f),
+                tint = t.text.copy(alpha = if (dark) 0.08f else 0.07f),
+            )
+            Spacer(Modifier.height(28.dp))
             Text(stringResource(R.string.nothing_to_read), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.nothing_to_read_body_scan), style = MaterialTheme.typography.bodyLarge, color = t.textMuted, textAlign = TextAlign.Center)
@@ -508,6 +527,18 @@ private fun FirstRun(offerDefault: Boolean, open: () -> Unit, scan: () -> Unit, 
                 MainButton(stringResource(R.string.open_a_pdf), open, Modifier.fillMaxWidth(), icon = R.drawable.ic_plus)
                 NeutralButton(stringResource(R.string.scan_document), scan, Modifier.fillMaxWidth(), icon = R.drawable.ic_scan)
                 NeutralButton(stringResource(R.string.try_sample), sample, Modifier.fillMaxWidth(), icon = R.drawable.ic_document)
+            }
+        }
+        // Its foot 20 above the offer's row, else above the navigation bar; a 48 dp target around it.
+        if (tall && !WindowInsets.isImeVisible) {
+            Box(
+                Modifier.align(Alignment.CenterHorizontally).then(if (offerDefault) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars)).padding(bottom = 10.dp)
+                    .clip(MaterialTheme.shapes.small).clickable(role = Role.Button) {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, makerUrl.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)) }
+                    }
+                    .semantics { contentDescription = maker }.padding(horizontal = 8.dp, vertical = 10.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_anomaly_wordmark), null, Modifier.size(64.dp, 28.dp), tint = t.text.copy(alpha = if (dark) 0.22f else 0.26f))
             }
         }
         if (offerDefault) {
