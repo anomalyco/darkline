@@ -27,8 +27,9 @@ base=$(pkg_version apps/desktop/Cargo.toml)
 semver='^[0-9]+\.[0-9]+\.[0-9]+$'
 [[ "$base" =~ $semver ]] || die "apps/desktop/Cargo.toml version must be X.Y.Z, not '$base'."
 
-latest=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' 2>/dev/null |
-  sed -n 's|^refs/tags/v||p' | grep -E "$semver" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1 || true)
+# A failed lookup stops the run: read as "no tags", a stable release would fall back to $base.
+tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref') || die "Could not list the tags."
+latest=$(printf '%s\n' "$tags" | sed -n 's|^refs/tags/v||p' | { grep -E "$semver" || true; } | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
 
 bump() {
   local major minor patch
@@ -54,7 +55,13 @@ case "$CHANNEL" in
       version=$base
     fi
     tag="v$version"
-    tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null || true)
+    # A missing tag is 200 with [] from matching-refs, so any failure stops here instead of reading as "no tag".
+    refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq "[.[] | select(.ref == \"refs/tags/$tag\")] | length") ||
+      die "Could not look up $tag."
+    tagged=""
+    if [ "$refs" != 0 ]; then
+      tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha) || die "Could not read the commit $tag names."
+    fi
     if [ -n "$tagged" ] && [ "$tagged" != "$SHA" ]; then
       die "$tag is already tagged at $tagged."
     fi
