@@ -57,6 +57,8 @@ pub struct App {
     pub search_edit: TextEdit,
     pub goto_open: bool,
     pub goto_edit: TextEdit,
+    /// The name typed in Save as (Drive)…, while it asks (the browser's Google Drive, src/drive).
+    pub drive_name: Option<TextEdit>,
     pub session_dirty: Option<Instant>,
     pub dirs: Option<AppDirs>,
     pub trace: bool,
@@ -320,6 +322,7 @@ pub fn init_with(headless: bool) -> App {
         search_edit: TextEdit::new(""),
         goto_open: false,
         goto_edit: TextEdit::new(""),
+        drive_name: None,
         session_dirty: None,
         dirs: app_dirs(),
         trace: std::env::var_os(brand::env_var("TRACE")).is_some(),

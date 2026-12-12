@@ -37,6 +37,8 @@ enum Needs {
     Quit,
     /// The browser's text recognition, asked for (src/ocr_web.rs); a desktop's is automatic.
     WebOcr,
+    /// The browser's Google Drive files (src/drive).
+    Drive,
 }
 
 impl Needs {
@@ -48,6 +50,7 @@ impl Needs {
             Needs::Agents => cfg!(feature = "agents"),
             Needs::Quit => !cfg!(target_arch = "wasm32"),
             Needs::WebOcr => cfg!(all(not(feature = "ocr-native"), target_arch = "wasm32")),
+            Needs::Drive => cfg!(target_arch = "wasm32"),
         }
     }
 }
@@ -140,6 +143,40 @@ fn separator(menu: &'static str) -> Command {
     Command { action: None, ..plain(menu, Msg::EMPTY, |_, _| {}) }
 }
 
+/// File's Save and Save as on a Google Drive file's tab in the browser (`drive::menu_title`).
+fn drive_title(_m: Msg) -> Option<&'static str> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(title) = crate::drive::menu_title(_m) {
+        return Some(title);
+    }
+    None
+}
+
+/// The active tab is a Google Drive file the person may change (src/drive).
+fn drive_writable(_s: &App) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if _s.tab().is_some_and(|t| crate::drive::writable(&t.path)) {
+        return true;
+    }
+    false
+}
+
+/// Save as…; on a Google Drive file's tab in the browser, Download…: a copy on the device, the
+/// tab staying on the Drive file.
+fn save_as(s: &mut App, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    if s.tab().is_some_and(|t| crate::drive::on_drive(&t.path)) {
+        crate::edit::download_copy(s, tx);
+        return;
+    }
+    crate::edit::save_as_dialog(s, tx);
+}
+
+fn drive_save_as(_s: &mut App, _: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    crate::drive::save_as(_s);
+}
+
 fn has_document(s: &App) -> bool {
     s.tab().is_some_and(|t| t.doc.is_some())
 }
@@ -224,7 +261,8 @@ impl Command {
             _ if self.about => crate::about::title(),
             // Restart to update, or Download update, once there's one (updater/view.rs).
             Title::Msg(m) if m == msg::CHECK_FOR_UPDATES => crate::updater::view::menu_title(),
-            Title::Msg(m) => m.text(),
+            // On a Google Drive file's tab in the browser, Save (Drive) and Download… (src/drive).
+            Title::Msg(m) => drive_title(m).unwrap_or_else(|| m.text()),
             Title::Tab(_) | Title::Colour(_) => "",
         }
     }
@@ -567,7 +605,10 @@ fn table() -> Vec<Command> {
         .when(|s| !s.tabs.is_empty()),
         separator("File"),
         item("File", msg::SAVE, same("mod+s"), crate::edit::save_command).doc(),
-        item("File", msg::SAVE_AS, same("mod+shift+s"), crate::edit::save_as_dialog).doc(),
+        // Google Drive's file in the browser: a new file in Drive (Save there being Save (Drive),
+        // and Save as a download, `drive_title`; a file the person can only view has Save do this).
+        plain("File", msg::DRIVE_MENU_SAVE_AS, drive_save_as).when(drive_writable).doc().needs(Needs::Drive),
+        item("File", msg::SAVE_AS, same("mod+shift+s"), save_as).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
         // The browser's text recognition, which waits to be asked (src/ocr_web.rs).
         plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).doc().needs(Needs::WebOcr),

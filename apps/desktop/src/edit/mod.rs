@@ -798,6 +798,34 @@ pub fn extract(s: &mut App, pages: &[usize], path: &Path) {
     s.edit.error = res.err();
 }
 
+/// Download…: a copy of the active tab's document through the browser's save picker (a
+/// download where it has none), written as Save As writes, while the tab stays on its own file
+/// (a Google Drive file's tab, src/drive).
+#[cfg(target_arch = "wasm32")]
+pub fn download_copy(s: &mut App, tx: &mut Tx) {
+    let Some(tab) = s.tab().filter(|t| t.doc.is_some()) else { return };
+    let (id, name) = (tab.id, tab.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, ..Default::default() }.filter("PDF", &["pdf"]);
+    crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
+        let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return };
+        if i == s.active {
+            commit_typing(s);
+        }
+        let active = s.active;
+        s.active = i;
+        let ok = editor(s).is_some();
+        s.active = active;
+        let Some(ed) = s.tabs[i].edit.editor.as_ref().filter(|_| ok) else { return };
+        let path = crate::files::path_of(&target);
+        // A new file: no other app's version to meet.
+        let res = write(&ed.doc, &path, false, true, None).map(|_| ()).map_err(|e| match e {
+            Unsaved::Failed(why) => why,
+            Unsaved::Changed => t::cant_save(path.display(), "changed"),
+        });
+        s.edit.error = res.err();
+    });
+}
+
 // ---- Saving ----
 
 /// Areas the document's redactions removed, where they still are: those not followed by an edit
@@ -1016,13 +1044,14 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
 
 /// ⌘S: save the active tab where it is, or ask where for an untitled one.
 pub fn save_command(s: &mut App, tx: &mut Tx) {
-    // In the browser a file opened has nowhere to be written back: Save asks where (files.rs),
-    // and a Google Drive file the person can only view says so as it does.
+    // In the browser a file opened has nowhere to be written back: Save asks where (files.rs).
+    // A Google Drive file the person can only view is saved as a new file of theirs in Drive.
+    #[cfg(target_arch = "wasm32")]
+    if s.tab().is_some_and(|t| crate::drive::read_only(&t.path)) {
+        crate::drive::save_as(s);
+        return;
+    }
     if s.tab().is_some_and(|t| (t.edit.untitled && !crate::files::new_place(&t.path)) || !crate::files::has_place(&t.path)) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(t) = s.tab() {
-            crate::drive::saving_copy(&t.path);
-        }
         save_as_dialog(s, tx);
     } else {
         let i = s.active;

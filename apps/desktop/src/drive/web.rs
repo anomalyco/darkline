@@ -8,10 +8,10 @@ use crate::app::App;
 use crate::brand::NAME;
 use crate::chrome::Countdown;
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
-use reader_i18n::t;
+use reader_i18n::{Msg, msg, t};
 use rune::time::Instant;
-use rune::{El, Transition, Tx};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, Toast};
+use rune::{El, TextEdit, Transition, Tx};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput, Toast};
 use rune_theme_opencode::icons;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,6 +39,8 @@ struct Drive {
     places: HashMap<PathBuf, Place>,
     /// Open with's files still on their way.
     opening: usize,
+    /// The active tab's Drive file, and whether the person may change it (`menu_title`).
+    active: Option<bool>,
     /// What drive.js finished, for `poll`.
     done: Vec<Done>,
 }
@@ -46,7 +48,10 @@ struct Drive {
 struct Place {
     /// None until a new file's first save makes it.
     id: Option<String>,
+    /// The folder it's in, or a new one goes in (None: My Drive), and that folder's resource key
+    /// header ("" without one); `keys`, the file's own.
     folder: Option<String>,
+    folder_keys: String,
     keys: String,
     can_edit: bool,
     /// A save on its way, and the one after it (only the latest is kept): one at a time, so an
@@ -80,7 +85,8 @@ type Failure = (String, String);
 enum Done {
     Loaded(Result<JsValue, Failure>),
     SignedIn(Result<(), Failure>),
-    Opened { file: File, exported: bool, got: Result<(String, bool, Vec<u8>), Failure> },
+    /// Its name, whether it may be changed, its folder and its bytes.
+    Opened { file: File, exported: bool, got: Result<(String, bool, Option<String>, Vec<u8>), Failure> },
     Sent { path: PathBuf, bytes: Vec<u8>, got: Result<String, Failure> },
 }
 
@@ -131,6 +137,8 @@ fn shown_name(path: &Path) -> String {
 /// The launch, read once at the first frame; then what drive.js finished, and the toast's time.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = !with(|d| std::mem::replace(&mut d.started, true)) && start(s);
+    let path = s.tab().map(|t| t.path.as_path());
+    with(|d| d.active = path.and_then(|p| d.places.get(p)).map(|p| p.can_edit));
     for done in with(|d| std::mem::take(&mut d.done)) {
         settle(s, done);
         changed = true;
@@ -151,7 +159,7 @@ fn start(s: &mut App) -> bool {
             crate::start::new_blank(s);
             if let Some(tab) = s.tab() {
                 let path = tab.path.clone();
-                with(|d| d.places.insert(path, Place { id: None, folder, keys, can_edit: true, sending: false, next: None }));
+                with(|d| d.places.insert(path, Place { id: None, folder, folder_keys: keys, keys: String::new(), can_edit: true, sending: false, next: None }));
             }
             with(|d| d.user = user);
         }
@@ -201,7 +209,7 @@ fn settle(s: &mut App, done: Done) {
                 d.note = Some(Note::Failed { title: t::drive_unreachable().into(), why, retry: None });
             }
         }),
-        Done::Opened { file, exported, got: Ok((name, can_edit, bytes)) } => {
+        Done::Opened { file, exported, got: Ok((name, can_edit, folder, bytes)) } => {
             // Drive's PDF of a Google Docs file can't be saved back over it.
             let can_edit = can_edit && !exported;
             let name = file_name(&name, t::untitled());
@@ -213,7 +221,7 @@ fn settle(s: &mut App, done: Done) {
                 } else if d.opening == 0 && matches!(d.note, Some(Note::Busy(_))) {
                     d.note = None;
                 }
-                d.places.insert(path.clone(), Place { id: Some(file.id), folder: None, keys: file.keys, can_edit, sending: false, next: None });
+                d.places.insert(path.clone(), Place { id: Some(file.id), folder, folder_keys: String::new(), keys: file.keys, can_edit, sending: false, next: None });
                 d.opening == 0
             });
             s.open_path(path);
@@ -282,7 +290,8 @@ fn run(ask: Ask) {
                         Ok(p) => p.await.map_err(failure).and_then(|v| {
                             let field = |n: &str| Reflect::get(&v, &JsValue::from_str(n)).unwrap_or(JsValue::UNDEFINED);
                             let bytes = field("bytes").dyn_into::<Uint8Array>().map_err(|_| ("failed".to_string(), "no bytes".to_string()))?.to_vec();
-                            Ok((field("name").as_string().unwrap_or_default(), field("canEdit").as_bool().unwrap_or(false), bytes))
+                            let folder = field("folder").as_string().filter(|f| super::valid(f));
+                            Ok((field("name").as_string().unwrap_or_default(), field("canEdit").as_bool().unwrap_or(false), folder, bytes))
                         }),
                         Err(e) => Err(e),
                     };
@@ -294,12 +303,16 @@ fn run(ask: Ask) {
     }
 }
 
-/// What the dialog's waiting for, unless it can go now.
+/// What the dialog's waiting for, unless it can go now. Right after a click or a key (Save,
+/// Save as (Drive)…) Google's window may open from it: no dialog asks first.
 fn go(ask: Ask) {
     if signed_in() {
         run(ask);
-    } else {
-        with(|d| d.ask = Some(ask));
+        return;
+    }
+    with(|d| d.ask = Some(ask));
+    if now("canSignIn").and_then(|v| v.as_bool()).unwrap_or(false) {
+        start_sign_in();
     }
 }
 
@@ -310,7 +323,8 @@ fn upload(path: PathBuf, bytes: Vec<u8>) {
             return Some(None);
         }
         p.sending = true;
-        Some(Some((p.id.clone(), p.folder.clone(), p.keys.clone())))
+        let keys = if p.id.is_some() { &p.keys } else { &p.folder_keys };
+        Some(Some((p.id.clone(), p.folder.clone(), keys.clone())))
     });
     let (id, folder, keys) = match place {
         None => return,
@@ -363,16 +377,90 @@ pub fn sending() -> bool {
     with(|d| matches!(d.ask, Some(Ask::Save { .. })) || d.places.values().any(|p| p.sending))
 }
 
-/// Save of a Drive file the person can only view goes to this device instead: the toast says why.
-pub fn saving_copy(path: &Path) {
-    with(|d| {
-        if d.places.get(path).is_some_and(|p| !p.can_edit) {
-            d.note = Some(Note::ReadOnly(shown_name(path)));
-        }
-    });
+/// Whether `path` is a Drive file, or goes to Drive on its first save.
+pub fn on_drive(path: &Path) -> bool {
+    with(|d| d.places.contains_key(path))
+}
+
+/// Whether `path` is a Drive file the person can only view: Save makes a copy of their own
+/// (Save as (Drive)…).
+pub fn read_only(path: &Path) -> bool {
+    with(|d| d.places.get(path).is_some_and(|p| !p.can_edit))
+}
+
+/// On a Drive file's tab, File's Save and Save as say where they go: Save (Drive), or Save as
+/// (Drive)… for a file the person can only view; Save as downloads.
+pub fn menu_title(m: Msg) -> Option<&'static str> {
+    let writable = with(|d| d.active)?;
+    if m == msg::SAVE {
+        Some(if writable { t::drive_menu_save() } else { t::drive_menu_save_as() })
+    } else if m == msg::SAVE_AS {
+        Some(t::drive_menu_download())
+    } else {
+        None
+    }
+}
+
+/// Save as (Drive)…: the name of the new file asked, the current one's with its stem selected.
+pub fn save_as(s: &mut App) {
+    let Some(path) = s.tab().map(|t| t.path.clone()).filter(|p| with(|d| d.places.contains_key(p))) else { return };
+    let name = shown_name(&path);
+    let stem = if name.to_ascii_lowercase().ends_with(".pdf") { name.len() - 4 } else { name.len() };
+    let mut edit = TextEdit::new(name);
+    edit.set_selection(0, stem);
+    s.drive_name = Some(edit);
+}
+
+/// The name given: the tab saved as a new file of that name, in the folder of the one it came
+/// from when the person may change that one, else in My Drive (a file shared to view only is
+/// usually in a folder they can't add to). Saves of the tab go to the new file from then on.
+fn save_named(s: &mut App) {
+    let Some(typed) = s.drive_name.as_ref().map(|e| e.text.trim().to_string()).filter(|t| !t.is_empty()) else { return };
+    s.drive_name = None;
+    let i = s.active;
+    let Some(from) = s.tabs.get(i).map(|t| t.path.clone()) else { return };
+    let Some((folder, folder_keys)) = with(|d| d.places.get(&from).map(|p| if p.can_edit { (p.folder.clone(), p.folder_keys.clone()) } else { (None, String::new()) })) else { return };
+    let path = crate::files::hold(&file_name(&typed, t::untitled()), Vec::new());
+    with(|d| d.places.insert(path.clone(), Place { id: None, folder, folder_keys, keys: String::new(), can_edit: true, sending: false, next: None }));
+    if !crate::edit::save(s, i, Some(path.clone())) {
+        with(|d| d.places.remove(&path));
+        crate::files::remove(&path);
+    }
+}
+
+/// Save as (Drive)…'s question: the new file's name, Cancel and Save.
+pub fn name_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    let Some(edit) = &s.drive_name else { return };
+    let input = TextInput::new(edit)
+        .label(t::drive_save_as_name())
+        .width(None)
+        .autofocus()
+        .on_edit(|s: &mut App| s.drive_name.get_or_insert_with(|| TextEdit::new("")))
+        .on_submit(|s: &mut App, _: &mut Tx| save_named(s));
+    let actions = rune::row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .child(rune::el().grow(1.0))
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.drive_name = None).build(k).key("drive-save-as-cancel"))
+        .child(Button::new(t::save()).variant(ButtonVariant::Submit).shortcut("↩").on_press(save_named).build(k).key("drive-save-as-save").default_button());
+    Dialog::new("drive-save-as", t::drive_save_as_title())
+        .close_button(false)
+        .description(t::drive_save_as_about())
+        .width(420.0)
+        .fit()
+        .open(true)
+        .on_close(|s: &mut App| s.drive_name = None)
+        .child(rune::row().w_full().px(16.0).pb(4.0).child(input.build(k).key("drive-save-as-name").grow(1.0)))
+        .child(actions)
+        .build(k, layer);
 }
 
 fn sign_in(_: &mut App) {
+    start_sign_in();
+}
+
+fn start_sign_in() {
     match call("signIn", &[]) {
         Ok(p) => {
             with(|d| d.signing = true);

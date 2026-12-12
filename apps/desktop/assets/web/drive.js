@@ -15,8 +15,14 @@ const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 // A token this close to its end counts as gone: an upload started on it could be refused halfway.
 const MARGIN_MS = 60_000;
 
+// Google may ask the person nothing more than they've granted: `prompt: ""` skips the account
+// chooser for the Drive user the launch named. Answers that mean it has to ask (consent, picking
+// an account) go once more with the chooser, and from then on.
+const ASK_AGAIN = new Set(["consent_required", "interaction_required", "access_denied", "login_required", "account_selection_required"]);
+
 let ready = null;
 let client = null;
+let hinted = false;
 let token = null;
 let until = 0;
 let waiting = null;
@@ -42,6 +48,7 @@ export function clientId() {
 
 /** Google's sign-in script, loaded once, and its token client, offered for `hint` (Drive's user). */
 export function prepare(hint) {
+  hinted ||= Boolean(hint);
   ready ??= new Promise((resolve, reject) => {
     const script = document.createElement("script");
     script.src = SIGN_IN;
@@ -57,6 +64,12 @@ export function prepare(hint) {
       callback: (response) => {
         const w = waiting;
         waiting = null;
+        if (w?.quiet && ASK_AGAIN.has(response.error)) {
+          hinted = false;
+          waiting = { ...w, quiet: false };
+          client.requestAccessToken({ prompt: "select_account" });
+          return;
+        }
         if (response.error || !globalThis.google.accounts.oauth2.hasGrantedAllScopes(response, SCOPE_FILE)) {
           w?.reject(failure("failed", response.error_description || response.error || "Google Drive access wasn't granted"));
           return;
@@ -78,15 +91,22 @@ export function prepare(hint) {
   return ready;
 }
 
-/** Google's sign-in window. Called from a click: a browser lets a page open a window only then. */
+/** Google's sign-in window. Called from a click or a key: a browser lets a page open a window
+ *  only then. */
 export function signIn() {
   const ask = () =>
     new Promise((resolve, reject) => {
       waiting?.reject(failure("cancelled", "another sign-in started"));
-      waiting = { resolve, reject };
-      client.requestAccessToken();
+      waiting = { resolve, reject, quiet: hinted };
+      client.requestAccessToken(hinted ? { prompt: "" } : {});
     });
   return client ? ask() : prepare().then(ask);
+}
+
+/** Whether Google's window can open now, without the app's dialog: the sign-in is loaded and the
+ *  person just clicked or pressed a key (the browser's user activation). */
+export function canSignIn() {
+  return client !== null && navigator.userActivation?.isActive === true;
 }
 
 export function signedIn() {
@@ -109,15 +129,17 @@ async function drive(url, init, keys) {
   throw failure(response.status === 401 ? "signIn" : "failed", message);
 }
 
-/** A file Drive asked to open: its name, whether the person may change it, and its bytes. A Google
+/** A file Drive asked to open: its name, whether the person may change it, its folder (where Save
+ *  as (Drive)… puts a new file) and its bytes. A Google
  *  Docs, Sheets or Slides file (`exported`) comes as Drive's PDF of it. */
 export async function open(id, keys, exported) {
   const file = `${FILES}/${encodeURIComponent(id)}`;
-  const meta = await (await drive(`${file}?fields=id,name,mimeType,capabilities(canEdit)&supportsAllDrives=true`, {}, keys)).json();
+  const meta = await (await drive(`${file}?fields=id,name,mimeType,parents,capabilities(canEdit)&supportsAllDrives=true`, {}, keys)).json();
   if (!exported && meta.mimeType !== "application/pdf") throw failure("notPdf", String(meta.name ?? ""));
   const content = exported ? `${file}/export?mimeType=application%2Fpdf` : `${file}?alt=media&supportsAllDrives=true`;
   const bytes = new Uint8Array(await (await drive(content, {}, keys)).arrayBuffer());
-  return { name: String(meta.name ?? ""), canEdit: meta.capabilities?.canEdit === true, bytes };
+  const folder = Array.isArray(meta.parents) && typeof meta.parents[0] === "string" ? meta.parents[0] : null;
+  return { name: String(meta.name ?? ""), canEdit: meta.capabilities?.canEdit === true, folder, bytes };
 }
 
 /** A save: the PDF over file `id`, or, without one yet, a new file named `name` in `folder`

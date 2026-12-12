@@ -216,6 +216,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Google Drive's sign-in, asked before Google's own window opens.
     #[cfg(target_arch = "wasm32")]
     drive::dialog(s, k, &mut layer);
+    #[cfg(target_arch = "wasm32")]
+    drive::name_dialog(s, k, &mut layer);
     // A document script's alert or question, or a link or reset it asked for.
     js::dialogs(s, k, &mut layer);
     // A document link's question: a file outside the folder, or the file to choose.

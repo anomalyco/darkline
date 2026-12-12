@@ -3919,8 +3919,8 @@ drive-saving = Saving “{ $name }” to Google Drive…
 drive-saved = Saved to Google Drive
 # Toast: the person may view this Google Drive file but not change it.
 drive-read-only = “{ $name }” is view-only in Google Drive
-# Under drive-read-only: Save downloads a copy instead of changing the Drive file.
-drive-read-only-about = Save keeps a copy on this device instead.
+# Under drive-read-only: the file can't be saved over; Save makes the person's own copy in Drive (drive-menu-save-as), Download a copy on the device.
+drive-read-only-about = Save makes a copy of your own in Google Drive; Download keeps one on this device.
 # Toast title: a file from Google Drive didn't open; Drive's reason follows under it.
 drive-open-failed = Couldn’t open the file from Google Drive
 # Toast title: a save didn't reach Google Drive (the changes stay unsaved); Drive's reason follows under it.
@@ -3931,3 +3931,15 @@ drive-not-pdf = “{ $name }” isn’t a PDF.
 drive-unreachable = Couldn’t reach Google Drive
 # Button on the toast after drive-open-failed or drive-save-failed.
 drive-try-again = Try again
+# The browser app's File menu on a Google Drive file's tab: Save, which saves back to the file in Google Drive (in place of save).
+drive-menu-save = Save (Drive)
+# The browser app's File menu on a Google Drive file's tab: saves the document as a new file in Google Drive, after asking its name.
+drive-menu-save-as = Save as (Drive)…
+# The browser app's File menu on a Google Drive file's tab, in place of save-as: saves a copy to this device (the browser's download or save dialog).
+drive-menu-download = Download…
+# Title of the dialog drive-menu-save-as opens.
+drive-save-as-title = Save as a new file in Google Drive
+# Under drive-save-as-title.
+drive-save-as-about = The new PDF goes to your Google Drive, and this tab works on it from now on.
+# The dialog's field: the new file's name.
+drive-save-as-name = File name
