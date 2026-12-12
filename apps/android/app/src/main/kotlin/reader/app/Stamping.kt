@@ -95,6 +95,24 @@ object Stamping {
 
     /** Whether an image has transparency of its own (a seal saved on nothing): kept, else its paper is taken out. */
     fun transparent(bytes: ByteArray): Boolean = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.hasAlpha() == true
+
+    /** The most a picked image or a stamps file is read to: past it, it isn't (a provider's file can be any size). */
+    const val MAX_READ = 32L shl 20
+
+    /** [uri]'s bytes, at most [MAX_READ] (null: more, or unreadable). Off the main thread: it's another app's provider. */
+    fun read(context: Context, uri: Uri): ByteArray? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (out.size() + n > MAX_READ) return@use null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
 }
 
 /** A picked file's name without its extension ("acme-seal"), as Files shows it; empty when it has none. */
@@ -152,16 +170,25 @@ internal fun StampsSheet(model: ReaderModel, page: Int, onDismiss: () -> Unit) {
         }
     }
 
+    val noImage = stringResource(R.string.stamps_no_image)
+
+    /** A picked file made a stamp: read off the main thread, bounded ([Stamping.read]), [named] by its file's name. */
+    fun takeFile(u: Uri, named: Boolean) {
+        scope.launch {
+            val (bytes, label) = withContext(Dispatchers.IO) { Stamping.read(context, u) to if (named) displayName(context, u) else "" }
+            if (bytes == null) problem = noImage else take(bytes, label, null)
+        }
+    }
+
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let { u -> take(context.contentResolver.openInputStream(u)?.use { it.readBytes() }, "", null) }
+        uri?.let { takeFile(it, named = false) }
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp: Bitmap? ->
         bmp?.let { b -> take(ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray(), "", true) }
     }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        uri?.let { u -> take(context.contentResolver.openInputStream(u)?.use { it.readBytes() }, displayName(context, u), null) }
+        uri?.let { takeFile(it, named = true) }
     }
-    val noImage = stringResource(R.string.stamps_no_image)
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = t.bgBase) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
@@ -198,8 +225,7 @@ internal fun StampsSheet(model: ReaderModel, page: Int, onDismiss: () -> Unit) {
                 row(R.drawable.ic_m_save_copy, R.string.stamps_paste) {
                     val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
                     val uri = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-                    val bytes = uri?.let { u -> runCatching { context.contentResolver.openInputStream(u)?.use { it.readBytes() } }.getOrNull() }
-                    if (bytes == null) problem = noImage else take(bytes, "", null)
+                    if (uri == null) problem = noImage else takeFile(uri, named = false)
                 }
                 row(R.drawable.ic_r_text_box, R.string.stamps_text) { writing = true }
             }
@@ -307,22 +333,35 @@ internal fun StampsSettingsRows() {
     var name by remember { mutableStateOf(lib?.name ?: "") }
     var note by remember { mutableStateOf<String?>(null) }
     val res = LocalResources.current
+    val scope = rememberCoroutineScope()
+    // The file picked is another app's provider's: written and read off the main thread, a read bounded (Stamping.read).
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val l = lib ?: return@rememberLauncherForActivityResult
         uri ?: return@rememberLauncherForActivityResult
-        val tmp = File(context.cacheDir, "stamps-export.json")
-        note = if (l.export(tmp) == 0) runCatching { context.contentResolver.openOutputStream(uri)?.use { o -> tmp.inputStream().use { it.copyTo(o) } }; null }.getOrElse { res.getString(R.string.stamps_cant_file, it.message ?: "") }
-        else res.getString(R.string.stamps_cant_file, "")
-        tmp.delete()
+        scope.launch {
+            note = withContext(Dispatchers.IO) {
+                val tmp = File(context.cacheDir, "stamps-export.json")
+                val said = if (l.export(tmp) == 0) runCatching { context.contentResolver.openOutputStream(uri)?.use { o -> tmp.inputStream().use { it.copyTo(o) } }; null }.getOrElse { res.getString(R.string.stamps_cant_file, it.message ?: "") }
+                else res.getString(R.string.stamps_cant_file, "")
+                tmp.delete()
+                said
+            }
+        }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val l = lib ?: return@rememberLauncherForActivityResult
         uri ?: return@rememberLauncherForActivityResult
-        val tmp = File(context.cacheDir, "stamps-import.json")
-        runCatching { context.contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } } }
-        val n = l.import(tmp)
-        tmp.delete()
-        note = if (n >= 0) res.getQuantityString(R.plurals.stamps_imported, n, n) else res.getString(R.string.stamps_cant_file, "")
+        scope.launch {
+            note = withContext(Dispatchers.IO) {
+                val tmp = File(context.cacheDir, "stamps-import.json")
+                val n = Stamping.read(context, uri)?.let { bytes ->
+                    tmp.writeBytes(bytes)
+                    l.import(tmp)
+                } ?: -1
+                tmp.delete()
+                if (n >= 0) res.getQuantityString(R.plurals.stamps_imported, n, n) else res.getString(R.string.stamps_cant_file, "")
+            }
+        }
     }
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(name, { name = it; lib?.name = it.trim() }, label = { Text(stringResource(R.string.your_name)) }, supportingText = { Text(stringResource(R.string.stamps_your_name_about)) }, singleLine = true, modifier = Modifier.fillMaxWidth())

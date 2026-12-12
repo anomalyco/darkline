@@ -13,7 +13,9 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import reader.engine.Detector
+import reader.engine.Document
 import reader.engine.Scan
 import reader.ffi.Native
 
@@ -36,6 +39,29 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
     private val make = Dispatchers.Default.limitedParallelism(1)
     private val read = Dispatchers.Default.limitedParallelism(1)
     private var scan: Scan? = null
+
+    // The draft's pages by photo, in the core's order: changed on [disk] with each call that adds, retakes, moves or
+    // deletes one (under its own lock). A page's words are recognised for an index and kept by the core at that index
+    // when they're done, seconds later: a page that went through the index meanwhile is read again (words, below).
+    private val order = mutableListOf<Long>()
+    private val recognizing = mutableListOf<Watch>()
+
+    /** A recognition under way for [photo] at [index]: whether another page came to the index since, and which. */
+    private class Watch(val photo: Long, val index: Int) {
+        var moved = false
+        val through = HashSet<Long>()
+    }
+
+    /** [f] (a call that adds, retakes, moves or deletes a page, keeping [order] with it), noted by every [Watch]. */
+    private fun <T> reorder(f: () -> T): T = synchronized(order) {
+        val r = f()
+        for (w in recognizing) {
+            val now = order.getOrNull(w.index)
+            if (now != w.photo) w.moved = true
+            now?.let(w.through::add)
+        }
+        r
+    }
 
     /** The draft's id once its first page is taken (or it was resumed). */
     var draftId: String? = null
@@ -149,6 +175,10 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
             scan = s
             draftId = resume
             val list = List(s.pageCount) { i -> s.page(i)?.let { ScanPage(ScanPage.newPhoto(), it.corners, it.found, it.mode, it.turn, it.exif) } }.filterNotNull()
+            reorder {
+                order.clear()
+                list.mapTo(order) { it.photo }
+            }
             withContext(Dispatchers.Main) {
                 _target.value = ScanTarget.parse(s.target)
                 _pages.value = list
@@ -201,13 +231,24 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
     fun keep(jpeg: ByteArray, rotation: Int, corners: FloatArray?, attachBurst: (Scan, Int) -> Unit = { _, _ -> }, kept: () -> Unit = {}, failed: () -> Unit) {
         val replace = retaking
         retaking = null
+        // A retake keeps the page's mode (the core's add does), so the review says the mode the page is made in.
+        val mode = replace?.let { _pages.value.getOrNull(it)?.mode } ?: Scan.AUTO
+        val photo = ScanPage.newPhoto()
         viewModelScope.launch(disk) {
             val s = scan ?: drafts.create(_target.value)?.let { (id, s) ->
                 draftId = id
                 scan = s
                 s
             }
-            val i = s?.add(jpeg, corners, rotation, replace ?: -1) ?: -1
+            val i = reorder {
+                (s?.add(jpeg, corners, rotation, replace ?: -1) ?: -1).also { i ->
+                    when {
+                        i < 0 -> {}
+                        replace != null && i < order.size -> order[i] = photo
+                        else -> order += photo
+                    }
+                }
+            }
             if (i >= 0 && s != null) attachBurst(s, i)
             if (i < 0) {
                 Log.w(TAG, "a page wasn't kept: " + Native.lastError())
@@ -218,7 +259,7 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             // On the disk: the page counts from here (its look follows, from the photo, then the core's).
-            val p = ScanPage(ScanPage.newPhoto(), corners, corners, Scan.AUTO, 0, rotation)
+            val p = ScanPage(photo, corners, corners, mode, 0, rotation)
             withContext(Dispatchers.Main) {
                 _busy.value = false
                 val list = _pages.value.toMutableList()
@@ -261,7 +302,7 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
         list.add(to, list.removeAt(from))
         _pages.value = list
         viewModelScope.launch(disk) {
-            scan?.move(from, to)
+            reorder { if (scan?.move(from, to) == true) order.add(to, order.removeAt(from)) }
             if (from == 0 || to == 0) keepLook()
         }
     }
@@ -272,7 +313,7 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
         list.removeAt(i)
         _pages.value = list
         viewModelScope.launch(disk) {
-            scan?.delete(i)
+            reorder { if (scan?.delete(i) == true) order.removeAt(i) }
             if (i == 0) keepLook()
         }
     }
@@ -308,19 +349,26 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
      * The pages as a new document: written at [file] (in Scans), then put in Documents as [name], where the Files
      * app shows it (left in Scans when that can't be); the draft goes once it's written. Where it is, or null.
      */
-    suspend fun writePdf(file: File, name: String): Uri? = withContext(disk) {
+    suspend fun writePdf(file: File, name: String, replace: Boolean = false): Uri? = withContext(disk) {
         val s = scan ?: return@withContext null
         val dir = file.parentFile ?: return@withContext null
         dir.mkdirs()
         // The core writes it beside its name and renames it whole (a kill part way leaves its
         // temporary, swept now); the draft goes only once it returns OK (reader.h).
         dir.listFiles { f -> f.name.endsWith(TEMPORARY) }?.forEach { it.delete() }
-        val ok = s.writePdf(file.path) == 0
+        val ok = s.writePdf(file.path) == 0 && runCatching { Document.open(file.path).use { it.pageCount } }.getOrNull() == s.pageCount
         if (!ok) {
             Log.w(TAG, "the scan wasn't written: " + Native.lastError())
+            file.delete()
             return@withContext null
         }
         val app = getApplication<Application>()
+        // Replace: the scan of that name (the app's own, in Documents) and its recent go only now, with the new
+        // one written whole and read back (a write that failed lost the old one); the new one takes its name.
+        if (replace) Scans.find(app, FileNames.pdf(name))?.let { old ->
+            runCatching { app.contentResolver.delete(old, null, null) }
+            Recents(app).remove(old)
+        }
         val shared = Scans.publish(app, file, name)
         val uri = shared ?: FileProvider.getUriForFile(app, app.packageName + SCANS_AUTHORITY, file)
         // On Home before the draft goes (the reader lists it too once it opens): a kill in between leaves it findable.
@@ -346,10 +394,15 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        // The draft stays, to resume: only the session closes.
-        val s = scan
+        // The draft stays, to resume: only the session closes, once the calls still running on it have returned
+        // (viewModelScope is cancelled by now: a close launched in it never ran, and the scan stayed open).
+        val s = scan ?: return
         scan = null
-        viewModelScope.launch(Dispatchers.IO) { s?.close() }
+        val running = viewModelScope.coroutineContext[Job]
+        CoroutineScope(Dispatchers.IO).launch {
+            running?.join()
+            s.close()
+        }
     }
 
     /**
@@ -401,8 +454,19 @@ class ScanModel(app: Application) : AndroidViewModel(app) {
                 }
                 _unread.update { it - p }
                 val s = scan ?: return@launch
-                val i = _pages.value.indexOf(p).takeIf { it >= 0 } ?: return@launch
-                if (s.recognize(i, LocaleList.getDefault().toLanguageTags()) != 0) Log.w(TAG, "page words: " + Native.lastError())
+                val w = synchronized(order) { order.indexOf(p.photo).takeIf { it >= 0 }?.let { Watch(p.photo, it).also(recognizing::add) } } ?: return@launch
+                try {
+                    if (s.recognize(w.index, LocaleList.getDefault().toLanguageTags()) != 0) Log.w(TAG, "page words: " + Native.lastError())
+                } finally {
+                    synchronized(order) { recognizing.remove(w) }
+                }
+                // Another page came to its index while they were read (a page moved, deleted or retaken): the core
+                // kept them there, on whichever page it was, so this page's and those pages' words are read again.
+                if (w.moved) {
+                    val again = _pages.value.filter { it.photo == p.photo || it.photo in w.through }
+                    _reading.update { it + again.size }
+                    again.forEach(::recognize)
+                }
             } finally {
                 _reading.update { it - 1 }
             }

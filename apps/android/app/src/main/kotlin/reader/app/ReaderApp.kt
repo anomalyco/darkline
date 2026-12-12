@@ -21,6 +21,8 @@ class ReaderApp : Application(), CameraXConfig.Provider {
         DebugLogs.resume(this)
         // Clips the last process wrote out for Save media…: gone, from a thread of their own.
         sweepMedia(this)
+        // Copies of shared files a killed process left half made.
+        Recents.sweepParts(this)
     }
 
     // The scanner uses the back camera alone: only it is opened and checked when the camera starts

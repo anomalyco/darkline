@@ -100,13 +100,18 @@ class Recents(private val context: Context) {
     fun keepCopy(uri: Uri) {
         val f = copy(uri)
         f.parentFile?.mkdirs()
-        val tmp = File(f.path + ".part")
+        val tmp = File(f.path + PART)
         val r = context.contentResolver
         val size = r.openFileDescriptor(uri, "r")?.use { it.statSize } ?: return
         if (size > COPY_LIMIT) return
-        // Counted as it's copied too: a stream of unknown length (a pipe's size is -1) past the limit isn't kept.
-        val whole = r.openInputStream(uri)?.use { input -> tmp.outputStream().use { copyAtMost(input, it, COPY_LIMIT) } } ?: return
-        if (!whole || !tmp.renameTo(f)) tmp.delete()
+        try {
+            // Counted as it's copied too: a stream of unknown length (a pipe's size is -1) past the limit isn't kept.
+            val whole = r.openInputStream(uri)?.use { input -> tmp.outputStream().use { copyAtMost(input, it, COPY_LIMIT) } } ?: return
+            if (whole) tmp.renameTo(f)
+        } finally {
+            // Renamed into place, or not kept (too long, a read that failed part way): nothing left beside it.
+            tmp.delete()
+        }
         prune()
     }
 
@@ -118,7 +123,7 @@ class Recents(private val context: Context) {
         val recents = list()
         File(context.filesDir, "opened").listFiles()?.let { files ->
             val keep = recents.map { copy(it.uri) }.filter { it.exists() }.take(COPIES).map { it.name }.toSet()
-            for (f in files) if (f.name !in keep && !f.name.endsWith(".part")) f.delete()
+            for (f in files) if (f.name !in keep && !f.name.endsWith(PART)) f.delete()
         }
         File(context.cacheDir, "thumbnails").listFiles()?.let { files ->
             val keep = recents.map { thumbnail(it.uri).name }.toSet()
@@ -159,6 +164,17 @@ class Recents(private val context: Context) {
     companion object {
         /** Where the list is read and written, one call at a time in the order asked: the reader's place, put as it's left, before Home reads it. */
         val IO = Dispatchers.IO.limitedParallelism(1)
+
+        /** A copy on its way in, beside its name (prune leaves it to the copy under way). */
+        private const val PART = ".part"
+
+        /** Copies the last process left half made (killed part way): gone, from a thread of their own, as the app starts. */
+        fun sweepParts(context: Context) {
+            val dir = File(context.filesDir, "opened")
+            // Only those from before this process (a file's time may be whole seconds): one it has begun is being written.
+            val before = System.currentTimeMillis() - 2_000
+            Thread({ dir.listFiles { f -> f.name.endsWith(PART) && f.lastModified() < before }?.forEach { it.delete() } }, "copies sweep").apply { priority = Thread.MIN_PRIORITY }.start()
+        }
 
         private const val MAX = 50
         private const val COPIES = 10

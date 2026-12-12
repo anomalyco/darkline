@@ -80,10 +80,10 @@ class TileKey(bits: Long = 0) {
  * ([want]); a tile no longer wanted is skipped, or cancelled if it's being drawn. Text and links
  * load on a thread of their own, so a long press never waits behind tiles.
  *
- * Memory: tiles are bounded by [tileBytes] (most recently drawn kept), previews by a quarter of it;
+ * Memory: tiles are bounded by [tileBytes] (most recently drawn kept), previews by [previewBytes];
  * [trim] drops what isn't on screen when the system asks.
  */
-class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
+class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: Int = tileBytes / 4) {
     /** The document drawn: the opened one, then the document as edited after each change ([swap]). */
     @Volatile
     var doc: Document = doc
@@ -123,12 +123,22 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
             edited.close()
             return
         }
+        // What was read of the pages the change touched is the old document's (pages moved: every
+        // page): their text goes, and their links are read again, the old ones kept until then.
+        val touched = dirty.mapTo(HashSet()) { it.page }
+        for (page in touched) strings.remove(page)
+        val reread = links.snapshot().keys.filter { it in touched }
         // The text selection is the old document's: it goes first (the view lets its own go), then
         // the document, once its renders end (its lock waits for them).
         data.execute {
             selection?.close()
             selection = null
             old.close()
+            val g = generation
+            for (page in reread) {
+                val l = runCatching { doc.links(page) }.getOrDefault(emptyList())
+                if (generation == g) links.put(page, l)
+            }
         }
         landed()
     }
@@ -159,7 +169,15 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
         strings.evictAll()
         val read = links.snapshot().keys
         if (read.isNotEmpty() && !data.isShutdown) {
-            runCatching { data.execute { for (page in read) links.put(page, runCatching { doc.links(page) }.getOrDefault(emptyList())) } }
+            runCatching {
+                data.execute {
+                    val g = generation
+                    for (page in read) {
+                        val l = runCatching { doc.links(page) }.getOrDefault(emptyList())
+                        if (generation == g) links.put(page, l)
+                    }
+                }
+            }
         }
         landed()
     }
@@ -186,7 +204,7 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
     }
     /** Blank/uniform tiles (Document.SOLID): 4-byte ARGB colour, no 1 MB Bitmap or GPU texture. */
     private val solidTiles = LruCache<TileKey, Int>(1024)
-    private val previews = object : LruCache<TileKey, Bitmap>(tileBytes / 4) {
+    private val previews = object : LruCache<TileKey, Bitmap>(previewBytes) {
         override fun sizeOf(key: TileKey, value: Bitmap) = value.byteCount
     }
     private val links = LruCache<Int, List<Link>>(64)
@@ -287,10 +305,23 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
         want(keys)
     }
 
-    /** What else to draw after the view's own list, which [want] doesn't replace (the thumbnails' previews). */
-    fun wantExtra(keys: List<TileKey>) = lock.withLock {
-        extra = keys
-        changed.signalAll()
+    /**
+     * What else to draw after the view's own list, which [want] doesn't replace (the thumbnails'
+     * previews, most wanted first): as many as the previews' cache holds beside the view's own. Past
+     * that, each one drawn would push out another still wanted, drawn again in turn, round and round.
+     */
+    fun wantExtra(keys: List<TileKey>) {
+        val sizes = doc.pageSizes
+        fun bytes(k: TileKey): Long {
+            val s = sizes.getOrNull(k.page) ?: return 0L
+            if (!k.preview) return TILE.toLong() * TILE * 4
+            return previewWidth.toLong() * ceil(s.height * previewWidth / max(1f, s.width)).toLong() * 4
+        }
+        lock.withLock {
+            var room = previews.maxSize().toLong() - wanted.sumOf { if (it.preview) bytes(it) else 0L }
+            extra = keys.takeWhile { k -> bytes(k).let { room -= it; room >= 0 } }
+            changed.signalAll()
+        }
     }
 
     /** The selection's range (start page, character, end page, character) and its highlight on pages [first] to [last]. */
@@ -355,7 +386,9 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
         strings.get(page)?.let { return it }
         if (!loadingStrings.add(page)) return null
         data.execute {
-            val s = strings.get(page) ?: runCatching { doc.pageString(page) }.getOrDefault("").also { strings.put(page, it) }
+            // Read from the document of [generation]: a change meanwhile (swap) may have made the page another's.
+            val g = generation
+            val s = strings.get(page) ?: runCatching { doc.pageString(page) }.getOrDefault("").also { if (generation == g) strings.put(page, it) }
             loadingStrings.remove(page)
             main.post { landed(s) }
         }
@@ -393,7 +426,9 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int) {
         links.get(page)?.let { return it }
         if (!loadingLinks.add(page)) return null
         data.execute {
-            if (links.get(page) == null) links.put(page, runCatching { doc.links(page) }.getOrDefault(emptyList()))
+            // As [pageString]: a page's links read across a change are dropped, and asked for again.
+            val g = generation
+            if (links.get(page) == null) runCatching { doc.links(page) }.getOrDefault(emptyList()).let { if (generation == g) links.put(page, it) }
             loadingLinks.remove(page)
         }
         return null

@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -98,9 +99,17 @@ class ScanActivity : ComponentActivity() {
         setContent { ReaderTheme { Scan(model, camera, ::finish) { added(it) } } }
     }
 
-    /** The pages are in a document: back to the reader, which shows them. */
+    /**
+     * The pages are for a document: back to the reader, which adds and shows them. Resumed from Home, nothing waits for
+     * the result: the reader opens that document and is handed the draft (its pages stayed a draft on Home before).
+     */
     private fun added(result: Intent) {
-        setResult(RESULT_OK, result)
+        val doc = model.target.value?.uri
+        if (callingActivity == null && doc != null) {
+            startActivity(Intent(this, ReaderActivity::class.java).setData(doc.toUri()).putExtras(result))
+        } else {
+            setResult(RESULT_OK, result)
+        }
         finish()
     }
 
@@ -201,15 +210,9 @@ private fun Scan(model: ScanModel, camera: ScanSource, close: () -> Unit, added:
             if (t != null) {
                 model.handOver()?.let { added(Intent().putExtra(ScanActivity.RESULT_DRAFT, it)) } ?: run { error = notSaved }
             } else {
-                val file = withContext(Dispatchers.IO) {
-                    // Replace: the scan of that name goes first (the app's own, in Documents), and its recent.
-                    if (replace) Scans.find(context, FileNames.pdf(name))?.let { old ->
-                        runCatching { context.contentResolver.delete(old, null, null) }
-                        Recents(context).remove(old)
-                    }
-                    unused(File(context.filesDir, SCANS), name)
-                }
-                val uri = model.writePdf(file, name)
+                val file = withContext(Dispatchers.IO) { unused(File(context.filesDir, SCANS), name) }
+                // Replace: the scan of that name goes once the new one is written (writePdf).
+                val uri = model.writePdf(file, name, replace)
                 if (uri != null) {
                     context.startActivity(Intent(context, ReaderActivity::class.java).setData(uri))
                     close()

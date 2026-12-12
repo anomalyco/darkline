@@ -30,7 +30,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.nio.ByteBuffer
+import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -337,17 +339,36 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         if (_state.value is State.Password) load(u, password)
     }
 
+    // Bumped by every load and by every switch to another document, under [loadLock]: a load that finds it moved on
+    // shows nothing and lets go of what it opened (two switches in a row ran two loads at once, and the slower one's
+    // document replaced the newer one's).
+    private val loadLock = Any()
+    private var loads = 0L
+
+    /** Runs [f] under the load lock if load [gen] is still the latest: whether it was. */
+    private inline fun ifCurrent(gen: Long, f: () -> Unit): Boolean = synchronized(loadLock) { (gen == loads).also { if (it) f() } }
+
     private fun load(uri: Uri, password: String?) {
+        val gen = synchronized(loadLock) { ++loads }
+        // Read where they're set (the main thread): a later load reads its own.
+        val camera = at
+        val remoteTarget = pendingRemote
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             // The provider's name for the file (a call to another process) comes while it opens.
-            val named = name?.let { CompletableDeferred(it) } ?: async { displayName(uri).also { name = it } }
+            val named = name?.let { CompletableDeferred(it) } ?: async { displayName(uri) }
             val file = async { fileOf(uri) }
             var journal = false
+            // What this load opened, until it shows (the model's from then on): closed here if it never does.
+            var opened: Pages? = null
+            var kept: Edit? = null
+            var start = 0
+            var down = 0f
+            var linked = false
+            var copy = false
             try {
                 // Where reading stopped: this URI's recent, else (a URI not seen before) the same file's through another.
                 val last = recents.find(uri) ?: recents.find(Recent(uri, named.await(), 0, 0, 0, file = file.await()?.first, size = file.await()?.second ?: -1))
-                var kept: Edit? = null
                 // The synchronous part, traced: nothing in it suspends.
                 val p = trace("open document") {
                     // Read before the document shows, so dimmed pages never show undimmed first.
@@ -357,10 +378,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     Document.setMemoryBudget(coreBudget(app))
                     // A save into the document's descriptor never changes bytes a page being drawn reads.
                     Document.setTempDir(app.cacheDir.path)
-                    val camera = at
                     // The file out of reach with unsaved edits on it: their session, from the copy their journal
                     // keeps, shown with them from its first frame (recovered before any page is drawn).
-                    val d = openDocument(uri, password, camera?.page ?: last?.page ?: 0)
+                    val d = openDocument(uri, password, camera?.page ?: last?.page ?: 0)?.let { (o, c) -> o.also { copy = c } }
                         ?: run {
                             journal = true
                             Edit.beginJournal(journalDir().path, uri.toString(), password)
@@ -371,49 +391,72 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                         ?: throw java.io.FileNotFoundException(app.getString(R.string.gone))
                     val metrics = app.resources.displayMetrics
                     val previewWidth = min(480, min(metrics.widthPixels, metrics.heightPixels) / 3)
-                    val p = Pages(d, previewWidth, tileBudget())
-                    pages = p
+                    val p = Pages(d, previewWidth, tileBudget(), previewBudget(previewWidth))
+                    opened = p
                     // A /GoToR link's file opens at the place the link names (a named destination in
                     // it, or a page and a top), not where it was read last.
-                    val remote = pendingRemote?.let { t -> d.resolveRemoteDest(t.destPage, t.destTop, t.destName) }
-                    pendingRemote = null
-                    startPage = (remote?.page ?: camera?.page ?: last?.page ?: 0).coerceIn(0, d.pageCount - 1)
-                    page = startPage
+                    val remote = remoteTarget?.let { t -> d.resolveRemoteDest(t.destPage, t.destTop, t.destName) }
+                    linked = remote != null
+                    start = (remote?.page ?: camera?.page ?: last?.page ?: 0).coerceIn(0, d.pageCount - 1)
                     // The exact spot, not just the page: points down the page where reading stopped.
-                    offset = when {
+                    down = when {
                         remote != null -> max(0f, remote.topOrNull ?: 0f)
-                        camera != null && camera.page == startPage -> camera.offset * (d.pageSizes.getOrNull(startPage)?.height ?: 0f)
-                        last != null && last.page == startPage -> last.offset
+                        camera != null && camera.page == start -> camera.offset * (d.pageSizes.getOrNull(start)?.height ?: 0f)
+                        last != null && last.page == start -> last.offset
                         else -> 0f
                     }
-                    if (camera != null && remote == null) zoom = camera.zoom
-                    firstTiles(p, startPage, offset)
+                    firstTiles(p, start, down)
                     p
                 }
                 val d = p.doc
                 val name = named.await()
-                encrypted = password != null
-                _offerPresent.value = d.isFullScreen && !settings.getBoolean(presentKey(uri), false)
-                _state.value = State.Ready(name, p)
+                val offer = d.isFullScreen && !settings.getBoolean(presentKey(uri), false)
+                val shown = ifCurrent(gen) {
+                    opened = null
+                    pages = p
+                    this@ReaderModel.name = name
+                    pendingRemote = null
+                    startPage = start
+                    page = start
+                    offset = down
+                    if (camera != null && !linked) zoom = camera.zoom
+                    encrypted = password != null
+                    _offerPresent.value = offer
+                    _state.value = State.Ready(name, p)
+                }
+                if (!shown) return@launch
                 beginEditing(d, uri, password, kept)
+                kept = null
                 // Cheap (nothing is built): only a document with layers reads its rows, after it shows.
                 val layered = d.hasLayers()
-                _layerSnapshot.value = if (layered) d.layers() else null
-                _hasLayers.value = layered
-                _hasMedia.value = d.hasMedia()
+                val snapshot = if (layered) d.layers() else null
+                val media = d.hasMedia()
                 // Asked while the file is readable (its grant may not last); the recent list keeps the place.
                 val known = recents.find(uri)?.from
                 val source = runCatching { source(uri) }.getOrNull() ?: known?.let { Source(it, null) }
-                _source.value = source
+                val still = ifCurrent(gen) {
+                    _layerSnapshot.value = snapshot
+                    _hasLayers.value = layered
+                    _hasMedia.value = media
+                    _source.value = source
+                }
+                if (!still) return@launch
                 // Written once the document shows: nothing on screen waits for it.
-                recents.put(Recent(uri, name, startPage, d.pageCount, System.currentTimeMillis(), offset, source?.place, file.await()?.first, file.await()?.second ?: -1, locked = password != null))
+                recents.put(Recent(uri, name, start, d.pageCount, System.currentTimeMillis(), down, source?.place, file.await()?.first, file.await()?.second ?: -1, locked = password != null))
                 // An encrypted document's first page isn't kept on disk in the clear (one from before goes).
-                if (password == null) keepThumbnail(p) else recents.thumbnail(uri).delete()
+                if (password == null) keepThumbnail(p, uri) else recents.thumbnail(uri).delete()
                 // A long document opened with quick page sizes: the exact ones, once it shows.
                 if (!d.sizesExact) launch { d.exactSizes()?.let { s -> withMain { p.useSizes(s) } } }
+                // Another app's file, copied while its grant lives: once its recent is in the list, whose recents
+                // alone keep their copies (one copied first was pruned before its recent was there).
+                if (copy) launch { runCatching { recents.keepCopy(uri) } }
             } catch (e: NeedsPassword) {
-                if (e.wrong) tries++
-                _state.value = State.Password(named.await(), e.wrong, tries, journal)
+                val n = named.await()
+                ifCurrent(gen) {
+                    name = n
+                    if (e.wrong) tries++
+                    _state.value = State.Password(n, e.wrong, tries, journal)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "can't open the document: ${e.message}")
                 // The provider's own wording ("… has no access to content://…") says nothing to a reader.
@@ -424,17 +467,27 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     e is EngineException && e.status == STATUS_IO || e is java.io.IOException -> Failure.Unreadable
                     else -> Failure.Other
                 }
-                _state.value = State.Failed(named.await(), failure, e.message.orEmpty())
+                val n = named.await()
+                ifCurrent(gen) { _state.value = State.Failed(n, failure, e.message.orEmpty()) }
+            } finally {
+                // Opened but never shown (a later load came first, or this one failed past opening): the render
+                // threads stop, then the document closes.
+                opened?.let { p ->
+                    p.close()
+                    p.doc.close()
+                }
+                kept?.close()
             }
         }
     }
 
     /**
-     * The file behind [uri] while its grant lasts, else the copy kept of it. A grant from another
-     * app (VIEW or SEND) ends with the activity it was given to, so the recent list can't reopen
-     * the URI later; the copy is taken now, while the grant lives, unless the grant was persisted.
+     * The file behind [uri] while its grant lasts, else the copy kept of it; and whether a copy is to
+     * be kept. A grant from another app (VIEW or SEND) ends with the activity it was given to, so the
+     * recent list can't reopen the URI later; the copy is taken while the grant lives, unless the
+     * grant was persisted.
      */
-    private fun openDocument(uri: Uri, password: String?, startPage: Int): Document? {
+    private fun openDocument(uri: Uri, password: String?, startPage: Int): Pair<Document, Boolean>? {
         val app = getApplication<Application>()
         val pfd = try {
             app.contentResolver.openFileDescriptor(uri, "r")
@@ -448,13 +501,12 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             if (keptInJournal(uri)) return null
             val copy = recents.copy(uri)
             if (!copy.exists()) throw java.io.FileNotFoundException(app.getString(R.string.gone))
-            return Document.open(copy.path, password, startPage)
+            return Document.open(copy.path, password, startPage) to false
         }
         val d = pfd.use { Document.open(it.fd, password, startPage) }
         val persisted = app.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
         // The app's own file (a scan in Scans) is there to reopen; another app's is copied while its grant lives.
-        if (!persisted && uri.authority != app.packageName + SCANS_AUTHORITY) viewModelScope.launch(Dispatchers.IO) { runCatching { recents.keepCopy(uri) } }
-        return d
+        return d to (!persisted && uri.authority != app.packageName + SCANS_AUTHORITY)
     }
 
     /**
@@ -466,6 +518,21 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val m = getApplication<Application>().resources.displayMetrics
         val screen = m.widthPixels.toLong() * m.heightPixels * 4
         return (screen * 4).coerceIn(32L shl 20, 96L shl 20).toInt()
+    }
+
+    /**
+     * The pages' previews: a quarter of the tiles' budget, or a screen of the Pages sheet's
+     * thumbnails (104 dp wide, a Letter page's shape) at [previewWidth] and a row more, if that's
+     * more, up to half the tiles' budget. A quarter (10 MB) held 14 of a 1080 x 2400 phone's 18,
+     * and each preview drawn pushed out one still showing, drawn again, round and round.
+     */
+    private fun previewBudget(previewWidth: Int): Int {
+        val m = getApplication<Application>().resources.displayMetrics
+        val tiles = tileBudget().toLong()
+        val cell = THUMB_GRID_DP * m.density
+        val cells = max(1, (m.widthPixels / cell).toInt()) * (ceil(m.heightPixels / (cell * 1.3f)).toInt() + 1)
+        val one = previewWidth.toLong() * previewWidth * 4 * 13 / 10
+        return (cells * one).coerceIn(tiles / 4, tiles / 2).toInt()
     }
 
     /** The first page's preview, saved for the recent list once it's drawn. */
@@ -482,8 +549,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         p.wantFirstScreen(page, offset, m.widthPixels, m.heightPixels, 8 * m.density)
     }
 
-    private fun keepThumbnail(p: Pages) {
-        val u = uri ?: return
+    private fun keepThumbnail(p: Pages, u: Uri) {
         lateinit var l: () -> Unit
         l = {
             p.preview(0)?.let { bmp ->
@@ -664,44 +730,51 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
      * core too.
      */
     fun search(query: String, from: Int, keep: Boolean = false) {
-        searchJob?.cancel()
+        stopSearch()
         if (query != _search.value.query) _replaceNotice.value = null
         val q = query.trim()
         // [keep]: the same query found again (the layers changed), its matches shown until the new ones land.
         _search.value = if (keep && query == _search.value.query) _search.value.copy(done = q.isEmpty()) else Search(query, done = q.isEmpty())
         val d = doc ?: return
         if (q.isEmpty()) return
+        // Its flag, raised by the next search or a close at once (stopSearch): a job's own completion comes only
+        // once the core's call in flight has returned, which on a long document is seconds.
+        val cancel = Cancel().also { searchCancel = it }
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             // Typing a word shouldn't search each prefix.
             delay(150)
             val byPage = arrayOfNulls<List<SearchHit>>(d.pageCount)
             var last = 0L
-            val cancel = Cancel()
-            val job = coroutineContext[Job]
-            val stop = job?.invokeOnCompletion { cancel.cancel() }
-            try {
-                var k = 0
-                while (k < d.pageCount) {
+            var k = 0
+            while (k < d.pageCount) {
+                ensureActive()
+                val first = (from + k) % d.pageCount
+                val n = min(CHUNK, d.pageCount - first).coerceAtMost(d.pageCount - k)
+                val hits = d.search(q, first, n, cancel)
+                for (p in first until first + n) byPage[p] = emptyList()
+                hits.groupBy { it.page }.forEach { (p, list) -> byPage[p] = list }
+                k += n
+                val now = System.nanoTime()
+                if (now - last > 100_000_000 || k >= d.pageCount) {
+                    last = now
                     ensureActive()
-                    val first = (from + k) % d.pageCount
-                    val n = min(CHUNK, d.pageCount - first).coerceAtMost(d.pageCount - k)
-                    val hits = d.search(q, first, n, cancel)
-                    for (p in first until first + n) byPage[p] = emptyList()
-                    hits.groupBy { it.page }.forEach { (p, list) -> byPage[p] = list }
-                    k += n
-                    val now = System.nanoTime()
-                    if (now - last > 100_000_000 || k >= d.pageCount) {
-                        last = now
-                        ensureActive()
-                        publish(query, byPage, from, k >= d.pageCount)
-                    }
+                    publish(query, byPage, from, k >= d.pageCount)
                 }
-            } finally {
-                stop?.dispose()
-                cancel.close()
             }
         }
+        // Freed once the job is over: after the core's call has returned, or at once if it never began.
+        searchJob?.invokeOnCompletion { cancel.close() }
     }
+
+    /** The search under way stops, in the core too (its call in flight returns at its next check). */
+    private fun stopSearch() {
+        searchJob?.cancel()
+        searchCancel?.cancel()
+        searchCancel = null
+    }
+
+    // The search under way's flag (main thread): Cancel.cancel is safe on one closed already.
+    private var searchCancel: Cancel? = null
 
     private fun publish(query: String, byPage: Array<List<SearchHit>?>, from: Int, done: Boolean) {
         val hits = byPage.flatMap { it ?: emptyList() }
@@ -743,7 +816,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSearch() {
-        searchJob?.cancel()
+        stopSearch()
         _search.value = Search()
         _replaceNotice.value = null
     }
@@ -818,12 +891,17 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         savePosition()
         // The clip playing is the document's: it stops before the document goes.
         playback.close()
-        searchJob?.cancel()
-        val oldPages = pages
-        val oldDoc = doc
+        stopSearch()
+        // A load still under way is the old document's: it shows nothing (ifCurrent).
+        val oldPages = synchronized(loadLock) {
+            loads++
+            pages.also { pages = null }
+        }
+        val oldDoc = oldPages?.doc
         scripts.closing()
         scripts = DocumentScripts(this)
-        pages = null
+        // The Reduce file size sheet was the old document's: its copies go, and one under way is dropped.
+        if (_reduce.value != null) dismissReduce()
         val oldEdit = edit
         edit = null
         _edits.value = null
@@ -897,10 +975,11 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                         }
                     } ?: return@runCatching
                     val persisted = app.contentResolver.persistedUriPermissions.any { it.uri == u && it.isReadPermission }
-                    if (!persisted) recents.keepCopy(u)
                     val (file, size) = fileOf(u)
                     val r = Recent(u, displayName(u), 0, n, System.currentTimeMillis(), file = file, size = size)
                     if (recents.find(r) == null) recents.put(r)
+                    // After its recent: the copies kept are the recents' (one copied first was pruned at once).
+                    if (!persisted) recents.keepCopy(u)
                 }
             }
         }
@@ -955,14 +1034,19 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         scripts.closing()
         playback.close()
-        searchJob?.cancel()
+        stopSearch()
         exportCancel?.cancel()
         // Unsaved edits stay journaled for the next time.
         edit?.let(::endEdit)
-        // The workers stop before the document closes.
-        val d = doc
-        pages?.close()
-        d?.close()
+        // Nothing on screen draws them from here; the workers stop and then the document closes off the main
+        // thread (joining a render thread mid-tile, and the document's lock waiting for its renders, held up a
+        // tab's close or Back).
+        val p = pages ?: return
+        pages = null
+        thread(name = "close document") {
+            p.close()
+            p.doc.close()
+        }
     }
 
     // ---- Editing ----
@@ -1023,37 +1107,43 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private fun beginEditing(d: Document, key: Uri, password: String?, kept: Edit? = null) {
         viewModelScope.launch(editor) {
             val e = kept ?: runCatching { Edit.begin(d, password, journalDir().path, key.toString()) }.getOrNull() ?: return@launch
-            val n = e.recoverable()
-            val s = e.state()
-            val cert = e.certified()
-            // The catalog's word on scripts: a few dictionary lookups, no VM.
-            val hints = d.scriptHints()
-            val current = withContext(Dispatchers.Main) {
-                // Another document opened meanwhile: this session ends unused.
-                if (uri != key || pages?.doc !== d) return@withContext false
-                edit = e
-                // The edits left unsaved last time come back, unsaved, ahead of any change on the
-                // session's thread; then whether the file is still theirs, and only then the open
-                // scripts (the core refuses their changes while the edits wait). Its state is said
-                // once they're back (never clean first: a tab's dot would blink).
-                if (n > 0) {
-                    change({ it.recover() }) { c ->
-                        if (_edits.value == null) _edits.value = c?.state ?: s
-                        checkFit { scripts.begun(hints) }
+            // The session is this coroutine's until the main thread takes it: ended here if it never does (another
+            // document opened meanwhile, or the model cleared on its way there).
+            var taken = false
+            try {
+                val n = e.recoverable()
+                val s = e.state()
+                val cert = e.certified()
+                // The catalog's word on scripts: a few dictionary lookups, no VM.
+                val hints = d.scriptHints()
+                withContext(Dispatchers.Main) {
+                    // Another document opened meanwhile: this session ends unused.
+                    if (uri != key || pages?.doc !== d) return@withContext
+                    taken = true
+                    edit = e
+                    // The edits left unsaved last time come back, unsaved, ahead of any change on the
+                    // session's thread; then whether the file is still theirs, and only then the open
+                    // scripts (the core refuses their changes while the edits wait). Its state is said
+                    // once they're back (never clean first: a tab's dot would blink).
+                    if (n > 0) {
+                        change({ it.recover() }) { c ->
+                            if (_edits.value == null) _edits.value = c?.state ?: s
+                            checkFit { scripts.begun(hints) }
+                        }
+                    } else {
+                        _edits.value = s
+                        if (kept != null) checkFit { scripts.begun(hints) }
                     }
-                } else {
-                    _edits.value = s
-                    if (kept != null) checkFit { scripts.begun(hints) }
+                    waitingScans?.let {
+                        waitingScans = null
+                        addScans(it)
+                    }
+                    _certified.value = cert
+                    if (n == 0 && kept == null) scripts.begun(hints)
                 }
-                waitingScans?.let {
-                    waitingScans = null
-                    addScans(it)
-                }
-                _certified.value = cert
-                if (n == 0 && kept == null) scripts.begun(hints)
-                true
+            } finally {
+                if (!taken) e.close()
             }
-            if (!current) e.close()
         }
     }
 
@@ -1071,22 +1161,33 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             // A change that stopped part way (a restore with an edit that no longer applies) shows what it did.
             val shown = c?.takeIf { it.changed }
             val edited = if (shown != null) e.document() else null
-            withContext(Dispatchers.Main) {
-                if (c == null || !c.ok) onEditFailed?.invoke()
-                val p = pages
-                if (shown != null) _edits.value = shown.state
-                if (shown != null && edited != null && p != null) {
-                    p.swap(edited, shown.dirty)
-                    _hasMedia.value = edited.hasMedia()
-                    if (map != null) playback.onPagesMoved(map) else playback.onDocumentChanged(shown.dirty.map { it.page })
-                    rereadLayers()
-                    if (shown.state.pagesMoved) p.useSizes(edited.pageSizes)
-                    onChanged?.invoke()
-                    map?.let { onPagesMoved?.invoke(it) }
-                } else {
-                    edited?.close()
+            // The document as edited is this coroutine's until the pages take it: closed here if they never do.
+            var taken = false
+            try {
+                withContext(Dispatchers.Main) {
+                    // Another document opened meanwhile: the change was the old session's, and nothing of it shows
+                    // on this one (a slow change's document once replaced the new document's pages).
+                    if (edit !== e) return@withContext done(null)
+                    if (c == null || !c.ok) onEditFailed?.invoke()
+                    val p = pages
+                    if (shown != null) {
+                        _edits.value = shown.state
+                        reduceStale()
+                    }
+                    if (shown != null && edited != null && p != null) {
+                        taken = true
+                        p.swap(edited, shown.dirty)
+                        _hasMedia.value = edited.hasMedia()
+                        if (map != null) playback.onPagesMoved(map) else playback.onDocumentChanged(shown.dirty.map { it.page })
+                        rereadLayers()
+                        if (shown.state.pagesMoved) p.useSizes(edited.pageSizes)
+                        onChanged?.invoke()
+                        map?.let { onPagesMoved?.invoke(it) }
+                    }
+                    done(c)
                 }
-                done(c)
+            } finally {
+                if (!taken) edited?.close()
             }
         }
     }
@@ -1577,19 +1678,28 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             val saved = if (c != null && c.ok) e.document() else null
             // The recent list's look of the file as saved (its first page may have changed since it opened).
             saved?.let { writeThumbnail(it, u) }
-            withContext(Dispatchers.Main) {
-                if (c != null && c.ok) {
-                    drawSaved(saved, c)
-                    _edits.value = c.state
-                    _fit.value = Edit.FIT_SAME
-                    if (r.second) _keptText.value = true
-                    _saveError.value = null
-                    savedScans()
-                    scripts.didSave()
-                } else if (!quiet) {
-                    _saveError.value = error
+            // The document as saved is this coroutine's until the pages take it: closed here if they never do.
+            var taken = false
+            try {
+                withContext(Dispatchers.Main) {
+                    // Another document opened meanwhile: the file was saved, and nothing of it shows on this one.
+                    if (edit !== e) return@withContext done(c != null && c.ok)
+                    if (c != null && c.ok) {
+                        taken = true
+                        drawSaved(saved, c)
+                        _edits.value = c.state
+                        _fit.value = Edit.FIT_SAME
+                        if (r.second) _keptText.value = true
+                        _saveError.value = null
+                        savedScans()
+                        scripts.didSave()
+                    } else if (!quiet) {
+                        _saveError.value = error
+                    }
+                    done(c != null && c.ok)
                 }
-                done(c != null && c.ok)
+            } finally {
+                if (!taken) saved?.close()
             }
         }
     }
@@ -1759,24 +1869,34 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             // Its look before its row: the recent list never shows the copy without one.
             saved?.let { writeThumbnail(it, target) }
             val (file, size) = fileOf(target)
-            withContext(Dispatchers.Main) {
-                // The session goes on from the copy: it's the document now, writable where it is.
-                drawSaved(saved, c)
-                savedScans()
-                val p = pages ?: return@withContext
-                uri = target
-                name = newName
-                onMoved?.invoke(target, newName)
-                readOnly = false
-                _edits.value = c.state
-                _fit.value = Edit.FIT_SAME
-                _saveError.value = null
-                _state.value = State.Ready(newName, p)
-                _source.value = src
-                afterFit?.invoke()
-                afterFit = null
+            // The document as saved is this coroutine's until the pages take it: closed here if they never do.
+            var taken = false
+            val current = try {
+                withContext(Dispatchers.Main) {
+                    // Another document opened meanwhile: the copy is written, and nothing of it shows on this one.
+                    if (edit !== e) return@withContext false
+                    taken = true
+                    // The session goes on from the copy: it's the document now, writable where it is.
+                    drawSaved(saved, c)
+                    savedScans()
+                    val p = pages ?: return@withContext true
+                    uri = target
+                    name = newName
+                    onMoved?.invoke(target, newName)
+                    readOnly = false
+                    _edits.value = c.state
+                    _fit.value = Edit.FIT_SAME
+                    _saveError.value = null
+                    _state.value = State.Ready(newName, p)
+                    _source.value = src
+                    afterFit?.invoke()
+                    afterFit = null
+                    true
+                }
+            } finally {
+                if (!taken) saved?.close()
             }
-            recents.put(Recent(target, newName, page, pages?.doc?.pageCount ?: 0, System.currentTimeMillis(), offset, src?.place, file, size))
+            if (current) recents.put(Recent(target, newName, page, pages?.doc?.pageCount ?: 0, System.currentTimeMillis(), offset, src?.place, file, size))
         }
     }
 
@@ -2026,6 +2146,22 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private var reduceCancel: Cancel? = null
     // Which sheet is open: a copy the sheet it was for has closed on is dropped.
     private var reduceSheet = 0
+    // Bumped by every change shown (main thread): a copy made from the document as it was before one is dropped.
+    private var reduceEdits = 0L
+
+    /**
+     * The document as edited changed (an edit, an undo, a script's): the sheet's copies were made from it as it was,
+     * so they go and the pick's is made again (Replace original… with one would lose the change, its journal
+     * discarded with the edits it thinks the copy holds).
+     */
+    private fun reduceStale() {
+        reduceEdits++
+        val r = _reduce.value ?: return
+        if (r.outcomes.isEmpty() && r.running == null) return
+        reduceCancel?.cancel()
+        _reduce.value = r.copy(outcomes = emptyMap())
+        runReduce()
+    }
 
     /** Reduce file size… in the More menu. */
     fun askReduce() {
@@ -2069,6 +2205,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         val pick = r.pick
         val sheet = reduceSheet
+        val edits = reduceEdits
         _reduce.value = r.copy(running = pick)
         val cancel = Cancel().also { reduceCancel = it }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2094,8 +2231,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     runReduce()
                     return@withContext false
                 }
-                // Cancelled (another level picked): no outcome for it, so coming back to that
-                // level makes it again.
+                // Cancelled (another level picked), or made from the document before a change: no
+                // outcome for it, so coming back to that level makes it again.
+                if (edits != reduceEdits) {
+                    file.delete()
+                    if (now.running == pick) _reduce.value = now.copy(running = null)
+                    runReduce()
+                    return@withContext true
+                }
                 if (made == null && status == STATUS_CANCELLED) {
                     if (now.running == pick) _reduce.value = now.copy(running = null)
                     runReduce()
@@ -2200,12 +2343,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         if (reduceReplace?.isActive == true) return
         val app = getApplication<Application>()
         reduceReplace = viewModelScope.launch(editor) {
-            val ok = runCatching {
-                app.contentResolver.openFileDescriptor(u, "rwt")!!.use { pfd ->
-                    java.io.FileOutputStream(pfd.fileDescriptor).use { out -> file.inputStream().use { it.copyTo(out) } }
-                }
-                true
-            }.getOrDefault(false)
+            val ok = runCatching { overwrite(app, u, file) }.onFailure { Log.w(TAG, "reduce: ${it.message}") }.getOrDefault(false)
             if (!ok) {
                 withContext(Dispatchers.Main) { _saveError.value = app.getString(R.string.error_io) }
                 return@launch
@@ -2213,9 +2351,45 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             // The file is the copy now: the session's edits are in it, so they go with the journal.
             e.discard()
             withContext(Dispatchers.Main) {
+                // Another document opened meanwhile (its sheet closed with it): the file is replaced, and the
+                // reader stays on the document it shows.
+                if (uri != u) return@withContext
                 dismissReduce()
                 reopen(u)
             }
+        }
+    }
+
+    /**
+     * [u]'s bytes made [copy]'s, so a failure loses nothing: the copy is read first (gone from the cache, or not a
+     * PDF: nothing is touched), the original is kept whole in the cache before it's written over ("rwt" empties it
+     * the moment it opens), and a write that fails part way puts it back. Whether it was replaced.
+     */
+    private fun overwrite(app: Application, u: Uri, copy: File): Boolean {
+        val r = app.contentResolver
+        val head = ByteArray(5)
+        val pdf = copy.length() > head.size && copy.inputStream().use { it.read(head) == head.size } && String(head, Charsets.US_ASCII) == "%PDF-"
+        if (!pdf) return false
+        val original = File(app.cacheDir, REDUCE_ORIGINAL)
+        r.openInputStream(u)?.use { input -> original.outputStream().use { input.copyTo(it) } } ?: return false
+        // The source is opened before the target: a source that can't be read never empties the file.
+        fun write(from: File) = from.inputStream().use { input ->
+            (r.openFileDescriptor(u, "rwt") ?: throw java.io.FileNotFoundException(u.toString())).use { pfd ->
+                java.io.FileOutputStream(pfd.fileDescriptor).use { out ->
+                    input.copyTo(out)
+                    runCatching { out.fd.sync() }
+                }
+            }
+        }
+        return try {
+            write(copy)
+            original.delete()
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "reduce: the original wasn't replaced: ${e.message}")
+            // Put back; if even that fails, the original stays in the cache.
+            runCatching { write(original) }.onSuccess { original.delete() }.onFailure { Log.w(TAG, "reduce: the original is in the cache at ${original.path}: ${it.message}") }
+            false
         }
     }
 
@@ -2288,18 +2462,31 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     var scripts by mutableStateOf(DocumentScripts(this))
         private set
 
-    /** Runs [f] on the session's thread, in order with every change and save; [done] on the main thread (null: no session, it failed, or the document changed meanwhile). */
-    internal fun <T> onSession(f: (Edit) -> T, done: (T?) -> Unit) {
+    /**
+     * Runs [f] on the session's thread, in order with every change and save; [done] on the main thread (null: no session,
+     * it failed, or the document changed meanwhile). A result [done] never gets (the document changed, or the model was
+     * cleared on its way) goes to [drop], to free what it holds.
+     */
+    internal fun <T> onSession(f: (Edit) -> T, drop: (T) -> Unit = {}, done: (T?) -> Unit) {
         val e = edit ?: return done(null)
         viewModelScope.launch(editor) {
             val r = runCatching { f(e) }.onFailure { Log.w(TAG, "scripts: ${it.message}") }.getOrNull()
-            withContext(Dispatchers.Main) { done(if (edit === e) r else null) }
+            var taken = false
+            try {
+                withContext(Dispatchers.Main) {
+                    taken = edit === e
+                    done(if (taken) r else null)
+                }
+            } finally {
+                if (!taken && r != null) drop(r)
+            }
         }
     }
 
     /** What the scripts changed (one step to undo, made already): [edited], the document as edited now, drawn as a change's is. */
     internal fun showScripted(c: Change, edited: Document?) {
         _edits.value = c.state
+        reduceStale()
         val p = pages
         if (edited != null && p != null) {
             p.swap(edited, c.dirty)
@@ -2393,6 +2580,20 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Scan draft [id]'s pages, handed over with [doc] (a scan for it resumed from Home, which waits for no result):
+     * added as [addScans] adds them, once [doc] is the document here, if the draft is one of the app's and for [doc].
+     */
+    fun addResumedScans(id: String, doc: Uri) {
+        // A draft's id is its start time in base 36 (ScanDrafts.create): nothing else names a folder of the app's.
+        if (id.isEmpty() || !id.all { it in '0'..'9' || it in 'a'..'z' }) return
+        val dir = ScanDrafts(getApplication<Application>().filesDir).dir(id)
+        viewModelScope.launch(Dispatchers.IO) {
+            val forDoc = dir.isDirectory && Scan.open(dir.path)?.use { ScanTarget.parse(it.target)?.uri } == doc.toString()
+            if (forDoc) withContext(Dispatchers.Main) { if (uri == doc) addScans(id) }
+        }
+    }
+
     /** A draft handed back before the edit session began (addScans). */
     private var waitingScans: String? = null
 
@@ -2478,6 +2679,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         /** The recent list's thumbnail width (HomeActivity's row). */
         const val THUMB_DP = 44
 
+        /** The Pages sheet's thumbnails: the grid's narrowest cell (ReaderScreen's Thumbnails). */
+        const val THUMB_GRID_DP = 104
+
         /** How long the pill after scanned pages were added stays. */
         const val ADDED_MS = 6000L
         const val DIM = "dim"
@@ -2494,6 +2698,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
         /** The cache's folder for a reduced copy on its way to the share sheet, until the next (shared by the scans provider). */
         const val REDUCED_SHARED = "reduced-shared"
+
+        /** The original, kept in the cache while a reduced copy is written in its place (put back if that fails). */
+        const val REDUCE_ORIGINAL = "reduce-original.pdf"
 
         /** Native.export's report: where its count of tables is. */
         const val REPORT_TABLES = 1

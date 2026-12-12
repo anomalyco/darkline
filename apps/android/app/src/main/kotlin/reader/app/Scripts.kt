@@ -423,7 +423,7 @@ class DocumentScripts internal constructor(private val model: ReaderModel) {
         val begin = !begun
         begun = true
         val checks = event.optString("kind") == "keystroke"
-        model.onSession({ e -> fire(e, event, answers, checks, begin) }) { f ->
+        model.onSession({ e -> fire(e, event, answers, checks, begin) }, drop = { it.edited?.close() }) { f ->
             when {
                 f == null -> done?.invoke(Ran.Off)
                 f.beginFailed -> {

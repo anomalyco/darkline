@@ -260,7 +260,6 @@ void main() {
  */
 class Gl3DViewportView(context: Context) : FrameLayout(context) {
     private val main = Handler(Looper.getMainLooper())
-    private val pending = AtomicBoolean(false)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     /**
@@ -274,7 +273,7 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
 
     /** The GL thread accepts work and owns the surface (null between [detach] and the next [attach]). */
     @Volatile
-    private var handler: Handler? = null
+    private var thread: GlThread? = null
 
 
     // Main thread only.
@@ -308,9 +307,16 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
     /** Every software frame drawn (on the main thread), for a host that wants to place the image itself. */
     var onSoftwareFrame: ((Bitmap) -> Unit)? = null
 
-    // GL thread only.
-    private var gpu: Gpu? = null
-    private var softwareBitmap: Bitmap? = null
+    /**
+     * A GL thread and what only it touches. [detach] waits for its teardown at most
+     * [TEARDOWN_TIMEOUT_MS] (a stuck driver), so the next [attach]'s thread may start while this
+     * one is still closing: each keeps its own [Gpu] and frame flag, and neither touches the other's.
+     */
+    private class GlThread {
+        val handler = Handler(HandlerThread("gl-3d").apply { start() }.looper)
+        val pending = AtomicBoolean(false)
+        var gpu: Gpu? = null
+    }
 
     init {
         // The Compose gesture overlay in Model3DViewer.kt owns every touch; no child consumes one.
@@ -329,14 +335,14 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
                 surfaceW = width
                 surfaceH = height
                 st.setDefaultBufferSize(width, height)
-                if (attached != null) ensureThread().post { setSurface(st, width, height) }
+                if (attached != null) ensureThread().let { t -> t.handler.post { setSurface(t, st, width, height) } }
             }
 
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
                 if (st !== surface) return
                 surfaceW = width
                 surfaceH = height
-                handler?.post { setSurface(st, width, height) }
+                thread?.let { t -> t.handler.post { setSurface(t, st, width, height) } }
             }
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
@@ -349,9 +355,9 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
                 // from there (returning false keeps the window from freeing it first). A thread
                 // that already quit has destroyed its EGLSurface in its teardown, so the window
                 // may free it at once.
-                val h = handler
-                if (h != null && h.post {
-                        gpu?.dropSurface(st)
+                val t = thread
+                if (t != null && t.handler.post {
+                        t.gpu?.dropSurface(st)
                         main.post { runCatching { st.release() } }
                     }
                 ) {
@@ -375,11 +381,11 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
         attached = scene
         readyDelivered = false
         val g = ++generation
-        val h = ensureThread()
+        val t = ensureThread()
         val st = surface
         val w = surfaceW
         val ht = surfaceH
-        h.post { startGpu(scene, st, w, ht, g) }
+        t.handler.post { startGpu(t, scene, st, w, ht, g) }
         // A scene that replaces one already showing draws at once; the first one waits for its
         // surface, which arrives through the listener.
         if (st != null) requestRender()
@@ -387,9 +393,11 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
 
     /**
      * Stops the GL thread and frees every GPU object. Main thread; the view may be attached again
-     * (a page turn away and back). The scene is the caller's and is not closed.
+     * (a page turn away and back). The scene is the caller's and is not closed here: [then] runs
+     * once nothing draws it any more (on the GL thread after its teardown, or at once with none),
+     * so it may close the scene there (a teardown past [TEARDOWN_TIMEOUT_MS] still draws from it).
      */
-    fun detach() {
+    fun detach(then: (() -> Unit)? = null) {
         attached = null
         generation++
         software = false
@@ -397,31 +405,27 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
         fallback.visibility = GONE
         texture.visibility = VISIBLE
         fallback.invalidate()
-        val h = handler ?: return
-        handler = null
+        val t = thread ?: return then?.invoke() ?: Unit
+        thread = null
         // Waited for, not posted: the EGLSurface must be gone before the window may release the
         // SurfaceTexture (a few milliseconds of GL deletion; 500 ms is a stuck driver's cap).
         val done = CountDownLatch(1)
-        h.post {
-            gpu?.close()
-            gpu = null
-            softwareBitmap?.let { bmp ->
-                softwareBitmap = null
-                main.post {
-                    if (fallback.frame === bmp) fallback.frame = null
-                    bmp.recycle()
-                }
-            }
+        val posted = t.handler.post {
+            // Its software frame goes with it (Gpu.close).
+            t.gpu?.close()
+            t.gpu = null
+            then?.invoke()
             done.countDown()
             Looper.myLooper()?.quitSafely()
         }
+        if (!posted) return then?.invoke() ?: Unit
         done.await(TEARDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     }
 
-    /** [detach] for good: a detached-from-window or disposed viewport. Idempotent. */
-    fun release() {
-        if (released) return
-        detach()
+    /** [detach] for good: a detached-from-window or disposed viewport. Idempotent; [then] as [detach]'s, always run. */
+    fun release(then: (() -> Unit)? = null) {
+        if (released) return then?.invoke() ?: Unit
+        detach(then)
         released = true
         onReady = null
         onSoftwareFrame = null
@@ -445,9 +449,9 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
 
     /** Draws one frame (coalesced): a gesture, a mode change, a node toggle. Any thread. */
     fun requestRender() {
-        val h = handler ?: return
-        if (!pending.compareAndSet(false, true)) return
-        if (!h.post { frame() }) pending.set(false)
+        val t = thread ?: return
+        if (!t.pending.compareAndSet(false, true)) return
+        if (!t.handler.post { frame(t) }) t.pending.set(false)
     }
 
     override fun onDetachedFromWindow() {
@@ -457,21 +461,21 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
 
     // ---- The GL thread ----
 
-    private fun ensureThread(): Handler {
-        handler?.let { return it }
-        val made = Handler(HandlerThread("gl-3d").apply { start() }.looper)
-        handler = made
+    private fun ensureThread(): GlThread {
+        thread?.let { return it }
+        val made = GlThread()
+        thread = made
         return made
     }
 
-    private fun frame() {
-        pending.set(false)
-        gpu?.render()
+    private fun frame(t: GlThread) {
+        t.pending.set(false)
+        t.gpu?.render()
     }
 
-    private fun startGpu(scene: Scene3D, st: SurfaceTexture?, width: Int, height: Int, generation: Int) {
+    private fun startGpu(t: GlThread, scene: Scene3D, st: SurfaceTexture?, width: Int, height: Int, generation: Int) {
         if (generation != this.generation) return
-        gpu?.close()
+        t.gpu?.close()
         software = false
         main.post {
             if (!released && generation == this.generation) {
@@ -481,7 +485,7 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
             }
         }
         val g = Gpu(scene, generation)
-        gpu = g
+        t.gpu = g
         g.surfaceTexture = st
         g.width = width
         g.height = height
@@ -490,8 +494,8 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
         // glDrawElements.
     }
 
-    private fun setSurface(st: SurfaceTexture, width: Int, height: Int) {
-        val g = gpu ?: return
+    private fun setSurface(t: GlThread, st: SurfaceTexture, width: Int, height: Int) {
+        val g = t.gpu ?: return
         g.surfaceTexture = st
         g.width = width
         g.height = height
@@ -537,6 +541,9 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
         var surfaceTexture: SurfaceTexture? = null
         var width = 0
         var height = 0
+
+        // The software fallback's frame, this generation's own (shown, then recycled once it's let go).
+        private var softwareBitmap: Bitmap? = null
 
         private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var config: EGLConfig? = null
@@ -1463,7 +1470,7 @@ class Gl3DViewportView(context: Context) : FrameLayout(context) {
             if (!s.renderSoftware(bmp, null)) return
             val frameBitmap = bmp
             main.post {
-                if (!released && handler != null && this@Gl3DViewportView.generation == this@Gpu.generation) {
+                if (!released && thread != null && this@Gl3DViewportView.generation == this@Gpu.generation) {
                     showSoftware(frameBitmap)
                 }
             }

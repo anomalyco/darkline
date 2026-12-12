@@ -72,9 +72,10 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
     /**
      * The reader made: after the process was gone ([restore]), the tabs as they were, the active one loaded and the
      * rest as they're shown; else (or with none left) [uris]' first in a tab beside them. False: nothing to show.
-     * Made again with this model alive (a configuration change), it's all there already.
+     * Made again with this model alive (a configuration change), it's all there already. [scans]: a scan draft handed
+     * over with the document (ReaderModel.addResumedScans).
      */
-    fun begin(restore: Boolean, uris: List<Uri>): Boolean {
+    fun begin(restore: Boolean, uris: List<Uri>, scans: String? = null): Boolean {
         if (begun) return true
         begun = true
         if (restore) {
@@ -82,15 +83,16 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
             if (!strip?.tabs.isNullOrEmpty()) return true
             strip = null
         }
-        open(uris.firstOrNull() ?: return false, rest = uris.drop(1))
+        open(uris.firstOrNull() ?: return false, rest = uris.drop(1), scans = scans)
         return true
     }
 
     /**
      * Opens [uri] in a new tab after the active one, or shows the tab it's open in; [link]: a /GoToR link's place in
-     * it; [rest]: the other files of a share, into the recent list as a phone's go.
+     * it; [rest]: the other files of a share, into the recent list as a phone's go; [scans]: a scan draft for it, its
+     * pages added once it's open.
      */
-    fun open(uri: Uri, link: GoToRTarget? = null, rest: List<Uri> = emptyList()) {
+    fun open(uri: Uri, link: GoToRTarget? = null, rest: List<Uri> = emptyList(), scans: String? = null) {
         viewModelScope.launch {
             // The provider's name, a call to another process, off the main thread.
             val title = withContext(Dispatchers.IO) { displayName(getApplication(), recents, uri) }
@@ -99,6 +101,7 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
             send(Tabs.Event.Open(uri.toString(), title))
             remote = null
             active?.queue(rest)
+            scans?.let { active?.addResumedScans(it, uri) }
         }
     }
 
@@ -153,10 +156,13 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
     /** Memory short: the background tabs' render caches go. */
     fun memory() = send(Tabs.Event.Memory)
 
-    // Where the tab showing stands, before an event that may hide, close or release it.
+    // Where the tab showing stands, before an event that may hide, close or release it; and the words typed in its
+    // form field put in first (hiding the tab disposes its screen, and the field's editor with what it held).
     private fun keepCamera() {
         val id = shown ?: return
-        model(id)?.camera()?.let { send(Tabs.Event.CameraMoved(id, it)) }
+        val m = model(id) ?: return
+        m.onLeave?.invoke()
+        m.camera()?.let { send(Tabs.Event.CameraMoved(id, it)) }
     }
 
     private fun moving(e: Tabs.Event) {

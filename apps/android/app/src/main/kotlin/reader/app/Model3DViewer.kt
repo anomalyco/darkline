@@ -270,9 +270,8 @@ private fun Live(scene: Scene3D, setTrim: (((Int) -> Unit)?) -> Unit, onClose: (
     DisposableEffect(scene) {
         viewport.attach(scene)
         onDispose {
-            viewport.detach()
-            viewport.release()
-            scene.close()
+            // Closed once its GL thread is done with it: a teardown past the viewport's wait still draws from it.
+            viewport.release(scene::close)
         }
     }
     fun draw() {

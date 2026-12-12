@@ -69,8 +69,15 @@ class ReaderActivity : ComponentActivity() {
             finish()
             return
         }
-        phone.open(uris.first())
-        phone.queue(uris.drop(1))
+        // Made again after the process was let go: the document it showed, which a Save As or a rename may have
+        // moved from the intent's (the platform keeps the intent it was started with, not one set since).
+        val shown = savedInstanceState?.getString(STATE_URI)?.toUri()?.takeIf(::openable)
+        phone.open(shown ?: uris.first())
+        // The rest of a share went to the recent list the first time.
+        if (savedInstanceState == null) {
+            phone.queue(uris.drop(1))
+            scanned(intent)?.let { phone.addResumedScans(it, uris.first()) }
+        }
         needsHome = computeNeedsHome()
         keepScreenOn()
         setContent {
@@ -96,7 +103,7 @@ class ReaderActivity : ComponentActivity() {
      * over in a new tab beside them. Back closes the only tab, or goes Home keeping them.
      */
     private fun tabbed(saved: Bundle?, uris: List<Uri>) {
-        if (!tabs.begin(restore = saved != null, uris)) return finish()
+        if (!tabs.begin(restore = saved != null, uris, scans = if (saved == null) scanned(intent) else null)) return finish()
         setContent {
             ReaderTheme {
                 TabbedReader(tabs, onNew = ::pickNew, onEmpty = ::leaveToHome) { m, strip ->
@@ -135,11 +142,20 @@ class ReaderActivity : ComponentActivity() {
         val uris = documents(intent)
         if (uris.isEmpty()) return
         // A tablet's reader made again restores its tabs, not the intent.
-        if (tabbed) return tabs.open(uris.first(), rest = uris.drop(1))
+        if (tabbed) return tabs.open(uris.first(), rest = uris.drop(1), scans = scanned(intent))
         setIntent(intent)
         phone.switchTo(uris.first())
         phone.queue(uris.drop(1))
+        scanned(intent)?.let { phone.addResumedScans(it, uris.first()) }
         needsHome = computeNeedsHome()
+    }
+
+    /** The scan draft an intent hands over with its document (a scan for it resumed from Home: ScanActivity.added). */
+    private fun scanned(intent: Intent): String? = intent.getStringExtra(ScanActivity.RESULT_DRAFT)
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!tabbed) phone.uri?.let { outState.putString(STATE_URI, it.toString()) }
     }
 
     override fun onResume() {
@@ -310,5 +326,10 @@ class ReaderActivity : ComponentActivity() {
         super.onStop()
         // Out of sight: the player and its stream go, the clip's place kept for Play.
         model?.playback?.onStop()
+    }
+
+    private companion object {
+        /** A phone's document as it is now (renamed, or saved as a copy and read on from), for the reader made again. */
+        const val STATE_URI = "reader.uri"
     }
 }
