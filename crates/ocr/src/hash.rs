@@ -22,8 +22,8 @@ pub fn cache_key(image_hash: &str, options: &OcrOptions, engine: &str) -> String
     h.update(b"reader-ocr/key/v1");
     h.update(image_hash.as_bytes());
     h.update(engine.as_bytes());
-    let mut o = options.clone();
-    o.languages.sort();
-    h.update(serde_json::to_string(&o).unwrap_or_default().as_bytes());
+    // Keep `languages` in preference order: Windows OCR (and Apple Vision) select recognizers by
+    // order, so ["de", "en"] and ["en", "de"] can produce different output.
+    h.update(serde_json::to_string(options).unwrap_or_default().as_bytes());
     h.finalize().to_hex().to_string()
 }

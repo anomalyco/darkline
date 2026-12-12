@@ -733,7 +733,7 @@ impl Viewer3D {
             };
             let local = self.nodes[i].local;
             let world = parent_world.mul(&local);
-            let visible = self.nodes[i].visible.unwrap_or(parent_visible);
+            let visible = parent_visible && self.nodes[i].visible.unwrap_or(true);
             let opacity = self.nodes[i]
                 .opacity
                 .unwrap_or(parent_opacity)

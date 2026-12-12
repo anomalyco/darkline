@@ -273,9 +273,7 @@ impl Ocr {
     /// for Vision) and the options. For caches of results.
     pub fn fingerprint(&self, options: &OcrOptions) -> Result<String, OcrError> {
         let e = self.pick(options)?;
-        let mut o = options.clone();
-        o.languages.sort();
-        Ok(format!("{}/{}|{}|{}", env!("CARGO_PKG_VERSION"), e.name_for(options), e.version(), serde_json::to_string(&o).unwrap_or_default()))
+        Ok(format!("{}/{}|{}|{}", env!("CARGO_PKG_VERSION"), e.name_for(options), e.version(), serde_json::to_string(options).unwrap_or_default()))
     }
 
     /// Cache key for this request with the engine it would use.
@@ -405,5 +403,12 @@ mod tests {
         assert_eq!(models_dir_from(None, Some(home), None), PathBuf::from(home).join(&tail));
         #[cfg(not(windows))]
         assert_eq!(models_dir_from(None, None, Some(profile)), PathBuf::from(profile).join(&tail));
+    }
+
+    #[test]
+    fn cache_key_preserves_language_preference_order() {
+        let a = crate::OcrOptions { languages: vec!["de".into(), "en".into()], ..Default::default() };
+        let b = crate::OcrOptions { languages: vec!["en".into(), "de".into()], ..Default::default() };
+        assert_ne!(crate::cache_key("img", &a, "windows"), crate::cache_key("img", &b, "windows"));
     }
 }

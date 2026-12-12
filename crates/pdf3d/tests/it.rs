@@ -1527,6 +1527,18 @@ fn viewer_goto_and_overrides() {
     assert_eq!(viewer.node_visible(model), Some(false));
     assert!(viewer.draw_batches().is_empty());
 
+    // M23: hiding a parent node propagates to its children even when children are authored visible.
+    let mut parent_hidden = ViewSpec::new("parent_hidden");
+    parent_hidden.c2w = Some(cam.to_c2w());
+    parent_hidden.co = Some(cam.distance);
+    parent_hidden
+        .node_overrides
+        .push(NodeOverride::visible("CubeRoot", false));
+    let _ = viewer.goto_3d_view(&GoTo3DViewTarget::Direct(Box::new(parent_hidden)));
+    assert_eq!(viewer.node_visible(root), Some(false));
+    assert_eq!(viewer.node_visible(model), Some(false));
+    assert!(viewer.draw_batches().is_empty());
+
     // /NA also replaces the local transform; the model inherits the root's new
     // world placement.
     let mut moved = ViewSpec::new("moved");

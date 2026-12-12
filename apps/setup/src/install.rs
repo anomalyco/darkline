@@ -186,10 +186,19 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
     let unpacked = unpacked.and_then(|()| {
         // Text recognition's models, which the app downloads into its folder, move with it.
         let models = root.join("ocr-models");
-        if models.is_dir() && !staging.join("ocr-models").exists() {
-            let _ = std::fs::rename(&models, staging.join("ocr-models"));
+        let staged_models = staging.join("ocr-models");
+        let moved_models = models.is_dir() && !staged_models.exists() && std::fs::rename(&models, &staged_models).is_ok();
+        match swap(root, &staging) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // Swap restored the previous install at `root`; put its OCR models back before
+                // `staging` is removed below.
+                if moved_models && staged_models.is_dir() && root.is_dir() && !models.exists() {
+                    let _ = rename(&staged_models, &models);
+                }
+                Err(e)
+            }
         }
-        swap(root, &staging)
     });
     let _ = std::fs::remove_dir_all(&staging);
     // Said of the install folder, not the hidden one beside it, and without Windows' error number.

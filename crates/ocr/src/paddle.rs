@@ -954,6 +954,29 @@ fn db_postprocess(prob: &[f32], w: usize, h: usize, thresh: f32, box_thresh: f32
 // ---------- recognition ----------
 
 const REC_H: usize = 48;
+/// Maximum padded pixel columns (`chunk.len() * bw`) in one recognition batch, bounding peak
+/// input and CTC output tensor memory on wide/dense pages while still batching normal lines.
+const MAX_REC_BATCH_WIDTH: usize = 4096;
+
+/// Partition width-sorted line indices into batches bounded by both line count and padded width.
+fn batch_by_width<'a>(order: &'a [usize], widths: &[usize], max_batch: usize) -> Vec<&'a [usize]> {
+    let max_batch = max_batch.max(1);
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < order.len() {
+        let mut end = start + 1;
+        while end < order.len() && end - start < max_batch {
+            let bw = widths[order[end]].max(64).div_ceil(8) * 8;
+            if (end - start + 1) * bw > MAX_REC_BATCH_WIDTH {
+                break;
+            }
+            end += 1;
+        }
+        chunks.push(&order[start..end]);
+        start = end;
+    }
+    chunks
+}
 
 /// Recognise each detected line.
 pub fn read_lines(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], batch: usize, run: Option<RunOptions>, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
@@ -964,7 +987,7 @@ pub fn read_lines(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], b
         .collect();
     let mut order: Vec<usize> = (0..boxes.len()).collect();
     order.sort_by_key(|&i| widths[i]);
-    let chunks: Vec<&[usize]> = order.chunks(batch.max(1)).collect();
+    let chunks = batch_by_width(&order, &widths, batch);
     // Batches run concurrently; each model run is itself multi-threaded, and
     // overlapping them keeps all cores busy.
     let decoded: Vec<Vec<(usize, Option<RawLine>)>> = chunks
@@ -1020,7 +1043,10 @@ fn read_chunk(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], width
         if clen != rec.chars.len() {
             return Err(OcrError::Model(format!("{}: {} classes but {} characters", rec.name, clen, rec.chars.len())));
         }
-        let flat: Vec<f32> = out.iter().copied().collect();
+        let flat: std::borrow::Cow<'_, [f32]> = match out.data() {
+            Some(slice) => std::borrow::Cow::Borrowed(slice),
+            None => std::borrow::Cow::Owned(out.iter().copied().collect()),
+        };
         for (bi, &i) in chunk.iter().enumerate() {
             let probs = &flat[bi * tlen * clen..(bi + 1) * tlen * clen];
             let step = bw as f32 / tlen as f32 / widths[i] as f32;

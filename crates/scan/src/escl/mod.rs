@@ -98,7 +98,7 @@ struct Escl {
     info: DeviceInfo,
     url: Url,
     retry: Duration,
-    caps: Option<(Capabilities, String)>,
+    caps: Option<(Capabilities, Option<SourceCaps>, String)>,
 }
 
 impl Escl {
@@ -117,19 +117,21 @@ impl Escl {
         if let Some(p) = el.at(&["Platen", "PlatenInputCaps"]) {
             sources.push(xml::source_caps(Source::Flatbed, p, false, None));
         }
-        if let Some(a) = el.at(&["Adf", "AdfSimplexInputCaps"]).or_else(|| el.at(&["Adf", "AdfDuplexInputCaps"])) {
+        let duplex_el = el.at(&["Adf", "AdfDuplexInputCaps"]);
+        let duplex_caps = duplex_el.map(|d| xml::source_caps(Source::Feeder, d, true, capacity));
+        if let Some(a) = el.at(&["Adf", "AdfSimplexInputCaps"]).or(duplex_el) {
             let mut opts = Vec::new();
             el.all("AdfOption", &mut opts);
-            let duplex = el.at(&["Adf", "AdfDuplexInputCaps"]).is_some() || opts.iter().any(|o| o.text.trim() == "Duplex");
+            let duplex = duplex_el.is_some() || opts.iter().any(|o| o.text.trim() == "Duplex");
             sources.push(xml::source_caps(Source::Feeder, a, duplex, capacity));
         }
         let caps = Capabilities { sources };
         let version = el.text_at(&["Version"]).filter(|v| !v.is_empty()).unwrap_or("2.0").to_string();
-        self.caps = Some((caps.clone(), version));
+        self.caps = Some((caps.clone(), duplex_caps, version));
         Ok((caps, el))
     }
 
-    fn caps(&mut self) -> Result<(Capabilities, String)> {
+    fn caps(&mut self) -> Result<(Capabilities, Option<SourceCaps>, String)> {
         match &self.caps {
             Some(c) => Ok(c.clone()),
             None => self.capabilities_el().map(|_| self.caps.clone().expect("just read")),
@@ -200,12 +202,19 @@ impl Device for Escl {
 
     fn scan(&mut self, settings: &Settings, cancel: &Cancel, sink: &mut dyn FnMut(Event)) -> Result<Done> {
         let name = self.info.name.clone();
-        let (caps, version) = self.caps()?;
-        let src = caps.source(settings.source).ok_or_else(|| Error::new(ErrorKind::Unsupported, format!("{name} has no {}", if settings.source == Source::Feeder { "document feeder" } else { "glass" })))?;
+        let (caps, duplex_caps, version) = self.caps()?;
+        let feeder_caps = caps.source(settings.source).ok_or_else(|| Error::new(ErrorKind::Unsupported, format!("{name} has no {}", if settings.source == Source::Feeder { "document feeder" } else { "glass" })))?;
         let feeder = settings.source == Source::Feeder;
-        if feeder && settings.duplex && !src.duplex {
+        if feeder && settings.duplex && !feeder_caps.duplex {
             return Err(Error::new(ErrorKind::Unsupported, format!("{name} scans one side of a sheet only")));
         }
+        // Use the scanner's duplex input profile when scanning duplex: many feeders support a
+        // narrower set of resolutions, colour modes, or page bounds in duplex than in simplex.
+        let src = if feeder && settings.duplex {
+            duplex_caps.as_ref().unwrap_or(feeder_caps)
+        } else {
+            feeder_caps
+        };
         let dpi = src.resolutions.iter().copied().min_by_key(|r| r.abs_diff(settings.dpi)).unwrap_or(settings.dpi);
         if dpi != settings.dpi {
             sink(Event::Warning(Warning { kind: WarningKind::SettingChanged, message: format!("{name} scans at {dpi} dpi, not {}", settings.dpi) }));
