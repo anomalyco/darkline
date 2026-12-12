@@ -204,6 +204,12 @@ impl Inspector {
         Ok(Self { pdf: Arc::new(pdf), bytes, page_ids, dests: OnceLock::new(), password: password.is_some_and(|p| !p.is_empty()) })
     }
 
+    /// The parsed PDF shared by this inspector (for opening a `reader_core::Document` without
+    /// parsing the file a second time).
+    pub fn engine_pdf(&self) -> Arc<Pdf> {
+        self.pdf.clone()
+    }
+
     /// Reading the file reader-core has open (`reader_core::Document::engine_pdf`): nothing read
     /// or decrypted again, the pages those it draws, edits included. Whether it took a password
     /// isn't known here (`Security::user_password` says no).

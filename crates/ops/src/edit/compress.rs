@@ -347,12 +347,30 @@ fn check(doc: &EditDoc, written: Result<Document>) -> std::result::Result<(), Fa
     // One /Annots walk each side; nothing is decoded.
     if let Some(pdf) = d.engine_pdf() {
         let after = Inspector::from_engine(pdf).media_digest();
-        let before = Inspector::open(doc.source(0).bytes.clone(), doc.source(0).password()).map_err(Failed::Write)?.media_digest();
+        let before = before_media_digest(doc).map_err(Failed::Write)?;
         if before != after {
             return Err(Failed::Write(Error::new(ErrorKind::Unsupported, "the copy's media annotations differ from the document's")));
         }
     }
     Ok(())
+}
+
+/// Media digest of `doc` as currently edited (including unsaved page or annotation changes),
+/// avoiding a false mismatch against the unmodified source file.
+fn before_media_digest(doc: &EditDoc) -> Result<u64> {
+    if !doc.has_overlay() && doc.source_count() > 0 {
+        return Ok(Inspector::from_engine(doc.source(0).pdf.clone()).media_digest());
+    }
+    if doc.source_count() > 0
+        && let Ok(overlay) = doc.overlay()
+        && let Ok(view) = doc.engine_document(0).and_then(|base| base.with_overlay(overlay))
+        && let Some(pdf) = view.engine_pdf()
+    {
+        return Ok(Inspector::from_engine(pdf).media_digest());
+    }
+    let bytes = Arc::new(Bytes::Owned(doc.to_bytes(&SaveOptions { new_file: true, ..Default::default() })?));
+    let pw = (doc.source_count() > 0).then(|| doc.source(0).password()).flatten();
+    Ok(Inspector::open(bytes, pw)?.media_digest())
 }
 
 /// Downsample `channels`-sample pixels by a box filter to `nw` x `nh`.

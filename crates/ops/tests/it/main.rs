@@ -3,6 +3,7 @@
 
 mod actions;
 mod annots;
+mod audit;
 mod common;
 mod files;
 mod forms;

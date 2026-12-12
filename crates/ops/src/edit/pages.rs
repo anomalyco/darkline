@@ -13,11 +13,27 @@ pub fn rotate(d: &mut EditDoc, pages: &[usize], degrees: i32, absolute: bool) ->
         return Err(invalid(format!("rotation must be a multiple of 90, not {degrees}")));
     }
     // With a new page list, rotation belongs to the picked page (duplicates turn separately).
-    if let Some(picks) = d.st.pages.as_mut() {
+    // `pick.rotate` is a delta added to the source page's inherited /Rotate on assembly/overlay,
+    // so an absolute angle subtracts the source page's own angle.
+    if let Some(picks) = d.st.pages.as_ref() {
         let n = picks.len();
-        for &p in pages {
-            let pick = picks.get_mut(p).ok_or_else(|| reader_core::Error::page(p, n))?;
-            pick.rotate = if absolute { degrees } else { pick.rotate + degrees };
+        let bases: Vec<i32> = if absolute {
+            pages
+                .iter()
+                .map(|&p| {
+                    let pick = picks.get(p).ok_or_else(|| reader_core::Error::page(p, n))?;
+                    let r = d.source_pages(pick.source)[pick.page];
+                    Ok(PageGeom::of(d, r).rotate)
+                })
+                .collect::<Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        if let Some(picks) = d.st.pages.as_mut() {
+            for (i, &p) in pages.iter().enumerate() {
+                let pick = picks.get_mut(p).ok_or_else(|| reader_core::Error::page(p, n))?;
+                pick.rotate = if absolute { (degrees - bases[i]).rem_euclid(360) } else { (pick.rotate + degrees).rem_euclid(360) };
+            }
         }
         return Ok(());
     }
@@ -36,8 +52,7 @@ pub fn rotate(d: &mut EditDoc, pages: &[usize], degrees: i32, absolute: bool) ->
 /// own, so what's added to one copy stays on it, with its own copies of the annotations (form
 /// widgets stay with the first, as a rewrite does). Returns its index among the source's pages.
 pub(crate) fn copy(d: &mut EditDoc, source: usize, page: usize) -> usize {
-    let mut list = d.source_pages(source).to_vec();
-    let from = list[page];
+    let from = d.source_pages(source)[page];
     let mut pd = d.get_dict(from).unwrap_or_default();
     let me = d.add(Obj::Null);
     let mut own = Vec::new();
@@ -64,6 +79,7 @@ pub(crate) fn copy(d: &mut EditDoc, source: usize, page: usize) -> usize {
     }
     for (_, new) in copies.clone() {
         let Some(mut nd) = d.get_dict(new) else { continue };
+        let mut changed = false;
         if let Some(Obj::Ref(t)) = nd.get(b"IRT") {
             match copies.get(t) {
                 Some(r) => nd.set("IRT", Obj::Ref(*r)),
@@ -71,6 +87,24 @@ pub(crate) fn copy(d: &mut EditDoc, source: usize, page: usize) -> usize {
                     nd.remove(b"IRT");
                 }
             }
+            changed = true;
+        }
+        if let Some(mut act) = d.dget(&nd, b"A").and_then(|x| x.as_dict().cloned()) {
+            let key = match act.name(b"S") {
+                Some(b"Rendition") => Some("AN"),
+                Some(b"GoTo3DView") => Some("TA"),
+                _ => None,
+            };
+            if let Some(key) = key
+                && let Some(target) = act.get(key.as_bytes()).and_then(|o| o.as_ref())
+                && let Some(&remapped) = copies.get(&target)
+            {
+                act.set(key, Obj::Ref(remapped));
+                nd.set("A", Obj::Dict(act));
+                changed = true;
+            }
+        }
+        if changed {
             d.set(new, Obj::Dict(nd));
         }
     }
@@ -82,10 +116,13 @@ pub(crate) fn copy(d: &mut EditDoc, source: usize, page: usize) -> usize {
     d.set(me, Obj::Dict(pd));
     let file_page = d.st.copy_of.get(&from).copied().unwrap_or(from);
     d.st.copy_of.insert(me, file_page);
+    if !d.st.copied.contains_key(&source) {
+        let base = d.source_pages(source).to_vec();
+        d.st.copied.insert(source, base);
+    }
+    let list = d.st.copied.get_mut(&source).expect("inserted above");
     list.push(me);
-    let at = list.len() - 1;
-    d.st.copied.insert(source, list);
-    at
+    list.len() - 1
 }
 
 pub(crate) fn is_widget(d: &EditDoc, a: &Obj) -> bool {

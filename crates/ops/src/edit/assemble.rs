@@ -7,6 +7,7 @@ use super::{EditDoc, OutlineMode, Pick};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::util::{decode_text, encode_text};
 use reader_core::Result;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 pub struct Plan {
@@ -22,17 +23,17 @@ pub struct Plan {
     pub warnings: Vec<String>,
 }
 
-struct Src {
+struct Src<'a> {
     all: HashSet<Ref>,
     /// Source page -> its first copy in the output (the same reference).
     kept: HashSet<Ref>,
-    annot_page: HashMap<Ref, Ref>,
+    annot_page: Cow<'a, HashMap<Ref, Ref>>,
     names: Option<HashMap<Vec<u8>, Obj>>,
 }
 
 pub(super) struct Ctx<'a> {
     pub(super) d: &'a EditDoc,
-    srcs: Vec<Src>,
+    srcs: Vec<Src<'a>>,
     objs: HashMap<Ref, Obj>,
     next: u32,
 }
@@ -40,7 +41,7 @@ pub(super) struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     /// Destinations of `d`'s sources, read outside a plan (`outline::read`).
     pub(super) fn new(d: &'a EditDoc) -> Ctx<'a> {
-        let srcs = d.sources.iter().map(|_| Src { all: HashSet::new(), kept: HashSet::new(), annot_page: HashMap::new(), names: None }).collect();
+        let srcs = d.sources.iter().map(|_| Src { all: HashSet::new(), kept: HashSet::new(), annot_page: Cow::Owned(HashMap::new()), names: None }).collect();
         Ctx { d, srcs, objs: HashMap::new(), next: 0 }
     }
 
@@ -131,12 +132,137 @@ impl<'a> Ctx<'a> {
 }
 
 /// The annotation a `GoTo3DView` action drives (`/TA`), when it is an indirect reference.
-fn goto_3d_target(d: &Dict) -> Option<Ref> {
-    let a = d.get(b"A")?.as_dict()?;
+fn goto_3d_target(d: &EditDoc, ad: &Dict) -> Option<Ref> {
+    let a = d.dget(ad, b"A")?.as_dict()?.clone();
     if a.name(b"S") != Some(b"GoTo3DView") {
         return None;
     }
     a.get(b"TA")?.as_ref()
+}
+
+/// The Screen annotation a `Rendition` action targets (`/AN`), when it is an indirect reference.
+fn rendition_target(d: &EditDoc, ad: &Dict) -> Option<Ref> {
+    let a = d.dget(ad, b"A")?.as_dict()?.clone();
+    if a.name(b"S") != Some(b"Rendition") {
+        return None;
+    }
+    a.get(b"AN")?.as_ref()
+}
+
+/// Decode a PDF name's raw bytes (`#XX` hex escapes expanded) for dictionary key lookup.
+fn decode_pdf_name(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'#'
+            && i + 2 < raw.len()
+            && let (Some(hi), Some(lo)) = ((raw[i + 1] as char).to_digit(16), (raw[i + 2] as char).to_digit(16))
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Rewrite font names in a `/DA` default-appearance string according to `remap`.
+fn rewrite_da_fonts(da: &[u8], remap: &HashMap<Vec<u8>, Vec<u8>>) -> Option<Vec<u8>> {
+    if remap.is_empty() {
+        return None;
+    }
+    let is_sep = |c: u8| matches!(c, 0x00 | b'\t' | b'\n' | 0x0C | b'\r' | b' ' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    let mut out = Vec::with_capacity(da.len());
+    let mut changed = false;
+    let mut i = 0;
+    let mut paren = 0usize;
+    while i < da.len() {
+        let c = da[i];
+        if paren > 0 {
+            out.push(c);
+            if c == b'\\' && i + 1 < da.len() {
+                i += 1;
+                out.push(da[i]);
+            } else if c == b'(' {
+                paren += 1;
+            } else if c == b')' {
+                paren -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'(' {
+            paren = 1;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == b'%' {
+            while i < da.len() && da[i] != b'\n' && da[i] != b'\r' {
+                out.push(da[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' {
+            let start = i + 1;
+            let mut end = start;
+            while end < da.len() && !is_sep(da[end]) {
+                end += 1;
+            }
+            let key = decode_pdf_name(&da[start..end]);
+            if let Some(new_name) = remap.get(&key) {
+                crate::pdf::obj::write_name(&mut out, new_name);
+                changed = true;
+            } else {
+                out.extend_from_slice(&da[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    changed.then_some(out)
+}
+
+/// Rewrite `/DA` font names on field `r` and its descendant `/Kids`, plus optionally attach a
+/// source-level fallback `/DA` onto the top-level field if it inherited one that differs from the
+/// merged AcroForm's `/DA`.
+fn rewrite_field_da(c: &mut Ctx<'_>, r: Ref, remap: &HashMap<Vec<u8>, Vec<u8>>, inherited_da: Option<&[u8]>, depth: usize, seen: &mut HashSet<Ref>) {
+    if depth > 32 || !seen.insert(r) {
+        return;
+    }
+    let Some(mut fd) = c.objs.get(&r).and_then(|o| o.as_dict().cloned()).or_else(|| c.d.get_dict(r)) else {
+        return;
+    };
+    let mut changed = false;
+    match fd.get(b"DA").cloned().map(|v| c.d.resolve(&v)) {
+        Some(Obj::Str(da)) => {
+            if let Some(rewritten) = rewrite_da_fonts(&da, remap) {
+                fd.set("DA", Obj::Str(rewritten));
+                changed = true;
+            }
+        }
+        None => {
+            if let Some(fallback) = inherited_da {
+                fd.set("DA", Obj::Str(fallback.to_vec()));
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    let kids: Vec<Ref> = c.d.dget(&fd, b"Kids").and_then(|k| k.as_array().cloned()).unwrap_or_default().iter().filter_map(|x| x.as_ref()).collect();
+    if changed {
+        c.objs.insert(r, Obj::Dict(fd));
+    }
+    if !remap.is_empty() {
+        for k in kids {
+            rewrite_field_da(c, k, remap, None, depth + 1, seen);
+        }
+    }
 }
 
 struct OItem {
@@ -253,24 +379,35 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     let mut warnings = Vec::new();
     for si in 0..d.sources.len() {
         let all: HashSet<Ref> = d.source_pages(si).iter().copied().collect();
-        c.srcs.push(Src { all, kept: HashSet::new(), annot_page: HashMap::new(), names: None });
+        c.srcs.push(Src { all, kept: HashSet::new(), annot_page: Cow::Owned(HashMap::new()), names: None });
     }
     for p in &picks {
         let r = d.source_pages(p.source)[p.page];
         c.srcs[p.source].kept.insert(r);
     }
-    // Annotations by page (to leave out those of pages not kept).
+    // Annotations by page (to leave out those of pages not kept). An unmodified source reuses
+    // its cached annotation index across every part of a `split` instead of walking every page
+    // per part.
     for si in 0..d.sources.len() {
+        let unmodified = !d.st.copied.contains_key(&si)
+            && (si != 0 || d.st.base_pages.is_none())
+            && !d.st.objs.keys().any(|r| r.src == si as u16);
+        if unmodified {
+            c.srcs[si].annot_page = Cow::Borrowed(d.sources[si].annot_pages());
+            continue;
+        }
+        let mut map = HashMap::new();
         for (i, &p) in d.source_pages(si).iter().enumerate() {
             d.relax(i);
             if let Some(pd) = d.get_dict(p)
                 && let Some(Obj::Array(a)) = d.dget(&pd, b"Annots")
             {
                 for r in a.iter().filter_map(|x| x.as_ref()) {
-                    c.srcs[si].annot_page.insert(r, p);
+                    map.insert(r, p);
                 }
             }
         }
+        c.srcs[si].annot_page = Cow::Owned(map);
     }
     let mut drop: HashSet<Ref> = HashSet::new();
     for s in &c.srcs {
@@ -358,7 +495,7 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             // A GoTo3DView whose /TA annotation is gone would dangle: leave its annotation out,
             // as a link into a removed page is left out. On a duplicated page, the copy's /TA
             // follows the copy of the annotation it drives.
-            if let Some(ta) = goto_3d_target(&ad) {
+            if let Some(ta) = goto_3d_target(d, &ad) {
                 if drop.contains(&ta) {
                     if let Some(r) = a.as_ref() {
                         drop.insert(r);
@@ -372,6 +509,26 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                     && let Some(mut act) = d.dget(&ad, b"A").and_then(|x| x.as_dict().cloned())
                 {
                     act.set("TA", Obj::Ref(new));
+                    nd.set("A", Obj::Dict(act));
+                    changed = true;
+                }
+            }
+            // A Rendition action's /AN targets a Screen annotation: drop it if that Screen left
+            // the document, and remap it to the duplicated Screen on a duplicated page.
+            if let Some(an) = rendition_target(d, &ad) {
+                if drop.contains(&an) {
+                    if let Some(r) = a.as_ref() {
+                        drop.insert(r);
+                        if let Some(new) = copies.remove(&r) {
+                            c.objs.remove(&new);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(&new) = copies.get(&an)
+                    && let Some(mut act) = d.dget(&ad, b"A").and_then(|x| x.as_dict().cloned())
+                {
+                    act.set("AN", Obj::Ref(new));
                     nd.set("A", Obj::Dict(act));
                     changed = true;
                 }
@@ -509,11 +666,78 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         let mut names = HashSet::new();
         let mut xfa = false;
         let mut calc: Vec<Obj> = Vec::new();
+        let mut dr_sources = 0usize;
+        let mut first_dr: Option<Obj> = None;
+        let mut merged_dr = Dict::new();
+        let mut merged_fonts = Dict::new();
         for s in 0..d.sources.len() {
             let Some(Obj::Dict(af)) = d.dget(&cats[s], b"AcroForm") else { continue };
             xfa |= af.has(b"XFA");
             let kept: HashSet<Ref> = c.srcs[s].annot_page.iter().filter(|(_, p)| c.srcs[s].kept.contains(p)).map(|(a, _)| *a).collect();
-            for k in [b"DR".as_slice(), b"DA", b"Q", b"NeedAppearances", b"AA", b"SigFlags"] {
+            let top_fields: Vec<Ref> = d.dget(&af, b"Fields").and_then(|f| f.as_array().cloned()).unwrap_or_default().iter().filter_map(|x| x.as_ref()).collect();
+            let whole = d.st.pages.is_none() && d.sources.len() == 1;
+            let kept_fields: Vec<Ref> = top_fields.into_iter().filter(|&f| whole || field_has(d, f, &kept, 0)).collect();
+            // Merge /DR resources across every form source (not just the first) and remap
+            // conflicting /Font resource names so later sources' fields keep their fonts.
+            let mut font_remap: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+            if let Some(raw_dr) = af.get(b"DR") {
+                if first_dr.is_none() {
+                    first_dr = Some(raw_dr.clone());
+                }
+                dr_sources += 1;
+                if let Some(Obj::Dict(dr)) = d.dget(&af, b"DR") {
+                    if let Some(Obj::Dict(fonts)) = d.dget(&dr, b"Font") {
+                        let own_names: HashSet<&[u8]> = fonts.0.iter().map(|(k, _)| k.as_slice()).collect();
+                        for (k, v) in &fonts.0 {
+                            match merged_fonts.get(k) {
+                                None => {
+                                    merged_fonts.set(k.clone(), v.clone());
+                                }
+                                Some(existing) if existing == v => {}
+                                Some(_) => {
+                                    let base = String::from_utf8_lossy(k);
+                                    let mut n = 2usize;
+                                    let new_k = loop {
+                                        let cand = format!("{base}_{n}").into_bytes();
+                                        if !merged_fonts.has(&cand) && !own_names.contains(cand.as_slice()) {
+                                            break cand;
+                                        }
+                                        n += 1;
+                                    };
+                                    merged_fonts.set(new_k.clone(), v.clone());
+                                    font_remap.insert(k.clone(), new_k);
+                                }
+                            }
+                        }
+                    }
+                    for (k, v) in &dr.0 {
+                        if k == b"Font" {
+                            continue;
+                        }
+                        if let Obj::Dict(sub) = d.resolve(v) {
+                            let mut dst = merged_dr.get(k).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+                            for (sk, sv) in sub.0 {
+                                if !dst.has(&sk) {
+                                    dst.set(sk, sv);
+                                }
+                            }
+                            merged_dr.set(k.clone(), Obj::Dict(dst));
+                        } else if !merged_dr.has(k) {
+                            merged_dr.set(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+            let src_da: Option<Vec<u8>> = d.dget(&af, b"DA").and_then(|v| match v {
+                Obj::Str(s) => Some(rewrite_da_fonts(&s, &font_remap).unwrap_or(s)),
+                _ => None,
+            });
+            if !form.has(b"DA")
+                && let Some(da) = &src_da
+            {
+                form.set("DA", Obj::Str(da.clone()));
+            }
+            for k in [b"Q".as_slice(), b"NeedAppearances", b"AA", b"SigFlags"] {
                 if !form.has(k)
                     && let Some(v) = af.get(k)
                 {
@@ -523,14 +747,13 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             if let Some(Obj::Array(order)) = d.dget(&af, b"CO") {
                 calc.extend(order);
             }
-            let top_fields: Vec<Ref> = d.dget(&af, b"Fields").and_then(|f| f.as_array().cloned()).unwrap_or_default().iter().filter_map(|x| x.as_ref()).collect();
-            for f in top_fields {
-                // A damaged tree rebuilt (the same document, every page): every field stays, even
-                // one whose widgets no page lists.
-                let whole = d.st.pages.is_none() && d.sources.len() == 1;
-                if !whole && !field_has(d, f, &kept, 0) {
-                    continue;
-                }
+            let form_da = form.get(b"DA").and_then(|v| match v {
+                Obj::Str(s) => Some(s.as_slice()),
+                _ => None,
+            });
+            let inherited_da = src_da.as_deref().filter(|&sda| form_da != Some(sda));
+            let mut da_seen = HashSet::new();
+            for f in kept_fields {
                 // The same name in two merged files would make them one field: rename.
                 if let Some(mut fd) = d.get_dict(f)
                     && let Some(Obj::Str(t)) = fd.get(b"T").cloned()
@@ -547,6 +770,9 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                         c.objs.insert(f, Obj::Dict(fd));
                     }
                 }
+                if !font_remap.is_empty() || inherited_da.is_some() {
+                    rewrite_field_da(&mut c, f, &font_remap, inherited_da, 0, &mut da_seen);
+                }
                 fields.push(Obj::Ref(f));
             }
         }
@@ -554,6 +780,18 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             warnings.push("XFA form data is not carried over; the AcroForm fields are".into());
         }
         if !fields.is_empty() {
+            if dr_sources <= 1 {
+                if let Some(dr) = first_dr {
+                    form.set("DR", dr);
+                }
+            } else {
+                if !merged_fonts.0.is_empty() {
+                    merged_dr.set("Font", Obj::Dict(merged_fonts));
+                }
+                if !merged_dr.0.is_empty() {
+                    form.set("DR", Obj::Dict(merged_dr));
+                }
+            }
             // The calculation order keeps only fields still in the output (a field whose pages
             // went is gone; pointing at it would leave a dangling reference).
             let mut included = HashSet::new();
@@ -571,8 +809,9 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     }
 
     // Layers, with the default configuration that hides what /OFF names (a renderer reads no
-    // visibility without it). Each group keeps its own /Usage.
-    let (mut ocgs, mut on, mut off, mut locked, mut order) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // visibility without it). Each group keeps its own /Usage, and mutually-exclusive /RBGroups
+    // are preserved across reassembly.
+    let (mut ocgs, mut on, mut off, mut locked, mut order, mut rbgroups) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut base_state: Option<Vec<u8>> = None;
     for cat in &cats {
         let Some(Obj::Dict(ocp)) = d.dget(cat, b"OCProperties") else { continue };
@@ -592,6 +831,15 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                     to.extend(a);
                 }
             }
+            if let Some(Obj::Array(groups)) = d.dget(&dd, b"RBGroups") {
+                for g in groups {
+                    if let Obj::Array(members) = d.resolve(&g)
+                        && !members.is_empty()
+                    {
+                        rbgroups.push(Obj::Array(members));
+                    }
+                }
+            }
         }
     }
     if !ocgs.is_empty() {
@@ -606,7 +854,7 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                 }
             });
         };
-        for v in [&mut on, &mut off, &mut locked, &mut order] {
+        for v in [&mut on, &mut off, &mut locked, &mut order, &mut rbgroups] {
             unique(v);
         }
         let mut dd = Dict::new();
@@ -618,6 +866,9 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         }
         if !order.is_empty() {
             dd.set("Order", Obj::Array(order));
+        }
+        if !rbgroups.is_empty() {
+            dd.set("RBGroups", Obj::Array(rbgroups));
         }
         let mut ocp = Dict::new();
         ocp.set("OCGs", Obj::Array(ocgs));

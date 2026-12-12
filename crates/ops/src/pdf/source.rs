@@ -9,6 +9,7 @@ use hayro_interpret::hayro_syntax::object::{Dict as HDict, Object, ObjectIdentif
 use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use reader_core::{Error, ErrorKind, Result};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 /// What the last trailer says (hayro keeps it private, so it is read here).
@@ -45,6 +46,9 @@ pub struct Source {
     /// The highest object number the cross-reference data uses, read when an appended update
     /// first needs it (`max_object_number`).
     max_obj: OnceLock<u32>,
+    /// Unmodified source annotation -> owning page index, built lazily once and shared across
+    /// clones (so `split` into N parts walks the source pages once instead of N times).
+    annot_pages: OnceLock<Arc<HashMap<Ref, Ref>>>,
 }
 
 impl Source {
@@ -81,7 +85,7 @@ impl Source {
         let rid = pdf.xref().root_id();
         let root = Ref { src: index, num: rid.obj_number, gn: rid.gen_number as u16 };
         let password = password.filter(|p| !p.is_empty()).map(str::to_owned);
-        let mut s = Source { pdf, bytes, index, trailer: Trailer::default(), path: None, password, pages, root, view_pages, max_obj: OnceLock::new() };
+        let mut s = Source { pdf, bytes, index, trailer: Trailer::default(), path: None, password, pages, root, view_pages, max_obj: OnceLock::new(), annot_pages: OnceLock::new() };
         s.trailer = s.read_trailer();
         Ok(s)
     }
@@ -230,6 +234,34 @@ impl Source {
 
     pub fn page_refs(&self) -> &[Ref] {
         &self.pages
+    }
+
+    /// Map of indirect annotation references to their owning page in this unmodified source.
+    pub(crate) fn annot_pages(&self) -> &HashMap<Ref, Ref> {
+        self.annot_pages
+            .get_or_init(|| {
+                let mut map = HashMap::new();
+                for (i, &p) in self.pages.iter().enumerate() {
+                    if i % 128 == 127 {
+                        self.release_all();
+                    }
+                    let annots = match self.get_key(p.num, p.gn, b"Annots") {
+                        Some(Obj::Array(a)) => Some(a),
+                        Some(Obj::Ref(ar)) => match self.get(ar.num, ar.gn) {
+                            Some(Obj::Array(a)) => Some(a),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(a) = annots {
+                        for r in a.iter().filter_map(|x| x.as_ref()) {
+                            map.insert(r, p);
+                        }
+                    }
+                }
+                Arc::new(map)
+            })
+            .as_ref()
     }
 
     fn oid(num: u32, gn: u16) -> ObjectIdentifier {
