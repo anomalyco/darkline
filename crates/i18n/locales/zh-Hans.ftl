@@ -2213,3 +2213,5 @@ drive-menu-download = 下载…
 drive-save-as-title = 在 Google 云端硬盘中另存为新文件
 drive-save-as-about = 新的 PDF 会保存到您的 Google 云端硬盘，此标签页之后将处理该文件。
 drive-save-as-name = 文件名
+drive-disconnect = 断开 Google 云端硬盘
+drive-disconnected = 已断开 Google 云端硬盘

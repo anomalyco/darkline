@@ -2213,3 +2213,5 @@ drive-menu-download = 下載…
 drive-save-as-title = 在 Google 雲端硬碟中另存為新檔案
 drive-save-as-about = 新的 PDF 會儲存到 Google 雲端硬碟，此分頁之後將處理該檔案。
 drive-save-as-name = 檔案名稱
+drive-disconnect = 中斷 Google 雲端硬碟連線
+drive-disconnected = 已中斷 Google 雲端硬碟連線

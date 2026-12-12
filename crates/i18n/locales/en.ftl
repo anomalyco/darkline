@@ -3943,3 +3943,7 @@ drive-save-as-title = Save as a new file in Google Drive
 drive-save-as-about = The new PDF goes to your Google Drive, and this tab works on it from now on.
 # The dialog's field: the new file's name.
 drive-save-as-name = File name
+# The browser app's All commands, once Google Drive is signed in to: forgets the sign-in this browser keeps.
+drive-disconnect = Disconnect Google Drive
+# Toast after drive-disconnect.
+drive-disconnected = Disconnected from Google Drive

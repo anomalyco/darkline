@@ -2397,3 +2397,5 @@ drive-menu-download = Скачать…
 drive-save-as-title = Сохранить как новый файл на Google Диске
 drive-save-as-about = Новый PDF появится на вашем Google Диске, и эта вкладка дальше работает с ним.
 drive-save-as-name = Имя файла
+drive-disconnect = Отключить Google Диск
+drive-disconnected = Google Диск отключён

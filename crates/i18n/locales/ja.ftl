@@ -2213,3 +2213,5 @@ drive-menu-download = ダウンロード…
 drive-save-as-title = Google ドライブに新しいファイルとして保存
 drive-save-as-about = 新しいPDFはGoogle ドライブに保存され、このタブは以後そのファイルで作業します。
 drive-save-as-name = ファイル名
+drive-disconnect = Google ドライブの接続を解除
+drive-disconnected = Google ドライブの接続を解除しました

@@ -2213,3 +2213,5 @@ drive-menu-download = 다운로드…
 drive-save-as-title = Google 드라이브에 새 파일로 저장
 drive-save-as-about = 새 PDF는 Google 드라이브에 저장되며, 이 탭은 이제 그 파일로 작업합니다.
 drive-save-as-name = 파일 이름
+drive-disconnect = Google 드라이브 연결 해제
+drive-disconnected = Google 드라이브 연결이 해제됨

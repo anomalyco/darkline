@@ -152,13 +152,28 @@ fn drive_title(_m: Msg) -> Option<&'static str> {
     None
 }
 
-/// The active tab is a Google Drive file the person may change (src/drive).
-fn drive_writable(_s: &App) -> bool {
+/// Save as (Drive)… for the active tab: a Google Drive file the person may change, or any
+/// document once Drive is connected in this browser (src/drive).
+fn drive_save_as_offered(_s: &App) -> bool {
     #[cfg(target_arch = "wasm32")]
-    if _s.tab().is_some_and(|t| crate::drive::writable(&t.path)) {
+    if _s.tab().is_some_and(|t| t.doc.is_some() && crate::drive::save_as_offered(&t.path)) {
         return true;
     }
     false
+}
+
+/// Google Drive is connected in this browser (a token kept, src/drive).
+fn drive_connected(_s: &App) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if crate::drive::connected() {
+        return true;
+    }
+    false
+}
+
+fn drive_disconnect(_s: &mut App, _: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    crate::drive::disconnect(_s);
 }
 
 /// Save as…; on a Google Drive file's tab in the browser, Download…: a copy on the device, the
@@ -605,9 +620,12 @@ fn table() -> Vec<Command> {
         .when(|s| !s.tabs.is_empty()),
         separator("File"),
         item("File", msg::SAVE, same("mod+s"), crate::edit::save_command).doc(),
-        // Google Drive's file in the browser: a new file in Drive (Save there being Save (Drive),
-        // and Save as a download, `drive_title`; a file the person can only view has Save do this).
-        plain("File", msg::DRIVE_MENU_SAVE_AS, drive_save_as).when(drive_writable).doc().needs(Needs::Drive),
+        // The browser's Google Drive: a new file in Drive, from a Drive file's tab (where Save is
+        // Save (Drive) and Save as a download, `drive_title`; a file the person can only view has
+        // Save do this) or, once Drive is connected, from any document.
+        plain("File", msg::DRIVE_MENU_SAVE_AS, drive_save_as).when(drive_save_as_offered).doc().needs(Needs::Drive),
+        // In All commands while Drive is connected: forgets its kept sign-in.
+        plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
         item("File", msg::SAVE_AS, same("mod+shift+s"), save_as).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
         // The browser's text recognition, which waits to be asked (src/ocr_web.rs).

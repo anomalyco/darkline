@@ -2284,3 +2284,5 @@ drive-menu-download = İndir…
 drive-save-as-title = Google Drive’da yeni dosya olarak kaydet
 drive-save-as-about = Yeni PDF Google Drive’ınıza gider ve bu sekme artık onunla çalışır.
 drive-save-as-name = Dosya adı
+drive-disconnect = Google Drive bağlantısını kes
+drive-disconnected = Google Drive bağlantısı kesildi

@@ -2204,3 +2204,5 @@ drive-menu-download = Unduh…
 drive-save-as-title = Simpan sebagai berkas baru di Google Drive
 drive-save-as-about = PDF baru masuk ke Google Drive, dan tab ini bekerja dengannya mulai sekarang.
 drive-save-as-name = Nama berkas
+drive-disconnect = Putuskan Google Drive
+drive-disconnected = Google Drive diputuskan

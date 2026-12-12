@@ -2498,3 +2498,5 @@ drive-menu-download = تنزيل…
 drive-save-as-title = الحفظ كملف جديد في Google Drive
 drive-save-as-about = يُحفظ ملف PDF الجديد في Google Drive، وتعمل عليه علامة التبويب هذه من الآن.
 drive-save-as-name = اسم الملف
+drive-disconnect = قطع الاتصال بـ Google Drive
+drive-disconnected = تم قطع الاتصال بـ Google Drive

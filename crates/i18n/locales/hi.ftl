@@ -2294,3 +2294,5 @@ drive-menu-download = डाउनलोड करें…
 drive-save-as-title = Google Drive में नई फ़ाइल के रूप में सहेजें
 drive-save-as-about = नई PDF आपकी Google Drive में जाती है, और यह टैब अब उसी पर काम करता है।
 drive-save-as-name = फ़ाइल का नाम
+drive-disconnect = Google Drive डिस्कनेक्ट करें
+drive-disconnected = Google Drive डिस्कनेक्ट हो गई

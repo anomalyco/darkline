@@ -2358,3 +2358,5 @@ drive-menu-download = Baixar…
 drive-save-as-title = Salvar como novo arquivo no Google Drive
 drive-save-as-about = O novo PDF vai para o seu Google Drive, e esta aba passa a trabalhar nele.
 drive-save-as-name = Nome do arquivo
+drive-disconnect = Desconectar o Google Drive
+drive-disconnected = Google Drive desconectado
