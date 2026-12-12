@@ -2,6 +2,7 @@
 //! Each file here was its own test binary, linked on its own; one binary links once.
 
 mod common;
+mod audit;
 mod author_content;
 mod author_document;
 mod author_extras;

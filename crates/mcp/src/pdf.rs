@@ -577,12 +577,18 @@ impl Run<'_> {
         Ok(p - 1)
     }
 
-    /// `pages`, 0-based; all when left out and `all` is true.
+    fn dry_run(&self) -> bool {
+        self.bool("dry_run").unwrap_or(false)
+    }
+
+    /// `pages`, 0-based; all when left out and `all` is true. Wrong-type values (such as an array
+    /// or number instead of a string) are rejected rather than silently expanding to all pages.
     fn pages_arg(&self, k: &str, op: &str, all: bool) -> Result<Vec<usize>, String> {
-        match self.str(k) {
-            Some(spec) => parse_pages(spec, self.n()),
-            None if all => Ok((0..self.n()).collect()),
-            None => Err(format!("{op} needs {k} (\"1-3,5\")")),
+        match self.a.get(k) {
+            None | Some(Value::Null) if all => Ok((0..self.n()).collect()),
+            None | Some(Value::Null) => Err(format!("{op} needs {k} (\"1-3,5\")")),
+            Some(Value::String(spec)) => parse_pages(spec, self.n()),
+            Some(_) => Err(format!("{k} must be a string such as \"1-3,5\" or \"all\"")),
         }
     }
 
@@ -663,7 +669,7 @@ impl Run<'_> {
 
     /// Matches of `q` left on `pages` of the document as it reads now.
     fn left(&self, q: &Query, pages: Vec<usize>) -> Result<usize, String> {
-        Ok(find_all(&self.view()?, q, pages)?.iter().map(|pm| pm.count).sum())
+        Ok(find_with_limit(&self.view()?, q, pages, 0)?.iter().map(|pm| pm.count).sum())
     }
 
     // ---- find ----
@@ -676,7 +682,9 @@ impl Run<'_> {
         }
         let max = self.a.get("max").and_then(Value::as_u64).map_or(MAX_ITEMS, |m| (m as usize).clamp(1, MAX_ITEMS * 10));
         let view = self.view()?;
-        let found = find_all(&view, &q, self.pages_arg("pages", "find", true)?)?;
+        let pages = self.pages_arg("pages", "find", true)?;
+        let limit = if detail == "count" { 0 } else { max };
+        let found = find_with_limit(&view, &q, pages, limit)?;
         let count: usize = found.iter().map(|pm| pm.count).sum();
         let mut v = json!({"count": count, "pages": found.iter().map(|pm| json!({"page": pm.page + 1, "n": pm.count})).collect::<Vec<_>>()});
         if detail == "count" {
@@ -791,19 +799,31 @@ impl Run<'_> {
             "insert_file" => {
                 let path = self.host.path(self.need_str("path", op)?, false)?;
                 let at = self.before()?;
-                let bytes = Bytes::open(&path).map(Arc::new).map_err(|e| format!("{}: {e}", path.display()))?;
-                let k = match self.add_source(bytes.clone(), None, Some(&path)) {
-                    Err(Encrypted) => {
-                        let pw = self.host.ask_password(&path, "insert its pages").map_err(|a| refusal(a, &path))?;
-                        self.add_source(bytes, Some(pw.as_str()), Some(&path)).map_err(|_| format!("{}: that password didn't open it", path.display()))?
-                    }
-                    r => r?,
+                let from_spec = match self.a.get("from_pages") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(spec)) => Some(spec.as_str()),
+                    Some(_) => return Err("from_pages must be a string such as \"1-3,5\" or \"all\"".into()),
                 };
-                let n = self.sources.last().map_or(0, |s| s.page_refs().len());
-                let from = match self.str("from_pages") {
+                let bytes = Bytes::open(&path).map(Arc::new).map_err(|e| format!("{}: {e}", path.display()))?;
+                let index = self.d.source_count() as u16;
+                // Open and validate `from_pages` before attaching the source so invalid requests
+                // never leave a dangling source on the live document.
+                let src = match edit::source(bytes.clone(), None, Some(&path), index) {
+                    Ok(s) => s,
+                    Err(e) if e.kind == reader_core::ErrorKind::Encrypted => {
+                        let pw = self.host.ask_password(&path, "insert its pages").map_err(|a| refusal(a, &path))?;
+                        edit::source(bytes, Some(pw.as_str()), Some(&path), index).map_err(|_| format!("{}: that password didn't open it", path.display()))?
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+                let n = src.page_refs().len();
+                let from = match from_spec {
                     Some(spec) => parse_pages(spec, n)?,
                     None => (0..n).collect(),
                 };
+                let src = Arc::new(src);
+                self.sources.push(src.clone());
+                let k = self.d.add_source(src);
                 let mut all = self.d.picks();
                 all.splice(at..at, from.into_iter().map(|page| Pick { source: k, page, rotate: 0 }));
                 self.set_pages(all)
@@ -894,7 +914,11 @@ impl Run<'_> {
                 let all = copy.picks();
                 copy.apply(Op::SetPages { picks: pages.iter().map(|&i| all[i]).collect(), options: Default::default() }).map_err(|e| e.to_string())?;
                 let r = self.save_copy(&copy, &to, None)?;
-                Ok(json!({"written": to.display().to_string(), "pages": pages.len(), "bytes": r.bytes}))
+                let mut out = json!({"written": to.display().to_string(), "pages": pages.len(), "bytes": r.bytes});
+                if self.dry_run() {
+                    out["dry_run"] = json!(true);
+                }
+                Ok(out)
             }
             _ => unreachable!(),
         }
@@ -1146,13 +1170,16 @@ impl Run<'_> {
     }
 
     /// Save `doc` as a new file: a whole rewrite, encrypted as the document is unless `encrypt`
-    /// says otherwise (`Some(None)`: not at all).
+    /// says otherwise (`Some(None)`: not at all). With `dry_run`, writes nothing to disk.
     fn save_copy(&self, doc: &EditDoc, to: &Path, encrypt: Option<Option<edit::EncryptOptions>>) -> Result<edit::SaveReport, String> {
         let mut o = SaveOptions { mode: SaveMode::Rewrite, new_file: true, ..Default::default() };
         o.encrypt = match encrypt {
             Some(e) => e,
             None => reader_ops::pdf::crypt::kept(doc.source(0)).map_err(|e| e.to_string())?,
         };
+        if self.dry_run() {
+            return doc.save_to(std::io::sink(), &o).map_err(|e| e.to_string());
+        }
         doc.save(to, false, &o).map_err(|e| e.to_string())
     }
 
@@ -2338,8 +2365,13 @@ impl Run<'_> {
                 let index = self.a.get("index").and_then(Value::as_u64).ok_or("extract_attachment needs index, from attachments")? as usize;
                 let to = self.new_file(op)?;
                 let data = insp.attachment_bytes(index).map_err(|e| e.to_string())?;
-                write_new(&to, &data)?;
-                Ok(json!({"written": to.display().to_string(), "bytes": data.len()}))
+                let mut out = json!({"written": to.display().to_string(), "bytes": data.len()});
+                if self.dry_run() {
+                    out["dry_run"] = json!(true);
+                } else {
+                    write_new(&to, &data)?;
+                }
+                Ok(out)
             }
             "add_media" => {
                 let page = self.page("page", "add_media")?;
@@ -2675,14 +2707,23 @@ impl Run<'_> {
                 // A copy is a rewrite: a signed document's signatures don't survive it.
                 let signed = self.d.signatures() > 0;
                 let cancel = reader_core::CancelToken::new();
-                let (r, targeted) = match target {
-                    Some(max) => {
+                let dry_run = self.dry_run();
+                let (r, targeted) = match (target, dry_run) {
+                    (Some(max), true) => {
+                        let (_, t) = edit::compress::reduce_to_target_bytes(self.d, max, &cancel).map_err(|e| e.to_string())?;
+                        (t.reduced, Some(t))
+                    }
+                    (None, true) => (edit::compress::reduce_to_bytes(self.d, level, &cancel).map_err(|e| e.to_string())?.1, None),
+                    (Some(max), false) => {
                         let t = edit::compress::reduce_to_target(self.d, max, &to, &cancel).map_err(|e| e.to_string())?;
                         (t.reduced, Some(t))
                     }
-                    None => (edit::compress::reduce(self.d, level, &to, &cancel).map_err(|e| e.to_string())?, None),
+                    (None, false) => (edit::compress::reduce(self.d, level, &to, &cancel).map_err(|e| e.to_string())?, None),
                 };
                 let mut out = json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images});
+                if dry_run {
+                    out["dry_run"] = json!(true);
+                }
                 let mut warnings = Vec::new();
                 if signed {
                     warnings.push("the document is digitally signed; this copy is a rewrite, so it has no signatures".to_string());
@@ -2711,11 +2752,19 @@ impl Run<'_> {
                     None
                 };
                 let r = self.save_copy(self.d, &to, Some(enc))?;
-                Ok(json!({"written": to.display().to_string(), "bytes": r.bytes}))
+                let mut out = json!({"written": to.display().to_string(), "bytes": r.bytes});
+                if self.dry_run() {
+                    out["dry_run"] = json!(true);
+                }
+                Ok(out)
             }
             "repair" => {
                 let to = self.new_file(op)?;
                 let damage = edit::repair::check(self.d);
+                if self.dry_run() {
+                    let r = self.save_copy(self.d, &to, None)?;
+                    return Ok(json!({"written": to.display().to_string(), "bytes": r.bytes, "damage": damage, "dry_run": true}));
+                }
                 let r = edit::repair::write(self.d, &to, false).map_err(|e| e.to_string())?;
                 Ok(json!({"written": to.display().to_string(), "bytes": r.bytes, "damage": damage}))
             }
@@ -2759,6 +2808,7 @@ impl Run<'_> {
                 };
                 let view = self.view()?;
                 let cancel = CancelToken::new();
+                let dry_run = self.dry_run();
                 let mut out = Vec::new();
                 let mut images = (Vec::new(), Vec::new());
                 match format {
@@ -2769,12 +2819,16 @@ impl Run<'_> {
                             Some(d) => self.host.path(d, true)?,
                             None => self.host.path(&base.join(format!("{}_images", to.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())).to_string_lossy(), true)?,
                         };
-                        let href = dir.strip_prefix(base).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| dir.to_string_lossy().into_owned());
-                        let bytes = if self.d.history().is_empty() { self.d.source(0).bytes.clone() } else { Arc::new(Bytes::Owned(self.d.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).map_err(|e| e.to_string())?)) };
-                        let insp = reader_ops::inspect::Inspector::open(bytes, self.host.password().as_deref()).map_err(|e| e.to_string())?;
-                        let files = reader_export::files::ImageFiles::new(&insp, &dir, &href);
-                        let r = reader_export::export(&view, &pages, &opts, Some(&files), &cancel, &mut out).map_err(|e| e.to_string())?;
-                        images = (r.images, files.errors());
+                        if dry_run {
+                            reader_export::export(&view, &pages, &opts, None, &cancel, &mut out).map_err(|e| e.to_string())?;
+                        } else {
+                            let href = dir.strip_prefix(base).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| dir.to_string_lossy().into_owned());
+                            let bytes = if self.d.history().is_empty() { self.d.source(0).bytes.clone() } else { Arc::new(Bytes::Owned(self.d.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).map_err(|e| e.to_string())?)) };
+                            let insp = reader_ops::inspect::Inspector::open(bytes, self.host.password().as_deref()).map_err(|e| e.to_string())?;
+                            let files = reader_export::files::ImageFiles::new(&insp, &dir, &href);
+                            let r = reader_export::export(&view, &pages, &opts, Some(&files), &cancel, &mut out).map_err(|e| e.to_string())?;
+                            images = (r.images, files.errors());
+                        }
                     }
                     Some(_) => {
                         reader_export::export(&view, &pages, &opts, None, &cancel, &mut out).map_err(|e| e.to_string())?;
@@ -2789,8 +2843,13 @@ impl Run<'_> {
                         out = serde_json::to_vec(&flow.to_json()).map_err(|e| e.to_string())?;
                     }
                 }
-                write_new(&to, &out)?;
+                if !dry_run {
+                    write_new(&to, &out)?;
+                }
                 let mut reply = json!({"written": to.display().to_string(), "bytes": out.len()});
+                if dry_run {
+                    reply["dry_run"] = json!(true);
+                }
                 if !images.0.is_empty() || !images.1.is_empty() {
                     reply["images"] = json!(images.0);
                     if !images.1.is_empty() {
@@ -2803,6 +2862,10 @@ impl Run<'_> {
                 let to = self.new_file(op)?;
                 let pages = self.pages_arg("pages", op, true)?;
                 let o = reader_ops::print::PrintOptions { pages, markups: self.bool("markups").unwrap_or(true), ..reader_ops::print::PrintOptions::all(0) };
+                if self.dry_run() {
+                    reader_ops::print::print_to(self.d, &o, &mut std::io::sink()).map_err(|e| e.to_string())?;
+                    return Ok(json!({"written": to.display().to_string(), "dry_run": true}));
+                }
                 reader_ops::print::print_document(self.d, &o, &to).map_err(|e| e.to_string())?;
                 Ok(json!({"written": to.display().to_string()}))
             }
@@ -3058,9 +3121,13 @@ struct Found {
 }
 
 /// Every match of `q` on `pages`, in page order (pages without any left out).
-fn find_all(view: &Document, q: &Query, mut pages: Vec<usize>) -> Result<Vec<PageMatches>, String> {
+fn find_all(view: &Document, q: &Query, pages: Vec<usize>) -> Result<Vec<PageMatches>, String> {
+    find_with_limit(view, q, pages, usize::MAX)
+}
+
+fn find_with_limit(view: &Document, q: &Query, mut pages: Vec<usize>, max_matches: usize) -> Result<Vec<PageMatches>, String> {
     pages.sort_unstable();
-    let req = FindRequest { pages: Some(pages), max_matches: usize::MAX, build_index: false, ..FindRequest::new(q.clone()) };
+    let req = FindRequest { pages: Some(pages), max_matches, build_index: false, ..FindRequest::new(q.clone()) };
     let mut out = Vec::new();
     view.find(&req, &CancelToken::new(), |e| {
         if let FindEvent::Page(pm) = e
