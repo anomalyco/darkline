@@ -24,6 +24,11 @@
 <!-- Another Google OAuth client than the host's for Google Drive (drive.js), stamped by
      scripts/web.sh from READER_GOOGLE_CLIENT_ID; empty for the site's own. -->
 <meta name="google-client-id" content="%GOOGLE_CLIENT_ID%">
+<!-- Fetch the startup modules before the app.js preloads queue up. Modules run after parsing,
+     so boot.js still sees the whole loading screen. Keep them separate so a failure in one
+     cannot stop the other, and external for the site's script-src 'self'. -->
+<script type="module" src="./pwa.js"></script>
+<script type="module" src="./boot.js"></script>
 <!-- app.js and every module it imports, stamped by scripts/web.sh: fetched while the page is read
      rather than one after another once boot.js asks for app.js, so the app's code is in when the
      download starts arriving (on a 10 Mbit/s line the compile waited 451 ms for them). -->
@@ -92,9 +97,4 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-
     </div>
   </div>
 </div>
-<!-- Two modules, so neither one failing stops the other: the loading screen, and the installed
-     app's service worker and launch queue. Both are files of their own: the site serves the app
-     under a CSP whose script-src is 'self', which an inline module would not survive. -->
-<script type="module" src="./pwa.js"></script>
-<script type="module" src="./boot.js"></script>
 </html>

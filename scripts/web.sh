@@ -140,7 +140,7 @@ PY
 # READER_GOOGLE_CLIENT_ID stamps another into the page instead (a test's, a fork's).
 google_client_id=${READER_GOOGLE_CLIENT_ID:-}
 dev=$dev google_client_id=$google_client_id python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
-import base64, gzip, hashlib, html, json, os, pathlib, shutil, sys
+import base64, gzip, hashlib, html, json, os, pathlib, re, shutil, sys
 out, web, icon, name, version = sys.argv[1:]
 out, web = pathlib.Path(out), pathlib.Path(web)
 sha = lambda b: hashlib.sha256(b).hexdigest()
@@ -153,13 +153,18 @@ if wasm_dir.exists():
 (wasm_dir / wasm_sha).mkdir(parents=True, exist_ok=True)
 (out / "app_bg.wasm").replace(out / wasm_rel)
 page = (web / "index.html").read_text(encoding="utf-8")
+# Keep the template's documentation out of the first response, before inserting any values.
+page = re.sub(r"<!--.*?-->\n?", "", page, flags=re.S)
 page = page.replace("%NAME%", html.escape(name))
 page = page.replace("%ICON%", "data:image/png;base64," + base64.b64encode(pathlib.Path(icon).read_bytes()).decode())
 page = page.replace("%WASM_BYTES%", str(len(wasm)))
 page = page.replace("%WASM_PATH%", f"./{wasm_rel}")
 page = page.replace("%GOOGLE_CLIENT_ID%", html.escape(os.environ["google_client_id"]))
 modules = ["app.js"] + sorted(p.relative_to(out).as_posix() for p in (out / "snippets").rglob("*.js"))
-page = page.replace("%MODULES%", "\n".join(f'<link rel="modulepreload" href="./{html.escape(m)}">' for m in modules))
+# Match boot.js's fetch mode and credentials so its streaming compiler consumes the preload.
+links = [f'<link rel="preload" as="fetch" crossorigin href="./{wasm_rel}">']
+links.extend(f'<link rel="modulepreload" href="./{html.escape(m)}">' for m in modules)
+page = page.replace("%MODULES%", "\n".join(links))
 manifest = (web / "manifest.webmanifest").read_text(encoding="utf-8").replace("%NAME%", json.dumps(name)[1:-1])
 (out / "manifest.webmanifest").write_text(manifest, encoding="utf-8")
 # The service worker's list (sw.js): every file the page can ask for, as site/build.sh deploys
