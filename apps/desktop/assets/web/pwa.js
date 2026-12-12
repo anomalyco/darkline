@@ -42,22 +42,36 @@ function set(phase, fields = {}) {
   tell();
 }
 
-/** The build a worker serves, as its stamp says (null if it doesn't answer). */
+/** The build a worker serves, as its stamp says (null if it doesn't answer).
+ *  Timed-out or empty replies are evicted from the cache so a slow worker can answer later. */
 function versionOf(worker) {
   if (!worker) return Promise.resolve(null);
   if (!versions.has(worker)) {
-    versions.set(
-      worker,
-      new Promise((resolve) => {
-        const channel = new MessageChannel();
-        const late = setTimeout(() => resolve(null), ASK_MS);
-        channel.port1.onmessage = (event) => {
-          clearTimeout(late);
-          resolve(typeof event.data === "string" ? event.data : null);
-        };
+    const pending = new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const forget = () => {
+        if (versions.get(worker) === pending) versions.delete(worker);
+      };
+      const late = setTimeout(() => {
+        channel.port1.onmessage = null;
+        forget();
+        resolve(null);
+      }, ASK_MS);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(late);
+        const reply = typeof event.data === "string" ? event.data : null;
+        if (reply === null) forget();
+        resolve(reply);
+      };
+      try {
         worker.postMessage({ type: "GET_VERSION" }, [channel.port2]);
-      }),
-    );
+      } catch {
+        clearTimeout(late);
+        forget();
+        resolve(null);
+      }
+    });
+    versions.set(worker, pending);
   }
   return versions.get(worker);
 }
@@ -131,7 +145,7 @@ async function check() {
  *  page reloads into it. Another tab's reload, a new build already in charge or no service worker
  *  at all: a reload alone. */
 function apply() {
-  if (state.phase !== "available") return false;
+  if (state.phase !== "available" || dirty) return false;
   reloading = true;
   set("applying");
   const waiting = registration?.waiting;

@@ -3,7 +3,7 @@
 // the page's thread, so a long page never holds up drawing.
 
 import init, { Engine, Sha256Hasher, wasmMemoryBytes } from "./ocr.js";
-import { DEFAULT_MODEL_BASE, clearStorage, getStorageTier, hasFiles, loadFiles, resolvePack } from "./ocr-storage.js";
+import { DEFAULT_MODEL_BASE, clearStorage, getStorageTier, hasFiles, loadFiles, resolvePack, seedMemory } from "./ocr-storage.js";
 
 let engine = null;
 let starting = null;
@@ -59,6 +59,7 @@ async function start(msg) {
   let lastProgress = 0;
   const controller = new AbortController();
   download = { id: msg.id, controller };
+  if (msg.modelBytes) seedMemory(msg.modelBytes);
   let bytes;
   try {
     bytes = await loadFiles(files.files, {
@@ -93,7 +94,12 @@ async function start(msg) {
   engine = new Engine(get(files.det.onnx), text(get(files.det.yml), files.det.yml), get(files.rec.onnx), text(get(files.rec.yml), files.rec.yml));
   for (const extra of files.extra) engine.addRecognizer(get(extra.onnx), text(get(extra.yml), extra.yml), extra.languages);
   if (files.orientation) engine.setOrientation(get(files.orientation));
-  post({ type: "ready", id: msg.id, modelName: engine.modelName(), storageTier: await getStorageTier(), memoryBytes: memory() });
+  const storageTier = await getStorageTier();
+  const ready = { type: "ready", id: msg.id, modelName: engine.modelName(), storageTier, memoryBytes: memory() };
+  if (storageTier === "memory" && msg.returnModelBytes) {
+    ready.modelBytes = Object.fromEntries(bytes);
+  }
+  post(ready);
 }
 
 async function recognize(msg) {

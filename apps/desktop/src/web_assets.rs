@@ -11,17 +11,26 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen(inline_js = "
-export function webAsset(name) {
+export function takeWebAsset(name) {
   const assets = globalThis.__webAssets;
-  return assets ? (assets[name] ?? null) : null;
+  if (!assets || assets[name] == null) return null;
+  const value = assets[name];
+  assets[name] = null;
+  return value;
 }
-export function webAssetLocale() {
+export function takeWebAssetLocale() {
   const assets = globalThis.__webAssets;
-  return assets && assets.locale ? assets.locale : null;
+  if (!assets || !assets.locale) return null;
+  const value = assets.locale;
+  assets.locale = null;
+  return value;
 }
 export function webAssetsReady() {
   const assets = globalThis.__webAssets;
-  return assets && assets.ready ? assets.ready : Promise.resolve();
+  if (!assets || !assets.ready) return Promise.resolve();
+  const ready = assets.ready;
+  assets.ready = null;
+  return ready;
 }
 export function readerImport(path) {
   return import(new URL(path, document.baseURI).href);
@@ -34,9 +43,9 @@ export function readerFetchBytes(url) {
 }
 ")]
 extern "C" {
-    #[wasm_bindgen(js_name = webAsset)]
+    #[wasm_bindgen(js_name = takeWebAsset)]
     fn web_asset(name: &str) -> JsValue;
-    #[wasm_bindgen(js_name = webAssetLocale)]
+    #[wasm_bindgen(js_name = takeWebAssetLocale)]
     fn web_asset_locale() -> JsValue;
     #[wasm_bindgen(js_name = webAssetsReady)]
     fn web_assets_ready() -> js_sys::Promise;

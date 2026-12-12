@@ -14,7 +14,7 @@ use rune::{El, TextEdit, Transition, Tx};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput, Toast};
 use rune_theme_opencode::icons;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue};
@@ -44,9 +44,9 @@ struct Drive {
     module: Option<JsValue>,
     /// The Drive user Google's sign-in is offered for (the launch's `userId`).
     user: Option<String>,
-    /// What waits for the person to sign in: the dialog asks while it's here and no sign-in is
-    /// under way (`signing`).
-    ask: Option<Ask>,
+    /// Operations waiting for the person to sign in (FIFO, coalesced per path/open kind): the
+    /// dialog asks for the front while `!signing`, and signing in resumes every queued item.
+    asks: VecDeque<Ask>,
     signing: bool,
     note: Option<Note>,
     /// The page's files that are Drive's, or go to Drive on their first save.
@@ -72,6 +72,48 @@ struct Place {
     /// older save never lands over a newer one and a new file's first save makes one file.
     sending: bool,
     next: Option<Vec<u8>>,
+    /// Latest serialized bytes from a failed or cancelled Drive save, retained for Retry even if
+    /// the tab reopened after redaction or already closed.
+    failed: Option<Vec<u8>>,
+    /// Tab edit revision when `failed` was recorded, so Retry knows whether newer edits exist and
+    /// a confirmed retry clears the dirty mark.
+    failed_rev: Option<u64>,
+    /// Tab whose close is deferred until Drive acknowledges the in-flight save.
+    close_tab: Option<u64>,
+}
+
+impl Drive {
+    /// Queue an operation waiting for sign-in without overwriting concurrent auth failures.
+    fn push_ask(&mut self, ask: Ask) {
+        match ask {
+            Ask::Save { path, bytes } => {
+                for existing in &mut self.asks {
+                    if let Ask::Save { path: p, bytes: b } = existing
+                        && *p == path
+                    {
+                        *b = bytes;
+                        return;
+                    }
+                }
+                self.asks.push_back(Ask::Save { path, bytes });
+            }
+            Ask::Open { files, exported } => {
+                for existing in &mut self.asks {
+                    if let Ask::Open { files: list, exported: ex } = existing
+                        && *ex == exported
+                    {
+                        for file in files {
+                            if !list.iter().any(|f| f.id == file.id) {
+                                list.push(file);
+                            }
+                        }
+                        return;
+                    }
+                }
+                self.asks.push_back(Ask::Open { files, exported });
+            }
+        }
+    }
 }
 
 enum Ask {
@@ -175,7 +217,7 @@ fn start(s: &mut App) -> bool {
             with(|d| {
                 d.user = user;
                 d.quiet = quiet;
-                d.ask = Some(Ask::Open { files, exported });
+                d.push_ask(Ask::Open { files, exported });
             });
         }
         Launch::Create { folder, keys, user } => {
@@ -183,7 +225,23 @@ fn start(s: &mut App) -> bool {
             crate::start::new_blank(s);
             if let Some(tab) = s.tab() {
                 let path = tab.path.clone();
-                with(|d| d.places.insert(path, Place { id: None, folder, folder_keys: keys, keys: String::new(), can_edit: true, sending: false, next: None }));
+                with(|d| {
+                    d.places.insert(
+                        path,
+                        Place {
+                            id: None,
+                            folder,
+                            folder_keys: keys,
+                            keys: String::new(),
+                            can_edit: true,
+                            sending: false,
+                            next: None,
+                            failed: None,
+                            failed_rev: None,
+                            close_tab: None,
+                        },
+                    )
+                });
             }
             with(|d| d.user = user);
         }
@@ -224,20 +282,41 @@ fn kept() -> Option<Kept> {
     serde_json::from_str(&text).ok()
 }
 
+/// Mark every tab at `path` as unsaved again, opening an editor first if a redacted/reopened
+/// save cleared it so `TabEdit::dirty()` reflects the failed upload.
+fn mark_not_saved(s: &mut App, path: &Path) {
+    let indices: Vec<usize> = s.tabs.iter().enumerate().filter(|(_, t)| t.path == path).map(|(i, _)| i).collect();
+    for i in indices {
+        if s.tabs[i].edit.editor.is_none() {
+            crate::edit::editor_at(s, i);
+        }
+    }
+    crate::edit::not_saved(s, path);
+}
+
+fn tab_rev(s: &App, path: &Path) -> Option<u64> {
+    s.tabs.iter().find(|t| t.path == path).map(|t| t.edit.rev())
+}
+
 fn settle(s: &mut App, done: Done) {
     match done {
         Done::Loaded(Ok(module)) => {
             with(|d| d.module = Some(module));
             // A new file is open: a reload shouldn't make another.
-            if with(|d| d.launched && d.ask.is_none()) {
+            if with(|d| d.launched && d.asks.is_empty()) {
                 now("forget");
             }
-            // The kept token serves Open with's files: they go now; else the dialog asks.
-            if with(|d| std::mem::take(&mut d.quiet))
-                && signed_in()
-                && let Some(ask) = with(|d| d.ask.take())
-            {
-                run(ask);
+            // The kept token serves Open with's files (or queued saves): they go now; else the dialog asks.
+            if with(|d| std::mem::take(&mut d.quiet)) && signed_in() {
+                let asks = with(|d| std::mem::take(&mut d.asks));
+                for ask in asks {
+                    run(ask);
+                }
+            } else if signed_in() && with(|d| d.asks.iter().all(|a| matches!(a, Ask::Save { .. })) && !d.asks.is_empty()) {
+                let asks = with(|d| std::mem::take(&mut d.asks));
+                for ask in asks {
+                    run(ask);
+                }
             }
             let user = with(|d| d.user.clone());
             if let Ok(ready) = call("prepare", &[opt(&user)]) {
@@ -248,20 +327,45 @@ fn settle(s: &mut App, done: Done) {
                 });
             }
         }
-        Done::Loaded(Err((_, why))) => with(|d| {
-            d.loading = false;
-            d.quiet = false;
-            d.ask = None;
-            d.places.clear();
-            d.note = Some(Note::Failed { title: t::drive_unreachable().into(), why, retry: None });
-        }),
+        Done::Loaded(Err((_, why))) => {
+            let mut failed_saves: Vec<PathBuf> = Vec::new();
+            let asks = with(|d| {
+                d.loading = false;
+                d.quiet = false;
+                std::mem::take(&mut d.asks)
+            });
+            for ask in asks {
+                if let Ask::Save { path, bytes } = ask {
+                    let rev = tab_rev(s, &path);
+                    with(|d| {
+                        if let Some(p) = d.places.get_mut(&path) {
+                            p.failed = Some(bytes);
+                            p.failed_rev = rev;
+                            p.close_tab = None;
+                        }
+                    });
+                    failed_saves.push(path);
+                }
+            }
+            let retry = failed_saves.last().cloned().map(Retry::Save);
+            with(|d| {
+                d.places.retain(|_, p| p.failed.is_some());
+                d.note = Some(Note::Failed { title: t::drive_unreachable().into(), why, retry });
+            });
+            for path in &failed_saves {
+                mark_not_saved(s, path);
+            }
+            if !failed_saves.is_empty() {
+                crate::updater::view::cancel_reload(s);
+            }
+        }
         Done::SignedIn(Ok(())) => {
-            let ask = with(|d| {
+            let asks = with(|d| {
                 d.signing = false;
                 d.connected = true;
-                d.ask.take()
+                std::mem::take(&mut d.asks)
             });
-            if let Some(ask) = ask {
+            for ask in asks {
                 run(ask);
             }
         }
@@ -284,7 +388,21 @@ fn settle(s: &mut App, done: Done) {
                 } else if d.opening == 0 && matches!(d.note, Some(Note::Busy(_))) {
                     d.note = None;
                 }
-                d.places.insert(path.clone(), Place { id: Some(file.id), folder, folder_keys: String::new(), keys: file.keys, can_edit, sending: false, next: None });
+                d.places.insert(
+                    path.clone(),
+                    Place {
+                        id: Some(file.id),
+                        folder,
+                        folder_keys: String::new(),
+                        keys: file.keys,
+                        can_edit,
+                        sending: false,
+                        next: None,
+                        failed: None,
+                        failed_rev: None,
+                        close_tab: None,
+                    },
+                );
                 d.opening == 0
             });
             s.open_path(path);
@@ -296,7 +414,7 @@ fn settle(s: &mut App, done: Done) {
             d.opening = d.opening.saturating_sub(1);
             if code == "signIn" {
                 d.note = None;
-                d.ask = Some(Ask::Open { files: vec![file], exported });
+                d.push_ask(Ask::Open { files: vec![file], exported });
                 return;
             }
             let (why, retry) = if code == "notPdf" { (t::drive_not_pdf(why), None) } else { (why, Some(Retry::Open(vec![file], exported))) };
@@ -309,33 +427,63 @@ fn settle(s: &mut App, done: Done) {
 fn sent(s: &mut App, path: PathBuf, bytes: Vec<u8>, got: Result<String, Failure>) {
     // Drive's answer is the file's ID, which later saves put in their paths: Drive's alphabet only.
     let got = got.and_then(|id| if super::valid(&id) { Ok(id) } else { Err(("failed".into(), format!("Drive answered with no file ID: {id:?}"))) });
-    let next = with(|d| {
-        let place = d.places.get_mut(&path)?;
+    let cur_rev = tab_rev(s, &path);
+    enum After {
+        None,
+        Upload(Vec<u8>),
+        Confirmed { clean_rev: Option<u64>, close_tab: Option<u64> },
+        Failed,
+    }
+    let after = with(|d| {
+        let Some(place) = d.places.get_mut(&path) else { return After::None };
         place.sending = false;
         let next = place.next.take();
         match &got {
             Ok(id) => {
                 place.id = Some(id.clone());
-                if next.is_none() {
-                    d.note = Some(Note::Done(t::drive_saved(), Countdown::new(SHOWN, Instant::now())));
+                place.failed = None;
+                if let Some(next) = next {
+                    return After::Upload(next);
                 }
+                d.note = Some(Note::Done(t::drive_saved(), Countdown::new(SHOWN, Instant::now())));
+                let clean_rev = place.failed_rev.take();
+                let close_tab = place.close_tab.take();
+                After::Confirmed { clean_rev, close_tab }
             }
             Err((code, _)) if code == "signIn" => {
                 d.note = None;
-                d.ask = Some(Ask::Save { path: path.clone(), bytes: next.unwrap_or(bytes) });
-                return None;
+                d.push_ask(Ask::Save { path: path.clone(), bytes: next.unwrap_or(bytes) });
+                After::None
             }
             Err((_, why)) => {
+                place.failed = Some(next.unwrap_or(bytes));
+                place.failed_rev = cur_rev;
+                place.close_tab = None;
                 d.note = Some(Note::Failed { title: t::drive_save_failed(shown_name(&path)), why: why.clone(), retry: Some(Retry::Save(path.clone())) });
-                return None;
+                After::Failed
             }
         }
-        next
     });
-    match (got, next) {
-        (Ok(_), Some(next)) => upload(path, next),
-        (Err((code, _)), _) if code != "signIn" => crate::edit::not_saved(s, &path),
-        _ => {}
+    match after {
+        After::Upload(next) => upload(path, next),
+        After::Confirmed { clean_rev, close_tab } => {
+            if let Some(rev) = clean_rev {
+                let indices: Vec<usize> = s.tabs.iter().enumerate().filter(|(_, t)| t.path == path && t.edit.rev() == rev).map(|(i, _)| i).collect();
+                for i in indices {
+                    crate::edit::settle_clean(s, i);
+                }
+            }
+            if let Some(tab_id) = close_tab
+                && s.tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| !t.edit.dirty())
+            {
+                s.close_tab_id(tab_id);
+            }
+        }
+        After::Failed => {
+            mark_not_saved(s, &path);
+            crate::updater::view::cancel_reload(s);
+        }
+        After::None => {}
     }
 }
 
@@ -369,12 +517,20 @@ fn run(ask: Ask) {
 /// What the dialog's waiting for, unless it can go now. Right after a click or a key (Save,
 /// Save as (Drive)…) Google's window may open from it: no dialog asks first.
 fn go(ask: Ask) {
+    if with(|d| d.module.is_none()) {
+        with(|d| d.push_ask(ask));
+        load();
+        return;
+    }
     if signed_in() {
         run(ask);
         return;
     }
-    with(|d| d.ask = Some(ask));
-    if now("canSignIn").and_then(|v| v.as_bool()).unwrap_or(false) {
+    let signing = with(|d| {
+        d.push_ask(ask);
+        d.signing
+    });
+    if !signing && now("canSignIn").and_then(|v| v.as_bool()).unwrap_or(false) {
         start_sign_in();
     }
 }
@@ -420,7 +576,15 @@ pub fn send(path: &Path, bytes: &[u8]) -> bool {
     if !writable(path) {
         return false;
     }
-    let sending = with(|d| d.places.get(path).is_some_and(|p| p.sending));
+    let sending = with(|d| {
+        if let Some(p) = d.places.get_mut(path) {
+            p.failed = None;
+            p.failed_rev = None;
+            p.sending
+        } else {
+            false
+        }
+    });
     if sending { upload(path.to_path_buf(), bytes.to_vec()) } else { go(Ask::Save { path: path.to_path_buf(), bytes: bytes.to_vec() }) }
     true
 }
@@ -437,7 +601,85 @@ pub fn new_place(path: &Path) -> bool {
 
 /// Saves on their way to Drive, or waiting for a sign-in: leaving the page now would lose them.
 pub fn sending() -> bool {
-    with(|d| matches!(d.ask, Some(Ask::Save { .. })) || d.places.values().any(|p| p.sending))
+    with(|d| d.asks.iter().any(|a| matches!(a, Ask::Save { .. })) || d.places.values().any(|p| p.sending || p.next.is_some()))
+}
+
+/// Saves whose Drive upload failed or whose sign-in was cancelled and have not succeeded yet.
+pub fn has_unsaved() -> bool {
+    with(|d| d.places.values().any(|p| p.failed.is_some()))
+}
+
+/// Closing tab `i` while its Drive save is still in flight or waiting for sign-in: keep the tab
+/// open until Drive acknowledges the save, so a failed upload never strands recovery.
+pub fn defer_close(s: &mut App, i: usize) -> bool {
+    let Some(tab) = s.tabs.get(i) else { return false };
+    let path = &tab.path;
+    let tab_id = tab.id;
+    with(|d| {
+        let pending_ask = d.asks.iter().any(|a| matches!(a, Ask::Save { path: p, .. } if p == path));
+        let Some(place) = d.places.get_mut(path) else { return false };
+        if place.sending || place.next.is_some() || pending_ask {
+            place.close_tab = Some(tab_id);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+/// A tab finished closing (not deferred): if no other tab shows `path`, drop any retained failed
+/// save bytes the person explicitly chose not to keep.
+pub fn tab_closed(path: &Path, still_open: bool) {
+    if still_open {
+        return;
+    }
+    with(|d| {
+        if let Some(p) = d.places.get_mut(path) {
+            p.close_tab = None;
+            if !p.sending && p.next.is_none() {
+                p.failed = None;
+                p.failed_rev = None;
+            }
+        }
+    });
+}
+
+/// Whether any Drive place mappings are currently held.
+pub fn has_places() -> bool {
+    with(|d| !d.places.is_empty())
+}
+
+/// Paths that still have an in-flight, queued, or failed Drive save.
+pub fn active_paths() -> Vec<PathBuf> {
+    with(|d| {
+        let mut paths: Vec<PathBuf> = d
+            .places
+            .iter()
+            .filter(|(_, p)| p.sending || p.next.is_some() || p.failed.is_some())
+            .map(|(path, _)| path.clone())
+            .collect();
+        for ask in &d.asks {
+            if let Ask::Save { path, .. } = ask {
+                paths.push(path.clone());
+            }
+        }
+        paths
+    })
+}
+
+/// Drop Drive place mappings no longer referenced by any live tab, recent entry, or pending op.
+pub fn reclaim(live: &HashSet<PathBuf>) {
+    with(|d| {
+        let asked: HashSet<PathBuf> = d
+            .asks
+            .iter()
+            .filter_map(|a| match a {
+                Ask::Save { path, .. } => Some(path.clone()),
+                Ask::Open { .. } => None,
+            })
+            .collect();
+        d.places.retain(|p, place| live.contains(p) || place.sending || place.next.is_some() || place.failed.is_some() || asked.contains(p));
+    });
 }
 
 /// Whether `path` is a Drive file, or goes to Drive on its first save.
@@ -512,7 +754,23 @@ fn save_named(s: &mut App) {
     // A file of this device's goes to My Drive.
     let (folder, folder_keys) = with(|d| d.places.get(&from).filter(|p| p.can_edit).map(|p| (p.folder.clone(), p.folder_keys.clone()))).unwrap_or_default();
     let path = crate::files::hold(&file_name(&typed, t::untitled()), Vec::new());
-    with(|d| d.places.insert(path.clone(), Place { id: None, folder, folder_keys, keys: String::new(), can_edit: true, sending: false, next: None }));
+    with(|d| {
+        d.places.insert(
+            path.clone(),
+            Place {
+                id: None,
+                folder,
+                folder_keys,
+                keys: String::new(),
+                can_edit: true,
+                sending: false,
+                next: None,
+                failed: None,
+                failed_rev: None,
+                close_tab: None,
+            },
+        )
+    });
     if !crate::edit::save(s, i, Some(path.clone())) {
         with(|d| d.places.remove(&path));
         crate::files::remove(&path);
@@ -562,12 +820,33 @@ fn start_sign_in() {
 }
 
 fn cancel(s: &mut App) {
-    match with(|d| d.ask.take()) {
+    match with(|d| d.asks.pop_front()) {
         // The start screen, and a reload starts there too.
         Some(Ask::Open { .. }) => {
-            now("forget");
+            if with(|d| d.asks.is_empty()) {
+                now("forget");
+            }
         }
-        Some(Ask::Save { path, .. }) => crate::edit::not_saved(s, &path),
+        Some(Ask::Save { path, bytes }) => {
+            let rev = tab_rev(s, &path);
+            let open = rev.is_some();
+            with(|d| {
+                if let Some(p) = d.places.get_mut(&path) {
+                    p.failed = Some(bytes);
+                    p.failed_rev = rev;
+                    p.close_tab = None;
+                }
+                if !open {
+                    d.note = Some(Note::Failed {
+                        title: t::drive_save_failed(shown_name(&path)),
+                        why: t::drive_save_about().to_string(),
+                        retry: Some(Retry::Save(path.clone())),
+                    });
+                }
+            });
+            mark_not_saved(s, &path);
+            crate::updater::view::cancel_reload(s);
+        }
         None => {}
     }
 }
@@ -577,7 +856,18 @@ fn retry(s: &mut App, what: Retry) {
     match what {
         Retry::Open(files, exported) => go(Ask::Open { files, exported }),
         Retry::Save(path) => {
-            if let Some(i) = s.tabs.iter().position(|t| t.path == path) {
+            let tab_idx = s.tabs.iter().position(|t| t.path == path);
+            let cur_rev = tab_idx.map(|i| s.tabs[i].edit.rev());
+            // If the person edited the open tab since the failure, serialize and send the latest
+            // state; otherwise reuse the retained bytes (covers post-redaction reopen and closed tabs).
+            let retained = with(|d| {
+                let p = d.places.get_mut(&path)?;
+                let edited_since = cur_rev.is_some() && p.failed_rev != cur_rev;
+                if edited_since { None } else { p.failed.take() }
+            });
+            if let Some(bytes) = retained {
+                go(Ask::Save { path, bytes });
+            } else if let Some(i) = tab_idx {
                 crate::edit::save(s, i, None);
             }
         }
@@ -602,7 +892,7 @@ fn tick(tx: &mut Tx) -> bool {
 
 /// Before Google's sign-in window: what it's for, Sign in with Google and Cancel.
 pub fn dialog(_: &App, k: &Kit, layer: &mut Vec<El>) {
-    let asked = with(|d| match (&d.ask, d.signing || d.quiet) {
+    let asked = with(|d| match (d.asks.front(), d.signing || d.quiet) {
         (Some(Ask::Open { .. }), false) => Some((t::drive_open_title().to_string(), t::drive_open_about(NAME))),
         (Some(Ask::Save { path, .. }), false) => Some((t::drive_save_title(shown_name(path)), t::drive_save_about().to_string())),
         _ => None,

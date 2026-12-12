@@ -84,6 +84,27 @@ export function getStorageTier() {
   return probeStorage();
 }
 
+/** Seed verified model bytes into this realm's memory tier (RAM-only reuse across workers). */
+export function seedMemory(entries) {
+  if (!entries) return;
+  const pairs = entries instanceof Map ? entries.entries() : Object.entries(entries);
+  for (const [key, bytes] of pairs) {
+    if (bytes instanceof Uint8Array) memory.set(key, bytes);
+  }
+}
+
+/** Move down one storage tier after a real write/quota failure so subsequent files don't repeat it. */
+async function downgradeStorage(from) {
+  if (from === "opfs") {
+    dir = null;
+    const next = (await cacheUsable()) ? "cache" : "memory";
+    probed = Promise.resolve(next);
+    return next;
+  }
+  probed = Promise.resolve("memory");
+  return "memory";
+}
+
 async function modelsDir() {
   if (!dir) {
     if (!globalThis.navigator?.storage?.getDirectory) throw new Error("OPFS is not available");
@@ -228,7 +249,7 @@ function makeHasher(create) {
       chunks.push(chunk);
     },
     digestHex() {
-      return crypto.subtle.digest("SHA-256", new Blob(chunks)).then(hex);
+      return new Blob(chunks).arrayBuffer().then((buf) => crypto.subtle.digest("SHA-256", buf)).then(hex);
     },
   };
 }
@@ -271,29 +292,34 @@ function matches(file, { size, hex }) {
   return (!file.bytes || size === file.bytes) && (!file.sha256 || hex === file.sha256);
 }
 
+async function readMemory(file, createHasher) {
+  const bytes = memory.get(file.key);
+  if (!bytes) return null;
+  const hasher = makeHasher(createHasher);
+  hasher.update(bytes);
+  return { bytes, hex: await hexOf(hasher), size: bytes.byteLength };
+}
+
 async function readCached(file, createHasher) {
   const store = await probeStorage();
   if (store === "memory") {
-    const bytes = memory.get(file.key);
-    if (!bytes) return null;
-    const hasher = makeHasher(createHasher);
-    hasher.update(bytes);
-    return { bytes, hex: await hexOf(hasher), size: bytes.byteLength };
+    return readMemory(file, createHasher);
   }
   if (store === "cache") {
     let response;
     try {
       response = await (await globalThis.caches.open(CACHE)).match(cacheUrl(file.key));
     } catch {
-      return null;
+      return readMemory(file, createHasher);
     }
-    return response?.body ? collect(response.body, createHasher) : null;
+    if (response?.body) return collect(response.body, createHasher);
+    return readMemory(file, createHasher);
   }
   let handle;
   try {
     handle = await (await modelsDir()).getFileHandle(file.key);
   } catch {
-    return null;
+    return readMemory(file, createHasher);
   }
   return collect((await handle.getFile()).stream(), createHasher);
 }
@@ -425,7 +451,7 @@ export async function hasFiles(files) {
 
 /** One file: a verified cached copy, or streamed from the network into storage and verified
  *  before it commits. `onProgress(deltaBytes)` counts the bytes loaded, cached or fetched. */
-export async function loadFile(file, { baseUrl = DEFAULT_MODEL_BASE, signal, onProgress, createHasher } = {}) {
+export async function loadFile(file, { baseUrl = DEFAULT_MODEL_BASE, signal, onProgress, createHasher, _fallback = false } = {}) {
   const cached = await readCached(file, createHasher).catch(() => null);
   if (cached) {
     if (matches(file, cached)) {
@@ -444,20 +470,35 @@ export async function loadFile(file, { baseUrl = DEFAULT_MODEL_BASE, signal, onP
   }
   if (!response.ok) throw coded("http", `${file.filename}: ${response.status} ${response.statusText}`);
   if (!response.body) throw coded("http", `${file.filename}: the response has no body`);
-  const store = await probeStorage();
-  const writer = store === "opfs" ? await openWriter(file.key).catch(() => null) : null;
+  let store = await probeStorage();
+  let writer = null;
+  if (store === "opfs") {
+    writer = await openWriter(file.key).catch(() => null);
+    if (!writer) store = await downgradeStorage("opfs");
+  }
   const chunks = writer ? null : [];
   const hasher = makeHasher(createHasher);
   let size = 0;
+  let reported = 0;
+  let opfsError = false;
   try {
     const reader = response.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       hasher.update(value);
-      if (writer) writer.write(value);
-      else chunks.push(value);
+      if (writer) {
+        try {
+          writer.write(value);
+        } catch (error) {
+          opfsError = true;
+          throw error;
+        }
+      } else {
+        chunks.push(value);
+      }
       size += value.byteLength;
+      reported += value.byteLength;
       onProgress?.(value.byteLength);
     }
     const digest = await hexOf(hasher);
@@ -466,20 +507,46 @@ export async function loadFile(file, { baseUrl = DEFAULT_MODEL_BASE, signal, onP
     }
     if (file.sha256 && digest !== file.sha256) throw coded("corrupt", `${file.filename}: SHA-256 mismatch`);
     if (writer) {
-      await writer.commit(file.key);
-      requestPersistence();
-      return await readBytes(file.key);
+      try {
+        await writer.commit(file.key);
+        requestPersistence();
+        return await readBytes(file.key);
+      } catch (error) {
+        opfsError = true;
+        throw error;
+      }
     }
     const bytes = join(chunks, size);
     if (store === "cache") {
-      await writeCache(file.key, bytes).catch(() => {});
-      requestPersistence();
+      try {
+        await writeCache(file.key, bytes);
+        requestPersistence();
+      } catch {
+        await downgradeStorage("cache");
+        memory.set(file.key, bytes);
+      }
     } else {
       memory.set(file.key, bytes);
     }
     return bytes;
   } catch (error) {
     if (writer) await writer.abort();
+    if (opfsError && !_fallback && !signal?.aborted) {
+      await downgradeStorage("opfs");
+      let skipped = 0;
+      const resumeProgress = onProgress
+        ? (delta) => {
+            if (skipped + delta <= reported) {
+              skipped += delta;
+              return;
+            }
+            const fresh = delta - Math.max(0, reported - skipped);
+            skipped += delta;
+            if (fresh > 0) onProgress(fresh);
+          }
+        : undefined;
+      return await loadFile(file, { baseUrl, signal, onProgress: resumeProgress, createHasher, _fallback: true });
+    }
     throw error;
   }
 }
@@ -514,4 +581,5 @@ export async function clearStorage() {
     }
   } catch {}
   dir = null;
+  probed = null;
 }

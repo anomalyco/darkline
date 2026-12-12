@@ -139,24 +139,36 @@ pub mod view {
         let changed = super::refresh();
         s.updates.load_dismissed();
         let writing = crate::files::writing() || crate::store::writing();
-        let dirty = any_unsaved(s) || writing;
+        let unsaved = any_unsaved(s) || crate::drive::has_unsaved();
+        let dirty = unsaved || writing;
         if dirty != s.updates.dirty {
             s.updates.dirty = dirty;
             pwa::call("setDirty", &[dirty.into()]);
         }
         if s.updates.reload && !writing {
             // The page reloads; if it can't now (a newer build began downloading meanwhile), Update
-            // now is there again once that one is ready.
+            // now is there again once that one is ready. Recheck unsaved changes right before
+            // applying so a failed/cancelled save or an edit made while waiting never loses work.
             s.updates.reload = false;
             s.updates.restarting = false;
-            tracing::info!("reloading into the new build");
-            pwa::call("apply", &[]);
+            if unsaved {
+                tracing::warn!("update reload aborted: unsaved changes remain");
+            } else {
+                tracing::info!("reloading into the new build");
+                pwa::call("apply", &[]);
+            }
         }
         changed
     }
 
     /// The unsaved-changes question was cancelled: the page stays as it is.
     pub fn quit_cancelled(s: &mut App) {
+        s.updates.restarting = false;
+    }
+
+    /// A save failed or was cancelled while waiting to reload: stay on this build so work isn't lost.
+    pub fn cancel_reload(s: &mut App) {
+        s.updates.reload = false;
         s.updates.restarting = false;
     }
 

@@ -14,7 +14,7 @@
 //   __readerOcrBase, __readerOcrManifest, __readerOcrWorkerUrl, __readerOcrWasmUrl,
 //   __readerOcrProfile.
 
-import { DEFAULT_MODEL_BASE, clearStorage, getStorageTier, hasFiles, loadFiles, packBytes, resolvePack } from "./ocr-storage.js";
+import { DEFAULT_MODEL_BASE, clearStorage, getStorageTier, hasFiles, loadFiles, packBytes, resolvePack, seedMemory } from "./ocr-storage.js";
 
 const MIB = 1024 * 1024;
 /** What ocr_bg.wasm weighs when it hasn't been fetched yet (the release build is ~2.6 MB). */
@@ -85,6 +85,11 @@ function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
+/** Normalize job IDs across the WASM/JS boundary so BigInt (u64) and Number keys always match. */
+function normalizeJobId(id) {
+  return typeof id === "bigint" ? Number(id) : id;
+}
+
 /** A copy of `rgba` whose buffer can be transferred without detaching the caller's. */
 function transferable(rgba) {
   if (rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength) return rgba;
@@ -102,6 +107,7 @@ export class OcrBridge {
     this.wasmCompiling = null;
     this.wasmBytes = null;
     this.storageTier = null;
+    this.memoryModels = null;
     this.pool = new OcrPool(this);
   }
 
@@ -191,29 +197,44 @@ export class OcrBridge {
     if (this.preparePromise) return this.preparePromise;
     const files = this.resolve(pack).files;
     const total = files.reduce((sum, file) => sum + (file.bytes ?? 0), 0);
-    this.preparePromise = (async () => {
-      const module = await this.compileWasm();
-      const worker = new Worker(this.workerUrl(), { type: "module", name: "ocr-download" });
-      const controller = new AbortController();
-      const abort = () => {
-        controller.abort();
-        worker.terminate();
-      };
-      this.download = { abort };
-      if (signal?.aborted) abort();
-      signal?.addEventListener("abort", abort, { once: true });
+    // Create the abort controller before WASM compilation so cancelDownload() during compileWasm()
+    // aborts immediately and prevents spawning the download worker or applying a stale completion.
+    const controller = new AbortController();
+    let worker = null;
+    const abort = () => {
+      controller.abort();
       try {
+        worker?.terminate();
+      } catch {}
+    };
+    this.download = { abort };
+    if (signal?.aborted) abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    let onCompileAbort = null;
+    const waitAbort = new Promise((_, reject) => {
+      onCompileAbort = () => reject(coded("cancelled", "cancelled"));
+      if (controller.signal.aborted) onCompileAbort();
+      else controller.signal.addEventListener("abort", onCompileAbort, { once: true });
+    });
+    waitAbort.catch(() => {});
+    const promise = (async () => {
+      try {
+        if (controller.signal.aborted || signal?.aborted) throw coded("cancelled", "cancelled");
+        const module = await Promise.race([this.compileWasm(), waitAbort]).finally(() => {
+          if (onCompileAbort) controller.signal.removeEventListener("abort", onCompileAbort);
+        });
+        if (controller.signal.aborted || signal?.aborted) throw coded("cancelled", "cancelled");
+        worker = new Worker(this.workerUrl(), { type: "module", name: "ocr-download" });
         return await new Promise((resolve, reject) => {
           let last = 0;
           let settled = false;
           const finish = (how, value) => {
             if (settled) return;
             settled = true;
-            signal?.removeEventListener("abort", abort);
-            if (this.download?.abort === abort) this.download = null;
             try {
-              worker.terminate();
+              worker?.terminate();
             } catch {}
+            worker = null;
             if (how === "resolve") resolve(value);
             else reject(value);
           };
@@ -221,6 +242,7 @@ export class OcrBridge {
           if (signal?.aborted || controller.signal.aborted) return finish("reject", coded("cancelled", "cancelled"));
           worker.onmessage = (event) => {
             const message = event.data;
+            if (controller.signal.aborted || signal?.aborted) return finish("reject", coded("cancelled", "cancelled"));
             if (message?.type === "progress") {
               const at = now();
               if (message.loaded >= (message.total ?? total) || at - last >= 65) {
@@ -228,6 +250,11 @@ export class OcrBridge {
                 onProgress?.({ loaded: message.loaded, total: message.total ?? total });
               }
             } else if (message?.type === "ready") {
+              if (message.storageTier) this.storageTier = message.storageTier;
+              if (message.modelBytes) {
+                this.memoryModels = message.modelBytes;
+                seedMemory(message.modelBytes);
+              }
               this.preparedPack = pack;
               onProgress?.({ loaded: total, total });
               finish("resolve", { cached: false, loaded: total, total });
@@ -240,17 +267,32 @@ export class OcrBridge {
             finish("reject", coded("offline", event?.message ?? "the download worker failed"));
           };
           worker.onmessageerror = () => finish("reject", coded("corrupt", "the download worker's message could not be read"));
-          const initMsg = { type: "init", id: 0, pack, baseUrl: globalThis.__readerOcrBase ?? DEFAULT_MODEL_BASE, wasmModule: module };
+          const initMsg = {
+            type: "init",
+            id: 0,
+            pack,
+            baseUrl: globalThis.__readerOcrBase ?? DEFAULT_MODEL_BASE,
+            wasmModule: module,
+            returnModelBytes: true,
+          };
           if (globalThis.__readerOcrManifest) initMsg.files = globalThis.__readerOcrManifest;
           worker.postMessage(initMsg);
         });
       } catch (error) {
         throw failure(error);
+      } finally {
+        signal?.removeEventListener("abort", abort);
+        if (this.download?.abort === abort) this.download = null;
+        try {
+          worker?.terminate();
+        } catch {}
+        worker = null;
       }
     })().finally(() => {
-      this.preparePromise = null;
+      if (this.preparePromise === promise) this.preparePromise = null;
     });
-    return this.preparePromise;
+    this.preparePromise = promise;
+    return promise;
   }
   /** Stops a download in progress (the files that landed verified stay). */
   cancelDownload() {
@@ -276,6 +318,7 @@ export class OcrBridge {
 
   clearStorage() {
     this.preparedPack = null;
+    this.memoryModels = null;
     return clearStorage();
   }
 
@@ -296,6 +339,7 @@ class OcrPool {
     this.nextMessage = 1;
     this.pageTimes = [];
     this.failures = [];
+    this.initFailures = 0;
     this.degradationLevel = 0;
     this.lastMemoryBytes = 0;
     this.spawnBlockedUntil = 0;
@@ -341,7 +385,7 @@ class OcrPool {
       return this.recognizeSplit(input);
     }
     const job = {
-      id: input.jobId ?? this.nextJob++,
+      id: normalizeJobId(input.jobId ?? this.nextJob++),
       priority: Math.max(0, Math.min(2, input.priority | 0)),
       width: input.width | 0,
       height: input.height | 0,
@@ -373,6 +417,7 @@ class OcrPool {
   }
 
   cancelJob(id) {
+    id = normalizeJobId(id);
     const strips = this.splitJobs.get(id);
     if (strips) {
       this.splitJobs.delete(id);
@@ -414,6 +459,7 @@ class OcrPool {
 
   revive() {
     this.spawnBlockedUntil = 0;
+    this.initFailures = 0;
   }
 
   pump() {
@@ -435,7 +481,11 @@ class OcrPool {
           if (wait > 0) {
             this.armRetry(wait);
           } else {
-            this.spawn();
+            try {
+              this.spawn();
+            } catch (error) {
+              this.handleInitFailure(failure(error));
+            }
           }
           return;
         }
@@ -515,8 +565,10 @@ class OcrPool {
       pack: options.pack,
       baseUrl: options.baseUrl,
       wasmModule: module,
+      returnModelBytes: !this.bridge.memoryModels,
     };
     if (options.files) initMsg.files = options.files;
+    if (this.bridge.memoryModels) initMsg.modelBytes = this.bridge.memoryModels;
     slot.worker.postMessage(initMsg);
     this.arm(slot, id, this.bridge.profile.startTimeoutMs, "init");
   }
@@ -550,6 +602,12 @@ class OcrPool {
       case "ready":
         if (message.id !== slot.initId) return;
         this.clearArm(slot);
+        this.initFailures = 0;
+        if (message.storageTier) this.bridge.storageTier = message.storageTier;
+        if (message.modelBytes && !this.bridge.memoryModels) {
+          this.bridge.memoryModels = message.modelBytes;
+          seedMemory(message.modelBytes);
+        }
         slot.ready = true;
         this.pump();
         return;
@@ -627,7 +685,9 @@ class OcrPool {
     job.done = true;
     if (job.timer) clearTimeout(job.timer);
     if (job.preemptTimer) clearTimeout(job.preemptTimer);
+    if (job.cancelTimer) clearTimeout(job.cancelTimer);
     job.timer = null;
+    job.rgba = null;
     this.jobs.delete(job.id);
     if (how === "resolve") job.resolve(value);
     else job.reject(value);
@@ -641,7 +701,7 @@ class OcrPool {
     const topHeight = Math.min(input.height, split + overlap);
     const bottomY = Math.max(0, split - overlap);
     const bottomHeight = input.height - bottomY;
-    const base = input.jobId;
+    const base = normalizeJobId(input.jobId);
     const topId = base + "#top";
     const bottomId = base + "#bottom";
     this.splitJobs.set(base, [topId, bottomId]);
@@ -668,12 +728,38 @@ class OcrPool {
 
   failSlot(slot, error) {
     if (slot.dead) return;
+    const duringInit = !slot.ready && !slot.job;
     this.counters.crashes++;
-    this.recordFailure();
     const job = slot.job;
     this.settle(slot);
     if (job) this.finish(job, "reject", this.degraded(error));
     this.terminateSlot(slot);
+    if (duringInit) {
+      this.handleInitFailure(error);
+      return;
+    }
+    this.recordFailure();
+    this.pump();
+  }
+
+  /** Cap consecutive worker startup failures so queued jobs reject cleanly instead of looping forever. */
+  handleInitFailure(error) {
+    this.initFailures++;
+    const maxAttempts = this.bridge.profile.maxInitFailures ?? 3;
+    if (this.initFailures >= maxAttempts) {
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+      }
+      this.spawnBlockedUntil = 0;
+      this.initFailures = 0;
+      const err = coded("page_failed", error?.message ?? "the worker could not start");
+      for (const queued of this.queue.splice(0)) {
+        this.finish(queued, "reject", err);
+      }
+      return;
+    }
+    this.recordFailure();
     this.pump();
   }
 

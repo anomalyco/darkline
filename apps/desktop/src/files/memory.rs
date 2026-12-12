@@ -10,7 +10,7 @@ use reader_ops::edit::compress::{Failed, Level, Reduced, Targeted};
 use reader_ops::edit::{EditDoc, SaveOptions, SaveReport};
 use rune::{El, FileDialogOptions, FileHandle, Tx};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(target_arch = "wasm32")]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,6 +24,10 @@ struct Held {
     files: HashMap<PathBuf, Arc<Vec<u8>>>,
     /// Where each file's saves go (Save As); a download otherwise.
     targets: HashMap<PathBuf, FileHandle>,
+    /// Temporary files beside a document (`temp_beside`), kept until replaced or removed.
+    temps: HashSet<PathBuf>,
+    /// Paths with an async browser write in flight (count per path), kept until `poll` drains it.
+    in_flight: HashMap<PathBuf, usize>,
 }
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
@@ -36,9 +40,20 @@ type Then = Box<dyn FnOnce(&mut App, Vec<PathBuf>, &mut Tx)>;
 /// Files read (names and bytes), and who asked for them.
 type Arrived = (Vec<(String, Vec<u8>)>, Then);
 
+type WriteCallback = Box<dyn FnOnce(&mut App, std::result::Result<(), String>)>;
+
+struct WriteOutcome {
+    path: Option<PathBuf>,
+    name: String,
+    result: std::result::Result<(), String>,
+    on_done: Option<WriteCallback>,
+}
+
 thread_local! {
     /// Files read, waiting for `poll` to hand them to whoever asked (the UI thread's own).
     static ARRIVED: RefCell<Vec<Arrived>> = const { RefCell::new(Vec::new()) };
+    /// Async browser writes that finished, waiting for `poll` to settle errors and reclaim memory.
+    static WRITTEN: RefCell<Vec<WriteOutcome>> = const { RefCell::new(Vec::new()) };
 }
 
 fn not_held(path: &Path) -> Error {
@@ -109,12 +124,20 @@ pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &reade
 
 /// A name beside `path` for a save that's checked before it replaces it.
 pub fn temp_beside(path: &Path, tag: &str) -> PathBuf {
-    PathBuf::from(format!("{}.{tag}", path.display()))
+    let p = PathBuf::from(format!("{}.{tag}", path.display()));
+    with(|h| {
+        h.temps.insert(p.clone());
+    });
+    p
 }
 
 /// A checked save (`temp_beside`) put in place: kept as `to` and handed out as a save of it.
 pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    let b = with(|h| h.files.remove(from)).ok_or_else(|| not_found(from))?;
+    let b = with(|h| {
+        h.temps.remove(from);
+        h.files.remove(from)
+    })
+    .ok_or_else(|| not_found(from))?;
     deliver(to, &b);
     with(|h| h.files.insert(to.to_path_buf(), b));
     Ok(())
@@ -122,9 +145,13 @@ pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// The file at `from` written to `target` and kept under the path that stands for it.
 pub fn put(from: &Path, target: &Target) -> std::io::Result<PathBuf> {
-    let b = with(|h| h.files.remove(from)).ok_or_else(|| not_found(from))?;
+    let b = with(|h| {
+        h.temps.remove(from);
+        h.files.remove(from)
+    })
+    .ok_or_else(|| not_found(from))?;
     let path = path_of(target);
-    write_async(target.clone(), b.as_ref().clone());
+    write_async(target.clone(), b.as_ref().clone(), Some(path.clone()), None);
     with(|h| h.files.insert(path.clone(), b));
     Ok(path)
 }
@@ -148,7 +175,10 @@ pub fn write_repaired(doc: &EditDoc, path: &Path, in_place: bool) -> Result<Save
 }
 
 pub fn remove(path: &Path) {
-    with(|h| h.files.remove(path));
+    with(|h| {
+        h.temps.remove(path);
+        h.files.remove(path);
+    });
 }
 
 /// A file picked only to be read (an image, an imported file, pages inserted) let go of once read.
@@ -164,7 +194,7 @@ fn deliver(path: &Path, bytes: &[u8]) {
         return;
     }
     if let Some(t) = with(|h| h.targets.get(path).cloned()) {
-        write_async(t, bytes.to_vec());
+        write_async(t, bytes.to_vec(), Some(path.to_path_buf()), None);
     }
 }
 
@@ -191,38 +221,63 @@ pub fn new_place(_path: &Path) -> bool {
 
 /// `bytes` written to `target` (in the background: the browser's writes are asynchronous).
 pub fn write(target: &Target, bytes: &[u8]) -> std::result::Result<(), String> {
-    write_async(target.clone(), bytes.to_vec());
+    write_async(target.clone(), bytes.to_vec(), None, None);
     Ok(())
+}
+
+/// `bytes` written to `target`, reporting the async browser write result on the UI thread (`poll`).
+#[cfg(target_arch = "wasm32")]
+pub fn write_then(target: &Target, bytes: &[u8], on_done: impl FnOnce(&mut App, std::result::Result<(), String>) + 'static) {
+    write_async(target.clone(), bytes.to_vec(), None, Some(Box::new(on_done)));
 }
 
 /// Writes the browser hasn't finished (`write_async`).
 #[cfg(target_arch = "wasm32")]
 static WRITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether a save is still being written: reloading the page now would lose it.
+/// Whether a save is still being written or its outcome hasn't been drained by `poll` yet:
+/// reloading the page now would lose it or miss a write failure.
 #[cfg(target_arch = "wasm32")]
 pub fn writing() -> bool {
-    WRITING.load(Ordering::Acquire) > 0 || crate::drive::sending()
+    WRITING.load(Ordering::Acquire) > 0 || WRITTEN.with(|w| !w.borrow().is_empty()) || crate::drive::sending()
 }
 
 /// The browser's writes are asynchronous: this one finishes on the page's microtask queue (a
 /// download, where the browser has no save picker). Natively, where a build without `fs` is
 /// only made to check it, at once.
-fn write_async(target: FileHandle, bytes: Vec<u8>) {
+fn write_async(target: FileHandle, bytes: Vec<u8>, path: Option<PathBuf>, on_done: Option<WriteCallback>) {
+    if let Some(p) = &path {
+        with(|h| {
+            *h.in_flight.entry(p.clone()).or_insert(0) += 1;
+        });
+    }
     #[cfg(target_arch = "wasm32")]
     {
         WRITING.fetch_add(1, Ordering::AcqRel);
         wasm_bindgen_futures::spawn_local(async move {
-            if let Err(e) = target.write(&bytes).await {
-                tracing::warn!("can't write {}: {e}", target.name());
+            let name = target.name().to_string();
+            let result = target.write(&bytes).await.map_err(|e| e.to_string());
+            if let Err(e) = &result {
+                tracing::warn!("can't write {name}: {e}");
+            }
+            if path.is_some() || result.is_err() || on_done.is_some() {
+                WRITTEN.with(|w| w.borrow_mut().push(WriteOutcome { path, name, result, on_done }));
             }
             WRITING.fetch_sub(1, Ordering::AcqRel);
+            crate::boot::wake();
             crate::ocr::wake();
         });
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Err(e) = target.write_bytes(&bytes) {
-        tracing::warn!("can't write {}: {e}", target.name());
+    {
+        let name = target.name().to_string();
+        let result = target.write_bytes(&bytes).map_err(|e| e.to_string());
+        if let Err(e) = &result {
+            tracing::warn!("can't write {name}: {e}");
+        }
+        if path.is_some() || result.is_err() || on_done.is_some() {
+            WRITTEN.with(|w| w.borrow_mut().push(WriteOutcome { path, name, result, on_done }));
+        }
     }
 }
 
@@ -298,12 +353,97 @@ fn read_all(handles: Vec<FileHandle>, then: Then) {
     arrived(handles.iter().filter_map(|h| h.read_bytes().ok().map(|b| (h.name().to_string(), b))).collect());
 }
 
+/// Mark every tab at `path` as unsaved again, opening an editor first if a redacted/reopened
+/// save cleared it so `TabEdit::dirty()` reflects the failed write.
+#[cfg(target_arch = "wasm32")]
+fn mark_not_saved(s: &mut App, path: &Path) {
+    let indices: Vec<usize> = s.tabs.iter().enumerate().filter(|(_, t)| t.path == path).map(|(i, _)| i).collect();
+    for i in indices {
+        if s.tabs[i].edit.editor.is_none() {
+            crate::edit::editor_at(s, i);
+        }
+    }
+    crate::edit::not_saved(s, path);
+}
+
+/// Release held PDF bytes, save handles, and Drive mappings that no open tab, deferred open,
+/// recent entry, temporary file, in-flight write, or pending Drive/OCR save references.
+fn reclaim(s: &App) {
+    let empty = with(|h| h.files.is_empty() && h.targets.is_empty());
+    #[cfg(target_arch = "wasm32")]
+    let empty = empty && !crate::drive::has_places();
+    if empty {
+        return;
+    }
+    let mut live: HashSet<PathBuf> = HashSet::with_capacity(s.tabs.len() + s.deferred.len() + s.recent.len());
+    for tab in &s.tabs {
+        live.insert(tab.path.clone());
+    }
+    for (_, path) in &s.deferred {
+        live.insert(path.clone());
+    }
+    for path in &s.recent {
+        live.insert(path.clone());
+    }
+    #[cfg(target_arch = "wasm32")]
+    for path in crate::drive::active_paths() {
+        live.insert(path);
+    }
+    #[cfg(all(not(feature = "ocr-native"), target_arch = "wasm32"))]
+    for path in s.ocr.referenced_paths() {
+        live.insert(path);
+    }
+    with(|h| {
+        h.files.retain(|p, _| live.contains(p) || h.temps.contains(p) || h.in_flight.contains_key(p));
+        h.targets.retain(|p, _| live.contains(p) || h.in_flight.contains_key(p));
+    });
+    #[cfg(target_arch = "wasm32")]
+    crate::drive::reclaim(&live);
+}
+
 /// Files read since the last frame, kept and handed to whoever asked, the PDFs an installed copy
-/// was opened with (the browser's launch queue, `crate::pwa`), opened as dropped ones are, and
-/// Google Drive's (`crate::drive`). True when any came.
+/// was opened with (the browser's launch queue, `crate::pwa`), opened as dropped ones are,
+/// completed browser writes, and Google Drive's (`crate::drive`). True when any came.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    let mut any = false;
+    for outcome in written {
+        if let Some(p) = &outcome.path {
+            with(|h| {
+                if let Some(n) = h.in_flight.get_mut(p) {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        h.in_flight.remove(p);
+                    }
+                }
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        let failed = outcome.result.is_err();
+        if let Some(cb) = outcome.on_done {
+            cb(s, outcome.result);
+            any = true;
+        } else if let Err(e) = outcome.result {
+            let why = reader_i18n::t::cant_save(&outcome.name, &e);
+            if let Some(path) = outcome.path {
+                #[cfg(target_arch = "wasm32")]
+                mark_not_saved(s, &path);
+                if let Some(i) = s.tabs.iter().position(|t| t.path == path) {
+                    crate::recovery::save_failed(s, i, &why);
+                }
+            }
+            s.edit.error = Some(why);
+            any = true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if failed {
+            crate::updater::view::cancel_reload(s);
+        }
+    }
     let arrived = ARRIVED.with(|a| std::mem::take(&mut *a.borrow_mut()));
-    let any = !arrived.is_empty();
+    if !arrived.is_empty() {
+        any = true;
+    }
     for (files, then) in arrived {
         let paths = files.into_iter().map(|(name, b)| hold(&name, b)).collect();
         then(s, paths, tx);
@@ -312,6 +452,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let any = open_launched(s) || any;
     #[cfg(target_arch = "wasm32")]
     let any = crate::drive::poll(s, tx) || any;
+    reclaim(s);
     any
 }
 

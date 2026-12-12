@@ -580,15 +580,38 @@ pub fn shortcut(chord: &Chord) -> Option<Shortcut> {
     Shortcut::parse_on(&chord.to_string(), KeyPlatform::current()).ok()
 }
 
+/// `chord`'s keycaps as menus draw them on `p`, their names in the interface's language off
+/// macOS (Strg, Umschalt: `i18n::keycap`). Using `KeyPlatform` at runtime rather than
+/// `cfg!(target_os = "macos")` ensures macOS browsers show `⌘S` instead of `Super+S`.
+pub(crate) fn keycaps_on(chord: &Chord, p: KeyPlatform) -> Vec<String> {
+    chord
+        .keycaps_on(p)
+        .into_iter()
+        .map(|cap| {
+            match cap.as_str() {
+                "Enter" => crate::i18n::keycap("Return"),
+                "Insert" => crate::i18n::keycap("Ins"),
+                other => crate::i18n::keycap(other),
+            }
+            .to_owned()
+        })
+        .collect()
+}
+
 /// `chord`'s keycaps as menus draw them, their names in the interface's language off macOS
-/// (Strg, Umschalt: Rune asks `i18n` through `Label::Key`).
+/// (Strg, Umschalt: `i18n::keycap`).
 pub fn keycaps(chord: &Chord) -> Vec<String> {
-    shortcut(chord).map(|s| s.menu_keycaps()).unwrap_or_default()
+    keycaps_on(chord, KeyPlatform::current())
+}
+
+/// `chord` as menus and tooltips write it on `p`: "⇧⌘G" on macOS, "Ctrl+Shift+G" elsewhere.
+pub(crate) fn caps_on(chord: &Chord, p: KeyPlatform) -> String {
+    keycaps_on(chord, p).join(if p == KeyPlatform::Mac { "" } else { "+" })
 }
 
 /// `chord` as menus and tooltips write it here: "⇧⌘G" on macOS, "Ctrl+Shift+G" elsewhere.
 pub fn caps(chord: &Chord) -> String {
-    keycaps(chord).join(if cfg!(target_os = "macos") { "" } else { "+" })
+    caps_on(chord, KeyPlatform::current())
 }
 
 /// The chords command `id` shows: its own, else the ones the system runs it by
@@ -747,7 +770,7 @@ const RESERVED: &[(KeyPlatform, &str, Msg)] = &[
 /// and no pane moved alone by it (a synced split's Alt). True when it opened.
 pub fn alt_tap(s: &mut App, m: rune::Mods, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut s.last_mods, m);
-    if cfg!(target_os = "macos") {
+    if KeyPlatform::current() == KeyPlatform::Mac {
         return false;
     }
     let alt_only = rune::Mods { alt: true, ..Default::default() };
@@ -928,7 +951,7 @@ pub fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
         _ => return None,
     };
     let m = ev.mods;
-    let mac = cfg!(target_os = "macos");
+    let mac = KeyPlatform::current() == KeyPlatform::Mac;
     let mut chord = Chord::new(key);
     for (held, with) in [(m.cmd, ChordMod::Primary), (mac && m.ctrl, ChordMod::Ctrl), (m.alt, ChordMod::Alt), (m.shift, ChordMod::Shift), (!mac && m.logo, ChordMod::Super)] {
         if held {
@@ -936,4 +959,22 @@ pub fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
         }
     }
     Some(chord)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_shortcuts_format_by_runtime_platform() {
+        let save = parse("mod+s").unwrap().remove(0);
+        assert_eq!(caps_on(&save, KeyPlatform::Mac), "⌘S");
+        assert_eq!(caps_on(&save, KeyPlatform::Windows), "Ctrl+S");
+        assert_eq!(caps_on(&save, KeyPlatform::Linux), "Ctrl+S");
+
+        let find_prev = parse("mod+shift+g").unwrap().remove(0);
+        assert_eq!(caps_on(&find_prev, KeyPlatform::Mac), "⇧⌘G");
+        assert_eq!(caps_on(&find_prev, KeyPlatform::Windows), "Ctrl+Shift+G");
+        assert_eq!(caps_on(&find_prev, KeyPlatform::Linux), "Ctrl+Shift+G");
+    }
 }

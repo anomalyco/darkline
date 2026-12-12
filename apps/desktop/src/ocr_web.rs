@@ -117,12 +117,25 @@ impl Ocr {
         self.web.forget(doc);
         self.state.retain(|key, _| key.0 != doc);
     }
+
+    /// Source paths still referenced by a pending or failed searchable-PDF export (`files/memory.rs`).
+    pub fn referenced_paths(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(save) = &self.web.pending_save {
+            out.push(save.source.clone());
+        }
+        if let Some(save) = &self.web.failed_save {
+            out.push(save.source.clone());
+        }
+        out
+    }
 }
 
 /// Which platform's limits apply.
 #[derive(Clone, Copy, Debug)]
 struct Profile {
     mobile: bool,
+    max_workers: usize,
     dpi: f32,
     max_pixels: f32,
     max_side: f32,
@@ -133,6 +146,7 @@ impl Profile {
     fn desktop() -> Self {
         Self {
             mobile: false,
+            max_workers: 2,
             dpi: 150.0,
             max_pixels: 12_000_000.0,
             max_side: 4000.0,
@@ -145,8 +159,11 @@ impl Profile {
         let number = |key: &str, fallback: f64| value[key].as_f64().unwrap_or(fallback);
         let flag = |key: &str| value[key].as_bool().unwrap_or(false);
         let desktop = Self::desktop();
+        let mobile = flag("mobile");
+        let default_workers = if mobile { 1.0 } else { desktop.max_workers as f64 };
         Some(Self {
-            mobile: flag("mobile"),
+            mobile,
+            max_workers: (number("maxWorkers", default_workers).round() as usize).max(1),
             dpi: number("dpi", desktop.dpi as f64).max(36.0) as f32,
             max_pixels: number("maxPixels", desktop.max_pixels as f64) as f32,
             max_side: number("maxSide", desktop.max_side as f64) as f32,
@@ -176,6 +193,15 @@ enum Consent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prepare {
+    Idle,
+    Running,
+    Ready,
+    /// Download failed: terminal until explicit Retry or a new user action.
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Visible,
     Adjacent,
@@ -195,6 +221,7 @@ struct Job {
     priority: u8,
     kind: Kind,
     started: Instant,
+    rgba_bytes: usize,
 }
 
 struct Render {
@@ -224,6 +251,7 @@ struct Batch {
 
 struct PendingSave {
     doc: Document,
+    snapshot: Option<reader_ops::edit::EditDoc>,
     source: PathBuf,
     target: crate::files::Target,
     pages: Vec<usize>,
@@ -238,8 +266,8 @@ struct Web {
     dismissed_loaded: bool,
     bytes: u64,
     download: Option<(u64, u64)>,
-    prepare_started: bool,
-    prepared: bool,
+    prepare: Prepare,
+    prepare_gen: u64,
     batch: Option<Batch>,
     error: Option<(WebOcrErrorKind, String, bool)>,
     saving: bool,
@@ -256,6 +284,8 @@ struct Web {
     docs: HashMap<u64, u64>,
     next_gen: u64,
     pending_save: Option<PendingSave>,
+    /// Retained failed searchable-PDF export so Retry resumes/rewrites to the same target.
+    failed_save: Option<PendingSave>,
     probe_budget: bool,
 }
 
@@ -268,8 +298,8 @@ impl Default for Web {
             dismissed_loaded: false,
             bytes: 0,
             download: None,
-            prepare_started: false,
-            prepared: false,
+            prepare: Prepare::Idle,
+            prepare_gen: 0,
             batch: None,
             error: None,
             saving: false,
@@ -286,6 +316,7 @@ impl Default for Web {
             docs: HashMap::new(),
             next_gen: 1,
             pending_save: None,
+            failed_save: None,
             probe_budget: true,
         }
     }
@@ -310,11 +341,13 @@ impl Web {
         self.docs.remove(&doc);
         self.queue.retain(|job| job.doc_id != doc);
         for (_, job) in self.jobs.extract_if(|_, job| job.doc_id == doc) {
-            reader_ocr_cancel(job.id);
+            reader_ocr_cancel(job.id as f64);
+        }
+        if self.render.as_ref().is_some_and(|render| render.job.doc_id == doc) {
+            self.render = None;
         }
         if self.view.as_ref().is_some_and(|view| view.id == doc) {
             self.view = None;
-            self.render = None;
         }
         if let Some(batch) = &mut self.batch
             && batch.doc == doc
@@ -323,6 +356,9 @@ impl Web {
         }
         if self.pending_save.as_ref().is_some_and(|save| save.doc.id() == doc) {
             self.pending_save = None;
+        }
+        if self.failed_save.as_ref().is_some_and(|save| save.doc.id() == doc) {
+            self.failed_save = None;
         }
     }
 
@@ -381,12 +417,13 @@ impl Ocr {
     }
 
     fn start_prepare(&mut self) {
-        if self.web.prepare_started {
+        if self.web.prepare != Prepare::Idle {
             return;
         }
-        self.web.prepare_started = true;
+        self.web.prepare_gen += 1;
+        self.web.prepare = Prepare::Running;
         self.web.download = Some((0, self.web.bytes));
-        reader_ocr_prepare("tiny");
+        reader_ocr_prepare("tiny", self.web.prepare_gen as f64);
     }
     fn event(&mut self, event: &Value, changed: &mut Vec<(u64, usize)>) {
         let kind = event["type"].as_str().unwrap_or_default();
@@ -412,7 +449,7 @@ impl Ocr {
             "cached" => {
                 if event["cached"].as_bool().unwrap_or(false) {
                     self.web.consent = Consent::Granted;
-                    self.web.prepared = true;
+                    self.web.prepare = Prepare::Ready;
                 } else {
                     self.ask_estimate();
                 }
@@ -424,24 +461,33 @@ impl Ocr {
                 }
             }
             "progress" => {
+                if event["gen"].as_u64() != Some(self.web.prepare_gen) || self.web.prepare != Prepare::Running {
+                    return;
+                }
                 let loaded = event["loaded"].as_u64().unwrap_or(0);
                 let total = event["total"].as_u64().unwrap_or(0);
                 self.web.download = Some((loaded, total));
             }
             "prepared" => {
-                self.web.prepared = true;
-                self.web.prepare_started = false;
+                if event["gen"].as_u64() != Some(self.web.prepare_gen) || self.web.prepare != Prepare::Running {
+                    return;
+                }
+                self.web.prepare = Prepare::Ready;
                 self.web.download = None;
                 self.web.consent = Consent::Granted;
             }
             "prepareFailed" => {
-                self.web.prepare_started = false;
+                if event["gen"].as_u64() != Some(self.web.prepare_gen) || self.web.prepare != Prepare::Running {
+                    return;
+                }
                 self.web.download = None;
                 let code = event["code"].as_str().unwrap_or("error");
                 // A download the person stopped isn't a failure to report.
                 if code == "cancelled" && self.web.consent == Consent::Dismissed {
+                    self.web.prepare = Prepare::Idle;
                     return;
                 }
+                self.web.prepare = Prepare::Failed;
                 let kind = match code {
                     "offline" => WebOcrErrorKind::DownloadOffline,
                     "corrupt" => WebOcrErrorKind::DownloadCorrupt,
@@ -462,10 +508,20 @@ impl Ocr {
         }
     }
 
-    fn drop_state(&mut self, job: &Job) {
-        if self.state.get(&(job.doc_id, job.page)) == Some(&State::Queued) {
-            self.state.remove(&(job.doc_id, job.page));
+    fn has_active_job(&self, doc: u64, page: usize) -> bool {
+        self.web.render.as_ref().is_some_and(|r| r.job.doc_id == doc && r.job.page == page)
+            || self.web.queue.iter().any(|j| j.doc_id == doc && j.page == page)
+            || self.web.jobs.values().any(|j| j.doc_id == doc && j.page == page)
+    }
+
+    fn clear_pending(&mut self, doc: u64, page: usize) {
+        if !self.has_active_job(doc, page) && matches!(self.state.get(&(doc, page)), Some(State::Queued | State::Running)) {
+            self.state.remove(&(doc, page));
         }
+    }
+
+    fn drop_state(&mut self, job: &Job) {
+        self.clear_pending(job.doc_id, job.page);
     }
     fn result(&mut self, event: &Value, changed: &mut Vec<(u64, usize)>) {
         let id = event["jobId"].as_u64().unwrap_or(0);
@@ -494,19 +550,20 @@ impl Ocr {
                         self.web.batch = None;
                     }
                 } else {
-                    self.page_failed(&job);
+                    self.page_failed(&job, String::new());
                 }
             }
-            None => self.page_failed(&job),
+            None => self.page_failed(&job, String::new()),
         }
     }
-    fn page_failed(&mut self, job: &Job) {
+    fn page_failed(&mut self, job: &Job, detail: String) {
         self.state.insert((job.doc_id, job.page), State::Failed);
         if self.web.batch.as_ref().is_some_and(|batch| batch.doc == job.doc_id) {
             self.web.batch = None;
-            self.web.pending_save = None;
         }
-        let detail = String::new();
+        if self.web.pending_save.as_ref().is_some_and(|save| save.doc.id() == job.doc_id) {
+            self.web.failed_save = self.web.pending_save.take();
+        }
         self.web.error = Some((WebOcrErrorKind::PageFailed, detail, false));
     }
     fn failure(&mut self, event: &Value, _changed: &mut Vec<(u64, usize)>) {
@@ -520,16 +577,9 @@ impl Ocr {
         match code {
             "cancelled" if job.priority > 0 => self.requeue(job),
             "preempted" | "retry" => self.requeue(job),
-            "page_failed" => self.page_failed(&job),
-            "cancelled" => {
-                if self.state.get(&(job.doc_id, job.page)) == Some(&State::Queued) {
-                    self.state.remove(&(job.doc_id, job.page));
-                }
-            }
-            _ => {
-                self.state.insert((job.doc_id, job.page), State::Failed);
-                self.web.error = Some((WebOcrErrorKind::PageFailed, message, false));
-            }
+            "page_failed" => self.page_failed(&job, message),
+            "cancelled" => self.clear_pending(job.doc_id, job.page),
+            _ => self.page_failed(&job, message),
         }
     }
     fn requeue(&mut self, mut job: Job) {
@@ -542,13 +592,12 @@ impl Ocr {
             _ => job.priority >= 2 && self.web.batch.as_ref().is_some_and(|batch| batch.doc == job.doc_id),
         };
         if !wanted {
-            if self.state.get(&(job.doc_id, job.page)) == Some(&State::Queued) {
-                self.state.remove(&(job.doc_id, job.page));
-            }
+            self.clear_pending(job.doc_id, job.page);
             return;
         }
         job.id = self.web.job_id();
         job.seq = self.web.seq();
+        job.rgba_bytes = 0;
         self.state.insert((job.doc_id, job.page), State::Queued);
         self.web.enqueue(job);
     }
@@ -634,17 +683,24 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
 }
 
 impl Ocr {
-    /// Drops queued jobs whose document closed or whose view moved on; stops the running ones.
+    /// Drops queued, rendering, and running jobs whose document closed or whose view moved on.
     fn prune(&mut self) {
         let view = self.web.view.as_ref().map(|view| (view.id, view.view_gen, view.range.clone()));
+        let valid_job = |web: &Web, job: &Job| {
+            web.alive(job)
+                && (job.priority > 1
+                    || view.as_ref().is_some_and(|(id, view_gen, range)| *id == job.doc_id && *view_gen == job.view && (job.priority > 0 || range.contains(&job.page))))
+        };
         let mut stale: Vec<(u64, usize)> = Vec::new();
+        if self.web.render.as_ref().is_some_and(|render| !valid_job(&self.web, &render.job))
+            && let Some(render) = self.web.render.take()
+        {
+            stale.push((render.job.doc_id, render.job.page));
+        }
         let mut kept = Vec::with_capacity(self.web.queue.len());
         let mut queue = std::mem::take(&mut self.web.queue);
         for job in queue.drain(..) {
-            let valid = self.web.alive(&job)
-                && (job.priority > 1
-                    || view.as_ref().is_some_and(|(id, view_gen, range)| *id == job.doc_id && *view_gen == job.view && (job.priority > 0 || range.contains(&job.page))));
-            if valid {
+            if valid_job(&self.web, &job) {
                 kept.push(job);
             } else {
                 stale.push((job.doc_id, job.page));
@@ -655,33 +711,42 @@ impl Ocr {
             .web
             .jobs
             .iter()
-            .filter(|(_, job)| {
-                !self.web.alive(job)
-                    || (job.priority <= 1
-                        && view.as_ref().is_none_or(|(id, view_gen, range)| *id != job.doc_id || *view_gen != job.view || (job.priority == 0 && !range.contains(&job.page))))
-            })
+            .filter(|(_, job)| !valid_job(&self.web, job))
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
             if let Some(job) = self.web.jobs.remove(&id) {
-                reader_ocr_cancel(job.id);
+                reader_ocr_cancel(job.id as f64);
                 stale.push((job.doc_id, job.page));
             }
         }
         for (doc, page) in stale {
-            if self.state.get(&(doc, page)) == Some(&State::Queued) {
-                self.state.remove(&(doc, page));
-            }
+            self.clear_pending(doc, page);
         }
+    }
+    /// Backpressure: bound outstanding rendered pages sent to the JS worker pool by worker
+    /// capacity and RGBA byte budget so a long batch never renders every page ahead into RAM.
+    fn can_submit(&self, priority: u8) -> bool {
+        let max_jobs = self.web.profile.max_workers + 1;
+        if priority == 0 {
+            let p0_in_flight = self.web.jobs.values().filter(|job| job.priority == 0).count();
+            return p0_in_flight < max_jobs;
+        }
+        let max_bytes: usize = if self.web.profile.mobile { 32 * 1024 * 1024 } else { 96 * 1024 * 1024 };
+        let in_flight_bytes: usize = self.web.jobs.values().map(|job| job.rgba_bytes).sum();
+        self.web.jobs.is_empty() || (self.web.jobs.len() < max_jobs && in_flight_bytes < max_bytes)
+    }
+    fn peek_next_priority(&self) -> Option<u8> {
+        self.web.queue.iter().filter(|job| self.web.alive(job)).map(|job| job.priority).min()
     }
     fn drive(&mut self) {
         if self.web.bridge != Bridge::Ready {
             return;
         }
-        if self.web.consent == Consent::Granted && !self.web.prepared {
+        if self.web.consent == Consent::Granted && self.web.prepare == Prepare::Idle {
             self.start_prepare();
         }
-        if self.web.consent != Consent::Granted || !self.web.prepared {
+        if self.web.consent != Consent::Granted || self.web.prepare != Prepare::Ready {
             self.web.render = None;
             return;
         }
@@ -696,6 +761,10 @@ impl Ocr {
                 self.web.queue.push(render.job);
             }
             if self.web.render.is_none() {
+                let Some(priority) = self.peek_next_priority() else { break };
+                if !self.can_submit(priority) {
+                    break;
+                }
                 match self.next_job() {
                     Some(job) => self.start_render(job),
                     None => break,
@@ -719,7 +788,7 @@ impl Ocr {
                 break;
             }
         }
-        if self.web.render.is_some() || !self.web.queue.is_empty() {
+        if self.web.render.is_some() || self.peek_next_priority().is_some_and(|p| self.can_submit(p)) {
             reader_ocr_later(16);
         }
     }
@@ -776,7 +845,7 @@ impl Ocr {
             let ids: Vec<u64> = self.web.jobs.iter().filter(|(_, job)| job.doc_id == id && job.page == page && job.priority > 0 && job.kind != Kind::Save).map(|(id, _)| *id).collect();
             for job_id in ids {
                 if let Some(job) = self.web.jobs.remove(&job_id) {
-                    reader_ocr_cancel(job.id);
+                    reader_ocr_cancel(job.id as f64);
                 }
             }
             let job = Job {
@@ -790,6 +859,7 @@ impl Ocr {
                 priority: 0,
                 kind: Kind::Visible,
                 started: Instant::now(),
+                rgba_bytes: 0,
             };
             self.state.insert((id, page), State::Queued);
             self.web.enqueue(job);
@@ -843,6 +913,7 @@ impl Ocr {
                 priority: 1,
                 kind: Kind::Adjacent,
                 started: Instant::now(),
+                rgba_bytes: 0,
             };
             self.state.insert((id, page), State::Queued);
             self.web.enqueue(job);
@@ -861,6 +932,7 @@ impl Ocr {
     fn submit(&mut self, render: Render) {
         let mut job = render.job;
         job.started = Instant::now();
+        job.rgba_bytes = render.buf.len();
         let kind = match job.kind {
             Kind::Visible | Kind::Adjacent => "page",
             Kind::Batch => "batch",
@@ -906,6 +978,7 @@ impl Ocr {
                 priority: 2,
                 kind: if saving { Kind::Save } else { Kind::Batch },
                 started: Instant::now(),
+                rgba_bytes: 0,
             };
             self.state.insert((id, page), State::Queued);
             self.web.enqueue(job);
@@ -913,6 +986,9 @@ impl Ocr {
     }
     fn cancel_work(&mut self, save: bool) {
         reader_ocr_cancel_all();
+        if let Some(render) = self.web.render.take() {
+            self.drop_state(&render.job);
+        }
         let jobs = std::mem::take(&mut self.web.jobs);
         for (_, job) in jobs {
             self.drop_state(&job);
@@ -925,6 +1001,7 @@ impl Ocr {
         self.web.saving = false;
         if save {
             self.web.pending_save = None;
+            self.web.failed_save = None;
         }
     }
     fn maybe_write_save(&mut self) {
@@ -934,23 +1011,42 @@ impl Ocr {
         }
         let save = self.web.pending_save.take().expect("checked above");
         self.web.batch = None;
-        self.write_save(&save.doc, &save.source, save.target);
+        self.write_save(save);
     }
-    fn write_save(&mut self, doc: &Document, source: &Path, target: crate::files::Target) {
+    fn write_save(&mut self, save: PendingSave) {
         self.web.saving = true;
-        if let Err(message) = write_searchable(doc, source, &target) {
-            self.web.error = Some((WebOcrErrorKind::SaveFailed, message, false));
+        match build_searchable(&save.doc, save.snapshot.as_ref(), &save.source) {
+            Ok(out) => {
+                let target = save.target.clone();
+                crate::files::write_then(&target, &out, move |s, result| {
+                    s.ocr.web.saving = false;
+                    if let Err(message) = result {
+                        s.ocr.web.failed_save = Some(save);
+                        s.ocr.web.error = Some((WebOcrErrorKind::SaveFailed, message, false));
+                    }
+                    wake();
+                });
+            }
+            Err(message) => {
+                self.web.saving = false;
+                self.web.failed_save = Some(save);
+                self.web.error = Some((WebOcrErrorKind::SaveFailed, message, false));
+            }
         }
-        self.web.saving = false;
     }
-    fn begin_save(&mut self, doc: Document, source: PathBuf, target: crate::files::Target) {
+    fn begin_save(&mut self, doc: Document, snapshot: Option<reader_ops::edit::EditDoc>, source: PathBuf, target: crate::files::Target) {
         self.load_dismissed();
         self.web.error = None;
+        self.web.failed_save = None;
+        if self.web.prepare == Prepare::Failed {
+            self.web.prepare = Prepare::Idle;
+        }
         let pages: Vec<usize> = (0..doc.page_count())
             .filter(|&page| doc.ocr_regions(page).is_ok_and(|regions| !regions.is_empty()) && doc.ocr_page(page).is_none())
             .collect();
+        let save = PendingSave { doc: doc.clone(), snapshot, source, target, pages: pages.clone() };
         if pages.is_empty() {
-            self.write_save(&doc, &source, target);
+            self.write_save(save);
             return;
         }
         if self.web.consent == Consent::Dismissed {
@@ -958,11 +1054,22 @@ impl Ocr {
             // `ensure_bridge` check the cache and fetch the estimate (never a made-up "0 B").
             self.web.consent = if self.web.bytes > 0 { Consent::Ask } else { Consent::Unknown };
         }
-        self.web.pending_save = Some(PendingSave { doc: doc.clone(), source, target, pages: pages.clone() });
+        self.web.pending_save = Some(save);
         self.start_batch(doc, pages, true);
         self.ensure_bridge();
         self.drive();
         wake();
+    }
+    fn resume_save(&mut self, mut save: PendingSave) {
+        save.pages.retain(|&page| save.doc.ocr_page(page).is_none());
+        if save.pages.is_empty() {
+            self.write_save(save);
+            return;
+        }
+        let doc = save.doc.clone();
+        let pages = save.pages.clone();
+        self.web.pending_save = Some(save);
+        self.start_batch(doc, pages, true);
     }
 }
 
@@ -1043,12 +1150,19 @@ fn size_scale(render: &Render) -> f32 {
     // the request was made at.
     render.transform[0].recip()
 }
-fn write_searchable(doc: &Document, source: &Path, target: &crate::files::Target) -> Result<(), String> {
-    let bytes = crate::files::bytes(source).map_err(|error| error.to_string())?;
-    // The password the tab was opened with, so a protected scan is read (and its text layer
-    // written) rather than failing as damaged.
-    let password = crate::edit::document::password(source);
-    let mut edit = reader_ops::edit::open(std::sync::Arc::new(bytes), password.as_deref(), Some(source)).map_err(|error| error.to_string())?;
+fn build_searchable(doc: &Document, snapshot: Option<&reader_ops::edit::EditDoc>, source: &Path) -> Result<Vec<u8>, String> {
+    // Export from the tab's current editor snapshot when present so unsaved edits (annotations,
+    // rotations, page edits, forms) are preserved alongside the recognised text layer.
+    let mut edit = match snapshot {
+        Some(ed) => ed.clone(),
+        None => {
+            let bytes = crate::files::bytes(source).map_err(|error| error.to_string())?;
+            // The password the tab was opened with, so a protected scan is read (and its text layer
+            // written) rather than failing as damaged.
+            let password = crate::edit::document::password(source);
+            reader_ops::edit::open(std::sync::Arc::new(bytes), password.as_deref(), Some(source)).map_err(|error| error.to_string())?
+        }
+    };
     for page in 0..doc.page_count() {
         let Some(ocr) = doc.ocr_page(page) else { continue };
         let words = reader_ops::edit::LayerWord::from_ocr(&ocr);
@@ -1060,7 +1174,7 @@ fn write_searchable(doc: &Document, source: &Path, target: &crate::files::Target
     options.encrypt = reader_ops::pdf::crypt::kept(edit.source(0)).map_err(|error| error.to_string())?;
     let mut out = Vec::new();
     edit.save_to(&mut out, &options).map_err(|error| error.to_string())?;
-    crate::files::write(target, &out)
+    Ok(out)
 }
 // -------------------------------------------------------------------------------------------------
 // The prompt's states and the actions behind it.
@@ -1073,14 +1187,19 @@ pub fn web_prompt(s: &App) -> Option<WebOcrPrompt> {
     if let Some((loaded, total)) = web.download {
         return Some(WebOcrPrompt::Downloading { loaded, total });
     }
+    // Consent always takes precedence over a queued batch (e.g. Recognise all / Save searchable
+    // PDF) so the required Download bar is never hidden behind a stuck batch pill.
+    if web.consent == Consent::Ask {
+        return Some(WebOcrPrompt::Consent { bytes: web.bytes });
+    }
     if web.saving {
         return Some(WebOcrPrompt::Saving);
     }
-    if let Some(batch) = &web.batch {
+    if let Some(batch) = &web.batch
+        && web.consent == Consent::Granted
+        && web.prepare == Prepare::Ready
+    {
         return Some(WebOcrPrompt::Batch { done: batch.done, total: batch.total, saving: batch.saving });
-    }
-    if web.consent == Consent::Ask {
-        return Some(WebOcrPrompt::Consent { bytes: web.bytes });
     }
     None
 }
@@ -1088,6 +1207,9 @@ pub fn web_prompt(s: &App) -> Option<WebOcrPrompt> {
 pub fn accept_download(s: &mut App) {
     if s.ocr.web.consent == Consent::Ask {
         s.ocr.web.consent = Consent::Granted;
+    }
+    if s.ocr.web.prepare == Prepare::Failed {
+        s.ocr.web.prepare = Prepare::Idle;
     }
     if let Err(e) = crate::config::state().set(DISMISSED, &false) {
         tracing::warn!("can't clear the dismissed ocr offer: {e:?}");
@@ -1106,16 +1228,18 @@ pub fn dismiss_download(s: &mut App) {
     if let Err(e) = crate::config::state().set(DISMISSED, &true) {
         tracing::warn!("can't keep the dismissed ocr offer: {e:?}");
     }
+    s.ocr.web.prepare_gen += 1;
     reader_ocr_cancel_download();
-    s.ocr.web.prepare_started = false;
+    s.ocr.web.prepare = Prepare::Idle;
     s.ocr.web.download = None;
     s.ocr.cancel_work(true);
     wake();
 }
 
 pub fn cancel_download(s: &mut App) {
+    s.ocr.web.prepare_gen += 1;
     reader_ocr_cancel_download();
-    s.ocr.web.prepare_started = false;
+    s.ocr.web.prepare = Prepare::Idle;
     s.ocr.web.download = None;
     if matches!(s.ocr.web.consent, Consent::Ask | Consent::Granted) {
         s.ocr.web.consent = Consent::Dismissed;
@@ -1138,11 +1262,18 @@ pub fn retry_error(s: &mut App) {
     if s.ocr.web.bridge == Bridge::Failed {
         s.ocr.web.bridge = Bridge::Idle;
     }
-    let batch = s.ocr.web.batch.as_ref().map(|batch| (batch.doc, batch.pages.clone(), batch.saving));
-    if let Some((id, pages, saving)) = batch
-        && let Some(doc) = s.tab().and_then(|tab| tab.doc.clone()).filter(|doc| doc.id() == id)
-    {
-        s.ocr.start_batch(doc, pages, saving);
+    if s.ocr.web.prepare == Prepare::Failed {
+        s.ocr.web.prepare = Prepare::Idle;
+    }
+    if let Some(save) = s.ocr.web.failed_save.take() {
+        s.ocr.resume_save(save);
+    } else {
+        let batch = s.ocr.web.batch.as_ref().map(|batch| (batch.doc, batch.pages.clone(), batch.saving));
+        if let Some((id, pages, saving)) = batch
+            && let Some(doc) = s.tab().and_then(|tab| tab.doc.clone()).filter(|doc| doc.id() == id)
+        {
+            s.ocr.start_batch(doc, pages, saving);
+        }
     }
     s.ocr.web.p0_gen = 0;
     s.ocr.web.p1_done = false;
@@ -1153,6 +1284,11 @@ pub fn retry_error(s: &mut App) {
 
 pub fn dismiss_error(s: &mut App) {
     s.ocr.web.error = None;
+    s.ocr.web.failed_save = None;
+    if s.ocr.web.prepare == Prepare::Failed {
+        s.ocr.web.batch = None;
+        s.ocr.web.pending_save = None;
+    }
 }
 
 pub fn toggle_error_details(s: &mut App) {
@@ -1180,6 +1316,9 @@ fn begin_recognize(s: &mut App, saving: bool) {
         // `ensure_bridge` check the cache and fetch the estimate (never a made-up "0 B").
         s.ocr.web.consent = if s.ocr.web.bytes > 0 { Consent::Ask } else { Consent::Unknown };
     }
+    if s.ocr.web.prepare == Prepare::Failed {
+        s.ocr.web.prepare = Prepare::Idle;
+    }
     s.ocr.web.error = None;
     s.ocr.start_batch(doc, pages, saving);
     s.ocr.ensure_bridge();
@@ -1203,10 +1342,15 @@ pub fn save_searchable_pdf(s: &mut App, tx: &mut rune::Tx) {
     }
     .filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
-        if let Some(tab) = s.tabs.iter().find(|tab| tab.id == id)
-            && let Some(doc) = tab.doc.clone()
-        {
-            s.ocr.begin_save(doc, tab.path.clone(), target);
+        let Some(i) = s.tabs.iter().position(|tab| tab.id == id) else { return };
+        if i == s.active {
+            crate::edit::commit_typing(s);
+        }
+        let tab = &s.tabs[i];
+        if let Some(doc) = tab.doc.clone() {
+            let snapshot = tab.edit.editor.as_ref().map(|ed| ed.doc.clone());
+            let source = tab.path.clone();
+            s.ocr.begin_save(doc, snapshot, source, target);
             wake();
         }
     });
@@ -1345,12 +1489,12 @@ export function readerOcrEstimate(pack) {
   );
 }
 
-export function readerOcrPrepare(pack) {
+export function readerOcrPrepare(pack, gen) {
   const b = bridge();
-  if (!b) return void push({ type: 'prepareFailed', code: 'error', message: 'the module is not loaded' });
-  b.prepare({ pack, onProgress: ({ loaded, total }) => push({ type: 'progress', loaded, total }) }).then(
-    () => push({ type: 'prepared' }),
-    (error) => push({ type: 'prepareFailed', ...failure(error) }),
+  if (!b) return void push({ type: 'prepareFailed', gen, code: 'error', message: 'the module is not loaded' });
+  b.prepare({ pack, onProgress: ({ loaded, total }) => push({ type: 'progress', gen, loaded, total }) }).then(
+    () => push({ type: 'prepared', gen }),
+    (error) => push({ type: 'prepareFailed', gen, ...failure(error) }),
   );
 }
 
@@ -1377,7 +1521,7 @@ export function readerOcrRecognize(message, rgba) {
 }
 
 export function readerOcrCancel(jobId) {
-  bridge()?.cancelJob(jobId);
+  bridge()?.cancelJob(typeof jobId === 'bigint' ? Number(jobId) : jobId);
 }
 
 export function readerOcrCancelAll() {
@@ -1420,11 +1564,11 @@ extern "C" {
     #[wasm_bindgen(js_name = readerOcrEstimate)]
     fn reader_ocr_estimate(pack: &str);
     #[wasm_bindgen(js_name = readerOcrPrepare)]
-    fn reader_ocr_prepare(pack: &str);
+    fn reader_ocr_prepare(pack: &str, attempt: f64);
     #[wasm_bindgen(js_name = readerOcrRecognize)]
     fn reader_ocr_recognize(message: &str, rgba: js_sys::Uint8Array);
     #[wasm_bindgen(js_name = readerOcrCancel)]
-    fn reader_ocr_cancel(job: u64);
+    fn reader_ocr_cancel(job: f64);
     #[wasm_bindgen(js_name = readerOcrCancelAll)]
     fn reader_ocr_cancel_all();
 
