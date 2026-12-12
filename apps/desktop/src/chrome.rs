@@ -146,6 +146,30 @@ pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool) -> [f32; 2] {
     [window.0 - side, window.1 - TITLEBAR_H - INSET - TOOLBAR_H - row - INSET]
 }
 
+/// The viewport's layout report arrives a frame after a window resize. The ordinary
+/// reader has fixed chrome, so commit its new pane sizes before that frame paints
+/// (the same mount phase as the presentation stage). Wrapping rows need measurement.
+fn resize(s: &App, window: (f32, f32), sidebar: bool, notes: bool) -> Option<El> {
+    let tab = s.tab()?;
+    if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on || s.handoff.is_some() {
+        return None;
+    }
+    let mut canvas = viewport_in(window, sidebar, false);
+    if notes {
+        canvas[0] -= SIDEBAR_W - INSET;
+    }
+    if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
+        return None;
+    }
+    if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::ocr::web_prompt(s).is_some() {
+        return None;
+    }
+    Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, _: &mut Tx| {
+        s.canvas = canvas;
+        crate::split::arrange(s);
+    }))
+}
+
 /// The row a mode puts under the toolbar (Crop's, scanning's), its hairline included.
 pub const ROW_H: f32 = 40.0;
 
@@ -1466,7 +1490,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
         .clip_rounded(FRAME_RADIUS)
         // With no tab, or one that couldn't open (or is locked), there's nothing for the toolbar
         // to say.
-        .children(s.tab().is_some_and(|t| t.error.is_none()).then(|| toolbar(s, k)))
+        .children((s.tab().is_some_and(|t| t.error.is_none()) && s.handoff.as_ref().is_none_or(|h| h.from.is_some())).then(|| toolbar(s, k)))
         .children(crate::edit::crop::row_el(s, k))
         .children(crate::scan::row_el(s, k))
         // The pages: F6's `main` region, which the keyboard can land on (a click doesn't focus
@@ -1511,13 +1535,14 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
 /// The window's body under the band: the outline (when open) beside the frame. Everything in
 /// it changes at once (Deadbolt's rule): a sidebar that slid open would resize the pages, and
 /// lay them out again, on every frame of the slide.
-pub fn body(s: &App, k: &Kit, dark: bool, content: El) -> El {
+pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), content: El) -> El {
     let side = sidebar(s, k, dark);
     let shown = side.is_some();
     // Notes on the right (`edit::notes`), as the pages and outline are on the left.
     let notes = crate::edit::notes::sidebar(s, k);
     let right = notes.is_some();
-    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes);
+    let resize = resize(s, window, shown, right);
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes).children(resize);
     // Under Settings: Tab doesn't walk into the toolbar and pages it covers.
     if s.settings.open { body.inert() } else { body }
 }

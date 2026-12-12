@@ -211,6 +211,9 @@ pub fn toggle_sidebar(s: &mut App) {
 
 pub fn show_panel(s: &mut App, panel: Panel) {
     s.edit.panel = panel;
+    if !s.sidebar && notes::cramped(s) {
+        s.edit.nt.open = false;
+    }
     s.sidebar = true;
     s.mark_dirty();
     crate::tiles::sync(s);

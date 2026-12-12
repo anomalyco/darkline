@@ -142,10 +142,14 @@ fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: O
     let zoom = crate::tab::fit_zoom_of(&tab.view.layout.sizes, page.unwrap_or(current), a, fit, viewport).unwrap_or(zoom);
     // A fit, or a page opened from the grid, shows whole across, whatever wider page there is.
     let centre = !a.grid() && (fit != Fit::None || page.is_some());
-    tab.view.rearrange(a, zoom, anchor, page, None, centre, viewport, scale);
+    let scroll = tab.view.scroll;
+    let before = tab.view.rearrange(a, zoom, anchor, page, None, centre, viewport, scale);
     tab.view.fit = if a.grid() { Fit::None } else { fit };
     if a.grid() && tab.view.current.is_none() {
         tab.view.current = Some(page.unwrap_or(current));
+    }
+    if a.per_row > 1 {
+        crate::tiles::hold(s, scroll, Some(before));
     }
     crate::tiles::sync(s);
     s.mark_dirty();
@@ -284,8 +288,11 @@ fn back_or_to(s: &mut App, n: u8, anchor: Option<[f32; 2]>) {
     let Some((from, _)) = tab.view.zoomed_from.filter(|(from, left)| from.arrange.per_row == n && *left == now) else {
         return to(s, n, 0.0, Fit::Page, anchor, None, None);
     };
-    tab.view.rearrange(from.arrange, from.zoom, [viewport[0] * 0.5, viewport[1] * 0.5], None, Some(from.scroll), false, viewport, scale);
+    let before = tab.view.rearrange(from.arrange, from.zoom, [viewport[0] * 0.5, viewport[1] * 0.5], None, Some(from.scroll), false, viewport, scale);
     (tab.view.fit, tab.view.current) = (from.fit, from.current);
+    if from.arrange.per_row > 1 {
+        crate::tiles::hold(s, now.scroll, Some(before));
+    }
     crate::tiles::sync(s);
     s.mark_dirty();
     if let Some(w) = &s.waker {

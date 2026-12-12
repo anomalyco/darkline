@@ -65,14 +65,15 @@ fn show(e: El, s: &Shown) -> El {
 }
 
 /// Page `i` of `tab` as view `v` shows it; `focused`: the pane that takes markup and crop.
-fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El {
-    let l = &v.layout;
+fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool, held: Option<&crate::layout::Layout>) -> El {
+    let l = held.unwrap_or(&v.layout);
     let r = l.page_rect(i);
     let z = l.zoom;
     let grid = l.arrange.grid();
     let mut e = k.elevate(el().key(format!("page-{i}")).absolute(r.x0, r.y0 - v.origin_y).size(r.width(), r.height()).fill(Color::WHITE), &k.elevation.raised);
     // Moving to a new layout: from where it was drawn, on the render thread.
-    if let Some(f) = v.flip(i) {
+    let flip = if held.is_some() { None } else { v.flip(i) };
+    if let Some(f) = flip {
         e = e.origin(0.0, 0.0).live_offset(f.offset.smooth(f.spring)).live_scale(f.scale.smooth(f.spring)).live_opacity(f.opacity.smooth(f.spring));
     }
     let Some(doc) = &tab.doc else { return e };
@@ -95,7 +96,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
         e = e.child(el().key("failed").absolute(0.0, 0.0).size(r.width(), r.height()).center().child(rune::text(t::page_failed()).font(k.ty.ui).color(ink().failed)));
     }
     // A page leaving the view goes on its preview: no tiles or GPU scene for its way off.
-    if v.flip(i).is_some_and(|f| f.leaving) {
+    if flip.is_some_and(|f| f.leaving) {
         return e;
     }
     // Older layers' tiles first, then older zooms', the current ones over them (the grid has
@@ -331,6 +332,10 @@ pub fn viewer(app: &App, k: &Kit, dark: bool) -> El {
     if crate::split::shown(app) {
         return crate::split::view(app, k, dark);
     }
+    if let Some(h) = &app.handoff {
+        let shown = app.tabs.iter().find(|t| Some(t.id) == h.from).map(|t| (t, &t.view));
+        return pages(app, k, dark, None, shown, false).dir(rune::Direction::Ltr);
+    }
     pane(app, k, dark, None)
 }
 
@@ -502,7 +507,20 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         .on_wheel(move |s: &mut App, e: WheelEvent, tx: &mut rune::Tx| {
             crate::split::alt(s, e.mods.alt);
             crate::split::route(s, side, |s| wheel(s, e, tx))
-        })
+        });
+    if side.is_none() && let Some(h) = &app.handoff {
+        // A wheel can retarget a scroll, but clicks must not hit-test the new page
+        // against the previous one's pixels.
+        let Some((tab, v)) = shown else {
+            return body.child(crate::start::view(app, k, None).inert());
+        };
+        let [x, y] = h.scroll;
+        let l = h.layout.as_deref().unwrap_or(&v.layout);
+        let visible = l.range(y, y + app.viewport[1]);
+        world = world.absolute(-x, v.origin_y - y).size(l.width, (l.height - v.origin_y).max(1.0));
+        return body.child(world.children(visible.map(|i| page(app, tab, v, i, k, false, Some(l)))).inert());
+    }
+    body = body
         .on_magnify(move |s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx| crate::split::route(s, side, |s| magnify(s, e, tx)))
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut rune::Tx| {
@@ -563,7 +581,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
     let mut media = Vec::new();
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
-        world = world.child(page(app, tab, v, i, k, focused));
+        world = world.child(page(app, tab, v, i, k, focused, None));
         // Notes, as markers of one size in every frame, whatever the zoom (the pages leave
         // them out): over the page, not in it, so its scale doesn't stretch them. Media's
         // controls the same, over every page (nothing for a page without media).
