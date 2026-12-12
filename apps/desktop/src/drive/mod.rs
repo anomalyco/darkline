@@ -55,8 +55,9 @@ const MOST: usize = 20;
 pub fn launch(query: &str) -> Option<Launch> {
     let raw = query.trim_start_matches('?').split('&').find_map(|pair| pair.strip_prefix("state="))?;
     let state: State = serde_json::from_str(&decode(raw)?).ok()?;
-    let key = |id: &str, key: Option<&String>| key.map_or(Some(String::new()), |k| valid(k).then(|| keys(id, k)));
-    let user = match state.user_id {
+    // Drive sends "" for an absent resource key or user ID.
+    let key = |id: &str, key: Option<&String>| key.filter(|k| !k.is_empty()).map_or(Some(String::new()), |k| valid(k).then(|| keys(id, k)));
+    let user = match state.user_id.filter(|u| !u.is_empty()) {
         Some(u) if !valid(&u) => return None,
         u => u,
     };
@@ -168,5 +169,34 @@ mod tests {
         assert_eq!(file_name("a/b\\c", "Untitled"), "a_b_c.pdf");
         assert_eq!(file_name("..", "Untitled"), "Untitled.pdf");
         assert_eq!(file_name("Report.PDF", "Untitled"), "Report.PDF");
+    }
+
+    #[test]
+    fn launch_treats_empty_optional_fields_as_absent() {
+        let create = launch(&q(r#"{"folderId":"0AOQzknA6mU_kUk9PVA","action":"create","userId":"106296966895611529293","folderResourceKey":""}"#));
+        assert_eq!(
+            create,
+            Some(Launch::Create {
+                folder: Some("0AOQzknA6mU_kUk9PVA".into()),
+                keys: String::new(),
+                user: Some("106296966895611529293".into()),
+            })
+        );
+        let open = launch(&q(r#"{"ids":["1aB-_9"],"resourceKeys":{"1aB-_9":""},"action":"open","userId":""}"#));
+        assert_eq!(
+            open,
+            Some(Launch::Open {
+                files: vec![File { id: "1aB-_9".into(), keys: String::new() }],
+                exported: false,
+                user: None,
+            })
+        );
+        for bad in [
+            r#"{"folderId":"0AOQzknA6mU_kUk9PVA","action":"create","folderResourceKey":"../bad"}"#,
+            r#"{"ids":["1aB-_9"],"resourceKeys":{"1aB-_9":"../bad"},"action":"open"}"#,
+            r#"{"ids":["1aB-_9"],"action":"open","userId":"../bad"}"#,
+        ] {
+            assert_eq!(launch(&q(bad)), None, "{bad}");
+        }
     }
 }
