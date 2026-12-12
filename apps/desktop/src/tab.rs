@@ -878,9 +878,9 @@ impl View {
     /// is still moving; Reduce Motion lands them at once (Rune does that for smoothed offsets and
     /// scales).
     #[allow(clippy::too_many_arguments)]
-    pub fn rearrange(&mut self, a: Arrange, zoom: f32, anchor: [f32; 2], page: Option<usize>, scroll: Option<[f32; 2]>, centre: bool, viewport: [f32; 2], scale: f32) -> Layout {
+    pub fn rearrange(&mut self, a: Arrange, zoom: f32, anchor: [f32; 2], page: Option<usize>, scroll: Option<[f32; 2]>, centre: bool, viewport: [f32; 2], scale: f32) {
         if self.layout.is_empty() {
-            return Layout::default();
+            return;
         }
         let now = Instant::now();
         let had_flips = self.flips_live();
@@ -938,7 +938,6 @@ impl View {
         self.flip_arm = 2;
         self.flip_at = None;
         self.flip_for = Some(self.flip_key());
-        before
     }
 
     fn flip_key(&self) -> FlipKey {

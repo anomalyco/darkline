@@ -13,46 +13,6 @@ use std::sync::Arc;
 use rune::time::Instant;
 use std::time::Duration;
 
-/// The last camera while opening a file, changing layouts or moving beyond the prefetched pages.
-/// The renderer works on the destination; the old pixels stay lent until it has
-/// something to draw. Further wheel events replace the destination, not the deadline.
-pub struct Handoff {
-    pub from: Option<u64>,
-    pub scroll: [f32; 2],
-    /// Only rearranging the pages replaces the layout. Move the old one here, never copy its page arrays.
-    pub layout: Option<Box<Layout>>,
-    pages: Range<usize>,
-    doc: u64,
-    since: Instant,
-}
-
-impl Handoff {
-    pub fn remaining(&self) -> Option<Duration> {
-        Duration::from_millis(150).checked_sub(self.since.elapsed())
-    }
-}
-
-pub fn hold(s: &mut App, scroll: [f32; 2], layout: Option<Layout>) {
-    if s.handoff.is_some() || crate::split::shown(s) {
-        return;
-    }
-    let tab = s.tab();
-    // A camera can move before the first paint (restoring a position, following
-    // a destination). There are no previous pages to retain in that case.
-    if tab.is_some_and(|t| t.first_paint.is_none()) {
-        return;
-    }
-    let pages = tab.map_or(0..0, |t| t.view.vis.first..t.view.vis.last);
-    s.handoff = Some(Handoff {
-        from: tab.map(|t| t.id),
-        scroll,
-        layout: layout.map(Box::new),
-        pages,
-        doc: tab.and_then(|t| t.doc.as_ref()).map_or(0, Document::id),
-        since: Instant::now(),
-    });
-}
-
 /// A bitmap the view shows, and where it sits on its page (pixels at its own scale).
 pub struct Shown {
     /// The pixels, or none for a tile of one colour (`solid`), drawn as a filled rectangle.
@@ -314,7 +274,6 @@ fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, sho
 
 /// Lets go of every shown tile (a relayout, another tab or pane), giving back what can be.
 pub fn let_go(s: &mut App) {
-    s.handoff = None;
     for (k, sh) in std::mem::take(&mut s.tiles) {
         give_back(s, k, sh);
     }
@@ -610,19 +569,14 @@ pub fn sync(s: &mut App) -> bool {
     // Retain those pixels without asking for any renders outside the destination.
     let moving = tab.view.with_flips(vis.clone());
     // A grid or GPU page has no sharp CPU tiles. An empty iterator must not
-    // count as coverage: wait for its preview or scene.
+    // count as coverage: only a real preview or scene qualifies.
     let covered = |i: usize| previewed.contains(&(i as u32)) || (!grid && (tiles_up(i) || s.gpu.as_ref().is_some_and(|g| g.has(id, i))));
     let first_paint = tab.first_paint.is_none() && !vis.is_empty() && covered(vis.start);
-    if s.handoff.is_some() && vis.clone().all(|i| covered(i) || s.renderer.failed(&preview_key(&tab.view.layout, id, i, generation))) {
-        s.handoff = None;
-        changed = true;
-    }
     let gone: Vec<(TileKey, Shown)> = s
         .tiles
         .extract_if(|k, _| {
             !(show.contains(k)
                 || keep_other.contains(k)
-                || s.handoff.as_ref().is_some_and(|h| h.doc == k.doc && h.pages.contains(&(k.page as usize)))
                 || (k.doc == id && k.kind == TileKind::Preview && moving.contains(&(k.page as usize)) && !previewed.contains(&k.page))
                 || (k.doc == id
                     && matches!(k.kind, TileKind::Tile { .. })
@@ -659,7 +613,7 @@ pub fn sync(s: &mut App) -> bool {
     for i in vis.clone() {
         tab.search.want(i);
     }
-    if first_paint && s.handoff.is_none() {
+    if first_paint {
         crate::launch::page_committed();
         let ms = tab.opened_at.elapsed().as_secs_f32() * 1000.0;
         tab.first_paint = Some(ms);

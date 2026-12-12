@@ -151,7 +151,7 @@ pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool) -> [f32; 2] {
 /// (the same mount phase as the presentation stage). Wrapping rows need measurement.
 fn resize(s: &App, window: (f32, f32), sidebar: bool, notes: bool) -> Option<El> {
     let tab = s.tab()?;
-    if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on || s.handoff.is_some() {
+    if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
     }
     let mut canvas = viewport_in(window, sidebar, false);
@@ -1490,7 +1490,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
         .clip_rounded(FRAME_RADIUS)
         // With no tab, or one that couldn't open (or is locked), there's nothing for the toolbar
         // to say.
-        .children((s.tab().is_some_and(|t| t.error.is_none()) && s.handoff.as_ref().is_none_or(|h| h.from.is_some())).then(|| toolbar(s, k)))
+        .children(s.tab().is_some_and(|t| t.error.is_none()).then(|| toolbar(s, k)))
         .children(crate::edit::crop::row_el(s, k))
         .children(crate::scan::row_el(s, k))
         // The pages: F6's `main` region, which the keyboard can land on (a click doesn't focus

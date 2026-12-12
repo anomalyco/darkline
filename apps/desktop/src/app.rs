@@ -41,7 +41,6 @@ pub struct App {
     pub renderer: Arc<PageRenderer>,
     pub landed: Arc<AtomicBool>,
     pub tiles: HashMap<TileKey, Shown>,
-    pub handoff: Option<tiles::Handoff>,
     /// The viewer's size in points, and the display's pixels per point.
     pub viewport: [f32; 2],
     pub scale: f32,
@@ -303,7 +302,6 @@ pub fn init_with(headless: bool) -> App {
         renderer: boot.map(|b| b.renderer.clone()).unwrap_or_else(|| Arc::new(crate::background::page_renderer(RENDER_BUDGET))),
         landed: Arc::new(AtomicBool::new(false)),
         tiles: HashMap::new(),
-        handoff: None,
         viewport: [0.0, 0.0],
         scale: 2.0,
         waker: None,
@@ -492,10 +490,7 @@ pub fn init_with(headless: bool) -> App {
 /// short pause. True when the view changed.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // Bind a move only once the incoming pages can actually be drawn.
-    if let Some(tab) = s.tabs.get_mut(s.active)
-        && s.handoff.is_none()
-    {
+    if let Some(tab) = s.tabs.get_mut(s.active) {
         if tab.view.release_flips() {
             tx.wake_after(Duration::from_millis(1));
         } else if tab.view.flip_at.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) {
@@ -701,14 +696,6 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some(h) = &s.handoff {
-        if let Some(left) = h.remaining().filter(|_| s.tab().is_some_and(|t| t.error.is_none())) {
-            tx.wake_after(left);
-        } else {
-            s.handoff = None;
-            changed = true;
-        }
-    }
     changed |= settle(s, tx);
     // The other pane of a split, the same.
     changed |= crate::split::poll(s, tx);
@@ -789,9 +776,6 @@ impl App {
                 self.activate(i);
             }
             return;
-        }
-        if self.viewport[0] > 0.0 {
-            tiles::hold(self, self.tab().map_or([0.0; 2], |t| t.view.scroll), None);
         }
         let id = self.add_tab(path.clone());
         // Opened from the split's chooser: into its pane.
@@ -1218,9 +1202,8 @@ impl App {
     pub fn pan(&mut self, dx: f32, dy: f32) -> bool {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return false };
-        let from = tab.view.scroll;
         tab.view.pan([dx, dy], false, viewport, scale);
-        self.panned(from)
+        self.panned()
     }
 
     /// A trackpad's scroll by (dx, dy) content points, as `Tab::wheel` takes it; true as for
@@ -1228,23 +1211,18 @@ impl App {
     pub fn wheel(&mut self, e: &rune::WheelEvent, dx: f32, dy: f32) -> bool {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return false };
-        let from = tab.view.scroll;
         tab.view.wheel(e, [dx, dy], viewport, scale);
-        self.panned(from)
+        self.panned()
     }
 
     /// After a scroll: the overlay scroll bars show, and the view follows the pages in view.
-    fn panned(&mut self, from: [f32; 2]) -> bool {
+    fn panned(&mut self) -> bool {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return false };
         if rune::system_scroll_bars().is_overlay(rune::system_scroller_overlay()) {
             tab.view.bars_shown.pulse(1.0, 0.0, Duration::from_millis(800));
         }
-        let next = tiles::vis_key(&tab.view, viewport, scale);
-        let changed = next != tab.view.vis;
-        if next.first < tab.view.vis.first || next.last > tab.view.vis.last {
-            tiles::hold(self, from, None);
-        }
+        let changed = tiles::vis_key(&tab.view, viewport, scale) != tab.view.vis;
         // Split and synced: the other pane follows.
         let followed = crate::split::moved(self);
         if changed || followed {
@@ -1389,9 +1367,7 @@ impl App {
         self.goto_open = false;
         let (viewport, scale) = (self.viewport, self.scale);
         if let Some(tab) = self.tab_mut() {
-            let from = tab.view.scroll;
             tab.view.go_to(page, top, viewport, scale);
-            tiles::hold(self, from, None);
         }
         crate::split::moved(self);
         tiles::jumped(self);
