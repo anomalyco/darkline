@@ -128,7 +128,7 @@ impl<W: Write> PdfWriter<W> {
 
     /// Finish: pack held objects, write the cross-reference section and trailer. `next` is the
     /// first unused object number; `trailer` holds Root, Info, ID, Encrypt, Prev as needed
-    /// (references written as their numbers). Returns the offset of the section.
+    /// (references written as their numbers). Returns the end offset (total bytes written).
     pub fn finish(mut self, mut next: u32, trailer: Dict, xref_stream: bool, crypt: Option<&Encryptor>) -> io::Result<(u64, W)> {
         self.pack(&mut next, crypt)?;
         let xref_stream = xref_stream || self.object_streams;
@@ -218,7 +218,7 @@ impl<W: Write> PdfWriter<W> {
         }
         self.put(format!("startxref\n{at}\n%%EOF\n").as_bytes())?;
         self.out.flush()?;
-        Ok((at, self.out))
+        Ok((self.pos, self.out))
     }
 }
 

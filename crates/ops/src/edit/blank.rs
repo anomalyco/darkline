@@ -22,11 +22,13 @@ fn checked(size: [f64; 2]) -> Result<[f64; 2]> {
     Ok([w, h])
 }
 
-/// A new page object under `parent`, `size` points, with nothing on it.
-fn blank_page(d: &mut EditDoc, size: [f64; 2], parent: Ref) -> Ref {
+/// A new page object (under `parent` when given), `size` points, with nothing on it.
+fn blank_page(d: &mut EditDoc, size: [f64; 2], parent: Option<Ref>) -> Ref {
     let mut page = Dict::new();
     page.set("Type", Obj::name(b"Page"));
-    page.set("Parent", parent);
+    if let Some(parent) = parent {
+        page.set("Parent", parent);
+    }
     let media = super::rect_obj([0.0, 0.0, size[0], size[1]]);
     page.set("MediaBox", media.clone());
     page.set("CropBox", media);
@@ -45,7 +47,7 @@ fn add_to_own_tree(d: &mut EditDoc, at: usize, count: usize, size: [f64; 2]) -> 
     let at = at.min(old.len());
     let mut new = Vec::with_capacity(count);
     for _ in 0..count {
-        new.push(blank_page(d, size, pages_id));
+        new.push(blank_page(d, size, Some(pages_id)));
     }
     kids.splice(at..at, new.iter().map(|r| Obj::Ref(*r)));
     nd.set("Kids", Obj::Array(kids.clone()));
@@ -67,7 +69,7 @@ pub fn new_blank(pages: usize, size: [f64; 2]) -> Result<EditDoc> {
         return Err(invalid("a document needs at least one page"));
     }
     let size = checked(size)?;
-    super::images::new_document(pages, |d, _i, parent| Ok(blank_page(d, size, parent)))
+    super::images::new_document(pages, |d, _i, parent| Ok(blank_page(d, size, Some(parent))))
 }
 
 /// Insert `count` blank pages at 0-based index `at` (0..=page count; past the end appends), each
@@ -79,14 +81,32 @@ pub fn insert_blank(d: &mut EditDoc, at: usize, count: usize, size: [f64; 2]) ->
     let size = checked(size)?;
     let at = at.min(d.page_count());
     if d.can_insert_pages_in_place() {
-        return super::images::insert_pages(d, at, count, |doc, _i, parent| Ok(blank_page(doc, size, parent)));
+        return super::images::insert_pages(d, at, count, |doc, _i, parent| Ok(blank_page(doc, size, Some(parent))));
     }
     if d.source_count() == 0 && d.st.root.is_some() {
         return add_to_own_tree(d, at, count, size);
     }
-    // The page list was reassembled (or the tree is damaged): the pages come in as a source of
-    // their own and the list picks them where they go, as inserted files do. (Redone, the
-    // operation makes that source again, a few hundred bytes: undo keeps the sources aside.)
+    if d.source_count() > 0 {
+        // The page list was reassembled (or the tree is damaged): store the new blank pages as
+        // new objects on source 0's page list, so undo/redo replay produces the exact same page
+        // references and indices without spawning throwaway sources.
+        let mut new = Vec::with_capacity(count);
+        for _ in 0..count {
+            new.push(blank_page(d, size, None));
+        }
+        if !d.st.copied.contains_key(&0) {
+            let base = d.source_pages(0).to_vec();
+            d.st.copied.insert(0, base);
+        }
+        let list = d.st.copied.get_mut(&0).expect("inserted above");
+        let start = list.len();
+        list.extend(new);
+        let mut all = d.picks();
+        all.splice(at..at, (start..start + count).map(|page| Pick { source: 0, page, rotate: 0 }));
+        d.st.pages = Some(all);
+        return Ok(());
+    }
+    // Raw blank document with no catalog and no source yet: build a minimal source for it.
     let bytes = new_blank(count, size)?.to_bytes(&SaveOptions::default())?;
     let index = d.source_count() as u16;
     let src = Arc::new(Source::open(Arc::new(Bytes::Owned(bytes)), None, index)?);

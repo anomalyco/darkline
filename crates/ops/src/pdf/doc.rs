@@ -67,6 +67,9 @@ pub struct EditDoc {
     marks: Vec<u64>,
     next_mark: u64,
     pub(crate) st: State,
+    /// Baseline state for documents created from scratch (no source file), so undo replays from
+    /// the generated catalog and pages instead of wiping them out.
+    initial: Option<State>,
     /// Counts changes to the history (apply, undo, redo), so a journal knows when to write.
     rev: u64,
     /// A change was applied without a history entry (a script's timer tick), so the overlay is
@@ -197,27 +200,65 @@ fn starts_with(f: &std::fs::File, data: &[u8]) -> bool {
     f.metadata().map(|m| m.len()).ok() == Some(data.len() as u64) && prefix_ok(f, data)
 }
 
+/// Stream bytes held without copying shared in-memory or mmap-backed buffers.
+enum StreamBuf<'a> {
+    Borrowed(&'a [u8]),
+    Owned(Vec<u8>),
+    Arc(Arc<[u8]>),
+    Shared { bytes: Arc<crate::util::Bytes>, off: usize, len: usize },
+}
+
+impl StreamBuf<'_> {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            StreamBuf::Borrowed(b) => b,
+            StreamBuf::Owned(v) => v,
+            StreamBuf::Arc(b) => b,
+            StreamBuf::Shared { bytes, off, len } => &bytes.as_ref().as_ref()[*off..*off + *len],
+        }
+    }
+
+    fn borrowed(&self) -> Option<&[u8]> {
+        match self {
+            StreamBuf::Borrowed(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn owned_len(&self) -> usize {
+        match self {
+            StreamBuf::Owned(v) => v.len(),
+            _ => 0,
+        }
+    }
+}
+
 /// Data written for one object: the body (non-stream) or dictionary and data (stream).
 enum Prepared<'a> {
     Plain(Obj),
-    Stream(Dict, Cow<'a, [u8]>, Option<u16>),
+    Stream(Dict, StreamBuf<'a>, Option<u16>),
     Missing,
 }
 
 impl EditDoc {
     pub fn open(source: Arc<Source>) -> EditDoc {
-        let mut d = EditDoc { sources: vec![source], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, unrecorded: false, faces: Default::default() };
+        let mut d = EditDoc { sources: vec![source], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), initial: None, rev: 0, unrecorded: false, faces: Default::default() };
         d.st = d.fresh_state();
         d
     }
 
     /// A document with no source (built from new objects only).
     pub fn blank() -> EditDoc {
-        EditDoc { sources: vec![], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), rev: 0, unrecorded: false, faces: Default::default() }
+        EditDoc { sources: vec![], history: vec![], redo: vec![], marks: vec![], next_mark: 0, st: State::default(), initial: None, rev: 0, unrecorded: false, faces: Default::default() }
+    }
+
+    /// Record the current state as the replay baseline for undo on a generated document.
+    pub(crate) fn freeze_initial(&mut self) {
+        self.initial = Some(self.st.clone());
     }
 
     fn fresh_state(&self) -> State {
-        State { next: 1, ..Default::default() }
+        self.initial.clone().unwrap_or_else(|| State { next: 1, ..Default::default() })
     }
 
     /// Add another document pages can come from; returns its index for `Pick::source`.
@@ -292,6 +333,7 @@ impl EditDoc {
 
     pub fn apply(&mut self, op: Op) -> Result<crate::edit::OpResult> {
         let saved = self.st.clone();
+        let saved_sources = self.sources.len();
         match op.apply(self) {
             Ok(r) => {
                 self.history.push(op);
@@ -303,9 +345,35 @@ impl EditDoc {
             }
             Err(e) => {
                 self.st = saved;
+                self.sources.truncate(saved_sources);
                 Err(e)
             }
         }
+    }
+
+    /// Apply a sequence of operations atomically with a single state snapshot, avoiding O(N^2)
+    /// state cloning when adding many per-page operations (such as scan OCR text layers).
+    pub fn apply_batch(&mut self, ops: Vec<Op>) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let saved = self.st.clone();
+        let saved_sources = self.sources.len();
+        for op in &ops {
+            if let Err(e) = op.apply(self) {
+                self.st = saved;
+                self.sources.truncate(saved_sources);
+                return Err(e);
+            }
+        }
+        for op in ops {
+            self.history.push(op);
+            self.next_mark += 1;
+            self.marks.push(self.next_mark);
+        }
+        self.redo.clear();
+        self.rev += 1;
+        Ok(())
     }
 
     /// Apply `op` to the live document without pushing an undo step, advancing the clean-state
@@ -313,6 +381,7 @@ impl EditDoc {
     /// clocks).
     pub fn apply_unrecorded(&mut self, op: Op) -> Result<crate::edit::OpResult> {
         let saved = self.st.clone();
+        let saved_sources = self.sources.len();
         match op.apply(self) {
             Ok(r) => {
                 self.rev += 1;
@@ -321,6 +390,7 @@ impl EditDoc {
             }
             Err(e) => {
                 self.st = saved;
+                self.sources.truncate(saved_sources);
                 Err(e)
             }
         }
@@ -340,11 +410,11 @@ impl EditDoc {
     }
 
     /// Replay `ops` into a state of their own: a failure leaves the document as it was.
-    fn replay(&self, ops: &[Op]) -> Result<State> {
+    fn replay(&self, ops: &[Op]) -> Result<(State, Vec<Arc<Source>>)> {
         self.replay_from(self.fresh_state(), ops)
     }
 
-    fn replay_from(&self, st: State, ops: &[Op]) -> Result<State> {
+    fn replay_from(&self, st: State, ops: &[Op]) -> Result<(State, Vec<Arc<Source>>)> {
         let mut tmp = EditDoc {
             sources: self.sources.clone(),
             history: Vec::new(),
@@ -352,6 +422,7 @@ impl EditDoc {
             marks: Vec::new(),
             next_mark: 0,
             st,
+            initial: self.initial.clone(),
             rev: 0,
             unrecorded: false,
             faces: self.faces.clone(),
@@ -359,7 +430,7 @@ impl EditDoc {
         for op in ops {
             op.apply(&mut tmp)?;
         }
-        Ok(tmp.st)
+        Ok((tmp.st, tmp.sources))
     }
 
     /// Take back the last operation (the state is rebuilt from the remaining ones).
@@ -368,11 +439,12 @@ impl EditDoc {
             return Ok(());
         }
         let keep = self.history.len() - 1;
-        let st = self.replay(&self.history[..keep])?;
+        let (st, sources) = self.replay(&self.history[..keep])?;
         if let Some(op) = self.history.pop() {
             self.redo.push((op, self.marks.pop().unwrap_or(0)));
         }
         self.st = st;
+        self.sources = sources;
         self.rev += 1;
         // The state was replayed from the history: the unrecorded writes are gone.
         self.unrecorded = false;
@@ -387,10 +459,11 @@ impl EditDoc {
             return Ok(());
         }
         let keep = self.history.len() - n;
-        let st = self.replay(&self.history[..keep])?;
+        let (st, sources) = self.replay(&self.history[..keep])?;
         let taken: Vec<(Op, u64)> = self.history.drain(keep..).zip(self.marks.drain(keep..)).rev().collect();
         self.redo.extend(taken);
         self.st = st;
+        self.sources = sources;
         self.rev += 1;
         // The state was replayed from the history: the unrecorded writes are gone.
         self.unrecorded = false;
@@ -399,11 +472,12 @@ impl EditDoc {
 
     pub fn redo(&mut self) -> Result<()> {
         let Some((op, mark)) = self.redo.last().cloned() else { return Ok(()) };
-        let st = self.replay_from(self.st.clone(), std::slice::from_ref(&op))?;
+        let (st, sources) = self.replay_from(self.st.clone(), std::slice::from_ref(&op))?;
         self.redo.pop();
         self.history.push(op);
         self.marks.push(mark);
         self.st = st;
+        self.sources = sources;
         self.rev += 1;
         Ok(())
     }
@@ -492,6 +566,21 @@ impl EditDoc {
             Data::Bytes(b) => Some(Cow::Owned(b.as_ref().to_vec())),
             Data::Shared { bytes, off, len } => bytes.as_ref().as_ref().get(off..off + len).map(|s| Cow::Owned(s.to_vec())),
             Data::Source { src, num, gn } => self.sources.get(src as usize)?.raw(num, gn),
+        }
+    }
+
+    /// Borrow shared in-memory/mmap stream buffers by refcount without copying their bytes.
+    fn stream_buf(&self, data: Data) -> Option<StreamBuf<'_>> {
+        match data {
+            Data::Bytes(b) => Some(StreamBuf::Arc(b)),
+            Data::Shared { bytes, off, len } => {
+                let ok = bytes.as_ref().as_ref().get(off..off + len).is_some();
+                ok.then_some(StreamBuf::Shared { bytes, off, len })
+            }
+            Data::Source { src, num, gn } => match self.sources.get(src as usize)?.raw(num, gn)? {
+                Cow::Borrowed(b) => Some(StreamBuf::Borrowed(b)),
+                Cow::Owned(v) => Some(StreamBuf::Owned(v)),
+            },
         }
     }
 
@@ -987,6 +1076,9 @@ impl EditDoc {
     /// Write to any sink (stdout, memory, a counting sink for --dry-run).
     pub fn save_to(&self, w: impl Write, o: &SaveOptions) -> Result<SaveReport> {
         let (incremental, reason) = self.decide(o);
+        if matches!(o.mode, SaveMode::Incremental) && !incremental {
+            return Err(Error::new(ErrorKind::Unsupported, format!("can't append an update: {reason}")));
+        }
         let mut report = SaveReport { reason, signatures: self.signatures(), ..Default::default() };
         if incremental {
             // A sink can't be appended to: copy the original first.
@@ -1005,12 +1097,13 @@ impl EditDoc {
 
     /// The update section: changed objects with their numbers, new and foreign objects
     /// reachable from them with fresh numbers. Returns the end position.
-    fn write_incremental(&self, w: impl Write, start: u64, report: &mut SaveReport) -> Result<u64> {
+    fn write_incremental(&self, mut w: impl Write, start: u64, report: &mut SaveReport) -> Result<u64> {
         let base = &self.sources[0];
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, e.to_string());
         let mut changed: Vec<Ref> = self.st.objs.keys().filter(|r| r.src == 0).copied().collect();
         // Nothing of the file changed: no update (a cross-reference section needs an entry).
         if changed.is_empty() && self.info_ref().is_none_or(|i| i.src == 0) {
+            w.flush().map_err(io)?;
             return Ok(start);
         }
         let mut wr = PdfWriter::new(w, start);
@@ -1049,16 +1142,12 @@ impl EditDoc {
         }
         t.set("Prev", Obj::Int(base.trailer.startxref.unwrap_or(0) as i64));
         let next = m.next;
-        let end = {
-            let (_, mut w) = wr.finish(next, t, base.trailer.xref_stream, None).map_err(io)?;
-            w.flush().map_err(io)?;
-            drop(w);
-            0
-        };
-        let _ = end;
+        let (end, mut w) = wr.finish(next, t, base.trailer.xref_stream, None).map_err(io)?;
+        w.flush().map_err(io)?;
+        drop(w);
         report.objects = written;
         report.ref_map = std::mem::take(&mut m.map).into_iter().map(|(r, n)| (r, (n, 0))).collect();
-        Ok(start)
+        Ok(end)
     }
 
     /// Serialise one object (stream data from wherever it lives) with references through `m`.
@@ -1161,25 +1250,23 @@ impl EditDoc {
                         Obj::Stream(s) => {
                             let mut d = s.dict;
                             strip_crypt_filter(&mut d);
-                            let data = self.stream_take(s.data.clone()).unwrap_or(Cow::Borrowed(&[]));
-                            if let (Data::Source { src, .. }, Cow::Borrowed(b)) = (&s.data, &data) {
+                            let data = self.stream_buf(s.data.clone()).unwrap_or(StreamBuf::Borrowed(&[]));
+                            if let (Data::Source { src, .. }, Some(b)) = (&s.data, data.borrowed()) {
                                 self.sources[*src as usize].will_need(b);
                             }
                             if let Some(c) = &o.compress
                                 && c.recompress
-                                && let Some(packed) = recompress(&mut d, &data, c.level, compress_metadata && Some(r) != doc_xmp, &fetch)
+                                && let Some(packed) = recompress(&mut d, data.as_slice(), c.level, compress_metadata && Some(r) != doc_xmp, &fetch)
                             {
                                 recompressed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 if !d.has(b"Filter") {
                                     d.set("Filter", Obj::name(b"FlateDecode"));
                                 }
-                                if let Data::Source { src, .. } = s.data {
+                                if let (Data::Source { src, .. }, Some(b)) = (&s.data, data.borrowed()) {
                                     // The original was only read to recompress it.
-                                    if let Cow::Borrowed(b) = &data {
-                                        self.sources[src as usize].release(b);
-                                    }
+                                    self.sources[*src as usize].release(b);
                                 }
-                                return encrypt_prepared(Prepared::Stream(d, Cow::Owned(packed), None), crypt.as_ref(), o, self);
+                                return encrypt_prepared(Prepared::Stream(d, StreamBuf::Owned(packed), None), crypt.as_ref(), o, self);
                             }
                             let src = if let Data::Source { src, .. } = s.data { Some(src) } else { None };
                             encrypt_prepared(Prepared::Stream(d, data, src), crypt.as_ref(), o, self)
@@ -1188,7 +1275,7 @@ impl EditDoc {
                     }
                 })
                 .collect();
-            let copied: usize = prepared.iter().map(|p| if let Prepared::Stream(_, Cow::Owned(v), _) = p { v.len() } else { 0 }).sum();
+            let copied: usize = prepared.iter().map(|p| if let Prepared::Stream(_, buf, _) = p { buf.owned_len() } else { 0 }).sum();
             per = if copied > 16 << 20 { (per / 2).max(8) } else { (per * 2).min(512) };
             for (r, p) in batch.into_iter().zip(prepared) {
                 let num = m.map[&r];
@@ -1204,13 +1291,14 @@ impl EditDoc {
                         wr.object(num, 0, b, true).map_err(io)?;
                     }
                     Prepared::Stream(d, data, src) => {
+                        let slice = data.as_slice();
                         let mut em = Enc { inner: &mut m, crypt: crypt.as_ref() };
-                        let dict = stream_dict_bytes(&d, &mut em, data.len());
-                        wr.stream(num, 0, &dict, &data).map_err(io)?;
-                        if let (Some(src), Cow::Borrowed(b)) = (src, &data) {
+                        let dict = stream_dict_bytes(&d, &mut em, slice.len());
+                        wr.stream(num, 0, &dict, slice).map_err(io)?;
+                        if let (Some(src), Some(b)) = (src, data.borrowed()) {
                             self.sources[src as usize].release(b);
                         }
-                        since_release += data.len();
+                        since_release += slice.len();
                     }
                 }
             }
@@ -1238,9 +1326,9 @@ impl EditDoc {
             next += 1;
         }
         t.set("ID", Obj::Array(vec![Obj::Str(id0), Obj::Str(random_id()?)]));
-        let (_, mut w) = wr.finish(next, t, packing, crypt.as_ref()).map_err(io)?;
+        let (end, mut w) = wr.finish(next, t, packing, crypt.as_ref()).map_err(io)?;
         w.flush().map_err(io)?;
-        Ok(0)
+        Ok(end)
     }
 
     /// Streams with the same dictionary and data, reachable from `root`: duplicate -> first.
@@ -1273,22 +1361,47 @@ impl EditDoc {
                 v
             })
             .collect();
-        let mut first: HashMap<(u64, u64, usize), Ref> = HashMap::new();
+        let mut buckets: HashMap<(u64, u64, usize), Vec<Ref>> = HashMap::new();
         let mut out = HashMap::new();
         for (r, h1, h2, len) in keyed {
-            match first.get(&(h1, h2, len)) {
-                Some(&f) => {
-                    out.insert(r, f);
-                }
-                None => {
-                    first.insert((h1, h2, len), r);
-                }
+            let entry = buckets.entry((h1, h2, len)).or_default();
+            if let Some(&f) = entry.iter().find(|&&f| self.streams_equal(f, r, fetch)) {
+                out.insert(r, f);
+            } else {
+                entry.push(r);
             }
         }
         out
     }
 
-    /// A stream's identity for deduplication: two hashes of its dictionary and data, and its length.
+    /// Exact structural equality of two streams (dictionary including `Ref::src`, minus `/Length`,
+    /// and raw stream bytes), confirming hash matches before deduplication merges them.
+    fn streams_equal(&self, a: Ref, b: Ref, fetch: &(dyn Fn(Ref) -> Option<Obj> + Sync)) -> bool {
+        let (Some(Obj::Stream(sa)), Some(Obj::Stream(sb))) = (fetch(a), fetch(b)) else {
+            return false;
+        };
+        let mut da = Vec::new();
+        let mut db = Vec::new();
+        write_dict_with_src(&mut da, &sa.dict, &[b"Length"]);
+        write_dict_with_src(&mut db, &sb.dict, &[b"Length"]);
+        if da != db {
+            return false;
+        }
+        let (Some(ba), Some(bb)) = (self.stream_raw(&sa.data), self.stream_raw(&sb.data)) else {
+            return false;
+        };
+        let eq = ba.as_ref() == bb.as_ref();
+        if let (Data::Source { src, .. }, Cow::Borrowed(s)) = (&sa.data, &ba) {
+            self.sources[*src as usize].release(s);
+        }
+        if let (Data::Source { src, .. }, Cow::Borrowed(s)) = (&sb.data, &bb) {
+            self.sources[*src as usize].release(s);
+        }
+        eq
+    }
+
+    /// A stream's identity for deduplication: two hashes of its dictionary (with `Ref::src`) and
+    /// data, and its length.
     fn stream_key(&self, r: Ref, fetch: &(dyn Fn(Ref) -> Option<Obj> + Sync)) -> Option<(Ref, u64, u64, usize)> {
         let Obj::Stream(s) = fetch(r)? else { return None };
         if s.dict.is_type(b"XRef") || s.dict.is_type(b"ObjStm") {
@@ -1296,7 +1409,7 @@ impl EditDoc {
         }
         let data = self.stream_raw(&s.data)?;
         let mut db = Vec::new();
-        super::obj::write_dict(&mut db, &s.dict, &mut super::obj::Identity, &[b"Length"]);
+        write_dict_with_src(&mut db, &s.dict, &[b"Length"]);
         let h1 = {
             let mut h = rustc_hash::FxHasher::default();
             std::hash::Hasher::write(&mut h, &db);
@@ -1323,18 +1436,56 @@ impl EditDoc {
     }
 }
 
+/// Serialise an object for stream deduplication, preserving `Ref::src` so identical object
+/// numbers from different sources (or new objects) never collide.
+fn write_obj_with_src(out: &mut Vec<u8>, o: &Obj) {
+    match o {
+        Obj::Array(a) => {
+            out.push(b'[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(b' ');
+                }
+                write_obj_with_src(out, x);
+            }
+            out.push(b']');
+        }
+        Obj::Dict(d) => write_dict_with_src(out, d, &[]),
+        Obj::Stream(s) => write_dict_with_src(out, &s.dict, &[]),
+        Obj::Ref(r) => {
+            let _ = write!(out, "{}:{} {} R", r.src, r.num, r.gn);
+        }
+        other => write_obj(out, other, &mut super::obj::Identity),
+    }
+}
+
+fn write_dict_with_src(out: &mut Vec<u8>, d: &Dict, skip: &[&[u8]]) {
+    out.extend_from_slice(b"<<");
+    for (k, v) in &d.0 {
+        if skip.contains(&k.as_slice()) {
+            continue;
+        }
+        super::obj::write_name(out, k);
+        if !matches!(v, Obj::Name(_) | Obj::Array(_) | Obj::Dict(_) | Obj::Str(_)) {
+            out.push(b' ');
+        }
+        write_obj_with_src(out, v);
+    }
+    out.extend_from_slice(b">>");
+}
+
 /// Encrypt a prepared stream's data (in the parallel step), releasing the source pages read.
 fn encrypt_prepared<'a>(p: Prepared<'a>, crypt: Option<&Encryptor>, o: &SaveOptions, doc: &EditDoc) -> Prepared<'a> {
     let (Some(c), Prepared::Stream(d, data, src)) = (crypt, &p) else { return p };
     if d.is_type(b"Metadata") && o.encrypt.as_ref().is_some_and(|e| !e.encrypt_metadata) {
         return p;
     }
-    let enc = c.encrypt(data);
-    if let (Some(s), Cow::Borrowed(b)) = (src, data) {
+    let enc = c.encrypt(data.as_slice());
+    if let (Some(s), Some(b)) = (src, data.borrowed()) {
         doc.sources[*s as usize].release(b);
     }
     let Prepared::Stream(d, _, _) = p else { unreachable!() };
-    Prepared::Stream(d, Cow::Owned(enc), None)
+    Prepared::Stream(d, StreamBuf::Owned(enc), None)
 }
 
 /// 16 random bytes for a file ID, each with its top bit set so `write_string` always writes the
@@ -1453,12 +1604,26 @@ fn recompress(d: &mut Dict, data: &[u8], level: u32, metadata: bool, fetch: &dyn
         }
         return Some(re.data);
     }
-    let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(data.len() / 3 + 64), flate2::Compression::new(level.clamp(1, 9)));
     if flate {
-        // The same cap as reading the whole stream had, against one that inflates without end.
-        std::io::copy(&mut flate2::read::ZlibDecoder::new(data).take(1 << 31), &mut enc).ok()?;
-    } else {
-        enc.write_all(data).ok()?;
+        return recompress_flate(data, level, MAX_RECOMPRESS_DECODED);
+    }
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(data.len() / 3 + 64), flate2::Compression::new(level.clamp(1, 9)));
+    enc.write_all(data).ok()?;
+    let packed = enc.finish().ok()?;
+    (packed.len() + 16 < data.len()).then_some(packed)
+}
+
+/// Decoded byte limit for Flate recompression (2 GiB).
+const MAX_RECOMPRESS_DECODED: u64 = 1 << 31;
+
+/// Recompress a Flate stream at `level` if it inflates within `max_decoded` bytes and packs
+/// smaller. Reads up to `max_decoded + 1` bytes so a stream past the cap is retained verbatim
+/// rather than silently truncated.
+fn recompress_flate(data: &[u8], level: u32, max_decoded: u64) -> Option<Vec<u8>> {
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(data.len() / 3 + 64), flate2::Compression::new(level.clamp(1, 9)));
+    let copied = std::io::copy(&mut flate2::read::ZlibDecoder::new(data).take(max_decoded.saturating_add(1)), &mut enc).ok()?;
+    if copied > max_decoded {
+        return None;
     }
     let packed = enc.finish().ok()?;
     (packed.len() + 16 < data.len()).then_some(packed)
@@ -1533,5 +1698,20 @@ impl RefMap for Enc<'_, '_> {
     }
     fn string(&mut self, s: &[u8]) -> Option<Vec<u8>> {
         self.crypt.map(|c| c.encrypt(s))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flate_recompress_cap_retains_original_instead_of_truncating() {
+        // Compress 2 KiB at level 1 so level 9 would pack it smaller if truncated.
+        let payload: Vec<u8> = (0..2048).map(|i| ((i * 31) & 0xFF) as u8).collect();
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&payload).unwrap();
+        let compressed = enc.finish().unwrap();
+        assert!(recompress_flate(&compressed, 9, 1024).is_none(), "stream over decoded cap must not be silently truncated");
     }
 }
