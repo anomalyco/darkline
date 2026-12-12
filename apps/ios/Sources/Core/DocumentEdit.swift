@@ -175,8 +175,13 @@ final class DocumentEdit: @unchecked Sendable {
             reader_edit_end(e)
             throw Failure(status: READER_STATUS_INTERNAL, detail: FfiDocument.lastError)
         }
+        do {
+            original = try FfiDocument(opened: d)
+        } catch let f as FfiError {
+            reader_edit_end(e)
+            throw Failure(status: f.status, detail: f.detail)
+        }
         handle = e
-        original = FfiDocument(opened: d)
         latest = original
     }
 
@@ -880,6 +885,14 @@ final class DocumentEdit: @unchecked Sendable {
     /// so it has none: the Reduce file size sheet says so.
     var signatures: Int { Int(reader_edit_signatures(handle)) }
 
+    /// Writes the document as edited to a new file at `url`, as `save(as:)` writes it, without the
+    /// session going on from it: its undo steps and journal stay (a copy to be put somewhere).
+    func writeCopy(to url: URL) throws {
+        var report = ReaderSaveReport()
+        let status = url.withUnsafeFileSystemRepresentation { reader_edit_write_copy(handle, $0, -1, &report) }
+        guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
+    }
+
     /// Saves the document as edited to a new file at `url`; the session goes on from it.
     func save(as url: URL) throws -> State {
         var report = ReaderSaveReport(), s = ReaderEditState()
@@ -908,6 +921,12 @@ final class DocumentEdit: @unchecked Sendable {
         guard reader_edit_document(handle, &doc) == READER_STATUS_OK, let doc else { throw Failure(status: READER_STATUS_INTERNAL, detail: FfiDocument.lastError) }
         // Pages moved, or (a journal restored) the page count changed without saying so.
         let count = Int(reader_page_count(doc))
+        // Past the cap on one sizes buffer (FfiDocument.maxPages): refused before the page map's
+        // buffer and the sizes' are made for it.
+        guard count <= FfiDocument.maxPages else {
+            reader_close(doc)
+            throw Failure(status: READER_STATUS_LIMIT, detail: "\(count) pages")
+        }
         let moved = s.pages_moved != 0 || count != latest.pageCount
         var map: [Int?]?
         if moved {

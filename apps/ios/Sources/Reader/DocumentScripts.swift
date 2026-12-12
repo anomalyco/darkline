@@ -83,6 +83,11 @@ final class DocumentScripts {
         let fields: [Field]
         /// The action's Table 237 flags: send re-prepares with the same set.
         let flags: UInt32
+        /// The action's own URL and field names, as prepared: send prepares the same request from
+        /// them. Never the names shown: with the Include flag clear the action's names are the
+        /// fields left out, so the names shown would send every other field instead.
+        let requestURL: String
+        let filter: [String]
     }
 
     /// A link to open or a reset to make, asked first. `id` names the request the alert showed: an
@@ -575,13 +580,30 @@ final class DocumentScripts {
         let (url, fields, flags) = (action.url, action.fields, action.flags)
         editing.run { e in try e.submitPrepare(url: url, fields: fields, flags: flags, userInitiated: userInitiated) } done: { [weak self] result in
             switch result {
-            case let .success(data): self?.handlePrepared(data, flags: flags)
+            case let .success(data): self?.handlePrepared(data, url: url, filter: fields, flags: flags)
             case .failure: self?.said = .submitScheme
             }
         }
     }
 
-    private func handlePrepared(_ data: Data, flags: UInt32) {
+    /// A prepared submit to confirm, from the core's JSON (nil: refused, or not a submit's).
+    nonisolated private static func confirmation(_ data: Data, url: String, filter: [String], flags: UInt32) -> SubmitConfirmation? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], json["decision"] as? String == "confirm" else { return nil }
+        let raw = json["fields"] as? [[String: Any]] ?? []
+        return SubmitConfirmation(
+            url: json["url"] as? String ?? "",
+            displayURL: json["display_url"] as? String ?? "",
+            host: json["host"] as? String ?? "",
+            format: json["format"] as? String ?? "html",
+            wholeDocument: json["whole_document"] as? Bool ?? false,
+            fields: raw.map { SubmitConfirmation.Field(name: $0["name"] as? String ?? "", value: $0["value"] as? String ?? "") },
+            flags: flags,
+            requestURL: url,
+            filter: filter
+        )
+    }
+
+    private func handlePrepared(_ data: Data, url: String, filter: [String], flags: UInt32) {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let decision = json["decision"] as? String else {
             said = .submitScheme
@@ -597,18 +619,18 @@ final class DocumentScripts {
             }
             return
         }
-        let raw = json["fields"] as? [[String: Any]] ?? []
-        let fields = raw.map { SubmitConfirmation.Field(name: $0["name"] as? String ?? "", value: $0["value"] as? String ?? "") }
-        let confirmation = SubmitConfirmation(
-            url: json["url"] as? String ?? "",
-            displayURL: json["display_url"] as? String ?? "",
-            host: json["host"] as? String ?? "",
-            format: json["format"] as? String ?? "html",
-            wholeDocument: json["whole_document"] as? Bool ?? false,
-            fields: fields,
-            flags: flags
-        )
+        guard let confirmation = Self.confirmation(data, url: url, filter: filter, flags: flags) else {
+            said = .submitScheme
+            return
+        }
         if mayAsk() { enqueueAsk(Ask(kind: .submit(confirmation))) }
+    }
+
+    /// What Send form found: the request sent (the outcome's JSON), or no longer the one confirmed
+    /// (the form changed meanwhile: the new one's, asked again).
+    private enum Sending: Sendable {
+        case sent(Data)
+        case changed(Data)
     }
 
     /// Send form: the request is serialized already; the network runs off the main thread and the
@@ -618,9 +640,20 @@ final class DocumentScripts {
         advanceAsk()
         guard let editing = session?.editing else { return }
         said = .submitSending(c.host)
-        editing.run { e in try e.submitSend(url: c.url, fields: c.fields.map(\.name), flags: c.flags) } done: { [weak self] result in
+        // Prepared again from the action as it was (its URL, filter and flags) and sent only if
+        // that's still the request the person confirmed, on the edits' queue (nothing changes the
+        // form between the two).
+        let (url, filter, flags) = (c.requestURL, c.filter, c.flags)
+        editing.run { e -> Sending in
+            let again = try e.submitPrepare(url: url, fields: filter, flags: flags, userInitiated: true)
+            guard Self.confirmation(again, url: url, filter: filter, flags: flags) == c else { return .changed(again) }
+            return .sent(try e.submitSend(url: url, fields: filter, flags: flags))
+        } done: { [weak self] result in
             switch result {
-            case let .success(data): self?.handleOutcome(data, host: c.host)
+            case let .success(.sent(data)): self?.handleOutcome(data, host: c.host)
+            case let .success(.changed(data)):
+                self?.said = nil
+                self?.handlePrepared(data, url: url, filter: filter, flags: flags)
             case .failure: self?.said = .submitNetwork(c.host)
             }
         }

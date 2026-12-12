@@ -381,7 +381,9 @@ struct ReaderScreen: View {
                 Text(Strings.cantRenameAbout)
             }
             .fileMover(isPresented: Binding(get: { session.copyToPlace != nil }, set: { if !$0 { session.copyToPlace = nil } }), file: session.copyToPlace) { result in
-                if case let .success(placed) = result { session.onReopen?(placed) }
+                if case let .success(placed) = result { session.copyPlaced(placed) } else { session.copyEnded() }
+            } onCancellation: {
+                session.copyEnded()
             }
             .onChange(of: phase) { _, p in
                 if p != .active { session.media.backgrounded() }

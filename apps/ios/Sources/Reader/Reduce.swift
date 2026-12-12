@@ -35,6 +35,8 @@ final class ReduceModel: Identifiable {
     /// Target size's size, in bytes.
     private(set) var targetSize = targets[1]
     private(set) var outcomes: [Pick: Outcome] = [:]
+    /// The session's revision each copy was made at: Replace refuses one an edit has passed.
+    @ObservationIgnored private var revisions: [Pick: UInt64] = [:]
     /// The pick whose copy is being made (one at a time: a big scan's copy takes memory).
     private(set) var running: Pick?
     /// The document is digitally signed: the copy, a rewrite, has none.
@@ -105,7 +107,7 @@ final class ReduceModel: Identifiable {
         let url = dir.appending(path: fileName)
         let started = CACurrentMediaTime()
         Perf.memory("reduce-start level=\(p.level) target=\(p.size)")
-        let made: @MainActor (Result<(DocumentEdit.Reduced, Bool), Error>) -> Void = { [weak self] r in
+        let made: @MainActor (Result<(DocumentEdit.Reduced, Bool, UInt64), Error>) -> Void = { [weak self] r in
             Perf.report("reduce level=\(p.level) target=\(p.size) ms=\(String(format: "%.0f", (CACurrentMediaTime() - started) * 1000))" + ((try? r.get()).map { " before=\($0.0.before) after=\($0.0.after) images=\($0.0.images) met=\($0.1)" } ?? " failed"))
             Perf.memory("reduce-end level=\(p.level)")
             guard let self else {
@@ -121,16 +123,18 @@ final class ReduceModel: Identifiable {
                 return self.start()
             }
             switch r {
-            case let .success((made, met)): self.outcomes[p] = .made(url, made, met: met)
+            case let .success((made, met, revision)):
+                self.outcomes[p] = .made(url, made, met: met)
+                self.revisions[p] = revision
             case let .failure(e): self.outcomes[p] = .failed(Strings.reduceCant((e as? DocumentEdit.Failure)?.detail ?? e.localizedDescription))
             }
             if p == self.picked, let said = self.said { UIAccessibility.post(notification: .announcement, argument: said) }
             self.start()
         }
         if p.level == Self.target {
-            editing.reduce(maxBytes: p.size, to: url, cancel: token) { made($0.map { ($0.reduced, $0.met) }) }
+            editing.reduce(maxBytes: p.size, to: url, cancel: token) { made($0.map { ($0.0.reduced, $0.0.met, $0.1) }) }
         } else {
-            editing.reduce(level: UInt32(p.level), to: url, cancel: token) { made($0.map { ($0, true) }) }
+            editing.reduce(level: UInt32(p.level), to: url, cancel: token) { made($0.map { ($0.0, true, $0.1) }) }
         }
     }
 
@@ -209,11 +213,28 @@ final class ReduceModel: Identifiable {
 
     /// The original replaced by the copy, then opened again from it.
     func replace() {
-        guard replaceable, !replacing, let copy = smaller, let session, let editing = session.editing else { return }
+        guard replaceable, !replacing, let copy = smaller, let revision = revisions[picked], let session, let editing = session.editing else { return }
         replacing = true
-        editing.replace(with: copy) { [weak self, weak session] error in
+        editing.replace(with: copy, revision: revision) { [weak self, weak session] error in
             guard let self else { return }
             self.replacing = false
+            switch error as? Editing.ReplaceRefusal {
+            // Edited since the copies were made: made again, with the edits.
+            case .edited?:
+                for (_, o) in self.outcomes { if case let .made(url, _, _) = o { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
+                self.outcomes = [:]
+                self.revisions = [:]
+                return self.start()
+            // The file isn't the one the copies were made from: the sheet goes, and the edits are
+            // asked about as any changed file's are (none: the file is shown as it is now).
+            case .changed?:
+                guard let session else { return }
+                self.close()
+                session.reducing = nil
+                if session.editState.unsaved { session.fitFound(.changed) } else { session.onReopen?(session.url) }
+                return
+            case nil: break
+            }
             if let error {
                 self.outcomes[self.picked] = .failed(Strings.reduceCant((error as NSError).localizedDescription))
                 return

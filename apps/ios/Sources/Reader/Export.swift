@@ -49,8 +49,14 @@ enum ExportProblem: Equatable {
 }
 
 extension ReaderSession {
-    /// Exports are written into a folder of their own, emptied as the next one begins.
-    private static var exportFolder: URL { URL.temporaryDirectory.appending(path: "Export", directoryHint: .isDirectory) }
+    /// Exports are written into a folder of their own, each job's in a folder of its own in it,
+    /// which goes with its job (cancelled, failed, saved or shared).
+    nonisolated private static var exportFolder: URL { URL.temporaryDirectory.appending(path: "Export", directoryHint: .isDirectory) }
+
+    /// What a run of the app before left there (killed with a file being shared), once a launch,
+    /// before its first export: never as each export begins, which took another window's job's
+    /// file from under its share sheet or its save.
+    nonisolated private static let sweptExports: Void = { try? FileManager.default.removeItem(at: exportFolder) }()
 
     func export(_ format: ExportFormat, toFiles: Bool) {
         guard exporting == nil, let doc = pagesDocument as? FfiDocument else { return }
@@ -63,7 +69,7 @@ extension ReaderSession {
         let url = dir.appending(path: base + "." + format.fileExtension)
         let started = CACurrentMediaTime()
         DispatchQueue.global(qos: .userInitiated).async {
-            try? FileManager.default.removeItem(at: folder)
+            Self.sweptExports
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let (status, tables, error) = doc.export(format: format.code, to: url, cancel: job.cancel)
             // Excel without tables: the core writes the text instead, and its report counts none.

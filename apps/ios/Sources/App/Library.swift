@@ -26,6 +26,9 @@ final class Library {
         var opened: Date
         /// It asked for a password when it was last opened (Home shows a lock; no thumbnail is kept).
         var locked: Bool?
+        /// Where its file was when it was last opened (`Library.place`): what tells it from another
+        /// document of the same name (nil in an entry written before it was kept: its bookmark's).
+        var path: String?
     }
 
     private(set) var entries: [Entry] = []
@@ -46,14 +49,24 @@ final class Library {
         #if DEBUG
         // The smoke test's sample opens in its pages every time (a killed run can leave it in reading
         // mode).
-        if ProcessInfo.processInfo.arguments.contains("-ReaderSample"), let id = entryID("Sample") { ReaderSession.forgetReading(id) }
+        if ProcessInfo.processInfo.arguments.contains("-ReaderSample"), let id = entries.first(where: { $0.name == "Sample" })?.id { ReaderSession.forgetReading(id) }
         #endif
     }
 
     func entry(_ id: Entry.ID) -> Entry? { entries.first { $0.id == id } }
 
-    /// The entry of a document by its name, when it's been opened before.
-    func entryID(_ name: String) -> Entry.ID? { entries.first { $0.name == name }?.id }
+    /// The entry of the document at `url` (named `name`), when it's been opened before: the one
+    /// whose file was there, else one of that name whose bookmark finds it there now (its folder
+    /// moved: the app's own after an update). Never by its name alone: another document of the same
+    /// name and page count would open on this one's journal, place and tab.
+    func entryID(for url: URL, name: String) -> Entry.ID? {
+        let here = Self.place(url)
+        if let e = entries.first(where: { e in (e.path ?? lastURL(of: e).map(Self.place)) == here }) { return e.id }
+        return entries.first { $0.name == name && self.url(of: $0).map(Self.place) == here }?.id
+    }
+
+    /// A file's place as entries keep it: its path, links resolved (`/private/var` and `/var` alike).
+    nonisolated static func place(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
 
     /// Where the entry's file is now, if it's still there.
     func url(of e: Entry) -> URL? {
@@ -64,11 +77,6 @@ final class Library {
     /// Where the entry's file last was (its bookmark's path), when the bookmark no longer finds it.
     func lastURL(of e: Entry) -> URL? {
         (URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: e.bookmark)?.path).map { URL(fileURLWithPath: $0) }
-    }
-
-    /// Where `name` was left, when it's been opened before.
-    func lastPosition(_ name: String) -> (page: Int, offset: Double?)? {
-        entries.first { $0.name == name }.map { ($0.page, $0.offset) }
     }
 
     /// What `remove` took out, to put back (Undo): each entry at its place, with its thumbnail.
@@ -107,19 +115,20 @@ final class Library {
     func renamed(_ id: Entry.ID, url: URL, name: String) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[i].name = name
+        entries[i].path = Self.place(url)
         save()
         bookmark(id, url)
     }
 
     /// Puts the document first in the list now; its bookmark follows from `io`.
     func remember(url: URL, name: String, pages: Int, page: Int) -> Entry.ID {
-        // Another app may have changed its page count under unsaved edits: the entry they're
-        // journaled under is still its own (else they'd wait under one no opening reaches).
-        var e = entries.first(where: { $0.name == name && $0.pages == pages })
-            ?? entries.first(where: { $0.name == name && Editing.kept(Editing.journal(for: $0.id.uuidString)).edits })
-            ?? Entry(name: name, bookmark: Data(), page: page, pages: pages, opened: .now)
+        // By where its file is, whatever its page count now (another app may have changed it under
+        // unsaved edits: the entry they're journaled under is still its own).
+        var e = entryID(for: url, name: name).flatMap(entry) ?? Entry(name: name, bookmark: Data(), page: page, pages: pages, opened: .now)
         e.opened = .now
+        e.name = name
         e.pages = pages
+        e.path = Self.place(url)
         entries.removeAll { $0.id == e.id }
         entries.insert(e, at: 0)
         // Past the list's length the oldest go, but not one whose document has unsaved edits (its

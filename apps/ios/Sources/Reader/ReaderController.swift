@@ -363,6 +363,10 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             for i in range { session.loadFields(i) }
         }
         if !zooming {
+            // A tile's layer holds its image whatever the store's budget: zoomed in, panning about a
+            // page mounted every tile it passed (8x on an iPad: hundreds of megabytes the store's
+            // eviction and a memory warning's trim couldn't reach). Those a screen or more away go.
+            unmountTiles(outside: vis.insetBy(dx: -vis.width, dy: -vis.height))
             let sharp = vis.insetBy(dx: 0, dy: -vis.height / 2)
             for i in pages(meeting: sharp) {
                 guard let v = views[i] else { continue }
@@ -446,6 +450,14 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         v.removeFromSuperview()
         v.removeTiles { _ in true }
         spare.append(v)
+    }
+
+    /// The tiles mounted on the pages in view that don't meet `area` (content, zoom 1) go.
+    private func unmountTiles(outside area: CGRect) {
+        for (i, v) in views where frames.indices.contains(i) && !v.tiles.isEmpty {
+            let page = frames[i], size = sizes[i], fit = self.fit
+            v.removeTiles { !Tiles.frame($0, size, fit: fit).offsetBy(dx: page.minX, dy: page.minY).intersects(area) }
+        }
     }
 
     /// The tiles at the current level covering `area`'s part of page `i`.
@@ -625,6 +637,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     /// Lets go of every tile not on screen, the text and links read, and (`core`) the core's caches.
     func trim(core: Bool = true) {
+        // Only what's on screen stays mounted (and so kept): the rest would hold its images.
+        if !frames.isEmpty { unmountTiles(outside: visibleRect) }
         let shown = Set(views.flatMap { $0.value.tiles.keys })
         store.purge { shown.contains($0) }
         texts = [:]

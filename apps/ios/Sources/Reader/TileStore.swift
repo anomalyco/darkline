@@ -54,6 +54,8 @@ final class TileStore: @unchecked Sendable {
     private let cond = NSCondition()
     private var pending: [Key: Job] = [:]
     private var running: [Key: Cancel] = [:]
+    /// Keys wanted again while their cancelled render was still running: queued as it ends.
+    private var renewed: [Key: Job] = [:]
     private var cache: [Key: Entry] = [:]
     private var head: Entry?
     private var tail: Entry?
@@ -125,8 +127,16 @@ final class TileStore: @unchecked Sendable {
             wanted.insert(w.key)
             if let e = touch(w.key) {
                 hits.append((w.key, e.image))
-            } else if running[w.key] != nil {
-                continue
+            } else if let c = running[w.key] {
+                // Stopped by an earlier frame (scrolled away and back): its image will be dropped,
+                // so it's asked for again once that render ends (`loop`), else it'd never come.
+                guard c.isCancelled else { continue }
+                if renewed[w.key] != nil {
+                    renewed[w.key]!.priority = w.priority
+                } else {
+                    tick += 1
+                    renewed[w.key] = Job(priority: w.priority, seq: tick, work: make(w.key))
+                }
             } else if pending[w.key] != nil {
                 pending[w.key]!.priority = w.priority
             } else {
@@ -136,6 +146,7 @@ final class TileStore: @unchecked Sendable {
             }
         }
         for k in pending.keys where !wanted.contains(k) { pending[k] = nil }
+        for k in renewed.keys where !wanted.contains(k) { renewed[k] = nil }
         for (k, c) in running where !wanted.contains(k) { c.cancel() }
         if added > 0 { start() }
         if added > 1 { cond.broadcast() } else if added == 1 { cond.signal() }
@@ -162,6 +173,7 @@ final class TileStore: @unchecked Sendable {
         cond.lock()
         defer { cond.unlock() }
         for k in pending.keys where !keep(k) { pending[k] = nil }
+        for k in renewed.keys where !keep(k) { renewed[k] = nil }
         for (k, c) in running where !keep(k) { c.cancel() }
     }
 
@@ -189,6 +201,7 @@ final class TileStore: @unchecked Sendable {
         defer { cond.unlock() }
         stopped = true
         pending = [:]
+        renewed = [:]
         for c in running.values { c.cancel() }
         cache = [:]
         head = nil
@@ -273,6 +286,7 @@ final class TileStore: @unchecked Sendable {
 
             cond.lock()
             running[key] = nil
+            if let again = renewed.removeValue(forKey: key), cancel.isCancelled, !stopped { pending[key] = again }
             if let image, !cancel.isCancelled, !stopped {
                 keep(key, image)
                 ready.append((key, image))

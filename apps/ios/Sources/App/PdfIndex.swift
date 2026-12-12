@@ -40,6 +40,9 @@ final class PdfIndex {
     @ObservationIgnored private var roots: [UUID: URL] = [:]
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var again = false
+    /// Bumped as the folders or the list change here (a folder added or removed, a scan deleted):
+    /// a read begun before is out of date, and is made again rather than shown.
+    @ObservationIgnored private var generation = 0
 
     private static let foldersKey = "all-pdfs-folders"
     nonisolated private static let cache = URL.cachesDirectory.appending(path: "AllPDFs.json")
@@ -76,20 +79,31 @@ final class PdfIndex {
     func refresh() {
         guard !reading else { return again = true }
         reading = true
-        let folders = self.folders, known = roots
+        let folders = self.folders, known = roots, generation = self.generation
         DispatchQueue.global(qos: .utility).async {
             let start = DispatchTime.now(), cpu = Self.threadCPU()
             var found: [Item] = [], seen = Set<String>(), placed: [UUID: URL] = [:]
             Self.read(URL.documentsDirectory, folder: nil, into: &found, seen: &seen)
             for f in folders {
-                guard let url = known[f.id] ?? Self.resolve(f) else { continue }
-                placed[f.id] = url
-                Self.read(url, folder: f.id, into: &found, seen: &seen)
+                if let url = known[f.id] {
+                    Self.read(url, folder: f.id, into: &found, seen: &seen)
+                } else if let url = Self.resolve(f) {
+                    placed[f.id] = url
+                    Self.read(url, folder: f.id, into: &found, seen: &seen)
+                }
             }
             let wall = Self.ms(since: start), used = Self.threadCPU() - cpu
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self.roots.merge(placed) { now, _ in now }
+                    // Each folder's access is started once and held (`roots`): one resolved here
+                    // that's had its access started meanwhile, or isn't listed any more, ends it.
+                    for (id, url) in placed {
+                        if self.roots[id] == nil, self.folders.contains(where: { $0.id == id }) { self.roots[id] = url } else { url.stopAccessingSecurityScopedResource() }
+                    }
+                    guard generation == self.generation else {
+                        self.reading = false
+                        return self.refresh()
+                    }
                     let changed = found != self.items
                     if changed {
                         self.items = found
@@ -118,6 +132,7 @@ final class PdfIndex {
         let f = Folder(name: (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName ?? url.lastPathComponent, bookmark: bookmark)
         folders.append(f)
         roots[f.id] = url
+        generation += 1
         saveFolders()
         refresh()
     }
@@ -127,6 +142,7 @@ final class PdfIndex {
         folders.removeAll { $0.id == f.id }
         roots.removeValue(forKey: f.id)?.stopAccessingSecurityScopedResource()
         items.removeAll { $0.folder == f.id }
+        generation += 1
         saveFolders()
         Self.keep(items)
     }
@@ -142,6 +158,7 @@ final class PdfIndex {
             NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &failed) { try? FileManager.default.removeItem(at: $0) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    self.generation += 1
                     self.items.removeAll { $0.id == i.id }
                     self.hidden.remove(i.id)
                     Self.keep(self.items)

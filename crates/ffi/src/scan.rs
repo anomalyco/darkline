@@ -668,21 +668,33 @@ pub unsafe extern "C" fn reader_scan_add(scan: *mut ReaderScan, jpeg: *const u8,
         d.versions += 1;
         let version = d.versions;
         let entry = Entry { name, corners: c, found: c, mode: READER_SCAN_AUTO, turn: 0, exif, words: Vec::new(), version, made: None, burst: Vec::new(), margin_mask: None, thumb_over_text: false, margin_guarded_share: 0.0 };
-        let (index, gone) = match at {
+        let photo = s.dir.join(format!("{}.jpg", entry.name));
+        let (index, old) = match at {
             Some(i) => {
                 let mode = d.pages[i].mode;
-                let old = std::mem::replace(&mut d.pages[i], Entry { mode, ..entry });
-                (i, Some(old.name))
+                (i, Some(std::mem::replace(&mut d.pages[i], Entry { mode, ..entry })))
             }
             None => {
                 d.pages.push(entry);
                 (d.pages.len() - 1, None)
             }
         };
-        s.save(&d)?;
+        // Not kept until the manifest names it: a manifest that can't be written leaves the draft
+        // as it was in memory too (the page the app didn't get, or the photo it retook), so its
+        // pages and the app's stay one for one.
+        if let Err(e) = s.save(&d) {
+            match old {
+                Some(o) => d.pages[index] = o,
+                None => {
+                    d.pages.pop();
+                }
+            }
+            let _ = std::fs::remove_file(&photo);
+            return Err(e);
+        }
         // The retaken photo goes once the manifest no longer names it.
-        if let Some(g) = gone {
-            let _ = std::fs::remove_file(s.dir.join(format!("{g}.jpg")));
+        if let Some(o) = old {
+            let _ = std::fs::remove_file(s.dir.join(format!("{}.jpg", o.name)));
         }
         if !page.is_null() {
             unsafe { out(page, index as u32) }?;

@@ -662,6 +662,14 @@ impl Session {
             self.journal_ok = journal::remove(dir, &journal_key(key)).is_ok();
             return;
         }
+        // Checked before either write: the append path would otherwise journal an encrypted
+        // inserted document's bytes, which no recovery can open (its password isn't kept). The
+        // journal on disk stays as it was (the edits before it), and the next write is whole.
+        if !self.sealable() {
+            self.log = None;
+            self.journal_ok = false;
+            return;
+        }
         let whole = self.log.as_ref().is_none_or(journal::Log::worth_rewriting);
         let mut ok = whole && self.write_whole(&file).is_ok();
         if !ok && let Some(log) = &mut self.log {
@@ -673,16 +681,22 @@ impl Session {
         self.journal_ok = ok;
     }
 
+    /// Whether the document's edits can be journaled: an encrypted document's are sealed with its
+    /// file key, and one opened without the key (only its attachments need the password) isn't
+    /// journaled; neither is one with pages from an encrypted document inserted (a recovery couldn't
+    /// open it: its password isn't kept).
+    fn sealable(&self) -> bool {
+        let first = self.doc.source(0);
+        !(first.trailer.encrypted && first.file_key().is_none()) && !(1..self.doc.source_count()).any(|i| self.doc.source(i).trailer.encrypted)
+    }
+
     /// Keep the base and write the journal whole, open to append to after.
     fn write_whole(&mut self, file: &Path) -> std::io::Result<()> {
-        // An encrypted document's is sealed with its file key, and one opened without the key (only
-        // its attachments need the password) isn't journaled; neither is one with pages from an
-        // encrypted document inserted (a recovery couldn't open it: its password isn't kept).
-        let first = self.doc.source(0);
-        let key = first.file_key();
-        if (first.trailer.encrypted && key.is_none()) || (1..self.doc.source_count()).any(|i| self.doc.source(i).trailer.encrypted) {
+        if !self.sealable() {
             return Err(std::io::Error::other("an encrypted document's edits can't be sealed"));
         }
+        let first = self.doc.source(0);
+        let key = first.file_key();
         let from = match &self.home {
             Home::Path(p) => Some(p.as_path()),
             Home::File(_) | Home::Gone => None,
@@ -1039,10 +1053,20 @@ pub unsafe extern "C" fn reader_edit_recover(edit: *mut ReaderEdit, state: *mut 
             let Some(j) = s.found.take() else { return Ok(()) };
             // Journaled once, after: not a write for each.
             s.hold = true;
-            let r = (|| {
+            let r = {
+                // Inserted documents come back at the indices their operations name: none after
+                // one that doesn't open (an encrypted one's, its password not kept), so the edits
+                // made before it still come back and the restore stops at the first naming it.
+                let mut sources = Ok(());
                 for x in j.sources {
-                    let Extra::Bytes(b) = x else { return Err(bad("a journal naming another file")) };
-                    s.add_source(b)?;
+                    let added = match x {
+                        Extra::Bytes(b) => s.add_source(b).map(|_| ()),
+                        _ => Err(bad("a journal naming another file")),
+                    };
+                    if added.is_err() {
+                        sources = added;
+                        break;
+                    }
                 }
                 // Each step reports only its own areas and page moves: what all of them redrew, and
                 // where each page came from across all of them (those before one that no longer
@@ -1061,10 +1085,17 @@ pub unsafe extern "C" fn reader_edit_recover(edit: *mut ReaderEdit, state: *mut 
                 s.map = if onto_base { vec![-1; s.picks.len()] } else { page_map(&before, &s.picks) };
                 s.moved = onto_base || moved || s.picks != before;
                 s.dirty = if s.moved { (0..s.picks.len()).map(whole).collect() } else { damage };
-                done
-            })();
+                done.and(sources)
+            };
             s.hold = false;
-            s.write_journal();
+            // A restore that stopped short leaves the journal as it was, rather than journaling
+            // only what came back (or, nothing having come back, removing it): the edits it
+            // couldn't bring back stay for another try, until a change writes the journal whole.
+            if r.is_ok() {
+                s.write_journal();
+            } else {
+                s.log = None;
+            }
             r
         })
     })
@@ -1803,5 +1834,24 @@ pub unsafe extern "C" fn reader_edit_save_as(edit: *mut ReaderEdit, path: *const
             report_out(&r, texts(&s.doc), report);
             s.rebase(home, key)
         })
+    })
+}
+
+/// Write the document as edited to a new file, as reader_edit_save_as writes it (`path`, UTF-8,
+/// or with `path` null `fd`, emptied first), without going on from it: the session, its undo
+/// steps, its journal and its base stay as they were, so a copy that's never put anywhere (the
+/// person cancels where it goes) loses nothing. The app goes on from the copy only once it's
+/// placed. The session is held only to copy the document, as reader_edit_reduce holds it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_write_copy(edit: *const ReaderEdit, path: *const c_char, fd: c_int, report: *mut ReaderSaveReport) -> ReaderStatus {
+    call(|| unsafe {
+        let path = text_arg(path, "the path")?.map(PathBuf::from);
+        let (doc, o) = session(edit, std::ptr::null_mut(), |s| Ok((s.doc.clone(), s.options(true)?)))?;
+        let r = match path {
+            Some(p) => doc.save(&p, false, &o)?,
+            None => doc.save_into(&dup(fd)?, false, &o)?,
+        };
+        report_out(&r, texts(&doc), report);
+        Ok(())
     })
 }

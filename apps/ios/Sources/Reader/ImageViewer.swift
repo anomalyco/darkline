@@ -464,32 +464,36 @@ final class ImageViewerController: UIViewController, UICollectionViewDataSource,
         dismiss(animated: false) { go?(f) }
     }
 
+    /// The picture on the clipboard, from memory: no file is written for it.
     @objc private func copyImage() {
-        withFile { [weak self] _, image in
+        withFile(written: false) { [weak self] _, image in
             UIPasteboard.general.image = image
             self?.say(Strings.imageCopied)
         }
     }
 
+    /// The picture as a file in the share sheet, its folder gone once the sheet is (anything that
+    /// kept the file has its own copy).
     @objc private func share() {
-        withFile { [weak self] url, _ in
-            guard let self else { return }
+        withFile(written: true) { [weak self] url, _ in
+            guard let self, let url else { return }
             let a = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             a.popoverPresentationController?.sourceItem = self.shareButton
+            a.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
             self.present(a, animated: true)
         }
     }
 
-    /// The picture as a file named "<document> image <n>": the image the figure is, as stored
-    /// (JPEG, JPEG 2000, or a PNG of one stored decoded), else a PNG of its region at 300 dpi (its
-    /// longer side at most 8,192 pixels).
-    private func withFile(_ then: @escaping @MainActor @Sendable (URL, UIImage) -> Void) {
+    /// The picture, and (`written`) as a file named "<document> image <n>": the image the figure
+    /// is, as stored (JPEG, JPEG 2000, or a PNG of one stored decoded), else a PNG of its region at
+    /// 300 dpi (its longer side at most 8,192 pixels).
+    private func withFile(written: Bool, _ then: @escaping @MainActor @Sendable (URL?, UIImage) -> Void) {
         let f = current, doc = document, cancel = Cancel()
         let file = Strings.imageFileName(name, (index + 1).formatted(.number.locale(Strings.locale)))
         copyButton.isEnabled = false
         shareButton.isEnabled = false
         DispatchQueue.global(qos: .userInitiated).async {
-            let made = Self.file(doc, f, name: file, cancel: cancel)
+            let made = Self.file(doc, f, name: written ? file : nil, cancel: cancel)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.copyButton.isEnabled = true
@@ -505,15 +509,19 @@ final class ImageViewerController: UIViewController, UICollectionViewDataSource,
         }
     }
 
-    nonisolated private static func file(_ doc: FfiDocument, _ f: FigureRef, name: String, cancel: Cancel) -> (url: URL, image: UIImage)? {
+    /// `name` nil: the picture only, no file written (its url nil).
+    nonisolated private static func file(_ doc: FfiDocument, _ f: FigureRef, name: String?, cancel: Cancel) -> (url: URL?, image: UIImage)? {
         let made: (data: Data, ext: String, image: UIImage)
         if let own = f.image(doc, cancel: cancel), let image = decoded(own.data, most: 8192) ?? picture(doc, f, scale: min(300.0 / 72, 8192 / max(f.rect.width, f.rect.height, 1)), cancel: cancel) {
             made = (own.data, own.ext, image)
         } else {
             let scale = min(300.0 / 72, 8192 / max(f.rect.width, f.rect.height, 1))
-            guard let image = picture(doc, f, scale: scale, cancel: cancel), let png = image.pngData() else { return nil }
+            guard let image = picture(doc, f, scale: scale, cancel: cancel) else { return nil }
+            guard name != nil else { return (nil, image) }
+            guard let png = image.pngData() else { return nil }
             made = (png, "png", image)
         }
+        guard let name else { return (nil, made.image) }
         let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appending(path: name + "." + made.ext)

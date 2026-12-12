@@ -31,12 +31,28 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         guard status == READER_STATUS_OK, let d else { throw FfiError(status) }
         doc = d
         pageCount = Int(reader_page_count(d))
-        guard pageCount > 0 else { throw FfiError(READER_STATUS_INVALID_PDF) }
-        // In one call; a long document's quickly, the pages around `start` exactly.
+        // Thrown before every stored property is set, so `deinit` won't close it: closed here.
+        guard pageCount > 0 else {
+            reader_close(d)
+            throw FfiError(READER_STATUS_INVALID_PDF)
+        }
+        // A forged page count (millions of pages from a tiny file) refused before the sizes'
+        // buffer is made for it, as the core refuses to fill one (READER_STATUS_LIMIT).
+        guard pageCount <= Self.maxPages else {
+            reader_close(d)
+            throw FfiError(READER_STATUS_LIMIT)
+        }
+        // In one call; a long document's quickly, the pages around `start` exactly. `start` is
+        // where it was left, which a file shorter now (another app saved it) may not have.
+        let start = min(max(start, 0), pageCount - 1)
         let shown = (max(start - 2, 0)..<min(start + 6, pageCount)).map(UInt32.init)
         var sizes = [ReaderSize](repeating: ReaderSize(width: 612, height: 792), count: pageCount)
         var exact: UInt32 = 0
-        _ = reader_page_sizes(d, 0, shown, shown.count, &sizes, sizes.count, &exact)
+        let sized = reader_page_sizes(d, 0, shown, shown.count, &sizes, sizes.count, &exact)
+        guard sized == READER_STATUS_OK else {
+            reader_close(d)
+            throw FfiError(sized)
+        }
         pageSizes = sizes.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
         sizesExact = exact != 0
         let h = reader_page_hints(d)
@@ -45,10 +61,8 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
                                   rightToLeft: h & UInt32(READER_HINT_RIGHT_TO_LEFT) != 0)
     }
 
-    /// The document as an editing session has it now (`reader_edit_document`): the same pages,
-    /// sizes and hints as `like`.
     /// The document as edited, shaped `like` the one before it, or (its pages moved: added,
-    /// removed, turned, reordered) read again from it.
+    /// removed, turned, reordered) read again from it (the caller checked its count: `maxPages`).
     init(edited handle: OpaquePointer, like: FfiDocument, pagesMoved: Bool = false) {
         doc = handle
         sizesExact = true
@@ -66,15 +80,24 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         pageSizes = sizes.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
     }
 
-    /// A document a call opened (an edit session's from its journal), its pages read exactly.
-    init(opened handle: OpaquePointer) {
+    /// The most pages a document may have here: the core's cap on one sizes buffer
+    /// (MAX_BULK_PAGE_SIZES, crates/ffi/src/lib.rs), checked before the app makes its own.
+    static let maxPages = 1 << 20
+
+    /// A document a call opened (an edit session's from its journal), its pages read exactly. One
+    /// past `maxPages` is closed and refused (READER_STATUS_LIMIT).
+    init(opened handle: OpaquePointer) throws {
+        let n = Int(reader_page_count(handle))
+        guard n <= Self.maxPages else {
+            reader_close(handle)
+            throw FfiError(READER_STATUS_LIMIT)
+        }
         doc = handle
         sizesExact = true
         let h = reader_page_hints(handle)
         layoutHints = LayoutHints(twoPages: h & UInt32(READER_HINT_TWO_PAGES) != 0,
                                   coverAlone: h & UInt32(READER_HINT_COVER_ALONE) != 0,
                                   rightToLeft: h & UInt32(READER_HINT_RIGHT_TO_LEFT) != 0)
-        let n = Int(reader_page_count(handle))
         var sizes = [ReaderSize](repeating: ReaderSize(width: 612, height: 792), count: n)
         var exact: UInt32 = 0
         _ = reader_page_sizes(handle, UInt32(READER_PAGE_SIZES_EXACT), nil, 0, &sizes, sizes.count, &exact)

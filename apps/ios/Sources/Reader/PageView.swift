@@ -293,8 +293,10 @@ final class PageView: UIView {
     }
 
     func removeTiles(where drop: (TileStore.Key) -> Bool) {
+        let gone = tiles.filter { drop($0.key) }
+        guard !gone.isEmpty else { return }
         without {
-            for (k, l) in tiles where drop(k) {
+            for (k, l) in gone {
                 l.removeFromSuperlayer()
                 tiles[k] = nil
             }

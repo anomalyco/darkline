@@ -86,6 +86,10 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         /// the view: what brings it into view with the field (bringIntoView).
         var errorPlace = ErrorPlace.below
         var errorWide = false
+        /// A field sized to fit: its text's size as the core last measured it, for that text, and the
+        /// text being measured now (`FieldEditor.textSize`).
+        var measured: (text: String, size: CGFloat)?
+        var measuring: String?
 
         init(entry: FieldEntry, input: UIView & UITextInput) {
             self.entry = entry
@@ -261,7 +265,7 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
     func bringIntoView() {
         guard let e = live, !zooming else { return }
         let f = e.entry.field, scroll = host.scrollView
-        let onScreen = textSize(e.entry, e.entry.text) * scale(e)
+        let onScreen = textSize(e, e.entry.text) * scale(e)
         if onScreen < 14, zoomedFor !== e.entry, scroll.zoomScale < scroll.maximumZoomScale - 0.01 {
             zoomedFor = e.entry
             zooming = true
@@ -392,12 +396,40 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
 
     /// The text's size in page points, as the core sets it in the field's appearance (its /DA size,
     /// else fitted to the box with the field's font): what's typed keeps its size as it's committed.
-    private func textSize(_ entry: FieldEntry, _ text: String) -> CGFloat {
-        let f = entry.field
+    /// A field sized to fit is measured by the core off the main thread (the call waits on the
+    /// session behind a save or a reduce, and placing asks every frame of a scroll), kept with its
+    /// text; till it's in, the size measured last (12 at first).
+    private func textSize(_ e: Editor, _ text: String) -> CGFloat {
+        let f = e.entry.field
         if f.fontSize > 0 { return f.fontSize }
+        if let m = e.measured, m.text == text { return m.size }
+        measure(e, text)
+        return e.measured?.size ?? 12
+    }
+
+    private static let measuring = DispatchQueue(label: "field-measure", qos: .userInitiated)
+
+    /// Measures `text` in `e`'s field off the main thread, then places the field again (and the
+    /// first time brings it into view, which zooms by its size).
+    private func measure(_ e: Editor, _ text: String) {
         // The session is open: the fields came from it.
-        let s = session.editing?.current?.fieldTextSize(widget: f.widget, text) ?? 0
-        return s > 0 ? s : 12
+        guard e.measuring != text, let edit = session.editing?.current else { return }
+        e.measuring = text
+        let widget = e.entry.field.widget
+        Self.measuring.async { [weak self] in
+            let s = edit.fieldTextSize(widget: widget, text)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard e.measuring == text else { return }
+                    let first = e.measured == nil
+                    e.measuring = nil
+                    e.measured = (text, s > 0 ? s : 12)
+                    guard let self, e.box.superview != nil else { return }
+                    self.place()
+                    if first, self.live === e { self.bringIntoView() }
+                }
+            }
+        }
     }
 
     private func place(_ e: Editor) {
@@ -416,7 +448,7 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         e.bare.subviews.first?.frame = e.bare.bounds
         e.input.frame = e.box.bounds
         // The text's look; not while something's being composed (it would end the composition).
-        let s = textSize(e.entry, text(e)) * k
+        let s = textSize(e, text(e)) * k
         let font = Self.font(s, comb: f.comb)
         let para = NSMutableParagraphStyle()
         para.alignment = f.comb ? .left : [.left, .center, .right][min(max(f.align, 0), 2)]

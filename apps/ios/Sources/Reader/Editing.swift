@@ -133,24 +133,25 @@ final class Editing: @unchecked Sendable {
     private static let reducing = DispatchQueue(label: "reduce", qos: .userInitiated)
 
     /// The document as edited reduced at `level` into `url` (DocumentEdit.reduce), stoppable with
-    /// `cancel`; `done` on the main thread.
-    func reduce(level: UInt32, to url: URL, cancel: Cancel, done: @escaping @MainActor (Result<DocumentEdit.Reduced, Error>) -> Void) {
+    /// `cancel`; `done` on the main thread, with the session's revision the copy has (read before
+    /// it's made: an edit meanwhile makes it older, never newer, than the copy).
+    func reduce(level: UInt32, to url: URL, cancel: Cancel, done: @escaping @MainActor (Result<(DocumentEdit.Reduced, UInt64), Error>) -> Void) {
         queue.async {
             let begun = Result { try self.begin() }
             Self.reducing.async {
-                let r = begun.flatMap { e in Result { try e.reduce(level: level, to: url, cancel: cancel) } }
+                let r = begun.flatMap { e in Result { let revision = e.state.revision; return (try e.reduce(level: level, to: url, cancel: cancel), revision) } }
                 DispatchQueue.main.async { MainActor.assumeIsolated { done(r) } }
             }
         }
     }
 
     /// The document as edited reduced to fit `maxBytes` into `url` (DocumentEdit.reduce(maxBytes:)),
-    /// stoppable with `cancel`; `done` on the main thread.
-    func reduce(maxBytes: UInt64, to url: URL, cancel: Cancel, done: @escaping @MainActor (Result<DocumentEdit.Targeted, Error>) -> Void) {
+    /// stoppable with `cancel`; `done` on the main thread, with the revision as `reduce(level:)`'s.
+    func reduce(maxBytes: UInt64, to url: URL, cancel: Cancel, done: @escaping @MainActor (Result<(DocumentEdit.Targeted, UInt64), Error>) -> Void) {
         queue.async {
             let begun = Result { try self.begin() }
             Self.reducing.async {
-                let r = begun.flatMap { e in Result { try e.reduce(maxBytes: maxBytes, to: url, cancel: cancel) } }
+                let r = begun.flatMap { e in Result { let revision = e.state.revision; return (try e.reduce(maxBytes: maxBytes, to: url, cancel: cancel), revision) } }
                 DispatchQueue.main.async { MainActor.assumeIsolated { done(r) } }
             }
         }
@@ -162,16 +163,28 @@ final class Editing: @unchecked Sendable {
         run({ $0.signatures }) { r in done((try? r.get()) ?? 0) }
     }
 
-    /// The file where it is replaced by `copy` (a reduced copy, the edits in it), coordinated as a
-    /// save is: put beside it, then renamed over it, so a failure leaves it as it was. The session's
-    /// edits are dropped then (they're in the file), its journal too. `done` on the main thread,
-    /// with the failure if there was one.
-    func replace(with copy: URL, done: @escaping @MainActor (Error?) -> Void) {
+    /// Why `replace(with:)` didn't write: an edit since the copy was made (it doesn't have it), or
+    /// the file isn't the one the copy was made from (another app changed it, or it's gone).
+    enum ReplaceRefusal: Error { case edited, changed }
+
+    /// The file where it is replaced by `copy` (a reduced copy, the edits in it, made at the
+    /// session's `revision`), coordinated as a save is: put beside it, then renamed over it, so a
+    /// failure leaves it as it was. The session's edits are dropped then (they're in the file), its
+    /// journal too. `done` on the main thread, with the failure if there was one (`ReplaceRefusal`:
+    /// nothing written).
+    func replace(with copy: URL, revision: UInt64, done: @escaping @MainActor (Error?) -> Void) {
         queue.async {
             var failure: Error?
             var coordinated: NSError?
             let url = self.url
             NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinated) { target in
+                // Checked inside the coordinated write, on the edits' queue (no edit runs till it's
+                // done): the copy still has every edit, and the file is still the one it was made
+                // from, else it would overwrite another app's change or drop an edit made since.
+                if let e = self.editor, e.state.revision != revision || e.fit != .same {
+                    failure = e.state.revision != revision ? ReplaceRefusal.edited : ReplaceRefusal.changed
+                    return
+                }
                 let beside = target.deletingLastPathComponent().appending(path: ".\(target.lastPathComponent).reduced-\(UUID().uuidString)")
                 do {
                     try FileManager.default.copyItem(at: copy, to: beside)

@@ -318,6 +318,11 @@ final class ReaderSession: Hashable, Identifiable {
     }
     /// A copy written with the edits, for the reader to put somewhere.
     var copyToPlace: URL?
+    /// The temporary folder `copyToPlace` is written in.
+    @ObservationIgnored private var copyStaging: URL?
+    /// Where the copy was put: opened there, the window replaces this document by it, discarding
+    /// this one's edits (they're in the copy) only then.
+    @ObservationIgnored private(set) var placedCopy: URL?
     /// Reduce file size's sheet, while it's open.
     var reducing: ReduceModel?
     /// Opens another file in this window (a copy just placed).
@@ -460,11 +465,13 @@ final class ReaderSession: Hashable, Identifiable {
         let doc = document
         DispatchQueue.global(qos: .utility).async {
             let o = doc.outline()
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.outline = o } }
+            // Read from the document as it opened: an edit that moved pages meanwhile made another
+            // the one shown (its own outline and sizes come with it), so these are dropped.
+            DispatchQueue.main.async { MainActor.assumeIsolated { if self.document === doc { self.outline = o } } }
             if let exact = doc.exactPageSizes() {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard exact != self.sizes else { return }
+                        guard self.document === doc, exact != self.sizes, exact.count == self.sizes.count else { return }
                         self.sizes = exact
                         self.surface?.sizesChanged()
                     }
@@ -497,9 +504,9 @@ final class ReaderSession: Hashable, Identifiable {
         return !p.hasPrefix(URL.temporaryDirectory.standardizedFileURL.path) && !p.contains("/Inbox/")
     }
 
-    /// Copies the text of the page in view, read off the main thread.
+    /// Copies the text of the page in view as it is now (edited text included), read off the main thread.
     func copyPageText() {
-        let doc = document, page = currentPage
+        let doc = pagesDocument, page = currentPage
         DispatchQueue.global(qos: .userInitiated).async {
             let text = doc.text(page: page).all
             guard !text.isEmpty else { return }
@@ -684,7 +691,7 @@ final class ReaderSession: Hashable, Identifiable {
         let doc = document
         DispatchQueue.global(qos: .utility).async {
             let o = doc.outline()
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.outline = o } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { if self.document === doc { self.outline = o } } }
         }
     }
 
@@ -1123,15 +1130,33 @@ final class ReaderSession: Hashable, Identifiable {
         if editState.canUndo { undo() } else { show(hint: Strings.nothingToUndo) }
     }
 
+    @ObservationIgnored private var restoreStarted = false
+    @ObservationIgnored private var restoreDone = false
+    /// What waits for last time's edits to be back (a save asked for before).
+    @ObservationIgnored private var afterRestore: [@MainActor () -> Void] = []
+
+    private func restored() {
+        restoreDone = true
+        let waiting = afterRestore
+        afterRestore = []
+        for f in waiting { f() }
+    }
+
     /// Last time's unsaved edits (left in the journal by leaving, a kill or a crash) back as the
     /// document opens, unsaved and each a step to undo, ahead of its open scripts (queued after this).
+    /// Once, as the first page is in, or sooner for a save (`saveNow`).
     private func restoreEdits() {
-        editing?.run({ e -> (DocumentEdit.Change?, Bool, Int, DocumentEdit.Fit) in
+        guard !restoreStarted else { return }
+        restoreStarted = true
+        guard let editing else { return restored() }
+        editing.run({ e -> (DocumentEdit.Change?, Bool, Int, DocumentEdit.Fit) in
             let journaled = e.recoverable > 0
             let fit = journaled ? e.fit : .same
             return (journaled ? try? e.recover() : nil, journaled, e.certification, fit)
         }) { [weak self] r in
-            guard let self, case let .success((c, journaled, certification, fit)) = r else { return }
+            guard let self else { return }
+            defer { self.restored() }
+            guard case let .success((c, journaled, certification, fit)) = r else { return }
             if let c { self.show(c) } else if journaled { DebugLog.write("unsaved edits not restored") }
             self.certification = certification
             self.surface?.loadVisibleFields()
@@ -1145,6 +1170,12 @@ final class ReaderSession: Hashable, Identifiable {
     /// `over`: Replace, over a file that changed since the edits were made. `done`: whether it was
     /// saved (a failure's alert shows; a file changed or gone asks, `fitFound`).
     func saveNow(over: Bool = false, done: (@MainActor (Bool) -> Void)? = nil) {
+        // Not before last time's edits are back (an iPad tab closed before it was shown: its
+        // journaled edits not restored yet would read as nothing to save, and Save said done).
+        guard restoreDone else {
+            afterRestore.append { [weak self] in self?.saveNow(over: over, done: done) }
+            return restoreEdits()
+        }
         // A field being typed in is sent first (its edit queued before the save).
         let typed = typing.map { $0.text != $0.field.value } ?? false
         endTyping()
@@ -1181,18 +1212,53 @@ final class ReaderSession: Hashable, Identifiable {
     /// to that file instead, one that stays (the edits' only copy once it's written), for `fitCopy`.
     func saveCopy(as copyName: String? = nil, kept: URL? = nil, done: (@MainActor (Bool) -> Void)? = nil) {
         guard let editing else { return }
-        let copy = kept ?? URL.temporaryDirectory.appending(path: "\(copyName ?? name).pdf")
-        if kept == nil { try? FileManager.default.removeItem(at: copy) }
+        guard let kept else {
+            // Written without the session going on from it: a temporary copy the person doesn't
+            // put anywhere (Cancel in the picker) would otherwise have taken the edits' undo steps
+            // and journal with it. They go once it's placed and open (`copyPlaced`).
+            let dir = URL.temporaryDirectory.appending(path: "Copy", directoryHint: .isDirectory).appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            let copy = dir.appending(path: "\(copyName ?? name).pdf")
+            copyStaging = dir
+            editing.run({ e in
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try e.writeCopy(to: copy)
+            }) { [weak self] r in
+                switch r {
+                case .success:
+                    self?.copyToPlace = copy
+                    done?(true)
+                case .failure:
+                    self?.copyEnded()
+                    if let done { done(false) } else { self?.saveFailure = SaveFailure(readOnly: false) }
+                }
+            }
+            return
+        }
+        let copy = kept
         editing.run({ try $0.save(as: copy) }) { [weak self] r in
             switch r {
             case let .success(s):
                 self?.editState = s
-                if kept == nil { self?.copyToPlace = copy } else { self?.fitCopy = copy }
+                self?.fitCopy = copy
                 done?(true)
             case .failure:
                 if let done { done(false) } else { self?.saveFailure = SaveFailure(readOnly: false) }
             }
         }
+    }
+
+    /// Save a Copy's copy put where the person chose: the window opens it in this document's
+    /// place, and this document's edits (in the copy now) go as it's replaced (`placedCopy`).
+    func copyPlaced(_ placed: URL) {
+        copyEnded()
+        placedCopy = placed
+        onReopen?(placed)
+    }
+
+    /// The copy was put somewhere or not: its temporary folder goes (a placed copy was moved out).
+    func copyEnded() {
+        if let dir = copyStaging { try? FileManager.default.removeItem(at: dir) }
+        copyStaging = nil
     }
 
     /// The pages stopped moving: where the reader is, remembered for the next opening.

@@ -1176,8 +1176,9 @@ final class Model3DMetalView: UIView {
     }
 
     @objc private func memoryWarning() {
+        // The frame on screen stays; the textures and attachments are made again by the next
+        // render (a touch, a resize), not at once, which took back what the warning let go of.
         renderer?.releaseTransientResources()
-        setNeedsRender()
     }
 
     @objc private func backgrounded() {

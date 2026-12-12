@@ -348,18 +348,23 @@ final class ScanDraft {
     }
 
     /// Makes page `id` as it'll go into the document (its bytes in each mode), with its thumbnail,
-    /// its larger picture and (text) a larger image for recognising its words.
-    func process(_ id: UUID, text: Bool, done: @escaping @MainActor (ScanPage, UIImage?, UIImage?, CVPixelBuffer?) -> Void) {
+    /// its larger picture and (text) a larger image for recognising its words; `done` hears nil when
+    /// it couldn't be made (or the page went), so what waits for it (Save, for its words) doesn't
+    /// wait for ever.
+    func process(_ id: UUID, text: Bool, done: @escaping @MainActor (ScanPage?, UIImage?, UIImage?, CVPixelBuffer?) -> Void) {
         let scan = self.scan
         work.async {
             var info = ReaderScanPageInfo()
-            guard let i = scan.index(id), reader_scan_process(scan.ptr, UInt32(i), nil, &info) == READER_STATUS_OK else { return }
+            guard let i = scan.index(id), reader_scan_process(scan.ptr, UInt32(i), nil, &info) == READER_STATUS_OK else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(nil, nil, nil, nil) } }
+                return
+            }
             let at = { scan.index(id) }
             let thumb = at().flatMap { Self.preview(scan, $0, 240) }, picture = at().flatMap { Self.preview(scan, $0, 1400) }, words = text ? at().flatMap { Self.textBuffer(scan, $0, 2400) } : nil
             let shown = Unsendable((thumb, picture, words))
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let j = self.pages.firstIndex(where: { $0.id == id }) else { return }
+                    guard let j = self.pages.firstIndex(where: { $0.id == id }) else { return done(nil, nil, nil, nil) }
                     var p = self.pages[j]
                     p.sizes = [Int(info.sizes.0), Int(info.sizes.1), Int(info.sizes.2)]
                     self.pages[j] = p

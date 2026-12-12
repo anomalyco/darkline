@@ -191,13 +191,15 @@ final class WindowModel {
                 if pendingOpen == token { opening = a.name }
             }
         }
-        let last = a.page == nil ? library.lastPosition(a.name) : nil
+        // Its entry by where its file is (never its name alone): its place, and its journal's key.
+        let known = library.entryID(for: a.url, name: a.name).flatMap(library.entry)
+        let last = a.page == nil ? known : nil
         let start = a.page ?? last?.page ?? 0, offset = a.page == nil ? last?.offset : a.offset
         // Before the window has said its size (a document opened at launch), the screen's.
         let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen
         let size = viewSize == .zero ? screen?.bounds.size ?? .zero : viewSize
         let view = CGSize(width: size.width - sidebarWidth, height: size.height), scale = viewSize == .zero ? screen?.scale ?? displayScale : displayScale
-        let key = library.entryID(a.name)?.uuidString
+        let key = known?.id.uuidString
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { () throws -> (PdfDocument, DocumentEdit?, TileStore, Int, Double?) in
                 let (doc, editor) = try Self.document(a, password: password, start: start, key: key)
@@ -259,6 +261,9 @@ final class WindowModel {
                                   onPosition: library.positionRecorder(id),
                                   onClose: { if scoped { url.stopAccessingSecurityScopedResource() } })
             wire(s)
+            // Save a Copy's copy, put somewhere and open now: the edits it holds go from the
+            // document it replaces (only now: a copy not placed, or not opened, leaves them there).
+            if let old = a.replacing, let placed = old.placedCopy, placed == a.url { old.discarding = true }
             var t = Transaction()
             t.disablesAnimations = !a.animated
             withTransaction(t) {
@@ -290,10 +295,11 @@ final class WindowModel {
         case let .failure(error):
             if a.scoped { a.url.stopAccessingSecurityScopedResource() }
             clearPrompt(keeping: a)
+            let entry = library.entryID(for: a.url, name: a.name)
             if let tab = a.tab {
-                tabs?.failed(tab, Self.failure(error, a, entry: library.entryID(a.name)))
+                tabs?.failed(tab, Self.failure(error, a, entry: entry))
             } else {
-                failure = Self.failure(error, a, entry: library.entryID(a.name))
+                failure = Self.failure(error, a, entry: entry)
             }
             DebugLog.write("open failed: \(error)")
             if let p = pendingInsert {

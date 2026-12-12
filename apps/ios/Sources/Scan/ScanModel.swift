@@ -120,6 +120,8 @@ final class ScanModel: Identifiable {
     /// Pages being made, and pages whose words are being read.
     private(set) var processing: Set<UUID> = []
     private(set) var recognising: Set<UUID> = []
+    /// Each page's latest processing (`process`): an older one's results are dropped.
+    @ObservationIgnored private var generations: [UUID: Int] = [:]
     /// Saving: waiting for the last pages' words, then putting them in.
     private(set) var saving = false
     /// Saving failed: the pages are kept.
@@ -502,6 +504,7 @@ final class ScanModel: Identifiable {
         photos[page.id] = nil
         pictureOrder.removeAll { $0 == page.id }
         processing.remove(page.id)
+        generations[page.id] = nil
         finishedReading(page.id)
         firstPageChanged()
         if draft.pages.isEmpty { reviewing = false }
@@ -534,12 +537,26 @@ final class ScanModel: Identifiable {
 
     /// The page as it'll go in (the core's processing, off the main thread): its sizes, thumbnail
     /// and larger picture; then (recognise) its words read by Vision, behind, and kept with it.
-    private func process(_ page: ScanPage, recognise: Bool) {
+    private func process(_ page: ScanPage, recognise asked: Bool) {
+        // Words still to read from an earlier processing are read from this one's (that one's are dropped).
+        let recognise = asked || recognising.contains(page.id)
         processing.insert(page.id)
         if recognise { recognising.insert(page.id) }
         if pictures[page.id] == nil, photos[page.id] == nil { showPhoto(page.id) }
-        draft.process(page.id, text: recognise) { [weak self] p, thumb, picture, text in
-            guard let self else { return }
+        // This processing's turn: one asked for since (its corners moved again) or the page's
+        // removal makes this one's results stale, its words most of all (read after the newer
+        // ones, they'd replace them, and end the wait for words while the newer are still read).
+        let generation = (generations[page.id] ?? 0) + 1
+        generations[page.id] = generation
+        draft.process(page.id, text: recognise) { [weak self] made, thumb, picture, text in
+            guard let self, self.generations[page.id] == generation else { return }
+            guard let p = made else {
+                // Not made (the core failed, or the page went): nothing waits for it.
+                self.processing.remove(page.id)
+                self.photos[page.id] = nil
+                if recognise { self.finishedReading(page.id) }
+                return
+            }
             self.processing.remove(p.id)
             self.photos[p.id] = nil
             self.thumbs[p.id] = thumb
@@ -556,6 +573,7 @@ final class ScanModel: Identifiable {
                 let words = ScanText.words(image.value)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
+                        guard self.generations[p.id] == generation else { return }
                         self.draft.setWords(p.id, words)
                         self.finishedReading(p.id)
                     }

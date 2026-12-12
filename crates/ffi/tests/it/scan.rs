@@ -1,7 +1,8 @@
 //! PP-OCR's model files through the C interface: the four the Windows app fetches (PP-OCRv6
 //! small's detection and recognition, each `.onnx` and `.yml`), where each goes, where it comes
 //! from (Anomaly's release service, addressed by its SHA-256) and that a download that isn't the
-//! pinned bytes is refused before the app moves it into place.
+//! pinned bytes is refused before the app moves it into place. A photo the draft's manifest can't
+//! name isn't added.
 
 use reader::*;
 use std::ffi::{CStr, CString, c_char};
@@ -74,4 +75,31 @@ fn a_download_that_isnt_the_pinned_file_is_refused() {
         assert_eq!(reader_ocr_check_model(reader_ocr_model_count(), c.as_ptr()), ReaderStatus::InvalidArgument);
     }
     let _ = std::fs::remove_file(&path);
+}
+
+/// A photo whose manifest couldn't be written was refused but stayed in the scan's pages, so
+/// the app's list (which didn't take it) and the scan's were off by one from then on: every page
+/// after it read, moved and deleted as its neighbour. Refused now, it's in neither.
+#[test]
+fn a_photo_the_manifest_cant_name_isnt_added() {
+    let dir = std::env::temp_dir().join(format!("reader-scan-add-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cdir = CString::new(dir.to_str().expect("UTF-8 path")).expect("a C path");
+    let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+    unsafe {
+        let mut s = ptr::null_mut();
+        assert_eq!(reader_scan_open(cdir.as_ptr(), &mut s), ReaderStatus::Ok);
+        // The manifest's temporary file can't be made (a folder holds its name); the photo's can.
+        let blocker = dir.join("manifest.json.reader-tmp");
+        std::fs::create_dir_all(&blocker).expect("the blocker");
+        let mut page = u32::MAX;
+        assert_ne!(reader_scan_add(s, jpeg.as_ptr(), jpeg.len(), ptr::null(), 0, -1, &mut page), ReaderStatus::Ok);
+        assert_eq!(reader_scan_page_count(s), 0);
+        assert!(!std::fs::read_dir(&dir).expect("the draft").any(|f| f.expect("an entry").file_name().to_string_lossy().ends_with(".jpg")));
+        std::fs::remove_dir(&blocker).expect("the blocker gone");
+        assert_eq!(reader_scan_add(s, jpeg.as_ptr(), jpeg.len(), ptr::null(), 0, -1, &mut page), ReaderStatus::Ok);
+        assert_eq!((page, reader_scan_page_count(s)), (0, 1));
+        assert_eq!(reader_scan_discard(s), ReaderStatus::Ok);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

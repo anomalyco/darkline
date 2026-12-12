@@ -3481,6 +3481,18 @@ enum ReaderStatus reader_edit_save_as(struct ReaderEdit *edit,
                                       struct ReaderEditState *state);
 
 /**
+ * Write the document as edited to a new file, as reader_edit_save_as writes it (`path`, UTF-8,
+ * or with `path` null `fd`, emptied first), without going on from it: the session, its undo
+ * steps, its journal and its base stay as they were, so a copy that's never put anywhere (the
+ * person cancels where it goes) loses nothing. The app goes on from the copy only once it's
+ * placed. The session is held only to copy the document, as reader_edit_reduce holds it.
+ */
+enum ReaderStatus reader_edit_write_copy(const struct ReaderEdit *edit,
+                                         const char *path,
+                                         int fd,
+                                         struct ReaderSaveReport *report);
+
+/**
  * The page's text runs that touch `area` (page space; a point is an area of no size), topmost
  * (drawn last) first, blank ones left out (free them with reader_runs_free).
  */

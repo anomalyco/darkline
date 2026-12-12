@@ -1,5 +1,6 @@
-//! Editing through the C interface: saving into a descriptor (the security audit's H-6), and
-//! edits kept through a file that changed under them.
+//! Editing through the C interface: saving into a descriptor (the security audit's H-6), edits
+//! kept through a file that changed under them, a copy written for placing, and the journal kept
+//! through an encrypted insert.
 
 use super::pdf;
 use reader::*;
@@ -178,6 +179,102 @@ fn a_descriptor_save_with_nothing_to_append_writes_the_document() {
         assert_eq!(std::fs::read(&file).unwrap(), page(&[300]));
         reader_edit_end(e);
         reader_close(d);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+/// Save a Copy went on from the copy as it was written (reader_edit_save_as): written to a
+/// temporary file the person then didn't put anywhere, the edits' undo steps and their journal
+/// went with it. The copy for placing is written now without the session changing.
+#[test]
+fn a_copy_for_placing_leaves_the_edits_and_their_journal() {
+    let dir = std::env::temp_dir().join(format!("reader-edit-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, copy, journals) = (dir.join("doc.pdf"), dir.join("copy.pdf"), dir.join("journals"));
+    std::fs::write(&file, page(&[300])).unwrap();
+    let (jc, key) = (c(&journals), c"doc");
+    unsafe {
+        let mut d = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&file).as_ptr(), ptr::null(), 0, &mut d), ReaderStatus::Ok);
+        let mut e = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d, ptr::null(), 0, jc.as_ptr(), key.as_ptr(), &mut e), ReaderStatus::Ok);
+        let mut st = ReaderEditState::default();
+        assert_eq!(reader_edit_add_shape(e, 0, READER_MARKUP_SQUARE, 10.0, 10.0, 90.0, 90.0, &RED, &mut st), ReaderStatus::Ok);
+        assert_eq!(reader_edit_write_copy(e, c(&copy).as_ptr(), -1, &mut ReaderSaveReport::default()), ReaderStatus::Ok);
+        assert_eq!(reader_edit_state(e, &mut st), ReaderStatus::Ok);
+        assert_eq!((st.unsaved, st.can_undo, st.journaled), (1, 1, 1));
+        let mut placed = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&copy).as_ptr(), ptr::null(), 0, &mut placed), ReaderStatus::Ok);
+        assert_eq!(reader_document_annots(placed, 0, ptr::null_mut(), 0), 1);
+        assert_eq!(std::fs::read(&file).unwrap(), page(&[300]));
+        // Killed with the copy never placed: the next opening brings the edit back.
+        let mut d2 = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&file).as_ptr(), ptr::null(), 0, &mut d2), ReaderStatus::Ok);
+        let mut e2 = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d2, ptr::null(), 0, jc.as_ptr(), key.as_ptr(), &mut e2), ReaderStatus::Ok);
+        assert_eq!(reader_edit_recoverable(e2), 1);
+        for x in [placed, d2, d] {
+            reader_close(x);
+        }
+        reader_edit_end(e2);
+        reader_edit_end(e);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Inserting an encrypted PDF after an edit appended its bytes to the open journal (only a whole
+/// write checked whether it could be journaled): the next opening found edits it couldn't bring
+/// back (the inserted file's password isn't kept), and the failed recovery removed the journal,
+/// the edit made before the insert with it.
+#[test]
+fn an_encrypted_insert_keeps_the_journal_of_the_edits_before_it() {
+    let dir = std::env::temp_dir().join(format!("reader-edit-locked-insert-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, locked, journals) = (dir.join("doc.pdf"), dir.join("locked.pdf"), dir.join("journals"));
+    std::fs::write(&file, page(&[300])).unwrap();
+    let lock = reader_ops::pdf::crypt::EncryptOptions {
+        user_password: "pw".into(),
+        owner_password: "pw".into(),
+        print: true,
+        print_high_quality: true,
+        modify: true,
+        copy: true,
+        annotate: true,
+        fill_forms: true,
+        accessibility: true,
+        assemble: true,
+        encrypt_metadata: true,
+    };
+    let o = reader_ops::edit::SaveOptions { mode: reader_ops::edit::SaveMode::Rewrite, encrypt: Some(lock), ..Default::default() };
+    let plain = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(page(&[400]))), None, None).unwrap();
+    std::fs::write(&locked, plain.to_bytes(&o).unwrap()).unwrap();
+    let (jc, key) = (c(&journals), c"doc");
+    unsafe {
+        let mut d = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&file).as_ptr(), ptr::null(), 0, &mut d), ReaderStatus::Ok);
+        let mut e = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d, ptr::null(), 0, jc.as_ptr(), key.as_ptr(), &mut e), ReaderStatus::Ok);
+        let mut st = ReaderEditState::default();
+        assert_eq!(reader_edit_add_shape(e, 0, READER_MARKUP_SQUARE, 10.0, 10.0, 90.0, 90.0, &RED, &mut st), ReaderStatus::Ok);
+        assert_eq!(st.journaled, 1);
+        let pw = b"pw";
+        assert_eq!(reader_edit_insert_file(e, c(&locked).as_ptr(), -1, pw.as_ptr(), pw.len(), 1, &mut st), ReaderStatus::Ok);
+        assert_eq!((st.page_count, st.unsaved, st.journaled), (2, 1, 0));
+        // Killed: the next opening has the edit before the insert to bring back.
+        let mut d2 = ptr::null_mut();
+        assert_eq!(reader_open_path(c(&file).as_ptr(), ptr::null(), 0, &mut d2), ReaderStatus::Ok);
+        let mut e2 = ptr::null_mut();
+        assert_eq!(reader_edit_begin(d2, ptr::null(), 0, jc.as_ptr(), key.as_ptr(), &mut e2), ReaderStatus::Ok);
+        assert_eq!(reader_edit_recoverable(e2), 1);
+        assert_eq!(reader_edit_recover(e2, &mut st), ReaderStatus::Ok);
+        assert_eq!((st.page_count, st.unsaved), (1, 1));
+        assert_eq!(annots(e2, 0).len(), 1);
+        for x in [d2, d] {
+            reader_close(x);
+        }
+        reader_edit_end(e2);
+        reader_edit_end(e);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
