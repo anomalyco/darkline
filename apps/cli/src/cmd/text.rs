@@ -2,7 +2,7 @@
 //! JSON and hOCR; words and characters with boxes.
 
 use crate::Global;
-use crate::input::{Common, Input};
+use crate::input::Common;
 use crate::out::{Fail, emit, line, par_stream, print_json, quad, r2, rect, schema};
 use clap::{Args, ValueEnum};
 use reader_core::{Rect, TextPage, TextSource};
@@ -167,8 +167,7 @@ const HOCR_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE h
 // ---- Commands ----
 
 /// Text pages of `input` in order, handed to `f` as each is ready (built in parallel).
-pub fn stream_pages(input: &Input, pages: &[usize], threads: usize, mut f: impl FnMut(usize, Arc<TextPage>) -> Result<(), Fail>) -> Result<(), Fail> {
-    let doc = input.doc()?;
+pub fn stream_pages(doc: &reader_core::Document, pages: &[usize], threads: usize, mut f: impl FnMut(usize, Arc<TextPage>) -> Result<(), Fail>) -> Result<(), Fail> {
     let mut err = None;
     par_stream(pages, threads, |&p| doc.text_page(p).map_err(Fail::from), |i, r| {
         match r.and_then(|tp| f(i, tp)) {
@@ -192,17 +191,18 @@ pub fn run(a: &TextArgs, g: &Global) -> Result<(), Fail> {
     let mut first_file = true;
     let r = a.common.each(g.json, |input| {
         let pages = a.common.pages(input)?;
-        crate::cmd::ocr::prepare(input.doc()?, &pages, a.ocr, &a.ocr_opts)?;
+        let doc = input.doc_for_ocr(a.ocr)?;
+        crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
         if many && matches!(format, Format::Plain | Format::Markdown) {
             line(format!("{}==> {} <==", if first_file { "" } else { "\n" }, input.name))?;
         }
         first_file = false;
         if format == Format::Markdown {
-            return crate::cmd::export::markdown_pages(input, &pages, g.threads);
+            return crate::cmd::export::markdown_pages(&doc, &pages, g.threads);
         }
         // The document's words, for the hyphens at lines' ends (plain text only).
-        let vocab = if format == Format::Plain && !a.layout { reader_export::Vocabulary::sample(input.doc()?) } else { reader_export::Vocabulary::default() };
-        stream_pages(input, &pages, g.threads, |i, tp| match format {
+        let vocab = if format == Format::Plain && !a.layout { reader_export::Vocabulary::sample(&doc) } else { reader_export::Vocabulary::default() };
+        stream_pages(&doc, &pages, g.threads, |i, tp| match format {
             Format::Json => {
                 let text = if a.layout { layout(&tp) } else { tp.text() };
                 print_json(&page_json(&input.name, &tp, a.detail, text))
@@ -260,11 +260,12 @@ pub struct PageWords {
 pub fn words(a: &WordsArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
         let pages = a.common.pages(input)?;
-        crate::cmd::ocr::prepare(input.doc()?, &pages, a.ocr, &a.ocr_opts)?;
+        let doc = input.doc_for_ocr(a.ocr)?;
+        crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
         if !g.json {
             line("page\tx0\ty0\tx1\ty1\tline\ttext")?;
         }
-        stream_pages(input, &pages, g.threads, |_, tp| {
+        stream_pages(&doc, &pages, g.threads, |_, tp| {
             let mut words = Vec::new();
             for (li, l) in tp.lines.iter().enumerate() {
                 for w in &tp.words[l.words.clone()] {
@@ -321,7 +322,7 @@ pub fn chars(a: &CharsArgs, g: &Global) -> Result<(), Fail> {
         if !g.json {
             line("page\tx0\ty0\tx1\ty1\tsize\tchar")?;
         }
-        stream_pages(input, &pages, g.threads, |_, tp| {
+        stream_pages(input.doc()?, &pages, g.threads, |_, tp| {
             let chars: Vec<CharBox> = tp
                 .chars
                 .iter()

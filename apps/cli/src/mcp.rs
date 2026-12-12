@@ -142,7 +142,7 @@ fn tool_list() -> Vec<Tool> {
         .map(|c| {
             let meta = crate::meta::meta(c.get_name());
             let about = c.get_about().map(|s| s.to_string()).unwrap_or_default();
-            let outputs = meta.map(|m| m.outputs.iter().map(|o| crate::out::schema(o)).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            let outputs = meta.map(|m| m.outputs.iter().map(|o| crate::meta::schema_id(o)).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             // What it does on the first line, which a host's catalog shows; the rest after.
             let mut desc = if c.get_name() == "commands" { "This server's tools: each one's name, what it does and the arguments it takes".into() } else { about };
             if meta.is_some_and(|m| m.experimental) {
@@ -304,7 +304,7 @@ fn document_tool(name: &str, a: &Map<String, Value>) -> Result<Value, Fail> {
     let path = PathBuf::from(file);
     let bytes = Arc::new(reader_ops::Bytes::open(&path).map_err(Fail::from)?);
     let mut doc = reader_ops::edit::open(bytes, pw.as_deref().map(String::as_str), Some(&path)).map_err(|e| Fail::from(e).file(file))?;
-    let base = reader_core::Document::open_with_password(&path, pw.as_deref().map(String::as_str)).map_err(|e| Fail::from(e).file(file))?;
+    let base = doc.engine_document(0).map_err(|e| Fail::from(e).file(file))?;
     let done = pdf::call(Kind::File, name, a, &mut doc, &base, &Files { password: pw }).map_err(|e| Fail::new("invalid", 2, e))?;
     let mut v = done.answer;
     if !done.ops.is_empty() {

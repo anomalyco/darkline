@@ -144,9 +144,10 @@ fn plain(o: &OcrPage) -> String {
 
 pub fn run(a: &OcrArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
-        let doc = input.doc()?;
+        let mode = if a.force { OcrMode::Force } else { OcrMode::Auto };
+        let doc = input.doc_for_ocr(mode)?;
         let pages = a.common.pages(input)?;
-        let results = prepare(doc, &pages, if a.force { OcrMode::Force } else { OcrMode::Auto }, &a.opts)?;
+        let results = prepare(&doc, &pages, mode, &a.opts)?;
         for (i, (&p, o)) in pages.iter().zip(results).enumerate() {
             let o = o.expect("auto or force");
             let size = doc.page_size(p)?;

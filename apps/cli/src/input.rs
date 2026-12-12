@@ -79,6 +79,9 @@ impl Input {
     pub fn doc(&self) -> Result<&Document, Fail> {
         self.doc
             .get_or_init(|| {
+                if let Some(Ok(insp)) = self.inspector.get() {
+                    return Document::from_engine(insp.engine_pdf()).map_err(|e| Fail::from(e).file(&self.name));
+                }
                 let pw = self.password.as_deref().map(String::as_str);
                 if self.name == "-" { Document::from_bytes(self.bytes.as_ref().as_ref().to_vec(), pw) } else { Document::open_with_password(&self.name, pw) }.map_err(|e| Fail::from(e).file(&self.name))
             })
@@ -86,15 +89,57 @@ impl Input {
             .map_err(Clone::clone)
     }
 
+    /// A document handle suitable for `mode`: when the input cache is active (`batch`/`mcp`) and
+    /// OCR is enabled, returns a fresh `Document` sharing the parsed PDF engine so in-memory OCR
+    /// overlays never leak across cached jobs with different OCR settings.
+    pub fn doc_for_ocr(&self, mode: crate::cmd::ocr::OcrMode) -> Result<DocRef<'_>, Fail> {
+        let base = self.doc()?;
+        if mode == crate::cmd::ocr::OcrMode::Off || !cached() {
+            return Ok(DocRef::Borrowed(base));
+        }
+        if let Some(pdf) = base.engine_pdf() {
+            return Ok(DocRef::Owned(Document::from_engine(pdf).map_err(|e| Fail::from(e).file(&self.name))?));
+        }
+        let pw = self.password.as_deref().map(String::as_str);
+        let fresh = if self.name == "-" { Document::from_bytes(self.bytes.as_ref().as_ref().to_vec(), pw) } else { Document::open_with_password(&self.name, pw) }.map_err(|e| Fail::from(e).file(&self.name))?;
+        Ok(DocRef::Owned(fresh))
+    }
+
     /// The structure inspector (fonts, annotations, forms...).
     pub fn inspector(&self) -> Result<&Inspector, Fail> {
-        self.inspector.get_or_init(|| Inspector::open(self.bytes.clone(), self.password.as_deref().map(String::as_str)).map_err(|e| Fail::from(e).file(&self.name))).as_ref().map_err(Clone::clone)
+        self.inspector
+            .get_or_init(|| {
+                if let Some(Ok(doc)) = self.doc.get()
+                    && let Some(pdf) = doc.engine_pdf()
+                {
+                    return Ok(Inspector::from_engine(pdf));
+                }
+                Inspector::open(self.bytes.clone(), self.password.as_deref().map(String::as_str)).map_err(|e| Fail::from(e).file(&self.name))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     pub fn page_count(&self) -> Result<usize, Fail> {
         match self.doc() {
             Ok(d) => Ok(d.page_count()),
             Err(_) => self.inspector().map(|i| i.page_count()),
+        }
+    }
+}
+
+/// A borrowed cached `Document` or an isolated owned handle sharing the parsed engine.
+pub enum DocRef<'a> {
+    Borrowed(&'a Document),
+    Owned(Document),
+}
+
+impl std::ops::Deref for DocRef<'_> {
+    type Target = Document;
+    fn deref(&self) -> &Document {
+        match self {
+            DocRef::Borrowed(d) => d,
+            DocRef::Owned(d) => d,
         }
     }
 }

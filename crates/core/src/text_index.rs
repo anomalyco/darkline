@@ -129,11 +129,11 @@ fn bits(n: usize) -> Box<[AtomicU64]> {
 }
 
 fn get(b: &[AtomicU64], i: usize) -> bool {
-    b[i / 64].load(Ordering::Relaxed) & (1 << (i % 64)) != 0
+    b[i / 64].load(Ordering::Acquire) & (1 << (i % 64)) != 0
 }
 
 fn set(b: &[AtomicU64], i: usize) {
-    b[i / 64].fetch_or(1 << (i % 64), Ordering::Relaxed);
+    b[i / 64].fetch_or(1 << (i % 64), Ordering::Release);
 }
 
 pub(crate) struct TextIndex {
@@ -377,14 +377,16 @@ impl TextIndex {
                             if fresh {
                                 extracted.fetch_add(1, Ordering::Relaxed);
                             }
-                            let limit = req.max_matches.saturating_sub(delivered.load(Ordering::Relaxed));
+                            let limit = if req.max_matches == usize::MAX { usize::MAX } else { req.max_matches.saturating_sub(delivered.load(Ordering::Relaxed)) };
                             let mut m = Vec::new();
                             let count = q.find_in(&pt, &mut scratch, &mut m, limit);
-                            set(&memo.searched, p as usize);
                             if count > 0 {
+                                // Publish `hit` before `searched` (Release/Acquire) so a concurrent
+                                // narrowing search never observes `searched && !hit` for a matching page.
                                 set(&memo.hit, p as usize);
                                 out.push((p, count, m));
                             }
+                            set(&memo.searched, p as usize);
                         }
                         if tx.send((k, out)).is_err() {
                             break;
@@ -417,8 +419,10 @@ impl TextIndex {
                 }
                 while let Some(out) = pending.remove(&want) {
                     for (p, count, mut m) in out {
-                        let room = req.max_matches.saturating_sub(delivered.load(Ordering::Relaxed));
-                        m.truncate(room);
+                        if req.max_matches != usize::MAX {
+                            let room = req.max_matches.saturating_sub(delivered.load(Ordering::Relaxed));
+                            m.truncate(room);
+                        }
                         delivered.fetch_add(m.len(), Ordering::Relaxed);
                         progress.hits += count;
                         progress.pages_with_hits += 1;

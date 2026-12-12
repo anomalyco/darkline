@@ -1,7 +1,7 @@
 //! Export: a PDF as Markdown, plain text, Word or Excel (`reader-export`), with a report.
 
 use crate::Global;
-use crate::input::{Common, Input};
+use crate::input::Common;
 use crate::out::{Fail, emit, line, print_json, schema};
 use crate::write::{check_not_input, write_file};
 use clap::{Args, ValueEnum};
@@ -202,11 +202,11 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
     let mut first = true;
     a.common.each(g.json, |input| {
         let pages = a.common.pages(input)?;
-        let doc = input.doc()?;
-        crate::cmd::ocr::prepare(doc, &pages, a.ocr, &a.ocr_opts)?;
+        let doc = input.doc_for_ocr(a.ocr)?;
+        crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
         let out_path = a.output.as_ref().map(|o| if many { Path::new(o).join(format!("{}.{ext}", stem(&input.name))).to_string_lossy().into_owned() } else { o.clone() }).filter(|o| o != "-");
         if a.to == To::Json {
-            return flow(doc, &pages, out_path.as_deref());
+            return flow(&doc, &pages, out_path.as_deref());
         }
         // Images: beside the output file, or where --images-dir says.
         let want_images = a.to == To::Md && a.images.unwrap_or(if out_path.is_some() { ImagesMode::Dir } else { ImagesMode::None }) == ImagesMode::Dir;
@@ -233,7 +233,7 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
         let insp = if want_images { Some(input.inspector()?) } else { None };
         let files = insp.map(|i| reader_export::files::ImageFiles::new(i, &dir, &href));
         let mut bytes: Vec<u8> = Vec::new();
-        let report = reader_export::export(doc, &pages, &opts, files.as_ref().map(|f| f as &dyn reader_export::ImageWriter), &CancelToken::new(), &mut bytes).map_err(Fail::from)?;
+        let report = reader_export::export(&doc, &pages, &opts, files.as_ref().map(|f| f as &dyn reader_export::ImageWriter), &CancelToken::new(), &mut bytes).map_err(Fail::from)?;
         let mut warnings = files.map(|f| f.errors()).unwrap_or_default();
         if a.to == To::Xlsx && report.tables.is_empty() {
             warnings.push("no tables found: the sheet holds the paragraphs, one a row".into());
@@ -280,8 +280,7 @@ fn flow(doc: &reader_core::Document, pages: &[usize], out: Option<&str>) -> Resu
 }
 
 /// `text --format markdown`: the export pipeline, with page markers, no images.
-pub fn markdown_pages(input: &Input, pages: &[usize], threads: usize) -> Result<(), Fail> {
-    let doc = input.doc()?;
+pub fn markdown_pages(doc: &reader_core::Document, pages: &[usize], threads: usize) -> Result<(), Fail> {
     let opts = Options { page_markers: true, threads, ..Options::default() };
     let mut bytes = Vec::new();
     reader_export::export(doc, pages, &opts, None, &CancelToken::new(), &mut bytes).map_err(Fail::from)?;

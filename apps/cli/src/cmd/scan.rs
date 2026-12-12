@@ -753,6 +753,8 @@ fn text_layer(s: &Session, doc: &mut EditDoc, at: usize, n: usize, sink: &mut dy
     let pages: Vec<usize> = (at..at + n).collect();
     let params = reader_core::OcrParams { force: true, dpi: 300.0 };
     let results = crate::out::par_map(&pages, 2, |&p| read.recognize(p, &engine, params, &reader_core::CancelToken::new()));
+    let mut ops = Vec::with_capacity(pages.len());
+    let mut events = Vec::with_capacity(pages.len());
     for (&p, r) in pages.iter().zip(results) {
         let ocr = match r {
             Ok(o) => o,
@@ -765,10 +767,14 @@ fn text_layer(s: &Session, doc: &mut EditDoc, at: usize, n: usize, sink: &mut dy
             }
         };
         let words = LayerWord::from_ocr(&ocr);
-        doc.apply(Op::AddTextLayer { page: p, words }).map_err(Fail::from)?;
+        ops.push(Op::AddTextLayer { page: p, words });
         let mut e = ScanEvent::new("text", &s.id);
         e.page = Some(p as u32 + 1);
         e.text = Some(ocr.lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n"));
+        events.push(e);
+    }
+    doc.apply_batch(ops).map_err(Fail::from)?;
+    for e in events {
         sink(e)?;
     }
     Ok(())

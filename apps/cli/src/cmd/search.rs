@@ -112,9 +112,9 @@ pub fn run(a: &SearchArgs, g: &Global) -> Result<(), Fail> {
         return Err(Fail::usage("the query is empty"));
     }
     let input = Input::open(&a.file, a.password.get()?)?;
-    let doc = input.doc()?;
+    let doc = input.doc_for_ocr(a.ocr)?;
     let pages = crate::input::parse_pages(&a.pages, doc.page_count(), false)?;
-    crate::cmd::ocr::prepare(doc, &pages, a.ocr, &a.ocr_opts)?;
+    crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
     let opts = SearchOptions { case_sensitive: a.case_sensitive, whole_word: a.whole_word, ignore_diacritics: a.ignore_diacritics, regex: a.regex };
     let query = reader_core::Query::new(&a.query, opts).map_err(|e| Fail::from(e).hint("regexes use Rust syntax (https://docs.rs/regex)"))?;
     // The core's search: its text index when the document stays open (batch, mcp), page by
@@ -122,16 +122,19 @@ pub fn run(a: &SearchArgs, g: &Global) -> Result<(), Fail> {
     let mut req = reader_core::FindRequest::new(query);
     req.pages = Some(pages.clone());
     req.threads = g.threads;
-    req.build_index = crate::input::cached();
-    if a.max_hits > 0 {
-        req.max_matches = a.max_hits;
-    }
+    req.build_index = crate::input::cached() && a.ocr == crate::cmd::ocr::OcrMode::Off;
+    req.max_matches = if a.max_hits > 0 { a.max_hits } else { usize::MAX };
     let mut found = Vec::new();
+    let mut collected = 0usize;
     doc.find(&req, &reader_core::CancelToken::new(), |ev| {
         if let reader_core::FindEvent::Page(pm) = ev
             && !pm.matches.is_empty()
         {
+            collected += pm.matches.len();
             found.push(pm);
+            if a.max_hits > 0 && collected >= a.max_hits {
+                return false;
+            }
         }
         true
     })
@@ -229,40 +232,95 @@ pub struct GrepLine {
     count: Option<usize>,
 }
 
-fn grep_file(a: &GrepArgs, re: &Regex, name: &str, threads: usize) -> Result<Vec<GrepLine>, Fail> {
+enum GrepFileResult {
+    Count(usize),
+    Lines(Vec<GrepLine>),
+}
+
+fn grep_file(a: &GrepArgs, re: &Regex, name: &str, threads: usize, json: bool) -> Result<GrepFileResult, Fail> {
     let input = Input::open(name, a.password.get()?)?;
     let doc = input.doc()?;
     let pages = crate::input::parse_pages(&a.pages, doc.page_count(), false)?;
-    let per = par_map(&pages, threads, |&p| -> Result<Vec<GrepLine>, Fail> {
-        let tp = doc.text_page(p)?;
-        let mut out = Vec::new();
-        for (li, l) in tp.lines.iter().enumerate() {
-            let chars: Vec<char> = tp.chars[l.chars.clone()].iter().map(|c| c.c).collect();
-            let text: String = chars.iter().collect();
-            let mut spans = Vec::new();
-            for m in re.find_iter(&text) {
-                if m.is_empty() {
-                    continue;
+    let count_only = a.count || a.files_with_matches;
+    let stop_at = if a.files_with_matches && !json { 1 } else { a.max_count };
+    let chunk_size = if stop_at == 1 {
+        threads.max(1)
+    } else if stop_at > 0 {
+        (threads.max(1) * 4).min(pages.len().max(1))
+    } else {
+        pages.len().max(1)
+    };
+    if count_only {
+        let mut total = 0usize;
+        for chunk in pages.chunks(chunk_size) {
+            let early = std::sync::atomic::AtomicBool::new(false);
+            let per = par_map(chunk, threads, |&p| -> Result<usize, Fail> {
+                if stop_at == 1 && early.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(0);
                 }
-                let (cs, ce) = (text[..m.start()].chars().count(), text[..m.end()].chars().count());
-                let range = l.chars.start + cs..l.chars.start + ce;
-                spans.push(Span { start: cs, end: ce, text: m.as_str().to_string(), rects: tp.range_rects(range).iter().map(rect).collect() });
-            }
-            if !spans.is_empty() {
-                out.push(GrepLine { schema: schema("grep"), file: name.to_string(), page: Some(p + 1), line: Some(li + 1), text: Some(text), matches: spans, count: None });
+                let tp = doc.text_page(p)?;
+                let mut count = 0usize;
+                let mut text = String::new();
+                for l in &tp.lines {
+                    text.clear();
+                    for c in &tp.chars[l.chars.clone()] {
+                        text.push(c.c);
+                    }
+                    if re.find_iter(&text).any(|m| !m.is_empty()) {
+                        count += 1;
+                        if stop_at > 0 && count >= stop_at {
+                            if stop_at == 1 {
+                                early.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            break;
+                        }
+                    }
+                }
+                Ok(count)
+            });
+            for c in per {
+                total += c?;
+                if stop_at > 0 && total >= stop_at {
+                    return Ok(GrepFileResult::Count(stop_at));
+                }
             }
         }
-        Ok(out)
-    });
+        return Ok(GrepFileResult::Count(total));
+    }
     let mut all = Vec::new();
-    for v in per {
-        all.extend(v?);
-        if a.max_count > 0 && all.len() >= a.max_count {
-            all.truncate(a.max_count);
-            break;
+    for chunk in pages.chunks(chunk_size) {
+        let per = par_map(chunk, threads, |&p| -> Result<Vec<GrepLine>, Fail> {
+            let tp = doc.text_page(p)?;
+            let mut out = Vec::new();
+            for (li, l) in tp.lines.iter().enumerate() {
+                let text: String = tp.chars[l.chars.clone()].iter().map(|c| c.c).collect();
+                let mut spans = Vec::new();
+                for m in re.find_iter(&text) {
+                    if m.is_empty() {
+                        continue;
+                    }
+                    let (cs, ce) = (text[..m.start()].chars().count(), text[..m.end()].chars().count());
+                    let range = l.chars.start + cs..l.chars.start + ce;
+                    spans.push(Span { start: cs, end: ce, text: m.as_str().to_string(), rects: tp.range_rects(range).iter().map(rect).collect() });
+                }
+                if !spans.is_empty() {
+                    out.push(GrepLine { schema: schema("grep"), file: name.to_string(), page: Some(p + 1), line: Some(li + 1), text: Some(text), matches: spans, count: None });
+                    if stop_at > 0 && out.len() >= stop_at {
+                        break;
+                    }
+                }
+            }
+            Ok(out)
+        });
+        for v in per {
+            all.extend(v?);
+            if stop_at > 0 && all.len() >= stop_at {
+                all.truncate(stop_at);
+                return Ok(GrepFileResult::Lines(all));
+            }
         }
     }
-    Ok(all)
+    Ok(GrepFileResult::Lines(all))
 }
 
 pub fn grep(a: &GrepArgs, g: &Global) -> Result<(), Fail> {
@@ -275,38 +333,42 @@ pub fn grep(a: &GrepArgs, g: &Global) -> Result<(), Fail> {
     let mut any = false;
     let mut fails = crate::out::Failures::default();
     let mut err = None;
-    par_stream(&files, outer, |f| grep_file(a, &re, f, inner), |i, r| {
+    par_stream(&files, outer, |f| grep_file(a, &re, f, inner, g.json), |i, r| {
         let name = &files[i];
         let res = (|| -> Result<(), Fail> {
-            let lines = r?;
-            any |= !lines.is_empty();
-            if a.files_with_matches {
-                if !lines.is_empty() {
+            match r? {
+                GrepFileResult::Count(n) => {
+                    any |= n > 0;
+                    if a.files_with_matches {
+                        if n > 0 {
+                            if g.json {
+                                print_json(&GrepLine { schema: schema("grep"), file: name.clone(), page: None, line: None, text: None, matches: vec![], count: Some(n) })?;
+                            } else {
+                                line(name)?;
+                            }
+                        }
+                        return Ok(());
+                    }
                     if g.json {
-                        print_json(&GrepLine { schema: schema("grep"), file: name.clone(), page: None, line: None, text: None, matches: vec![], count: Some(lines.len()) })?;
+                        print_json(&GrepLine { schema: schema("grep"), file: name.clone(), page: None, line: None, text: None, matches: vec![], count: Some(n) })
+                    } else if many {
+                        line(format!("{name}:{n}"))
                     } else {
-                        line(name)?;
+                        line(n.to_string())
                     }
                 }
-                return Ok(());
-            }
-            if a.count {
-                return if g.json {
-                    print_json(&GrepLine { schema: schema("grep"), file: name.clone(), page: None, line: None, text: None, matches: vec![], count: Some(lines.len()) })
-                } else if many {
-                    line(format!("{name}:{}", lines.len()))
-                } else {
-                    line(lines.len().to_string())
-                };
-            }
-            for l in lines {
-                if g.json {
-                    print_json(&l)?;
-                } else {
-                    line(format!("{}:{}:{}:{}", l.file, l.page.unwrap_or(0), l.line.unwrap_or(0), l.text.unwrap_or_default()))?;
+                GrepFileResult::Lines(lines) => {
+                    any |= !lines.is_empty();
+                    for l in lines {
+                        if g.json {
+                            print_json(&l)?;
+                        } else {
+                            line(format!("{}:{}:{}:{}", l.file, l.page.unwrap_or(0), l.line.unwrap_or(0), l.text.unwrap_or_default()))?;
+                        }
+                    }
+                    Ok(())
                 }
             }
-            Ok(())
         })();
         match res {
             Ok(()) => true,

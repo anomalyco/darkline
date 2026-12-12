@@ -107,6 +107,14 @@ pub fn writes(c: &clap::Command) -> bool {
     meta(c.get_name()).is_some_and(|m| m.writes) || c.get_arguments().any(|a| WRITING_ARGS.contains(&a.get_id().as_str()))
 }
 
+/// The full versioned schema name for a short name (`diff` -> `reader.diff/2`, others `/1`).
+pub fn schema_id(short: &str) -> String {
+    match short {
+        "diff" => "reader.diff/2".into(),
+        _ => schema_name(short),
+    }
+}
+
 /// The JSON Schema of an output, by short name (`info`) or full name (`reader.info/1`).
 pub fn schema_of(name: &str) -> Option<Schema> {
     let short = name.strip_prefix("reader.").unwrap_or(name);
@@ -285,7 +293,7 @@ pub fn commands_doc() -> CommandsDoc {
                 streams: me.is_some_and(|m| m.streams),
                 experimental: me.is_some_and(|m| m.experimental),
                 aliases: c.get_visible_aliases().map(String::from).collect(),
-                outputs: me.map(|m| m.outputs.iter().map(|o| schema_name(o)).collect()).unwrap_or_default(),
+                outputs: me.map(|m| m.outputs.iter().map(|o| schema_id(o)).collect()).unwrap_or_default(),
                 args: c.get_arguments().filter(|a| !matches!(a.get_id().as_str(), "help" | "version") && !a.is_hide_set()).map(arg_doc).collect(),
             }
         })
@@ -341,7 +349,7 @@ pub fn schema(a: &SchemaArgs, _g: &Global) -> Result<(), Fail> {
         let mut m = serde_json::Map::new();
         for s in SCHEMAS {
             if let Some(sc) = schema_of(s) {
-                m.insert(schema_name(s), serde_json::to_value(sc).unwrap_or_default());
+                m.insert(schema_id(s), serde_json::to_value(sc).unwrap_or_default());
             }
         }
         return print_json(&m);
@@ -356,7 +364,7 @@ pub fn schema(a: &SchemaArgs, _g: &Global) -> Result<(), Fail> {
         }
         let mut m = serde_json::Map::new();
         for o in me.outputs {
-            m.insert(schema_name(o), serde_json::to_value(schema_of(o).expect("registered")).unwrap_or_default());
+            m.insert(schema_id(o), serde_json::to_value(schema_of(o).expect("registered")).unwrap_or_default());
         }
         return print_json(&m);
     }
