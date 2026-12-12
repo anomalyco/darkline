@@ -28,16 +28,30 @@ env:
 jobs:
   guardrails:
     name: Guardrails & site build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Install only the pinned host channel (not the 5 mobile/desktop cross targets in
+      # rust-toolchain.toml) and pin RUSTUP_TOOLCHAIN so cargo never auto-downloads them.
+      - name: Read pinned Rust toolchain channel
+        id: rust-channel
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: stable
-      - run: rustup toolchain install
+          toolchain: ${{ steps.rust-channel.outputs.channel }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "ci-guardrails-v1"
+          cache-targets: false
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.event_name == 'pull_request' }}
       - name: Run repository guardrails
         run: bash scripts/guardrails.sh
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -56,22 +70,34 @@ jobs:
           done
 
   check-linux:
-    name: Clippy & test (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    name: Clippy (Linux)
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - name: Install Linux build dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev
+      # Install only the pinned host channel + clippy (skipping the 5 cross targets in
+      # rust-toolchain.toml) so PR checks stay in seconds on warm cache.
+      - name: Read pinned Rust toolchain channel
+        id: rust-channel
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: stable
-      - run: rustup toolchain install
+          toolchain: ${{ steps.rust-channel.outputs.channel }}
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "ci-clippy-v1"
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.event_name == 'pull_request' }}
+      # PR gate runs full workspace lint + typecheck without linking or heavy tests;
+      # the full workspace release test suite lives in .github/workflows/test.yml.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --workspace
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings

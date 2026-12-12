@@ -35,6 +35,7 @@ on:
       - "models/**"
       - ".github/workflows/ci.yml"
       - ".github/workflows/deploy.yml"
+      - ".github/workflows/test.yml"
       - ".github/workflows/release-ios.yml"
       - ".github/workflows/release-android.yml"
       - ".github/workflows/release-models.yml"
