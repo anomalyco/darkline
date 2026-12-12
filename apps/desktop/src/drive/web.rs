@@ -20,11 +20,10 @@ use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-/// Where drive.js keeps the token once the person signed in, its end and the Drive user it's for
-/// (localStorage): read here without loading drive.js, for whether Drive is connected.
+/// Where drive.js notes, once the person signed in, that Drive is connected and the Drive user's
+/// ID (localStorage; never the token, which stays in drive.js's memory): read here without loading
+/// drive.js, for whether Drive is connected.
 const KEPT: &str = "reader-drive-auth";
-/// drive.js's: a token this close to its end counts as gone.
-const MARGIN_MS: f64 = 60_000.0;
 
 /// How long "Saved to Google Drive" stays.
 const SHOWN: Duration = Duration::from_secs(4);
@@ -36,10 +35,9 @@ struct Drive {
     launched: bool,
     /// drive.js asked for (a launch, Save as (Drive)…).
     loading: bool,
-    /// A token is kept (`KEPT`): Save as (Drive)… is offered on any document, and Disconnect.
+    /// Drive is connected (`KEPT`): Save as (Drive)… is offered on any document, and Disconnect.
+    /// It says nothing of a token: a new page has none until the person signs in.
     connected: bool,
-    /// Open with's files wait for drive.js to say whether the kept token serves, no dialog yet.
-    quiet: bool,
     /// drive.js, once imported.
     module: Option<JsValue>,
     /// The Drive user Google's sign-in is offered for (the launch's `userId`).
@@ -205,21 +203,14 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 fn start(s: &mut App) -> bool {
     let search = Reflect::get(&js_sys::global(), &JsValue::from_str("location")).and_then(|l| Reflect::get(&l, &JsValue::from_str("search"))).ok().and_then(|v| v.as_string()).unwrap_or_default();
-    let kept = kept();
-    with(|d| d.connected = kept.is_some());
+    let connected = kept();
+    with(|d| d.connected = connected);
     let Some(launch) = super::launch(&search) else { return false };
     match launch {
-        Launch::Open { files, exported, user } => {
-            // Signed in within the hour, as the same Drive user (another's token isn't theirs):
-            // the files open with no dialog, once drive.js has the token.
-            let now = js_sys::Date::now();
-            let quiet = kept.is_some_and(|k| k.token.is_some() && k.until - MARGIN_MS > now && !matches!((&user, &k.hint), (Some(u), Some(h)) if u != h));
-            with(|d| {
-                d.user = user;
-                d.quiet = quiet;
-                d.push_ask(Ask::Open { files, exported });
-            });
-        }
+        Launch::Open { files, exported, user } => with(|d| {
+            d.user = user;
+            d.push_ask(Ask::Open { files, exported });
+        }),
         Launch::Create { folder, keys, user } => {
             // New: a blank PDF at once, New blank's; signing in waits for its first save.
             crate::start::new_blank(s);
@@ -262,24 +253,34 @@ fn load() {
     });
 }
 
-#[derive(serde::Deserialize)]
-struct Kept {
-    token: Option<String>,
-    #[serde(default)]
-    until: f64,
-    hint: Option<String>,
-}
-
 fn storage() -> Option<JsValue> {
     Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage")).ok().filter(|s| s.is_object())
 }
 
-/// What drive.js kept, if anything (storage the browser blocks: nothing).
-fn kept() -> Option<Kept> {
+fn storage_call(name: &str, args: &[JsValue]) -> Option<JsValue> {
     let storage = storage()?;
-    let get: Function = Reflect::get(&storage, &JsValue::from_str("getItem")).ok()?.dyn_into().ok()?;
-    let text = get.call1(&storage, &JsValue::from_str(KEPT)).ok()?.as_string()?;
-    serde_json::from_str(&text).ok()
+    let f: Function = Reflect::get(&storage, &JsValue::from_str(name)).ok()?.dyn_into().ok()?;
+    f.apply(&storage, &args.iter().collect::<Array>()).ok()
+}
+
+/// Whether drive.js noted Drive as connected (storage the browser blocks: no). What an earlier
+/// build kept there, the token among it, is rewritten to the note and the hint alone at once:
+/// a token never stays in the browser's storage.
+fn kept() -> bool {
+    let Some(text) = storage_call("getItem", &[JsValue::from_str(KEPT)]).and_then(|v| v.as_string()) else { return false };
+    let Ok(serde_json::Value::Object(kept)) = serde_json::from_str::<serde_json::Value>(&text) else {
+        storage_call("removeItem", &[JsValue::from_str(KEPT)]);
+        return false;
+    };
+    let hint = kept.get("hint").and_then(|h| h.as_str()).filter(|h| !h.is_empty());
+    if kept.keys().any(|k| k != "connected" && k != "hint") {
+        let note = match hint {
+            Some(h) => serde_json::json!({ "connected": true, "hint": h }),
+            None => serde_json::json!({ "connected": true }),
+        };
+        storage_call("setItem", &[JsValue::from_str(KEPT), JsValue::from_str(&note.to_string())]);
+    }
+    true
 }
 
 /// Mark every tab at `path` as unsaved again, opening an editor first if a redacted/reopened
@@ -306,18 +307,6 @@ fn settle(s: &mut App, done: Done) {
             if with(|d| d.launched && d.asks.is_empty()) {
                 now("forget");
             }
-            // The kept token serves Open with's files (or queued saves): they go now; else the dialog asks.
-            if with(|d| std::mem::take(&mut d.quiet)) && signed_in() {
-                let asks = with(|d| std::mem::take(&mut d.asks));
-                for ask in asks {
-                    run(ask);
-                }
-            } else if signed_in() && with(|d| d.asks.iter().all(|a| matches!(a, Ask::Save { .. })) && !d.asks.is_empty()) {
-                let asks = with(|d| std::mem::take(&mut d.asks));
-                for ask in asks {
-                    run(ask);
-                }
-            }
             let user = with(|d| d.user.clone());
             if let Ok(ready) = call("prepare", &[opt(&user)]) {
                 spawn_local(async move {
@@ -331,7 +320,6 @@ fn settle(s: &mut App, done: Done) {
             let mut failed_saves: Vec<PathBuf> = Vec::new();
             let asks = with(|d| {
                 d.loading = false;
-                d.quiet = false;
                 std::mem::take(&mut d.asks)
             });
             for ask in asks {
@@ -716,14 +704,10 @@ pub fn connected() -> bool {
     with(|d| d.connected)
 }
 
-/// Disconnect Google Drive: the kept token gone from the browser and from drive.js's memory,
+/// Disconnect Google Drive: the note gone from the browser and the token from drive.js's memory,
 /// with no Google request (nothing loads for it); the next save to Drive signs in again.
 pub fn disconnect(_: &mut App) {
-    if let Some(storage) = storage()
-        && let Some(remove) = Reflect::get(&storage, &JsValue::from_str("removeItem")).ok().and_then(|f| f.dyn_into::<Function>().ok())
-    {
-        let _ = remove.call1(&storage, &JsValue::from_str(KEPT));
-    }
+    storage_call("removeItem", &[JsValue::from_str(KEPT)]);
     now("disconnect");
     with(|d| {
         d.connected = false;
@@ -892,7 +876,7 @@ fn tick(tx: &mut Tx) -> bool {
 
 /// Before Google's sign-in window: what it's for, Sign in with Google and Cancel.
 pub fn dialog(_: &App, k: &Kit, layer: &mut Vec<El>) {
-    let asked = with(|d| match (d.asks.front(), d.signing || d.quiet) {
+    let asked = with(|d| match (d.asks.front(), d.signing) {
         (Some(Ask::Open { .. }), false) => Some((t::drive_open_title().to_string(), t::drive_open_about(NAME))),
         (Some(Ask::Save { path, .. }), false) => Some((t::drive_save_title(shown_name(path)), t::drive_save_about().to_string())),
         _ => None,

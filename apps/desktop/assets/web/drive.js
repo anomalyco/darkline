@@ -6,10 +6,12 @@
 // The scopes are Drive's per-file ones: drive.file reaches only the files the person opens or
 // creates with the app, and drive.install lists the app in Drive's Open with and New menus.
 //
-// Once the person signs in, the token, its end (an hour on) and the Drive user it's for are kept
-// in the browser's local storage (KEPT), so another launch from Drive, or a save to Drive on a
-// later visit, needn't ask again; the app reads that the key is there without loading this module
-// (src/drive), and Disconnect Google Drive removes it. Another Drive user's launch never uses it.
+// The access token stays in this module's memory only, for its hour: never in the browser's
+// storage or on disk, and gone with the tab. Once the person signs in, the browser's local storage
+// keeps only that Drive is connected and the Drive user's ID (KEPT, no secret): a later visit
+// offers Save as (Drive)… (the app reads the key without loading this module, src/drive), and a new
+// sign-in names the user to Google so it can skip the account chooser. Disconnect Google Drive
+// removes it.
 
 const SCOPE_FILE = "https://www.googleapis.com/auth/drive.file";
 const SCOPES = `${SCOPE_FILE} https://www.googleapis.com/auth/drive.install`;
@@ -34,21 +36,23 @@ let until = 0;
 let waiting = null;
 // The Drive user signed in as (Drive's userId), when a launch named one.
 let user = null;
+// A launch for another Drive user than the one kept: Google's account chooser, not `prompt: ""`.
+let switched = false;
 
+/** That Drive is connected, and its user: never the token. */
 function keep() {
   try {
-    localStorage.setItem(KEPT, JSON.stringify({ token, until, hint: user }));
+    localStorage.setItem(KEPT, JSON.stringify(user ? { connected: true, hint: user } : { connected: true }));
   } catch {}
 }
 
+// An earlier build kept the token here too: the hint alone stays, the token is wiped unused (the
+// app wipes it as well at start, src/drive, without loading this module).
 try {
   const kept = JSON.parse(localStorage.getItem(KEPT) ?? "null");
   if (kept && typeof kept === "object") {
     if (typeof kept.hint === "string" && kept.hint) user = kept.hint;
-    if (typeof kept.token === "string" && Number.isFinite(kept.until)) {
-      token = kept.token;
-      until = kept.until;
-    }
+    if ("token" in kept || "until" in kept) keep();
   }
 } catch {}
 
@@ -72,11 +76,13 @@ export function clientId() {
 }
 
 /** Google's sign-in script, loaded once, and its token client, offered for `hint` (Drive's user,
- *  else the one kept). A token kept for another user isn't this one's. */
+ *  else the one kept). Another user than the one kept: the account chooser, and no token of the
+ *  other's. */
 export function prepare(hint) {
   if (hint && user && hint !== user) {
     token = null;
     until = 0;
+    switched = true;
   }
   if (hint) user = hint;
   hinted ||= Boolean(user);
@@ -107,6 +113,7 @@ export function prepare(hint) {
         }
         token = response.access_token;
         until = Date.now() + Number(response.expires_in) * 1000;
+        switched = false;
         keep();
         w?.resolve();
       },
@@ -129,8 +136,9 @@ export function signIn() {
   const ask = () =>
     new Promise((resolve, reject) => {
       waiting?.reject(failure("cancelled", "another sign-in started"));
-      waiting = { resolve, reject, quiet: hinted };
-      client.requestAccessToken(hinted ? { prompt: "" } : {});
+      const quiet = hinted && !switched;
+      waiting = { resolve, reject, quiet };
+      client.requestAccessToken(switched ? { prompt: "select_account" } : quiet ? { prompt: "" } : {});
     });
   return client ? ask() : prepare().then(ask);
 }
@@ -154,10 +162,9 @@ async function drive(url, init, keys) {
   const response = await fetch(url, { ...init, headers, cache: "no-store" });
   if (response.ok) return response;
   if (response.status === 401) {
-    // Refused (revoked, or ended early): gone from storage too, the user kept for the next sign-in.
+    // Refused (revoked, or ended early): the next request signs in again.
     token = null;
     until = 0;
-    keep();
   }
   let message = `${response.status} ${response.statusText}`.trim();
   try {
@@ -206,6 +213,7 @@ export function disconnect() {
   until = 0;
   user = null;
   hinted = false;
+  switched = false;
   try {
     localStorage.removeItem(KEPT);
   } catch {}
