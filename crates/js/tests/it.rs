@@ -1582,3 +1582,34 @@ fn named_parameter_objects_work_across_the_api() {
     apply(&mut doc, helpers);
     assert_eq!(text_value(&doc, "other"), "true|Send|2|2026-12-09|555-1234|example.org|A65|G|true");
 }
+
+#[test]
+fn h05_rejected_choice_validation_aborts_fill() {
+    let bytes = pdf(&[
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>
+stream
+
+endstream".to_string(),
+        r#"<< /FT /Tx /T (note) /V (initial) /Type /Annot /Subtype /Widget /Rect [20 700 120 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.to_string(),
+        format!(
+            "<< /FT /Ch /Ff 131072 /T (choice) /Opt [(A) (B)] /V (A) /Type /Annot /Subtype /Widget /Rect [20 660 120 680] /P 3 0 R /DA (/Helv 10 Tf 0 g) /AA << /V {} >> >>",
+            action("if (event.value === 'B') { event.rc = false; }")
+        ),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+    ]);
+    let mut doc = open(bytes);
+    let err = reader_js::fill(
+        &mut doc,
+        &[("note".to_string(), Value::Text("updated".to_string())), ("choice".to_string(), Value::Choice(vec!["B".to_string()]))],
+        &reader_js::FillOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "validation_failed");
+    assert_eq!(err.field.as_deref(), Some("choice"));
+    assert_eq!(text_value(&doc, "note"), "initial", "aborted fill must leave earlier fields untouched");
+    let choice = forms::fields(&doc).into_iter().find(|f| f.name == "choice").unwrap();
+    assert_eq!(choice.value, Value::Choice(vec!["A".to_string()]), "rejected choice value must stay unchanged");
+}

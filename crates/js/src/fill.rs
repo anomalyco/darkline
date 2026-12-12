@@ -159,9 +159,9 @@ pub fn fill(doc: &mut EditDoc, values: &[(String, Value)], options: &FillOptions
                 let indexes: Option<Vec<usize>> = chosen.iter().map(|c| f.options.iter().position(|(export, _)| export == c)).collect();
                 match indexes {
                     Some(indexes) => {
-                        let out = session.select_choice(doc, name, &indexes, &mut host, &answers);
+                        let (out, accepted) = session.select_choice_checked(doc, name, &indexes, &mut host, &answers);
                         effects.extend(out.effects.clone());
-                        if has_field_error(&out.effects) {
+                        if !accepted || has_field_error(&out.effects) {
                             return Err(validation_error(&out.effects, &out.diagnostics, name));
                         }
                         merge(&mut changes, out.op);

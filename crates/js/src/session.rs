@@ -668,12 +668,30 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
+        self.select_choice_checked(doc, field, indices, host, answers).0
+    }
+
+    /// Choose items in a combo or list box, returning both the script outcome and whether the
+    /// selection was accepted (`false` when read-only or rejected by `Validate` setting
+    /// `event.rc = false`).
+    pub fn select_choice_checked(
+        &mut self,
+        doc: &EditDoc,
+        field: &str,
+        indices: &[usize],
+        host: &mut dyn ActionHost,
+        answers: &PromptAnswers,
+    ) -> (JsOutcome, bool) {
         let field = field.to_string();
         let indices = indices.to_vec();
-        self.run(doc, host, answers, true, false, move |rt| {
-            let Some(index) = rt.state.borrow().shadow.find(&field) else { return Ok(()) };
+        let js = self.run(doc, host, answers, true, false, move |rt| {
+            let Some(index) = rt.state.borrow().shadow.find(&field) else {
+                rt.state.borrow_mut().commit = Some((false, String::new(), 0, 0));
+                return Ok(());
+            };
             if rt.state.borrow().readonly {
                 rt.state.borrow_mut().diagnostics.push("NotAllowedError: this document is certified read-only; its fields cannot change.".to_string());
+                rt.state.borrow_mut().commit = Some((false, String::new(), 0, 0));
                 return Ok(());
             }
             let (id, name, options) = {
@@ -683,11 +701,14 @@ impl JsSession {
             };
             let chosen: Vec<String> = indices.iter().filter_map(|&i| options.get(i).map(|(e, _)| e.clone())).collect();
             let text = chosen.join(",");
-            let mut spec = Spec::new("Validate", Target::Field(name)).value(text);
+            let mut spec = Spec::new("Validate", Target::Field(name.clone())).value(text.clone());
             spec.key_down = true;
             if let Some(ran) = dispatch::run(rt.ctx, rt.state, dispatch::field_key(id, Trigger::Validate), &spec)
                 && !ran.rc
             {
+                let message = rejection_message(rt.state);
+                rt.state.borrow_mut().effects.push(ActionEffect::FieldError { field: name, message });
+                rt.state.borrow_mut().commit = Some((false, text, 0, 0));
                 return Ok(());
             }
             rt.state.borrow_mut().shadow.set_value(index, Value::Choice(chosen));
@@ -697,8 +718,12 @@ impl JsSession {
             }
             dispatch::calculate(rt.ctx, rt.state);
             dispatch::format_fields(rt.ctx, rt.state, &[index]);
+            let len = text.chars().count();
+            rt.state.borrow_mut().commit = Some((true, text, len, len));
             Ok(())
-        })
+        });
+        let accepted = self.state.borrow().commit.as_ref().is_some_and(|(ok, _, _, _)| *ok);
+        (js, accepted)
     }
 
     /// A push button's click: `D`, then its action (`/A` wins over `/AA /U`), then a calculation

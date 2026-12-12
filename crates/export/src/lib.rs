@@ -290,7 +290,7 @@ fn count(blocks: &[Block], c: &mut BlockCounts) {
 /// A flow's report: its pages, blocks and tables (the binary formats write the flow).
 #[cfg(any(feature = "docx", feature = "xlsx"))]
 fn flow_report(f: &Flow) -> Report {
-    let mut report = Report { pages: f.pages.iter().map(|p| p + 1).collect(), ..Default::default() };
+    let mut report = Report { pages: f.pages.iter().map(|p| p + 1).collect(), failed_pages: f.failed_pages.clone(), ..Default::default() };
     for b in &f.blocks {
         if let (Block::Table { rows, method, .. }, Some((page, _))) = (&b.block, b.region) {
             report.tables.push(TableInfo { page: page + 1, rows: rows.len(), columns: rows.first().map_or(0, |r| r.len()), method: *method });
@@ -447,6 +447,8 @@ pub struct Flow {
     /// The figures a reading view sets together as galleries ([`figure_runs`]): a run doesn't
     /// cross windows.
     pub runs: Vec<FigureRun>,
+    /// Pages that failed conversion (1-based).
+    pub failed_pages: Vec<usize>,
 }
 
 /// A figure of the document, as `figures` lists them.
@@ -497,12 +499,12 @@ pub fn figures(doc: &Document, pass: &Pass, cancel: &CancelToken) -> Result<Vec<
 /// document's measures from `pass`.
 pub fn flow(doc: &Document, pages: &[usize], pass: &Pass, cancel: &CancelToken) -> Result<Flow> {
     let opts = Options::default();
-    let (drafts, _) = flow_drafts(doc, pages, pass, Tables::Auto, None, opts.threads, cancel)?;
+    let (drafts, failed_pages) = flow_drafts(doc, pages, pass, Tables::Auto, None, opts.threads, cancel)?;
     let built = doc::build(drafts, pass.tagged, &opts, &[&pass.measures, &flow_edges(doc, pages)], false);
     let mut blocks: Vec<FlowBlock> = built.blocks.into_iter().zip(built.sources).map(|(block, s)| FlowBlock { block, source: s.lines, region: s.region }).collect();
     number_notes(&mut blocks);
     let runs = figure_runs(&blocks);
-    Ok(Flow { pages: pages.to_vec(), blocks, left_out: built.left_out, body_size: pass.body_size(), runs })
+    Ok(Flow { pages: pages.to_vec(), blocks, left_out: built.left_out, body_size: pass.body_size(), runs, failed_pages })
 }
 
 /// Footnotes numbered once per document, not per window: page p's k-th note (0-based p, in the

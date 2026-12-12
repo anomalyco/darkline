@@ -1,6 +1,7 @@
 //! reader-export's integration tests, over the library (the CLI's are in apps/cli/tests).
 
 mod columns;
+mod failed_pages;
 mod figures;
 mod footnotes;
 mod furniture;
