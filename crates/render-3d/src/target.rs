@@ -35,7 +35,13 @@ impl RenderTarget {
     /// the device guarantees).
     pub fn new(device: &wgpu::Device, width: u32, height: u32, samples: u32) -> Self {
         let requested = (width.max(1), height.max(1));
-        Self::allocate(device, requested, clamp_samples(device, samples), requested)
+        Self::allocate(device, clamp_size(device, requested), clamp_samples(device, samples), requested)
+    }
+
+    /// Clamped pixel size for a device whose 2D texture limit is `device_max`.
+    pub fn clamped_size(device_max: u32, width: u32, height: u32) -> (u32, u32) {
+        let max = device_max.clamp(1, MAX_DIMENSION);
+        (width.clamp(1, max), height.clamp(1, max))
     }
 
     /// Ask for a new size. Nothing is allocated until the next `render`, so a layout
@@ -194,9 +200,5 @@ pub(crate) fn clamp_samples(device: &wgpu::Device, samples: u32) -> u32 {
 
 /// The pixel size a target may have: at least 1, at most 2048 and the device's limit.
 fn clamp_size(device: &wgpu::Device, size: (u32, u32)) -> (u32, u32) {
-    let max = device
-        .limits()
-        .max_texture_dimension_2d
-        .clamp(1, MAX_DIMENSION);
-    (size.0.clamp(1, max), size.1.clamp(1, max))
+    RenderTarget::clamped_size(device.limits().max_texture_dimension_2d, size.0, size.1)
 }

@@ -532,6 +532,22 @@ fn keystroke(s: &mut App) {
     };
 }
 
+/// Whether a focused text form field has typed text that differs from its committed value.
+#[cfg(any(test, feature = "updates"))]
+pub(super) fn has_uncommitted(s: &App) -> bool {
+    let Some((tab_id, fi, _)) = s.edit.fm.focus else { return false };
+    let Some(tab) = s.tabs.iter().find(|t| t.id == tab_id) else { return false };
+    let Some(f) = tab.edit.fields.get(fi) else { return false };
+    if !matches!(f.kind, Kind::Text { .. }) {
+        return false;
+    }
+    let mut t = s.edit.fm.text.text.clone();
+    if let Some(n) = f.max_len.filter(|n| *n > 0) {
+        t = t.chars().take(n).collect();
+    }
+    f.value != Value::Text(t)
+}
+
 /// Write the text being typed to its field (once it differs), through its scripts when they run.
 /// False when they refused it: the editor stays, as typed, with the reason under it.
 pub fn commit(s: &mut App) -> bool {

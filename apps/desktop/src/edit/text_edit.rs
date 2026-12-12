@@ -444,6 +444,19 @@ pub fn press(s: &mut App, page: usize, pt: [f64; 2], alt: bool) {
     s.edit.te.open = Some(Open { tab: tab_id, page, what: What::Line { run, cov, why }, from, seen: RefCell::default(), generation: Cell::default(), editing: RefCell::default() });
 }
 
+#[cfg(all(test, feature = "fs"))]
+pub(super) fn open_first_para_for_test(s: &mut App, page: usize) -> bool {
+    let Some(ed) = s.tab().and_then(|t| t.edit.editor.as_ref()) else { return false };
+    let lines: Vec<[f64; 4]> = engine::runs(&ed.doc, page).unwrap_or_default().into_iter().map(|r| r.rect).collect();
+    if lines.is_empty() {
+        return false;
+    }
+    let rect = lines.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap();
+    let p = Para { lines, rect, size: 12.0, font: String::new(), why: None };
+    open_para(s, page, p, [rect[0], rect[1]]);
+    s.edit.te.open.is_some()
+}
+
 /// Paragraph `p` of page `page` opened, the caret at the character nearest `pt`.
 fn open_para(s: &mut App, page: usize, p: Para, pt: [f64; 2]) {
     let Some(tab) = s.tab() else { return };
@@ -553,6 +566,20 @@ fn line_step(s: &mut App, dir: i32, extend: bool) -> bool {
     true
 }
 
+/// Discard an open text edit for `tab_id` (e.g. when reloading the document from disk).
+pub(super) fn discard_tab(s: &mut App, tab_id: u64) {
+    if s.edit.te.open.as_ref().is_some_and(|o| o.tab == tab_id) {
+        s.edit.te.open = None;
+        s.edit.te.ask = None;
+    }
+}
+
+/// Whether an open text edit has typed text that differs from its original text.
+#[cfg(any(test, feature = "updates"))]
+pub(super) fn has_uncommitted(s: &App) -> bool {
+    s.edit.te.open.as_ref().is_some_and(|o| s.edit.te.text.text != o.from)
+}
+
 /// Change what's open to what was typed, if it differs: true, unless something's left to answer
 /// (a paragraph that doesn't fit below it asks what to do, and stays open). A line that can't be
 /// set stays open, saying why.
@@ -573,7 +600,21 @@ pub fn commit(s: &mut App) -> bool {
         What::Line { run, .. } => Op::EditText { page, index: run.index, text: t.clone(), font: None },
         What::Para(p) => {
             // Too long for the room below it: what to do is asked (set smaller, overlap, undo).
-            if drawn.as_ref().is_some_and(|(_, d)| d.preview.overflow) {
+            // Check the preview directly when no frame has painted `t` yet (e.g. paste then Cmd+S).
+            let overflow = match drawn.as_ref() {
+                Some((_, d)) => d.preview.overflow,
+                None => {
+                    let mut editing = o.editing.borrow_mut();
+                    if editing.is_none()
+                        && let Some(ed) = s.tab().and_then(|tab| tab.edit.editor.as_ref())
+                        && let Ok(e) = engine::Editing::block(&ed.doc, page, &p.lines, 0.0)
+                    {
+                        *editing = Some(((0, engine::fonts_generation(&ed.doc)), e));
+                    }
+                    editing.as_mut().and_then(|(_, e)| e.preview(&t, engine::Search::Indexed).ok()).is_some_and(|pv| pv.overflow)
+                }
+            };
+            if overflow {
                 if s.edit.te.ask.is_none() {
                     let fit = o.editing.borrow_mut().as_mut().and_then(|(_, e)| e.fit(&t, engine::Search::Full).ok().flatten()).filter(|f| f.0 < 1.0);
                     s.edit.te.ask = Some(fit);

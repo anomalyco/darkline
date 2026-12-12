@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 use rune::time::Instant;
 use std::time::Duration;
 use work::{Cmd, Msg, Reader, Worker};
@@ -190,8 +189,8 @@ pub struct Scan {
     bytes: u64,
     /// Pages waiting for a new document to open.
     waiting: Vec<Waiting>,
-    /// Pages put in, shown once their journal is on disk: (tab, the journal's word).
-    acks: Vec<(u64, Receiver<()>, u64)>,
+    /// Pages put in, shown once their journal is on disk: (tab, the journal's result).
+    acks: Vec<(u64, crate::recovery::WriteAck, u64)>,
     /// The newest page shown, for following the scan.
     newest: Option<(u64, u64)>,
     /// Sheets fed so far, and the last one's sides that went in (Rescan Last Page replaces them).
@@ -204,8 +203,8 @@ pub struct Scan {
     /// Text being recognised (tab, page key), and the pages each tab has from scanning.
     reading: HashSet<(u64, u64)>,
     scanned: HashMap<u64, Vec<u64>>,
-    /// A save waiting for the text (tab, where to).
-    save_after: Option<(u64, Option<PathBuf>)>,
+    /// A save waiting for the scan/text to finish (tab, where to, optional close continuation).
+    save_after: Option<(u64, Option<PathBuf>, Option<crate::edit::Closing>)>,
     options_open: bool,
     help_open: bool,
     address_open: bool,
@@ -398,7 +397,7 @@ fn start(s: &mut App, backs: Option<Vec<u64>>) {
     sc.run = Some(Run { simplex_feeder: src == Source::Feeder && !duplex, backs, got: Vec::new(), fronts: Vec::new(), sides: 0 });
     sc.newest = None;
     if let Some(w) = &sc.worker {
-        w.send(Cmd::Scan(Box::new(work::Job { device: dev.id, settings, options })));
+        w.start_scan(work::Job { device: dev.id, settings, options });
     }
 }
 
@@ -700,38 +699,8 @@ pub fn untitled_name(path: &Path) -> Option<String> {
 
 fn untitled_title_at(at: std::time::SystemTime) -> String {
     let secs = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (y, mo, d, h, mi) = local(secs);
+    let (y, mo, d, h, mi) = crate::recovery::local_datetime(secs);
     t::scan_untitled(format!("{y:04}-{mo:02}-{d:02}"), reader_i18n::time(h, mi))
-}
-
-fn local(secs: u64) -> (i32, u32, u32, u32, u32) {
-    #[cfg(unix)]
-    {
-        let t = secs as libc::time_t;
-        // SAFETY: localtime_r writes only into `tm`.
-        #[allow(unsafe_code)]
-        let tm = unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&t, &mut tm);
-            tm
-        };
-        (tm.tm_year + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32)
-    }
-    #[cfg(not(unix))]
-    {
-        // Days since 1970 to a civil date (UTC).
-        let (days, rem) = ((secs / 86400) as i64, secs % 86400);
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-        let y = (yoe + era * 400 + if m <= 2 { 1 } else { 0 }) as i32;
-        (y, m, d, (rem / 3600) as u32, (rem / 60 % 60) as u32)
-    }
 }
 
 /// A run ended: what the row says and offers next.
@@ -818,9 +787,19 @@ fn flip_backs(s: &mut App) {
     }
 }
 
-/// The blank pages left out, back where they were, as one step.
+/// The active tab's blank pages left out, back where they were, as one step.
 fn restore_blanks(s: &mut App) {
-    let blanks = std::mem::take(&mut s.scan.blanks);
+    let Some(active_id) = s.tab().map(|t| t.id) else { return };
+    let mut blanks = Vec::new();
+    let mut keep = Vec::new();
+    for b in std::mem::take(&mut s.scan.blanks) {
+        if b.tab == active_id {
+            blanks.push(b);
+        } else {
+            keep.push(b);
+        }
+    }
+    s.scan.blanks = keep;
     let mut touched: Vec<usize> = Vec::new();
     let mut froms: HashMap<usize, usize> = HashMap::new();
     for b in blanks {
@@ -879,15 +858,52 @@ pub fn wait_to_save(s: &mut App, i: usize, to: &Option<PathBuf>) -> bool {
     let Some(id) = s.tabs.get(i).map(|t| t.id) else { return false };
     let busy = (s.scan.run.is_some() && s.scan.tab == Some(id)) || s.scan.reading.iter().any(|(t, _)| *t == id) || s.scan.acks.iter().any(|(t, ..)| *t == id);
     if busy {
-        s.scan.save_after = Some((id, to.clone()));
+        let closing = s.scan.save_after.as_ref().filter(|(t, ..)| *t == id).and_then(|(.., c)| *c);
+        s.scan.save_after = Some((id, to.clone(), closing));
     }
     busy
+}
+
+/// Attach a pending close/quit continuation to a deferred scan save for tab `id`.
+/// Returns true if a deferred save for `id` is active and now owns the continuation.
+pub fn defer_closing(s: &mut App, id: u64, closing: crate::edit::Closing) -> bool {
+    if let Some((t, _, c)) = s.scan.save_after.as_mut()
+        && *t == id
+    {
+        *c = Some(closing);
+        true
+    } else {
+        false
+    }
+}
+
+/// Tab `id` closed: cancel queued/running scan OCR and drop per-tab scan state.
+pub fn tab_closed(s: &mut App, id: u64) {
+    if let Some(r) = &s.scan.reader {
+        r.cancel_tab(id);
+    }
+    s.scan.reading.retain(|(t, _)| *t != id);
+    s.scan.blanks.retain(|b| b.tab != id);
+    s.scan.scanned.remove(&id);
+    s.scan.acks.retain(|(t, ..)| *t != id);
+    if s.scan.save_after.as_ref().is_some_and(|(t, ..)| *t == id) {
+        s.scan.save_after = None;
+    }
+    if s.scan.tab == Some(id) {
+        s.scan.waiting.clear();
+        if s.scan.run.is_some()
+            && let Some(w) = &s.scan.worker
+        {
+            w.stop();
+        }
+        s.scan.tab = None;
+    }
 }
 
 /// A save of tab `tab` waits for its scan (its pages still coming, or their text being read).
 #[cfg(feature = "agents")]
 pub(crate) fn save_waits(s: &App, tab: u64) -> bool {
-    s.scan.save_after.as_ref().is_some_and(|(t, _)| *t == tab)
+    s.scan.save_after.as_ref().is_some_and(|(t, ..)| *t == tab)
 }
 
 /// Just before tab `i` is written: the scanned pages' recognised text laid over them, invisible.
@@ -911,7 +927,7 @@ pub fn text_layers(s: &mut App, i: usize) {
 
 /// "Recognizing text before saving · 3 pages left", while a save waits.
 pub fn pill(s: &App) -> Option<String> {
-    let (id, _) = s.scan.save_after.as_ref()?;
+    let (id, ..) = s.scan.save_after.as_ref()?;
     let n = s.scan.reading.iter().filter(|(t, _)| t == id).count();
     Some(t::scan_saving_waits(n.max(1) as u64))
 }
@@ -1005,17 +1021,25 @@ pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
     if !s.scan.waiting.is_empty() && s.scan.tab.is_some() {
         flush(s);
     }
-    // Pages on disk: shown.
+    // Pages on disk: shown only when their recovery journal write succeeded.
     let mut i = 0;
     while i < s.scan.acks.len() {
-        if s.scan.acks[i].1.try_recv().is_ok() {
-            let (id, ..) = s.scan.acks.remove(i);
-            if let Some(t) = tab_index(s, id) {
-                shown_now(s, t);
+        match s.scan.acks[i].1.try_recv() {
+            Ok(Ok(())) => {
+                let (id, ..) = s.scan.acks.remove(i);
+                if let Some(t) = tab_index(s, id) {
+                    shown_now(s, t);
+                }
+                changed = true;
             }
-            changed = true;
-        } else {
-            i += 1;
+            Ok(Err(e)) => {
+                s.scan.acks.remove(i);
+                s.edit.error = Some(e);
+                changed = true;
+            }
+            Err(_) => {
+                i += 1;
+            }
         }
     }
     let mut read: Vec<(u64, reader_core::Document, usize, u64)> = Vec::new();
@@ -1041,14 +1065,20 @@ pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
         changed = true;
     }
     // A save waiting for the text, now it's read.
-    if let Some((id, to)) = s.scan.save_after.clone()
+    if let Some((id, to, closing)) = s.scan.save_after.clone()
         && !(s.scan.run.is_some() && s.scan.tab == Some(id))
         && !s.scan.reading.iter().any(|(t, _)| *t == id)
         && !s.scan.acks.iter().any(|(t, ..)| *t == id)
     {
         s.scan.save_after = None;
         if let Some(i) = tab_index(s, id) {
-            crate::edit::save(s, i, to);
+            if crate::edit::save(s, i, to) {
+                if let Some(closing) = closing {
+                    crate::edit::go_on(s, closing, _tx);
+                }
+            } else if let Some(closing) = closing {
+                s.edit.closing = Some(closing);
+            }
         }
         changed = true;
     }
@@ -1255,7 +1285,8 @@ fn add_address(s: &mut App) {
 
 /// The page a run is scanning now, counted as the row counts them; none between runs.
 pub(crate) fn page_now(s: &App) -> Option<u64> {
-    s.scan.run.as_ref().map(|_| s.scan.count as u64 + s.scan.blanks.len() as u64 + 1)
+    let blanks = s.scan.blanks.iter().filter(|b| s.scan.tab.is_none_or(|t| b.tab == t)).count();
+    s.scan.run.as_ref().map(|_| s.scan.count as u64 + blanks as u64 + 1)
 }
 
 /// What the scanner is doing, in a few words.
@@ -1656,6 +1687,10 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
         .fill(k.c.bg_base)
         .child(text(t::scan_blanks(n as u64)).font(k.ty.small_medium).color(k.c.text_muted))
         .child(Button::new(t::scan_restore()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(restore_blanks).build(k).key("scan-restore"))
-        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(|s: &mut App| s.scan.blanks.clear()).build(k).key("scan-blanks-close"));
+        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(|s: &mut App| {
+            if let Some(id) = s.tab().map(|t| t.id) {
+                s.scan.blanks.retain(|b| b.tab != id);
+            }
+        }).build(k).key("scan-blanks-close"));
     Some(row().justify_center().child(k.elevate(p, &k.elevation.floating)))
 }

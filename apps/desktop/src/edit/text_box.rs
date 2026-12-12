@@ -269,6 +269,24 @@ fn open(s: &mut App, o: Open, text: String, caret: usize) {
     s.edit.tb.focus = true;
 }
 
+/// Discard an open text box for `tab_id` (e.g. when reloading the document from disk).
+pub(super) fn discard_tab(s: &mut App, tab_id: u64) {
+    if s.edit.tb.open.as_ref().is_some_and(|o| o.tab == tab_id) {
+        s.edit.tb.open = None;
+    }
+}
+
+/// Whether an open text box has typed text that has not yet been committed.
+#[cfg(any(test, feature = "updates"))]
+pub(super) fn has_uncommitted(s: &App) -> bool {
+    let Some(o) = &s.edit.tb.open else { return false };
+    let text = s.edit.tb.text.text.trim_end();
+    match &o.was {
+        None => !text.trim().is_empty(),
+        Some((was, ..)) => was != text,
+    }
+}
+
 /// Keep what was typed: the new box made, the box changed, or (left empty) taken away; one edit.
 /// The box stays picked. False when it can't be kept (a character no font has): it stays open
 /// with what was typed, saying why.

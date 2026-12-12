@@ -110,11 +110,12 @@ pub fn sync(s: &mut App, doc: &Document) -> bool {
     let id = doc.id();
     let range = wanted(s);
     let keys: Vec<TileKey> = range.clone().filter_map(|i| tab.view.layout.sizes.get(i).map(|&sz| thumb_key(id, doc.layer_generation(), i, sz, s.scale))).collect();
+    let key_set: std::collections::HashSet<TileKey> = keys.iter().copied().collect();
     // A page whose thumbnail for the layers now hasn't landed keeps the one it had, so a layer
     // toggle never flashes an empty box; it goes when the new one shows.
     let missing: std::collections::HashSet<u32> = keys.iter().filter(|k| !s.edit.thumbs.contains_key(k)).map(|k| k.page).collect();
     let before = s.edit.thumbs.len();
-    s.edit.thumbs.retain(|k, _| k.doc == id && range.contains(&(k.page as usize)) && (keys.contains(k) || missing.contains(&k.page)));
+    s.edit.thumbs.retain(|k, _| k.doc == id && range.contains(&(k.page as usize)) && (key_set.contains(k) || missing.contains(&k.page)));
     let mut changed = s.edit.thumbs.len() != before;
     for k in keys {
         // Kept from before an edit changed the page: replaced once the new one lands.

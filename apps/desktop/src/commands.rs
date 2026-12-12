@@ -531,14 +531,15 @@ fn goto_typed(s: &mut App) {
     s.goto_open = false;
 }
 
-fn step_tab(s: &mut App, by: usize) {
+fn step_tab(s: &mut App, forward: bool) {
     // One document split against itself: its other pane first.
-    if crate::split::step(s, by == 1) {
+    if crate::split::step(s, forward) {
         return;
     }
     let n = s.tabs.len();
     if n > 1 {
-        s.activate((s.active + by) % n);
+        let next = if forward { (s.active + 1) % n } else { (s.active + n - 1) % n };
+        s.activate(next);
     }
 }
 
@@ -791,8 +792,8 @@ fn table() -> Vec<Command> {
         separator("Bookmarks"),
         item("Bookmarks", msg::DELETE_BOOKMARK, same("backspace, delete"), |s, _| bookmarks::delete(s)).when(bookmarks::has_bookmark).layer_(Outline),
         separator("Window"),
-        item("Window", msg::SHOW_NEXT_TAB, same("ctrl+tab"), |s, _| step_tab(s, 1)).when(more_than_one),
-        item("Window", msg::SHOW_PREVIOUS_TAB, same("ctrl+shift+tab"), |s, _| step_tab(s, s.tabs.len().saturating_sub(1))).when(more_than_one),
+        item("Window", msg::SHOW_NEXT_TAB, same("ctrl+tab"), |s, _| step_tab(s, true)).when(more_than_one),
+        item("Window", msg::SHOW_PREVIOUS_TAB, same("ctrl+shift+tab"), |s, _| step_tab(s, false)).when(more_than_one),
         // ---- In no menu: the keys that move around and work in a part of the window ----
         // A tab by its place: ⌘1–8 and ⌘9 for the last, as browsers; Alt on Windows, as
         // SumatraPDF, where Ctrl+0 and Ctrl+2 fit the page.

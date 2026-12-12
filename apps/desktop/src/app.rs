@@ -24,6 +24,123 @@ pub const RENDER_BUDGET: usize = if cfg!(windows) { 96 << 20 } else { 256 << 20 
 /// Windows, as `RENDER_BUDGET`.
 pub const DISPLAY_LIST_BUDGET: usize = if cfg!(windows) { 96 << 20 } else { 256 << 20 };
 
+/// Maximum queued pages waiting on the background text-prefetch worker.
+#[cfg(feature = "threads")]
+const PREFETCH_LIMIT: usize = 16;
+
+#[cfg(feature = "threads")]
+struct PrefetchState {
+    queue: std::collections::VecDeque<(Document, usize)>,
+    closed: bool,
+}
+
+/// Bounded, cancellable background text-prefetch queue: drops stale entries past `PREFETCH_LIMIT`
+/// and purges queued pages for closed or replaced documents immediately on `forget`.
+pub struct Prefetch {
+    #[cfg(feature = "threads")]
+    shared: Arc<(std::sync::Mutex<PrefetchState>, std::sync::Condvar)>,
+}
+
+impl Prefetch {
+    fn start() -> Self {
+        #[cfg(not(feature = "threads"))]
+        {
+            Self {}
+        }
+        #[cfg(feature = "threads")]
+        {
+            let shared = Arc::new((
+                std::sync::Mutex::new(PrefetchState { queue: std::collections::VecDeque::new(), closed: false }),
+                std::sync::Condvar::new(),
+            ));
+            let worker = shared.clone();
+            crate::background::spawn("text-prefetch", move || {
+                reader_core::memtag::set(reader_core::memtag::Tag::Text);
+                let (lock, cv) = &*worker;
+                loop {
+                    let job = {
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.queue.is_empty() && !st.closed {
+                            let (guard, timeout) = cv.wait_timeout(st, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner());
+                            st = guard;
+                            if timeout.timed_out() && st.queue.is_empty() && !st.closed {
+                                drop(st);
+                                // Idle a second: let go of closed documents' render caches.
+                                reader_core::trim_thread_caches();
+                                continue;
+                            }
+                        }
+                        if let Some(job) = st.queue.pop_front() {
+                            Some(job)
+                        } else if st.closed {
+                            None
+                        } else {
+                            continue;
+                        }
+                    };
+                    match job {
+                        Some((doc, page)) => {
+                            let _ = doc.text_page(page);
+                        }
+                        None => break,
+                    }
+                }
+            })
+            .expect("spawn text prefetch");
+            Self { shared }
+        }
+    }
+
+    pub fn send(&self, job: (Document, usize)) -> bool {
+        #[cfg(not(feature = "threads"))]
+        {
+            let _ = job;
+            true
+        }
+        #[cfg(feature = "threads")]
+        {
+            let (lock, cv) = &*self.shared;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if st.closed {
+                return false;
+            }
+            if st.queue.len() >= PREFETCH_LIMIT {
+                st.queue.pop_front();
+            }
+            st.queue.push_back(job);
+            cv.notify_one();
+            true
+        }
+    }
+
+    /// Drop any queued prefetch jobs for `doc_id` so closed documents aren't held or parsed.
+    pub fn forget(&self, doc_id: u64) {
+        #[cfg(not(feature = "threads"))]
+        {
+            let _ = doc_id;
+        }
+        #[cfg(feature = "threads")]
+        {
+            let (lock, _) = &*self.shared;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.queue.retain(|(d, _)| d.id() != doc_id);
+        }
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        #[cfg(feature = "threads")]
+        {
+            let (lock, cv) = &*self.shared;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.closed = true;
+            st.queue.clear();
+            cv.notify_all();
+        }
+    }
+}
+
 /// What the open worker reports: the document as soon as it parses, its outline after.
 pub enum Opened {
     Doc { tab: u64, result: Result<Document, String>, ms: f32 },
@@ -47,7 +164,7 @@ pub struct App {
     pub waker: Option<Waker>,
     pub opened_tx: Sender<Opened>,
     pub opened_rx: Receiver<Opened>,
-    pub prefetch: Sender<(Document, usize)>,
+    pub prefetch: Prefetch,
     pub prefetched: HashSet<(u64, usize)>,
     pub copy_rx: Option<Receiver<String>>,
     /// File ▸ Export's sheet and its options.
@@ -271,26 +388,7 @@ pub fn init_with(headless: bool) -> App {
         Some(c) => c,
         None => channel(),
     };
-    let (prefetch, prefetch_rx) = channel::<(Document, usize)>();
-    // Without threads there's no reading ahead: a page's text is read when it's first needed
-    // (the receiver goes, so sends fail quietly).
-    #[cfg(not(feature = "threads"))]
-    drop(prefetch_rx);
-    #[cfg(feature = "threads")]
-    crate::background::spawn("text-prefetch", move || {
-                reader_core::memtag::set(reader_core::memtag::Tag::Text);
-            // Idle a second: let go of closed documents' render caches.
-            loop {
-                match prefetch_rx.recv_timeout(Duration::from_secs(1)) {
-                    Ok((doc, page)) => {
-                        let _ = doc.text_page(page);
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => reader_core::trim_thread_caches(),
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        })
-        .expect("spawn text prefetch");
+    let prefetch = Prefetch::start();
     reader_core::set_display_list_budget(DISPLAY_LIST_BUDGET);
     // Text edits look for characters in the document's other subsets of a font: what was found
     // is kept with the OCR cache, by file.
@@ -1052,11 +1150,14 @@ impl App {
                 gpu.forget(doc.id());
             }
             let id = doc.id();
+            self.prefetch.forget(id);
             self.prefetched.retain(|(d, _)| *d != id);
         }
+        let tab_id = tab.id;
         // Its model's decode stops now, not when the last copy of the tab's state goes.
         crate::scene3d::on_doc_close(&mut tab);
         drop(tab);
+        crate::scan::tab_closed(self, tab_id);
         // What the document freed goes back to the system once the threads holding its caches
         // have let go of them.
         let _ = crate::background::spawn_after("trim-heap", Duration::from_millis(1500), crate::ocr::trim_heap);
@@ -1456,8 +1557,12 @@ impl App {
     // ---- Search ----
 
     pub fn start_search(&mut self, query: String) {
+        self.start_search_in(self.active, query);
+    }
+
+    pub fn start_search_in(&mut self, i: usize, query: String) {
         let (waker, trace, viewport) = (self.waker.clone(), self.trace, self.viewport);
-        let Some(tab) = self.tab_mut() else { return };
+        let Some(tab) = self.tabs.get_mut(i) else { return };
         let from = tab.view.current_page(viewport);
         tab.search.stop();
         let mut shown = std::mem::replace(&mut tab.search, crate::tab::Search::new(query.clone()));
@@ -1572,10 +1677,14 @@ impl App {
             tab.search = *next;
         }
         let vis = tab.view.vis.first..=tab.view.vis.last;
+        let page_count = tab.view.layout.len();
         let mut first_page = false;
         for m in msgs {
             match m {
                 SearchMsg::Page(p) => {
+                    if p.page >= page_count {
+                        continue;
+                    }
                     first_page |= tab.search.pages.is_empty();
                     tab.search.pages.insert(p.page, p.count);
                     if vis.contains(&p.page) {
@@ -1584,7 +1693,9 @@ impl App {
                 }
                 SearchMsg::Progress(p) => tab.search.progress = p,
                 SearchMsg::Resolved(page, hits) => {
-                    tab.search.resolved.insert(page, hits);
+                    if page < page_count {
+                        tab.search.resolved.insert(page, hits);
+                    }
                 }
                 SearchMsg::Done => tab.search.done = true,
             }
@@ -1636,13 +1747,15 @@ impl App {
             }
         }
         let Some(h) = tab.search.resolved.get(&p).and_then(|v| v.get(k)).cloned() else { return };
-        if let Some(r) = h.rects.first() {
-            let top = tab.view.layout.tops[h.page] + r.y0 * tab.view.layout.zoom;
-            let bottom = tab.view.layout.tops[h.page] + r.y1 * tab.view.layout.zoom;
+        if let Some(r) = h.rects.first()
+            && let (Some(&page_top), Some(&page_left)) = (tab.view.layout.tops.get(h.page), tab.view.layout.lefts.get(h.page))
+        {
+            let top = page_top + r.y0 * tab.view.layout.zoom;
+            let bottom = page_top + r.y1 * tab.view.layout.zoom;
             if top < tab.view.scroll[1] || bottom > tab.view.scroll[1] + viewport[1] {
                 tab.view.scroll[1] = top - viewport[1] * 0.35;
             }
-            let x0 = tab.view.layout.lefts[h.page] + r.x0 * tab.view.layout.zoom;
+            let x0 = page_left + r.x0 * tab.view.layout.zoom;
             if x0 < tab.view.scroll[0] || x0 > tab.view.scroll[0] + viewport[0] {
                 tab.view.scroll[0] = x0 - viewport[0] * 0.3;
             }

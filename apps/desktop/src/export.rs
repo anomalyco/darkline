@@ -139,7 +139,10 @@ fn start(s: &mut App, path: crate::files::Target) {
         front_matter: st.front_matter,
         ..Default::default()
     };
-    let job = Job { doc, source, pages, opts, images: kind == Kind::Markdown && st.images, ocr: st.ocr.then(|| s.ocr.recognizer()), path };
+    let images = kind == Kind::Markdown && st.images;
+    #[cfg(feature = "fs")]
+    let edited = images.then(|| tab.edit.editor.as_ref().filter(|e| e.doc.has_overlay()).map(|e| e.doc.clone())).flatten();
+    let job = Job { doc, source, #[cfg(feature = "fs")] edited, pages, opts, images, ocr: st.ocr.then(|| s.ocr.recognizer()), path };
     let cancel = CancelToken::new();
     let (tx, rx) = channel();
     let stop = cancel.clone();
@@ -162,8 +165,11 @@ fn start(s: &mut App, path: crate::files::Target) {
 /// One export: what, where from, where to.
 struct Job {
     doc: Document,
-    /// The document's file (its images are read from it).
+    /// The document's file (its images are read from it when unedited).
     source: PathBuf,
+    /// Unsaved edits snapshot so Markdown image extraction matches the edited document.
+    #[cfg(feature = "fs")]
+    edited: Option<reader_ops::edit::EditDoc>,
     pages: Vec<usize>,
     opts: reader_export::Options,
     images: bool,
@@ -174,7 +180,7 @@ struct Job {
 /// Scanned pages recognised first (through the OCR cache), then the export, written whole
 /// beside the target and renamed over it.
 fn run(job: &Job, cancel: &CancelToken) -> Result<(), String> {
-    let Job { doc, source, pages, opts, images, ocr, path } = job;
+    let Job { doc, source, #[cfg(feature = "fs")] edited, pages, opts, images, ocr, path } = job;
     let (images, pages) = (*images, pages.as_slice());
     if let Some(r) = ocr {
         for &p in pages {
@@ -189,8 +195,11 @@ fn run(job: &Job, cancel: &CancelToken) -> Result<(), String> {
     // Markdown's images go in files beside it, so only to a file on disk.
     #[cfg(feature = "fs")]
     let insp = if images {
-        let bytes = reader_ops::Bytes::open(source).map_err(|e| e.to_string())?;
-        Some(reader_ops::inspect::Inspector::open(std::sync::Arc::new(bytes), crate::edit::document::password(source).as_deref()).map_err(|e| e.to_string())?)
+        let (bytes, password) = match edited {
+            Some(ed) => (reader_ops::Bytes::Owned(ed.to_bytes(&reader_ops::edit::SaveOptions::default()).map_err(|e| e.to_string())?), None),
+            None => (reader_ops::Bytes::open(source).map_err(|e| e.to_string())?, crate::edit::document::password(source)),
+        };
+        Some(reader_ops::inspect::Inspector::open(std::sync::Arc::new(bytes), password.as_deref()).map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -209,6 +218,13 @@ fn run(job: &Job, cancel: &CancelToken) -> Result<(), String> {
     };
     let mut out = Vec::new();
     reader_export::export(doc, pages, opts, images, cancel, &mut out).map_err(|e| e.message)?;
+    #[cfg(feature = "fs")]
+    if let Some(files) = &files {
+        let errs = files.errors();
+        if !errs.is_empty() {
+            return Err(errs.join("; "));
+        }
+    }
     crate::files::write(path, &out)
 }
 

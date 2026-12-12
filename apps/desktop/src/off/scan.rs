@@ -34,6 +34,10 @@ pub fn popover_open(_s: &App) -> bool {
 pub fn wait_to_save(_s: &mut App, _i: usize, _to: &Option<PathBuf>) -> bool {
     false
 }
+pub fn defer_closing(_s: &mut App, _id: u64, _closing: crate::edit::Closing) -> bool {
+    false
+}
+pub fn tab_closed(_s: &mut App, _id: u64) {}
 pub fn untitled_name(_path: &Path) -> Option<String> {
     None
 }

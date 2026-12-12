@@ -423,6 +423,22 @@ fn delete_picked(s: &mut App) {
     }
 }
 
+/// Discard any open note bubble without saving (e.g. when reloading the document from disk).
+pub(super) fn discard_note(s: &mut App) {
+    s.edit.mk.note_open = false;
+    s.edit.mk.picked = None;
+}
+
+/// Whether an open note bubble has typed text that differs from its saved contents.
+#[cfg(any(test, feature = "updates"))]
+pub(super) fn has_uncommitted(s: &App) -> bool {
+    if !s.edit.mk.note_open {
+        return false;
+    }
+    let text = s.edit.mk.note.text.trim();
+    picked_annot(s).and_then(|(_, a)| a.markup).is_some_and(|m| m.contents.as_deref().unwrap_or("") != text)
+}
+
 /// Close the note editor, keeping its text if it changed.
 pub(super) fn close_note(s: &mut App) {
     if !std::mem::take(&mut s.edit.mk.note_open) {

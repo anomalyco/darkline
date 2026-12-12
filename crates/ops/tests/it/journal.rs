@@ -307,6 +307,33 @@ fn a_save_never_replaces_a_file_another_app_changed() {
     let _ = std::fs::remove_dir_all(&w);
 }
 
+/// After Save As (file A -> file B), recovery verifies the replay base (A) as well as destination B:
+/// modifying or deleting A must report Changed / Missing instead of Fit::Same.
+fn save_as_journal_verifies_replay_base() {
+    let w = dir("save-as-base");
+    let a = w.join("a.pdf");
+    let b = w.join("b.pdf");
+    std::fs::write(&a, tiny("Original")).unwrap();
+    let mut d = open(&a);
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    assert_eq!(d.save(&b, false, &SaveOptions { new_file: true, mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap().mode, "rewrite");
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    let j = Journal::of_saved(&d, &b, false, &w).unwrap();
+    assert_eq!(j.file.path, a);
+    assert_eq!(j.path.as_deref(), Some(b.as_path()));
+    assert_eq!(j.fit(), Fit::Same);
+
+    // Modifying replay base A while destination B is untouched must be caught.
+    std::fs::write(&a, tiny("ModifiedElsewhere")).unwrap();
+    assert!(matches!(j.fit(), Fit::Changed(_)), "modified replay base must report Changed");
+
+    // Removing replay base A while destination B is untouched must report Missing.
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(j.fit(), Fit::Missing, "missing replay base must report Missing");
+
+    let _ = std::fs::remove_dir_all(&w);
+}
+
 /// Recovery: a journal brings the same document back; saves replace the file whole.
 #[test]
 fn recovery() {
@@ -319,6 +346,7 @@ fn recovery() {
         ("a_journal_after_an_appended_save_replays_the_state", a_journal_after_an_appended_save_replays_the_state),
         ("a_journal_after_a_rewrite_save_replays_the_state", a_journal_after_a_rewrite_save_replays_the_state),
         ("a_save_never_replaces_a_file_another_app_changed", a_save_never_replaces_a_file_another_app_changed),
+        ("save_as_journal_verifies_replay_base", save_as_journal_verifies_replay_base),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

@@ -95,10 +95,19 @@ pub fn dismiss(s: &mut App) {
     s.edit.rp.toast = None;
 }
 
+/// Whether the active tab's displayed search matches the current find query (no newer async
+/// search is still in flight replacing the previous query's results).
+fn query_ready(s: &App, tab: &crate::tab::Tab) -> bool {
+    tab.search.next.is_none()
+        && tab.search.error.is_none()
+        && !tab.search.query.trim().is_empty()
+        && (!s.search_open || tab.search.query == s.search_edit.text)
+}
+
 /// Replace the match stepped to (`all`: every match) with the replace field's text.
 pub fn run(s: &mut App, all: bool) {
     let i = s.active;
-    if s.edit.rp.running.is_some() || s.tabs.get(i).is_none_or(|t| t.search.query.trim().is_empty()) {
+    if s.edit.rp.running.is_some() || s.tabs.get(i).is_none_or(|t| !query_ready(s, t)) {
         return;
     }
     let Some(ed) = crate::edit::editor_at(s, i) else {
@@ -295,6 +304,9 @@ pub fn rows(s: &App, k: &Kit, hits: bool) -> Vec<El> {
         .color(c.text_base)
         .caret(c.text_base, k.selection())
         .on_edit(|s: &mut App| &mut s.edit.rp.with);
+    // Only offer Replace / Replace all once the current query's results are shown (never against
+    // a previous query's hits while an async search for the new query is in flight).
+    let ready = hits && s.edit.rp.running.is_none() && s.tab().is_some_and(|t| query_ready(s, t));
     // The app's secondary buttons, as in its other bars and dialogs: a shape at rest, both one height.
     let button = |label: &str, all: bool| Button::new(label).variant(ButtonVariant::Neutral).control_size(ControlSize::Small).on_press(move |s: &mut App| run(s, all)).build(k).preserve_focus_on_press(true);
     vec![
@@ -312,8 +324,8 @@ pub fn rows(s: &App, k: &Kit, hits: bool) -> Vec<El> {
             .child(el().w(44.0).shrink().min_w(0.0))
             .child(input)
             .child(el().grow(1.0))
-            .children(hits.then(|| button(t::replace_match(), false).key("replace-one")))
-            .children(hits.then(|| button(t::replace_all(), true).key("replace-all"))),
+            .children(ready.then(|| button(t::replace_match(), false).key("replace-one")))
+            .children(ready.then(|| button(t::replace_all(), true).key("replace-all"))),
     ]
 }
 
@@ -420,5 +432,35 @@ mod tests {
         assert!(text(&doc).contains("The pizza is voluntary"), "{}", text(&doc));
 
         assert!(replace_in(&mut doc, &base, &Which::All("synergy".into()), "x").is_err());
+    }
+
+    /// While an async search for a new query is in flight (`tab.search.next` is Some), the
+    /// previous query's results remain shown in `tab.search`: Replace / Replace all must stay
+    /// disabled and refuse to run against the previous query.
+    #[test]
+    fn replace_waits_while_new_async_search_is_pending() {
+        let mut s = crate::app::init_headless();
+        let bytes = pdf();
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("replace.pdf"));
+        tab.doc = Some(doc);
+        tab.search.query = "mandatory".into();
+        tab.search.pages.insert(0, 2);
+        tab.search.current = Some((0, 0));
+        tab.search.done = true;
+        s.tabs = vec![tab];
+        s.active = 0;
+        s.search_open = true;
+        s.search_edit = TextEdit::new("voluntary");
+        s.tabs[0].search.next = Some((Box::new(crate::tab::Search::new("voluntary".into())), Instant::now()));
+
+        assert!(!query_ready(&s, &s.tabs[0]));
+        run(&mut s, true);
+        assert!(s.edit.rp.running.is_none(), "Replace all must not run on previous query while new search is pending");
+
+        // Once the new search replaces the displayed one, replace is ready again.
+        s.tabs[0].search.next = None;
+        s.tabs[0].search.query = "voluntary".into();
+        assert!(query_ready(&s, &s.tabs[0]));
     }
 }

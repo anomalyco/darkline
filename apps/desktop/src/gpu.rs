@@ -317,16 +317,23 @@ mod imp {
             }
             let tick = st.tick;
             let (id, layers) = (doc.id(), doc.layer_generation());
+            // Never plan or enqueue more than KEEP scenes in one tick: evicting st.map down to
+            // KEEP right after would leave queued jobs for pages already dropped from the cache.
+            let mut planned = if fresh { 0 } else { st.map.values().filter(|e| e.tick == tick).count() };
             let mut queue = Vec::new();
             for page in pages {
+                if planned >= KEEP {
+                    break;
+                }
                 let building = st.building.contains(&(id, page, scale.to_bits()));
                 let e = st.map.entry((id, page)).or_default();
                 // A page the focused pane wants too keeps its scale: both panes draw that scene,
                 // rather than each pane's want rebuilding it at its own.
-                if !fresh && e.tick == tick {
+                if e.tick == tick {
                     continue;
                 }
                 e.tick = tick;
+                planned += 1;
                 if e.cpu_only
                     || building
                     || (!e.stale && e.layers == layers && e.wanted == scale && e.scene.as_ref().is_some_and(|s| s.scale() == scale))

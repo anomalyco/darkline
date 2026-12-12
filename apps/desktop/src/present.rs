@@ -17,6 +17,25 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// this, and five frames stay a bounded few hundred MB at worst.
 const MAX_FRAME_PIXELS: f32 = 6_000_000.0;
 
+/// What a rendered presentation frame was built for: stale completions from a prior stage size,
+/// display scale or layer generation are ignored rather than landing over the current state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RenderId {
+    stage: [u32; 2],
+    scale: u32,
+    layers: u64,
+}
+
+impl Session {
+    fn render_id(&self) -> RenderId {
+        RenderId {
+            stage: [self.stage[0].to_bits(), self.stage[1].to_bits()],
+            scale: self.scale.to_bits(),
+            layers: self.layer_generation,
+        }
+    }
+}
+
 /// A page rendered for the presentation, its RGBA8 bytes kept both as a GPU image and on the CPU
 /// (the reveal masks of Dissolve, Glitter and the diagonal Wipe copy cells between frames).
 pub struct PageFrame {
@@ -73,8 +92,8 @@ pub struct Session {
     pub in_flight: HashSet<usize>,
     /// The document's layer generation the frames were drawn for: a layer change redraws them.
     layer_generation: u64,
-    tx: Sender<(usize, reader_core::Bitmap)>,
-    rx: Receiver<(usize, reader_core::Bitmap)>,
+    tx: Sender<(usize, RenderId, reader_core::Bitmap)>,
+    rx: Receiver<(usize, RenderId, reader_core::Bitmap)>,
     pub cancel: CancelToken,
     pub transition: Option<ActiveTransition>,
     pub now_ms: u64,
@@ -340,6 +359,7 @@ fn pre_render(s: &mut App, page: usize) {
     let doc = sess.doc.clone();
     let send = sess.tx.clone();
     let cancel = sess.cancel.clone();
+    let render_id = sess.render_id();
     let size = doc.page_size(page).unwrap_or_default();
     if !(size.w > 0.0 && size.h > 0.0) {
         sess.in_flight.remove(&page);
@@ -360,7 +380,7 @@ fn pre_render(s: &mut App, page: usize) {
         let req = reader_core::RenderRequest::page(page, scale).region(region);
         // A worker that fails sends nothing: the machine's ready deadline keeps the show going.
         if let Ok(bitmap) = doc.render(&req, &cancel) {
-            let _ = send.send((page, bitmap));
+            let _ = send.send((page, render_id, bitmap));
         }
         crate::ocr::wake();
     });
@@ -499,10 +519,16 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let relaid = generation != sess.layer_generation;
         if relaid {
             sess.layer_generation = generation;
+            sess.cancel.cancel();
+            sess.cancel = CancelToken::new();
             sess.frames.clear();
             sess.in_flight.clear();
         }
-        while let Ok((page, bitmap)) = sess.rx.try_recv() {
+        let want_id = sess.render_id();
+        while let Ok((page, rid, bitmap)) = sess.rx.try_recv() {
+            if rid != want_id {
+                continue;
+            }
             sess.in_flight.remove(&page);
             changed = true;
             let (current, from, to) = window_of(sess);
@@ -574,13 +600,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 pub fn sync_stage(s: &mut App, tx: &mut Tx, stage: [f32; 2], scale: f32, reduced_motion: bool, is_full_screen: bool) {
     let stage = [stage[0].max(0.0), stage[1].max(0.0)];
     let scale = if scale.is_finite() && scale > 0.1 { scale } else { 1.0 };
-    let moved = (stage[0] - s.present.stage[0]).abs() > 0.5 || (stage[1] - s.present.stage[1]).abs() > 0.5;
     s.present.stage = stage;
     s.present.scale = scale;
     s.present.full_screen = is_full_screen;
     let motion_changed = s.present.reduced_motion != reduced_motion;
     s.present.reduced_motion = reduced_motion;
     let Some(mut sess) = s.present.active.take() else { return };
+    let moved = (stage[0] - sess.stage[0]).abs() > 0.5
+        || (stage[1] - sess.stage[1]).abs() > 0.5
+        || (scale - sess.scale).abs() > 1e-3;
     sess.stage = stage;
     sess.scale = scale;
     if is_full_screen {
@@ -599,6 +627,8 @@ pub fn sync_stage(s: &mut App, tx: &mut Tx, stage: [f32; 2], scale: f32, reduced
     if moved {
         let page = s.present.active.as_ref().map_or(page, |x| x.machine.current_page());
         if let Some(sess) = s.present.active.as_mut() {
+            sess.cancel.cancel();
+            sess.cancel = CancelToken::new();
             sess.frames.clear();
             sess.in_flight.clear();
         }

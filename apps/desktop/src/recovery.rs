@@ -32,25 +32,39 @@ pub struct Found {
     pub name: String,
 }
 
+#[cfg(feature = "scanner")]
+pub type WriteAck = Receiver<Result<(), String>>;
+
+#[cfg(feature = "scanner")]
+type AckSender = (Sender<Result<(), String>>, Option<Waker>);
+
 enum Job {
     /// The tab's edits, as the file at `path` now stands (`appended`: it begins with the
-    /// document as opened).
-    Write { dir: PathBuf, doc: Box<EditDoc>, path: PathBuf, appended: bool },
+    /// document as opened). Uses an incremental `journal::Log` when possible; deletes `replace`
+    /// and acks `ack` only if writing succeeds.
+    Write {
+        dir: PathBuf,
+        doc: Box<EditDoc>,
+        path: PathBuf,
+        appended: bool,
+        replace: Option<PathBuf>,
+        watch: Option<(u64, u64)>,
+        #[cfg(feature = "scanner")]
+        ack: Option<AckSender>,
+    },
     Remove { dir: PathBuf, path: PathBuf },
     /// A journal found at launch that's done with, and the document's bytes as opened kept
     /// beside it, when nothing else still uses them (`Journal::of_saved`).
     Delete { file: PathBuf, base: Option<PathBuf> },
     Scan { dir: PathBuf, waker: Option<Waker>, back: Sender<Vec<Found>> },
     Flush(SyncSender<()>),
-    /// Everything before it is written: say so, and wake the window.
-    #[cfg(feature = "scanner")]
-    Ack(Sender<()>, Option<Waker>),
 }
 
 /// What's watched of one tab's editor.
 struct Watch {
-    /// The revision last journaled (or found clean), and the last one seen.
+    /// The revision last confirmed written to disk (or found clean), and any revision in flight.
     written: u64,
+    in_flight: Option<u64>,
     seen: u64,
     /// When the revision last changed, and when it first did since the last write.
     since: Option<Instant>,
@@ -60,6 +74,7 @@ struct Watch {
 #[derive(Default)]
 pub struct Recovery {
     jobs: Option<Sender<Job>>,
+    write_rx: Option<Receiver<(u64, u64, bool)>>,
     tabs: HashMap<u64, Watch>,
     scanned: bool,
     found_rx: Option<Receiver<Vec<Found>>>,
@@ -86,31 +101,105 @@ fn dir(s: &App) -> Option<PathBuf> {
 }
 
 fn send(s: &mut App, job: Job) {
-    let tx = s.recovery.jobs.get_or_insert_with(|| {
+    if s.recovery.jobs.is_none() {
         let (tx, rx) = channel();
-        if let Err(e) = std::thread::Builder::new().name("recovery".into()).spawn(move || worker(rx)) {
+        let (res_tx, res_rx) = channel();
+        if let Err(e) = std::thread::Builder::new().name("recovery".into()).spawn(move || worker(rx, res_tx)) {
             tracing::warn!("can't start keeping unsaved changes: {e}");
         }
-        tx
-    });
-    let _ = tx.send(job);
+        s.recovery.jobs = Some(tx);
+        s.recovery.write_rx = Some(res_rx);
+    }
+    if let Some(tx) = &s.recovery.jobs {
+        let _ = tx.send(job);
+    }
 }
 
-fn worker(rx: Receiver<Job>) {
+struct OpenLog {
+    log: journal::Log,
+    base_hash: String,
+    base_len: usize,
+    appended: bool,
+    file: PathBuf,
+}
+
+fn worker(rx: Receiver<Job>, results: Sender<(u64, u64, bool)>) {
+    let mut logs: HashMap<PathBuf, OpenLog> = HashMap::new();
     while let Ok(job) = rx.recv() {
         match job {
-            Job::Write { dir, doc, path, appended } => {
-                let r = Journal::of_saved(&doc, &path, appended, &dir).map_err(|e| e.to_string()).and_then(|j| j.write(&dir).map_err(|e| reader_log::chain(&e)));
-                if let Err(e) = r {
-                    tracing::warn!("can't keep the unsaved changes of {}: {e}", path.display());
+            Job::Write {
+                dir,
+                doc,
+                path,
+                appended,
+                replace,
+                watch,
+                #[cfg(feature = "scanner")]
+                ack,
+            } => {
+                let base_data = doc.source(0).data();
+                let base_len = base_data.len();
+                let base_hash = journal::Identity::from_bytes(&path, base_data, 0).hash;
+                let mut synced = false;
+                if replace.is_none()
+                    && let Some(open) = logs.get_mut(&path)
+                    && open.appended == appended
+                    && open.base_len == base_len
+                    && open.base_hash == base_hash
+                    && !open.log.worth_rewriting()
+                    && open.file.exists()
+                {
+                    if open.log.sync(&doc).is_ok() {
+                        synced = true;
+                    } else {
+                        logs.remove(&path);
+                    }
+                }
+                let r: Result<PathBuf, String> = if synced {
+                    Ok(logs[&path].file.clone())
+                } else {
+                    // Drop any open handle before creating/replacing the journal file (Windows).
+                    logs.remove(&path);
+                    Journal::of_saved(&doc, &path, appended, &dir).map_err(|e| e.to_string()).and_then(|j| {
+                        let file = dir.join(journal::file_name(j.document_path()));
+                        let log = journal::Log::create(&file, &j, doc.marks(), None).map_err(|e| reader_log::chain(&e))?;
+                        logs.insert(path.clone(), OpenLog { log, base_hash, base_len, appended, file: file.clone() });
+                        Ok(file)
+                    })
+                };
+                match &r {
+                    Ok(written_file) => {
+                        if let Some(old_file) = replace
+                            && old_file != *written_file
+                            && let Err(e) = std::fs::remove_file(&old_file)
+                            && e.kind() != std::io::ErrorKind::NotFound
+                        {
+                            tracing::warn!("can't delete {}: {e}", old_file.display());
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("can't keep the unsaved changes of {}: {e}", path.display());
+                    }
+                }
+                if let Some((tab_id, rev)) = watch {
+                    let _ = results.send((tab_id, rev, r.is_ok()));
+                }
+                #[cfg(feature = "scanner")]
+                if let Some((done, waker)) = ack {
+                    let _ = done.send(r.map(|_| ()));
+                    if let Some(w) = waker {
+                        w();
+                    }
                 }
             }
             Job::Remove { dir, path } => {
+                logs.remove(&path);
                 if let Err(e) = journal::remove(&dir, &path) {
                     tracing::warn!("can't delete the recovery journal of {}: {e}", path.display());
                 }
             }
             Job::Delete { file, base } => {
+                logs.retain(|_, open| open.file != file);
                 for f in std::iter::once(file).chain(base) {
                     if let Err(e) = std::fs::remove_file(&f)
                         && e.kind() != std::io::ErrorKind::NotFound
@@ -127,13 +216,6 @@ fn worker(rx: Receiver<Job>) {
             }
             Job::Flush(done) => {
                 let _ = done.send(());
-            }
-            #[cfg(feature = "scanner")]
-            Job::Ack(done, waker) => {
-                let _ = done.send(());
-                if let Some(w) = waker {
-                    w();
-                }
             }
         }
     }
@@ -247,6 +329,22 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now = Instant::now();
     let mut jobs = Vec::new();
     let r = &mut s.recovery;
+    if let Some(rx) = &r.write_rx {
+        while let Ok((id, rev, ok)) = rx.try_recv() {
+            if let Some(w) = r.tabs.get_mut(&id) {
+                if w.in_flight == Some(rev) {
+                    w.in_flight = None;
+                }
+                if ok {
+                    w.written = rev;
+                } else {
+                    // Write failed: keep `written` unadvanced and retry after MOST.
+                    w.since = Some(now);
+                    w.first.get_or_insert(now);
+                }
+            }
+        }
+    }
     r.tabs.retain(|id, _| s.tabs.iter().any(|t| t.id == *id && t.edit.editor.is_some()));
     for tab in &s.tabs {
         let Some(ed) = &tab.edit.editor else { continue };
@@ -254,9 +352,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if !journal::allowed(&ed.doc) {
             continue;
         }
-        let w = r.tabs.entry(tab.id).or_insert_with(|| Watch { written: 0, seen: 0, since: None, first: None });
+        let w = r.tabs.entry(tab.id).or_insert_with(|| Watch { written: 0, in_flight: None, seen: 0, since: None, first: None });
         let rev = ed.doc.revision();
-        if rev == w.written {
+        if rev == w.written || w.in_flight == Some(rev) {
             (w.since, w.first) = (None, None);
             continue;
         }
@@ -267,8 +365,22 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         let at = (w.since.unwrap_or(now) + QUIET).min(w.first.unwrap_or(now) + MOST);
         if now >= at {
-            jobs.push(if tab.edit.dirty() { Job::Write { dir: dir.clone(), doc: Box::new(ed.doc.clone()), path: tab.path.clone(), appended: !ed.rebased } } else { Job::Remove { dir: dir.clone(), path: tab.path.clone() } });
-            (w.written, w.since, w.first) = (rev, None, None);
+            if tab.edit.dirty() {
+                jobs.push(Job::Write {
+                    dir: dir.clone(),
+                    doc: Box::new(ed.doc.clone()),
+                    path: tab.path.clone(),
+                    appended: !ed.rebased,
+                    replace: None,
+                    watch: Some((tab.id, rev)),
+                    #[cfg(feature = "scanner")]
+                    ack: None,
+                });
+                (w.in_flight, w.since, w.first) = (Some(rev), None, None);
+            } else {
+                jobs.push(Job::Remove { dir: dir.clone(), path: tab.path.clone() });
+                (w.written, w.in_flight, w.since, w.first) = (rev, None, None, None);
+            }
         } else {
             tx.wake_after(at - now);
         }
@@ -327,7 +439,9 @@ fn restore_now(s: &mut App, i: usize, found: Found, dir: &Path) {
         tracing::warn!("restoring {}: change {} of {} doesn't apply: {e}", path.display(), n + 1, j.ops.len());
         reason(&e, j.ops.get(n), doc.page_count())
     });
-    if n == 0 {
+    // A zero-op journal is valid (undo-to-original after a save, or a 1-page untitled scan):
+    // only fail when there were operations to replay and none applied.
+    if n == 0 && !j.ops.is_empty() {
         failed(s, match why {
             Some(w) => t::recovery_none_apply_because(&name, w),
             None => t::recovery_none_apply(&name),
@@ -339,20 +453,33 @@ fn restore_now(s: &mut App, i: usize, found: Found, dir: &Path) {
     // since): then it's written whole from them, and the journal keeps them as they were.
     let rebased = found.journal.path.is_some();
     let saved_file = found.journal.disk.as_ref().map(|d| (d.size, d.mtime));
-    if !crate::edit::restore(s, i, doc, rebased, saved_file, keys, ckeys) {
+    // If disk holds a later saved state (rewrite/Save As, or an incremental save appended past
+    // the base), state 0 does not match disk — keep the restored tab dirty (e.g. undo-to-original).
+    let disk_differs = j.path.is_some() || j.disk.as_ref().is_some_and(|d| !d.same(&j.file));
+    let saved = if disk_differs { u64::MAX } else { 0 };
+    if !crate::edit::restore_with_saved(s, i, doc, saved, rebased, saved_file, keys, ckeys) {
         return;
     }
     if let Some(w) = why {
         s.recovery.result = Some((t::recovery_partial_title().into(), t::recovery_some_apply(j.ops.len() as u64, n, w)));
     }
-    // Journaled again under the file's own name before the found one goes.
+    // Journaled again under the file's own name; delete `found.file` only if the new write
+    // succeeds (keeping any .base beside it until saved or discarded).
     if let Some(ed) = &s.tabs[i].edit.editor {
-        let job = Job::Write { dir: dir.to_path_buf(), doc: Box::new(ed.doc.clone()), path: path.clone(), appended: !ed.rebased };
-        s.recovery.tabs.insert(s.tabs[i].id, Watch { written: rev, seen: rev, since: None, first: None });
+        let tab_id = s.tabs[i].id;
+        let job = Job::Write {
+            dir: dir.to_path_buf(),
+            doc: Box::new(ed.doc.clone()),
+            path: path.clone(),
+            appended: !ed.rebased,
+            replace: Some(found.file),
+            watch: Some((tab_id, rev)),
+            #[cfg(feature = "scanner")]
+            ack: None,
+        };
+        s.recovery.tabs.insert(tab_id, Watch { written: u64::MAX, in_flight: Some(rev), seen: rev, since: None, first: None });
         send(s, job);
     }
-    // Keep any .base beside it: the new journal queued above still points at it until saved or discarded.
-    send(s, Job::Delete { file: found.file, base: None });
 }
 
 /// Why a change didn't apply, in the person's words: a page it touches that's past the document's
@@ -532,7 +659,7 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
         Answer::Discard => {
             discard(s, i);
             let path = s.tabs[i].path.clone();
-            crate::edit::reopen(s, i, path);
+            crate::edit::reload(s, i, path);
         }
     }
     changed_settled(s, tx);
@@ -549,9 +676,7 @@ fn changed_settled(s: &mut App, tx: &mut Tx) {
 fn changed_cancel(s: &mut App) {
     s.recovery.changed = None;
     s.edit.error = None;
-    if matches!(s.edit.closing.take(), Some(crate::edit::Closing::Quit)) {
-        crate::updater::view::quit_cancelled(s);
-    }
+    crate::edit::cancel_closing(s);
 }
 
 /// "Couldn't save": why, that nothing was lost, and Save As… to put it somewhere else.
@@ -603,7 +728,7 @@ pub fn discard(s: &mut App, i: usize) {
 /// scanned page shows only once it's there (scan.rs). `None` when there is no journal to wait
 /// for (tooling runs keep none; an encrypted document's edits aren't journaled).
 #[cfg(feature = "scanner")]
-pub fn write_now(s: &mut App, i: usize) -> Option<Receiver<()>> {
+pub fn write_now(s: &mut App, i: usize) -> Option<WriteAck> {
     let dir = dir(s)?;
     let tab = s.tabs.get(i)?;
     let ed = tab.edit.editor.as_ref()?;
@@ -611,13 +736,20 @@ pub fn write_now(s: &mut App, i: usize) -> Option<Receiver<()>> {
         return None;
     }
     let (id, rev, path, appended) = (tab.id, ed.doc.revision(), tab.path.clone(), !ed.rebased);
-    let job = Job::Write { dir, doc: Box::new(ed.doc.clone()), path, appended };
-    let w = s.recovery.tabs.entry(id).or_insert_with(|| Watch { written: 0, seen: 0, since: None, first: None });
-    (w.written, w.seen, w.since, w.first) = (rev, rev, None, None);
     let (done, rx) = channel();
     let waker = s.waker.clone();
+    let job = Job::Write {
+        dir,
+        doc: Box::new(ed.doc.clone()),
+        path,
+        appended,
+        replace: None,
+        watch: Some((id, rev)),
+        ack: Some((done, waker)),
+    };
+    let w = s.recovery.tabs.entry(id).or_insert_with(|| Watch { written: u64::MAX, in_flight: None, seen: 0, since: None, first: None });
+    (w.in_flight, w.seen, w.since, w.first) = (Some(rev), rev, None, None);
     send(s, job);
-    send(s, Job::Ack(done, waker));
     Some(rx)
 }
 
@@ -717,9 +849,23 @@ fn now() -> u64 {
     rune::time::system_now().duration_since(rune::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// `14:32`, local time, from seconds since 1970.
-/// The local time of day at `secs`, as the current language's clock shows it.
-fn local_hhmm_of(secs: u64) -> String {
+#[cfg(not(unix))]
+fn utc_datetime(secs: u64) -> (i32, u32, u32, u32, u32) {
+    let (days, rem) = ((secs / 86400) as i64, secs % 86400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = (yoe + era * 400 + if m <= 2 { 1 } else { 0 }) as i32;
+    (y, m, d, (rem / 3600) as u32, (rem / 60 % 60) as u32)
+}
+
+/// Local calendar date and time `(year, month, day, hour, minute)` from Unix seconds.
+pub(crate) fn local_datetime(secs: u64) -> (i32, u32, u32, u32, u32) {
     #[cfg(unix)]
     {
         let t = secs as libc::time_t;
@@ -730,7 +876,7 @@ fn local_hhmm_of(secs: u64) -> String {
             libc::localtime_r(&t, &mut tm);
             tm
         };
-        reader_i18n::time(tm.tm_hour as u32, tm.tm_min as u32)
+        (tm.tm_year + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32)
     }
     #[cfg(windows)]
     {
@@ -743,13 +889,142 @@ fn local_hhmm_of(secs: u64) -> String {
         unsafe {
             let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
             if FileTimeToSystemTime(&ft, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0 {
-                return reader_i18n::time(local.wHour.into(), local.wMinute.into());
+                return (local.wYear.into(), local.wMonth.into(), local.wDay.into(), local.wHour.into(), local.wMinute.into());
             }
         }
-        reader_i18n::time((secs / 3600 % 24) as u32, (secs / 60 % 60) as u32)
+        utc_datetime(secs)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        reader_i18n::time((secs / 3600 % 24) as u32, (secs / 60 % 60) as u32)
+        utc_datetime(secs)
+    }
+}
+
+/// `14:32`, local time, from seconds since 1970.
+/// The local time of day at `secs`, as the current language's clock shows it.
+fn local_hhmm_of(secs: u64) -> String {
+    let (_, _, _, h, mi) = local_datetime(secs);
+    reader_i18n::time(h, mi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reader_ops::Bytes;
+    use reader_ops::edit::{self, SaveMode, SaveOptions};
+    use std::sync::Arc;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("reader-recovery-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// D-06: a valid zero-op journal (undo-to-original after a save) must restore cleanly and stay
+    /// dirty because disk holds the saved state, not state 0.
+    #[test]
+    fn zero_op_journal_restores_and_stays_dirty_when_disk_differs() {
+        let dir = temp_dir("zero-op");
+        let pdf_path = dir.join("doc.pdf");
+        std::fs::write(&pdf_path, edit::blank_pdf(200.0, 300.0)).unwrap();
+        let pdf_path = std::fs::canonicalize(&pdf_path).unwrap();
+
+        let mut doc = edit::open(Arc::new(Bytes::open(&pdf_path).unwrap()), None, Some(&pdf_path)).unwrap();
+        doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        doc.save(&pdf_path, true, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }).unwrap();
+        doc.undo().unwrap();
+        assert!(doc.history().is_empty());
+
+        let j = Journal::of_saved(&doc, &pdf_path, false, &dir).unwrap();
+        let file = j.write(&dir).unwrap();
+        let found = Found { file, fit: j.fit(), name: "doc.pdf".into(), journal: j };
+
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.open_path(pdf_path.clone());
+        let i = s.tabs.iter().position(|t| t.path == pdf_path).unwrap();
+        restore_now(&mut s, i, found, &dir);
+        flush(&s);
+
+        assert!(s.recovery.result.is_none(), "zero-op journal must not be rejected: {:?}", s.recovery.result);
+        assert!(s.tabs[i].edit.editor.is_some());
+        assert!(s.tabs[i].edit.dirty(), "restored undo-to-original state must remain dirty");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D-07: if writing a replacement journal fails, the worker must keep the prior journal file
+    /// intact and send Err on the scan ack channel rather than falsely reporting success.
+    #[test]
+    fn failed_journal_write_keeps_prior_journal_and_nacks() {
+        let dir = temp_dir("write-fail");
+        let pdf_path = dir.join("doc.pdf");
+        std::fs::write(&pdf_path, edit::blank_pdf(200.0, 300.0)).unwrap();
+        let prior = dir.join("prior.journal");
+        std::fs::write(&prior, b"previous-valid-journal").unwrap();
+        // A regular file where a directory is expected makes creating the new journal fail cleanly.
+        let bad_dir = dir.join("not-a-dir");
+        std::fs::write(&bad_dir, b"file").unwrap();
+
+        let mut doc = edit::open(Arc::new(Bytes::open(&pdf_path).unwrap()), None, Some(&pdf_path)).unwrap();
+        doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+
+        let mut s = crate::app::init_headless();
+        #[cfg(feature = "scanner")]
+        let (ack_tx, ack_rx) = channel();
+        send(
+            &mut s,
+            Job::Write {
+                dir: bad_dir,
+                doc: Box::new(doc),
+                path: pdf_path,
+                appended: true,
+                replace: Some(prior.clone()),
+                watch: Some((1, 1)),
+                #[cfg(feature = "scanner")]
+                ack: Some((ack_tx, None)),
+            },
+        );
+        flush(&s);
+
+        assert!(prior.exists(), "prior valid journal must not be deleted when replacement write fails");
+        assert_eq!(s.recovery.write_rx.as_ref().unwrap().try_recv().unwrap(), (1, 1, false));
+        #[cfg(feature = "scanner")]
+        assert!(ack_rx.try_recv().unwrap().is_err(), "failed journal write must not ack Ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D-12: sequential edits to the same document append incrementally through journal::Log and
+    /// decode back with every operation intact.
+    #[test]
+    fn incremental_journal_syncs_multiple_edits() {
+        let dir = temp_dir("inc-log");
+        let pdf_path = dir.join("doc.pdf");
+        std::fs::write(&pdf_path, edit::blank_pdf(200.0, 300.0)).unwrap();
+
+        let mut doc = edit::open(Arc::new(Bytes::open(&pdf_path).unwrap()), None, Some(&pdf_path)).unwrap();
+        let mut s = crate::app::init_headless();
+        for step in 1..=3u64 {
+            doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+            send(
+                &mut s,
+                Job::Write {
+                    dir: dir.clone(),
+                    doc: Box::new(doc.clone()),
+                    path: pdf_path.clone(),
+                    appended: true,
+                    replace: None,
+                    watch: Some((1, step)),
+                    #[cfg(feature = "scanner")]
+                    ack: None,
+                },
+            );
+        }
+        flush(&s);
+
+        let file = dir.join(journal::file_name(&pdf_path));
+        let decoded = Journal::read(&file).unwrap();
+        assert_eq!(decoded.ops.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

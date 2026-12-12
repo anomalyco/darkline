@@ -7,9 +7,11 @@
 use reader_scan::process::{Options, Processed, process};
 use reader_scan::{Cancel, Capabilities, DeviceId, DeviceInfo, Error, ErrorKind, Event, Scanners, Settings, Side, Status};
 use rune::Waker;
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// What the row asks of the worker.
@@ -17,7 +19,7 @@ pub enum Cmd {
     /// Open a scanner: its capabilities, then its status.
     Open(DeviceId),
     Status(DeviceId),
-    Scan(Box<Job>),
+    Scan(Box<Job>, u64, Cancel),
 }
 
 pub struct Job {
@@ -49,7 +51,8 @@ pub struct Worker {
     tx: Sender<Cmd>,
     pub rx: Receiver<Msg>,
     events: Sender<Msg>,
-    run: Arc<Mutex<Option<Cancel>>>,
+    run: Arc<Mutex<Option<(u64, Cancel)>>>,
+    next_run: AtomicU64,
     looking: Option<Cancel>,
     scanners: Scanners,
     waker: Option<Waker>,
@@ -60,19 +63,28 @@ impl Worker {
     pub fn start(scanners: Scanners, locks: Option<PathBuf>, waker: Option<Waker>) -> Worker {
         let (tx, cmds) = channel::<Cmd>();
         let (events, rx) = channel::<Msg>();
-        let run: Arc<Mutex<Option<Cancel>>> = Arc::default();
+        let run: Arc<Mutex<Option<(u64, Cancel)>>> = Arc::default();
         let (sc, ev, r, w) = (scanners.clone(), events.clone(), run.clone(), waker.clone());
         let _ = std::thread::Builder::new().name("scan".into()).spawn(move || work(sc, locks, cmds, ev, r, w));
-        Worker { tx, rx, events, run, looking: None, scanners, waker }
+        Worker { tx, rx, events, run, next_run: AtomicU64::new(1), looking: None, scanners, waker }
     }
 
     pub fn send(&self, c: Cmd) {
         let _ = self.tx.send(c);
     }
 
+    /// Enqueue a scan run with its cancel token registered BEFORE the command enters the queue,
+    /// so an immediate Stop cancels it even while an earlier Open/Status command is still running.
+    pub fn start_scan(&self, job: Job) {
+        let id = self.next_run.fetch_add(1, Ordering::Relaxed);
+        let cancel = Cancel::new();
+        *self.run.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, cancel.clone()));
+        let _ = self.tx.send(Cmd::Scan(Box::new(job), id, cancel));
+    }
+
     /// Stop the run under way: the pages already handed over stand.
     pub fn stop(&self) {
-        if let Some(c) = self.run.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some((_, c)) = self.run.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             c.cancel();
         }
     }
@@ -107,7 +119,7 @@ impl Drop for Worker {
     }
 }
 
-fn work(scanners: Scanners, locks: Option<PathBuf>, cmds: Receiver<Cmd>, events: Sender<Msg>, run: Arc<Mutex<Option<Cancel>>>, waker: Option<Waker>) {
+fn work(scanners: Scanners, locks: Option<PathBuf>, cmds: Receiver<Cmd>, events: Sender<Msg>, run: Arc<Mutex<Option<(u64, Cancel)>>>, waker: Option<Waker>) {
     let send = |m: Msg| {
         let _ = events.send(m);
         if let Some(w) = &waker {
@@ -138,11 +150,17 @@ fn work(scanners: Scanners, locks: Option<PathBuf>, cmds: Receiver<Cmd>, events:
                 let r = scanners.open(&id).and_then(|mut d| d.status());
                 send(Msg::Status(id.clone(), r, holder(&id)));
             }
-            Cmd::Scan(job) => {
-                let cancel = Cancel::new();
-                *run.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
-                let r = scan(&scanners, locks.as_deref(), &job, &cancel, &send);
-                *run.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Cmd::Scan(job, id, cancel) => {
+                let r = if cancel.is_cancelled() {
+                    Err(Error::new(ErrorKind::Cancelled, "cancelled"))
+                } else {
+                    scan(&scanners, locks.as_deref(), &job, &cancel, &send)
+                };
+                let mut cur = run.lock().unwrap_or_else(|e| e.into_inner());
+                if cur.as_ref().is_some_and(|(cur_id, _)| *cur_id == id) {
+                    *cur = None;
+                }
+                drop(cur);
                 send(Msg::Ended(r));
             }
         }
@@ -189,30 +207,86 @@ pub fn kind(r: &Result<u32, Error>) -> Option<ErrorKind> {
     r.as_ref().err().map(|e| e.kind)
 }
 
+struct ReaderState {
+    queue: VecDeque<(u64, reader_core::Document, usize, u64)>,
+    current: Option<(u64, reader_core::CancelToken)>,
+    closed: bool,
+}
+
 /// Recognises scanned pages' text, one at a time, with the app's engine and cache.
 pub struct Reader {
-    tx: Sender<(u64, reader_core::Document, usize, u64)>,
+    shared: Arc<(Mutex<ReaderState>, Condvar)>,
     pub rx: Receiver<(u64, reader_core::Document, usize, u64)>,
 }
 
 impl Reader {
     pub fn start(recognizer: crate::ocr::Recognizer, waker: Option<Waker>) -> Reader {
-        let (tx, jobs) = channel::<(u64, reader_core::Document, usize, u64)>();
+        let shared = Arc::new((Mutex::new(ReaderState { queue: VecDeque::new(), current: None, closed: false }), Condvar::new()));
         let (done, rx) = channel();
+        let worker = shared.clone();
         let _ = std::thread::Builder::new().name("scan-text".into()).spawn(move || {
-            for (tab, doc, page, key) in jobs {
-                recognizer.recognize(&doc, page, &reader_core::CancelToken::new());
-                let _ = done.send((tab, doc, page, key));
-                if let Some(w) = &waker {
-                    w();
+            let (lock, cv) = &*worker;
+            loop {
+                let (tab, doc, page, key, cancel) = {
+                    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while st.queue.is_empty() && !st.closed {
+                        st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                    }
+                    let Some((tab, doc, page, key)) = st.queue.pop_front() else {
+                        break;
+                    };
+                    let cancel = reader_core::CancelToken::new();
+                    st.current = Some((tab, cancel.clone()));
+                    (tab, doc, page, key, cancel)
+                };
+                recognizer.recognize(&doc, page, &cancel);
+                {
+                    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    st.current = None;
+                }
+                if !cancel.is_cancelled() {
+                    let _ = done.send((tab, doc, page, key));
+                    if let Some(w) = &waker {
+                        w();
+                    }
                 }
             }
         });
-        Reader { tx, rx }
+        Reader { shared, rx }
     }
 
     /// Recognise page `page` of `doc` (tab `tab`'s, page key `key`).
     pub fn read(&self, tab: u64, doc: reader_core::Document, page: usize, key: u64) {
-        let _ = self.tx.send((tab, doc, page, key));
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.closed {
+            st.queue.push_back((tab, doc, page, key));
+            cv.notify_one();
+        }
+    }
+
+    /// Cancel any in-flight OCR and drop queued pages for closed tab `tab`.
+    pub fn cancel_tab(&self, tab: u64) {
+        let (lock, _) = &*self.shared;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.queue.retain(|(t, ..)| *t != tab);
+        if let Some((t, c)) = &st.current
+            && *t == tab
+        {
+            c.cancel();
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        st.queue.clear();
+        if let Some((_, c)) = &st.current {
+            c.cancel();
+        }
+        cv.notify_all();
     }
 }

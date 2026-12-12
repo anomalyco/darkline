@@ -415,16 +415,26 @@ impl Journal {
         Fit::Same
     }
 
-    /// The document itself: its file as it was left (`disk`), else the file that is the base.
+    /// The document itself: its file as it was left (`disk`), and the replay base (`file`)
+    /// when it is a separate file (Save As from another file, or a kept `.base` copy).
     fn document_fit(&self) -> Fit {
-        let id = self.disk.as_ref().unwrap_or(&self.file);
-        let now = Identity::of(&id.path);
-        match now {
+        let check = |id: &Identity| match Identity::of(&id.path) {
             Err(_) => Fit::Missing,
             Ok(now) if now.size != id.size || now.hash != id.hash => Fit::Changed(format!("{} changed on disk since these edits were made", id.path.display())),
             Ok(now) if id.mtime != 0 && now.mtime != id.mtime => Fit::Changed(format!("{} was modified since these edits were made (its content looks the same)", id.path.display())),
             Ok(_) => Fit::Same,
+        };
+        if let Some(disk) = &self.disk {
+            match check(disk) {
+                Fit::Same => {}
+                other => return other,
+            }
         }
+        // When `appended` is set, `file` is the prefix of `disk` already checked above.
+        if self.appended.is_none() && self.disk.as_ref().is_none_or(|d| d.path != self.file.path) {
+            return check(&self.file);
+        }
+        Fit::Same
     }
 
     /// The document as the edits were made on it, with the other sources added, ready for

@@ -233,3 +233,11 @@ fn vertex_layout_matches_reader_3d() {
         assert_eq!(attribute.format, format);
     }
 }
+
+#[test]
+fn render_target_clamps_dimensions_to_max_and_device_limit() {
+    use reader_render_3d::RenderTarget;
+    assert_eq!(RenderTarget::clamped_size(8192, 4096, 8192), (2048, 2048));
+    assert_eq!(RenderTarget::clamped_size(1024, 4096, 512), (1024, 512));
+    assert_eq!(RenderTarget::clamped_size(2048, 0, 0), (1, 1));
+}

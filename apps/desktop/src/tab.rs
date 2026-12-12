@@ -232,6 +232,19 @@ impl Search {
         self.resolved.insert(page, hits);
     }
 
+    /// Drop cached hit state for pages at or past `page_count` (e.g. after deleting trailing pages).
+    pub fn retain_pages(&mut self, page_count: usize) {
+        self.pages.retain(|&p, _| p < page_count);
+        self.resolved.retain(|&p, _| p < page_count);
+        self.asked.retain(|&p| p < page_count);
+        if self.current.is_some_and(|(p, _)| p >= page_count) {
+            self.current = None;
+        }
+        if let Some((next, _)) = &mut self.next {
+            next.retain_pages(page_count);
+        }
+    }
+
     pub fn stop(&mut self) {
         if let Some(c) = self.cancel.take() {
             c.cancel();

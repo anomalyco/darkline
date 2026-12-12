@@ -54,7 +54,7 @@ fn offered(status: &Status) -> Option<&str> {
 }
 
 fn any_unsaved(s: &App) -> bool {
-    s.tabs.iter().any(|t| t.edit.dirty())
+    s.tabs.iter().any(|t| t.edit.dirty()) || crate::edit::has_uncommitted(s)
 }
 
 /// What changed on the updater's worker. Restart to update's final check done quits the app;
