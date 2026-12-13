@@ -667,7 +667,7 @@ impl Inspector {
             let page = action.as_ref().and_then(|a| a.dest.as_ref()).filter(|_| action.as_ref().is_some_and(|a| a.kind == "goto")).and_then(|d| d.page);
             let flags = d.get::<i32>(b"F").unwrap_or(0);
             let color = d.get::<Array<'_>>(b"C").map(|a| a.iter::<f64>().map(r2).collect::<Vec<_>>()).filter(|c| c.len() == 3 && c.iter().any(|v| *v != 0.0)).map(|c| [c[0], c[1], c[2]]);
-            let children = d.get::<Dict<'_>>(b"First").map(|f| self.outline_level(f, reference(&d, b"First"), depth + 1, seen, budget)).unwrap_or_default();
+            let children = self.outline_step(&d, b"First").map(|(f, r)| self.outline_level(f, r, depth + 1, seen, budget)).unwrap_or_default();
             out.push(OutlineEntry {
                 title: text(&d, b"Title").unwrap_or_default(),
                 page,
@@ -678,9 +678,21 @@ impl Inspector {
                 color,
                 children,
             });
-            cur = d.get::<Dict<'_>>(b"Next").map(|n| (n, reference(&d, b"Next")));
+            cur = self.outline_step(&d, b"Next");
         }
         out
+    }
+
+    /// Resolve an outline link (`/First` or `/Next`) with a fresh context so long sibling lists
+    /// don't chain prior siblings into hayro-syntax's `parent_chain` (`seen` already stops cycles).
+    fn outline_step<'a>(&'a self, dict: &Dict<'a>, key: &[u8]) -> Option<(Dict<'a>, Option<ObjectIdentifier>)> {
+        match dict.get_raw::<Dict<'a>>(key)? {
+            MaybeRef::Ref(r) => {
+                let id = ObjectIdentifier::from(r);
+                Some((self.pdf.xref().get::<Dict<'a>>(id)?, Some(id)))
+            }
+            MaybeRef::NotRef(d) => Some((d, None)),
+        }
     }
 }
 

@@ -64,7 +64,8 @@ panic = "abort"
 # detached from their decoded content (one search kept ~700 MB of the Arm manual's); overlays (an
 # edit shown without writing the file); repairs noted; Letter for a missing media box;
 # attachment-only encryption; an object read at an offset that points at white space before it
-# (Microsoft Print to PDF's all do), not taken for a broken xref.
+# (Microsoft Print to PDF's all do), not taken for a broken xref; predictor row and output
+# allocations bounded by the decode limit; indirect-object resolution depth capped at 256.
 hayro-syntax = { path = "vendor/hayro-syntax" }
 # hayro-interpret: 1-bit masks box-filtered to the size they're drawn at (the USGS map's stencil
 # took 720 MB for a 650-pixel preview); a glyph run's font dictionary, for text extraction;
@@ -76,7 +77,8 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # over 2^26 columns not drawn, a reduced cell's share in u64; notes (Text) and their pop-ups
 # left out on request (RenderContent::NO_ZOOM), for a viewer that draws them at one size; an
 # annotation left out of a drawing by its place in the page's list (what the editor draws
-# itself while it's moved).
+# itself while it's moved); Type 3 function depth capped at 64; Type 0 sampled functions and
+# packed/sub-byte image and mask grids bounded by the decode limit.
 hayro-interpret = { path = "vendor/hayro-interpret" }
 # hayro-font: a code no CID is mapped to read at its codespace length (one byte, it put every
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as

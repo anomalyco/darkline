@@ -164,7 +164,10 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
             .convert_in_place(&mut decoded)
             .is_none()
         {
-            let mut output = vec![0; self.ctx.width as usize * self.ctx.height as usize * 3];
+            let out_len = (self.ctx.width as usize)
+                .checked_mul(self.ctx.height as usize)?
+                .checked_mul(3)?;
+            let mut output = vec![0; out_len];
             self.ctx.color_space.convert(&decoded, &mut output)?;
             decoded = output;
         }
@@ -260,7 +263,7 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
             num_components,
             self.ctx.bits_per_component,
         )?;
-        let mut data = Vec::with_capacity(self.ctx.width as usize * self.ctx.height as usize);
+        let mut data = Vec::with_capacity(components.len() / num_components.max(1));
 
         for pixel in components.chunks_exact(num_components) {
             let mut value = 0;

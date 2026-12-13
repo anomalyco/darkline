@@ -998,7 +998,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,7 +754,7 @@
+@@ -740,26 +754,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -1007,7 +1007,30 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
              let total_row_len = if is_png_predictor {
                  // + 1 Because each row must start with the predictor that is used for PNG predictors.
-@@ -756,10 +770,7 @@
+-                row_len + 1
++                row_len.checked_add(1)?
+             } else {
+                 row_len
+             };
+ 
++            // Patched: bound predictor row and output allocations by the stream decode limit, and
++            // skip allocating `zero_row` when the decoded data cannot fill a single row. Without
++            // this, a 1-byte stream with huge `/Columns` (using e.g. `/BitsPerComponent 16` or
++            // `/Colors 5` to miss the 8-bit fast path) allocates `vec![0; row_len]` straight from
++            // the dictionary and aborts.
++            let max = crate::max_decoded_len();
++            if row_len > max {
++                return None;
++            }
++
+             let num_rows = data.len() / total_row_len;
++            let out_len = num_rows.checked_mul(row_len)?;
++            if out_len > max {
++                return None;
++            }
+ 
+             if !matches!(params.bits_per_component, 1 | 2 | 4 | 8 | 16) {
+                 return None;
              }
  
              let (bit_size, chunk_len) = if is_png_predictor {
@@ -1019,6 +1042,22 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
+@@ -778,10 +803,14 @@
+                 );
+             }
+ 
++            if num_rows == 0 {
++                return Some(Vec::new());
++            }
++
+             let zero_row = vec![0; row_len];
+             let mut prev_row = BitChunks::new(&zero_row, bit_size, chunk_len)?;
+             let zero_col = BitChunk::new(0, chunk_len);
+-            let mut out = vec![0; num_rows * row_len];
++            let mut out = vec![0; out_len];
+             let mut writer = BitWriter::new(&mut out, bit_size)?;
+ 
+             for in_row in data.chunks_exact(total_row_len) {
 diff -ruN a/src/filter/run_length.rs b/src/filter/run_length.rs
 --- a/src/filter/run_length.rs
 +++ b/src/filter/run_length.rs
@@ -1131,7 +1170,7 @@ diff -ruN a/src/object/dict.rs b/src/object/dict.rs
 diff -ruN a/src/object/indirect.rs b/src/object/indirect.rs
 --- a/src/object/indirect.rs
 +++ b/src/object/indirect.rs
-@@ -23,6 +23,10 @@
+@@ -23,10 +23,18 @@
      T: ObjectLike<'a>,
  {
      fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
@@ -1142,7 +1181,16 @@ diff -ruN a/src/object/indirect.rs b/src/object/indirect.rs
          let mut ctx = ctx.clone();
          let id = r.read_without_context::<ObjectIdentifier>()?;
  
-@@ -47,6 +51,7 @@
+-        if ctx.parent_chain_contains(&id) {
++        // Patched: cap indirect-object resolution depth as well as cycles so distinct object chains
++        // cannot recurse past the stack.
++        if ctx.parent_chain_contains(&id)
++            || ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH
++        {
+             return None;
+         }
+ 
+@@ -47,6 +55,7 @@
      T: Skippable,
  {
      fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
@@ -1858,7 +1906,19 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
 diff -ruN a/src/reader.rs b/src/reader.rs
 --- a/src/reader.rs
 +++ b/src/reader.rs
-@@ -166,6 +166,11 @@
+@@ -130,6 +130,11 @@
+     }
+ }
+ 
++/// Patched: cap the indirect-object resolution chain depth. The cycle check stops repeats, but a
++/// chain of distinct indirect objects (e.g. Type 3 `/Functions`) otherwise recurses until the
++/// stack overflows and copies an ever-growing `parent_chain` on every hop.
++pub(crate) const MAX_OBJECT_RESOLUTION_DEPTH: usize = 256;
++
+ #[derive(Clone, Debug)]
+ struct ReaderContextData<'a> {
+     xref: &'a XRef,
+@@ -166,6 +171,11 @@
          })
      }
  
@@ -1870,6 +1930,21 @@ diff -ruN a/src/reader.rs b/src/reader.rs
      pub(crate) fn dummy_ref() -> &'static Self {
          &Self(ReaderContextInner::Dummy {
              in_content_stream: true,
+@@ -236,6 +246,14 @@
+         }
+     }
+ 
++    #[inline]
++    pub(crate) fn parent_chain_len(&self) -> usize {
++        match &self.0 {
++            ReaderContextInner::Shared(inner) => inner.parent_chain.len(),
++            ReaderContextInner::Dummy { .. } => 0,
++        }
++    }
++
+     #[inline]
+     pub(crate) fn parent_chain_push(&mut self, id: ObjectIdentifier) {
+         match &mut self.0 {
 diff -ruN a/src/repair_tests.rs b/src/repair_tests.rs
 --- a/src/repair_tests.rs
 +++ b/src/repair_tests.rs
@@ -2405,10 +2480,16 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn trailer_data(&self) -> &TrailerData {
          match &self.0 {
              Inner::Dummy => unreachable!(),
-@@ -532,6 +662,20 @@
+@@ -532,6 +662,26 @@
              return None;
          };
  
++        // Patched: refuse indirect resolution past MAX_OBJECT_RESOLUTION_DEPTH across overlay,
++        // normal, and object-stream entries before touching the xref or triggering repair.
++        if ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH {
++            return None;
++        }
++
 +        if let Some(o) = &repr.overlay
 +            && let Some(&offset) = o.map.get(&id)
 +        {
@@ -2426,7 +2507,19 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          // The flag must describe the map this entry came from.
          let (entry, was_repaired) = {
              let locked = repr.map.get();
-@@ -583,7 +727,10 @@
+@@ -568,7 +718,10 @@
+                 // Generation number is implicitly 0.
+                 let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num, 0);
+ 
+-                if obj_stream_id == id || ctx.parent_chain_contains(&id) {
++                if obj_stream_id == id
++                    || ctx.parent_chain_contains(&id)
++                    || ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH
++                {
+                     return None;
+                 }
+ 
+@@ -583,7 +736,10 @@
  
                  ctx.parent_chain_push(id);
  
@@ -2438,7 +2531,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
                  if object_stream.obj_number(index) == Some(id.obj_number) {
                      return object_stream.get(index, &ctx);
-@@ -683,11 +830,15 @@
+@@ -683,11 +839,15 @@
  struct SomeRepr {
      data: Arc<Data>,
      map: Arc<RwLock<MapRepr>>,
@@ -2454,7 +2547,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  #[derive(Debug, Clone)]
-@@ -741,6 +892,159 @@
+@@ -741,6 +901,159 @@
      populate_xref_impl_inner(data, pos, xref_map, &mut visited)
  }
  
@@ -2614,7 +2707,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  /// Maximum number of allowed xref `Prev` pointers before we abort.
  const MAX_XREF_CHAIN_DEPTH: usize = 256;
  
-@@ -821,6 +1125,11 @@
+@@ -821,6 +1134,11 @@
          populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
      }
  
@@ -2626,7 +2719,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
          reader.skip_white_spaces();
  
-@@ -862,6 +1171,7 @@
+@@ -862,6 +1180,7 @@
      }
  
      let size = stream.dict().get::<u32>(SIZE)?;
@@ -2634,7 +2727,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
      let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
  
-@@ -1012,7 +1322,10 @@
+@@ -1012,7 +1331,10 @@
      reader.read_with_context::<Dict<'_>>(ctx)
  }
  
@@ -2646,7 +2739,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
          let id = if let Some(id) = trailer_dict
              .get::<Array<'_>>(ID)
-@@ -1024,9 +1337,11 @@
+@@ -1024,9 +1346,11 @@
              vec![]
          };
  

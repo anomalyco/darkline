@@ -602,12 +602,22 @@ fn go_to_3d_view_action(ctx: &Ctx<'_>, action: &Dict<'_>) -> Option<LinkTarget> 
     Some(LinkTarget::View3D { page, annot: annot_index, view })
 }
 
-fn children(ctx: &mut Ctx<'_>, parent: &Dict<'_>, depth: usize) -> Vec<OutlineItem> {
+/// Resolve an outline link (`/First` or `/Next`) through the xref with a fresh context so a long
+/// sibling list doesn't chain every prior sibling into hayro-syntax's `parent_chain` (and trip its
+/// resolution depth cap); cycles are guarded by the caller's `seen` set.
+fn outline_step<'a>(pdf: &'a Pdf, d: &Dict<'a>, key: &[u8]) -> Option<Dict<'a>> {
+    match d.get_raw::<Dict<'a>>(key)? {
+        MaybeRef::Ref(r) => pdf.xref().get::<Dict<'a>>(r.into()),
+        MaybeRef::NotRef(d) => Some(d),
+    }
+}
+
+fn children<'a>(ctx: &mut Ctx<'a>, parent: &Dict<'a>, depth: usize) -> Vec<OutlineItem> {
     let mut out = Vec::new();
     if depth > 64 {
         return out;
     }
-    let mut next = parent.get::<Dict<'_>>(b"First");
+    let mut next = outline_step(ctx.pdf, parent, b"First");
     while let Some(item) = next {
         if let Some(id) = item.obj_id()
             && !ctx.seen.insert(id.into()) {
@@ -626,7 +636,7 @@ fn children(ctx: &mut Ctx<'_>, parent: &Dict<'_>, depth: usize) -> Vec<OutlineIt
         let kids = children(ctx, &item, depth + 1);
         let open = item.get::<i64>(b"Count").is_some_and(|n| n > 0);
         out.push(OutlineItem { title, page, top, open, action: own, children: kids });
-        next = item.get::<Dict<'_>>(b"Next");
+        next = outline_step(ctx.pdf, &item, b"Next");
     }
     out
 }

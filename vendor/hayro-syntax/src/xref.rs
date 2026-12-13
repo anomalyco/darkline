@@ -662,6 +662,12 @@ impl XRef {
             return None;
         };
 
+        // Patched: refuse indirect resolution past MAX_OBJECT_RESOLUTION_DEPTH across overlay,
+        // normal, and object-stream entries before touching the xref or triggering repair.
+        if ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH {
+            return None;
+        }
+
         if let Some(o) = &repr.overlay
             && let Some(&offset) = o.map.get(&id)
         {
@@ -712,7 +718,10 @@ impl XRef {
                 // Generation number is implicitly 0.
                 let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num, 0);
 
-                if obj_stream_id == id || ctx.parent_chain_contains(&id) {
+                if obj_stream_id == id
+                    || ctx.parent_chain_contains(&id)
+                    || ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH
+                {
                     return None;
                 }
 

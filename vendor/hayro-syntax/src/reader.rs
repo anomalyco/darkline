@@ -130,6 +130,11 @@ impl<'a> ReaderExt<'a> for Reader<'a> {
     }
 }
 
+/// Patched: cap the indirect-object resolution chain depth. The cycle check stops repeats, but a
+/// chain of distinct indirect objects (e.g. Type 3 `/Functions`) otherwise recurses until the
+/// stack overflows and copies an ever-growing `parent_chain` on every hop.
+pub(crate) const MAX_OBJECT_RESOLUTION_DEPTH: usize = 256;
+
 #[derive(Clone, Debug)]
 struct ReaderContextData<'a> {
     xref: &'a XRef,
@@ -238,6 +243,14 @@ impl<'a> ReaderContext<'a> {
         match &self.0 {
             ReaderContextInner::Shared(inner) => inner.parent_chain.contains(id),
             ReaderContextInner::Dummy { .. } => false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn parent_chain_len(&self) -> usize {
+        match &self.0 {
+            ReaderContextInner::Shared(inner) => inner.parent_chain.len(),
+            ReaderContextInner::Dummy { .. } => 0,
         }
     }
 

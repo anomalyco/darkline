@@ -30,7 +30,11 @@ where
         let mut ctx = ctx.clone();
         let id = r.read_without_context::<ObjectIdentifier>()?;
 
-        if ctx.parent_chain_contains(&id) {
+        // Patched: cap indirect-object resolution depth as well as cycles so distinct object chains
+        // cannot recurse past the stack.
+        if ctx.parent_chain_contains(&id)
+            || ctx.parent_chain_len() >= crate::reader::MAX_OBJECT_RESOLUTION_DEPTH
+        {
             return None;
         }
 

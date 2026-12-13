@@ -72,9 +72,16 @@ impl Type0 {
             stride = stride.checked_mul(size as usize)?;
         }
 
+        // Patched: bound the derived `Vec<f32>` samples buffer by the decode limit before
+        // decoding the stream. At 1 bit per sample, each decoded byte expands 32x into `f32`
+        // values, so a bounded stream could otherwise allocate up to 32x `max_decoded_len()`.
+        if stride.checked_mul(size_of::<f32>())? > hayro_syntax::max_decoded_len() {
+            return None;
+        }
+
         let decoded = stream.decoded_data().ok()?;
 
-        if decoded.len() * 8 / usize::from(bits_per_sample) < stride {
+        if (decoded.len() as u64) * 8 / u64::from(bits_per_sample) < stride as u64 {
             return None;
         }
 

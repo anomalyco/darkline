@@ -19,6 +19,10 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) const MAX_COMPONENTS: usize = 32;
 
+/// Patched: cap nested stitching-function depth so neither indirect nor inline Type 3 chains can
+/// overflow the stack on smaller thread or wasm stacks.
+pub(crate) const MAX_FUNCTION_DEPTH: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Interval {
     pub(crate) min: f32,
@@ -73,6 +77,13 @@ pub struct Function(Arc<Repr>);
 impl Function {
     /// Create a new function.
     pub fn new(obj: &Object<'_>) -> Option<Self> {
+        Self::new_with_depth(obj, 0)
+    }
+
+    pub(crate) fn new_with_depth(obj: &Object<'_>, depth: usize) -> Option<Self> {
+        if depth >= MAX_FUNCTION_DEPTH {
+            return None;
+        }
         let (dict, stream) = dict_or_stream(obj)?;
         let function_type = dict.get::<u8>(FUNCTION_TYPE)?;
         let domain = read_intervals(dict, DOMAIN)?;
@@ -100,7 +111,7 @@ impl Function {
                 (FunctionType::Type2(function), num_outputs)
             }
             3 => {
-                let function = Type3::new(dict, domain[0])?;
+                let function = Type3::new(dict, domain[0], depth + 1)?;
                 let num_outputs = function.num_outputs();
 
                 (FunctionType::Type3(function), num_outputs)

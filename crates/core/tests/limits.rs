@@ -283,6 +283,142 @@ fn jbig2_halftone_grid() {
     assert!(most <= 16 << 20, "{} MiB at once", most >> 20);
 }
 
+// T01-001 (security review): a predictor's `zero_row` allocation was sized straight from `/Columns`,
+// bypassing the stream decode limit whenever `/BitsPerComponent` != 8 (TIFF predictor 2) or `/Colors`
+// didn't hit the 8-bit fast path (e.g. PNG predictor 12 with `/Colors 5`): a 1-byte stream asked
+// for terabytes and aborted. A declared row past the decode limit is refused now, and a stream with
+// no complete row allocates no row buffer.
+fn predictor_huge_columns() {
+    let payload = zlib_stored(&[0]);
+    for dict in [
+        "/Filter /FlateDecode /DecodeParms <</Predictor 2 /BitsPerComponent 16 /Columns 549755813888>>",
+        "/Filter /FlateDecode /DecodeParms <</Predictor 12 /Colors 5 /BitsPerComponent 8 /Columns 100000000000>>",
+    ] {
+        let file = with_xref(vec![
+            b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+            b"<</Type /Pages /Kids [] /Count 0>>".to_vec(),
+            stream(dict, &payload),
+        ]);
+        let pdf = Pdf::new(std::sync::Arc::new(file)).unwrap();
+        let most = within(5, move || {
+            peak(|| {
+                hayro_interpret::hayro_syntax::set_max_decoded_len(LIMIT);
+                let s = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(3, 0)).unwrap();
+                assert!(s.decoded_data().is_err(), "over-limit predictor row should fail: {dict}");
+            })
+        });
+        assert!(most <= 1 << 20, "{} MiB at once", most >> 20);
+    }
+    // Under a small per-thread decode limit, a row larger than the limit is also refused.
+    let file = with_xref(vec![
+        b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+        b"<</Type /Pages /Kids [] /Count 0>>".to_vec(),
+        stream("/Filter /FlateDecode /DecodeParms <</Predictor 2 /BitsPerComponent 16 /Columns 100000>>", &payload),
+    ]);
+    let pdf = Pdf::new(std::sync::Arc::new(file)).unwrap();
+    let most = within(5, move || {
+        peak(|| {
+            hayro_interpret::hayro_syntax::with_max_decoded_len(64 << 10, || {
+                let s = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(3, 0)).unwrap();
+                assert!(s.decoded_data().is_err(), "predictor row past thread limit should fail");
+            });
+        })
+    });
+    assert!(most <= 1 << 20, "{} KiB at once", most >> 10);
+}
+
+// T01-002 (security review): resolving a chain of distinct indirect objects checked only for cycles,
+// not depth: a few thousand Type 3 stitching functions each pointing to the next recursed through
+// `Function::new` / `Type3::new` until the stack overflowed (an abort `catch_unwind` can't catch).
+fn type3_function_chain() {
+    const DEPTH: usize = 4000;
+    let mut objects = Vec::with_capacity(DEPTH + 2);
+    // Object 5 is the shading; objects 6..6+DEPTH are Type 3 functions; object 6+DEPTH is Type 2.
+    objects.push(b"<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 100] /Extend [true true] /Function 6 0 R>>".to_vec());
+    for i in 0..DEPTH {
+        let next = 7 + i;
+        objects.push(format!("<</FunctionType 3 /Domain [0 1] /Functions [{next} 0 R] /Encode [0 1] /Bounds []>>").into_bytes());
+    }
+    objects.push(b"<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>".to_vec());
+    let bytes = pdf_with_resources(
+        "[0 0 100 100]",
+        b"q /Sh1 sh Q",
+        "<</Shading <</Sh1 5 0 R>>>>",
+        objects,
+    );
+    // Also verify hayro-syntax's own indirect-resolution depth cap directly (distinct indirect
+    // dictionaries chaining through Dict::get must terminate at the cap, not walk all 4000).
+    let pdf = Pdf::new(std::sync::Arc::new(bytes.clone())).unwrap();
+    let mut cur = pdf.xref().get::<hayro_interpret::hayro_syntax::object::Dict<'_>>(ObjectIdentifier::new(6, 0));
+    let mut hops = 0usize;
+    while let Some(d) = cur {
+        hops += 1;
+        assert!(hops <= 300, "indirect resolution chain did not stop at depth cap");
+        cur = d.get::<hayro_interpret::hayro_syntax::object::Array<'_>>(b"Functions")
+            .and_then(|a| a.iter::<hayro_interpret::hayro_syntax::object::Dict<'_>>().next());
+    }
+    assert!(hops <= 260, "expected indirect resolution cap <= 256, got {hops}");
+    let doc = open(bytes);
+    within(5, move || assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).is_ok()));
+}
+
+// T01-003 (security review): a Type 0 sampled function stored one `f32` (4 bytes) per sample, so at
+// `/BitsPerSample 1` a decoded stream expanded 32x past `max_decoded_len()` with no bound on the
+// derived `Vec<f32>`. Refusing when `stride * 4 > max_decoded_len()` keeps the allocation bounded.
+fn type0_sampled_function_amplification() {
+    let data = vec![0u8; 64 << 10]; // 64 KiB -> 524,288 1-bit samples -> 2 MiB as `Vec<f32>`
+    let func = stream("/FunctionType 0 /Domain [0 1] /Range [0 1] /BitsPerSample 1 /Size [524288]", &data);
+    let shading = b"<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 100] /Extend [true true] /Function 5 0 R>>".to_vec();
+    let doc = open(pdf_with_resources(
+        "[0 0 100 100]",
+        b"q /Sh1 sh Q",
+        "<</Shading <</Sh1 6 0 R>>>>",
+        vec![func, shading],
+    ));
+    let most = within(5, move || {
+        peak(|| {
+            hayro_interpret::hayro_syntax::with_max_decoded_len(128 << 10, || {
+                let bm = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+                // Shading function is refused, so the page stays white instead of shading black.
+                assert!(bm.data[((50 * bm.width + 50) * 4) as usize] > 240, "over-limit Type 0 function was evaluated");
+            });
+        })
+    });
+    assert!(most <= 1 << 20, "{} KiB at once", most >> 10);
+}
+
+// T01-004 (security review): packed/sub-byte image decoders (`bpc` 1..7, 9..15) allocated and filled
+// the full declared `/Width` x `/Height` x components grid even for a 1-byte stream (65535^2 at
+// bpc 1 = 4.3 GiB, at bpc 5 RGB = 12.9 GiB), and expanded packed streams past `max_decoded_len()`.
+fn packed_image_huge_dims() {
+    for dict in [
+        "/Type /XObject /Subtype /Image /Width 65535 /Height 65535 /ColorSpace /DeviceGray /BitsPerComponent 1",
+        "/Type /XObject /Subtype /Image /Width 65535 /Height 65535 /ColorSpace /DeviceRGB /BitsPerComponent 5",
+    ] {
+        let doc = open(pdf("[0 0 100 100]", b"q 100 0 0 100 0 0 cm /Im Do Q", Some((dict, &[0]))));
+        let most = within(5, move || {
+            peak(|| {
+                assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).is_ok());
+            })
+        });
+        assert!(most <= 16 << 20, "{} MiB at once for {dict}", most >> 20);
+    }
+    // Even with a full 64 KiB 1-bit stream, expanding it 8x to 512 KiB exceeds a 128 KiB limit.
+    let data = vec![0u8; 64 << 10];
+    let dict = "/Type /XObject /Subtype /Image /Width 512 /Height 1024 /ColorSpace /DeviceGray /BitsPerComponent 1";
+    let doc = open(pdf("[0 0 100 100]", b"q 100 0 0 100 0 0 cm /Im Do Q", Some((dict, &data))));
+    let most = within(5, move || {
+        peak(|| {
+            hayro_interpret::hayro_syntax::with_max_decoded_len(128 << 10, || {
+                let bm = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+                // Image is refused under the 128 KiB limit, so the page stays white.
+                assert!(bm.data[((50 * bm.width + 50) * 4) as usize] > 240, "over-limit packed image was drawn");
+            });
+        })
+    });
+    assert!(most <= 512 << 10, "{} KiB at once", most >> 10);
+}
+
 // FUZZ-01: JPEG 2000 in 25 million tiles (4.5 GB when fuzzed).
 fn fuzz_01_jpx_in_25_million_tiles() {
     within(30, || exercise(regression("fuzz-01-jpx-oom.pdf")));
@@ -659,6 +795,10 @@ fn hostile_files_fail_cleanly() {
         ("type4_idiv_by_zero_and_overflow", type4_idiv_by_zero_and_overflow),
         ("tiling_pattern_with_a_huge_bbox", tiling_pattern_with_a_huge_bbox),
         ("jbig2_halftone_grid", jbig2_halftone_grid),
+        ("predictor_huge_columns", predictor_huge_columns),
+        ("type3_function_chain", type3_function_chain),
+        ("type0_sampled_function_amplification", type0_sampled_function_amplification),
+        ("packed_image_huge_dims", packed_image_huge_dims),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

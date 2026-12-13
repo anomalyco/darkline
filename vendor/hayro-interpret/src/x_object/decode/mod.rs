@@ -111,6 +111,34 @@ fn decode_context<'a>(
     })
 }
 
+/// Patched: bound a packed/sub-byte sample grid by both the decoded stream data and
+/// `hayro_syntax::max_decoded_len()` before allocating or iterating. Without this, a 1-byte
+/// stream declaring huge `/Width` x `/Height` allocates and fills the full declared grid, and a
+/// stream at the decode limit expands up to 8x (`u8`) or 16x (`u16`) past it.
+fn bounded_packed_grid(
+    data_len: usize,
+    width: u32,
+    height: u32,
+    num_components: usize,
+    bits_per_component: u8,
+    elem_size: usize,
+) -> Option<(u32, usize)> {
+    let row_samples = (width as usize).checked_mul(num_components)?;
+    let row_bytes = row_samples
+        .checked_mul(bits_per_component as usize)?
+        .div_ceil(8);
+    if row_samples == 0 || row_bytes == 0 || data_len == 0 {
+        return Some((0, 0));
+    }
+    let rows = data_len.div_ceil(row_bytes).min(height as usize);
+    let elems = row_samples.checked_mul(rows)?;
+    let bytes = elems.checked_mul(elem_size)?;
+    if bytes > hayro_syntax::max_decoded_len() {
+        return None;
+    }
+    Some((u32::try_from(rows).ok()?, elems))
+}
+
 #[must_use]
 fn fix_image_length<T: Copy>(
     image: &mut Vec<T>,
@@ -119,17 +147,32 @@ fn fix_image_length<T: Copy>(
     filler: T,
     num_components: usize,
 ) -> Option<()> {
-    let row_len = width as usize * num_components;
+    let row_len = (width as usize).checked_mul(num_components)?;
+    if row_len == 0 {
+        return None;
+    }
 
-    if (row_len * *height as usize) <= image.len() {
+    if row_len
+        .checked_mul(*height as usize)
+        .is_some_and(|n| n <= image.len())
+    {
         // Too much data (or just the right amount), truncate it.
         image.truncate(row_len * *height as usize);
     } else {
         // Too little data, adapt the height and pad.
+        // Patched: refuse to zero-extend a partial row past the decode limit.
+        let max_elems = hayro_syntax::max_decoded_len() / size_of::<T>().max(1);
+        if row_len > max_elems {
+            return None;
+        }
         *height = image.len().div_ceil(row_len) as u32;
 
         if !image.len().is_multiple_of(row_len) {
-            image.extend(iter::repeat_n(filler, row_len - (image.len() % row_len)));
+            let pad = row_len - (image.len() % row_len);
+            if image.len().checked_add(pad)? > max_elems {
+                return None;
+            }
+            image.extend(iter::repeat_n(filler, pad));
         }
     }
 
@@ -150,7 +193,6 @@ fn decode_u8_samples(
 ) -> Option<Vec<u8>> {
     let source_max = 2.0_f32.powi(bits_per_component as i32) - 1.0;
     let num_components = color_space.num_components() as usize;
-    let capacity = width as usize * height as usize * num_components;
     let ranges = color_space.component_ranges();
     let indexed_hival = color_space.indexed_hival();
 
@@ -187,10 +229,18 @@ fn decode_u8_samples(
             Some(if bits_per_component == 8 {
                 decode_8bit_samples(data, num_components, &lut)
             } else {
+                let (rows, _) = bounded_packed_grid(
+                    data.len(),
+                    width,
+                    height,
+                    num_components,
+                    bits_per_component,
+                    1,
+                )?;
                 decode_packed_samples(
                     data,
                     width,
-                    height,
+                    rows,
                     num_components,
                     bits_per_component,
                     &lut,
@@ -198,11 +248,19 @@ fn decode_u8_samples(
             })
         }
         1..16 => {
+            let (rows, capacity) = bounded_packed_grid(
+                data.len(),
+                width,
+                height,
+                num_components,
+                bits_per_component,
+                1,
+            )?;
             let mut buf = Vec::with_capacity(capacity);
             for_each_sample(
                 data,
                 width,
-                height,
+                rows,
                 num_components,
                 bits_per_component,
                 |value, index| {
@@ -330,15 +388,21 @@ fn unpack_samples(
     num_components: usize,
     bits_per_component: u8,
 ) -> Option<Vec<u16>> {
-    let capacity = width as usize * height as usize * num_components;
-
     match bits_per_component {
         1..8 | 9..16 => {
+            let (rows, capacity) = bounded_packed_grid(
+                data.len(),
+                width,
+                height,
+                num_components,
+                bits_per_component,
+                size_of::<u16>(),
+            )?;
             let mut buf = Vec::with_capacity(capacity);
             for_each_sample(
                 data,
                 width,
-                height,
+                rows,
                 num_components,
                 bits_per_component,
                 |value, _| {

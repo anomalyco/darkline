@@ -182,7 +182,7 @@ fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>
         decode_bilevel_mask_data(
             &ctx,
             invert ^ (ctx.decode_arr.as_slice() == inverted_default.as_slice()),
-        )
+        )?
     } else if fast_path {
         let mut decoded = ctx.decoded.data;
         let should_invert = invert ^ (ctx.decode_arr.as_slice() == inverted_default.as_slice());
@@ -229,17 +229,29 @@ fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>
     Some((data, ctx.height))
 }
 
-fn decode_bilevel_mask_data(ctx: &DecodeContext<'_>, should_invert: bool) -> Vec<u8> {
+fn decode_bilevel_mask_data(ctx: &DecodeContext<'_>, should_invert: bool) -> Option<Vec<u8>> {
     let width = ctx.width as usize;
     let height = ctx.height as usize;
     let row_bytes = width.div_ceil(8);
     let data = ctx.decoded.data.as_ref();
 
+    // Patched: bound the expanded mask buffer by both the available rows and the decode limit so
+    // a tiny 1-bit mask declaring huge dimensions doesn't reserve `width * height`.
+    let rows = if row_bytes == 0 || data.is_empty() {
+        0
+    } else {
+        data.len().div_ceil(row_bytes).min(height)
+    };
+    let capacity = width.checked_mul(rows)?;
+    if capacity > hayro_syntax::max_decoded_len() {
+        return None;
+    }
+
     let xor_mask = if should_invert { u64::MAX } else { 0 };
     let full_bytes = width / 8;
     let tail_bits = width % 8;
     let lut = &**BILEVEL_MASK_LUT;
-    let mut out = Vec::with_capacity(width * height);
+    let mut out = Vec::with_capacity(capacity);
     // To avoid repeatedly calling `extend`, which turns out to be very
     // expensive.
     let mut buffer = [[0; 8]; 32];
@@ -257,7 +269,7 @@ fn decode_bilevel_mask_data(ctx: &DecodeContext<'_>, should_invert: bool) -> Vec
             out.extend_from_slice(&expanded[..tail_bits]);
         }
     }
-    out
+    Some(out)
 }
 
 /// A 1-bit mask too wide for `reduced_bilevel_mask`'s row buffers, reduced to (about) `target`

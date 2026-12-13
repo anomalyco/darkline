@@ -75,6 +75,81 @@ diff -ruN a/src/font/type3.rs b/src/font/type3.rs
      let mut state = glyph.state.clone();
      let root_transform = transform
          * glyph_transform
+diff -ruN a/src/function/mod.rs b/src/function/mod.rs
+--- a/src/function/mod.rs
++++ b/src/function/mod.rs
+@@ -19,6 +19,10 @@
+ 
+ pub(crate) const MAX_COMPONENTS: usize = 32;
+ 
++/// Patched: cap nested stitching-function depth so neither indirect nor inline Type 3 chains can
++/// overflow the stack on smaller thread or wasm stacks.
++pub(crate) const MAX_FUNCTION_DEPTH: usize = 64;
++
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub(crate) struct Interval {
+     pub(crate) min: f32,
+@@ -73,6 +77,13 @@
+ impl Function {
+     /// Create a new function.
+     pub fn new(obj: &Object<'_>) -> Option<Self> {
++        Self::new_with_depth(obj, 0)
++    }
++
++    pub(crate) fn new_with_depth(obj: &Object<'_>, depth: usize) -> Option<Self> {
++        if depth >= MAX_FUNCTION_DEPTH {
++            return None;
++        }
+         let (dict, stream) = dict_or_stream(obj)?;
+         let function_type = dict.get::<u8>(FUNCTION_TYPE)?;
+         let domain = read_intervals(dict, DOMAIN)?;
+@@ -100,7 +111,7 @@
+                 (FunctionType::Type2(function), num_outputs)
+             }
+             3 => {
+-                let function = Type3::new(dict, domain[0])?;
++                let function = Type3::new(dict, domain[0], depth + 1)?;
+                 let num_outputs = function.num_outputs();
+ 
+                 (FunctionType::Type3(function), num_outputs)
+diff -ruN a/src/function/type0.rs b/src/function/type0.rs
+--- a/src/function/type0.rs
++++ b/src/function/type0.rs
+@@ -72,9 +72,16 @@
+             stride = stride.checked_mul(size as usize)?;
+         }
+ 
++        // Patched: bound the derived `Vec<f32>` samples buffer by the decode limit before
++        // decoding the stream. At 1 bit per sample, each decoded byte expands 32x into `f32`
++        // values, so a bounded stream could otherwise allocate up to 32x `max_decoded_len()`.
++        if stride.checked_mul(size_of::<f32>())? > hayro_syntax::max_decoded_len() {
++            return None;
++        }
++
+         let decoded = stream.decoded_data().ok()?;
+ 
+-        if decoded.len() * 8 / usize::from(bits_per_sample) < stride {
++        if (decoded.len() as u64) * 8 / u64::from(bits_per_sample) < stride as u64 {
+             return None;
+         }
+ 
+diff -ruN a/src/function/type3.rs b/src/function/type3.rs
+--- a/src/function/type3.rs
++++ b/src/function/type3.rs
+@@ -14,11 +14,11 @@
+ 
+ impl Type3 {
+     /// Create a new type 3 function.
+-    pub(crate) fn new(dict: &Dict<'_>, domain: Interval) -> Option<Self> {
++    pub(crate) fn new(dict: &Dict<'_>, domain: Interval, depth: usize) -> Option<Self> {
+         let functions = dict
+             .get::<Array<'_>>(FUNCTIONS)?
+             .iter::<Object<'_>>()
+-            .map(|o| Function::new(&o))
++            .map(|o| Function::new_with_depth(&o, depth))
+             .collect::<Option<Vec<_>>>()?;
+ 
+         let num_outputs = functions.first().map(Function::num_outputs)?;
 diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 --- a/src/function/type4.rs
 +++ b/src/function/type4.rs
@@ -1939,7 +2014,19 @@ diff -ruN a/src/types.rs b/src/types.rs
 diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 --- a/src/x_object/decode/image.rs
 +++ b/src/x_object/decode/image.rs
-@@ -221,7 +221,7 @@
+@@ -164,7 +164,10 @@
+             .convert_in_place(&mut decoded)
+             .is_none()
+         {
+-            let mut output = vec![0; self.ctx.width as usize * self.ctx.height as usize * 3];
++            let out_len = (self.ctx.width as usize)
++                .checked_mul(self.ctx.height as usize)?
++                .checked_mul(3)?;
++            let mut output = vec![0; out_len];
+             self.ctx.color_space.convert(&decoded, &mut output)?;
+             decoded = output;
+         }
+@@ -221,7 +224,7 @@
          {
              let obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
  
@@ -1948,7 +2035,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
          } else if self.color_key_mask.is_some() {
              self.decoded_color_key_mask
                  .take()
-@@ -245,7 +245,7 @@
+@@ -245,7 +248,7 @@
          self.ctx.color_space.convert_values(&matte, &mut matte_rgb);
  
          let mask_obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
@@ -1957,6 +2044,15 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
  
          Some((alpha, matte_rgb))
      }
+@@ -260,7 +263,7 @@
+             num_components,
+             self.ctx.bits_per_component,
+         )?;
+-        let mut data = Vec::with_capacity(self.ctx.width as usize * self.ctx.height as usize);
++        let mut data = Vec::with_capacity(components.len() / num_components.max(1));
+ 
+         for pixel in components.chunks_exact(num_components) {
+             let mut value = 0;
 diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
 --- a/src/x_object/decode/mask.rs
 +++ b/src/x_object/decode/mask.rs
@@ -2109,10 +2205,54 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
  fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>, u32)> {
      let default_decode = ctx
          .color_space
-@@ -145,3 +259,78 @@
-     }
-     out
+@@ -68,7 +182,7 @@
+         decode_bilevel_mask_data(
+             &ctx,
+             invert ^ (ctx.decode_arr.as_slice() == inverted_default.as_slice()),
+-        )
++        )?
+     } else if fast_path {
+         let mut decoded = ctx.decoded.data;
+         let should_invert = invert ^ (ctx.decode_arr.as_slice() == inverted_default.as_slice());
+@@ -115,17 +229,29 @@
+     Some((data, ctx.height))
  }
+ 
+-fn decode_bilevel_mask_data(ctx: &DecodeContext<'_>, should_invert: bool) -> Vec<u8> {
++fn decode_bilevel_mask_data(ctx: &DecodeContext<'_>, should_invert: bool) -> Option<Vec<u8>> {
+     let width = ctx.width as usize;
+     let height = ctx.height as usize;
+     let row_bytes = width.div_ceil(8);
+     let data = ctx.decoded.data.as_ref();
+ 
++    // Patched: bound the expanded mask buffer by both the available rows and the decode limit so
++    // a tiny 1-bit mask declaring huge dimensions doesn't reserve `width * height`.
++    let rows = if row_bytes == 0 || data.is_empty() {
++        0
++    } else {
++        data.len().div_ceil(row_bytes).min(height)
++    };
++    let capacity = width.checked_mul(rows)?;
++    if capacity > hayro_syntax::max_decoded_len() {
++        return None;
++    }
++
+     let xor_mask = if should_invert { u64::MAX } else { 0 };
+     let full_bytes = width / 8;
+     let tail_bits = width % 8;
+     let lut = &**BILEVEL_MASK_LUT;
+-    let mut out = Vec::with_capacity(width * height);
++    let mut out = Vec::with_capacity(capacity);
+     // To avoid repeatedly calling `extend`, which turns out to be very
+     // expensive.
+     let mut buffer = [[0; 8]; 32];
+@@ -143,5 +269,80 @@
+             out.extend_from_slice(&expanded[..tail_bits]);
+         }
+     }
+-    out
++    Some(out)
++}
 +
 +/// A 1-bit mask too wide for `reduced_bilevel_mask`'s row buffers, reduced to (about) `target`
 +/// (2^16 columns without one): each output pixel the share of its source pixels that are set,
@@ -2187,7 +2327,155 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
 +        bit += take;
 +    }
 +    count
+ }
+diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
+--- a/src/x_object/decode/mod.rs
++++ b/src/x_object/decode/mod.rs
+@@ -111,6 +111,34 @@
+     })
+ }
+ 
++/// Patched: bound a packed/sub-byte sample grid by both the decoded stream data and
++/// `hayro_syntax::max_decoded_len()` before allocating or iterating. Without this, a 1-byte
++/// stream declaring huge `/Width` x `/Height` allocates and fills the full declared grid, and a
++/// stream at the decode limit expands up to 8x (`u8`) or 16x (`u16`) past it.
++fn bounded_packed_grid(
++    data_len: usize,
++    width: u32,
++    height: u32,
++    num_components: usize,
++    bits_per_component: u8,
++    elem_size: usize,
++) -> Option<(u32, usize)> {
++    let row_samples = (width as usize).checked_mul(num_components)?;
++    let row_bytes = row_samples
++        .checked_mul(bits_per_component as usize)?
++        .div_ceil(8);
++    if row_samples == 0 || row_bytes == 0 || data_len == 0 {
++        return Some((0, 0));
++    }
++    let rows = data_len.div_ceil(row_bytes).min(height as usize);
++    let elems = row_samples.checked_mul(rows)?;
++    let bytes = elems.checked_mul(elem_size)?;
++    if bytes > hayro_syntax::max_decoded_len() {
++        return None;
++    }
++    Some((u32::try_from(rows).ok()?, elems))
 +}
++
+ #[must_use]
+ fn fix_image_length<T: Copy>(
+     image: &mut Vec<T>,
+@@ -119,17 +147,32 @@
+     filler: T,
+     num_components: usize,
+ ) -> Option<()> {
+-    let row_len = width as usize * num_components;
++    let row_len = (width as usize).checked_mul(num_components)?;
++    if row_len == 0 {
++        return None;
++    }
+ 
+-    if (row_len * *height as usize) <= image.len() {
++    if row_len
++        .checked_mul(*height as usize)
++        .is_some_and(|n| n <= image.len())
++    {
+         // Too much data (or just the right amount), truncate it.
+         image.truncate(row_len * *height as usize);
+     } else {
+         // Too little data, adapt the height and pad.
++        // Patched: refuse to zero-extend a partial row past the decode limit.
++        let max_elems = hayro_syntax::max_decoded_len() / size_of::<T>().max(1);
++        if row_len > max_elems {
++            return None;
++        }
+         *height = image.len().div_ceil(row_len) as u32;
+ 
+         if !image.len().is_multiple_of(row_len) {
+-            image.extend(iter::repeat_n(filler, row_len - (image.len() % row_len)));
++            let pad = row_len - (image.len() % row_len);
++            if image.len().checked_add(pad)? > max_elems {
++                return None;
++            }
++            image.extend(iter::repeat_n(filler, pad));
+         }
+     }
+ 
+@@ -150,7 +193,6 @@
+ ) -> Option<Vec<u8>> {
+     let source_max = 2.0_f32.powi(bits_per_component as i32) - 1.0;
+     let num_components = color_space.num_components() as usize;
+-    let capacity = width as usize * height as usize * num_components;
+     let ranges = color_space.component_ranges();
+     let indexed_hival = color_space.indexed_hival();
+ 
+@@ -187,10 +229,18 @@
+             Some(if bits_per_component == 8 {
+                 decode_8bit_samples(data, num_components, &lut)
+             } else {
++                let (rows, _) = bounded_packed_grid(
++                    data.len(),
++                    width,
++                    height,
++                    num_components,
++                    bits_per_component,
++                    1,
++                )?;
+                 decode_packed_samples(
+                     data,
+                     width,
+-                    height,
++                    rows,
+                     num_components,
+                     bits_per_component,
+                     &lut,
+@@ -198,11 +248,19 @@
+             })
+         }
+         1..16 => {
++            let (rows, capacity) = bounded_packed_grid(
++                data.len(),
++                width,
++                height,
++                num_components,
++                bits_per_component,
++                1,
++            )?;
+             let mut buf = Vec::with_capacity(capacity);
+             for_each_sample(
+                 data,
+                 width,
+-                height,
++                rows,
+                 num_components,
+                 bits_per_component,
+                 |value, index| {
+@@ -330,15 +388,21 @@
+     num_components: usize,
+     bits_per_component: u8,
+ ) -> Option<Vec<u16>> {
+-    let capacity = width as usize * height as usize * num_components;
+-
+     match bits_per_component {
+         1..8 | 9..16 => {
++            let (rows, capacity) = bounded_packed_grid(
++                data.len(),
++                width,
++                height,
++                num_components,
++                bits_per_component,
++                size_of::<u16>(),
++            )?;
+             let mut buf = Vec::with_capacity(capacity);
+             for_each_sample(
+                 data,
+                 width,
+-                height,
++                rows,
+                 num_components,
+                 bits_per_component,
+                 |value, _| {
 diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 --- a/src/x_object/form.rs
 +++ b/src/x_object/form.rs

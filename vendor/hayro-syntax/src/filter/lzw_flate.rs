@@ -758,12 +758,26 @@ fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
 
             let total_row_len = if is_png_predictor {
                 // + 1 Because each row must start with the predictor that is used for PNG predictors.
-                row_len + 1
+                row_len.checked_add(1)?
             } else {
                 row_len
             };
 
+            // Patched: bound predictor row and output allocations by the stream decode limit, and
+            // skip allocating `zero_row` when the decoded data cannot fill a single row. Without
+            // this, a 1-byte stream with huge `/Columns` (using e.g. `/BitsPerComponent 16` or
+            // `/Colors 5` to miss the 8-bit fast path) allocates `vec![0; row_len]` straight from
+            // the dictionary and aborts.
+            let max = crate::max_decoded_len();
+            if row_len > max {
+                return None;
+            }
+
             let num_rows = data.len() / total_row_len;
+            let out_len = num_rows.checked_mul(row_len)?;
+            if out_len > max {
+                return None;
+            }
 
             if !matches!(params.bits_per_component, 1 | 2 | 4 | 8 | 16) {
                 return None;
@@ -789,10 +803,14 @@ fn apply_predictor(data: Vec<u8>, params: &PredictorParams) -> Option<Vec<u8>> {
                 );
             }
 
+            if num_rows == 0 {
+                return Some(Vec::new());
+            }
+
             let zero_row = vec![0; row_len];
             let mut prev_row = BitChunks::new(&zero_row, bit_size, chunk_len)?;
             let zero_col = BitChunk::new(0, chunk_len);
-            let mut out = vec![0; num_rows * row_len];
+            let mut out = vec![0; out_len];
             let mut writer = BitWriter::new(&mut out, bit_size)?;
 
             for in_row in data.chunks_exact(total_row_len) {
