@@ -51,7 +51,8 @@ jobs:
           shared-key: "ci-guardrails-v1"
           cache-targets: false
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/dev' || github.event_name == 'pull_request' }}
+          # Save only on dev pushes: Blacksmith shares actions/cache across refs (T13-001 / #1842).
+          save-if: ${{ github.ref == 'refs/heads/dev' && github.event_name == 'push' }}
       - name: Run repository guardrails
         run: bash scripts/guardrails.sh
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -96,7 +97,8 @@ jobs:
         with:
           shared-key: "ci-clippy-v1"
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/dev' || github.event_name == 'pull_request' }}
+          # Save only on dev pushes: Blacksmith shares actions/cache across refs (T13-001 / #1842).
+          save-if: ${{ github.ref == 'refs/heads/dev' && github.event_name == 'push' }}
       # PR gate runs full workspace lint + typecheck without linking or heavy tests;
       # the full workspace release test suite lives in .github/workflows/test.yml.
       - name: Clippy
