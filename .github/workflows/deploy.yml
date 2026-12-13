@@ -33,9 +33,11 @@ jobs:
   build:
     if: &site-branch github.repository == 'anomalyco/darkline' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/production')
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # A cold build compiles the whole app for wasm and links it with fat LTO; a warm one is a few
-    # minutes. Nothing here reaches the site: this job has no credentials.
-    timeout-minutes: 40
+    # Every run compiles the whole app for wasm from scratch and links it with fat LTO. It restores
+    # no cache: on Blacksmith runners actions/cache is shared by every branch of the repository, so
+    # a restored entry could be any branch's build or tools (security finding #1842). This job has
+    # no credentials, but what it builds is what deploy publishes.
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -64,38 +66,10 @@ jobs:
         run: |
           version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"] == "wasm-bindgen"))')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Three caches, each keyed on what decides its contents: the crates and the build, the CLI
-      # that matches the lockfile's wasm-bindgen, and the binaryen the install script pins. The
-      # build's key is the lockfile and the toolchain, so a run whose dependencies are unchanged
-      # restores them and compiles only what the app itself changed; a lockfile that moves falls
-      # back to the last one's build and saves its own.
-      - name: Cache the crates and the build
-        uses: &cache actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: web-build-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: web-build-${{ runner.os }}-
-      - name: Cache the wasm-bindgen CLI
-        id: bindgen-cache
-        uses: *cache
-        with:
-          path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-${{ runner.os }}-${{ steps.bindgen.outputs.version }}
       - name: Build the wasm-bindgen CLI
-        if: steps.bindgen-cache.outputs.cache-hit != 'true'
         env:
           WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
         run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
-      - name: Cache the pinned binaryen
-        uses: *cache
-        with:
-          # scripts/install-binaryen.sh puts it here, and fetches it when it isn't there.
-          path: ~/.cache/binaryen
-          key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/install-binaryen.sh') }}
       - name: Build the browser app and the site
         id: build
         run: |
