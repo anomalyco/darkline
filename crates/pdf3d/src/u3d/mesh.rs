@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::math::{Quat, Vec3};
 use crate::u3d::bitstream::{ArithmeticDecoder, Context};
 use crate::u3d::blocks::{Block, Cursor};
+use rustc_hash::FxHashSet;
 
 /// What a generator declaration produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,18 +154,34 @@ pub struct DecodedMesh {
 
 impl DecodedMesh {
     /// Rebuild the position-to-face adjacency after the base mesh.
-    pub fn rebuild_adjacency(&mut self) {
+    pub fn rebuild_adjacency(&mut self, budget: &mut Budget<'_>) -> Result<()> {
+        // Security invariant (T04-001): faces are visited in strictly increasing
+        // index order, so deduplicating only a face's three corners builds
+        // adjacency in O(faces) instead of O(faces^2) Vec::contains scans on
+        // degenerate (0,0,0) meshes, while charging Budget ops and polling cancel.
+        budget.check_cancel()?;
         self.pos_faces.clear();
         self.pos_faces.resize(self.positions.len(), Vec::new());
         for (i, face) in self.faces.iter().enumerate() {
-            for &p in &face.pos {
-                if let Some(list) = self.pos_faces.get_mut(p as usize)
-                    && !list.contains(&(i as u32))
-                {
-                    list.push(i as u32);
-                }
+            budget.tick_op()?;
+            let idx = i as u32;
+            let [p0, p1, p2] = face.pos;
+            if let Some(list) = self.pos_faces.get_mut(p0 as usize) {
+                list.push(idx);
+            }
+            if p1 != p0
+                && let Some(list) = self.pos_faces.get_mut(p1 as usize)
+            {
+                list.push(idx);
+            }
+            if p2 != p0
+                && p2 != p1
+                && let Some(list) = self.pos_faces.get_mut(p2 as usize)
+            {
+                list.push(idx);
             }
         }
+        Ok(())
     }
 }
 
@@ -569,7 +586,7 @@ pub fn decode_base(
         }
         out.faces.push(face);
     }
-    out.rebuild_adjacency();
+    out.rebuild_adjacency(budget)?;
     Ok(out)
 }
 
@@ -666,10 +683,6 @@ fn average_attr(mesh: &DecodedMesh, split: u32, attr: Attr, _iq: f32) -> [f64; 4
     }
 }
 
-fn contains(set: &[u32], value: u32) -> bool {
-    set.contains(&value)
-}
-
 /// The reference decoder's Stay/Move prediction (ECMA-363 9.6.1.3.4.7).
 /// Returns 0 no guess, 1 predict move, 2 predict stay, 3 predict move from a
 /// neighbour, 4 predict stay from a neighbour.
@@ -678,47 +691,47 @@ fn predict_staymove(
     mesh: &DecodedMesh,
     face_index: u32,
     split: u32,
-    left_thirds: &[u32],
-    right_thirds: &[u32],
-    move_positions: &[u32],
-    stay_positions: &[u32],
+    left_thirds: &FxHashSet<u32>,
+    right_thirds: &FxHashSet<u32>,
+    move_positions: &FxHashSet<u32>,
+    stay_positions: &FxHashSet<u32>,
 ) -> u32 {
     let Some(face) = mesh.faces.get(face_index as usize) else {
         return 0;
     };
     let p = face.pos;
     let pred = if p[0] == split {
-        if contains(right_thirds, p[1]) {
+        if right_thirds.contains(&p[1]) {
             1
-        } else if contains(right_thirds, p[2]) {
+        } else if right_thirds.contains(&p[2]) {
             2
-        } else if contains(left_thirds, p[1]) {
+        } else if left_thirds.contains(&p[1]) {
             2
-        } else if contains(left_thirds, p[2]) {
+        } else if left_thirds.contains(&p[2]) {
             1
         } else {
             0
         }
     } else if p[1] == split {
-        if contains(right_thirds, p[2]) {
+        if right_thirds.contains(&p[2]) {
             1
-        } else if contains(right_thirds, p[0]) {
+        } else if right_thirds.contains(&p[0]) {
             2
-        } else if contains(left_thirds, p[2]) {
+        } else if left_thirds.contains(&p[2]) {
             2
-        } else if contains(left_thirds, p[0]) {
+        } else if left_thirds.contains(&p[0]) {
             1
         } else {
             0
         }
     } else if p[2] == split {
-        if contains(right_thirds, p[0]) {
+        if right_thirds.contains(&p[0]) {
             1
-        } else if contains(right_thirds, p[1]) {
+        } else if right_thirds.contains(&p[1]) {
             2
-        } else if contains(left_thirds, p[0]) {
+        } else if left_thirds.contains(&p[0]) {
             2
-        } else if contains(left_thirds, p[1]) {
+        } else if left_thirds.contains(&p[1]) {
             1
         } else {
             0
@@ -729,15 +742,15 @@ fn predict_staymove(
     if pred != 0 {
         return pred;
     }
-    if contains(move_positions, p[0])
-        || contains(move_positions, p[1])
-        || contains(move_positions, p[2])
+    if move_positions.contains(&p[0])
+        || move_positions.contains(&p[1])
+        || move_positions.contains(&p[2])
     {
         return 3;
     }
-    if contains(stay_positions, p[0])
-        || contains(stay_positions, p[1])
-        || contains(stay_positions, p[2])
+    if stay_positions.contains(&p[0])
+        || stay_positions.contains(&p[1])
+        || stay_positions.contains(&p[2])
     {
         return 4;
     }
@@ -812,9 +825,15 @@ pub fn decode_progressive(
         // Security invariant: anything sized by a file count is charged to the
         // Budget — Vec::push growth loops and scene assembly included.
         budget.charge_bytes((nd as u64).saturating_mul(std::mem::size_of::<[f32; 4]>() as u64))?;
+        let diff_pred = if nd > 0 {
+            average_attr(mesh, split, Attr::Diffuse, decl.diff_iq)
+        } else {
+            [0.0; 4]
+        };
         for _ in 0..nd {
+            budget.tick_op()?;
             let sign = dec.read_compressed_u8(dyn_ctx(0x64))?;
-            let pred = average_attr(mesh, split, Attr::Diffuse, decl.diff_iq);
+            let pred = diff_pred;
             let mut c = [0.0f32; 4];
             for (i, slot) in c.iter_mut().enumerate() {
                 let d = dec.read_compressed_u32(dyn_ctx(0x3C + i as u32))?;
@@ -835,9 +854,15 @@ pub fn decode_progressive(
             return Err(Error::limit("new specular colours"));
         }
         budget.charge_bytes((ns as u64).saturating_mul(std::mem::size_of::<[f32; 4]>() as u64))?;
+        let spec_pred = if ns > 0 {
+            average_attr(mesh, split, Attr::Specular, decl.spec_iq)
+        } else {
+            [0.0; 4]
+        };
         for _ in 0..ns {
+            budget.tick_op()?;
             let sign = dec.read_compressed_u8(dyn_ctx(0x66))?;
-            let pred = average_attr(mesh, split, Attr::Specular, decl.spec_iq);
+            let pred = spec_pred;
             let mut c = [0.0f32; 4];
             for (i, slot) in c.iter_mut().enumerate() {
                 let d = dec.read_compressed_u32(dyn_ctx(0x3C + i as u32))?;
@@ -858,9 +883,15 @@ pub fn decode_progressive(
             return Err(Error::limit("new texture coordinates"));
         }
         budget.charge_bytes((nt as u64).saturating_mul(std::mem::size_of::<[f32; 4]>() as u64))?;
+        let tex_pred = if nt > 0 {
+            average_attr(mesh, split, Attr::Tex(0), decl.tex_iq)
+        } else {
+            [0.0; 4]
+        };
         for _ in 0..nt {
+            budget.tick_op()?;
             let sign = dec.read_compressed_u8(dyn_ctx(0x67))?;
-            let pred = average_attr(mesh, split, Attr::Tex(0), decl.tex_iq);
+            let pred = tex_pred;
             let mut t = [0.0f32; 4];
             for (i, slot) in t.iter_mut().enumerate() {
                 let d = dec.read_compressed_u32(dyn_ctx(0x21 + i as u32))?;
@@ -884,13 +915,15 @@ pub fn decode_progressive(
             return Err(Error::limit("mesh face count"));
         }
         let mut local_pos = local_positions(mesh, split);
-        budget
-            .charge_bytes((new_face_count as u64).saturating_mul(std::mem::size_of::<NewFace>() as u64))?;
+        budget.charge_bytes(
+            (new_face_count as u64).saturating_mul(std::mem::size_of::<NewFace>() as u64),
+        )?;
         let mut new_faces: Vec<NewFace> = Vec::new();
         new_faces
             .try_reserve_exact(new_face_count)
             .map_err(|_| Error::limit("new face allocation"))?;
         for _ in 0..new_face_count {
+            budget.tick_op()?;
             // Progressive faces use uACContextShadingID = 65, unlike the base
             // mesh's uACContextBaseShadingID = 1.
             let shading = dec.read_compressed_u32(dyn_ctx(0x41))?;
@@ -913,12 +946,12 @@ pub fn decode_progressive(
                 if idx >= curr {
                     return Err(Error::invalid("global third position"));
                 }
-                // The reference decoder adds a global third position to the
-                // local position set so a later face in this update can refer to
-                // it with a local index.
-                if !local_pos.contains(&idx) {
-                    local_pos.push(idx);
-                    local_pos.sort_unstable_by(|a, b| b.cmp(a));
+                // Security invariant (T04-002): local_pos stays sorted
+                // descending, so probe with binary search and charge Budget
+                // ops for the linear shift on insert instead of re-sorting.
+                if let Err(pos) = local_pos.binary_search_by(|a| idx.cmp(a)) {
+                    budget.tick_ops((local_pos.len() as u64).saturating_add(1))?;
+                    local_pos.insert(pos, idx);
                 }
                 idx
             } else {
@@ -941,18 +974,23 @@ pub fn decode_progressive(
         moves
             .try_reserve_exact(old_faces.len())
             .map_err(|_| Error::limit("stay/move allocation"))?;
-        let mut left_thirds: Vec<u32> = Vec::new();
-        let mut right_thirds: Vec<u32> = Vec::new();
+        // Security invariant (T04-002): track thirds and move/stay position sets
+        // in hash sets (O(1) lookup/insert rather than O(old_faces^2) Vec scans)
+        // and charge Budget ops per incident face so op limits and cancellation
+        // remain reachable inside a single progressive update.
+        let mut left_thirds: FxHashSet<u32> = FxHashSet::default();
+        let mut right_thirds: FxHashSet<u32> = FxHashSet::default();
         for nf in &new_faces {
             if nf.orientation == 1 {
-                left_thirds.push(nf.third);
+                left_thirds.insert(nf.third);
             } else {
-                right_thirds.push(nf.third);
+                right_thirds.insert(nf.third);
             }
         }
-        let mut move_positions: Vec<u32> = Vec::new();
-        let mut stay_positions: Vec<u32> = Vec::new();
+        let mut move_positions: FxHashSet<u32> = FxHashSet::default();
+        let mut stay_positions: FxHashSet<u32> = FxHashSet::default();
         for &f in &old_faces {
+            budget.tick_op()?;
             let pred = predict_staymove(
                 mesh,
                 f,
@@ -972,8 +1010,8 @@ pub fn decode_progressive(
                     &mut stay_positions
                 };
                 for &p in &face.pos {
-                    if p != split && !set.contains(&p) {
-                        set.push(p);
+                    if p != split {
+                        set.insert(p);
                     }
                 }
             }
@@ -981,6 +1019,7 @@ pub fn decode_progressive(
 
         // Move-face info, in the same descending order.
         for (&f, &moved) in old_faces.iter().zip(moves.iter()) {
+            budget.tick_op()?;
             if !moved {
                 continue;
             }
@@ -1133,14 +1172,22 @@ pub fn decode_progressive(
         }
         mesh.pos_faces.resize(mesh.positions.len(), Vec::new());
 
-        // Commit the moved faces' position change and the new faces.
+        // Commit the moved faces' position change in one linear pass (rather
+        // than per-face retain, which is O(old_faces^2)) while preserving the
+        // relative order of remaining entries in pos_faces[split].
+        let mut moved_faces: FxHashSet<u32> = FxHashSet::default();
         for (&f, &moved) in old_faces.iter().zip(moves.iter()) {
+            budget.tick_op()?;
             if moved {
-                mesh.pos_faces[split as usize].retain(|&x| x != f);
+                moved_faces.insert(f);
                 mesh.pos_faces[curr as usize].push(f);
             }
         }
+        if !moved_faces.is_empty() {
+            mesh.pos_faces[split as usize].retain(|f| !moved_faces.contains(f));
+        }
         for (face, diffuse, specular, tex) in new_attrs {
+            budget.tick_op()?;
             let index = mesh.faces.len() as u32;
             let mut face = face;
             face.diffuse = diffuse.map(|v| v.unwrap_or(u32::MAX));
@@ -1149,13 +1196,23 @@ pub fn decode_progressive(
                 .into_iter()
                 .map(|t| t.map(|v| v.unwrap_or(u32::MAX)))
                 .collect();
+            let [p0, p1, p2] = face.pos;
             mesh.faces.push(face);
-            for &p in &mesh.faces[index as usize].pos {
-                if let Some(list) = mesh.pos_faces.get_mut(p as usize)
-                    && !list.contains(&index)
-                {
-                    list.push(index);
-                }
+            // index is a brand-new face id, so deduplicating only the three
+            // corners updates pos_faces in O(1) without scanning the list.
+            if let Some(list) = mesh.pos_faces.get_mut(p0 as usize) {
+                list.push(index);
+            }
+            if p1 != p0
+                && let Some(list) = mesh.pos_faces.get_mut(p1 as usize)
+            {
+                list.push(index);
+            }
+            if p2 != p0
+                && p2 != p1
+                && let Some(list) = mesh.pos_faces.get_mut(p2 as usize)
+            {
+                list.push(index);
             }
         }
 
@@ -1183,8 +1240,7 @@ pub fn decode_progressive(
                 let predicted = predicted_normals(mesh, p, count, budget)?;
                 let base = mesh.normals.len();
                 budget.charge_bytes(
-                    (predicted.len() as u64)
-                        .saturating_mul(std::mem::size_of::<Vec3>() as u64),
+                    (predicted.len() as u64).saturating_mul(std::mem::size_of::<Vec3>() as u64),
                 )?;
                 for &pred in &predicted {
                     let signs = dec.read_compressed_u8(dyn_ctx(0x29))?;

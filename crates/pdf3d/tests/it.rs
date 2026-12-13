@@ -1237,7 +1237,11 @@ fn line_set_vertex_bomb() -> Vec<u8> {
             data.extend_from_slice(&(curr * 2 + 1).to_le_bytes());
         }
     }
-    u3d(0x0C, 1.0, &[mesh_chain, model_chain, block(LINE_CONT, data)])
+    u3d(
+        0x0C,
+        1.0,
+        &[mesh_chain, model_chain, block(LINE_CONT, data)],
+    )
 }
 
 #[test]
@@ -1248,7 +1252,10 @@ fn line_assembly_respects_the_vertex_budget() {
     };
     let err = decode_u3d(&line_set_vertex_bomb(), &tight, None)
         .expect_err("40 assembled vertices exceed a 30-vertex budget");
-    assert!(matches!(&err, reader_3d::Error::Limit(m) if m == "vertex count"), "{err:?}");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(m) if m == "vertex count"),
+        "{err:?}"
+    );
 }
 
 fn compressed_normals_file(first_normal_count: u32) -> Vec<u8> {
@@ -1362,7 +1369,10 @@ fn a_declared_new_normal_count_cannot_burn_unbounded_cpu() {
     // per-normal symbols that follow.
     let err = decode_u3d(&compressed_normals_file(100_000), &Limits::TEST, None)
         .expect_err("a huge new-normal count is a limit, not a burn");
-    assert!(matches!(&err, reader_3d::Error::Limit(m) if m == "op budget"), "{err:?}");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(m) if m == "op budget"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -3017,5 +3027,514 @@ fn lit_cube_has_more_than_one_shade() {
     assert!(
         shades.len() > 3,
         "a lit cube must show face-to-face shading"
+    );
+}
+
+fn base_mesh_pos_only(
+    name: &str,
+    positions: &[[f32; 3]],
+    face_indices: &[(u32, [u32; 3])],
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&str_bytes(name));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&(face_indices.len() as u32).to_le_bytes());
+    data.extend_from_slice(&(positions.len() as u32).to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes()); // normals
+    data.extend_from_slice(&0u32.to_le_bytes()); // diffuse
+    data.extend_from_slice(&0u32.to_le_bytes()); // specular
+    data.extend_from_slice(&0u32.to_le_bytes()); // texcoords
+    for p in positions {
+        for v in p {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for (shading, p) in face_indices {
+        data.extend_from_slice(&shading.to_le_bytes());
+        for c in p.iter() {
+            data.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    block(BASE, data)
+}
+
+#[test]
+fn u3d_base_mesh_adjacency_charges_budget_and_honors_cancel() {
+    // T04-001: degenerate base-mesh faces all referencing position 0 used to
+    // trigger an O(F^2) Vec::contains scan in rebuild_adjacency with zero
+    // Budget ticks and no cancellation polling.
+    const NAME: &str = "DegenerateAdj";
+    const FACES: u32 = 2_000;
+    let decl = mesh_decl(
+        NAME,
+        true,
+        FACES,
+        2,
+        0,
+        0,
+        0,
+        0,
+        &[shading_desc(0, &[])],
+        1,
+        2,
+    );
+    let mesh_chain = chain(NAME, 1, &[decl]);
+    let model_chain = chain(
+        "DegenerateAdjNode",
+        0,
+        &[model_node("DegenerateAdjNode", "", identity(), NAME, 3)],
+    );
+    let face_indices: Vec<(u32, [u32; 3])> = (0..FACES).map(|_| (0, [0, 0, 0])).collect();
+    let base = base_mesh_pos_only(NAME, &[[0.0, 0.0, 0.0]], &face_indices);
+    // A progressive block with a mismatched start resolution immediately errors
+    // with Invalid right after decode_base returns — before build_geometry runs.
+    let mut bad_prog = Vec::new();
+    bad_prog.extend_from_slice(&str_bytes(NAME));
+    bad_prog.extend_from_slice(&0u32.to_le_bytes()); // chain index
+    bad_prog.extend_from_slice(&999u32.to_le_bytes()); // wrong start resolution
+    bad_prog.extend_from_slice(&1000u32.to_le_bytes());
+    let file = u3d(
+        0x0C,
+        1.0,
+        &[mesh_chain, model_chain, base, block(PROGRESSIVE, bad_prog)],
+    );
+
+    // 1. Op budget: decode_base face loop uses ~2,000 ops; rebuild_adjacency
+    // must charge ~2,000 more ops and hit max_ops = 3_000 BEFORE reaching the
+    // invalid progressive block.
+    let tight = Limits {
+        max_ops: 3_000,
+        ..Limits::TEST
+    };
+    let err = decode_u3d(&file, &tight, None)
+        .expect_err("rebuild_adjacency must enforce op budget before returning");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(m) if m == "op budget"),
+        "expected op budget error inside rebuild_adjacency, got {err:?}"
+    );
+
+    // 2. Cancellation: cancel flips true on the 3rd poll (after 2 * 1024 = 2048
+    // ops, i.e., after decode_base's face loop finishes). rebuild_adjacency
+    // must poll cancel and return Cancelled before reaching the progressive block.
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let cancel = || polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
+    let err = decode_u3d(&file, &Limits::TEST, Some(&cancel))
+        .expect_err("rebuild_adjacency must poll cancellation");
+    assert!(
+        matches!(&err, reader_3d::Error::Cancelled),
+        "expected Cancelled inside rebuild_adjacency, got {err:?}"
+    );
+}
+
+#[test]
+fn u3d_progressive_staymove_charges_budget_and_honors_cancel() {
+    // T04-002: a base mesh where all F faces share split position 0 and each
+    // carries two distinct other positions used to drive quadratic uncharged,
+    // uncancellable Vec::contains scans inside decode_progressive's stay/move
+    // loop.
+    const NAME: &str = "StayMoveBomb";
+    const FACES: u32 = 1_500;
+    const POSITIONS: u32 = FACES * 2 + 1;
+    let decl = mesh_decl(
+        NAME,
+        true,
+        FACES + 4,
+        POSITIONS + 1,
+        0,
+        0,
+        0,
+        0,
+        &[shading_desc(0, &[])],
+        POSITIONS,
+        POSITIONS + 1,
+    );
+    let mesh_chain = chain(NAME, 1, &[decl]);
+    let model_chain = chain(
+        "StayMoveBombNode",
+        0,
+        &[model_node("StayMoveBombNode", "", identity(), NAME, 3)],
+    );
+    let positions: Vec<[f32; 3]> = (0..POSITIONS).map(|i| [i as f32, 0.0, 0.0]).collect();
+    let face_indices: Vec<(u32, [u32; 3])> =
+        (0..FACES).map(|i| (0, [0, 2 * i + 1, 2 * i + 2])).collect();
+    let base = base_mesh_pos_only(NAME, &positions, &face_indices);
+
+    // One progressive update splitting position 0, with stay/move decisions for
+    // all F incident faces and then truncated before the new position so any
+    // uncharged pass falls through to Invalid instead of Limit/Cancelled.
+    let mut prog = Vec::new();
+    prog.extend_from_slice(&str_bytes(NAME));
+    prog.extend_from_slice(&0u32.to_le_bytes()); // chain index
+    prog.extend_from_slice(&POSITIONS.to_le_bytes()); // start
+    prog.extend_from_slice(&(POSITIONS + 1).to_le_bytes()); // end
+    prog.extend_from_slice(&0u32.to_le_bytes()); // split = 0
+    prog.extend_from_slice(&0u16.to_le_bytes()); // nd
+    prog.extend_from_slice(&0u16.to_le_bytes()); // ns
+    prog.extend_from_slice(&0u16.to_le_bytes()); // nt
+    prog.extend_from_slice(&0u32.to_le_bytes()); // new_face_count
+    for i in 0..FACES {
+        prog.push((i & 1) as u8); // alternating stay/move decisions
+    }
+    // New position (dx=1, dy=0, dz=0) so this progressive update completes if
+    // uncharged, followed by a second progressive block with a wrong start
+    // resolution that errors with Invalid before build_geometry ever runs.
+    prog.push(0); // signs
+    prog.extend_from_slice(&1u32.to_le_bytes()); // dx
+    prog.extend_from_slice(&0u32.to_le_bytes()); // dy
+    prog.extend_from_slice(&0u32.to_le_bytes()); // dz
+    let mut bad_prog2 = Vec::new();
+    bad_prog2.extend_from_slice(&str_bytes(NAME));
+    bad_prog2.extend_from_slice(&0u32.to_le_bytes()); // chain index
+    bad_prog2.extend_from_slice(&999u32.to_le_bytes()); // wrong start
+    bad_prog2.extend_from_slice(&1000u32.to_le_bytes());
+    let file = u3d(
+        0x0C,
+        1.0,
+        &[
+            mesh_chain,
+            model_chain,
+            base,
+            block(PROGRESSIVE, prog),
+            block(PROGRESSIVE, bad_prog2),
+        ],
+    );
+
+    // decode_base (~1,500) + rebuild_adjacency (~1,500) = ~3,015 ops.
+    // The stay/move loop over 1,500 old faces must charge >= 1,500 more ops
+    // and trip max_ops = 3_800 before hitting the truncated tail.
+    let tight = Limits {
+        max_ops: 3_800,
+        ..Limits::TEST
+    };
+    let err = decode_u3d(&file, &tight, None).expect_err("stay/move loop must charge Budget ops");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(m) if m == "op budget"),
+        "expected op budget inside progressive stay/move, got {err:?}"
+    );
+
+    // Cancellation: trigger cancel after 4 polls (4096 ops — after decode_base
+    // and rebuild_adjacency have finished, during stay/move).
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let cancel = || polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 4;
+    let err = decode_u3d(&file, &Limits::TEST, Some(&cancel))
+        .expect_err("stay/move loop must poll cancellation");
+    assert!(
+        matches!(&err, reader_3d::Error::Cancelled),
+        "expected Cancelled inside progressive stay/move, got {err:?}"
+    );
+}
+
+#[test]
+fn u3d_shading_grouping_charges_budget_for_mesh_and_lines() {
+    // T04-003: U3D scene assembly grouped faces/lines/points by linear Vec::find
+    // over up to max_materials shadings with no Budget tick or cancel poll.
+    const SHADINGS: u32 = 400;
+    const FACES: u32 = 1_500;
+    let shadings: Vec<Vec<u8>> = (0..SHADINGS).map(|_| shading_desc(0, &[])).collect();
+    let decl = mesh_decl("GroupMesh", true, FACES, 3, 0, 0, 0, 0, &shadings, 3, 3);
+    let mesh_chain = chain("GroupMesh", 1, &[decl]);
+    let model_chain = chain(
+        "GroupMeshNode",
+        0,
+        &[model_node("GroupMeshNode", "", identity(), "GroupMesh", 3)],
+    );
+    let face_indices: Vec<(u32, [u32; 3])> =
+        (0..FACES).map(|i| (i % SHADINGS, [0, 1, 2])).collect();
+    let base = base_mesh_pos_only(
+        "GroupMesh",
+        &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        &face_indices,
+    );
+    let mesh_file = u3d(0x0C, 1.0, &[mesh_chain, model_chain, base]);
+
+    // read_shadings (400) + decode_base (1500) + rebuild_adjacency (1500) +
+    // assembly (1500) = ~4915 ops without grouping ticks; with grouping ticks
+    // (+1500) total is ~6415 ops. A 5_500 op cap proves grouping itself charges.
+    let tight_mesh = Limits {
+        max_ops: 5_500,
+        ..Limits::TEST
+    };
+    let err = decode_u3d(&mesh_file, &tight_mesh, None)
+        .expect_err("mesh shading grouping must charge Budget ops");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(m) if m == "op budget"),
+        "expected op budget in mesh grouping, got {err:?}"
+    );
+
+    // Line-set arm: 1 update declaring 1,500 lines; decode_lines ticks per
+    // position update (~3 ops), so grouping + assembly must trip max_ops = 1_000.
+    const LINES: u32 = 1_500;
+    let line_decl = primitive_decl(LINE_SET, "GroupLines", LINES, 2, 0, 2);
+    let line_chain = chain("GroupLines", 1, &[line_decl]);
+    let line_model = chain(
+        "GroupLinesNode",
+        0,
+        &[model_node(
+            "GroupLinesNode",
+            "",
+            identity(),
+            "GroupLines",
+            3,
+        )],
+    );
+    let mut line_data = Vec::new();
+    line_data.extend_from_slice(&str_bytes("GroupLines"));
+    line_data.extend_from_slice(&0u32.to_le_bytes()); // chain index
+    line_data.extend_from_slice(&0u32.to_le_bytes()); // start
+    line_data.extend_from_slice(&2u32.to_le_bytes()); // end
+    for curr in 0..2u32 {
+        line_data.extend_from_slice(&0u32.to_le_bytes()); // split
+        line_data.push(0); // pos signs
+        line_data.extend_from_slice(&(curr + 1).to_le_bytes()); // dx
+        line_data.extend_from_slice(&0u32.to_le_bytes());
+        line_data.extend_from_slice(&0u32.to_le_bytes());
+        line_data.extend_from_slice(&1u32.to_le_bytes()); // 1 normal
+        line_data.push(0); // norm signs
+        line_data.extend_from_slice(&0u32.to_le_bytes());
+        line_data.extend_from_slice(&1u32.to_le_bytes());
+        line_data.extend_from_slice(&0u32.to_le_bytes());
+        let n_lines = if curr == 0 { 0 } else { LINES };
+        line_data.extend_from_slice(&n_lines.to_le_bytes());
+        for _ in 0..n_lines {
+            line_data.extend_from_slice(&0u32.to_le_bytes()); // shading
+            line_data.extend_from_slice(&0u32.to_le_bytes()); // first pos
+            line_data.extend_from_slice(&0u32.to_le_bytes()); // n0
+            line_data.extend_from_slice(&0u32.to_le_bytes()); // n1
+        }
+    }
+    let line_file = u3d(
+        0x0C,
+        1.0,
+        &[line_chain, line_model, block(LINE_CONT, line_data)],
+    );
+    let tight_lines = Limits {
+        max_ops: 1_000,
+        ..Limits::TEST
+    };
+    let err = decode_u3d(&line_file, &tight_lines, None)
+        .expect_err("line shading grouping must charge Budget ops");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(m) if m == "op budget"),
+        "expected op budget in line grouping, got {err:?}"
+    );
+}
+
+fn prc_tess_face_color_bomb(used: u32, face_data: &[u32]) -> Vec<u8> {
+    let mut b = PrcBits::new();
+    b.u32(305);
+    prc_same_base(&mut b);
+    b.u32(1);
+    b.u32(172);
+    b.put(false);
+    b.u32(9); // 3 positions
+    for (x, y, z) in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)] {
+        b.double(x);
+        b.double(y);
+        b.double(z);
+    }
+    b.put(true); // has_faces
+    b.put(false); // has_loops
+    b.put(true); // must_recalculate
+    b.bits(0, 8);
+    b.double(1.0);
+    b.u32(0); // normals
+    b.u32(0); // wires
+    b.u32(0); // tri indices
+    b.u32(1); // 1 face
+    b.u32(174); // TESS_Face
+    b.u32(0); // attr_count
+    b.u32(0); // start_wire
+    b.u32(0); // wire_sizes
+    b.u32(used);
+    b.u32(0); // start_tri
+    b.u32(face_data.len() as u32);
+    for &word in face_data {
+        b.u32(word);
+    }
+    b.u32(0); // tex_k
+    b.put(true); // has_colors
+    b.put(false); // rgba = false
+    b.put(false); // optimized = false
+    // Intentionally truncated: without budget/corner caps read_colors allocates
+    // the full declared Vec<[u8; 4]> before failing with Invalid on EOF.
+    b.finish()
+}
+
+#[test]
+fn prc_face_colors_respect_corner_and_scene_byte_budgets() {
+    // T04-004: (a) four TRI-family groups each under max_indices summed to
+    // 4 * count * 3 corners and allocated outside Budget::max_scene_bytes.
+    let four_tris = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_fixture(1),
+        &prc_tess_face_color_bomb(
+            0x0002 | 0x0020 | 0x0200 | 0x2000,
+            &[400_000, 400_000, 400_000, 400_000],
+        ),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let err = decode_prc(&four_tris, &Limits::TEST, None)
+        .expect_err("summed TRI-family corners over max_indices must fail with Limit");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(_)),
+        "expected Limit for summed TRI corners, got {err:?}"
+    );
+
+    // (b) A single TRI group whose corner count fits max_indices must still be
+    // charged to Budget::max_scene_bytes before read_colors reserves memory.
+    let over_scene_bytes = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_fixture(1),
+        &prc_tess_face_color_bomb(0x0002, &[2_000]),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let tight_bytes = Limits {
+        max_scene_bytes: 8_192,
+        ..Limits::TEST
+    };
+    let err = decode_prc(&over_scene_bytes, &tight_bytes, None)
+        .expect_err("PRC face colours must be charged to max_scene_bytes");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(_)),
+        "expected Limit for PRC colour scene byte budget, got {err:?}"
+    );
+
+    // (c) A FAN group with a huge raw n word must be rejected in face_corners
+    // before read_colors tries to reserve it.
+    let huge_fan = prc_file(
+        &prc_globals_fixture(),
+        &prc_tree_fixture(1),
+        &prc_tess_face_color_bomb(0x0004, &[1, 10_000_000]),
+        &prc_model_fixture([1, 2, 3, 4]),
+    );
+    let err = decode_prc(&huge_fan, &Limits::TEST, None)
+        .expect_err("huge FAN n must fail with Limit before allocation");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(_)),
+        "expected Limit for huge FAN n, got {err:?}"
+    );
+}
+
+fn solid_rgba_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        let row: Vec<u8> = rgba
+            .iter()
+            .copied()
+            .cycle()
+            .take((width as usize) * 4)
+            .collect();
+        let mut buf = Vec::with_capacity(row.len() * height as usize);
+        for _ in 0..height {
+            buf.extend_from_slice(&row);
+        }
+        writer.write_image_data(&buf).expect("png data");
+    }
+    out
+}
+
+#[test]
+fn u3d_texture_count_and_aggregate_decoded_budget_are_enforced() {
+    // T04-005 (a): U3D must enforce limits.max_textures, matching PRC.
+    let mut many_tex_blocks = Vec::new();
+    for i in 0..5u32 {
+        many_tex_blocks.push(texture_decl(&format!("T{i}"), 2, 2, 0x0F, PNG.len()));
+    }
+    let many_tex_file = u3d(0x0C, 1.0, &many_tex_blocks);
+    let tight_count = Limits {
+        max_textures: 3,
+        ..Limits::TEST
+    };
+    let err = decode_u3d(&many_tex_file, &tight_count, None)
+        .expect_err("U3D must enforce limits.max_textures");
+    assert!(
+        matches!(&err, reader_3d::Error::Limit(m) if m == "texture count"),
+        "expected texture count limit, got {err:?}"
+    );
+
+    // T04-005 (b): Viewer3D must enforce limits.max_texture_bytes across the
+    // whole scene (not per texture, and not hardcoded to Limits::DESKTOP),
+    // stopping after the aggregate cap and rendering the rest with diffuse.
+    let png_256 = solid_rgba_png(256, 256, [40, 180, 90, 255]); // 256 KiB RGBA each
+    const K: u32 = 4; // 1 MiB total decoded, over a 512 KiB aggregate cap
+    let shadings: Vec<Vec<u8>> = (0..K).map(|_| shading_desc(0, &[2])).collect();
+    let decl = mesh_decl("TexQuad", true, K, 4, 0, 0, 0, 4, &shadings, 4, 4);
+    let mut mod_data = Vec::new();
+    mod_data.extend_from_slice(&str_bytes("TexQuad"));
+    mod_data.extend_from_slice(&0u32.to_le_bytes()); // chain index
+    mod_data.extend_from_slice(&1u32.to_le_bytes()); // attrs: mesh
+    mod_data.extend_from_slice(&K.to_le_bytes()); // shading list count
+    for i in 0..K {
+        mod_data.extend_from_slice(&1u32.to_le_bytes());
+        mod_data.extend_from_slice(&str_bytes(&format!("Sh{i}")));
+    }
+    let mesh_chain = chain("TexQuad", 1, &[decl, block(SHADING, mod_data)]);
+    let model_chain = chain(
+        "TexQuadNode",
+        0,
+        &[model_node("TexQuadNode", "", identity(), "TexQuad", 3)],
+    );
+    let mut blocks = vec![mesh_chain, model_chain];
+    for i in 0..K {
+        let tex_name = format!("BigTex{i}");
+        let mat_name = format!("Mat{i}");
+        let sh_name = format!("Sh{i}");
+        blocks.push(texture_decl(&tex_name, 256, 256, 0x0F, png_256.len()));
+        blocks.push(material(&mat_name));
+        blocks.push(shader(&sh_name, &mat_name, Some(&tex_name)));
+        blocks.push(texture_cont(&tex_name, 0, &png_256));
+    }
+    let positions = [
+        [-1.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+    ];
+    let texcoords = [
+        [0.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+    ];
+    let face_indices: Vec<(u32, [u32; 3], [u32; 3])> =
+        (0..K).map(|i| (i, [0, 1, 2], [0, 1, 2])).collect();
+    blocks.push(base_mesh(
+        "TexQuad",
+        K,
+        4,
+        4,
+        &positions,
+        &texcoords,
+        &face_indices,
+    ));
+    let tex_scene_file = u3d(0x0C, 1.0, &blocks);
+
+    let cap_limits = Limits {
+        max_texture_bytes: 512 * 1024, // fits 2 × 256 KiB, rejects 3rd and 4th
+        ..Limits::TEST
+    };
+    let scene = Arc::new(decode_u3d(&tex_scene_file, &cap_limits, None).expect("textured scene"));
+    assert_eq!(scene.textures.len(), K as usize);
+    let mut viewer = Viewer3D::new(scene, Vec::new(), None);
+    let (_rgba, stats) = rasterize_rgba(&mut viewer, 32, 32, None).expect("rasterize");
+    assert!(stats.covered_pixels > 0);
+    let decoded_count = (0..K)
+        .filter(|&i| viewer.texture_image(i).is_some())
+        .count();
+    let decoded_bytes: usize = (0..K)
+        .filter_map(|i| viewer.texture_image(i).map(|img| img.rgba.len()))
+        .sum();
+    assert_eq!(
+        decoded_count, 2,
+        "only 2 × 256 KiB textures fit in the 512 KiB aggregate budget, got {decoded_count}"
+    );
+    assert!(
+        decoded_bytes as u64 <= cap_limits.max_texture_bytes,
+        "aggregate decoded bytes {decoded_bytes} exceeded cap {}",
+        cap_limits.max_texture_bytes
     );
 }

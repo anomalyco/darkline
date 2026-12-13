@@ -65,7 +65,7 @@ pub fn decode_prc(
     let model = tree::parse_model(&file.model, file.structures.len(), limits, &mut budget)?;
 
     let mut builder = Builder {
-        scene: Scene::new(),
+        scene: Scene::with_limits(*limits),
         globals: &globals,
         trees: &trees,
         tess: &tess,

@@ -249,6 +249,13 @@ impl Default for FrameUniforms {
     }
 }
 
+#[derive(Clone, Debug)]
+enum DecodedTexture {
+    Pending,
+    Ready(TextureImage),
+    Failed,
+}
+
 /// A stateful 3D viewer.
 pub struct Viewer3D {
     scene: Arc<Scene>,
@@ -264,7 +271,9 @@ pub struct Viewer3D {
     background: [f32; 3],
     has_background: bool,
     background_alpha: f32,
-    decoded_textures: Vec<Option<TextureImage>>,
+    decoded_textures: Vec<DecodedTexture>,
+    texture_limits: Limits,
+    decoded_texture_bytes: u64,
     render_mode: RenderMode,
     lighting: LightingScheme,
     resolved: ResolvedLights,
@@ -295,6 +304,7 @@ impl Viewer3D {
         }
         let default_view = default.or_else(|| (!views.is_empty()).then_some(0));
         let texture_count = scene.textures.len();
+        let texture_limits = *scene.limits();
         let mut viewer = Self {
             scene,
             views,
@@ -309,7 +319,9 @@ impl Viewer3D {
             background: [1.0, 1.0, 1.0],
             has_background: false,
             background_alpha: 1.0,
-            decoded_textures: vec![None; texture_count],
+            decoded_textures: vec![DecodedTexture::Pending; texture_count],
+            texture_limits,
+            decoded_texture_bytes: 0,
             render_mode: RenderMode::default(),
             lighting: LightingScheme::Artwork,
             resolved: LightingScheme::Artwork.resolve(),
@@ -380,22 +392,80 @@ impl Viewer3D {
         }
     }
 
-    /// Decode one texture once. A failed image stays failed, so it is not
-    /// retried on every draw; the material still renders with its diffuse colour.
+    /// Override the `Limits` profile used when decoding textures in this viewer.
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.texture_limits = limits;
+        self
+    }
+
+    /// Total decoded RGBA8 texture bytes currently resident in this viewer.
+    pub fn decoded_texture_bytes(&self) -> u64 {
+        self.decoded_texture_bytes
+    }
+
+    /// Decode one texture once under the viewer's `Limits` profile. Aggregate
+    /// decoded RGBA8 bytes across the scene stay within `max_texture_bytes`; a
+    /// failed or over-budget image stays failed so it is not retried on every
+    /// draw, and the material still renders with its diffuse colour.
     pub fn decode_texture(&mut self, index: u32) {
+        let limits = self.texture_limits;
+        self.decode_texture_with_limits(index, &limits);
+    }
+
+    /// Decode one texture once under an explicit `Limits` profile, enforcing
+    /// `limits.max_texture_bytes` across all decoded textures in the scene.
+    pub fn decode_texture_with_limits(&mut self, index: u32, limits: &Limits) {
         let Some(slot) = self.decoded_textures.get_mut(index as usize) else {
             return;
         };
-        if slot.is_none()
-            && let Some(texture) = self.scene.textures.get(index as usize)
-        {
-            *slot = texture.decode_rgba8(&Limits::DESKTOP).ok();
+        if !matches!(slot, DecodedTexture::Pending) {
+            return;
+        }
+        // Security invariant (T04-005): enforce limits.max_texture_bytes as
+        // the aggregate resident decoded-texture budget across the whole scene
+        // (never hardcoded to DESKTOP), passing only the remaining bytes into
+        // decode_rgba8 so oversized images fail at the header before allocation.
+        let Some(remaining) = limits
+            .max_texture_bytes
+            .checked_sub(self.decoded_texture_bytes)
+        else {
+            *slot = DecodedTexture::Failed;
+            return;
+        };
+        if remaining == 0 {
+            *slot = DecodedTexture::Failed;
+            return;
+        }
+        let Some(texture) = self.scene.textures.get(index as usize) else {
+            *slot = DecodedTexture::Failed;
+            return;
+        };
+        let remaining_limits = Limits {
+            max_texture_bytes: remaining,
+            ..*limits
+        };
+        match texture.decode_rgba8(&remaining_limits) {
+            Ok(image) => {
+                let bytes = image.rgba.len() as u64;
+                if bytes <= remaining {
+                    self.decoded_texture_bytes = self.decoded_texture_bytes.saturating_add(bytes);
+                    *slot = DecodedTexture::Ready(image);
+                } else {
+                    *slot = DecodedTexture::Failed;
+                }
+            }
+            Err(_) => {
+                *slot = DecodedTexture::Failed;
+            }
         }
     }
 
     /// A decoded texture, if it was decoded successfully.
     pub fn texture_image(&self, index: u32) -> Option<&TextureImage> {
-        self.decoded_textures.get(index as usize)?.as_ref()
+        match self.decoded_textures.get(index as usize)? {
+            DecodedTexture::Ready(image) => Some(image),
+            DecodedTexture::Pending | DecodedTexture::Failed => None,
+        }
     }
 
     /// The viewport size in pixels.

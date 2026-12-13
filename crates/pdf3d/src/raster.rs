@@ -154,13 +154,24 @@ pub fn rasterize(
         srgb(background[2]),
     ];
 
-    let mut needed_textures = FxHashSet::default();
+    // Decode needed textures in deterministic material order and honour
+    // cancellation before each decode so an interrupted poster render stops
+    // before decoding further images.
+    let mut needed_textures = Vec::new();
+    let mut seen_textures = FxHashSet::default();
     for material in &scene.materials {
-        if let Some(index) = material.texture {
-            needed_textures.insert(index);
+        if let Some(index) = material.texture
+            && seen_textures.insert(index)
+        {
+            needed_textures.push(index);
         }
     }
     for index in needed_textures {
+        if let Some(cancel) = cancel
+            && cancel()
+        {
+            return Err(Error::Cancelled);
+        }
         viewer.decode_texture(index);
     }
     let mut textures: Vec<Option<&TextureImage>> = Vec::with_capacity(scene.textures.len());

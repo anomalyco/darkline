@@ -238,6 +238,12 @@ impl<'a> Declarations<'a> {
                 self.materials.push(material);
             }
             blocks::TEXTURE_DECL => {
+                // Security invariant (T04-005): enforce limits.max_textures in
+                // U3D declarations (matching PRC) so a file cannot queue
+                // unbounded textures up to max_blocks.
+                if self.textures.len() as u32 >= limits.max_textures {
+                    return Err(Error::limit("texture count"));
+                }
                 let texture = parse_texture(block, limits, budget)?;
                 if self.texture_index.contains_key(&texture.name) {
                     return Err(Error::invalid("duplicate texture"));
@@ -409,9 +415,14 @@ impl<'a> Declarations<'a> {
         }
 
         // 2. Textures and materials, then geometry.
-        let mut scene = Scene::new();
+        let mut scene = Scene::with_limits(*limits);
         scene.units = header.units;
         for texture in &self.textures {
+            // Security invariant (T04-005): enforce limits.max_textures at
+            // scene assembly too, matching the PRC builder.
+            if scene.textures.len() as u32 >= limits.max_textures {
+                return Err(Error::limit("texture count"));
+            }
             let image = texture.images.iter().find(|i| !i.data.is_empty());
             let encoded = image.map(|i| i.data.clone()).unwrap_or_default();
             let expected = image.and_then(|i| i.expected);
@@ -499,6 +510,23 @@ struct Template {
     shading: u32,
 }
 
+fn group_by_shading(
+    shadings: impl Iterator<Item = u32>,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<(u32, Vec<usize>)>> {
+    // Security invariant (T04-003): index shading groups in a hash map (O(1)
+    // per primitive instead of scanning up to max_materials groups per face)
+    // and charge Budget ops per primitive so op limits and cancel remain active.
+    let mut by_shading: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+    for (i, shading) in shadings.enumerate() {
+        budget.tick_op()?;
+        by_shading.entry(shading).or_default().push(i);
+    }
+    let mut groups: Vec<(u32, Vec<usize>)> = by_shading.into_iter().collect();
+    groups.sort_unstable_by_key(|(s, _)| *s);
+    Ok(groups)
+}
+
 fn build_geometry(
     decl: &GeneratorDecl,
     mesh: &DecodedMesh,
@@ -513,14 +541,7 @@ fn build_geometry(
 
     match decl.kind {
         GeneratorKind::Mesh => {
-            let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
-            for (i, face) in mesh.faces.iter().enumerate() {
-                match groups.iter_mut().find(|(s, _)| *s == face.shading) {
-                    Some((_, list)) => list.push(i),
-                    None => groups.push((face.shading, vec![i])),
-                }
-            }
-            groups.sort_unstable_by_key(|(s, _)| *s);
+            let groups = group_by_shading(mesh.faces.iter().map(|f| f.shading), budget)?;
             for (shading, faces) in groups {
                 let sd = decl
                     .shadings
@@ -604,17 +625,11 @@ fn build_geometry(
             }
         }
         GeneratorKind::Lines => {
-            let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
-            for (i, line) in mesh.lines.iter().enumerate() {
-                match groups.iter_mut().find(|(s, _)| *s == line.shading) {
-                    Some((_, list)) => list.push(i),
-                    None => groups.push((line.shading, vec![i])),
-                }
-            }
-            groups.sort_unstable_by_key(|(s, _)| *s);
+            let groups = group_by_shading(mesh.lines.iter().map(|l| l.shading), budget)?;
             for (shading, group) in groups {
                 let mut assembler = MeshAssembler::new();
                 for &li in &group {
+                    budget.tick_op()?;
                     let line = &mesh.lines[li];
                     let mut idx = [0u32; 2];
                     for (end, slot) in idx.iter_mut().enumerate() {
@@ -665,17 +680,11 @@ fn build_geometry(
             }
         }
         GeneratorKind::Points => {
-            let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
-            for (i, point) in mesh.points.iter().enumerate() {
-                match groups.iter_mut().find(|(s, _)| *s == point.shading) {
-                    Some((_, list)) => list.push(i),
-                    None => groups.push((point.shading, vec![i])),
-                }
-            }
-            groups.sort_unstable_by_key(|(s, _)| *s);
+            let groups = group_by_shading(mesh.points.iter().map(|p| p.shading), budget)?;
             for (shading, group) in groups {
                 let mut assembler = MeshAssembler::new();
                 for &pi in &group {
+                    budget.tick_op()?;
                     let point = &mesh.points[pi];
                     let pos = mesh
                         .positions

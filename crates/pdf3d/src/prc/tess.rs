@@ -265,8 +265,8 @@ fn parse_face(
     let tex_k = reader.read_u32()?;
     let has_colors = reader.read_bool()?;
     let colors = if has_colors {
-        let corners = face_corners(used, &data, limits)?;
-        read_colors(reader, corners, false)?
+        let corners = face_corners(used, &data, limits, budget)?;
+        read_colors(reader, corners, false, budget)?
     } else {
         Vec::new()
     };
@@ -283,7 +283,12 @@ fn parse_face(
     })
 }
 
-fn read_colors(reader: &mut PrcBitReader<'_>, count: usize, segment: bool) -> Result<Vec<[u8; 4]>> {
+fn read_colors(
+    reader: &mut PrcBitReader<'_>,
+    count: usize,
+    segment: bool,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<[u8; 4]>> {
     let rgba = reader.read_bool()?;
     if segment {
         let _segment = reader.read_bool()?;
@@ -292,11 +297,12 @@ fn read_colors(reader: &mut PrcBitReader<'_>, count: usize, segment: bool) -> Re
     if optimized {
         return Err(Error::unsupported("PRC optimized vertex colours"));
     }
-    let mut out = Vec::new();
-    out.try_reserve_exact(count)
-        .map_err(|_| Error::limit("PRC colour allocation"))?;
+    // Security invariant (T04-004): charge face colour bytes to the monotonic
+    // scene Budget before reserving, and tick ops/cancel per colour entry.
+    let mut out: Vec<[u8; 4]> = budget.try_vec(count, budget.limits().max_indices)?;
     let mut current = [255u8; 4];
     for i in 0..count {
+        budget.tick_op()?;
         if i == 0 || !reader.read_bool()? {
             current[0] = reader.read_u8()?;
             current[1] = reader.read_u8()?;
@@ -308,9 +314,17 @@ fn read_colors(reader: &mut PrcBitReader<'_>, count: usize, segment: bool) -> Re
     Ok(out)
 }
 
-fn face_corners(used: u32, data: &[u32], limits: &Limits) -> Result<usize> {
+fn face_corners(
+    used: u32,
+    data: &[u32],
+    limits: &Limits,
+    budget: &mut Budget<'_>,
+) -> Result<usize> {
+    // Security invariant (T04-004): cap both each group/fan/strip count and
+    // the cumulative summed corner count at limits.max_indices with checked
+    // arithmetic before read_colors reserves memory.
     let mut cursor = 0usize;
-    let mut corners = 0usize;
+    let mut corners = 0u64;
     let groups = [
         (TRI, false),
         (FAN, false),
@@ -338,21 +352,39 @@ fn face_corners(used: u32, data: &[u32], limits: &Limits) -> Result<usize> {
         }
         match bit {
             TRI | TRI_ONE | TRI_TEX | TRI_ONE_TEX => {
-                corners = corners.saturating_add(count * 3);
+                let added = (count as u64)
+                    .checked_mul(3)
+                    .ok_or_else(|| Error::limit("PRC face corner count"))?;
+                corners = corners
+                    .checked_add(added)
+                    .ok_or_else(|| Error::limit("PRC face corner count"))?;
+                if corners > limits.max_indices {
+                    return Err(Error::limit("PRC face corner count"));
+                }
             }
             _ => {
                 for _ in 0..count {
-                    let n = *data
-                        .get(cursor)
-                        .ok_or_else(|| Error::invalid("PRC face data ended"))?
-                        as usize;
+                    budget.tick_op()?;
+                    let n = u64::from(
+                        *data
+                            .get(cursor)
+                            .ok_or_else(|| Error::invalid("PRC face data ended"))?,
+                    );
                     cursor += 1;
-                    corners = corners.saturating_add(n);
+                    if n > limits.max_indices {
+                        return Err(Error::limit("PRC face group count"));
+                    }
+                    corners = corners
+                        .checked_add(n)
+                        .ok_or_else(|| Error::limit("PRC face corner count"))?;
+                    if corners > limits.max_indices {
+                        return Err(Error::limit("PRC face corner count"));
+                    }
                 }
             }
         }
     }
-    Ok(corners)
+    usize::try_from(corners).map_err(|_| Error::limit("PRC face corner count"))
 }
 
 fn decode_face(
@@ -364,10 +396,7 @@ fn decode_face(
     mesh: &mut Mesh,
     limits: &Limits,
 ) -> Result<()> {
-    let style = face
-        .line_attrs
-        .first()
-        .and_then(|wire| wire.checked_sub(1));
+    let style = face.line_attrs.first().and_then(|wire| wire.checked_sub(1));
     let h = normals_present;
     let single = face.used & NORMAL_SINGLE != 0;
     let mut data = 0usize;

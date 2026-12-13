@@ -194,7 +194,14 @@ fn decode_png(bytes: &[u8], limits: &Limits) -> Result<TextureImage> {
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
         png::Limits {
-            bytes: limits.max_texture_bytes.min(usize::MAX as u64) as usize,
+            // Keep a small scratch floor for the PNG crate's inflate/row state
+            // when decoding a small image near the end of the scene's aggregate
+            // texture budget; check_texture_dims and output_buffer_size above
+            // and below enforce the exact remaining limits.max_texture_bytes.
+            bytes: limits
+                .max_texture_bytes
+                .max(128 * 1024)
+                .min(usize::MAX as u64) as usize,
         },
     );
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -457,6 +464,9 @@ pub struct Scene {
     pub units: f64,
     /// Non-fatal repairs and skipped features.
     pub warnings: Vec<String>,
+    /// The decode limits profile, propagated to Viewer3D texture decoding so
+    /// mobile/test profiles keep their own resident texture cap.
+    limits: Limits,
 }
 
 static LIVE_SCENES: AtomicUsize = AtomicUsize::new(0);
@@ -468,7 +478,7 @@ pub fn live_scenes() -> usize {
 }
 
 impl Scene {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn with_limits(limits: Limits) -> Self {
         LIVE_SCENES.fetch_add(1, Ordering::SeqCst);
         Self {
             vertices: Vec::new(),
@@ -486,7 +496,13 @@ impl Scene {
             bounds: Bounds::EMPTY,
             units: 1.0,
             warnings: Vec::new(),
+            limits,
         }
+    }
+
+    /// The `Limits` profile this scene was decoded under.
+    pub fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// Rebuild the deduplicated edge and crease lists from the triangle list.
