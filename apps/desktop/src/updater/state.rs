@@ -140,6 +140,28 @@ impl Core {
         self.floors.get(channel).copied()
     }
 
+    /// Raises `channel`'s rollback floor to at least `sequence`, never lowering an existing one.
+    pub(super) fn raise_floor(&mut self, channel: &str, sequence: u64) {
+        let floor = self.floors.entry(channel.to_owned()).or_default();
+        *floor = (*floor).max(sequence);
+    }
+
+    /// T07-001: if an unstamped fresh install has no floor on its home channel yet and a check
+    /// confirms the channel's manifest matches this running build (`up_to_date`), anchor the
+    /// home-channel floor at that manifest's sequence so later replayed manifests are rejected as
+    /// rollbacks. Never overrides an already-established (build-stamped or adopted) floor.
+    pub(super) fn anchor_home_floor(&mut self, channel: &str, home: &str, decision: &Decision, sequence: u64) -> bool {
+        if channel == home
+            && self.floor(channel).is_none()
+            && matches!(decision, Decision::None { reason: "up_to_date" })
+        {
+            self.raise_floor(channel, sequence);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn status(&self, progress: (u64, u64)) -> Status {
         let ready = || Status::Ready { version: self.staged.as_ref().map(|s| s.version.clone()).unwrap_or_default() };
         match &self.phase {

@@ -100,6 +100,45 @@ pub fn replace(tmp: &Path, dest: &Path) -> io::Result<()> {
     sync_dir(dest)
 }
 
+/// Atomically publish `tmp` (written and synced in `dest`'s folder) at `dest` ONLY if `dest`
+/// does not already exist (T11-002: prevents concurrent copy saves from overwriting a file created
+/// after an existence check). On `AlreadyExists`, `dest` is untouched and `tmp` is left for the
+/// caller to remove.
+pub fn publish_new(tmp: &Path, dest: &Path) -> io::Result<()> {
+    let f = open_nofollow(tmp)?;
+    set_default_mode(&f)?;
+    drop(f);
+    #[cfg(windows)]
+    {
+        windows::move_file_new(tmp, dest)?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        // POSIX hard_link is atomic and fails with EEXIST if any file or symlink exists at dest.
+        match std::fs::hard_link(tmp, dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(tmp);
+                sync_dir(dest)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+            Err(e) => {
+                // Filesystems without hard links (e.g. FAT/exFAT): fall back to O_CREAT|O_EXCL.
+                let Ok(mut src) = open_nofollow(tmp) else { return Err(e) };
+                let mut dst = std::fs::File::create_new(dest)?;
+                if let Err(copy_err) = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+                    drop(dst);
+                    let _ = std::fs::remove_file(dest);
+                    return Err(copy_err);
+                }
+                drop(dst);
+                let _ = std::fs::remove_file(tmp);
+                sync_dir(dest)
+            }
+        }
+    }
+}
+
 /// Open `path` to read, refusing a symlink (and, on Unix, not waiting on a FIFO).
 fn open_nofollow(path: &Path) -> io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
@@ -198,6 +237,15 @@ mod windows {
         let (f, t) = (wide(from), wide(to));
         // SAFETY: NUL-terminated wide paths that outlive the call.
         let ok = unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
+        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    /// Atomic no-replace move (omits `MOVEFILE_REPLACE_EXISTING`): fails with `AlreadyExists`
+    /// if `to` already exists (T11-002).
+    pub fn move_file_new(from: &Path, to: &Path) -> io::Result<()> {
+        let (f, t) = (wide(from), wide(to));
+        // SAFETY: NUL-terminated wide paths that outlive the call.
+        let ok = unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) };
         if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 }

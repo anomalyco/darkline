@@ -34,10 +34,19 @@ fn main() {
 
 /// `READER_RELEASE_BUILD` when the Release workflow's `READER_VERSION` stamped this build's version
 /// (scripts/set-crate-version.sh): only such a build checks for updates (src/updater).
+/// `READER_RELEASE_SEQUENCE`, when stamped with a valid manifest sequence (`1..=2^53-1`), seeds a
+/// fresh install's home-channel rollback floor at birth (T07-001).
 fn release_build() {
     println!("cargo:rerun-if-env-changed=READER_VERSION");
+    println!("cargo:rerun-if-env-changed=READER_RELEASE_SEQUENCE");
     if std::env::var("READER_VERSION").is_ok_and(|v| v == std::env::var("CARGO_PKG_VERSION").unwrap()) {
         println!("cargo:rustc-env=READER_RELEASE_BUILD=1");
+        if let Ok(seq) = std::env::var("READER_RELEASE_SEQUENCE") {
+            let seq = seq.trim();
+            if seq.parse::<u64>().is_ok_and(|n| (1..=((1u64 << 53) - 1)).contains(&n)) {
+                println!("cargo:rustc-env=READER_RELEASE_SEQUENCE={seq}");
+            }
+        }
     }
 }
 

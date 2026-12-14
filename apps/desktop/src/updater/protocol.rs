@@ -8,6 +8,15 @@ use serde_json::Value;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
+/// Parses a release manifest sequence stamp (`1..=MAX_SAFE_INTEGER`) used to seed a fresh
+/// install's initial home-channel rollback floor (T07-001).
+pub fn parse_sequence(text: &str) -> Option<u64> {
+    text.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (1..=MAX_SAFE_INTEGER).contains(n))
+}
+
 /// A version is display text: never ordered, only shown and tested for
 /// equality. It also names the version directory an update is staged into,
 /// so it must be a safe file name: 1–128 ASCII letters, digits, `.`, `-`,
@@ -407,6 +416,9 @@ pub fn decide(
     // has taken is the floor. A lower sequence is a rollback and is never installed, whatever its
     // signature. The running build is answered first, so the service can pull a bad release by
     // restoring it (which lets the staged update be dropped) without reading as a rollback.
+    // T07-001: callers seed `highest_sequence` on the build's home channel from the build-time
+    // `READER_RELEASE_SEQUENCE` stamp (and persisted channel floors) so a fresh install does not
+    // start floor-less and accept a replayed older manifest.
     if install.highest_sequence.is_some_and(|floor| manifest.sequence < floor) {
         return Decision::None {
             reason: "rollback",
@@ -610,5 +622,32 @@ mod tests {
         ] {
             assert_eq!(resolve_url(manifest, refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn t07_001_build_sequence_floor_rejects_replayed_older_manifest() {
+        assert_eq!(parse_sequence("0"), None);
+        assert_eq!(parse_sequence(""), None);
+        assert_eq!(parse_sequence("not-a-number"), None);
+        assert_eq!(parse_sequence("9007199254740992"), None);
+        assert_eq!(parse_sequence(" 11 "), Some(11));
+
+        // Replayed older manifest (sequence 10, version 2.4.0) against a fresh install born at
+        // sequence 11 (version 2.4.1): must decide rollback rather than install.
+        let manifests: Value = serde_json::from_str(MANIFESTS).unwrap();
+        let replayed = manifests["manifests"]["base"]["manifest"].as_str().unwrap();
+        let install = Install {
+            version: "2.4.1".into(),
+            target: "macos-arm64".into(),
+            distribution: "direct".into(),
+            rollout_bucket: 0,
+            sha256: None,
+            channel: Some("stable".into()),
+            highest_sequence: parse_sequence("11"),
+        };
+        assert_eq!(
+            decide("example", "desktop", "stable", replayed, &install),
+            Decision::None { reason: "rollback" }
+        );
     }
 }

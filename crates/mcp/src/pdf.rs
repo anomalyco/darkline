@@ -1171,8 +1171,10 @@ impl Run<'_> {
 
     /// Save `doc` as a new file: a whole rewrite, encrypted as the document is unless `encrypt`
     /// says otherwise (`Some(None)`: not at all). With `dry_run`, writes nothing to disk.
+    /// T11-002: commits with `no_overwrite: true` (atomic no-replace) so a concurrent MCP call
+    /// creating `to` after `new_file`'s existence check can never be overwritten.
     fn save_copy(&self, doc: &EditDoc, to: &Path, encrypt: Option<Option<edit::EncryptOptions>>) -> Result<edit::SaveReport, String> {
-        let mut o = SaveOptions { mode: SaveMode::Rewrite, new_file: true, ..Default::default() };
+        let mut o = SaveOptions { mode: SaveMode::Rewrite, new_file: true, no_overwrite: true, ..Default::default() };
         o.encrypt = match encrypt {
             Some(e) => e,
             None => reader_ops::pdf::crypt::kept(doc.source(0)).map_err(|e| e.to_string())?,
@@ -2715,10 +2717,10 @@ impl Run<'_> {
                     }
                     (None, true) => (edit::compress::reduce_to_bytes(self.d, level, &cancel).map_err(|e| e.to_string())?.1, None),
                     (Some(max), false) => {
-                        let t = edit::compress::reduce_to_target(self.d, max, &to, &cancel).map_err(|e| e.to_string())?;
+                        let t = write_via_temp(&to, "compress", |tmp| edit::compress::reduce_to_target(self.d, max, tmp, &cancel).map_err(|e| e.to_string()))?;
                         (t.reduced, Some(t))
                     }
-                    (None, false) => (edit::compress::reduce(self.d, level, &to, &cancel).map_err(|e| e.to_string())?, None),
+                    (None, false) => (write_via_temp(&to, "compress", |tmp| edit::compress::reduce(self.d, level, tmp, &cancel).map_err(|e| e.to_string()))?, None),
                 };
                 let mut out = json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images});
                 if dry_run {
@@ -2765,7 +2767,7 @@ impl Run<'_> {
                     let r = self.save_copy(self.d, &to, None)?;
                     return Ok(json!({"written": to.display().to_string(), "bytes": r.bytes, "damage": damage, "dry_run": true}));
                 }
-                let r = edit::repair::write(self.d, &to, false).map_err(|e| e.to_string())?;
+                let r = write_via_temp(&to, "repair", |tmp| edit::repair::write(self.d, tmp, false).map_err(|e| e.to_string()))?;
                 Ok(json!({"written": to.display().to_string(), "bytes": r.bytes, "damage": damage}))
             }
             "convert" => {
@@ -2866,7 +2868,7 @@ impl Run<'_> {
                     reader_ops::print::print_to(self.d, &o, &mut std::io::sink()).map_err(|e| e.to_string())?;
                     return Ok(json!({"written": to.display().to_string(), "dry_run": true}));
                 }
-                reader_ops::print::print_document(self.d, &o, &to).map_err(|e| e.to_string())?;
+                write_via_temp(&to, "print", |tmp| reader_ops::print::print_document(self.d, &o, tmp).map_err(|e| e.to_string()))?;
                 Ok(json!({"written": to.display().to_string()}))
             }
             _ => unreachable!(),
@@ -3252,6 +3254,28 @@ fn paper(s: &str) -> Result<[f64; 2], String> {
             [p(w).ok_or("a page is 36 to 14400 points a side")?, p(h).ok_or("a page is 36 to 14400 points a side")?]
         }
     })
+}
+
+/// Runs `write` into a fresh temporary file beside `to`, then commits it atomically with
+/// `durable::publish_new` so a file created at `to` after `new_file` checked is never
+/// overwritten (T11-002).
+fn write_via_temp<T>(to: &Path, tag: &str, write: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let (tmp, f) = reader_ops::pdf::durable::create_beside(to, tag).map_err(|e| format!("{}: {e}", to.display()))?;
+    drop(f);
+    let res = write(&tmp).and_then(|val| {
+        reader_ops::pdf::durable::publish_new(&tmp, to).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("{} is there already; pick a new name", to.display())
+            } else {
+                format!("{}: {e}", to.display())
+            }
+        })?;
+        Ok(val)
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// A new file with `data`, never over one that's there.
@@ -3666,4 +3690,69 @@ fn entries(items: &[Value], n: usize, left: &mut usize, depth: usize) -> Result<
         out.push(entry);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestHost;
+    impl Host for TestHost {
+        fn path(&self, p: &str, _write: bool) -> Result<PathBuf, String> {
+            Ok(PathBuf::from(p))
+        }
+    }
+
+    fn minimal_pdf() -> Vec<u8> {
+        let mut d = EditDoc::blank();
+        d.apply(Op::InsertBlank { at: 0, count: 1, size: [612.0, 792.0] }).unwrap();
+        d.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, new_file: true, ..Default::default() }).unwrap()
+    }
+
+    /// T11-002: a copy save must commit with atomic no-replace semantics so a file created at
+    /// `to` after `new_file`'s existence check (e.g. a concurrent MCP call) is never overwritten.
+    #[test]
+    fn t11_002_save_copy_refuses_to_overwrite_existing_file() {
+        let dir = std::env::temp_dir().join(format!("reader-mcp-t11-002-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.pdf");
+        std::fs::write(&src, minimal_pdf()).unwrap();
+        let to = dir.join("out.pdf");
+        let sentinel = b"DO NOT OVERWRITE";
+        std::fs::write(&to, sentinel).unwrap();
+
+        let bytes = Arc::new(Bytes::open(&src).unwrap());
+        let mut doc = edit::open(bytes, None, Some(&src)).unwrap();
+        let base = doc.engine_document(0).unwrap();
+        let args = Map::new();
+        let run = Run { d: &mut doc, base: &base, host: &TestHost, a: &args, sources: Vec::new() };
+        let res = run.save_copy(run.d, &to, None);
+        assert!(res.is_err(), "save_copy must refuse to overwrite an existing destination");
+        assert_eq!(std::fs::read(&to).unwrap(), sentinel, "existing file bytes must stay intact");
+
+        // Fresh destination succeeds cleanly.
+        let fresh = dir.join("fresh.pdf");
+        assert!(run.save_copy(run.d, &fresh, None).is_ok(), "save_copy to a new destination must succeed");
+        assert!(fresh.exists());
+
+        // write_via_temp (used by compress, repair, print_pdf) also refuses to overwrite an
+        // existing destination and leaves no temporary file behind.
+        let res2 = write_via_temp(&to, "test", |tmp| std::fs::write(tmp, b"new").map_err(|e| e.to_string()));
+        assert!(res2.is_err(), "write_via_temp must refuse to overwrite an existing destination");
+        assert_eq!(std::fs::read(&to).unwrap(), sentinel);
+
+        #[cfg(unix)]
+        {
+            // A dangling symlink at `to` is also refused atomically without following it.
+            let link = dir.join("dangling.pdf");
+            let target = dir.join("never-created.pdf");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let res3 = run.save_copy(run.d, &link, None);
+            assert!(res3.is_err(), "save_copy must refuse a dangling symlink at destination");
+            assert!(!target.exists(), "dangling symlink target must not be created");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

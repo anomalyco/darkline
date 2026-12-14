@@ -1656,7 +1656,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 }
                 withContext(Dispatchers.Main) {
                     readOnly = true
-                    if (!quiet) _saveCopy.value = name ?: app.getString(R.string.document)
+                    if (!quiet) _saveCopy.value = FileNames.sanitizeSuggested(name, app.getString(R.string.document))
                     done(false)
                 }
                 return@launch
@@ -1739,7 +1739,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private fun askFit(fit: Int, then: (() -> Unit)?) {
         _fit.value = fit
         afterFit = then
-        if (fit == Edit.FIT_CHANGED) _fileChanged.value = true else _saveCopy.value = name ?: getApplication<Application>().getString(R.string.document)
+        if (fit == Edit.FIT_CHANGED) _fileChanged.value = true else _saveCopy.value = FileNames.sanitizeSuggested(name, getApplication<Application>().getString(R.string.document))
     }
 
     // A save the file's fit refused: the prompt (or Save As) asks; [done] hears true once the choice is done, or a
@@ -1958,7 +1958,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     /** Save a copy… in the More menu: the screen asks where. */
     fun askSaveCopy() {
-        if (edit != null) _saveCopy.value = name ?: getApplication<Application>().getString(R.string.document)
+        if (edit != null) _saveCopy.value = FileNames.sanitizeSuggested(name, getApplication<Application>().getString(R.string.document))
     }
 
     fun dismissSaveError() {
@@ -2033,9 +2033,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The exported file's name: the document's, as Word or Excel. */
-    fun exportName(format: Int): String =
-        (name ?: getApplication<Application>().getString(R.string.document)).replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "") +
-            if (format == Native.EXPORT_XLSX) ".xlsx" else ".docx"
+    fun exportName(format: Int): String {
+        val fallback = getApplication<Application>().getString(R.string.document)
+        // T10-001: strip bidi/format controls and separators before suggesting or writing export filenames.
+        val base = FileNames.sanitizeSuggested(name, fallback)
+            .replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "")
+            .ifBlank { fallback }
+        return base + if (format == Native.EXPORT_XLSX) ".xlsx" else ".docx"
+    }
 
     /** Writes the file into the cache for the share sheet ([exported]). */
     fun exportToShare() {
@@ -2274,7 +2279,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** The reduced copy's name: the document's, as the desktop names it. */
     fun reduceName(): String {
         val app = getApplication<Application>()
-        val base = (name ?: app.getString(R.string.document)).removeSuffix(".pdf").removeSuffix(".PDF")
+        val fallback = app.getString(R.string.document)
+        val base = FileNames.sanitizeSuggested(name, fallback)
+            .replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "")
+            .ifBlank { fallback }
         return app.getString(R.string.reduce_file_name, base)
     }
 
@@ -2727,8 +2735,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 }
 
 /** The provider's name for the file; once its grant has gone, the name the recent list kept. */
-internal fun displayName(app: Application, recents: Recents, uri: Uri): String = runCatching {
-    app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) c.getString(0) else null
-    }
-}.getOrNull() ?: recents.find(uri)?.name ?: uri.lastPathSegment ?: app.getString(R.string.document)
+internal fun displayName(app: Application, recents: Recents, uri: Uri): String {
+    val fallback = app.getString(R.string.document)
+    val raw = runCatching {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: recents.find(uri)?.name ?: uri.lastPathSegment
+    // T10-001: strip Unicode bidi/format controls and separators from provider DISPLAY_NAMEs at
+    // ingress so attacker-controlled names cannot spoof extensions in save/export suggestions.
+    return FileNames.sanitizeSuggested(raw, fallback)
+}

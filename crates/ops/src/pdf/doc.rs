@@ -109,6 +109,10 @@ pub struct SaveOptions {
     pub encrypt: Option<EncryptOptions>,
     /// The output is a new file ("save as", export): rewrite unless told otherwise.
     pub new_file: bool,
+    /// Refuse to replace an existing file at the destination (`durable::publish_new` instead of
+    /// `durable::replace`). Used by MCP copy saves so concurrent writers cannot clobber each
+    /// other (T11-002).
+    pub no_overwrite: bool,
     /// The file as this document last left it, its length and modified time (nanoseconds since
     /// 1970, 0 when unknown): a document the app keeps editing after a save appends over its own
     /// earlier update, which the file's bytes after the document as opened are. `None`: the file
@@ -933,7 +937,19 @@ impl EditDoc {
             // Closed before it's read back and renamed (Windows can't rename an open file).
             drop(f);
             self.check_written(&tmp, base_len, o.encrypt.as_ref().map(|e| e.user_password.as_str()))?;
-            super::durable::replace(&tmp, path).map_err(io)?;
+            // T11-002: when no_overwrite is set, publish atomically without replacing a file that
+            // appeared at path after any pre-flight existence check.
+            if o.no_overwrite {
+                super::durable::publish_new(&tmp, path).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        Error::new(ErrorKind::Io, format!("{} is there already; pick a new name", path.display()))
+                    } else {
+                        io(e)
+                    }
+                })?;
+            } else {
+                super::durable::replace(&tmp, path).map_err(io)?;
+            }
             Ok(true)
         })();
         match res {

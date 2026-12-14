@@ -40,16 +40,43 @@ internal object FileNames {
     /** Characters a file system or a provider may refuse in a name. */
     private const val BAD = "/\\:*?\"<>|"
 
+    /**
+     * Unicode bidi and zero-width format controls (Cf) that survive ISO-control checks and can
+     * visually reorder a filename's apparent extension in file managers and share sheets (T10-001).
+     */
+    internal fun isBidiOrFormatControl(c: Char): Boolean =
+        c == '\u061C' ||
+            c in '\u200B'..'\u200F' ||
+            c in '\u202A'..'\u202E' ||
+            c in '\u2066'..'\u2069' ||
+            c == '\uFEFF'
+
+    /**
+     * Strips ISO control characters, path separators, and Unicode bidi/format controls from a
+     * document-derived suggested file name so saved/exported copies cannot spoof extensions
+     * (T10-001). Falls back to [fallback] if nothing usable remains.
+     */
+    fun sanitizeSuggested(name: String?, fallback: String): String {
+        val clean = name.orEmpty()
+            .filterNot { it.code < 32 || it.code == 127 || it == '/' || it == '\\' || isBidiOrFormatControl(it) }
+            .trim()
+        return if (clean.isEmpty() || clean == "." || clean == "..") fallback else clean
+    }
+
     fun problem(context: Context, name: String): String? {
         val n = name.trim()
         if (n.isEmpty() || n == "." || n == "..") return context.getString(R.string.name_empty)
-        val bad = n.filter { it in BAD || it.code < 32 }.toSet()
-        if (bad.isNotEmpty()) return context.getString(R.string.name_characters, bad.joinToString(" ") { if (it.code < 32) "␀" else it.toString() })
+        // T10-001: reject bidi/zero-width format controls alongside Cc and reserved punctuation.
+        val bad = n.filter { it in BAD || it.code < 32 || it.code == 127 || isBidiOrFormatControl(it) }.toSet()
+        if (bad.isNotEmpty()) return context.getString(R.string.name_characters, bad.joinToString(" ") { if (it.code < 32 || it.code == 127 || isBidiOrFormatControl(it)) "␀" else it.toString() })
         return null
     }
 
-    /** [name] with ".pdf" after it, unless it has it. */
-    fun pdf(name: String) = name.trim().let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
+    /** [name] with ".pdf" after it, unless it has it; strips bidi/format controls (T10-001). */
+    fun pdf(name: String) = name
+        .filterNot(::isBidiOrFormatControl)
+        .trim()
+        .let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
 
     /** [name] without ".pdf": what the field shows, all of it selected. */
     fun base(name: String) = name.removeSuffix(".pdf").removeSuffix(".PDF")

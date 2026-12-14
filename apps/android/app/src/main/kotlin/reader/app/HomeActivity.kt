@@ -348,7 +348,7 @@ private fun Home() {
         context.startActivity(Intent.createChooser(send, null))
     }
     // Save a copy offered where the file can be read to copy; else nothing to choose: the error pill over the list says so.
-    cantRename?.let { r -> shareable(r.uri)?.let { CantRenameDialog(onCopy = { copyTo.launch(r.name) }) { cantRename = null } } }
+    cantRename?.let { r -> shareable(r.uri)?.let { CantRenameDialog(onCopy = { copyTo.launch(FileNames.pdf(FileNames.sanitizeSuggested(r.name, resources.getString(R.string.document)))) }) { cantRename = null } } }
 
     val s = shown
     val any = s != null && (s.recents.isNotEmpty() || s.drafts.isNotEmpty() || s.scans.isNotEmpty())

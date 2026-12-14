@@ -129,3 +129,37 @@ fn m10_m17_m18_m20_cli_and_mcp_fixes() {
     let all_schemas = json(&["schema", "--all"]);
     assert!(all_schemas.get("reader.diff/2").is_some(), "schema --all must key diff under reader.diff/2");
 }
+
+#[test]
+fn t11_001_mcp_document_tool_enforces_result_size_cap() {
+    let d = tmp("audit-t11-001");
+    let pdf_path = d.join("huge-run.pdf");
+    // Build a tiny Flate-compressed 1-page PDF whose single text run holds 3M '"' characters.
+    // Each '"' expands to '\"' in structuredContent (2B) and '\\\"' in content[1].text (4B)
+    // (~18 MiB serialized > 16 MiB MAX_RESULT), while keeping PDF text extraction fast.
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
+    let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let mut content = String::from("BT /F1 8 Tf 10 750 Td\n");
+    let chunk = "\"".repeat(50_000);
+    for _ in 0..60 {
+        content.push('(');
+        content.push_str(&chunk);
+        content.push_str(") Tj\n");
+    }
+    content.push_str("ET\n");
+    let mut st = Stream::new(Dictionary::new(), content.into_bytes());
+    st.compress().unwrap();
+    let c1 = doc.add_object(st);
+    let p1 = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()], "Contents" => c1, "Resources" => resources });
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![p1.into()] }));
+    let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat);
+    doc.save(&pdf_path).unwrap();
+
+    let reply = mcp_raw(&d, "content", json!({"file": s(&pdf_path), "op": "text_runs", "page": 1}));
+    assert_eq!(reply["result"]["isError"], true, "oversized document-tool reply must be refused by the 16 MiB cap");
+    let text = reply["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("too_large"), "expected too_large failure, got: {text}");
+}

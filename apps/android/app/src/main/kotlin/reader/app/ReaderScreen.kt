@@ -882,7 +882,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             model.rotatePages(list, turn)
         },
         extract = { list ->
-            val file = resources.getQuantityString(R.plurals.extracted_name, list.size, list.size, name.removeSuffix(".pdf").removeSuffix(".PDF"), pageRuns(list)) + ".pdf"
+            val fallback = resources.getString(R.string.document)
+            val base = FileNames.sanitizeSuggested(name, fallback).replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "").ifBlank { fallback }
+            val file = resources.getQuantityString(R.plurals.extracted_name, list.size, list.size, base, pageRuns(list)) + ".pdf"
             extracting = list to file
             extractTo.launch(file)
         },
@@ -999,7 +1001,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     LaunchedEffect(saveCopy) {
         val n = saveCopy ?: return@LaunchedEffect
         model.pickCopy()
-        create.launch(if (n.endsWith(".pdf", ignoreCase = true)) n else "$n.pdf")
+        create.launch(FileNames.pdf(FileNames.sanitizeSuggested(n, resources.getString(R.string.document))))
     }
 
     // Export: Save to Files asks where (a picker for each type); a file for the share sheet goes on to it.

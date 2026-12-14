@@ -218,6 +218,9 @@ impl Updater {
                 let sequence = protocol::parse_manifest(&text).map(|m| m.sequence());
                 let install = protocol::Install { version: self.running.version.clone(), target: TARGET.into(), distribution: "direct".into(), rollout_bucket: BUCKET, sha256: None, channel: Some(self.home().into()), highest_sequence: self.core.floor(&channel) };
                 let decision = protocol::decide(APP, "desktop", &channel, &text, &install);
+                if let Some(seq) = sequence {
+                    self.core.anchor_home_floor(&channel, self.home(), &decision, seq);
+                }
                 // The channel back on this build drops what's staged.
                 if self.core.drop_rolled_back(&decision).is_some() {
                     self.staged = None;
@@ -286,7 +289,11 @@ impl Host for UpdaterHost {
     type Snap = Snap;
 
     fn open(&self, ctx: &HostCtx) -> Result<Updater, Failure> {
-        Ok(Updater { core: Core::with_floors(Phase::Idle, BTreeMap::new()), staged: None, running: first_build(), setting: None, auto: true, mode: Mode::Quit, unsaved: false, worker: Worker::Waiting, off: false, quit: None, bug: ctx.bug.as_deref() == Some(BUG) })
+        // T07-001: seed the fresh install's home channel with first_build()'s own published
+        // sequence (1 on dev), mirroring READER_RELEASE_SEQUENCE in apps/desktop/src/updater/mod.rs.
+        let running = first_build();
+        let floors = BTreeMap::from([(home_of(&running.version).to_owned(), 1)]);
+        Ok(Updater { core: Core::with_floors(Phase::Idle, floors), staged: None, running, setting: None, auto: true, mode: Mode::Quit, unsaved: false, worker: Worker::Waiting, off: false, quit: None, bug: ctx.bug.as_deref() == Some(BUG) })
     }
 
     fn act(&self, app: &mut Updater, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {

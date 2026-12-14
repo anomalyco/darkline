@@ -41,6 +41,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// build.rs: set when the Release workflow stamped this build's version (`READER_VERSION`). A
 /// build from a checkout has none, and never checks.
 const RELEASE_BUILD: bool = option_env!("READER_RELEASE_BUILD").is_some();
+/// build.rs: the manifest `sequence` this release was published with (`READER_RELEASE_SEQUENCE`),
+/// giving a fresh release install its home-channel rollback floor at birth (T07-001).
+const RELEASE_SEQUENCE: Option<&str> = option_env!("READER_RELEASE_SEQUENCE");
 /// Whether this build ever checks, for the menus: a release build.
 pub const BUILT: bool = RELEASE_BUILD;
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
@@ -443,6 +446,14 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
     };
     let decision = protocol::decide(&app(), ARTIFACT, &channel, &manifest, &install);
     tracing::info!(?decision, "update decision");
+    // T07-001: for an unstamped fresh install that started without READER_RELEASE_SEQUENCE, anchor
+    // its home-channel floor once the running build is confirmed up_to_date so later replayed
+    // manifests cannot roll it back.
+    if let Some(seq) = protocol::parse_manifest(&manifest).map(|m| m.sequence())
+        && lock(&shared.core).anchor_home_floor(&channel, home, &decision, seq)
+    {
+        let _ = remember_sequence(&channel, seq);
+    }
     // Dropped under the lock before its files go (and the download folder it's unpacked in is
     // pruned), so a quit installs all of it or none of it.
     let staged = match lock(&shared.core).drop_rolled_back(&decision) {
@@ -532,11 +543,29 @@ fn rollout_bucket() -> Result<u64, String> {
     Ok(u64::from(n) % 100)
 }
 
+/// Merges persisted per-channel floors with this build's own stamped manifest sequence for its
+/// home channel (T07-001: a fresh release install starts with a non-empty home-channel floor so a
+/// replayed older manifest is refused before the first update is ever staged). Never lowers a
+/// higher persisted floor.
+fn initial_floors(
+    mut persisted: std::collections::BTreeMap<String, u64>,
+    home: &str,
+    build_sequence: Option<u64>,
+) -> std::collections::BTreeMap<String, u64> {
+    if let Some(seq) = build_sequence {
+        let floor = persisted.entry(home.to_owned()).or_default();
+        *floor = (*floor).max(seq);
+    }
+    persisted
+}
+
 /// Each channel's highest manifest `sequence` this install has taken, kept in the state folder
-/// beside its rollout bucket. It outlives the process, so a replayed older manifest is still a
-/// rollback after a restart (the manifest isn't signed and its versions aren't ordered).
+/// beside its rollout bucket, seeded with this build's own `READER_RELEASE_SEQUENCE` on its home
+/// channel. It outlives the process, so a replayed older manifest is still a rollback after a
+/// restart (the manifest isn't signed and its versions aren't ordered).
 fn sequence_floors() -> std::collections::BTreeMap<String, u64> {
-    CHANNELS.iter().filter_map(|channel| sequence_floor(channel).map(|floor| ((*channel).to_owned(), floor))).collect()
+    let persisted = CHANNELS.iter().filter_map(|channel| sequence_floor(channel).map(|floor| ((*channel).to_owned(), floor))).collect();
+    initial_floors(persisted, home_channel(), RELEASE_SEQUENCE.and_then(protocol::parse_sequence))
 }
 
 fn sequence_floor(channel: &str) -> Option<u64> {
@@ -721,5 +750,51 @@ mod tests {
         c.staged = Some(StagedUpdate { staged: platform::Staged::dummy(), sha256: "c".repeat(64), version: "0.0.0-dev-46".into(), sequence: 1, channel: "dev".into() });
         assert!(c.drop_rolled_back(&decision).is_some());
         assert!(c.quit(true).is_none());
+    }
+
+    /// T07-001: a fresh install that has never staged an update must still hold a rollback floor
+    /// on its home channel so a replayed older manifest is refused rather than installed.
+    #[test]
+    fn t07_001_fresh_install_refuses_replayed_older_manifest() {
+        let mut raw_cur: serde_json::Value = serde_json::from_str(&manifest("dev", "0.0.0-dev-45", 'b')).unwrap();
+        raw_cur["sequence"] = serde_json::json!(45);
+        let cur_manifest = raw_cur.to_string();
+
+        let mut raw_old: serde_json::Value = serde_json::from_str(&manifest("dev", "0.0.0-dev-44", 'a')).unwrap();
+        raw_old["sequence"] = serde_json::json!(44);
+        let old_manifest = raw_old.to_string();
+
+        // 1. Fresh release install with build-stamped READER_RELEASE_SEQUENCE=45: rejects replayed
+        // sequence 44 immediately, accepts sequence 46, and keeps other channels independent.
+        let seeded = Core::with_floors(Phase::Idle, initial_floors(std::collections::BTreeMap::new(), "dev", protocol::parse_sequence("45")));
+        assert_eq!(seeded.floor("dev"), Some(45));
+        assert_eq!(seeded.floor("stable"), None);
+        let mut inst = install("0.0.0-dev-45", "dev");
+        inst.highest_sequence = seeded.floor("dev");
+        let replay = protocol::decide(&app(), "desktop", "dev", &old_manifest, &inst);
+        assert!(matches!(replay, Decision::None { reason: "rollback" }), "replayed lower-sequence manifest must be rejected as rollback, got {replay:?}");
+
+        let mut raw_new: serde_json::Value = serde_json::from_str(&manifest("dev", "0.0.0-dev-46", 'c')).unwrap();
+        raw_new["sequence"] = serde_json::json!(46);
+        let newer = protocol::decide(&app(), "desktop", "dev", &raw_new.to_string(), &inst);
+        assert!(matches!(newer, Decision::Install { reason: protocol::Reason::Update, .. }));
+
+        // Persisted higher floor is never lowered by the build stamp.
+        let higher = initial_floors(std::collections::BTreeMap::from([("dev".to_owned(), 50)]), "dev", protocol::parse_sequence("45"));
+        assert_eq!(higher.get("dev"), Some(&50));
+
+        // 2. Unstamped fresh install: observing up_to_date on home channel anchors its floor so a
+        // subsequent replayed older manifest is refused as rollback.
+        let mut c = core(Phase::Idle);
+        let mut inst = install("0.0.0-dev-45", "dev");
+        inst.highest_sequence = c.floor("dev");
+        let cur = protocol::decide(&app(), "desktop", "dev", &cur_manifest, &inst);
+        assert!(matches!(cur, Decision::None { reason: "up_to_date" }));
+        assert!(c.anchor_home_floor("dev", "dev", &cur, 45));
+        assert_eq!(c.floor("dev"), Some(45));
+
+        inst.highest_sequence = c.floor("dev");
+        let replay = protocol::decide(&app(), "desktop", "dev", &old_manifest, &inst);
+        assert!(matches!(replay, Decision::None { reason: "rollback" }), "replayed lower-sequence manifest must be rejected as rollback, got {replay:?}");
     }
 }

@@ -380,7 +380,8 @@ private fun shareable(context: Context, doc: Document, f: Figure, n: Int, name: 
     val dir = File(context.cacheDir, "images")
     dir.mkdirs()
     dir.listFiles()?.forEach { it.delete() }
-    val base = context.getString(R.string.image_file_name, name.substringBeforeLast('.').ifBlank { name }, n.toString()).replace('/', '-')
+    val safeName = FileNames.sanitizeSuggested(name, context.getString(R.string.document))
+    val base = context.getString(R.string.image_file_name, safeName.substringBeforeLast('.').ifBlank { safeName }, n.toString()).replace('/', '-')
     val cancel = Cancel()
     return try {
         doc.figureImage(f, cancel)?.let { (bytes, format) ->

@@ -330,7 +330,8 @@ fn document_tool(name: &str, a: &Map<String, Value>) -> Result<Value, Fail> {
         // An encrypted file stays encrypted, as the commands keep it (and the strictest of them
         // when encrypted files' pages were inserted).
         let encrypt = crate::cmd::edit::kept(&doc)?.0;
-        let (written, saved) = crate::cmd::edit::save_doc_report(&doc, &out, in_place, &w, reader_ops::edit::SaveOptions { encrypt, ..Default::default() }, doc.page_count())?;
+        // T11-002: atomic no-replace for non-in-place MCP outputs so concurrent calls cannot clobber each other.
+        let (written, saved) = crate::cmd::edit::save_doc_report(&doc, &out, in_place, &w, reader_ops::edit::SaveOptions { encrypt, no_overwrite: !in_place, ..Default::default() }, doc.page_count())?;
         // The answer named objects by the references the edits made; a file-mode call ends here,
         // so say the numbers the save wrote (`"12 0 new"` -> `"10 0"`), which the next call,
         // opening the file, will find.
@@ -464,9 +465,10 @@ pub fn run(a: &McpArgs, _g: &Global) -> Result<(), Fail> {
         (false, false) => crate::confine::set(Some(&a.roots)),
     }
     let commands = Commands { take_client_roots: a.roots.is_empty() && !a.allow_any_path };
-    // What a command prints is capped as it's captured (MAX_RESULT, an image before it's encoded),
-    // so the server's own cap isn't needed on top.
-    let limits = Limits { max_result: usize::MAX, ..Limits::default() };
+    // T11-001: enforce the shared 16 MiB result cap at the server boundary too. Argv commands are
+    // capped during stdout capture, whereas document tools (pdf::TOOLS) return JSON Values directly
+    // and would otherwise bypass MAX_RESULT.
+    let limits = Limits { max_result: MAX_RESULT, ..Limits::default() };
     reader_mcp::serve(&commands, reader_mcp::stdio::stdio(), &limits);
     Ok(())
 }
