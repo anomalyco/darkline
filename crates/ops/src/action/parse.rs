@@ -19,6 +19,16 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_SCRIPT_BYTES: usize = 1 << 20;
 /// All scripts read from one document, decoded.
 pub const MAX_DOC_BYTES: usize = 8 << 20;
+/// Maximum scripts recorded from one document (T03-001 regression guard: a byte budget alone
+/// permits millions of 1-byte scripts before the VM's limits apply).
+pub const MAX_SCRIPTS: usize = 4_096;
+/// Maximum `/Annots` entries walked on one page, matching `inspect/media.rs` (T03-001).
+const MAX_ANNOTS_PER_PAGE: usize = 20_000;
+/// Maximum `/AA` dictionary entries walked on one object (PDF defines <= 10 valid triggers per
+/// owner; T03-001 guards against giant synthetic `/AA` dictionaries).
+pub(crate) const MAX_AA_ENTRIES: usize = 64;
+/// Maximum total action/annotation/field/outline objects visited in one document pass (T03-001).
+const MAX_ACTION_NODES: usize = 100_000;
 /// The deepest `/Next` chain followed.
 const MAX_CHAIN: usize = 16;
 /// Fields (and name-tree entries) one pass reads.
@@ -40,6 +50,8 @@ pub struct DocumentActions {
     pub names: Vec<(String, String)>,
     pub open_action: Option<ActionChain>,
     pub scripts: Vec<Script>,
+    /// True when collection stopped early because a count/node/byte budget was reached.
+    pub truncated: bool,
 }
 
 /// Read every action of `doc`, in the order a viewer would meet them: names, open action,
@@ -49,7 +61,9 @@ pub fn document_actions(doc: &EditDoc) -> DocumentActions {
     ctx.names();
     let catalog = doc.catalog();
     if let Some(cat) = &catalog {
-        if let Some(open) = cat.get(b"OpenAction") {
+        if !ctx.exhausted()
+            && let Some(open) = cat.get(b"OpenAction")
+        {
             // A destination array (`[page /Fit]`) is an open action too, not a dictionary.
             let chain = ctx.chain(open, 0, &mut HashSet::new()).or_else(|| ctx.dest(open).map(|d| ActionChain { action: DocumentAction::GoTo(d), next: Vec::new() }));
             if let Some(chain) = chain {
@@ -62,7 +76,7 @@ pub fn document_actions(doc: &EditDoc) -> DocumentActions {
         ctx.outline(cat);
     }
     ctx.pages();
-    DocumentActions { names: ctx.names, open_action: ctx.open_action, scripts: ctx.scripts }
+    DocumentActions { names: ctx.names, open_action: ctx.open_action, scripts: ctx.scripts, truncated: ctx.truncated }
 }
 
 /// The action chain of one action object (`/OpenAction`, an annotation's `/A` or `/AA` entry).
@@ -75,6 +89,10 @@ struct Ctx<'a> {
     doc: &'a EditDoc,
     /// Bytes of decoded scripts still allowed.
     budget: usize,
+    /// Total action/annotation/field/outline nodes visited so far (T03-001 budget).
+    nodes: usize,
+    /// True once any traversal or script-count budget stopped collection early.
+    truncated: bool,
     page_of: HashMap<Ref, usize>,
     dests: Option<HashMap<Vec<u8>, Obj>>,
     /// Ids for direct (inline) annotations and fields: above every real object number, unique.
@@ -87,7 +105,22 @@ struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     fn new(doc: &'a EditDoc) -> Self {
         let page_of = (0..doc.page_count()).filter_map(|i| doc.page(i).ok().map(|r| (r, i))).collect();
-        Ctx { doc, budget: MAX_DOC_BYTES, page_of, dests: None, synthetic: 0, names: Vec::new(), open_action: None, scripts: Vec::new() }
+        Ctx { doc, budget: MAX_DOC_BYTES, nodes: 0, truncated: false, page_of, dests: None, synthetic: 0, names: Vec::new(), open_action: None, scripts: Vec::new() }
+    }
+
+    /// Charge one visited node against `MAX_ACTION_NODES` (T03-001 regression guard).
+    fn charge_node(&mut self) -> bool {
+        if self.exhausted() {
+            self.truncated = true;
+            return false;
+        }
+        self.nodes += 1;
+        true
+    }
+
+    /// True once the document's node, script-count, or decoded-byte budget is spent.
+    fn exhausted(&self) -> bool {
+        self.nodes >= MAX_ACTION_NODES || self.scripts.len() >= MAX_SCRIPTS || self.budget == 0
     }
 
     fn id(&mut self, o: &Obj) -> u32 {
@@ -107,6 +140,11 @@ impl<'a> Ctx<'a> {
             if let DocumentAction::JavaScript { source } = &c.action
                 && !source.is_empty()
             {
+                // Regression guard (T03-001): enforce script-count cap in addition to the byte cap.
+                if self.scripts.len() >= MAX_SCRIPTS {
+                    self.truncated = true;
+                    return;
+                }
                 self.scripts.push(Script { owner, trigger, source: source.clone() });
             }
             stack.extend(c.next.iter().rev());
@@ -120,6 +158,9 @@ impl<'a> Ctx<'a> {
         let Some(names) = cat.get(b"Names").map(|n| self.doc.resolve(n)).and_then(|n| n.as_dict().cloned()) else { return };
         let Some(tree) = names.get(b"JavaScript") else { return };
         for (key, value) in names::walk_edit(self.doc, tree) {
+            if !self.charge_node() {
+                return;
+            }
             let name = decode_text_raw(&key);
             let mut visited = HashSet::new();
             let Some(chain) = self.chain(&value, 0, &mut visited) else { continue };
@@ -128,6 +169,10 @@ impl<'a> Ctx<'a> {
                 _ => String::new(),
             };
             if !source.is_empty() {
+                if self.names.len() >= MAX_SCRIPTS {
+                    self.truncated = true;
+                    return;
+                }
                 self.names.push((name, source));
             }
             self.record(ActionOwner::NameTree, ActionTrigger::NamesInit, &chain);
@@ -137,12 +182,27 @@ impl<'a> Ctx<'a> {
     // ---- Pages, annotations and fields ----
 
     fn pages(&mut self) {
+        // Regression guard (T03-001): deduplicate indirect annotation refs across pages, cap
+        // per-page `/Annots` entries, and stop immediately once document action budgets are spent.
+        let mut seen_annots: HashSet<Ref> = HashSet::new();
         for page in 0..self.doc.page_count() {
+            if !self.charge_node() {
+                return;
+            }
             let Ok(r) = self.doc.page(page) else { continue };
             let Some(pd) = self.doc.get_dict(r) else { continue };
             self.aa(&pd, ActionOwner::Page(page));
             let Some(annots) = pd.get(b"Annots").map(|a| self.doc.resolve(a)).and_then(|a| match a { Obj::Array(a) => Some(a), _ => None }) else { continue };
-            for annot in annots {
+            let capped = annots.len() > MAX_ANNOTS_PER_PAGE;
+            for annot in annots.into_iter().take(MAX_ANNOTS_PER_PAGE) {
+                if let Obj::Ref(r) = &annot
+                    && !seen_annots.insert(*r)
+                {
+                    continue;
+                }
+                if !self.charge_node() {
+                    return;
+                }
                 let Some(d) = self.doc.resolve(&annot).as_dict().cloned() else { continue };
                 let id = self.id(&annot);
                 if let Some(a) = d.get(b"A") {
@@ -152,6 +212,9 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 self.aa(&d, ActionOwner::Annotation(id));
+            }
+            if capped {
+                self.truncated = true;
             }
         }
     }
@@ -163,12 +226,17 @@ impl<'a> Ctx<'a> {
         let Some(fields) = form.get(b"Fields").map(|f| self.doc.resolve(f)).and_then(|f| match f { Obj::Array(a) => Some(a), _ => None }) else { return };
         let mut seen = HashSet::new();
         for field in fields {
+            if self.exhausted() {
+                self.truncated = true;
+                return;
+            }
             self.field(&field, 0, &mut seen);
         }
     }
 
     fn field(&mut self, node: &Obj, depth: usize, seen: &mut HashSet<Ref>) {
         if depth > 32 || seen.len() > MAX_NODES {
+            self.truncated = true;
             return;
         }
         if let Obj::Ref(r) = node
@@ -176,11 +244,18 @@ impl<'a> Ctx<'a> {
         {
             return;
         }
+        if !self.charge_node() {
+            return;
+        }
         let Some(d) = self.doc.resolve(node).as_dict().cloned() else { return };
         let id = self.id(node);
         self.aa(&d, ActionOwner::Field(id));
         let Some(kids) = d.get(b"Kids").map(|k| self.doc.resolve(k)).and_then(|k| match k { Obj::Array(a) => Some(a), _ => None }) else { return };
         for kid in kids {
+            if self.exhausted() {
+                self.truncated = true;
+                return;
+            }
             self.field(&kid, depth + 1, seen);
         }
     }
@@ -202,12 +277,18 @@ impl<'a> Ctx<'a> {
             {
                 break;
             }
+            if !self.charge_node() {
+                return;
+            }
             let Some(d) = self.doc.resolve(&node).as_dict().cloned() else { break };
             if let Some(a) = d.get(b"A") {
                 let mut visited = HashSet::new();
                 if let Some(chain) = self.chain(a, 0, &mut visited) {
                     self.record(ActionOwner::Outline, ActionTrigger::Action, &chain);
                 }
+            }
+            if self.exhausted() {
+                return;
             }
             if let Some(f) = d.get(b"First").cloned() {
                 self.outline_items(&f, depth + 1, seen);
@@ -218,8 +299,24 @@ impl<'a> Ctx<'a> {
 
     /// A `/AA` dictionary's actions, matched to the triggers `owner` has.
     fn aa(&mut self, d: &Dict, owner: ActionOwner) {
-        let Some(aa) = d.get(b"AA").map(|a| self.doc.resolve(a)).and_then(|a| a.as_dict().cloned()) else { return };
+        let Some(aa_raw) = d.get(b"AA") else { return };
+        if self.exhausted() {
+            self.truncated = true;
+            return;
+        }
+        let Some(aa) = self.doc.resolve(aa_raw).as_dict().cloned() else { return };
+        // Regression guard (T03-001): cap `/AA` entries walked per dictionary so a synthetic
+        // multi-million-entry `/AA` dict cannot bypass per-page annotation caps.
+        let mut seen_keys = 0usize;
         for (key, value) in aa.iter() {
+            seen_keys += 1;
+            if seen_keys > MAX_AA_ENTRIES {
+                self.truncated = true;
+                return;
+            }
+            if self.exhausted() {
+                return;
+            }
             let Some(trigger) = trigger_for(key, owner) else { continue };
             let mut visited = HashSet::new();
             if let Some(chain) = self.chain(value, 0, &mut visited) {
@@ -239,12 +336,18 @@ impl<'a> Ctx<'a> {
         {
             return None;
         }
+        if !self.charge_node() {
+            return None;
+        }
         let d = self.doc.resolve(o).as_dict().cloned()?;
         let action = self.action(&d)?;
         let mut next = Vec::new();
         if let Some(n) = d.get(b"Next") {
             if let Obj::Array(a) = self.doc.resolve(n) {
-                for item in a {
+                for item in a.into_iter().take(MAX_CHAIN) {
+                    if self.exhausted() {
+                        break;
+                    }
                     if let Some(c) = self.chain(&item, depth + 1, visited) {
                         next.push(c);
                     }
@@ -318,7 +421,10 @@ impl<'a> Ctx<'a> {
             Obj::Str(b) => Some(self.take(&b)),
             Obj::Stream(s) => {
                 let max = MAX_SCRIPT_BYTES.min(self.budget);
-                let data = self.doc.stream_decoded_bounded(&s, max)?;
+                let Some(data) = self.doc.stream_decoded_bounded(&s, max) else {
+                    self.truncated = true;
+                    return None;
+                };
                 self.budget -= data.len().min(self.budget);
                 Some(decode_js_bytes(&data))
             }
@@ -329,6 +435,9 @@ impl<'a> Ctx<'a> {
 
     fn take(&mut self, b: &[u8]) -> String {
         let n = b.len().min(MAX_SCRIPT_BYTES).min(self.budget);
+        if n < b.len() {
+            self.truncated = true;
+        }
         self.budget -= n;
         decode_js_bytes(&b[..n])
     }

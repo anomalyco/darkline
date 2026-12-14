@@ -91,6 +91,9 @@ pub struct ScriptsReport {
     pub count: usize,
     /// The form is also XFA (its scripts are not read here).
     pub xfa: bool,
+    /// True when action collection stopped early because a count, node, or byte cap was hit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     pub names: Vec<NamedScript>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_action: Option<OpenActionReport>,
@@ -112,7 +115,7 @@ pub fn script_inventory(doc: &EditDoc, source: bool) -> ScriptsReport {
     let (calculation_order, fields) = field_scripts(doc, source);
     let count = actions.scripts.len();
     let xfa = doc.catalog().and_then(|c| doc.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()).is_some_and(|af| af.get(b"XFA").is_some());
-    ScriptsReport { has_scripts: count > 0, count, xfa, names, open_action, document_aa, page_aa, field_actions: FieldActionsReport { calculation_order, fields } }
+    ScriptsReport { has_scripts: count > 0, count, xfa, truncated: actions.truncated, names, open_action, document_aa, page_aa, field_actions: FieldActionsReport { calculation_order, fields } }
 }
 
 /// The first JavaScript action in a chain (depth first), if any.
@@ -141,7 +144,8 @@ fn chain_scripts(doc: &EditDoc, value: &Obj, out: &mut Vec<String>) {
 fn aa_of(doc: &EditDoc, dict: &Dict) -> Vec<(String, String)> {
     let Some(Obj::Dict(aa)) = doc.dget(dict, b"AA") else { return Vec::new() };
     let mut out = Vec::new();
-    for (key, value) in aa.iter() {
+    // Regression guard (T03-001): cap `/AA` entries inspected per dictionary.
+    for (key, value) in aa.iter().take(super::parse::MAX_AA_ENTRIES) {
         let key = String::from_utf8_lossy(key).into_owned();
         let mut scripts = Vec::new();
         chain_scripts(doc, value, &mut scripts);

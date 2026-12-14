@@ -5,8 +5,22 @@ use crate::model::{Link, Span, TableMethod};
 use crate::tables::{self, Found};
 use crate::{ImageWriter, Tables};
 use reader_core::outline::HeadingLines;
-use reader_core::{Document, LinkTarget, PageContent, Point, Quad, Rect, Size, TextPage, TextSource};
+use reader_core::{CancelToken, Document, Error, LinkTarget, PageContent, Point, Quad, Rect, Size, TextPage, TextSource};
 use std::ops::Range;
+
+/// Per-page heuristic comparison budget for line-joining / grouping scans (T14-003 regression
+/// guard): keeps single-page flow/export conversion linear in practice and falls back to linear
+/// extraction rather than running uncapped quadratic scans on synthetic pages with thousands of
+/// isolated lines.
+const MAX_LINE_SCAN_OPS: usize = 500_000;
+
+fn check_cancel(cancel: &CancelToken, ops: &mut usize) -> reader_core::Result<()> {
+    *ops += 1;
+    if (*ops & 1023) == 0 && cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
+    Ok(())
+}
 
 /// A line of text with its styled spans.
 pub(crate) struct Line {
@@ -423,16 +437,39 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
 /// Lines into blocks: a line joins the block whose last line is just above it, overlapping it
 /// or aligned with it, in the same size and kind (code, bold); of two as near, the one it starts
 /// under (a CV's bullets under the job title, not the dates at the right on its line).
-fn blocks(lines: Vec<Line>) -> Vec<Vec<Line>> {
+fn blocks(lines: Vec<Line>, cancel: &CancelToken) -> reader_core::Result<Vec<Vec<Line>>> {
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by(|&a, &b| lines[a].bbox.y0.total_cmp(&lines[b].bbox.y0).then(lines[a].bbox.x0.total_cmp(&lines[b].bbox.x0)));
     let mut groups: Vec<Vec<usize>> = Vec::new();
+    // Regression guard (T14-003): maintain active groups whose last line is still within reach of
+    // the top-to-bottom sweep, and poll cancellation + a work budget so thousands of isolated
+    // single-line blocks never trigger an uncancellable O(N^2) group scan.
+    let mut active: Vec<usize> = Vec::new();
+    let mut ops = 0usize;
+    let mut budget_hit = false;
     for &i in &order {
+        check_cancel(cancel, &mut ops)?;
+        if budget_hit {
+            groups.push(vec![i]);
+            continue;
+        }
         let li = &lines[i];
         let mut best: Option<(usize, f32)> = None;
         let mut under: Option<(usize, f32)> = None;
-        for (g, members) in groups.iter().enumerate() {
-            let lj = &lines[*members.last().unwrap()];
+        // Prune groups whose last line sits far above `li`: since `order` is sorted by `y0`, no
+        // later line can join them.
+        active.retain(|&g| {
+            let lj = &lines[*groups[g].last().unwrap()];
+            let max_h = lj.bbox.height().max(li.bbox.height()).max(1.0);
+            li.bbox.y0 - lj.bbox.y1 <= 3.0 * max_h
+        });
+        for &g in &active {
+            check_cancel(cancel, &mut ops)?;
+            if ops > MAX_LINE_SCAN_OPS {
+                budget_hit = true;
+                break;
+            }
+            let lj = &lines[*groups[g].last().unwrap()];
             if li.mono != lj.mono || li.size.max(lj.size) / li.size.min(lj.size).max(0.1) > 1.2 {
                 continue;
             }
@@ -448,12 +485,15 @@ fn blocks(lines: Vec<Line>) -> Vec<Vec<Line>> {
             }
             // Over blank lines, or code's own and its callouts: not over words between them (two authors'
             // addresses in a grid, a name between them).
-            if gap > 0.9 * h
-                && lines.iter().any(|lk| {
-                    !lk.mono && lk.text.chars().filter(|c| c.is_alphabetic()).count() >= 3 && lk.bbox.y0 >= lj.bbox.y1 - 0.2 * h && lk.bbox.y1 <= li.bbox.y0 + 0.2 * h && lk.bbox.x1.min(li.bbox.x1.max(lj.bbox.x1)) > lk.bbox.x0.max(li.bbox.x0.min(lj.bbox.x0))
-                })
-            {
-                continue;
+            if gap > 0.9 * h {
+                let lo = order.partition_point(|&idx| lines[idx].bbox.y0 < lj.bbox.y1 - 0.2 * h);
+                let blocked = order[lo..].iter().take_while(|&&idx| lines[idx].bbox.y0 <= li.bbox.y0 + 0.2 * h).any(|&idx| {
+                    let lk = &lines[idx];
+                    !lk.mono && lk.text.chars().filter(|c| c.is_alphabetic()).count() >= 3 && lk.bbox.y1 <= li.bbox.y0 + 0.2 * h && lk.bbox.x1.min(li.bbox.x1.max(lj.bbox.x1)) > lk.bbox.x0.max(li.bbox.x0.min(lj.bbox.x0))
+                });
+                if blocked {
+                    continue;
+                }
             }
             let overlap = li.bbox.x1.min(lj.bbox.x1) - li.bbox.x0.max(lj.bbox.x0);
             let aligned = (li.bbox.x0 - lj.bbox.x0).abs() < 1.5 * h;
@@ -474,11 +514,15 @@ fn blocks(lines: Vec<Line>) -> Vec<Vec<Line>> {
         }
         match best {
             Some((g, _)) => groups[g].push(i),
-            None => groups.push(vec![i]),
+            None => {
+                let g = groups.len();
+                groups.push(vec![i]);
+                active.push(g);
+            }
         }
     }
     let mut slots: Vec<Option<Line>> = lines.into_iter().map(Some).collect();
-    groups.into_iter().map(|g| g.into_iter().map(|i| slots[i].take().unwrap()).collect()).collect()
+    Ok(groups.into_iter().map(|g| g.into_iter().map(|i| slots[i].take().unwrap()).collect()).collect())
 }
 
 /// A recursive XY-cut over boxes: columns first when both sides hold running text, else rows.
@@ -637,7 +681,10 @@ impl Turn {
 }
 
 /// Read page `page`: `range` limits it to those caret positions (a selection).
-pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how: &Read<'_>) -> reader_core::Result<PageDraft> {
+pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how: &Read<'_>, cancel: &CancelToken) -> reader_core::Result<PageDraft> {
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
     let (mut tp, mut content) = doc.styled_page(page)?;
     let turn = Turn::of(&tp);
     turn.apply(&mut tp, &mut content);
@@ -703,7 +750,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
             n > 0 && m * 5 >= n * 4
         })
         .collect();
-    let found: Vec<Found> = if how.tables == Tables::None || range.is_some() { Vec::new() } else { tables::find(&tp, &content.rules, how.tables, &mono_lines) };
+    let found: Vec<Found> = if how.tables == Tables::None || range.is_some() { Vec::new() } else { tables::find(&tp, &content.rules, how.tables, &mono_lines, cancel)? };
     let in_table = |r: &Rect| found.iter().position(|t| t.bbox.contains(r.center()));
 
     // Figures: images an inch or more each way, not the whole page; short lines on them are
@@ -817,26 +864,57 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     }
     // A footnote's mark set as a line of its own (raised, so the line breaks there) goes at
     // the start of the line it marks.
-    let mut k = 0;
-    while k < lines.len() {
-        let l = &lines[k];
-        let mark = l.text.chars().count() <= 3 && l.text.chars().all(|c| c.is_ascii_digit() || "*∗†‡§¶".contains(c));
-        let target = mark
-            .then(|| {
-                (0..lines.len()).filter(|&j| j != k).find(|&j| {
-                    let m = &lines[j];
-                    m.bbox.x0 >= l.bbox.x1 - 1.0 && m.bbox.x0 - l.bbox.x1 < 2.0 * m.size && l.bbox.y0 >= m.bbox.y0 - 0.6 * m.size && l.bbox.y1 <= m.bbox.y1 + 0.2 * m.size
-                })
-            })
-            .flatten();
-        match target {
-            Some(j) => {
-                let mut mark = lines.remove(k);
-                let j = if j > k { j - 1 } else { j };
+    // Regression guard (T14-003): index lines by vertical coordinate (y0) and enforce a per-page
+    // scan budget + cancellation checks so thousands of isolated digit-only lines cannot degrade
+    // into an uncancellable O(N^2) full-vector scan.
+    {
+        let mut slots: Vec<Option<Line>> = lines.into_iter().map(Some).collect();
+        let max_size = slots.iter().flatten().map(|l| l.size).filter(|s| s.is_finite()).fold(0.0f32, f32::max);
+        let mut by_y0: Vec<(f32, usize)> = slots.iter().enumerate().filter_map(|(i, l)| l.as_ref().map(|l| (l.bbox.y0, i))).collect();
+        by_y0.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut ops = 0usize;
+        'marks: for k in 0..slots.len() {
+            check_cancel(cancel, &mut ops)?;
+            let Some(l) = slots[k].as_ref() else { continue };
+            let is_mark = l.text.chars().count() <= 3 && l.text.chars().all(|c| c.is_ascii_digit() || "*∗†‡§¶".contains(c));
+            if !is_mark {
+                continue;
+            }
+            // A target line `m` satisfies `l.bbox.y0 >= m.bbox.y0 - 0.6 * m.size` (so
+            // `m.bbox.y0 <= l.bbox.y0 + 0.6 * max_size`) and `l.bbox.y1 <= m.bbox.y1 + 0.2 * m.size`.
+            // Restrict candidates to `m.bbox.y0 <= l.bbox.y0 + 0.6 * max_size` and scan nearby
+            // baselines using a tight vertical window (normal lines are <= 4 * max_size tall).
+            let y_hi = l.bbox.y0 + 0.6 * max_size + 1.0;
+            let y_lo = l.bbox.y1 - 4.0 * max_size.max(12.0) - 1.0;
+            let start = by_y0.partition_point(|&(y, _)| y < y_lo);
+            let mut target: Option<usize> = None;
+            for &(y, j) in &by_y0[start..] {
+                if y > y_hi {
+                    break;
+                }
+                check_cancel(cancel, &mut ops)?;
+                if ops > MAX_LINE_SCAN_OPS {
+                    break 'marks;
+                }
+                if j == k {
+                    continue;
+                }
+                let Some(m) = slots[j].as_ref() else { continue };
+                if m.bbox.x0 >= l.bbox.x1 - 1.0
+                    && m.bbox.x0 - l.bbox.x1 < 2.0 * m.size
+                    && l.bbox.y0 >= m.bbox.y0 - 0.6 * m.size
+                    && l.bbox.y1 <= m.bbox.y1 + 0.2 * m.size
+                    && target.is_none_or(|prev| j < prev)
+                {
+                    target = Some(j);
+                }
+            }
+            if let Some(j) = target {
+                let mut mark = slots[k].take().unwrap();
                 for s in &mut mark.spans {
                     s.sup = true;
                 }
-                let m = &mut lines[j];
+                let m = slots[j].as_mut().unwrap();
                 let mut spans = std::mem::take(&mut mark.spans);
                 spans.append(&mut m.spans);
                 m.spans = spans;
@@ -846,8 +924,8 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 m.invisible &= mark.invisible;
                 m.chars.append(&mut mark.chars);
             }
-            None => k += 1,
         }
+        lines = slots.into_iter().flatten().collect();
     }
     // A line drawn in pieces: a label and its value set as runs of their own, the value first (an
     // invoice's "Factuurnummer: 993548900", "BTW NL810433941B01"), are two lines on one baseline
@@ -858,37 +936,69 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     // its pieces read the other way.
     let rtl = |l: &Line| l.text.chars().any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF));
     let rtl_page = lines.iter().filter(|l| rtl(l)).count() * 2 > lines.len();
-    let mut k = 0;
-    while k < lines.len() && !rtl_page {
-        let a = &lines[k];
-        let next = (0..lines.len()).find(|&j| {
-            let b = &lines[j];
-            let gap = b.bbox.x0 - a.bbox.x1;
-            j != k && b.order < a.order && (a.size - b.size).abs() < 0.03 * a.size && (a.bbox.y1 - b.bbox.y1).abs() < 0.2 * a.size && gap > -0.1 * a.size && gap < 0.6 * a.size && !rtl(a) && !rtl(b)
-        });
-        let Some(j) = next else {
-            k += 1;
-            continue;
-        };
-        let mut b = lines.remove(j);
-        let k2 = if j < k { k - 1 } else { k };
-        let a = &mut lines[k2];
-        if !a.text.ends_with(' ') && !b.text.starts_with(' ') {
-            let space = Span { text: " ".into(), ..a.spans.last().cloned().unwrap_or_default() };
-            a.spans.push(Span { link: None, note: None, ..space });
-            a.text.push(' ');
+    if !rtl_page && lines.len() > 1 {
+        // Regression guard (T14-003): index lines by baseline (`bbox.y1`) so piece joining visits
+        // only lines within `0.2 * size` vertically, with a per-page scan budget and cancellation.
+        let mut slots: Vec<Option<Line>> = lines.into_iter().map(Some).collect();
+        let mut by_y1: Vec<(f32, usize)> = slots.iter().enumerate().filter_map(|(i, l)| l.as_ref().map(|l| (l.bbox.y1, i))).collect();
+        by_y1.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut ops = 0usize;
+        'pieces: for k in 0..slots.len() {
+            loop {
+                check_cancel(cancel, &mut ops)?;
+                let Some(a) = slots[k].as_ref() else { break };
+                if rtl(a) {
+                    break;
+                }
+                let tol = 0.2 * a.size;
+                let y_lo = a.bbox.y1 - tol;
+                let y_hi = a.bbox.y1 + tol;
+                let start = by_y1.partition_point(|&(y, _)| y < y_lo);
+                let mut next: Option<usize> = None;
+                for &(y, j) in &by_y1[start..] {
+                    if y > y_hi {
+                        break;
+                    }
+                    check_cancel(cancel, &mut ops)?;
+                    if ops > MAX_LINE_SCAN_OPS {
+                        break 'pieces;
+                    }
+                    if j == k {
+                        continue;
+                    }
+                    let Some(b) = slots[j].as_ref() else { continue };
+                    let gap = b.bbox.x0 - a.bbox.x1;
+                    if b.order < a.order
+                        && (a.size - b.size).abs() < 0.03 * a.size
+                        && (a.bbox.y1 - b.bbox.y1).abs() < tol
+                        && gap > -0.1 * a.size
+                        && gap < 0.6 * a.size
+                        && !rtl(b)
+                        && next.is_none_or(|prev| j < prev)
+                    {
+                        next = Some(j);
+                    }
+                }
+                let Some(j) = next else { break };
+                let mut b = slots[j].take().unwrap();
+                let a = slots[k].as_mut().unwrap();
+                if !a.text.ends_with(' ') && !b.text.starts_with(' ') {
+                    let space = Span { text: " ".into(), ..a.spans.last().cloned().unwrap_or_default() };
+                    a.spans.push(Span { link: None, note: None, ..space });
+                    a.text.push(' ');
+                }
+                a.spans.append(&mut b.spans);
+                a.text.push_str(&b.text);
+                a.bbox = a.bbox.union(&b.bbox);
+                a.bold &= b.bold;
+                a.mono &= b.mono;
+                a.order = a.order.min(b.order);
+                a.invisible &= b.invisible;
+                a.chars.append(&mut b.chars);
+                a.pieces = true;
+            }
         }
-        a.spans.append(&mut b.spans);
-        a.text.push_str(&b.text);
-        a.bbox = a.bbox.union(&b.bbox);
-        a.bold &= b.bold;
-        a.mono &= b.mono;
-        a.order = a.order.min(b.order);
-        a.invisible &= b.invisible;
-        a.chars.append(&mut b.chars);
-        a.pieces = true;
-        // The joined line may take another piece on its right: k again.
-        k = k2;
+        lines = slots.into_iter().flatten().collect();
     }
     // Lines on a figure: its labels, unless it holds running text (a background). The region
     // keeps their characters, and takes them in whole: a cover's title set large over its picture
@@ -998,7 +1108,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     });
 
     // Blocks, then everything in reading order.
-    let groups = blocks(lines);
+    let groups = blocks(lines, cancel)?;
     enum Raw {
         Block(Vec<Line>),
         Table(usize),
@@ -1023,13 +1133,28 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     let paras: Vec<usize> = (0..raws.len()).filter(|&i| raws[i].3 >= 2 && raws[i].2.is_some()).collect();
     let mut by_stream = paras.clone();
     by_stream.sort_by_key(|&i| raws[i].2);
-    let consistent = by_stream.iter().enumerate().all(|(k, &a)| {
-        by_stream[k + 1..].iter().all(|&b| {
-            let (ra, rb) = (raws[a].1, raws[b].1);
-            let overlap = ra.x1.min(rb.x1) - ra.x0.max(rb.x0);
-            !(rb.y1 <= ra.y0 + 1.0 && overlap > 0.5 * ra.width().min(rb.width()))
-        })
-    });
+    // Regression guard (T14-003): bound consistency check and poll cancellation so thousands of
+    // multi-line blocks cannot cause an uncancellable O(N^2) pair loop; on budget exhaustion fall
+    // back to stream order (`consistent = true`).
+    let mut consistent = true;
+    {
+        let mut ops = 0usize;
+        'cons: for (k, &a) in by_stream.iter().enumerate() {
+            let ra = raws[a].1;
+            for &b in &by_stream[k + 1..] {
+                check_cancel(cancel, &mut ops)?;
+                if ops > MAX_LINE_SCAN_OPS {
+                    break 'cons;
+                }
+                let rb = raws[b].1;
+                let overlap = ra.x1.min(rb.x1) - ra.x0.max(rb.x0);
+                if rb.y1 <= ra.y0 + 1.0 && overlap > 0.5 * ra.width().min(rb.width()) {
+                    consistent = false;
+                    break 'cons;
+                }
+            }
+        }
+    }
     let line_h = median(raws.iter().filter(|r| r.3 > 0).map(|r| r.1.height() / r.3 as f32).collect()).max(4.0);
     let mut order: Vec<usize> = Vec::new();
     if consistent {
@@ -1116,11 +1241,27 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     // What sits above all the page's other content is read first, wherever the stream draws it: a
     // masthead over the columns (PLOS ONE's name, drawn after the paper's column and before its
     // sidebar).
-    if let Some(&top) = order.iter().find(|&&i| order.iter().all(|&j| j == i || raws[j].1.y0 >= raws[i].1.y1 - 1.0))
-        && order.first() != Some(&top)
-    {
-        order.retain(|&j| j != top);
-        order.insert(0, top);
+    // Regression guard (T14-003): find the highest-bottom item in O(N) instead of O(N^2).
+    if order.len() > 1 {
+        let mut best_y0 = (f32::INFINITY, usize::MAX);
+        let mut second_y0 = f32::INFINITY;
+        for &i in &order {
+            let y0 = raws[i].1.y0;
+            if y0 < best_y0.0 {
+                second_y0 = best_y0.0;
+                best_y0 = (y0, i);
+            } else if y0 < second_y0 {
+                second_y0 = y0;
+            }
+        }
+        if let Some(&top) = order.iter().find(|&&i| {
+            let min_other_y0 = if i == best_y0.1 { second_y0 } else { best_y0.0 };
+            min_other_y0 >= raws[i].1.y1 - 1.0
+        }) && order.first() != Some(&top)
+        {
+            order.retain(|&j| j != top);
+            order.insert(0, top);
+        }
     }
     let saved = match how.images {
         Some(w) if !figures.is_empty() => w.page_images(page).into_iter().map(|(r, p)| (turn.rect(r), p)).collect(),

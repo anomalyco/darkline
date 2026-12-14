@@ -201,7 +201,7 @@ fn read_pages(doc: &Document, pages: &[usize], ranges: Option<&[Option<std::ops:
                         let range = ranges.and_then(|r| r[i].clone());
                         // A page that breaks the pipeline is reported, not lost with the others
                         // this thread read.
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page::read(doc, pages[i], range, how)))
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page::read(doc, pages[i], range, how, cancel)))
                             .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} couldn't be converted", pages[i] + 1))));
                         mine.push((i, r));
                     }

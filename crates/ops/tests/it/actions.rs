@@ -368,6 +368,50 @@ fn js_probe_sees_the_catalog() {
     assert!(edited.js_probe().contains(JsProbe::HAS_OPEN_ACTION_JS), "the edited catalog is probed");
 }
 
+/// T03-001: Repeated annotation references, large `/Annots` arrays, large `/AA` dicts, and
+/// high-count 1-byte scripts must be deduplicated and count-bounded so pre-VM action collection
+/// cannot amplify into millions of allocations.
+fn repeated_annots_and_script_count_are_bounded() {
+    // 1. Same annotation ref repeated 50,000 times in /Annots: deduplication collapses it to 1
+    //    script and never re-parses or re-records 50,000 copies; per-page cap marks truncation.
+    let repeated = vec!["4 0 R"; 50_000].join(" ");
+    let mut o: Vec<Option<Vec<u8>>> = vec![None; 5];
+    o[0] = Some(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    o[1] = Some(b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec());
+    o[2] = Some(format!("<< /Type /Page /Parent 2 0 R /Annots [{repeated}] >>").into_bytes());
+    o[3] = Some(b"<< /Type /Annot /Subtype /Widget /Rect [10 10 50 50] /A 5 0 R >>".to_vec());
+    o[4] = Some(action("x"));
+    let d = open(&build(&o, None));
+    let a = document_actions(&d);
+    assert_eq!(a.scripts.len(), 1, "repeated indirect annotation ref must be deduplicated, got {}", a.scripts.len());
+    assert!(a.truncated, "exceeding per-page /Annots cap must report truncation");
+
+    // 2. Distinct inline annotations exceeding MAX_SCRIPTS (5,000 inline annots each carrying
+    //    a 1-byte script): script collection stops at MAX_SCRIPTS and reports truncation.
+    let inline = vec!["<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /A << /S /JavaScript /JS (x) >> >>"; 5_000].join(" ");
+    let mut o2: Vec<Option<Vec<u8>>> = vec![None; 3];
+    o2[0] = Some(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    o2[1] = Some(b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec());
+    o2[2] = Some(format!("<< /Type /Page /Parent 2 0 R /Annots [{inline}] >>").into_bytes());
+    let d2 = open(&build(&o2, None));
+    let a2 = document_actions(&d2);
+    assert_eq!(a2.scripts.len(), reader_ops::action::MAX_SCRIPTS, "script count must stop at MAX_SCRIPTS, got {}", a2.scripts.len());
+    assert!(a2.truncated, "exceeding MAX_SCRIPTS must report truncation");
+
+    // 3. Oversized /AA dictionary with hundreds of entries is capped and reports truncation.
+    let mut aa_entries = String::new();
+    for i in 0..200 {
+        aa_entries.push_str(&format!("/K{i} 4 0 R "));
+    }
+    let mut o3: Vec<Option<Vec<u8>>> = vec![None; 4];
+    o3[0] = Some(format!("<< /Type /Catalog /Pages 2 0 R /AA << {aa_entries}>> >>").into_bytes());
+    o3[1] = Some(b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec());
+    o3[2] = Some(b"<< /Type /Page /Parent 2 0 R >>".to_vec());
+    o3[3] = Some(action("x"));
+    let d3 = open(&build(&o3, None));
+    let a3 = document_actions(&d3);
+    assert!(a3.truncated, "oversized /AA dictionary must report truncation");
+}
 /// Actions are read as data: name trees, open actions, additional actions, encodings and bounds.
 #[test]
 fn actions_parse_scripts_and_encodings() {
@@ -380,6 +424,7 @@ fn actions_parse_scripts_and_encodings() {
         ("undo_and_redo_keep_the_document_whole", undo_and_redo_keep_the_document_whole),
         ("a_rewrite_keeps_scripts_and_print_strips_them", a_rewrite_keeps_scripts_and_print_strips_them),
         ("js_probe_sees_the_catalog", js_probe_sees_the_catalog),
+        ("repeated_annots_and_script_count_are_bounded", repeated_annots_and_script_count_are_bounded),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

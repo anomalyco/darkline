@@ -187,6 +187,9 @@ struct Piece {
 /// all compile pays one compile.
 pub fn build(runtime: &Runtime, actions: &DocumentActions) -> Bundle {
     let mut removed = Vec::new();
+    if actions.truncated {
+        removed.push("document action collection exceeded the safety budget and was truncated".to_string());
+    }
 
     let names: Vec<Piece> = actions
         .names

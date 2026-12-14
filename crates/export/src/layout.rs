@@ -57,11 +57,18 @@ fn char_width(tp: &TextPage) -> f32 {
     median(tp.chars.iter().filter(|c| !c.synthetic && !c.c.is_whitespace()).map(|c| c.quad.bbox().width()).filter(|w| *w > 0.1).collect()).unwrap_or(5.0).max(1.0)
 }
 
+/// Maximum column padding added in one gap so an extreme glyph coordinate cannot inflate layout
+/// text into a gigabyte of spaces (T14-004 regression guard).
+const MAX_COLUMN_PAD: usize = 4096;
+
 /// The page as a character grid: words at columns from their x position, blank lines for gaps.
 pub fn layout(tp: &TextPage) -> String {
     let cw = char_width(tp);
     let lh = median(tp.lines.iter().map(|l| l.bbox.height()).collect()).unwrap_or(12.0).max(1.0);
-    let left = tp.lines.iter().map(|l| l.bbox.x0).fold(f32::INFINITY, f32::min);
+    let left = tp.lines.iter().map(|l| l.bbox.x0).filter(|x| x.is_finite()).fold(f32::INFINITY, f32::min);
+    if !left.is_finite() {
+        return String::new();
+    }
     let mut out = String::new();
     let mut prev_bottom: Option<f32> = None;
     for row in rows(tp) {
@@ -80,10 +87,14 @@ pub fn layout(tp: &TextPage) -> String {
         let mut cur = 0usize;
         let mut s = String::new();
         for (x, w) in words {
-            let mut col = ((x - left) / cw).round().max(0.0) as usize;
+            // Regression guard (T14-004): clamp column index per glyph so an out-of-range or
+            // non-finite x coordinate cannot pad a row with unbounded spaces.
+            let raw = if x.is_finite() { ((x - left) / cw).round().max(0.0) } else { 0.0 };
+            let mut col = (raw.min((cur.saturating_add(MAX_COLUMN_PAD)) as f32)) as usize;
             if cur > 0 && col <= cur {
                 col = cur + 1;
             }
+            col = col.min(cur.saturating_add(MAX_COLUMN_PAD));
             while cur < col {
                 s.push(' ');
                 cur += 1;

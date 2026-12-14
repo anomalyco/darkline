@@ -3,8 +3,34 @@
 
 use crate::model::{CellSpan, TableMethod};
 use crate::Tables;
-use reader_core::{Rect, TextPage};
+use reader_core::{CancelToken, Error, Rect, Result, TextPage};
 use std::ops::Range;
+
+/// Maximum cells a single lattice table component may allocate (T14-001 regression guard).
+/// Matches the scale of `MAX_RULES`: real tables stay orders of magnitude smaller, while a
+/// 10k x 10k crossing mesh would otherwise allocate ~4 GB before word checks.
+const MAX_LATTICE_CELLS: usize = 100_000;
+/// Maximum pair/cell operations per lattice pass before skipping oversized rule meshes (T14-001).
+const MAX_LATTICE_OPS: usize = 2_000_000;
+/// Maximum coverage-bitmap bins in hybrid `columns()` (T14-002 regression guard): 100k bins at
+/// 0.5 pt covers 50,000 pt while keeping `cover` + `mark` under ~900 KiB.
+const MAX_COLUMN_BINS: usize = 100_000;
+/// Maximum hybrid coverage work units across all rows before aborting that candidate (T14-002).
+const MAX_COLUMN_WORK: usize = 2_000_000;
+/// Maximum rule-pair checks in `checkboxes()` so a dense mesh of short rules stays bounded.
+const MAX_CHECKBOX_OPS: usize = 500_000;
+
+fn finite_rect(r: &Rect) -> bool {
+    r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()
+}
+
+fn check_cancel(cancel: &CancelToken, ops: &mut usize) -> Result<()> {
+    *ops += 1;
+    if (*ops & 1023) == 0 && cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
+    Ok(())
+}
 
 /// A table found on a page.
 pub(crate) struct Found {
@@ -212,18 +238,36 @@ fn find_root(p: &mut [usize], i: usize) -> usize {
 
 /// Ruled tables: cells are the grid of the rules' positions, merged where an inner rule is
 /// missing.
-fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) -> Vec<bool> {
+fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>, cancel: &CancelToken) -> Result<Vec<bool>> {
+    let mut h_used = vec![false; hs.len()];
+    if hs.is_empty() || vs.is_empty() {
+        return Ok(h_used);
+    }
     let n = hs.len() + vs.len();
     let mut parent: Vec<usize> = (0..n).collect();
+    // Regression guard (T14-001): sort verticals by x (`at`) so each horizontal rule visits only
+    // verticals inside `[h.a - 3, h.b + 3]`, and enforce a per-page work/cancel budget so a dense
+    // 10k x 10k crossing mesh cannot spend 1e8+ uncancellable iterations in union-find.
+    let mut v_by_x: Vec<usize> = (0..vs.len()).collect();
+    v_by_x.sort_by(|&a, &b| vs[a].at.total_cmp(&vs[b].at));
+    let mut ops = 0usize;
     for (i, h) in hs.iter().enumerate() {
-        for (j, v) in vs.iter().enumerate() {
-            if v.at >= h.a - 3.0 && v.at <= h.b + 3.0 && h.at >= v.a - 3.0 && h.at <= v.b + 3.0 {
+        let lo = v_by_x.partition_point(|&j| vs[j].at < h.a - 3.0);
+        for &j in &v_by_x[lo..] {
+            let v = &vs[j];
+            if v.at > h.b + 3.0 {
+                break;
+            }
+            check_cancel(cancel, &mut ops)?;
+            if ops > MAX_LATTICE_OPS {
+                return Ok(h_used);
+            }
+            if h.at >= v.a - 3.0 && h.at <= v.b + 3.0 {
                 let (a, b) = (find_root(&mut parent, i), find_root(&mut parent, hs.len() + j));
                 parent[a] = b;
             }
         }
     }
-    let mut h_used = vec![false; hs.len()];
     let mut comps: std::collections::HashMap<usize, (Vec<usize>, Vec<usize>)> = Default::default();
     for i in 0..n {
         let r = find_root(&mut parent, i);
@@ -240,6 +284,11 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
         let mut ys = cluster(hi.iter().map(|&i| hs[i].at).collect(), 3.0);
         let mut xs = cluster(vi.iter().map(|&i| vs[i].at).collect(), 3.0);
         if ys.len() < 2 || xs.len() < 3 {
+            continue;
+        }
+        // Regression guard (T14-001): reject oversized crossing-rule grids before scanning bands
+        // or allocating `anchor`/`cells`.
+        if (ys.len() - 1).checked_mul(xs.len() - 1).is_none_or(|cells| cells > MAX_LATTICE_CELLS) {
             continue;
         }
         // The grid ends where its rules do: a form rules its rows across the page but its columns
@@ -303,16 +352,42 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
         ys.extend(&unruled);
         ys.sort_by(f32::total_cmp);
         let (nr, nc) = (ys.len() - 1, xs.len() - 1);
+        // Regression guard (T14-001): re-check after adding unruled rows and bail before
+        // allocating `anchor`/`cells` when the component holds fewer than two unused words.
+        if nr.checked_mul(nc).is_none_or(|cells| cells > MAX_LATTICE_CELLS) {
+            continue;
+        }
+        if words.iter().enumerate().filter(|(k, w)| !used[*k] && bbox.contains(w.bbox.center())).take(2).count() < 2 {
+            continue;
+        }
+        // Index component rules by position (`at`) so `ruled`/`h_drawn` check only local rules
+        // instead of scanning all component rules per grid cell.
+        let mut vi_sorted = vi.clone();
+        vi_sorted.sort_by(|&a, &b| vs[a].at.total_cmp(&vs[b].at));
+        let mut hi_sorted = hi.clone();
+        hi_sorted.sort_by(|&a, &b| hs[a].at.total_cmp(&hs[b].at));
         // Is the boundary at column `c` (rows) / row `r` (columns) drawn for this cell?
         let ruled = |c: usize, r: usize| {
             let (y0, y1) = (ys[r], ys[r + 1]);
-            vi.iter().any(|&i| (vs[i].at - xs[c]).abs() <= 3.0 && vs[i].b.min(y1) - vs[i].a.max(y0) >= 0.5 * (y1 - y0))
+            let x = xs[c];
+            let lo = vi_sorted.partition_point(|&i| vs[i].at < x - 3.0);
+            vi_sorted[lo..].iter().take_while(|&&i| vs[i].at <= x + 3.0).any(|&i| vs[i].b.min(y1) - vs[i].a.max(y0) >= 0.5 * (y1 - y0))
         };
         // A row the drawing left its rules out of (ISO 32000's Table D.2: row 149, its glyph and
         // rules missing) still has its columns where they're drawn above and below it, when it's
         // one line with words in three columns or more and none running across: a row of cells,
         // not a label over the table's width or a form's block of text (the 1040's).
-        let row_words: Vec<Vec<&Word>> = (0..nr).map(|r| words.iter().enumerate().filter(|(k, w)| !used[*k] && bbox.contains(w.bbox.center()) && w.bbox.center().y >= ys[r] && w.bbox.center().y < ys[r + 1]).map(|(_, w)| w).collect()).collect();
+        let mut row_words: Vec<Vec<&Word>> = vec![Vec::new(); nr];
+        for (k, w) in words.iter().enumerate() {
+            let c = w.bbox.center();
+            if used[k] || !bbox.contains(c) {
+                continue;
+            }
+            let r = ys.partition_point(|&y| y <= c.y).saturating_sub(1);
+            if r < nr && c.y >= ys[r] && c.y < ys[r + 1] {
+                row_words[r].push(w);
+            }
+        }
         let cells_row = |r: usize| {
             let ws = &row_words[r];
             let line = ws.iter().map(|w| w.bbox.height()).fold(0.0, f32::max);
@@ -324,12 +399,23 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
         };
         let h_drawn = |r: usize, c: usize| {
             let (x0, x1) = (xs[c], xs[c + 1]);
-            unruled.contains(&ys[r]) || hi.iter().any(|&i| (hs[i].at - ys[r]).abs() <= 3.0 && hs[i].b.min(x1) - hs[i].a.max(x0) >= 0.5 * (x1 - x0))
+            let y = ys[r];
+            if unruled.contains(&y) {
+                return true;
+            }
+            let lo = hi_sorted.partition_point(|&i| hs[i].at < y - 3.0);
+            hi_sorted[lo..].iter().take_while(|&&i| hs[i].at <= y + 3.0).any(|&i| hs[i].b.min(x1) - hs[i].a.max(x0) >= 0.5 * (x1 - x0))
         };
         // Each grid cell's anchor: itself, or the cell it is merged into (left, then up).
         let mut anchor: Vec<Vec<(usize, usize)>> = vec![vec![(0, 0); nc]; nr];
-        for r in 0..nr {
+        let mut aborted = false;
+        'anchor: for r in 0..nr {
             for c in 0..nc {
+                check_cancel(cancel, &mut ops)?;
+                if ops > MAX_LATTICE_OPS {
+                    aborted = true;
+                    break 'anchor;
+                }
                 anchor[r][c] = if c > 0 && !v_drawn(c, r) {
                     anchor[r][c - 1]
                 } else if r > 0 && !h_drawn(r, c) {
@@ -338,6 +424,9 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
                     (r, c)
                 };
             }
+        }
+        if aborted {
+            return Ok(h_used);
         }
         let mut cells: Vec<Vec<Vec<&Word>>> = vec![vec![Vec::new(); nc]; nr];
         let mut any = 0;
@@ -389,30 +478,62 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
         let cols = keep.iter().map(|&c| (xs[c], xs[c + 1])).collect();
         out.push(Found { bbox, rows, header_rows: 1, method: TableMethod::Lattice, order: None, cols, spans, widths, chars: Vec::new() });
     }
-    h_used
+    Ok(h_used)
 }
 
 /// Columns of the words in `rows` (each a row's words): the gutters no row's words cover
 /// (but for a few spanning cells, as in a header).
-fn columns(rows: &[Vec<&Word>], size: f32) -> Vec<(f32, f32)> {
-    let x0 = rows.iter().flatten().map(|w| w.bbox.x0).fold(f32::MAX, f32::min);
-    let x1 = rows.iter().flatten().map(|w| w.bbox.x1).fold(f32::MIN, f32::max);
-    if x1 <= x0 {
-        return Vec::new();
+fn columns(rows: &[Vec<&Word>], size: f32, page_w: f32, cancel: &CancelToken) -> Result<Vec<(f32, f32)>> {
+    let mut x0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    for w in rows.iter().flatten() {
+        // Regression guard (T14-002): reject non-finite word coordinates before sizing bitmaps.
+        if !finite_rect(&w.bbox) {
+            return Ok(Vec::new());
+        }
+        x0 = x0.min(w.bbox.x0);
+        x1 = x1.max(w.bbox.x1);
     }
-    let step = 0.5;
-    let n = ((x1 - x0) / step).ceil() as usize + 1;
+    let span = x1 - x0;
+    if !x0.is_finite() || !x1.is_finite() || !span.is_finite() || span <= 0.0 || !size.is_finite() {
+        return Ok(Vec::new());
+    }
+    // Regression guard (T14-002): bound accepted horizontal span relative to page width and enforce
+    // a hard cap on bin count `n` before allocating `cover`/`mark` so hostile 1e9 coordinates
+    // cannot trigger multi-gigabyte allocations.
+    let step = 0.5f32;
+    let base_w = if page_w.is_finite() { page_w } else { 0.0 };
+    let max_span = (base_w.max(1000.0) * 4.0).min((MAX_COLUMN_BINS - 1) as f32 * step);
+    if span > max_span {
+        return Ok(Vec::new());
+    }
+    let bins = (span / step).ceil();
+    if !bins.is_finite() || bins < 0.0 || bins as usize >= MAX_COLUMN_BINS {
+        return Ok(Vec::new());
+    }
+    let n = bins as usize + 1;
+    if rows.len().checked_mul(n).is_none_or(|work| work > MAX_COLUMN_WORK) {
+        return Ok(Vec::new());
+    }
     let mut cover = vec![0usize; n];
+    let mut mark = vec![false; n];
+    let mut ops = 0usize;
     for row in rows {
-        let mut mark = vec![false; n];
+        check_cancel(cancel, &mut ops)?;
+        mark.fill(false);
         for w in row {
-            let (a, b) = (((w.bbox.x0 - x0) / step) as usize, (((w.bbox.x1 - x0) / step) as usize).min(n - 1));
-            for m in &mut mark[a..=b] {
-                *m = true;
+            let a = (((w.bbox.x0 - x0) / step).max(0.0) as usize).min(n - 1);
+            let b = (((w.bbox.x1 - x0) / step).max(0.0) as usize).min(n - 1);
+            if a <= b {
+                mark[a..=b].fill(true);
             }
         }
-        for (c, m) in cover.iter_mut().zip(mark) {
+        for (c, &m) in cover.iter_mut().zip(&mark) {
             *c += m as usize;
+        }
+        ops = ops.saturating_add(n);
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
         }
     }
     let allowed = rows.len() / 5;
@@ -435,7 +556,7 @@ fn columns(rows: &[Vec<&Word>], size: f32) -> Vec<(f32, f32)> {
         }
     }
     cols.push((x0 + start as f32 * step, x1));
-    cols
+    Ok(cols)
 }
 
 /// Words into rows by their lines' vertical overlap, top to bottom.
@@ -577,8 +698,14 @@ fn one_header(mut rows: Vec<Vec<String>>, header_rows: usize) -> Vec<Vec<String>
     rows
 }
 
+/// Page-level bounds passed into table scans.
+struct Scan<'a> {
+    page_w: f32,
+    cancel: &'a CancelToken,
+}
+
 /// Tables between horizontal rules of one width (booktabs' top, middle and bottom rules).
-fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut [bool], out: &mut Vec<Found>) {
+fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut [bool], out: &mut Vec<Found>, scan: &Scan<'_>) -> Result<()> {
     let mut free: Vec<Seg> = hs.iter().zip(h_used).filter(|(s, u)| !**u && s.b - s.a >= 60.0).map(|(s, _)| *s).collect();
     free.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut taken = vec![false; free.len()];
@@ -664,7 +791,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         // The header: the rows above the second rule, when there are three or more.
         let header_rows = if run.len() >= 3 { rows.iter().filter(|r| r[0].bbox.center().y < free[run[1]].at).count().max(1) } else { 1 };
         let body: Vec<Vec<&Word>> = rows[header_rows.min(rows.len())..].to_vec();
-        let mut cols = columns(if body.len() >= 2 { &body } else { &rows }, size);
+        let mut cols = columns(if body.len() >= 2 { &body } else { &rows }, size, scan.page_w, scan.cancel)?;
         // A column with few values reads as a gutter (a few rows may cross one): a header phrase
         // wholly in a gutter heads a column of its own (attention's ϵls and train steps).
         if body.len() >= 2 && cols.len() >= 2 {
@@ -809,6 +936,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         spans.extend(across.iter().map(|&(r, c, n)| CellSpan { row: r - flat, col: c, rows: 1, cols: n }));
         out.push(Found { bbox: region, rows: grid_rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans, widths: Vec::new(), chars: Vec::new() });
     }
+    Ok(())
 }
 
 /// A header row's columns: one from each phrase's start (words closer than half their height
@@ -1204,40 +1332,55 @@ fn header_spans(header: &[String], extent: &[Option<(f32, f32)>], starts: &[f32]
 /// A form's checkboxes, squares of four short rules (3 to 12 points a side): no table's grid (their
 /// sides made a W-4's 8-point columns and rows, its labels squeezed into one beside them). The
 /// rules' indices.
-fn checkboxes(rules: &[Rect]) -> std::collections::HashSet<usize> {
+fn checkboxes(rules: &[Rect], cancel: &CancelToken) -> Result<std::collections::HashSet<usize>> {
     let short = |len: f32| (3.0..=12.0).contains(&len);
-    let hs: Vec<usize> = (0..rules.len()).filter(|&k| rules[k].width() >= rules[k].height() && short(rules[k].width())).collect();
-    let vs: Vec<usize> = (0..rules.len()).filter(|&k| rules[k].width() < rules[k].height() && short(rules[k].height())).collect();
+    let mut hs: Vec<usize> = (0..rules.len()).filter(|&k| finite_rect(&rules[k]) && rules[k].width() >= rules[k].height() && short(rules[k].width())).collect();
+    let mut vs: Vec<usize> = (0..rules.len()).filter(|&k| finite_rect(&rules[k]) && rules[k].width() < rules[k].height() && short(rules[k].height())).collect();
+    hs.sort_by(|&a, &b| rules[a].x0.total_cmp(&rules[b].x0));
+    vs.sort_by(|&a, &b| rules[a].center().x.total_cmp(&rules[b].center().x));
     let near = |a: f32, b: f32| (a - b).abs() <= 1.5;
     let mut out = std::collections::HashSet::new();
+    let mut ops = 0usize;
     for (n, &i) in hs.iter().enumerate() {
+        let a = rules[i];
         for &j in &hs[n + 1..] {
-            let (a, b) = (rules[i], rules[j]);
+            let b = rules[j];
+            if b.x0 - a.x0 > 1.5 {
+                break;
+            }
+            check_cancel(cancel, &mut ops)?;
+            if ops > MAX_CHECKBOX_OPS {
+                return Ok(out);
+            }
             let (top, bottom) = (a.center().y.min(b.center().y), a.center().y.max(b.center().y));
-            if !near(a.x0, b.x0) || !near(a.x1, b.x1) || !short(bottom - top) {
+            if !near(a.x1, b.x1) || !short(bottom - top) {
                 continue;
             }
-            let side = |x: f32| vs.iter().copied().find(|&v| near(rules[v].center().x, x) && rules[v].y0 <= top + 1.5 && rules[v].y1 >= bottom - 1.5);
+            let side = |x: f32| {
+                let lo = vs.partition_point(|&v| rules[v].center().x < x - 1.5);
+                vs[lo..].iter().copied().take_while(|&v| rules[v].center().x <= x + 1.5).find(|&v| rules[v].y0 <= top + 1.5 && rules[v].y1 >= bottom - 1.5)
+            };
             if let (Some(l), Some(r)) = (side(a.x0), side(a.x1)) {
                 out.extend([i, j, l, r]);
             }
         }
     }
-    out
+    Ok(out)
 }
 
-pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool]) -> Vec<Found> {
+pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], cancel: &CancelToken) -> Result<Vec<Found>> {
     let words = words(tp);
     let mut used = vec![false; words.len()];
     let mut out = Vec::new();
     if matches!(mode, Tables::Auto | Tables::Lattice) && !rules.is_empty() {
-        let boxes = checkboxes(rules);
-        let rules: Vec<Rect> = rules.iter().enumerate().filter(|(k, _)| !boxes.contains(k)).map(|(_, r)| *r).collect();
+        let boxes = checkboxes(rules, cancel)?;
+        // Drop non-finite rule rectangles before clustering/merging (T14-001/T14-002 guard).
+        let rules: Vec<Rect> = rules.iter().enumerate().filter(|(k, r)| !boxes.contains(k) && finite_rect(r)).map(|(_, r)| *r).collect();
         let hs = merge(rules.iter().filter(|r| r.width() >= r.height()).map(|r| Seg { at: (r.y0 + r.y1) / 2.0, a: r.x0, b: r.x1 }).collect());
         let vs = merge(rules.iter().filter(|r| r.width() < r.height()).map(|r| Seg { at: (r.x0 + r.x1) / 2.0, a: r.y0, b: r.y1 }).collect());
-        let h_used = lattice(&hs, &vs, &words, &mut used, &mut out);
+        let h_used = lattice(&hs, &vs, &words, &mut used, &mut out, cancel)?;
         ruled_heads(&hs, &words, &mut used, &mut out);
-        hybrid(&hs, &h_used, &words, code, &mut used, &mut out);
+        hybrid(&hs, &h_used, &words, code, &mut used, &mut out, &Scan { page_w: tp.size.w, cancel })?;
     }
     let mut code_words = vec![false; words.len()];
     if matches!(mode, Tables::Auto | Tables::Stream) {
@@ -1257,5 +1400,5 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool]) -
             out[t].chars.push(w.chars.clone());
         }
     }
-    out
+    Ok(out)
 }
