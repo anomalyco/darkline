@@ -1,362 +1,60 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Darkline beta — download for macOS, Windows and Linux</title>
-    <meta name="description" content="Darkline is a free, native PDF reader by Anomaly. Download the beta for macOS, Windows and Linux." />
-    <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f6f1e7" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)" />
-    <link rel="canonical" href="%SITE_URL%/" />
-    <link rel="icon" href="%SITE_URL%/icon.svg" type="image/svg+xml" />
-    <link rel="icon" href="%SITE_URL%/favicon-32.png" sizes="32x32" type="image/png" />
-    <link rel="apple-touch-icon" href="%SITE_URL%/apple-touch-icon.png" />
-    <link rel="manifest" href="%SITE_URL%/site.webmanifest" />
-    <link rel="describedby" href="%SITE_URL%/llms.txt" type="text/plain" />
-    <link rel="alternate" href="%SITE_URL%/index.md" type="text/markdown" />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Darkline" />
-    <meta property="og:url" content="%SITE_URL%/" />
-    <meta property="og:title" content="Darkline beta" />
-    <meta property="og:description" content="A free, native PDF reader. Download the beta for macOS, Windows and Linux." />
-    <meta property="og:image" content="%SITE_URL%/icon-512.png" />
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:site" content="@anomalyco" />
-    <style>
-      /* Warm paper and ink from the readme and the films; Verdigris is the app's theme colour
-         (apps/desktop/src/theme_color/colors.rs). */
-      :root {
-        color-scheme: light dark;
-        --bg: #f6f1e7;
-        --surface: #fcf9f3;
-        --raised: #ffffff;
-        --fg: #18181b;
-        --fg-2: #5f5a51;
-        --fg-3: #8a8378;
-        --line: rgb(24 24 27 / 0.1);
-        --line-2: rgb(24 24 27 / 0.16);
-        --theme: #218467;
-        --on-theme: #ffffff;
-        --accent: #0a7659;
-        --accent-wash: rgb(33 132 103 / 0.09);
-        --term: #18181b;
-        --term-fg: #f3efe6;
-        --term-2: #9a948a;
-        --shadow: 0 1px 2px rgb(24 24 27 / 0.04), 0 8px 24px -12px rgb(24 24 27 / 0.12);
-        --sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Helvetica, Arial, sans-serif;
-        --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "IBM Plex Mono", monospace;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --bg: #121214;
-          --surface: #19191c;
-          --raised: #202024;
-          --fg: #f3efe6;
-          --fg-2: #aaa398;
-          --fg-3: #7d776e;
-          --line: rgb(243 239 230 / 0.08);
-          --line-2: rgb(243 239 230 / 0.14);
-          --theme: #006f53;
-          --accent: #3fcfa4;
-          --accent-wash: rgb(63 207 164 / 0.08);
-          --term: #0b0b0c;
-          --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px -16px rgb(0 0 0 / 0.6);
-        }
-      }
-      * { box-sizing: border-box; }
-      html { background: var(--bg); color: var(--fg); -webkit-text-size-adjust: 100%; }
-      body {
-        margin: 0;
-        font: 16px/1.55 var(--sans);
-        -webkit-font-smoothing: antialiased;
-        background: radial-gradient(ellipse 60% 420px at 50% 0, var(--accent-wash), transparent 70%) no-repeat;
-      }
-      a { color: inherit; }
-      svg { display: block; }
-      [hidden] { display: none !important; }
-      .wrap { width: min(100% - 48px, 1040px); margin: 0 auto; }
-      .mono { font-family: var(--mono); }
-      :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
-
-      /* Hero */
-      .hero { padding: 96px 0 72px; text-align: center; }
-      .mark { display: block; width: 104px; height: 104px; margin: 0 auto 20px; filter: drop-shadow(0 10px 24px rgb(24 24 27 / 0.14)); }
-      .title { display: inline-flex; align-items: center; gap: 14px; margin: 0; font-size: 52px; line-height: 1.05; font-weight: 700; letter-spacing: -0.035em; }
-      .beta {
-        font: 600 12px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase;
-        color: var(--accent); background: var(--accent-wash); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-        border-radius: 999px; padding: 6px 10px 5px; transform: translateY(2px);
-      }
-      .lede { margin: 16px auto 0; max-width: 30em; font-size: 20px; line-height: 1.45; color: var(--fg-2); letter-spacing: -0.01em; }
-      .facts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; margin: 18px 0 0; padding: 0; list-style: none; font: 12px/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-3); }
-      .facts li { display: inline-flex; align-items: center; gap: 8px; }
-      .facts li + li::before { content: ""; width: 3px; height: 3px; border-radius: 50%; background: currentColor; margin-left: -10px; }
-      .cta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 20px; margin-top: 40px; }
-      .button {
-        display: inline-flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 26px 0 22px;
-        border-radius: 999px; background: var(--theme); color: var(--on-theme); text-decoration: none;
-        font-size: 17px; font-weight: 600; letter-spacing: -0.01em;
-        box-shadow: 0 1px 0 rgb(255 255 255 / 0.18) inset, 0 10px 24px -10px color-mix(in srgb, var(--theme) 70%, transparent);
-        transition: filter 0.1s ease-out;
-      }
-      .button:hover { filter: brightness(1.08); }
-      .button svg { width: 20px; height: 20px; fill: currentColor; }
-      .button .arrow { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; opacity: 0.85; }
-      .ghost { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--fg-2); text-decoration: none; font-weight: 500; }
-      .ghost:hover { color: var(--fg); }
-      .ghost svg { width: 18px; height: 18px; }
-      .detail { margin: 14px 0 0; min-height: 1.4em; font: 13px/1.4 var(--mono); color: var(--fg-3); }
-
-      /* Downloads */
-      .downloads { padding-bottom: 24px; }
-      .eyebrow { margin: 0 0 16px; font: 600 12px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--fg-3); }
-      .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-      .card {
-        position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
-        padding: 22px 22px 10px; box-shadow: var(--shadow);
-      }
-      .card.you { border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 0 0 3px var(--accent-wash), var(--shadow); }
-      .card header { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-      .card header svg { width: 24px; height: 24px; fill: currentColor; flex: none; }
-      .card h3 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.015em; }
-      .card .sub { margin: 1px 0 0; font-size: 13px; color: var(--fg-3); }
-      .card header > div { flex: 1; min-width: 0; }
-      .card .tag { display: none; align-self: flex-start; margin-top: 4px; white-space: nowrap; font: 600 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
-      .card.you .tag { display: block; }
-      .rows { margin: 0; padding: 0; list-style: none; }
-      .rows li { display: flex; align-items: center; gap: 12px; min-height: 56px; border-top: 1px solid var(--line); }
-      .fmt { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
-      .fmt b { font-weight: 550; font-size: 15px; }
-      .fmt span { font: 12px/1.3 var(--mono); color: var(--fg-3); }
-      .rows li:first-child .fmt b { font-weight: 650; }
-      .get { display: flex; gap: 6px; flex: none; }
-      .get a {
-        display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 64px; height: 36px; padding: 0 12px;
-        border: 1px solid var(--line-2); border-radius: 999px; background: var(--raised);
-        font: 500 13px/1 var(--mono); text-decoration: none; color: var(--fg);
-        transition: background-color 0.1s ease-out, border-color 0.1s ease-out, color 0.1s ease-out;
-      }
-      .get a::before { content: ""; width: 12px; height: 12px; background: currentColor; opacity: 0.55;
-        -webkit-mask: var(--dl) center / contain no-repeat; mask: var(--dl) center / contain no-repeat; }
-      .get a:hover { background: var(--theme); border-color: var(--theme); color: var(--on-theme); }
-      .get a:hover::before { opacity: 1; }
-      :root { --dl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 1.5v7M3 5.75 6 8.75l3-3M2 10.75h8'/%3E%3C/svg%3E"); }
-
-      /* Terminal */
-      .term { margin-top: 16px; border-radius: 18px; background: var(--term); color: var(--term-fg); padding: 22px 22px 14px; box-shadow: var(--shadow); border: 1px solid var(--line); }
-      .term header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
-      .term header svg { width: 24px; height: 24px; margin-top: 1px; flex: none; color: var(--term-2); }
-      .term h3 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.015em; }
-      .term .sub { margin: 1px 0 0; font-size: 13px; color: var(--term-2); }
-      .term code { font-family: var(--mono); }
-      .cmd { display: grid; grid-template-columns: 9em 1fr auto; align-items: center; gap: 4px 16px; min-height: 56px; border-top: 1px solid rgb(243 239 230 / 0.08); }
-      .cmd .os { font: 12px/1.3 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--term-2); }
-      .cmd code { min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 14px; user-select: all; scrollbar-width: none; padding: 8px 0; }
-      .cmd code::before { content: "$ "; color: var(--term-2); user-select: none; }
-      .cmd code.ps::before { content: "> "; }
-      .copy {
-        display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 999px;
-        border: 1px solid rgb(243 239 230 / 0.14); background: rgb(243 239 230 / 0.04); color: var(--term-fg);
-        font: 500 13px/1 var(--mono); cursor: pointer; transition: background-color 0.1s ease-out;
-      }
-      .copy:hover { background: rgb(243 239 230 / 0.1); }
-      .copy svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-      .copy .ok { display: none; }
-      .copy.done { color: #3fcfa4; border-color: rgb(63 207 164 / 0.4); }
-      .copy.done .ok { display: block; }
-      .copy.done .sheet { display: none; }
-      .copy[hidden] { display: none; }
-
-      /* Footer: the Anomaly signature and its line, as on Anomaly's other product sites */
-      footer { margin-top: 72px; padding: 40px 0 48px; border-top: 1px solid var(--line); }
-      .foot { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
-      .foot nav { display: flex; gap: 4px 28px; flex-wrap: wrap; justify-content: center; font-size: 14px; }
-      .foot nav a { display: inline-flex; align-items: center; min-height: 44px; color: var(--fg-2); text-decoration: none; }
-      .foot nav a:hover { color: var(--fg); }
-      .signature { display: block; width: 200px; height: auto; color: var(--fg); opacity: 0.4; margin: 8px 0 -2px; transition: opacity 0.1s ease-out; }
-      .signature-link:hover .signature { opacity: 0.7; }
-      .copyright { margin: 0; font: 500 11px/1.2 var(--mono); letter-spacing: 0.02em; color: var(--fg-3); }
-      .copyright a { text-decoration-color: var(--line-2); text-underline-offset: 2px; }
-
-      @media (max-width: 900px) {
-        .cards { grid-template-columns: 1fr; }
-      }
-      @media (max-width: 560px) {
-        .wrap { width: min(100% - 32px, 1040px); }
-        .hero { padding: 56px 0 48px; }
-        .mark { width: 88px; height: 88px; }
-        .title { font-size: 42px; gap: 12px; }
-        .lede { font-size: 18px; }
-        .facts { font-size: 11px; letter-spacing: 0.02em; gap: 6px 14px; }
-        .facts li + li::before { margin-left: -8px; }
-        .cta { flex-direction: column; gap: 8px; }
-        .button { width: 100%; justify-content: center; }
-        .card, .term { padding: 18px 16px 8px; border-radius: 16px; }
-        .cmd { grid-template-columns: 1fr auto; padding: 12px 0; }
-        .cmd .os { grid-column: 1; }
-        .cmd .copy { grid-column: 2; grid-row: 1; }
-        .cmd code { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; padding: 0; }
-        footer { margin-top: 56px; }
-      }
-      @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
-    </style>
-  </head>
-  <body>
-    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
-      <!-- Apple, Windows and Linux: Simple Icons (CC0) -->
-      <symbol id="i-mac" viewBox="0 0 24 24"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></symbol>
-      <symbol id="i-windows" viewBox="0 0 24 24"><path d="M0 0h11.4v11.4H0zM12.6 0H24v11.4H12.6zM0 12.6h11.4V24H0zM12.6 12.6H24V24H12.6z"/></symbol>
-      <symbol id="i-linux" viewBox="0 0 24 24"><path d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 00-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 00-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zm.529 3.405h.013c.213 0 .396.062.584.198.19.135.33.332.438.533.105.259.158.459.166.724 0-.02.006-.04.006-.06v.105a.086.086 0 01-.004-.021l-.004-.024a1.807 1.807 0 01-.15.706.953.953 0 01-.213.335.71.71 0 00-.088-.042c-.104-.045-.198-.064-.284-.133a1.312 1.312 0 00-.22-.066c.05-.06.146-.133.183-.198.053-.128.082-.264.088-.402v-.02a1.21 1.21 0 00-.061-.4c-.045-.134-.101-.2-.183-.333-.084-.066-.167-.132-.267-.132h-.016c-.093 0-.176.03-.262.132a.8.8 0 00-.205.334 1.18 1.18 0 00-.09.4v.019c.002.089.008.179.02.267-.193-.067-.438-.135-.607-.202a1.635 1.635 0 01-.018-.2v-.02a1.772 1.772 0 01.15-.768c.082-.22.232-.406.43-.533a.985.985 0 01.594-.2zm-2.962.059h.036c.142 0 .27.048.399.135.146.129.264.288.344.465.09.199.14.4.153.667v.004c.007.134.006.2-.002.266v.08c-.03.007-.056.018-.083.024-.152.055-.274.135-.393.2.012-.09.013-.18.003-.267v-.015c-.012-.133-.04-.2-.082-.333a.613.613 0 00-.166-.267.248.248 0 00-.183-.064h-.021c-.071.006-.13.04-.186.132a.552.552 0 00-.12.27.944.944 0 00-.023.33v.015c.012.135.037.2.08.334.046.134.098.2.166.268.01.009.02.018.034.024-.07.057-.117.07-.176.136a.304.304 0 01-.131.068 2.62 2.62 0 01-.275-.402 1.772 1.772 0 01-.155-.667 1.759 1.759 0 01.08-.668 1.43 1.43 0 01.283-.535c.128-.133.26-.2.418-.2zm1.37 1.706c.332 0 .733.065 1.216.399.293.2.523.269 1.052.468h.003c.255.136.405.266.478.399v-.131a.571.571 0 01.016.47c-.123.31-.516.643-1.063.842v.002c-.268.135-.501.333-.775.465-.276.135-.588.292-1.012.267a1.139 1.139 0 01-.448-.067 3.566 3.566 0 01-.322-.198c-.195-.135-.363-.332-.612-.465v-.005h-.005c-.4-.246-.616-.512-.686-.71-.07-.268-.005-.47.193-.6.224-.135.38-.271.483-.336.104-.074.143-.102.176-.131h.002v-.003c.169-.202.436-.47.839-.601.139-.036.294-.065.466-.065zm2.8 2.142c.358 1.417 1.196 3.475 1.735 4.473.286.534.855 1.659 1.102 3.024.156-.005.33.018.513.064.646-1.671-.546-3.467-1.089-3.966-.22-.2-.232-.335-.123-.335.59.534 1.365 1.572 1.646 2.757.13.535.16 1.104.021 1.67.067.028.135.06.205.067 1.032.534 1.413.938 1.23 1.537v-.043c-.06-.003-.12 0-.18 0h-.016c.151-.467-.182-.825-1.065-1.224-.915-.4-1.646-.336-1.77.465-.008.043-.013.066-.018.135-.068.023-.139.053-.209.064-.43.268-.662.669-.793 1.187-.13.533-.17 1.156-.205 1.869v.003c-.02.334-.17.838-.319 1.35-1.5 1.072-3.58 1.538-5.348.334a2.645 2.645 0 00-.402-.533 1.45 1.45 0 00-.275-.333c.182 0 .338-.03.465-.067a.615.615 0 00.314-.334c.108-.267 0-.697-.345-1.163-.345-.467-.931-.995-1.788-1.521-.63-.4-.986-.87-1.15-1.396-.165-.534-.143-1.085-.015-1.645.245-1.07.873-2.11 1.274-2.763.107-.065.037.135-.408.974-.396.751-1.14 2.497-.122 3.854a8.123 8.123 0 01.647-2.876c.564-1.278 1.743-3.504 1.836-5.268.048.036.217.135.289.202.218.133.38.333.59.465.21.201.477.335.876.335.039.003.075.006.11.006.412 0 .73-.134.997-.268.29-.134.52-.334.74-.4h.005c.467-.135.835-.402 1.044-.7zm2.185 8.958c.037.6.343 1.245.882 1.377.588.134 1.434-.333 1.791-.765l.211-.01c.315-.007.577.01.847.268l.003.003c.208.199.305.53.391.876.085.4.154.78.409 1.066.486.527.645.906.636 1.14l.003-.007v.018l-.003-.012c-.015.262-.185.396-.498.595-.63.401-1.746.712-2.457 1.57-.618.737-1.37 1.14-2.036 1.191-.664.053-1.237-.2-1.574-.898l-.005-.003c-.21-.4-.12-1.025.056-1.69.176-.668.428-1.344.463-1.897.037-.714.076-1.335.195-1.814.12-.465.308-.797.641-.984l.045-.022zm-10.814.049h.01c.053 0 .105.005.157.014.376.055.706.333 1.023.752l.91 1.664.003.003c.243.533.754 1.064 1.189 1.637.434.598.77 1.131.729 1.57v.006c-.057.744-.48 1.148-1.125 1.294-.645.135-1.52.002-2.395-.464-.968-.536-2.118-.469-2.857-.602-.369-.066-.61-.2-.723-.4-.11-.2-.113-.602.123-1.23v-.004l.002-.003c.117-.334.03-.752-.027-1.118-.055-.401-.083-.71.043-.94.16-.334.396-.4.69-.533.294-.135.64-.202.915-.47h.002v-.002c.256-.268.445-.601.668-.838.19-.201.38-.336.663-.336zm7.159-9.074c-.435.201-.945.535-1.488.535-.542 0-.97-.267-1.28-.466-.154-.134-.28-.268-.373-.335-.164-.134-.144-.333-.074-.333.109.016.129.134.199.2.096.066.215.2.36.333.292.2.68.467 1.167.467.485 0 1.053-.267 1.398-.466.195-.135.445-.334.648-.467.156-.136.149-.267.279-.267.128.016.034.134-.147.332a8.097 8.097 0 01-.69.468zm-1.082-1.583V5.64c-.006-.02.013-.042.029-.05.074-.043.18-.027.26.004.063 0 .16.067.15.135-.006.049-.085.066-.135.066-.055 0-.092-.043-.141-.068-.052-.018-.146-.008-.163-.065zm-.551 0c-.02.058-.113.049-.166.066-.047.025-.086.068-.14.068-.05 0-.13-.02-.136-.068-.01-.066.088-.133.15-.133.08-.031.184-.047.259-.005.019.009.036.03.03.05v.02h.003z"/></symbol>
-      <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"/></symbol>
-    </svg>
-
-    <main>
-      <section class="hero wrap">
-        <img class="mark" src="%SITE_URL%/icon.svg" width="104" height="104" alt="" />
-        <h1 class="title">Darkline <span class="beta">Beta</span></h1>
-        <p class="lede">A fast, native PDF reader for macOS, Windows and Linux.</p>
-        <ul class="facts">
-          <li>Free</li>
-          <li>No account</li>
-          <li>No ads</li>
-          <li>No AI features</li>
-        </ul>
-        <div class="cta">
-          <a class="button" id="primary" href="#downloads" data-build="%BUILD%">
-            <svg id="primary-os" viewBox="0 0 24 24" hidden><use href="#i-mac" /></svg>
-            <span id="primary-label">Choose your download</span>
-            <svg class="arrow" viewBox="0 0 20 20" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v11M5.5 10l4.5 4.5 4.5-4.5" /></svg>
-          </a>
-          <!--app-->
-          <a class="ghost" href="%SITE_URL%/app/">
-            Or open it in your browser
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 5h7.5v7.5M15 5l-9.5 9.5" /></svg>
-          </a>
-          <!--/app-->
-        </div>
-        <p class="detail" id="primary-detail">Beta builds for every platform below.</p>
-      </section>
-
-      <section class="downloads wrap" id="downloads" aria-labelledby="downloads-title">
-        <h2 class="eyebrow" id="downloads-title">Desktop downloads</h2>
-        <div class="cards" id="cards">
-          <article class="card" id="mac">
-            <header>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-mac" /></svg>
-              <div><h3>macOS</h3><p class="sub">Apple silicon and Intel</p></div>
-              <span class="tag">Your system</span>
-            </header>
-            <ul class="rows">
-              <li>
-                <div class="fmt"><b>Disk image</b><span>.dmg</span></div>
-                <div class="get"><a href="https://anoma.ly/release/darkline/desktop/dev/macos-arm64-dmg" data-primary="Universal .dmg · Apple silicon and Intel" data-size="%SIZE:macos-arm64-dmg%">Universal</a></div>
-              </li>
-              <li>
-                <div class="fmt"><b>Archive</b><span>.zip</span></div>
-                <div class="get"><a href="https://anoma.ly/release/darkline/desktop/dev/macos-arm64">Universal</a></div>
-              </li>
-            </ul>
-          </article>
-
-          <article class="card" id="windows">
-            <header>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-windows" /></svg>
-              <div><h3>Windows</h3><p class="sub">x64 and ARM64</p></div>
-              <span class="tag">Your system</span>
-            </header>
-            <ul class="rows">
-              <li>
-                <div class="fmt"><b>Installer</b><span>setup .exe</span></div>
-                <div class="get">
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/windows-x64-setup" data-primary="Installer · x64" data-arch="x64" data-size="%SIZE:windows-x64-setup%">x64</a>
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/windows-arm64-setup" data-primary="Installer · ARM64" data-arch="arm64" data-size="%SIZE:windows-arm64-setup%">ARM64</a>
-                </div>
-              </li>
-              <li>
-                <div class="fmt"><b>Portable</b><span>.exe, no install</span></div>
-                <div class="get">
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/windows-x64-portable">x64</a>
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/windows-arm64-portable">ARM64</a>
-                </div>
-              </li>
-            </ul>
-          </article>
-
-          <article class="card" id="linux">
-            <header>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-linux" /></svg>
-              <div><h3>Linux</h3><p class="sub">x64 and ARM64</p></div>
-              <span class="tag">Your system</span>
-            </header>
-            <ul class="rows">
-              <li>
-                <div class="fmt"><b>AppImage</b><span>.AppImage</span></div>
-                <div class="get">
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-x64-appimage" data-primary="AppImage · x64" data-arch="x64" data-size="%SIZE:linux-x64-appimage%">x64</a>
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-arm64-appimage" data-primary="AppImage · ARM64" data-arch="arm64" data-size="%SIZE:linux-arm64-appimage%">ARM64</a>
-                </div>
-              </li>
-              <li>
-                <div class="fmt"><b>Debian, Ubuntu</b><span>.deb</span></div>
-                <div class="get">
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-x64-deb">x64</a>
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-arm64-deb">ARM64</a>
-                </div>
-              </li>
-              <li>
-                <div class="fmt"><b>Fedora, RHEL</b><span>.rpm</span></div>
-                <div class="get">
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-x64-rpm">x64</a>
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-arm64-rpm">ARM64</a>
-                </div>
-              </li>
-              <li>
-                <div class="fmt"><b>Archive</b><span>.tar.gz</span></div>
-                <div class="get">
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-x64">x64</a>
-                  <a href="https://anoma.ly/release/darkline/desktop/dev/linux-arm64">ARM64</a>
-                </div>
-              </li>
-            </ul>
-          </article>
-        </div>
-
-        <section class="term" aria-labelledby="term-title">
-          <header>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-terminal" /></svg>
-            <div><h3 id="term-title">Install from a terminal</h3><p class="sub">The app and the <code>darkline</code> command, checked against the release's checksums.</p></div>
-          </header>
-          <div class="cmd">
-            <span class="os">macOS · Linux</span>
-            <code>curl -fsSL https://anoma.ly/release/darkline/cli/dev/install-sh | sh</code>
-            <button class="copy" type="button" hidden><svg class="sheet" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="2" /><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" /></svg><svg class="ok" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5" /></svg><span>Copy</span></button>
-          </div>
-          <div class="cmd">
-            <span class="os">Windows PowerShell</span>
-            <code class="ps">irm https://anoma.ly/release/darkline/cli/dev/install-ps1 | iex</code>
-            <button class="copy" type="button" hidden><svg class="sheet" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="2" /><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" /></svg><svg class="ok" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5" /></svg><span>Copy</span></button>
-          </div>
-        </section>
-      </section>
-    </main>
-
-    <footer>
-      <div class="foot wrap">
-        <nav aria-label="Site">
-          <!--app-->
-          <a href="%SITE_URL%/app/">Open in browser</a>
-          <!--/app-->
-          <a href="%SITE_URL%/privacy/">Privacy</a>
-          <a href="mailto:help@anoma.ly">help@anoma.ly</a>
-        </nav>
-        <a class="signature-link" href="https://anoma.ly" aria-label="Anomaly">
-          <!-- apps/desktop/assets/about/anomaly-wordmark.svg, in the text colour -->
-          <svg class="signature" viewBox="0 0 1639 719" fill="currentColor" aria-hidden="true"><path d="M1385.59 324.626C1373.84 326.638 1330.65 350.903 1305.16 365.786C1331.24 311.151 1399.46 179.159 1427.61 138.047C1433.83 128.996 1428.77 102.643 1415.21 116.887C1393.43 139.776 1339.85 214.935 1300.13 280.709C1298.56 274.553 1293.26 270.517 1290.11 270.296C1283.77 269.853 1271.64 271.801 1256.88 275.115C1270.24 233.46 1282.92 196.783 1285.42 184.109C1286 181.202 1286.38 177.979 1285.97 176.287C1284.96 172.4 1278.03 161.976 1278.03 161.976C1278.03 161.976 1278.88 159.542 1278.62 157.369C1277.58 147.471 1266.9 137.239 1261.85 142.025C1213.75 187.865 1120.67 301.491 1092.14 369.709C1087.7 380.283 1081.71 394.716 1083.97 403.452C1085.54 409.57 1095.31 411.765 1100.72 412.03C1106.77 406.898 1116.54 394.581 1124.98 380.735C1134.09 365.841 1144.75 349.279 1156.17 332.165C1171.95 326.579 1193.04 319.514 1214.28 312.571C1212.45 320.871 1211 328.101 1210.13 333.557C1204.82 367.461 1213.71 384.899 1216.52 385.096C1218.29 385.22 1222.99 382.11 1225.8 378.187C1225.8 378.187 1228.88 372.923 1229.74 369.279C1234.67 348.348 1241.45 324.713 1248.67 301.372C1270.86 294.231 1289.45 288.352 1297.01 285.97C1272.49 327.034 1253.93 363.715 1252.75 380.638C1251.45 399.216 1274.94 410.042 1306.05 404.81C1338.57 391.325 1391.99 356.742 1410.88 347.141C1415.53 339.984 1404.45 321.41 1385.59 324.626ZM1180.05 297.102C1201.61 266.073 1223.52 236.012 1240.8 213.828C1233.68 236.874 1226.67 262.119 1221.04 284.361C1206.95 288.365 1192.69 292.809 1180.05 297.102Z" /><path d="M1620.25 167.239C1592.79 177.524 1526.03 242.163 1469.82 302.135C1459.39 264.561 1440.72 214.317 1419.24 204.313C1412.85 204.584 1397.98 212.84 1402.88 227.996C1405.17 235.11 1428.55 302.651 1439.01 335.957C1396.75 383.641 1360.43 430.417 1344.36 461.113C1333.26 482.368 1343.8 500.414 1363.09 499.722C1439.46 392.561 1585.27 225.672 1634.14 174.218C1634.14 174.218 1629.82 163.675 1620.29 167.241L1620.25 167.239Z" /><path d="M1108.1 167.817C1087.38 189.042 1052.77 227.624 1020.74 268.201C1040.69 207.242 1074.94 100.424 1075.46 93.0531C1076.17 82.8995 1050.23 64.8362 1043.51 71.962C957.708 162.931 805.15 428.509 772.579 539.338C774.866 550.872 788.197 545.796 792.666 537.454C826.524 474.029 939.674 291.366 1003.8 192.721C984.347 247.517 961.387 318.015 958.632 342.31C956.247 363.457 964.733 375.35 973.555 375.967C979.148 376.358 987.07 366.104 990.948 361.349C1009.93 337.999 1044.57 293.675 1072.24 259.974C1056.01 309.138 1036.87 369.775 1031.49 399.707C1028.78 414.822 1045.43 427.475 1048.98 420.996C1070.79 381.027 1139.47 219.289 1145.62 193.417C1149.83 175.762 1114.8 161.03 1108.1 167.893L1108.1 167.817Z" /><path d="M736.551 71.6975C736.551 71.6975 642.351 270.878 605.009 335.571C607.434 287.407 615.475 210.726 618.762 187.45C621.168 170.311 587.2 180.822 583.846 182.93C558.73 214.127 527.638 259.568 499.264 304.444C497.781 301.922 495.894 300.316 493.596 300.269C482.783 300.079 467.314 300.66 448.712 301.816C487.126 207.759 524.831 110.366 531.474 82.2608C535.542 65.0862 505.352 34.5192 479.554 36.0786C434.974 75.3617 325.879 202.719 228.051 326.481C146.237 338.824 68.4652 354.321 29.3172 370.403C15.0615 381.688 7.8238 408.051 22.9579 411.717C53.4964 404.934 115.797 398.142 176.28 393.075C117.319 470.239 68.755 538.984 51.1086 574.482C45.606 593.295 48.3635 621.83 61.505 605.441C110.814 543.852 175.519 465.995 241.05 388.194C290.237 384.983 327.896 383.724 329.234 385.631C332.589 390.514 333.608 470.889 329.682 503.832L329.257 505.05C328.537 515.354 359.394 506.175 363.189 499.373C372.633 482.461 400.407 418.648 430.763 345.418C445.186 344.159 460.449 342.732 476.598 341.065C446.563 390.813 423.217 434.453 419.704 449.625C416.133 465.096 426.889 478.508 432.232 470.606C480.366 399.374 537.158 321.945 577.204 266.587C570.929 318.563 566.17 397.4 570.079 412.714C573.801 427.448 604.153 417.402 609.525 412.865C632.941 393.037 736.2 152.241 748.233 91.8252C750.917 78.2572 744.424 57.2832 736.669 71.6302L736.551 71.6975ZM465.806 124.793C443.005 186.535 419.978 247.732 398.759 305.73C369.298 308.431 336.155 312.009 301.83 316.297C364.433 242.601 423.448 173.83 465.769 124.79L465.806 124.793ZM357.16 423.22C359.489 393.68 358.428 375.958 357.707 368.463C357.046 361.199 342.363 356.469 321.225 353.97C340.84 352.356 361.12 350.94 382.925 349.291C373.746 374.837 365.112 399.591 357.12 423.255L357.16 423.22Z" /><path d="M893.882 254.115C905.2 190.437 812.153 175.692 748.603 196.038C747.901 206.079 764.495 207.202 774.565 206.697C774.827 206.715 775.055 206.693 775.321 206.674C732.873 234.883 675.071 290.625 671.655 339.475C669.895 364.634 705.516 386.586 723.722 387.859C776.388 391.542 884.62 306.185 893.844 254.113L893.882 254.115ZM717.879 361.376C719.076 323.216 788.299 237.927 821.571 208.245C841.78 212.153 849.405 221.793 849.845 239.774C847.152 278.283 763.588 348.02 717.876 361.413L717.879 361.376Z" /></svg>
-        </a>
-        <p class="copyright">©2026 <a href="https://anoma.ly">anomaly</a>. all rights reserved</p>
-      </div>
-    </footer>
-    <script src="%SITE_URL%/download.js"></script>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Darkline — Free, native PDF reader and editor</title>
+<meta name="description" content="Darkline is a free, native PDF reader and editor by Anomaly. Free forever, 100% local, full agent control via CLI/MCP, no AI built in.">
+<meta name="theme-color" content="#f3eee4">
+<link rel="canonical" href="%SITE_URL%/" />
+<link rel="icon" href="./icon.svg" type="image/svg+xml" />
+<link rel="icon" href="./favicon-32.png" sizes="32x32" type="image/png" />
+<link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+<link rel="manifest" href="./site.webmanifest" />
+<link rel="describedby" href="%SITE_URL%/llms.txt" type="text/plain" />
+<link rel="alternate" href="%SITE_URL%/index.md" type="text/markdown" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Darkline" />
+<meta property="og:url" content="%SITE_URL%/" />
+<meta property="og:title" content="Darkline" />
+<meta property="og:description" content="Free forever. Native on desktop, zero install in your browser. 100% local: never phones home or uploads documents." />
+<meta property="og:image" content="%SITE_URL%/icon-512.png" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:site" content="@anomalyco" />
+<style>:root{--paper:#f3eee4;--ink:#121118;--soft:rgba(18,17,24,.62);--red:#b3131d;}*{box-sizing:border-box;}html,body{margin:0;height:100%;overflow:hidden;background:var(--paper);color:var(--ink);-webkit-text-size-adjust:100%;}body{font:16px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;height:100dvh;-webkit-font-smoothing:antialiased;}#stage{position:fixed;inset:0;width:100vw;height:100dvh;display:block;opacity:0;transition:opacity .9s ease;touch-action:none;}body:not([data-phase="0"]) #stage{opacity:1;}#veil{position:fixed;inset:0;pointer-events:none;background:linear-gradient(90deg,var(--paper),rgba(243,238,228,.96) 23%,rgba(243,238,228,.92) 37%,rgba(243,238,228,0) 57%);transition:opacity .7s ease;}#page{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:0;padding:0 0 5vh min(6vw,120px);max-width:min(47vw,700px);transition:opacity .55s ease,transform .55s ease;}.brand{display:flex;align-items:center;gap:12px;margin-bottom:clamp(18px,4.5vh,44px);}.brand img{display:block;}.brand .word{height:30px;width:auto;}h1{font-size:clamp(38px,5.2vw,76px);line-height:1.02;letter-spacing:-.035em;font-weight:650;margin:0 0 18px;}.lede{font-size:clamp(16px,1.35vw,20px);color:var(--soft);max-width:26em;text-wrap:balance;margin:0 0 28px;}.cta{display:flex;gap:12px;}.btn{display:inline-flex;align-items:center;gap:10px;height:50px;padding:0 clamp(12px,1.5vw,22px);border-radius:12px;font-weight:600;font-size:16px;text-decoration:none;color:var(--ink);border:1.5px solid var(--ink);transition:transform .15s ease,background .15s ease,color .15s ease;white-space:nowrap;}.btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}.btn.solid{background:var(--ink);color:var(--paper);}.btn.ghost{background:rgba(243,238,228,.7);}.btn:hover{transform:translateY(-1px);}.btn:focus-visible,button:focus-visible,a:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;}.fine{font-size:13px;color:var(--soft);margin:12px 0 0;height:36px;flex:none;line-height:18px;max-width:100%;overflow-wrap:anywhere;}.fine.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;}.os{display:flex;gap:4px;margin:0 0 0 -8px;}.os button,#trigger,#reset{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0;}.os button{font-size:13px;color:var(--soft);padding:4px 8px;border-radius:7px;}.os button[aria-pressed="true"]{color:var(--ink);background:rgba(18,17,24,.08);font-weight:600;}/* A transparent hit area tracks the actual sheet in the scene. */#trigger{position:fixed;top:0;left:0;border-radius:12px;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}#trigger span{position:absolute;bottom:100%;left:50%;transform:translate(-50%,4px);padding:7px 12px;border-radius:8px;background:var(--ink);color:var(--paper);font-size:13px;font-weight:550;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .14s,transform .14s;}#trigger span::after{content:"";position:absolute;top:100%;left:50%;transform:translateX(-50%);border:5px solid transparent;border-top-color:var(--ink);}#trigger:is(:hover,:focus-visible) span{opacity:1;transform:translate(-50%,-3px);}#trigger:disabled{cursor:progress;}.stores{display:flex;align-items:center;gap:10px;margin-top:clamp(18px,4vh,40px);}.stores img{height:34px;width:auto;filter:grayscale(1);opacity:.38;}.soon{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--soft);margin-right:2px;}#trace{font-size:13px;color:var(--soft);margin:14px 0 0;}#reset{font-weight:600;color:var(--ink);border-bottom:1.5px solid var(--red);margin-left:4px;}footer{position:fixed;left:0;right:0;bottom:max(14px,env(safe-area-inset-bottom));display:flex;justify-content:center;pointer-events:none;transition:opacity .5s ease;}footer a{pointer-events:auto;display:block;opacity:.82;}footer img{display:block;height:30px;width:auto;}/* Between rooms,the old camera leaves behind a sheet of paper or a movingband of ink. Controls stay outside this layer,including during an abort. */#splice{position:fixed;inset:0;pointer-events:none;opacity:0;}#splice[data-look="paper"]{background:radial-gradient(ellipse at 58% 48%,#fff 5%,#f9f8f3 54%,#e6e4d9 100%);}#splice[data-look="ink"]{background:linear-gradient(105deg,#050a08,#1a3228 55%,#060c09);}#splice[data-look="gold"]{background:radial-gradient(ellipse at 38% 55%,#513b1e,#15120e 42%,#070806 90%);}#splice[data-look="office"]{background:var(--paper);}/* the trip */#hud{position:fixed;inset:0;pointer-events:none;color:#f3eee4;}#touch{position:absolute;inset:0;pointer-events:auto;touch-action:none;cursor:crosshair;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;}.tools{position:absolute;top:max(20px,env(safe-area-inset-top));right:max(22px,env(safe-area-inset-right));display:flex;white-space:nowrap;gap:8px;pointer-events:auto;}.tools button{font:inherit;font-weight:550;font-size:13px;color:#f3eee4;background:rgba(10,10,14,.46);border:1px solid rgba(243,238,228,.28);border-radius:9px;height:34px;padding:0 13px;cursor:pointer;}#exit{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 16px;flex:none;min-width:92px;}#exit kbd{font:inherit;opacity:.86;font-size:11px;}#mute{width:34px;padding:0;display:grid;place-items:center;}#mute svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}#mute .off,#mute[aria-pressed="true"] .on{display:none;}#mute[aria-pressed="true"] .off{display:inline;}#cap{position:absolute;left:50%;bottom:max(8vh,70px,calc(env(safe-area-inset-bottom) + 58px));transform:translateX(-50%);width:min(92vw,780px);text-align:center;font-size:clamp(16px,1.7vw,22px);line-height:1.45;font-weight:500;text-wrap:balance;opacity:0;transition:opacity .12s;}#cap.on{opacity:1;}#cap>span{background:rgba(6,7,8,.66);padding:.1em .5em .16em;border-radius:7px;-webkit-box-decoration-break:clone;box-decoration-break:clone;}#cap .r{background:#000;color:transparent;border-radius:2px;padding:0 .1em;box-shadow:0 0 0 1px rgba(243,238,228,.5);}#prompt{position:absolute;left:50%;bottom:max(2vh,env(safe-area-inset-bottom),12px);transform:translateX(-50%);padding:5px 11px;border-radius:7px;background:rgba(6,7,8,.62);color:#fff;font-size:14px;font-weight:500;width:max-content;max-width:calc(100vw - 28px);text-align:center;text-wrap:balance;opacity:0;transition:opacity .18s;}#prompt.on{opacity:1;background:rgba(6,7,8,.82);font-weight:600;padding:9px 14px;font-size:clamp(14px,1.24vw,18px);}#prompt[data-label^="ROTATE"]::before{content:'↻';display:inline-block;color:#90f7c3;font-size:1.25em;line-height:1;margin-right:7px;}#guide{position:absolute;left:0;top:0;transform-origin:left center;height:3px;pointer-events:none;border-radius:3px;background:repeating-linear-gradient(90deg,#fff7da 0 10px,transparent 10px 16px);filter:drop-shadow(0 1px 2px #41170c) drop-shadow(0 0 4px #ff7449);}#guide::after{content:'';position:absolute;top:-4px;left:80%;width:9px;height:9px;border:solid #fff;border-width:3px 3px 0 0;transform:rotate(45deg);}@media (prefers-reduced-motion:no-preference){#guide::after{animation:sweep 1.8s ease-in-out infinite;}@keyframes sweep{0%{left:0;opacity:0;}15%,85%{opacity:1;}100%{left:96%;opacity:0;}}#prompt[data-label^="ROTATE"]::before{animation:turn 1.7s ease-in-out infinite alternate;}@keyframes turn{from{transform:rotate(-38deg);}to{transform:rotate(40deg);}}}#prompt::after{content:'';position:absolute;inset:auto 8px 2px;height:3px;border-radius:4px;background:#72ffc4;transform-origin:left;transform:scaleX(var(--held,0));}.target{position:absolute;top:0;left:0;width:clamp(82px,23vmin,214px);height:clamp(49px,10vmin,94px);border:1.5px solid #fff9;border-radius:100%;}.target.selected{border-color:white;background:#fff2;}@media (prefers-reduced-motion:no-preference){.target,#prompt.on{animation:beckon 1.6s ease-out infinite;}@keyframes beckon{0%{box-shadow:0 0 0 0 #8affcf9c;}80%,100%{box-shadow:0 0 0 9px #8affcf00;}}}#bar{position:absolute;left:0;top:0;height:0;width:0;background:#040405;opacity:0;will-change:transform,width;}body.trip #trigger{display:none;}body.trip{background:#000;}body.trip #page,body.trip footer{transition-duration:.22s;opacity:0;pointer-events:none;transform:translateY(6px);}body.trip #page *,body.trip footer a{pointer-events:none;}body.trip #veil{transition-duration:.32s;opacity:0;}@media (max-width:1200px){#page{padding-left:4vw;max-width:49vw;}.btn{font-size:14px;gap:7px;}.cta{gap:8px;}}@media (max-width:940px){#page{max-width:51vw;}.btn{padding:0 9px;font-size:13px;}.btn svg{display:none;}.stores img{height:28px;}.stores{gap:7px;}}@media (max-height:580px){.brand,h1,.lede{margin-bottom:12px;}.stores{margin-top:10px;}}@media (max-aspect-ratio:4/5),(max-width:719px) and (orientation:portrait){#veil{background:linear-gradient(180deg,var(--paper),rgba(243,238,228,.97) 26%,rgba(243,238,228,.94) 47%,rgba(243,238,228,0) 60%);}#page{justify-content:flex-start;align-items:center;text-align:center;padding:max(3.5dvh,env(safe-area-inset-top)) 12px 0;max-width:none;}.brand{margin-bottom:10px;}.brand img:first-child{width:36px;height:36px;}.brand .word{height:25px;}h1{font-size:clamp(32px,10.5vw,50px);margin-bottom:10px;}.lede{font-size:clamp(13px,3.58vw,16px);line-height:1.35;margin-bottom:13px;max-width:min(97%,29em);text-wrap:balance;}.cta{justify-content:center;gap:8px;width:100%;max-width:420px;}.btn{height:46px;justify-content:center;flex:1 0 auto;padding:0 5px;font-size:clamp(12px,3.6vw,15px);}.os{margin:0;justify-content:center;}.os button{padding:8px 10px;}.fine{margin-top:7px;font-size:12px;height:30px;line-height:15px;}.fine.mono{font-size:11px;word-break:break-all;text-wrap:balance;}.stores{margin-top:5px;justify-content:center;}.stores img{height:clamp(25px,7.8vw,34px);}.soon{font-size:10px;}#trace{margin-top:8px;}footer img{height:26px;}}@media (max-height:720px) and (orientation:portrait){#page{padding-top:max(12px,env(safe-area-inset-top));}.brand,.lede,h1{margin-bottom:7px;}.lede{font-size:13px;}.stores,.fine{margin-top:5px;}}@media (pointer:coarse){.tools button,#mute{height:42px;}#mute{width:42px;}}@media (prefers-reduced-motion:reduce){#trigger span,#stage{transition:none;}}</style>
+</head>
+<body data-phase="0">
+<canvas id="stage" aria-hidden="true"></canvas>
+<div id="splice" aria-hidden="true"></div>
+<div id="veil" aria-hidden="true"></div>
+<main id="page">
+  <div class="brand"><img src="brand/icon.svg" width="44" height="44" alt=""><img class="word" src="brand/wordmark-tight-ink.svg" width="150" height="32" alt="Darkline"></div>
+  <h1>PDFs, handled.</h1>
+  <p class="lede">Free forever. Native on desktop, zero install in your browser. 100% local: never phones home or uploads documents. Full agent control via CLI/MCP. No AI built in.</p>
+  <div class="cta">
+    <a class="btn solid" id="get" href="https://anoma.ly/release/darkline/desktop/dev/macos-arm64-dmg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg><span id="get-label">Download</span></a>
+    <!--app-->
+    <a class="btn ghost" id="open" href="%SITE_URL%/app/">Open in browser</a>
+    <!--/app-->
+  </div>
+  <p class="fine" id="get-detail">Available for macOS, Windows and Linux.</p>
+  <nav class="os" aria-label="Platform"><button type="button" data-os="mac">macOS</button><button type="button" data-os="win">Windows</button><button type="button" data-os="linux">Linux</button><button type="button" data-os="cli">CLI</button></nav>
+  <div class="stores" aria-label="Mobile apps, coming soon">
+    <span class="soon">Coming soon</span>
+    <img src="brand/badge-app-store.svg" width="120" height="40" alt="Download on the App Store, coming soon">
+    <img src="brand/badge-google-play.svg" width="135" height="40" alt="Get it on Google Play, coming soon">
+  </div>
+  <p id="trace" hidden>This action can be undone. <button type="button" id="reset">Undo</button></p>
+</main>
+<button type="button" id="trigger" hidden aria-label="Explore the sideways PDF"><span aria-hidden="true">Explore the sideways PDF</span></button>
+<footer><a href="https://anoma.ly" aria-label="Anomaly"><img src="brand/anomaly-signature-ink.svg" width="82" height="36" alt="Anomaly"></a></footer>
+<div id="hud" hidden>
+  <div id="bar" aria-hidden="true"></div>
+  <div id="touch"></div>
+  <div id="controls" class="tools"><button type="button" id="mute" aria-pressed="false" aria-label="Mute sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path class="on" d="M15.5 9a4.2 4.2 0 010 6M18 6.5a8 8 0 010 11"/><path class="off" d="M15.5 9.5l5 5m0-5l-5 5"/></svg></button><button type="button" id="exit" aria-keyshortcuts="Escape">Exit <kbd>Esc</kbd></button></div>
+  <div id="prompt" role="status" aria-live="polite"></div>
+  <div id="cap" aria-live="off"><span></span></div>
+</div>
+<script type="module" src="./boot.js"></script>
+</body>
 </html>

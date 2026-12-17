@@ -1,11 +1,11 @@
 # Darkline
 
-> A fast, native PDF reader for macOS, Windows and Linux, and a `darkline` command for scripts and agents, by Anomaly. In beta: free, no account, no ads, no AI features.
+> A free, native PDF reader and editor for macOS, Windows, Linux and the web, with full agent control via CLI and MCP, by Anomaly. Free forever, 100% local, no account, no ads, no AI built in.
 
 ## Docs
 
 - [Downloads as Markdown](%SITE_URL%/index.md): every desktop download and the install commands
 <!--app-->
-- [Browser app](%SITE_URL%/app/): Darkline itself, running in the browser
+- [Browser app](%SITE_URL%/app/): Darkline itself, running locally in the browser
 <!--/app-->
 - [Privacy policy](%SITE_URL%/privacy/): what stays on your device and what connects to the internet

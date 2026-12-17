@@ -25,6 +25,8 @@ cp ../apps/desktop/assets/icon/png/apple-touch-icon.png "$OUT/apple-touch-icon.p
 cp ../apps/desktop/assets/icon/png/icon-256.png "$OUT/icon-256.png"
 cp ../apps/desktop/assets/icon/png/icon-512.png "$OUT/icon-512.png"
 cp download.js "$OUT/download.js"
+cp boot.js "$OUT/boot.js"
+cp -R brand js models audio "$OUT/"
 
 # What only the web app can answer goes between <!--app--> and <!--/app-->: with no app in this
 # build, the pages drop it rather than link to a page that isn't there. The two lines go either
@@ -46,16 +48,20 @@ render site.webmanifest "$OUT/site.webmanifest"
 # service has them now. Best effort: when it can't be reached, the page leaves them out.
 release=https://anoma.ly/release/darkline/desktop/dev
 fill=()
-for target in $(grep -o '%SIZE:[a-z0-9-]*%' index.html | sed 's/%SIZE:\(.*\)%/\1/' | sort -u); do
+for target in $(grep -o '%SIZE:[a-z0-9-]*%' index.html || true | sed 's/%SIZE:\(.*\)%/\1/' | sort -u); do
   bytes=$(curl -fsIL --max-time 10 "$release/$target" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }') || bytes=
   size=
   [ -z "$bytes" ] || size="$(((bytes + 500000) / 1000000)) MB"
   fill+=(-e "s|%SIZE:$target%|$size|g")
 done
-build=$(curl -fsI --max-time 10 "$release/macos-arm64-dmg" 2>/dev/null | tr -d '\r' | sed -n 's/^[Ll]ocation:.*-dev-\([0-9][0-9]*\)-.*/\1/p') || build=
-fill+=(-e "s|%BUILD%|$build|g")
-sed -i.bak "${fill[@]}" "$OUT/index.html"
-rm "$OUT/index.html.bak"
+if grep -q '%BUILD%' index.html; then
+  build=$(curl -fsI --max-time 10 "$release/macos-arm64-dmg" 2>/dev/null | tr -d '\r' | sed -n 's/^[Ll]ocation:.*-dev-\([0-9][0-9]*\)-.*/\1/p') || build=
+  fill+=(-e "s|%BUILD%|$build|g")
+fi
+if [ ${#fill[@]} -gt 0 ]; then
+  sed -i.bak "${fill[@]}" "$OUT/index.html"
+  rm "$OUT/index.html.bak"
+fi
 
 if [ -n "$APP" ]; then
   wasm_src=$(find "$APP/wasm" -mindepth 2 -maxdepth 2 -name app_bg.wasm -size +0c 2>/dev/null | head -n 1 || true)
@@ -78,15 +84,14 @@ if [ -n "$APP" ]; then
 fi
 
 # Every page the host serves carries a CSP that allows nothing but this build's own files
-# ('wasm-unsafe-eval' is WebAssembly compile, not JS eval) and may not be framed. The app needs
-# WebAssembly compilation and plays embedded clips from blob: object URLs; the pages don't. The
-# host applies matching paths in sorted order and joins a header set twice, so the app's block
-# unsets the pages' policy before setting its own (a second policy would enforce both). The app's
-# also lets in Google's sign-in script and Drive's API, which only a launch from Google Drive loads
-# (apps/desktop/src/drive): the sources Google's sign-in documents for a page's CSP, and Drive.
+# ('wasm-unsafe-eval' is WebAssembly compile, not JS eval — used by the landing page's meshopt
+# decoder and the web app's wasm) and may not be framed. The host applies matching paths in sorted
+# order and joins a header set twice, so the app's block unsets the pages' policy before setting
+# its own (a second policy would enforce both). The app's also lets in Google's sign-in script and
+# Drive's API, which only a launch from Google Drive loads (apps/desktop/src/drive).
 site_path="/${OUT#dist/}"
 {
-  printf '%s/*\n  Content-Security-Policy: %s\n' "$site_path" "default-src 'self'; script-src 'self'; worker-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+  printf '%s/*\n  Content-Security-Policy: %s\n' "$site_path" "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' data: blob:; frame-ancestors 'none'"
   if [ -n "$APP" ]; then
     printf '%s/*\n  ! Content-Security-Policy\n  Content-Security-Policy: %s\n' "$app_path" "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; worker-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https://anoma.ly https://accounts.google.com/gsi/ https://www.googleapis.com; frame-src https://accounts.google.com/gsi/; frame-ancestors 'none'"
   fi

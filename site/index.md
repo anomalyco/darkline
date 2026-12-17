@@ -1,10 +1,10 @@
-# Darkline (beta)
+# Darkline
 
-A fast, native PDF reader for macOS, Windows and Linux, by Anomaly. Free, with no account, no ads and no AI features.
+A free, native PDF reader and editor for macOS, Windows, Linux and the web, by Anomaly. Free forever, 100% local (never phones home or uploads documents), full agent control via CLI/MCP, and no AI built in.
 
-## Download the beta
+## Download
 
-Beta builds come from the dev channel: every link below is the newest build.
+Every link below is the newest build.
 
 ### macOS (universal: Apple silicon and Intel)
 
