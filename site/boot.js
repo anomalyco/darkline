@@ -56,6 +56,8 @@
   } catch (e) {}
 })();
 
+if (!globalThis.GPUShaderStage) globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+
 // Start the 3D office only after the controls have painted.
 const office = () => import('./js/main.js');
 if (window.PerformanceObserver?.supportedEntryTypes?.includes('paint')) {
