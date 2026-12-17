@@ -62,7 +62,7 @@ function pageFor(boot: string): string {
   if (name === undefined) throw new Error("apps/desktop/src/brand.rs no longer spells NAME the way scripts/brand.sh reads it");
   const icon = readFileSync(repo("apps/desktop/assets/icon/png/icon-128.png")).toString("base64");
   const page = read("apps/desktop/assets/web/index.html")
-    .replace("%NAME%", name)
+    .replaceAll("%NAME%", name)
     .replace("%ICON%", "data:image/png;base64," + icon)
     .replace("%WASM_BYTES%", String(WASM.length))
     .replace("%WASM_PATH%", "./app_bg.wasm")
@@ -117,6 +117,8 @@ function bootFor(bug: string | null): string {
 const files: Record<string, string | Uint8Array> = {
   "index.html": pageFor("./boot.js"),
   "boot.js": bootFor(null),
+  // The first visit's notice over the screen: a card of its own, which leaves #boot as it was.
+  "notice.js": read("apps/desktop/assets/web/notice.js"),
   // The installed app's side of the page: nothing of it runs until the app starts it, and the
   // stand-in never does (sw.system.ts covers its worker).
   "pwa.js": read("apps/desktop/assets/web/pwa.js"),
