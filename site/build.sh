@@ -26,6 +26,7 @@ cp ../apps/desktop/assets/icon/png/icon-256.png "$OUT/icon-256.png"
 cp ../apps/desktop/assets/icon/png/icon-512.png "$OUT/icon-512.png"
 cp download.js "$OUT/download.js"
 cp boot.js "$OUT/boot.js"
+cp og.png "$OUT/og.png"
 cp -R brand js models audio "$OUT/"
 
 # What only the web app can answer goes between <!--app--> and <!--/app-->: with no app in this
