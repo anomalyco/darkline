@@ -206,8 +206,14 @@ pub fn bridge() -> i32 {
         reader_mcp::serve(&Off, reader_mcp::stdio::stdio(), &reader_mcp::Limits::default());
         return 0;
     }
-    let out = std::sync::Arc::new(Mutex::new(std::io::stdout()));
-    let say = |out: &Mutex<std::io::Stdout>, v: &Value| {
+    relay(std::io::stdin().lock(), std::sync::Arc::new(Mutex::new(std::io::stdout())))
+}
+
+/// The bridge between `input` and `out`. Until the app is reached every request is answered here
+/// as [`reader_mcp::serve`] answers it once it is: a request left unanswered (a client's
+/// `resources/list` on connecting) held that client until its own timeout, minutes later.
+fn relay<W: Write + Send + 'static>(input: impl Read, out: std::sync::Arc<Mutex<W>>) -> i32 {
+    let say = |out: &Mutex<W>, v: &Value| {
         let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(o, "{v}");
         let _ = o.flush();
@@ -215,7 +221,7 @@ pub fn bridge() -> i32 {
     let mut init: Option<Value> = None;
     let mut app: Option<Box<dyn Write + Send>> = None;
     let max = reader_mcp::Limits::default().max_message;
-    let mut stdin = BufReader::new(std::io::stdin().lock());
+    let mut stdin = BufReader::new(input);
     loop {
         let mut line = String::new();
         match (&mut stdin).take(max as u64 + 1).read_line(&mut line) {
@@ -235,10 +241,21 @@ pub fn bridge() -> i32 {
             }
             continue;
         }
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let id = msg.get("id").cloned();
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg = match serde_json::from_str::<Value>(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                say(&out, &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}}));
+                continue;
+            }
+        };
+        let method = msg["method"].as_str().unwrap_or("");
+        // A notification, or a reply when nothing was asked: nothing to answer.
+        let Some(id) = msg.get("id").cloned().filter(|_| !method.is_empty()) else { continue };
         let reply = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
-        match msg["method"].as_str().unwrap_or("") {
+        match method {
             "initialize" => {
                 let info = Live::local(0).info();
                 let version = msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18").to_string();
@@ -279,7 +296,9 @@ pub fn bridge() -> i32 {
                 }
                 Err(why) => say(&out, &reply(Reply::text(why).failed().into_value())),
             },
-            _ => {}
+            "resources/list" => say(&out, &reply(json!({"resources": []}))),
+            "prompts/list" => say(&out, &reply(json!({"prompts": []}))),
+            other => say(&out, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("method not found: {other}")}})),
         }
     }
 }
@@ -494,12 +513,13 @@ mod windows {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     // Security proofs: the socket is reached only through a folder of this user's own, and a
     // message too big to hold is refused without taking the server down.
 
     /// A folder another user could enter isn't used as it is: it's made this user's only first.
+    #[cfg(unix)]
     #[test]
     fn socket_folder_is_this_users_only() {
         use std::os::unix::fs::PermissionsExt;
@@ -541,5 +561,51 @@ mod tests {
         assert_eq!(replies.len(), 2, "{replies:?}");
         assert_eq!(replies[0]["error"]["code"], -32600, "the oversized message: {}", replies[0]);
         assert_eq!(replies[1]["id"], 2, "the server went on");
+    }
+
+    /// Every request is answered and no notification is, both by the bridge before it reaches the
+    /// app and by the app once it has: a client asking `resources/list` on connecting waited for
+    /// its own timeout (#396).
+    #[test]
+    fn bridge_answers_every_request() {
+        use super::Live;
+        use reader_mcp::Backend;
+        use serde_json::{Value, json};
+        let input = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list"}),
+            json!({"jsonrpc": "2.0", "id": "p", "method": "prompts/list"}),
+            json!({"jsonrpc": "2.0", "id": 6, "method": "resources/templates/list"}),
+            json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}}),
+            json!({"jsonrpc": "2.0", "method": "no/such"}),
+            json!({"jsonrpc": "2.0", "id": 7, "method": "no/such"}),
+        ]
+        .map(|m| format!("{m}\n"))
+        .concat();
+        let info = Live::local(0).info();
+        let tools: Vec<Value> = super::tools().into_iter().map(|t| json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema, "annotations": t.annotations})).collect();
+        let want = [
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": info.name, "version": info.version}, "instructions": info.instructions}}),
+            json!({"jsonrpc": "2.0", "id": 2, "result": {}}),
+            json!({"jsonrpc": "2.0", "id": 3, "result": {"tools": tools}}),
+            json!({"jsonrpc": "2.0", "id": 4, "result": {"resources": []}}),
+            json!({"jsonrpc": "2.0", "id": "p", "result": {"prompts": []}}),
+            json!({"jsonrpc": "2.0", "id": 6, "error": {"code": -32601, "message": "method not found: resources/templates/list"}}),
+            json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "method not found: no/such"}}),
+        ];
+        let replies = |out: &[u8]| -> Vec<Value> { std::str::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect() };
+
+        // The bridge, before any call has made it reach the app.
+        let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert_eq!(super::relay(input.as_bytes(), out.clone()), 0);
+        assert_eq!(replies(&out.lock().unwrap()), want, "the bridge");
+
+        // The app, which the bridge relays every message to once it has reached it.
+        let mut out = Vec::new();
+        reader_mcp::serve(&Live::local(1), reader_mcp::stdio::Lines::new(input.as_bytes(), &mut out), &reader_mcp::Limits::default());
+        assert_eq!(replies(&out), want, "the app");
     }
 }
