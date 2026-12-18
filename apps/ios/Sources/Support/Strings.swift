@@ -1669,4 +1669,16 @@ enum Strings {
     static var tabPlaying: String { NSLocalizedString("mobile-tab-playing", comment: "") }
     /// Both apps, a tablet reader's tab, to a screen reader: its sound is off.
     static var tabMuted: String { NSLocalizedString("mobile-tab-muted", comment: "") }
+    /// All apps, the what's-new view or menu item's title.
+    static var whatsNew: String { NSLocalizedString("whats-new", comment: "") }
+    /// All apps, the heading over the changes in a version; $version is the version ("0.2.0").
+    static func whatsNewIn(_ version: String) -> String {
+        String(format: NSLocalizedString("whats-new-in", comment: ""), locale: locale, version)
+    }
+    /// All apps, the notice after updating to a new version; $version is the version now running.
+    static func nowUsing(_ version: String) -> String {
+        String(format: NSLocalizedString("now-using", comment: ""), locale: locale, version)
+    }
+    /// All apps, the button or menu item that opens what's new.
+    static var seeWhatsNew: String { NSLocalizedString("see-whats-new", comment: "") }
 }

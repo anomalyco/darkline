@@ -706,4 +706,8 @@
     <string name="tab_of">Sekme %1$d/%2$d</string>
     <string name="tab_playing">Oynatılıyor</string>
     <string name="tab_muted">Sessiz</string>
+    <string name="whats_new">Yenilikler</string>
+    <string name="whats_new_in">%1$s sürümündeki yenilikler</string>
+    <string name="now_using">Artık %1$s sürümünü kullanıyorsunuz</string>
+    <string name="see_whats_new">Yenilikleri Görüntüle</string>
 </resources>

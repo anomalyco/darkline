@@ -114,6 +114,7 @@ fn init() -> Browser {
     let mut reader = MobileView::new();
     reader.brand = brand::NAME.into();
     reader.dark = init_browser();
+    reader.whats_new = crate::whats_new::launch();
     let launch = drive::launch(&query());
     if matches!(launch, Some(drive::Launch::Open { .. })) {
         reader.request(Request::DriveOpen);

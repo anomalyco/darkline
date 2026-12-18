@@ -10,7 +10,7 @@ use crate::tab::Fit;
 use reader_i18n::{Msg, msg, t};
 use rune::{FileDialogOptions, Icon, Tx};
 use rune_theme_opencode::icons as ic;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// What a command is called.
 #[derive(Clone, Copy)]
@@ -274,6 +274,7 @@ impl Command {
     pub fn title(&self) -> &'static str {
         match self.title {
             _ if self.about => crate::about::title(),
+            Title::Msg(m) if m == msg::WHATS_NEW => whats_new_title(),
             // Restart to update, or Download update, once there's one (updater/view.rs).
             Title::Msg(m) if m == msg::CHECK_FOR_UPDATES => crate::updater::view::menu_title(),
             // On a Google Drive file's tab in the browser, Save (Drive) and Download… (src/drive).
@@ -468,6 +469,19 @@ fn slug(title: &str) -> String {
     words.join("-")
 }
 
+/// Like About, the command needs a static title. Keep just one per language.
+fn whats_new_title() -> &'static str {
+    static TITLES: Mutex<Vec<(reader_i18n::Language, &'static str)>> = Mutex::new(Vec::new());
+    let lang = reader_i18n::Language::current();
+    let mut titles = TITLES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, title)) = titles.iter().find(|(l, _)| *l == lang) {
+        return title;
+    }
+    let title: &'static str = Box::leak(t::whats_new_in(crate::releases::current().version).into_boxed_str());
+    titles.push((lang, title));
+    title
+}
+
 /// The command with id `id`.
 pub fn by_id(id: &str) -> Option<&'static Command> {
     all().iter().find(|c| c.action.is_some() && c.id == id)
@@ -648,6 +662,7 @@ fn table() -> Vec<Command> {
         separator("File").popup_only_(),
         // Titled "About <the app>" (`about::title`); its words here give it the id `about`.
         plain("File", msg::ABOUT_BACK, crate::about::open).about_(),
+        plain("File", msg::WHATS_NEW, crate::whats_new::open).app_menu_().id_("whats-new"),
         plain("File", msg::CHECK_FOR_UPDATES, crate::updater::view::menu_action).app_menu_().needs(Needs::Updates),
         item("File", msg::SETTINGS_MENU, same("mod+comma"), crate::settings::open).app_menu_().always_(),
         // Settings ▸ Keyboard shortcuts. Off macOS Ctrl+?, as GNOME's apps; none on macOS, where ⇧⌘?
@@ -967,6 +982,7 @@ fn table() -> Vec<Command> {
         key(Customize, msg::MOVE_TOOL_LEFT, same("alt+left"), |s, tx| crate::tools::move_focused(s, tx, false)).instead(&["back", "picked-shrink"]),
         key(Customize, msg::MOVE_TOOL_RIGHT, same("alt+right"), |s, tx| crate::tools::move_focused(s, tx, true)).instead(&["forward", "picked-grow"]),
         key(Dialog, msg::CLOSE_ABOUT, same("mod+w"), |s, _| crate::about::close(s)).when(|s| s.about.open).id_("close-about"),
+        key(Dialog, msg::CLOSE, same("mod+w"), |s, _| crate::whats_new::close(s)).when(|s| s.whats_new.open).id_("close-whats-new"),
     ];
     // Tabs 1–8 by place, after the last (Show last tab is ⌘9).
     for n in 1..=8u8 {

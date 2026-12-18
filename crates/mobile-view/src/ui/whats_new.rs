@@ -1,0 +1,148 @@
+use super::*;
+use reader_view_core::releases;
+use rune::ScrollSpec;
+
+impl MobileView {
+    pub(crate) fn dismiss_whats_new(&mut self) {
+        self.whats_new.open = false;
+        self.sheet_offset = 0.;
+    }
+}
+
+impl<H: Host> Ui<'_, H> {
+    pub(super) fn whats_new_dialog(&self, root: El) -> El {
+        let s = self.s;
+        let k = self.k;
+        let [w, h] = s.viewport;
+        let [top, right, bottom, left] = s.insets;
+        let width = (w - left - right).clamp(1., 640.);
+        let x = left + (w - left - right - width) / 2.;
+        let height = (h - top - bottom - 12.).clamp(1., 600.);
+        let release = releases::current();
+        let version = release.version;
+        let pill = format!("v{version}");
+        let head = row()
+            .w_full()
+            .h(56.)
+            .center_y()
+            .gap(8.)
+            .child(
+                row()
+                    .grow(1.)
+                    .min_w(0.)
+                    .center_y()
+                    .gap(8.)
+                    .child(text(t::whats_new().to_owned()).font(TextStyle::new(18., 600.)).color(k.c.text_base).truncate())
+                    .child(
+                        el()
+                            .shrink()
+                            .h(22.)
+                            .px(8.)
+                            .radius(11.)
+                            .center()
+                            .fill(k.c.bg_accent.alpha(0.14))
+                            .child(text(pill).font(TextStyle::new(12., 600.)).color(k.c.text_accent)),
+                    ),
+            )
+            .child(self.glyph(t::close(), &ic::CLOSE, MobileView::dismiss_whats_new).key("close-whats-new"))
+            .touch_drags_at_once()
+            .on_drag(move |h: &mut H, d: &mut rune::Drag, _: &mut Tx| {
+                let s = h.mobile();
+                s.sheet_offset = d.dy.max(0.);
+                if d.phase == rune::Phase::Up {
+                    if !d.cancelled && (d.dy > height * 0.3 || d.velocity[1] > 700.) {
+                        s.dismiss_whats_new();
+                    } else {
+                        s.sheet_offset = 0.;
+                    }
+                }
+            });
+        let mut body = col()
+            .key("whats-new-body")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .gap(22.)
+            .pt(8.)
+            .pb(12.);
+        for section in &release.sections {
+            let mut group = col()
+                .w_full()
+                .gap(10.)
+                .child(text(section.title.to_owned()).font(TextStyle::new(15., 600.)).color(k.c.text_base).wrap().w_full());
+            for bullet in &section.bullets {
+                group = group.child(
+                    row()
+                        .w_full()
+                        .items_start()
+                        .gap(10.)
+                        .child(el().size(6., 6.).radius(3.).fill(k.c.bg_accent).mt(8.))
+                        .child(
+                            text((*bullet).to_owned())
+                                .font(TextStyle::new(15., 440.).lh(22.))
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .grow(1.)
+                                .min_w(0.),
+                        ),
+                );
+            }
+            body = body.child(group);
+        }
+        let panel = col()
+            .key("whats-new-dialog")
+            .absolute(x, h - bottom - height + s.sheet_offset)
+            .size(width, height + bottom + 16.)
+            .radius(16.)
+            .fill(k.c.bg_base)
+            .px(16.)
+            .role("dialog")
+            .label(t::whats_new_in(version))
+            .child(head)
+            .child(body)
+            .child(el().h(bottom + 28.))
+            .modal(true, |h: &mut H| h.mobile().dismiss_whats_new());
+        root.child(el().absolute(0., 0.).size(w, h).fill(Color::BLACK.alpha(0.35)).a11y_hidden()).child(panel)
+    }
+
+    pub(super) fn whats_new_toast(&self, root: El) -> El {
+        let s = self.s;
+        let k = self.k;
+        let [w, h] = s.viewport;
+        let width = (w - 32.).clamp(1., 560.);
+        let release = releases::current();
+        let version = release.version;
+        let lift = if s.error.is_some() || s.progress.is_some() { 64. } else { 0. };
+        let toast = row()
+            .key("whats-new-toast")
+            .absolute((w - width) / 2., (h - 158. - s.insets[2] - lift).max(0.))
+            .w(width)
+            .min_h(56.).center_y()
+            .padding(4.)
+            .radius(28.)
+            .fill(k.c.bg_base)
+            .border(1., k.c.border_base)
+            .role("status")
+            .on_escape(|h: &mut H, _: &mut Tx| h.mobile().whats_new.notice = false)
+            .child(
+                text(t::now_using(version))
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .grow(1.)
+                    .min_w(0.)
+                    .px(8.),
+            )
+            .child(
+                self.primary(t::see_whats_new(), |s| {
+                    s.show(None);
+                    s.whats_new.show();
+                })
+                .key("see-whats-new")
+                .shrink(),
+            )
+            .child(self.glyph(t::close(), &ic::CLOSE, |s| s.whats_new.notice = false).key("dismiss-whats-new"));
+        root.child(toast)
+    }
+}

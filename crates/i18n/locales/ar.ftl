@@ -2500,3 +2500,9 @@ drive-save-as-about = يُحفظ ملف PDF الجديد في Google Drive، و�
 drive-save-as-name = اسم الملف
 drive-disconnect = قطع الاتصال بـ Google Drive
 drive-disconnected = تم قطع الاتصال بـ Google Drive
+
+## What's new
+whats-new = ما الجديد
+whats-new-in = ما الجديد في الإصدار { $version }
+now-using = أنت الآن على الإصدار { $version }
+see-whats-new = اطّلع على الجديد

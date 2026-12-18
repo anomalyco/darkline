@@ -162,7 +162,7 @@ fn maker(w: f32, color: Color) -> El {
         .child(rune::icon(wordmark(), w).color(color).absolute(0.0, 0.0).a11y_hidden())
 }
 
-fn display(k: &Kit, size: f32) -> TextStyle {
+pub(crate) fn display(k: &Kit, size: f32) -> TextStyle {
     TextStyle { size, weight: 650.0, tracking: -0.02 * size, ..k.ty.ui_medium }.lh(size * 1.15)
 }
 

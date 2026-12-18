@@ -267,6 +267,7 @@ impl Layer {
                     || s.recovery.failed.is_some()
                     || s.recovery.result.is_some()
                     || s.about.open
+                    || s.whats_new.open
                     || s.export.open.is_some()
                     || crate::media::asking(s)
                     || crate::edit::dialog_open(s)

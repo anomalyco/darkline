@@ -2215,3 +2215,9 @@ drive-save-as-about = 新的 PDF 会保存到您的 Google 云端硬盘，此标
 drive-save-as-name = 文件名
 drive-disconnect = 断开 Google 云端硬盘
 drive-disconnected = 已断开 Google 云端硬盘
+
+## What's new
+whats-new = 新功能
+whats-new-in = 版本 { $version } 的新功能
+now-using = 您当前使用的是版本 { $version }
+see-whats-new = 查看新功能

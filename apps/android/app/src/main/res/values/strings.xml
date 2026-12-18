@@ -1345,4 +1345,12 @@
     <string name="tab_playing">Playing</string>
     <!-- Both apps, a tablet reader's tab, to a screen reader: its sound is off. -->
     <string name="tab_muted">Muted</string>
+    <!-- All apps, the what's-new view or menu item's title. -->
+    <string name="whats_new">What’s new</string>
+    <!-- All apps, the heading over the changes in a version; $version is the version ("0.2.0"). -->
+    <string name="whats_new_in">What’s new in v%1$s</string>
+    <!-- All apps, the notice after updating to a new version; $version is the version now running. -->
+    <string name="now_using">You’re now using v%1$s</string>
+    <!-- All apps, the button or menu item that opens what's new. -->
+    <string name="see_whats_new">See what’s new</string>
 </resources>

@@ -684,4 +684,8 @@
     <string name="tab_of">第 %1$d 个标签页，共 %2$d 个</string>
     <string name="tab_playing">正在播放</string>
     <string name="tab_muted">已静音</string>
+    <string name="whats_new">新功能</string>
+    <string name="whats_new_in">版本 %1$s 的新功能</string>
+    <string name="now_using">您当前使用的是版本 %1$s</string>
+    <string name="see_whats_new">查看新功能</string>
 </resources>

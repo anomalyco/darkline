@@ -728,4 +728,8 @@
     <string name="tab_of">Aba %1$d de %2$d</string>
     <string name="tab_playing">Reproduzindo</string>
     <string name="tab_muted">Sem som</string>
+    <string name="whats_new">Novidades</string>
+    <string name="whats_new_in">Novidades na versão %1$s</string>
+    <string name="now_using">Agora você está usando a versão %1$s</string>
+    <string name="see_whats_new">Ver novidades</string>
 </resources>

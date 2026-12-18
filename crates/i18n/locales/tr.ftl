@@ -2286,3 +2286,9 @@ drive-save-as-about = Yeni PDF Google Drive’ınıza gider ve bu sekme artık o
 drive-save-as-name = Dosya adı
 drive-disconnect = Google Drive bağlantısını kes
 drive-disconnected = Google Drive bağlantısı kesildi
+
+## What's new
+whats-new = Yenilikler
+whats-new-in = { $version } sürümündeki yenilikler
+now-using = Artık { $version } sürümünü kullanıyorsunuz
+see-whats-new = Yenilikleri Görüntüle

@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 
 mod reading;
 mod sheets;
+mod whats_new;
 
 struct Ui<'a, H> {
     s: &'a MobileView,
@@ -84,6 +85,12 @@ impl<H: Host> Ui<'_, H> {
             }
             root = root.child(pill);
         }
+        if s.whats_new.notice && s.sheet.is_none() {
+            root = self.whats_new_toast(root);
+        }
+        if s.whats_new.open {
+            root = self.whats_new_dialog(root);
+        }
         root
     }
     fn home(&self) -> El {
@@ -99,7 +106,8 @@ impl<H: Host> Ui<'_, H> {
             .center_y()
             .child(text(s.brand.clone()).font(TextStyle::new(22., 600.)).color(k.c.text_base).grow(1.).truncate())
             .child(self.glyph("Privacy", &ic::LOCK, |s| s.show(Some(Sheet::Privacy))))
-            .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))));
+            .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))))
+            .child(self.glyph(t::mobile_more(), &ic::OUTLINE_DOTS, |s| s.show(Some(Sheet::More))).key("mobile-more"));
         let mut body = col()
             .key("mobile-home")
             .absolute(x, top + 64.)

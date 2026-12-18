@@ -684,4 +684,8 @@
     <string name="tab_of">Tab %1$d dari %2$d</string>
     <string name="tab_playing">Diputar</string>
     <string name="tab_muted">Dibisukan</string>
+    <string name="whats_new">Yang baru</string>
+    <string name="whats_new_in">Yang baru di versi %1$s</string>
+    <string name="now_using">Anda sekarang menggunakan versi %1$s</string>
+    <string name="see_whats_new">Lihat yang baru</string>
 </resources>

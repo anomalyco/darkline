@@ -728,4 +728,8 @@
     <string name="tab_of">Scheda %1$d di %2$d</string>
     <string name="tab_playing">In riproduzione</string>
     <string name="tab_muted">Audio disattivato</string>
+    <string name="whats_new">Novità</string>
+    <string name="whats_new_in">Novità della versione %1$s</string>
+    <string name="now_using">Ora usi la versione %1$s</string>
+    <string name="see_whats_new">Scopri le novità</string>
 </resources>

@@ -70,7 +70,7 @@ impl<H: Host> Ui<'_, H> {
             Bookmarks => t::menu_bookmarks(),
             Read => t::reading_mode(),
             Tools => "Markup and edit",
-            More => t::more_document(),
+            More => if s.doc.is_some() { t::more_document() } else { t::mobile_more() },
             Save => "Save a copy",
             Settings => t::settings(),
             Arrange => "Arrange pages",
@@ -164,19 +164,25 @@ impl<H: Host> Ui<'_, H> {
                 }
             }
             More => {
-                for (name, sheet) in [
-                    (t::reading_mode(), Read),
-                    (t::save(), Save),
-                    (t::scope_tool(), Tools),
-                    ("Arrange pages", Arrange),
-                    (t::menu_bookmarks(), Bookmarks),
-                    (t::layers(), Layers),
-                    ("Export or reduce file size", Export),
-                    (t::ocr_web_find(), Ocr),
-                    (t::settings(), Settings),
-                ] {
-                    items.push(link(name, sheet));
+                if s.doc.is_some() {
+                    for (name, sheet) in [
+                        (t::reading_mode(), Read),
+                        (t::save(), Save),
+                        (t::scope_tool(), Tools),
+                        ("Arrange pages", Arrange),
+                        (t::menu_bookmarks(), Bookmarks),
+                        (t::layers(), Layers),
+                        ("Export or reduce file size", Export),
+                        (t::ocr_web_find(), Ocr),
+                    ] {
+                        items.push(link(name, sheet));
+                    }
                 }
+                items.push(self.item(&t::whats_new_in(reader_view_core::releases::current().version), |s| {
+                    s.show(None);
+                    s.whats_new.show();
+                }).key("whats-new"));
+                items.push(link(t::settings(), Settings));
             }
             Settings => {
                 items.push(self.item(if s.dark { "Use light appearance" } else { "Use dark appearance" }, |s| s.dark = !s.dark));

@@ -794,4 +794,8 @@
     <string name="tab_of">علامة التبويب ⁨%1$d⁩ من ⁨%2$d⁩</string>
     <string name="tab_playing">قيد التشغيل</string>
     <string name="tab_muted">مكتوم</string>
+    <string name="whats_new">ما الجديد</string>
+    <string name="whats_new_in">ما الجديد في الإصدار ⁨%1$s⁩</string>
+    <string name="now_using">أنت الآن على الإصدار ⁨%1$s⁩</string>
+    <string name="see_whats_new">اطّلع على الجديد</string>
 </resources>

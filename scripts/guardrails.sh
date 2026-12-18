@@ -2,7 +2,7 @@
 # Cheap checks to run before pushing (a second or two; nothing is built): the core crates stay
 # UI-free, the product's name lives in brand.rs, every UI string goes through en.ftl and the
 # locales know only its messages and placeables, one Rune pin and one Psychoscript pin, no build output or benchmarks
-# tracked, the former product name nowhere in the tree, the mobile apps' strings made from the locales, tear/'s engine patches the root's. Exits non-zero on any failure. Clippy, cargo test (which also checks the mobile apps'
+# tracked, the former product name nowhere in the tree, the mobile apps' strings made from the locales, tear/'s engine patches the root's, the release notes well-formed. Exits non-zero on any failure. Clippy, cargo test (which also checks the mobile apps'
 # C header against its Rust, crates/ffi/tests/it/header.rs) and the iOS/Android check run
 # separately.
 #   scripts/guardrails.sh
@@ -145,5 +145,44 @@ models=$(git ls-files | grep -E '\.(onnx|onnx\.br|rten)$')
 [ -z "$models" ] || fail "model binaries tracked" "$models"
 served=$(grep -c 'rel.parts\[0\] in ("ocr", "models")' scripts/web.sh || true)
 [ "$served" -ge 1 ] || fail "scripts/web.sh's offline list doesn't exclude the OCR module and models" "served() in scripts/web.sh"
+
+# 13. GitHub Releases and the app read the same concise notes.
+pkg_version() {
+  awk '/^\[package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }' "$1"
+}
+version=$(pkg_version apps/desktop/Cargo.toml)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $version = "$(pkg_version apps/cli/Cargo.toml)" ]] ||
+  fail "apps/desktop and apps/cli must have the same X.Y.Z version"
+[ -s "docs/releases/$version.md" ] || fail "missing or empty release notes: docs/releases/$version.md"
+notes=$(perl -CSD -e '
+  my $brand = shift;
+  for my $file (glob "docs/releases/*.md") {
+    die "$file: expected X.Y.Z.md\n" unless $file =~ m{/\d+\.\d+\.\d+\.md$};
+    open my $fh, "<", $file or die "$file: $!\n";
+    my ($title, $sections, $bullets) = (0, 0, 0);
+    while (<$fh>) {
+      s/\s+$//;
+      next if /^$/;
+      my $where = "$file:$.";
+      die "$where: prohibited name\n" if /(?:\Q$brand\E|acro[b]at|derr[i]nger)/i;
+      die "$where: no emoji\n" if /[\p{Extended_Pictographic}\p{Regional_Indicator}\x{FE0F}\x{20E3}]/;
+      die "$where: no commit dumps\n" if m{\b[0-9a-f]{7,64}\b|/(?:commit|compare)/|^- (?:Merge pull request|git log|Full Changelog)\b}i;
+      if (!$title) {
+        die "$where: expected # title (up to 60 characters)\n" unless /^# \S.{0,59}$/;
+        $title = 1;
+      } elsif (/^## \S.{0,59}$/) {
+        die "$where: section has no bullets\n" if $sections && !$bullets;
+        ++$sections;
+        $bullets = 0;
+      } elsif ($sections && /^- \S.{0,139}$/) {
+        ++$bullets;
+      } else {
+        die "$where: expected ## heading (up to 60 characters) or - bullet (up to 140)\n";
+      }
+      die "$where: limit of four sections with four bullets each\n" if $sections > 4 || $bullets > 4;
+    }
+    close $fh;
+    die "$file: each release needs sections with bullets\n" unless $bullets;
+  }' "$name" 2>&1) || fail "release notes" "$notes"
 
 [ "$fails" -eq 0 ] && echo "guardrails: ok" || { echo "guardrails: $fails failed"; exit 1; }

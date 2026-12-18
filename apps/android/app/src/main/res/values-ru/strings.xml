@@ -750,4 +750,8 @@
     <string name="tab_of">Вкладка %1$d из %2$d</string>
     <string name="tab_playing">Воспроизводится</string>
     <string name="tab_muted">Звук выключен</string>
+    <string name="whats_new">Что нового</string>
+    <string name="whats_new_in">Что нового в версии %1$s</string>
+    <string name="now_using">Теперь вы используете версию %1$s</string>
+    <string name="see_whats_new">Посмотреть, что нового</string>
 </resources>

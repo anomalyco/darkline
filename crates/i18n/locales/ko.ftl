@@ -2215,3 +2215,9 @@ drive-save-as-about = 새 PDF는 Google 드라이브에 저장되며, 이 탭은
 drive-save-as-name = 파일 이름
 drive-disconnect = Google 드라이브 연결 해제
 drive-disconnected = Google 드라이브 연결이 해제됨
+
+## What's new
+whats-new = 새로운 기능
+whats-new-in = 버전 { $version }의 새로운 기능
+now-using = 이제 버전 { $version }을(를) 사용 중입니다
+see-whats-new = 새로운 기능 보기

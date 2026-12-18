@@ -2206,3 +2206,9 @@ drive-save-as-about = PDF baru masuk ke Google Drive, dan tab ini bekerja dengan
 drive-save-as-name = Nama berkas
 drive-disconnect = Putuskan Google Drive
 drive-disconnected = Google Drive diputuskan
+
+## What's new
+whats-new = Yang baru
+whats-new-in = Yang baru di versi { $version }
+now-using = Anda sekarang menggunakan versi { $version }
+see-whats-new = Lihat yang baru

@@ -2215,3 +2215,9 @@ drive-save-as-about = 新的 PDF 會儲存到 Google 雲端硬碟，此分頁之
 drive-save-as-name = 檔案名稱
 drive-disconnect = 中斷 Google 雲端硬碟連線
 drive-disconnected = 已中斷 Google 雲端硬碟連線
+
+## What's new
+whats-new = 新功能
+whats-new-in = 版本 { $version } 的新功能
+now-using = 你現在使用的是版本 { $version }
+see-whats-new = 查看新功能

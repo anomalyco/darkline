@@ -355,7 +355,10 @@ impl State {
         match ls_set(&keys().state, &json) {
             Ok(()) => {
                 STATE_FALLBACK.store(false, Ordering::Release);
-                request_persist();
+                // A passive visit must not ask the browser for persistent storage permission.
+                if key != crate::whats_new::LAST_SEEN {
+                    request_persist();
+                }
             }
             Err(e) => {
                 STATE_FALLBACK.store(true, Ordering::Release);

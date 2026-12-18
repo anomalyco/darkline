@@ -728,4 +728,8 @@
     <string name="tab_of">Pestaña %1$d de %2$d</string>
     <string name="tab_playing">Reproduciendo</string>
     <string name="tab_muted">Silenciada</string>
+    <string name="whats_new">Novedades</string>
+    <string name="whats_new_in">Novedades en la versión %1$s</string>
+    <string name="now_using">Ahora estás usando la versión %1$s</string>
+    <string name="see_whats_new">Ver novedades</string>
 </resources>

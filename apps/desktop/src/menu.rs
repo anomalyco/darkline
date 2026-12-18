@@ -45,7 +45,7 @@ const TOP: [&[(&str, Option<&rune::Icon>)]; 3] = [
     // on a Google Drive file's tab Save (Drive), Save as (Drive)… and Download… (`icon_now`).
     &[("save", Some(&ic::DOWNLOAD)), ("save-as-drive", Some(&ic::CLOUD_UPLOAD)), ("save-as", None)],
     // The kit's keyboard: the theme's KEYBOARD is an arrow up, which reads as Shift.
-    &[("all-commands", Some(&ic::MAGNIFYING_GLASS_MENU)), ("settings", Some(&ic::SETTINGS_GEAR)), ("keyboard-shortcuts", Some(&glyphs::KEYBOARD)), ("check-for-updates", None), ("about", Some(&ic::INFO))],
+    &[("all-commands", Some(&ic::MAGNIFYING_GLASS_MENU)), ("settings", Some(&ic::SETTINGS_GEAR)), ("keyboard-shortcuts", Some(&glyphs::KEYBOARD)), ("whats-new", Some(&ic::OUTLINE_LIST_CHANGELOG)), ("check-for-updates", None), ("about", Some(&ic::INFO))],
 ];
 const QUIT: [&str; 2] = ["quit", "exit"];
 

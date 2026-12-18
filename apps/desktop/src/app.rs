@@ -276,6 +276,7 @@ pub struct App {
     #[cfg(feature = "fs")]
     pub offers: crate::offers::Offers,
     pub about: crate::about::About,
+    pub whats_new: crate::releases::WhatsNew,
     /// The updater's toast and Restart to update (src/updater).
     pub updates: crate::updater::view::Updates,
     #[cfg(feature = "scanner")]
@@ -443,6 +444,7 @@ pub fn init_with(headless: bool) -> App {
         #[cfg(feature = "fs")]
         default_app: Default::default(),
         about: Default::default(),
+        whats_new: Default::default(),
         #[cfg(feature = "scanner")]
         scan: Default::default(),
         recovery: Default::default(),
@@ -683,6 +685,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if !s.released && (crate::launch::page_shown() || process_ms() > 1500.0) {
         crate::launch::release();
         s.released = true;
+        if !s.headless {
+            // A menu command can already have opened the dialog while the first page loaded.
+            s.whats_new.notice = crate::whats_new::launch().notice && !s.whats_new.open;
+            changed |= s.whats_new.notice;
+        }
         crate::default_app::settle(s);
         // After the first page is up: whatever agents connection the person switched on.
         crate::agents::start();

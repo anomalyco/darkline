@@ -44,7 +44,7 @@ pub mod js;
 pub mod keymap;
 pub mod launch;
 pub mod layers;
-pub use reader_view_core::layout;
+pub use reader_view_core::{layout, releases};
 pub mod logs;
 // Media: the documents' videos and sounds, their controls, and each platform's player.
 pub mod media;
@@ -114,6 +114,7 @@ pub mod theme_color;
 pub mod tiles;
 pub mod tools;
 pub mod viewer;
+pub mod whats_new;
 // The browser's files beside app_bg.wasm (i18n locales, standard fonts and cmaps): installed
 // before the first words are drawn.
 #[cfg(target_arch = "wasm32")]
@@ -221,7 +222,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     layer.extend(default_app::toast(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(edit::text_edit::toast(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(agents::view::offer(s, k, cx.layout_with("root", |r| r[2])));
-    layer.extend(updater::view::toast(s, k, cx.layout_with("root", |r| r[2])));
+    let width = cx.layout_with("root", |r| r[2]);
+    layer.extend(updater::view::toast(s, k, width).or_else(|| whats_new::toast(s, k, width)));
     layer.extend(store::toast(s, k, cx.layout_with("root", |r| r[2])));
     #[cfg(target_arch = "wasm32")]
     layer.extend(drive::toast(s, k, cx.layout_with("root", |r| r[2])));
@@ -248,6 +250,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // A document link's question: a file outside the folder, or the file to choose.
     chrome::gotor_dialog(s, k, &mut layer);
     about::dialog(s, k, &mut layer);
+    whats_new::dialog(s, k, &mut layer);
     recovery::dialog(s, k, &mut layer);
     recovery::failed_dialog(s, k, &mut layer);
     recovery::changed_dialog(s, k, &mut layer);

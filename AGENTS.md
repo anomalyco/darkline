@@ -63,3 +63,10 @@ README; then `rg -i <old name>` should find nothing else.
 **Don't name Adobe's PDF editor** in code, comments, tests, docs, scripts, commit messages or branch
 names: say what the behaviour is, or name another app (Preview, Evince, Word) where a precedent matters.
 `scripts/guardrails.sh` checks the tree (`vendor/` and binary files aside).
+
+## Release notes
+
+Keep the desktop and CLI versions equal. For each version write `docs/releases/<version>.md`:
+one `# title`, then up to four `##` sections of one to four `- ` bullets each. Use plain language
+for people using the app, no commit dumps or emoji. `scripts/guardrails.sh` caps headings at 60
+characters and bullets at 140. GitHub Releases and the in-app What’s new screen share this file.

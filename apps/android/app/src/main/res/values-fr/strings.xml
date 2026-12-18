@@ -728,4 +728,8 @@
     <string name="tab_of">Onglet %1$d sur %2$d</string>
     <string name="tab_playing">Lecture en cours</string>
     <string name="tab_muted">Son coupé</string>
+    <string name="whats_new">Nouveautés</string>
+    <string name="whats_new_in">Nouveautés de la version %1$s</string>
+    <string name="now_using">Vous utilisez maintenant la version %1$s</string>
+    <string name="see_whats_new">Voir les nouveautés</string>
 </resources>

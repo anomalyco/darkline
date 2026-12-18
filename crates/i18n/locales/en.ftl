@@ -3947,3 +3947,14 @@ drive-save-as-name = File name
 drive-disconnect = Disconnect Google Drive
 # Toast after drive-disconnect.
 drive-disconnected = Disconnected from Google Drive
+
+## What's new: what changed in the version the person is running, after an update.
+
+# All apps, the what's-new view or menu item's title.
+whats-new = What’s new
+# All apps, the heading over the changes in a version; $version is the version ("0.2.0").
+whats-new-in = What’s new in v{ $version }
+# All apps, the notice after updating to a new version; $version is the version now running.
+now-using = You’re now using v{ $version }
+# All apps, the button or menu item that opens what's new.
+see-whats-new = See what’s new

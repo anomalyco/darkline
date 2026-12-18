@@ -684,4 +684,8 @@
     <string name="tab_of">タブ %1$d/%2$d</string>
     <string name="tab_playing">再生中</string>
     <string name="tab_muted">ミュート中</string>
+    <string name="whats_new">新機能</string>
+    <string name="whats_new_in">バージョン%1$sの新機能</string>
+    <string name="now_using">現在バージョン%1$sを使用しています</string>
+    <string name="see_whats_new">新機能を見る</string>
 </resources>

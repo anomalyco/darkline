@@ -706,4 +706,8 @@
     <string name="tab_of">टैब %1$d / %2$d</string>
     <string name="tab_playing">चल रहा है</string>
     <string name="tab_muted">म्यूट</string>
+    <string name="whats_new">नया क्या है</string>
+    <string name="whats_new_in">संस्करण %1$s में नया क्या है</string>
+    <string name="now_using">अब आप संस्करण %1$s का उपयोग कर रहे हैं</string>
+    <string name="see_whats_new">नया क्या है देखें</string>
 </resources>

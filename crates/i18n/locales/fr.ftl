@@ -2358,3 +2358,9 @@ drive-save-as-about = Le nouveau PDF va dans votre Google Drive, et cet onglet t
 drive-save-as-name = Nom du fichier
 drive-disconnect = Déconnecter Google Drive
 drive-disconnected = Google Drive déconnecté
+
+## What's new
+whats-new = Nouveautés
+whats-new-in = Nouveautés de la version { $version }
+now-using = Vous utilisez maintenant la version { $version }
+see-whats-new = Voir les nouveautés

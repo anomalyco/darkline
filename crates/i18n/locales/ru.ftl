@@ -2399,3 +2399,9 @@ drive-save-as-about = Новый PDF появится на вашем Google Д�
 drive-save-as-name = Имя файла
 drive-disconnect = Отключить Google Диск
 drive-disconnected = Google Диск отключён
+
+## What's new
+whats-new = Что нового
+whats-new-in = Что нового в версии { $version }
+now-using = Теперь вы используете версию { $version }
+see-whats-new = Посмотреть, что нового

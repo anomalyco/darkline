@@ -2296,3 +2296,9 @@ drive-save-as-about = नई PDF आपकी Google Drive में जात�
 drive-save-as-name = फ़ाइल का नाम
 drive-disconnect = Google Drive डिस्कनेक्ट करें
 drive-disconnected = Google Drive डिस्कनेक्ट हो गई
+
+## What's new
+whats-new = नया क्या है
+whats-new-in = संस्करण { $version } में नया क्या है
+now-using = अब आप संस्करण { $version } का उपयोग कर रहे हैं
+see-whats-new = नया क्या है देखें

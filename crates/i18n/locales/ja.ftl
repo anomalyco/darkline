@@ -2215,3 +2215,9 @@ drive-save-as-about = 新しいPDFはGoogle ドライブに保存され、この
 drive-save-as-name = ファイル名
 drive-disconnect = Google ドライブの接続を解除
 drive-disconnected = Google ドライブの接続を解除しました
+
+## What's new
+whats-new = 新機能
+whats-new-in = バージョン{ $version }の新機能
+now-using = 現在バージョン{ $version }を使用しています
+see-whats-new = 新機能を見る

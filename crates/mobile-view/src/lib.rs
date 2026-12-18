@@ -112,6 +112,7 @@ pub struct MobileView {
     pub insets: [f32; 4],
     pub brand: String,
     pub progress: Option<String>,
+    pub whats_new: reader_view_core::releases::WhatsNew,
     sheet_offset: f32,
     grid: usize,
     thumbs: Vec<(usize, rune::Pixels)>,
@@ -158,6 +159,7 @@ impl MobileView {
             insets: [0.; 4],
             brand: String::new(),
             progress: None,
+            whats_new: Default::default(),
             sheet_offset: 0.,
             grid: 0,
             thumbs: vec![],
@@ -436,7 +438,9 @@ impl MobileView {
         self.zoom_at(if self.zoom() > self.fit * 1.1 { self.fit / self.zoom() } else { 2.5 }, at);
     }
     pub fn back(&mut self) {
-        if self.sheet.is_some() {
+        if self.whats_new.open {
+            self.dismiss_whats_new();
+        } else if self.sheet.is_some() {
             self.show(None);
         } else if self.reading {
             self.reading = false;

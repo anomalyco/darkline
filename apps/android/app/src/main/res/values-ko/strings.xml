@@ -684,4 +684,8 @@
     <string name="tab_of">탭 %1$d/%2$d</string>
     <string name="tab_playing">재생 중</string>
     <string name="tab_muted">음소거됨</string>
+    <string name="whats_new">새로운 기능</string>
+    <string name="whats_new_in">버전 %1$s의 새로운 기능</string>
+    <string name="now_using">이제 버전 %1$s을(를) 사용 중입니다</string>
+    <string name="see_whats_new">새로운 기능 보기</string>
 </resources>

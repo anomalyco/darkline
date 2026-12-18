@@ -706,4 +706,8 @@
     <string name="tab_of">Tab %1$d von %2$d</string>
     <string name="tab_playing">Wird abgespielt</string>
     <string name="tab_muted">Stumm</string>
+    <string name="whats_new">Was ist neu</string>
+    <string name="whats_new_in">Was ist neu in Version %1$s</string>
+    <string name="now_using">Jetzt wird Version %1$s verwendet</string>
+    <string name="see_whats_new">Neuigkeiten ansehen</string>
 </resources>
