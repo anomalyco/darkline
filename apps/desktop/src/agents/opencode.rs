@@ -466,10 +466,12 @@ fn version(server: &Server) -> Result<String, String> {
     Ok(v["version"].as_str().unwrap_or("").to_string())
 }
 
-/// At least [`SINCE`]; a version that doesn't read as one (a local build) is taken as new.
+/// At least [`SINCE`]; a version that doesn't read as a release (a local/dev build, including
+/// `0.0.0` and `0.0.0-*`) is taken as new.
 pub fn new_enough(v: &str) -> bool {
-    let mut n = v.trim_start_matches('v').split(['.', '-', '+']).map(|p| p.parse::<u32>());
+    let mut n = v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).map(|p| p.parse::<u32>());
     match (n.next(), n.next(), n.next()) {
+        (Some(Ok(0)), Some(Ok(0)), Some(Ok(0))) => true,
         (Some(Ok(a)), Some(Ok(b)), Some(Ok(c))) => (a, b, c) >= SINCE,
         _ => true,
     }
@@ -520,4 +522,34 @@ fn parse(text: &str) -> Option<Service> {
     };
     let password = v["password"].as_str().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
     Some(Service { url, password, pid: v["pid"].as_u64().map(|p| p as u32) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::new_enough;
+
+    #[test]
+    fn accepts_dev_local_and_supported_versions_and_rejects_older_releases() {
+        for ok in [
+            "0.0.0-dev-1493",
+            "0.0.0",
+            "v0.0.0-dev-1",
+            "0.0.0-local",
+            "0.0.0+abc123",
+            "dev",
+            "local",
+            "",
+            "2.3.1",
+            "v2.3.1",
+            "2.3.1-beta.1",
+            "2.5.1",
+            "v2.5.1",
+            "3.0.0",
+        ] {
+            assert!(new_enough(ok), "expected {ok:?} to be accepted");
+        }
+        for old in ["0.0.1", "0.9.0", "1.2.3", "2.3.0", "v2.3.0", "2.3.0-rc.1"] {
+            assert!(!new_enough(old), "expected {old:?} to be rejected");
+        }
+    }
 }
