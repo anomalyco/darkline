@@ -12,8 +12,8 @@ use rune_kit::Kit;
 use std::sync::OnceLock;
 
 /// The ground around the pages follows the window appearance.
-fn canvas(k: &Kit, dark: bool) -> Color {
-    if dark { k.c.bg_base } else { k.c.layer_02 }
+fn canvas(k: &Kit, dark: bool, theme: PageTheme) -> Color {
+    if dark && theme == PageTheme::Original { k.c.bg_base } else { k.c.layer_02 }
 }
 
 /// Search highlights on paper: hits in amber, the current hit in ember.
@@ -37,7 +37,7 @@ fn ink() -> &'static Ink {
 fn view_theme(k: &Kit, dark: bool, page_theme: PageTheme) -> PdfViewTheme {
     let i = ink();
     PdfViewTheme {
-        canvas_bg: canvas(k, dark),
+        canvas_bg: canvas(k, dark, page_theme),
         empty_bg: k.c.bg_base,
         paper_bg: Color::WHITE,
         page_border: None,
@@ -802,7 +802,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         .w_full()
         .min_h(0.0)
         .clip_soft(0.0)
-        .fill(if shown.is_some_and(|(t, _)| t.doc.is_some()) { canvas(k, dark) } else { k.c.bg_base });
+        .fill(shown.filter(|(t, _)| t.doc.is_some()).map_or(k.c.bg_base, |(_, v)| canvas(k, dark, v.page_theme)));
     // The only pane sizes the views; a split's panes have theirs from the canvas (split.rs).
     if side.is_none() {
         body = body.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut rune::Tx| {

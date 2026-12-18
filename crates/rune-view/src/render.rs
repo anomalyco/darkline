@@ -88,7 +88,7 @@ pub fn page_el(
     let grid = l.arrange.grid();
     let night = v.page_theme == PageTheme::Night;
     let paper = if night { solid_color(Some(v.page_theme.paper())) } else { ctx.theme.paper_bg };
-    let mut e = decorate_root(el().key(format!("page-{i}")).absolute(r.x0, r.y0 - v.origin_y).size(r.width(), r.height()).fill(paper));
+    let mut e = decorate_root(el().key(format!("page-{i}")).absolute(r.x0, r.y0 - v.origin_y).size(r.width(), r.height()).fill(paper).motion(Spring::NONE));
     // Moving to a new layout: from where it was drawn, on the render thread.
     if let Some(f) = v.flip(i) {
         e = e.origin(0.0, 0.0).live_offset(f.offset.smooth(f.spring)).live_scale(f.scale.smooth(f.spring)).live_opacity(f.opacity.smooth(f.spring));

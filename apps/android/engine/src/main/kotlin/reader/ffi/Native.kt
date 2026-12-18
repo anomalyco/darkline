@@ -684,7 +684,7 @@ object Native {
     /** The last preview's carets, ReaderParagraphCaret at each UTF-16 boundary. */
     external fun paragraphCarets(paragraph: Long): ByteBuffer
     /** The last preview drawn into pixels (direct, RGBA premultiplied), its top-left at page point x, y. */
-    external fun paragraphDraw(paragraph: Long, scale: Float, x: Float, y: Float, width: Int, height: Int, pixels: ByteBuffer, stride: Int): Int
+    external fun paragraphDraw(paragraph: Long, scale: Float, x: Float, y: Float, width: Int, height: Int, pixels: ByteBuffer, stride: Int, flags: Int): Int
     /** Two floats: the share of its size that fits text, and that size (0: none fits). */
     external fun paragraphFit(paragraph: Long, text: String): ByteArray?
     external fun paragraphFree(paragraph: Long)

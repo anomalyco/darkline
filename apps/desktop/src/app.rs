@@ -896,7 +896,7 @@ impl App {
         let theme = PageTheme::from_dark(dark);
         tab.page_theme_override = (theme != default).then_some(theme);
         if tab.apply_page_theme(default) {
-            tiles::sync(self);
+            tiles::jumped(self);
         }
     }
 

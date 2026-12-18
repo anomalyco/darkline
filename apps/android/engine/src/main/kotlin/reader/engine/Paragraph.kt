@@ -47,8 +47,8 @@ class Paragraph internal constructor(private var handle: Long) : Closeable {
     }
 
     /** The last preview drawn at [scale] pixels a point, its top-left at page point [x], [y], into [pixels] (direct, RGBA premultiplied: a Bitmap's ARGB_8888): the lines set anew on paper, the text below pushed in its place, transparent elsewhere. */
-    fun draw(scale: Float, x: Float, y: Float, width: Int, height: Int, pixels: ByteBuffer) =
-        Native.paragraphDraw(handle, scale, x, y, width, height, pixels, width * 4) == 0
+    fun draw(scale: Float, x: Float, y: Float, width: Int, height: Int, pixels: ByteBuffer, darkPages: Boolean) =
+        Native.paragraphDraw(handle, scale, x, y, width, height, pixels, width * 4, if (darkPages) Document.RENDER_DARK_PAGES else 0) == 0
 
     /** The share of its size the paragraph needs to fit [text] in the room below it, and that size (points); null when even a tenth smaller won't do. */
     fun fit(text: String): Pair<Float, Float>? {

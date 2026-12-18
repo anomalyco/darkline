@@ -81,7 +81,7 @@ impl Paint {
     pub(super) fn page(&self, doc: &Document, layout: &Layout, i: usize, theme: PageTheme) -> El {
         let r = layout.page_rect(i);
         let paper = solid_color(Some(theme.paper()));
-        let mut e = el().key(format!("page-{i}")).size(r.width(), r.height()).fill(paper).clip_soft(0.);
+        let mut e = el().key(format!("page-{i}")).size(r.width(), r.height()).fill(paper).motion(rune::Spring::NONE).clip_soft(0.);
         let id = doc.id();
         let layers = doc.layer_generation();
         let rs = layout.zoom * layout.scale;

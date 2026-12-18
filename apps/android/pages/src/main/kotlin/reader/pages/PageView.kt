@@ -765,6 +765,7 @@ class PageView(context: Context) : View(context) {
         selectionPaint.blendMode = blend
         // The page under an editor is a separate render, outside the tile cache.
         committed.clear()
+        para?.let(::redrawParagraph)
         boxKept.clear()
         patch = null
         editing?.let {
@@ -3280,7 +3281,7 @@ class PageView(context: Context) : View(context) {
         }
         val buf = o.buffer ?: return
         buf.clear()
-        if (!o.paragraph.draw(k, area[0], area[1], w, h, buf)) return
+        if (!o.paragraph.draw(k, area[0], area[1], w, h, buf, probe.darkPages)) return
         buf.rewind()
         bmp.copyPixelsFromBuffer(buf)
         o.area = area

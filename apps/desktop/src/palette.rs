@@ -146,7 +146,11 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
         .on_input_change(|s: &mut App, _tx: &mut Tx| s.palette.at = 0);
     let rows = list.iter().enumerate().map(|(i, &e)| {
         let keys = crate::keymap::label(e.id());
-        let glyph = e.tool.map_or_else(|| el().size(16.0, 16.0), |(_, g)| icon(g, 16.0).color(c.icon_base));
+        let glyph = if e.id() == "dark-pages" {
+            icon(if s.dark_pages() { &ic::CHECK } else { &ic::APPEARANCE }, 16.0).color(c.icon_base)
+        } else {
+            e.tool.map_or_else(|| el().size(16.0, 16.0), |(_, g)| icon(g, 16.0).color(c.icon_base))
+        };
         let r = row()
             .key(format!("cmd-{}", e.id()))
             .role("option")

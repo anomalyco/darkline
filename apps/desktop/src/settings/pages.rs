@@ -114,7 +114,8 @@ fn general(s: &App, k: &Kit) -> El {
 fn appearance(_: &App, k: &Kit) -> El {
     let dark = crate::tab::default_page_theme() == reader_core::PageTheme::Night;
     let switch = Switch::new(dark)
-        .label(t::mobile_dark_pages())
+        .flat()
+        .label(t::dark_pages_default())
         .hide_label()
         .on_toggle(move |s: &mut App| {
             crate::config::set("dark-pages", (!dark).then_some(true));
@@ -122,7 +123,7 @@ fn appearance(_: &App, k: &Kit) -> El {
         })
         .build(crate::chrome::switch_kit(k.dark))
         .key("dark-pages-switch");
-    let pages = setting(k, "dark-pages", t::mobile_dark_pages(), Some(t::mobile_dark_pages_about()), Some(switch));
+    let pages = setting(k, "dark-pages", t::dark_pages_default(), Some(t::mobile_dark_pages_about()), Some(switch));
     section(k, "appearance", None, vec![crate::theme_color::setting(k), pages])
 }
 

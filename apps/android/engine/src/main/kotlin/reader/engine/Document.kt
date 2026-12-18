@@ -516,7 +516,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         private const val RENDER_RGBX = 2 // READER_RENDER_RGBX
         private const val RENDER_NO_ANNOTATIONS = 1 // READER_RENDER_NO_ANNOTATIONS
         private const val RENDER_NO_NOTES = 8 // READER_RENDER_NO_NOTES
-        private const val RENDER_DARK_PAGES = 16 // READER_RENDER_DARK_PAGES
+        internal const val RENDER_DARK_PAGES = 16 // READER_RENDER_DARK_PAGES
         private const val PAGE_ANNOT = 44 // sizeof(ReaderPageAnnot)
         private const val NOTE_MARKER = 20 // sizeof(ReaderNoteMarker)
         // reader_document_annot_text's READER_ANNOT_ fields.

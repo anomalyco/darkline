@@ -314,12 +314,13 @@ pub unsafe extern "C" fn reader_paragraph_carets(paragraph: *const ReaderParagra
 
 /// Draw the last preview by the rasteriser the page's tiles use, at `scale` pixels per point, into
 /// `pixels` (`width` x `height`, RGBA premultiplied, rows `stride` bytes apart, `capacity` bytes in all,
-/// as reader_render's) whose top-left is page point `x, y`: the lines set anew over paper (white),
+/// as reader_render's) whose top-left is page point `x, y`: the lines set anew over paper (white unless `flags` includes READER_RENDER_DARK_PAGES),
 /// each word in its colour, the text below pushed down in its place; transparent elsewhere (the
 /// lines it keeps are the page's own).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn reader_paragraph_draw(paragraph: *const ReaderParagraph, scale: f32, x: f32, y: f32, width: u32, height: u32, pixels: *mut u8, stride: usize, capacity: usize) -> ReaderStatus {
+pub unsafe extern "C" fn reader_paragraph_draw(paragraph: *const ReaderParagraph, scale: f32, x: f32, y: f32, width: u32, height: u32, pixels: *mut u8, stride: usize, capacity: usize, flags: u32) -> ReaderStatus {
     call(|| unsafe {
+        let theme = reader_core::PageTheme::from_dark(flags & crate::READER_RENDER_DARK_PAGES != 0);
         let p = paragraph.as_ref().ok_or_else(|| bad("no paragraph"))?;
         let v = p.preview.as_ref().ok_or_else(|| bad("nothing previewed yet"))?;
         finite(&[scale, x, y])?;
@@ -330,13 +331,13 @@ pub unsafe extern "C" fn reader_paragraph_draw(paragraph: *const ReaderParagraph
         let to_px = kurbo::Affine::scale(scale as f64) * kurbo::Affine::translate((-x as f64, -y as f64));
         let rgba = |c: [f32; 3]| {
             let c = c.map(|v| (v * 255.0).round() as u8);
-            [c[0], c[1], c[2], 255]
+            theme.ink([c[0], c[1], c[2], 255], true)
         };
-        let paper = (v.rect[2] > v.rect[0]).then(|| (to_px * kurbo::Shape::to_path(&kurbo::Rect::new(v.rect[0] - 1.0, v.rect[1] - 1.0, v.rect[2] + 1.0, v.rect[3] + 1.0), 0.1), [255; 4]));
+        let paper = (v.rect[2] > v.rect[0]).then(|| (to_px * kurbo::Shape::to_path(&kurbo::Rect::new(v.rect[0] - 1.0, v.rect[1] - 1.0, v.rect[2] + 1.0, v.rect[3] + 1.0), 0.1), theme.paper()));
         let glyphs = v.glyphs.iter().enumerate().map(|(i, g)| (to_px * g.clone(), rgba(v.colors.get(i).copied().unwrap_or(v.color))));
         let each: Vec<(kurbo::BezPath, [u8; 4])> = paper.into_iter().chain(glyphs).collect();
         // A line is drawn on paper throughout (what it said before hidden), as the desktop draws it.
-        let ground = if p.editing.is_line() { [255; 4] } else { [0; 4] };
+        let ground = if p.editing.is_line() { theme.paper() } else { [0; 4] };
         let drawn = reader_core::fill_paths_each(&each, ground, width as u16, height as u16);
         let row = width as usize * 4;
         for (k, line) in drawn.chunks_exact(row).enumerate() {

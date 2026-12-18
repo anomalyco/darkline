@@ -455,7 +455,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
     // The caret and selection, from the glyphs' places; while composing, the caret in the
     // composition, which is underlined (the clause being converted thicker), as a native field
     // draws it.
-    let paper = crate::chrome::kit(false);
+    let paper = crate::chrome::kit(s.dark_pages());
     let ci = |byte: usize| text[..byte.min(text.len())].chars().count();
     let (a, b) = match (pre, t.preedit()) {
         (Some((pa, pb)), Some((_, cursor))) => {

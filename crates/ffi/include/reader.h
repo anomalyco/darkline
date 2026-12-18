@@ -3932,7 +3932,7 @@ const struct ReaderParagraphCaret *reader_paragraph_carets(const struct ReaderPa
 /**
  * Draw the last preview by the rasteriser the page's tiles use, at `scale` pixels per point, into
  * `pixels` (`width` x `height`, RGBA premultiplied, rows `stride` bytes apart, `capacity` bytes in all,
- * as reader_render's) whose top-left is page point `x, y`: the lines set anew over paper (white),
+ * as reader_render's) whose top-left is page point `x, y`: the lines set anew over paper (white unless `flags` includes READER_RENDER_DARK_PAGES),
  * each word in its colour, the text below pushed down in its place; transparent elsewhere (the
  * lines it keeps are the page's own).
  */
@@ -3944,7 +3944,8 @@ enum ReaderStatus reader_paragraph_draw(const struct ReaderParagraph *paragraph,
                                         uint32_t height,
                                         uint8_t *pixels,
                                         size_t stride,
-                                        size_t capacity);
+                                        size_t capacity,
+                                        uint32_t flags);
 
 /**
  * How much of its size the paragraph needs to be set at to fit `text` (UTF-8) in the room it can

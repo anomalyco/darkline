@@ -164,7 +164,7 @@ struct Offer {
 
 /// What the open text was drawn for: the text, the pixels per point (as bits), and what the
 /// document's font index knew ([`engine::fonts_generation`]: a sibling found since is drawn in).
-type DrawnFor = (String, u32, u64);
+type DrawnFor = (String, u32, u64, reader_core::PageTheme);
 
 /// The open text as typed: the preview, and its glyphs as pixels (by the renderer's own
 /// rasteriser, as the page's tiles are drawn) over paper at `origin` (view points on the page, at
@@ -183,8 +183,9 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
     // Hinted and drawn for the pixels it's shown on, as the page's tiles are.
     let ds = s.scale;
     let px = (z * ds) as f64;
-    let ed = s.tab().and_then(|tab| tab.edit.editor.as_ref())?;
-    let key = (s.edit.te.text.text.clone(), px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32, engine::fonts_generation(&ed.doc));
+    let tab = s.tab()?;
+    let ed = tab.edit.editor.as_ref()?;
+    let key = (s.edit.te.text.text.clone(), px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32, engine::fonts_generation(&ed.doc), tab.view.page_theme);
     let mut cache = s.edit.te.drawn.borrow_mut();
     if let Some((was, d)) = cache.as_ref()
         && *was == key
@@ -203,9 +204,9 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
         *editing = e.ok().map(|e| ((key.1, key.2), e));
     }
     let t1 = rune::time::now();
-    let Some(Ok(p)) = editing.as_mut().map(|(_, e)| e.preview(&key.0, engine::Search::Indexed)) else { return cache.as_ref().map(|c| c.1.clone()) };
+    let Some(Ok(p)) = editing.as_mut().map(|(_, e)| e.preview(&key.0, engine::Search::Indexed)) else { return cache.as_ref().filter(|c| c.0.3 == key.3).map(|c| c.1.clone()) };
     let t2 = rune::time::now();
-    let d = Rc::new(paint(o, p, z, ds));
+    let d = Rc::new(paint(o, p, z, ds, key.3));
     if s.trace {
         let (p, [w, h]) = (&d.preview, d.size.map(|v| (v * ds) as u32));
         eprintln!("trace: text: preview of {} glyphs drawn in {:.1} ms (worked out {:.1} ms, set {:.1} ms, drawn {:.1} ms, {}x{} px)", p.glyphs.len(), t0.elapsed().as_secs_f32() * 1000.0, (t1 - t0).as_secs_f32() * 1000.0, (t2 - t1).as_secs_f32() * 1000.0, t2.elapsed().as_secs_f32() * 1000.0, w, h);
@@ -215,7 +216,7 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
 }
 
 /// Preview `p` of what's open drawn at zoom `z` on a screen of `ds` pixels per point.
-fn paint(o: &Open, p: Preview, z: f32, ds: f32) -> Drawn {
+fn paint(o: &Open, p: Preview, z: f32, ds: f32, theme: reader_core::PageTheme) -> Drawn {
     // The area it takes now and took before (and the caret after it), on whole pixels (a
     // paragraph with nothing set anew: its own).
     let (end, was) = (p.carets.last().copied().unwrap_or(p.rect[2]), o.rect());
@@ -227,7 +228,7 @@ fn paint(o: &Open, p: Preview, z: f32, ds: f32) -> Drawn {
     let to_px = kurbo::Affine::scale(ds as f64) * kurbo::Affine::translate((-origin[0] as f64, -origin[1] as f64)) * kurbo::Affine::scale(z as f64);
     let rgba = |c: [f32; 3]| {
         let c = c.map(|v| (v * 255.0).round() as u8);
-        [c[0], c[1], c[2], 255]
+        theme.ink([c[0], c[1], c[2], 255], true)
     };
     let pixels = rune::Pixels::new();
     // A paragraph's lines set anew over paper (its others are the page's own), each word in its
@@ -235,11 +236,11 @@ fn paint(o: &Open, p: Preview, z: f32, ds: f32) -> Drawn {
     let data = if o.para().is_some() {
         let paper = (p.rect[2] > p.rect[0]).then(|| to_px * kurbo::Shape::to_path(&kurbo::Rect::new(p.rect[0] - 1.0, p.rect[1] - 1.0, p.rect[2] + 1.0, p.rect[3] + 1.0), 0.1));
         let colors = p.glyphs.iter().enumerate().map(|(i, _)| p.colors.get(i).copied().unwrap_or(p.color));
-        let each: Vec<(kurbo::BezPath, [u8; 4])> = paper.map(|r| (r, [255; 4])).into_iter().chain(p.glyphs.iter().zip(colors).map(|(g, c)| (to_px * g.clone(), rgba(c)))).collect();
+        let each: Vec<(kurbo::BezPath, [u8; 4])> = paper.map(|r| (r, theme.paper())).into_iter().chain(p.glyphs.iter().zip(colors).map(|(g, c)| (to_px * g.clone(), rgba(c)))).collect();
         reader_core::fill_paths_each(&each, [0; 4], w, h)
     } else {
         let glyphs: Vec<kurbo::BezPath> = p.glyphs.iter().map(|g| to_px * g.clone()).collect();
-        reader_core::fill_paths(&glyphs, rgba(p.color), [255; 4], w, h)
+        reader_core::fill_paths(&glyphs, rgba(p.color), theme.paper(), w, h)
     };
     pixels.set(w as u32, h as u32, data);
     Drawn { preview: p, pixels, origin, size: [w as f32 / ds, h as f32 / ds], zoom: z }
@@ -711,7 +712,8 @@ fn grow(s: &mut App, grow: Grow) {
     if let (Grow::Fit(f), Some((key, d))) = (grow, drawn.clone())
         && let Some(p) = o.editing.borrow_mut().as_mut().and_then(|(_, e)| e.preview_fit(&t, f, engine::Search::Indexed).ok())
     {
-        drawn = Some((key, Rc::new(paint(o, p, d.zoom, s.scale))));
+        let theme = key.3;
+        drawn = Some((key, Rc::new(paint(o, p, d.zoom, s.scale, theme))));
     }
     changed(s, Op::EditBlock { page, lines, text: t, grow }, tab, page, drawn);
 }
@@ -784,7 +786,7 @@ fn retell(s: &mut App, m: Manual) {
 pub fn linger(s: &App, i: usize, z: f32, e: El) -> El {
     let Some(l) = s.edit.te.linger.as_ref().filter(|l| l.page == i) else { return e };
     let px = (z * s.scale) as f64;
-    let same = s.tab().is_some_and(|t| t.id == l.tab && t.doc.as_ref().is_some_and(|d| d.id() == l.doc)) && l.key.1 == (px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32);
+    let same = s.tab().is_some_and(|t| t.id == l.tab && t.view.page_theme == l.key.3 && t.doc.as_ref().is_some_and(|d| d.id() == l.doc)) && l.key.1 == (px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32);
     if !same || crate::tiles::page_current(s, i) {
         return e;
     }
@@ -859,7 +861,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         e = e.child(bar(k, Tone::Quiet).key("text-edit-offer").absolute(o.at[0] as f32 * z - 3.0, o.at[1] as f32 * z + 6.0).child(b));
     }
     let Some(o) = open else { return e };
-    let paper = crate::chrome::kit(false);
+    let paper = crate::chrome::kit(s.dark_pages());
     let size = match &o.what {
         What::Line { run, .. } => run.size,
         What::Para(p) => p.size,

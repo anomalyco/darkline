@@ -147,6 +147,7 @@ final class TextEditor: NSObject, UITextFieldDelegate {
 
     func pageColoursChanged() {
         placeLeaving()
+        redraw()
         if let box, let field, entry?.run != nil { recolour(box, field) }
     }
 
@@ -282,7 +283,7 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         guard let e = entry, let p = paragraph, let area = drawn, let image else { return }
         let r = host.rectInScroll(area, page: e.page)
         let k = r.width / max(area.width, 1)
-        image.image = p.draw(scale: k * host.traitCollection.displayScale, area: area).map { UIImage(cgImage: $0) }
+        image.image = p.draw(scale: k * host.traitCollection.displayScale, area: area, darkPages: host.darkPages).map { UIImage(cgImage: $0) }
         place()
     }
 

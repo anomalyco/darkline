@@ -768,7 +768,10 @@ fn table() -> Vec<Command> {
         // Reading mode (Page | Text): the same id, reading-mode, on every platform. Off macOS
         // Ctrl+H, as on Android's hardware keyboards (Ctrl+Alt is AltGr).
         item("View", msg::READING_MODE, per("mod+alt+r", "ctrl+h", "ctrl+h"), |s, _| crate::nav::jump(s, crate::reading::toggle)).when(has_document).doc(),
-        item("View", msg::MOBILE_DARK_PAGES, per("mod+shift+d", "shift+alt+d", "shift+alt+d"), |s, _| s.set_dark_pages(s.active, !s.dark_pages())).id_("dark-pages").when(|s| has_document(s) && !reading(s)).doc(),
+        item("View", msg::USE_DARK_PAGES, per("mod+shift+d", "shift+alt+d", "shift+alt+d"), |s, tx| {
+            tx.instant();
+            s.set_dark_pages(s.active, !s.dark_pages());
+        }).id_("dark-pages").when(|s| has_document(s) && !reading(s)).doc(),
         // ⌘+ and ⌘− are these while reading (`App::zoom_step`).
         plain("View", msg::READING_BIGGER, |s, _| crate::reading::bigger(s)).when(crate::reading::active).layer_(Reading),
         plain("View", msg::READING_SMALLER, |s, _| crate::reading::smaller(s)).when(crate::reading::active).layer_(Reading),

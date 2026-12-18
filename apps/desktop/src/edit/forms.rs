@@ -123,8 +123,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     let wash = Color { a: 0.10, ..k.c.bg_accent };
     let focus = focused(s);
     let buttons = crate::js::active(s);
-    // Fields sit on paper: the light theme's text.
-    let paper = crate::chrome::kit(false);
+    let paper = crate::chrome::kit(s.dark_pages());
     for (fi, f) in tab.edit.fields.iter().enumerate() {
         if !fillable(f) && f.kind != Kind::PushButton {
             continue;
