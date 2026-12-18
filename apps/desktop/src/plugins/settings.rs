@@ -47,6 +47,13 @@ fn plugins(s: &App, k: &Kit) -> El {
             )
             .child(import),
     );
+    top = top.child(
+        text(t::plugins_import_hint())
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full(),
+    );
     if let Some(error) = &s.plugins.error {
         top = top.child(crate::chrome::inline_error("plugins-import-error", error.clone(), k));
     }
@@ -65,6 +72,7 @@ fn permission(capability: Capability) -> &'static str {
         Capability::CanvasShader => t::plugins_shader(),
         Capability::GpuOffscreen => t::plugins_gpu(),
         Capability::StorageLocal => t::plugins_storage(),
+        Capability::TextOutput => t::plugins_output(),
     }
 }
 
@@ -176,6 +184,10 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
         has_body = true;
     }
 
+    if let Some(output) = super::actions::output(s, entry, k, "settings") {
+        body = body.child(output);
+        has_body = true;
+    }
     if let Some(preview) = preview(target, plugin_id, entry, k) {
         body = body.child(preview);
         has_body = true;

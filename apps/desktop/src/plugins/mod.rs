@@ -1,11 +1,13 @@
 //! Only explicit user actions drive tools. The shell owns all input, consent, pixels and edit
 //! gestures. A worker receives no handles (including file paths) and cannot schedule another run.
 
+mod actions;
 mod controls;
 mod import;
 pub(crate) mod settings;
 mod store;
 
+pub(crate) use actions::{Action, Hook, actions, has_panels, invoke, open_panel, panel};
 pub use controls::controls;
 pub use import::import;
 
@@ -44,6 +46,8 @@ impl Target {
 
 pub struct Entry {
     target: Target,
+    ticket: Option<actions::Ticket>,
+    serial: u64,
     reopen: bool,
     pub package: Package,
     pub enabled: bool,
@@ -62,6 +66,8 @@ impl Entry {
         Self {
             package,
             target: Target::fresh(),
+            serial: 0,
+            ticket: None,
             reopen: false,
             enabled: false,
             fault: None,
@@ -81,6 +87,7 @@ impl Entry {
 
     fn reset(&mut self) {
         self.target = Target::fresh();
+        self.ticket = None;
         self.reopen = false;
         self.instance = None;
         self.frame = None;
@@ -118,6 +125,8 @@ impl Entry {
 pub struct State {
     pub entries: Vec<Entry>,
     pub error: Option<String>,
+    active: Option<Action>,
+    save: actions::Save,
     import: import::Import,
     store: store::Store,
     started: bool,
@@ -131,6 +140,8 @@ impl Default for State {
         Self {
             entries: reader_plugins::bundled().into_iter().map(Entry::new).collect(),
             error: None,
+            active: None,
+            save: Default::default(),
             import: Default::default(),
             store: Default::default(),
             started: false,
@@ -228,11 +239,15 @@ fn clean(input: &str, size: usize) -> String {
         .collect()
 }
 
-fn snapshot(s: &App) -> Option<Snapshot> {
+fn snapshot(s: &App, selection_action: bool) -> Option<Snapshot> {
     let tab = s.tab()?;
     let doc = tab.doc.as_ref()?;
     let view = &tab.view;
-    let page = view.current_page(view.viewport);
+    let page = if selection_action {
+        view.selection?.range().0.page
+    } else {
+        view.current_page(view.viewport)
+    };
     let size = view.layout.sizes.get(page)?;
     let selection = s
         .plugins
@@ -260,12 +275,27 @@ pub fn run(s: &mut App, i: usize, action: &str) {
         .package
         .manifest
         .has(Capability::DocumentRead)
-        .then(|| snapshot(s))
+        .then(|| {
+            snapshot(
+                s,
+                entry
+                    .package
+                    .manifest
+                    .contributes
+                    .selection_actions
+                    .iter()
+                    .any(|id| id == action),
+            )
+        })
         .flatten();
     let entry = &mut s.plugins.entries[i];
     if entry.instance.is_some() && entry.document != doc {
         entry.reset();
     }
+    entry.serial = entry.serial.wrapping_add(1);
+    let ticket = actions::Ticket::for_event(s, i);
+    let entry = &mut s.plugins.entries[i];
+    entry.ticket = Some(ticket);
     if let Err(fault) = entry.submit(action, doc, snapshot) {
         entry.quarantine(fault);
     }
@@ -428,6 +458,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    changed |= state.save.poll();
     changed |= state.receive(doc);
     // Revoke all old endpoints together, but stagger cold starts (especially module Workers)
     // across polls. The new snapshot comes from the active tab, never the old job.

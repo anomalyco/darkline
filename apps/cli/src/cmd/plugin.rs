@@ -15,8 +15,14 @@ const MAX_EVENT_BYTES: usize = 256 * 1024;
 
 #[derive(Args, Debug)]
 pub struct PluginArgs {
-    /// A plugin package JSON file, or a bundled plugin: liquid-ink or inspector.
+    /// A plugin package TOML file (`-` reads it from stdin), or a bundled plugin: liquid-ink or inspector.
     pub package: String,
+    /// Read the script from this file instead of the package's `source` (`-` reads it from stdin; needs a plugin.toml package).
+    #[arg(long, value_name = "PATH")]
+    pub source: Option<String>,
+    /// Read the WGSL shader from this file instead of the package's `shader` (`-` reads it from stdin; needs --source).
+    #[arg(long, value_name = "PATH")]
+    pub shader: Option<String>,
     /// The Event as JSON text (`-` reads it from stdin).
     #[arg(long, value_name = "JSON", conflicts_with = "event_file")]
     pub event: Option<String>,
@@ -26,9 +32,20 @@ pub struct PluginArgs {
     /// Explicitly grant a capability the plugin asks for; repeat for each. Without it the plugin is denied.
     #[arg(long = "grant", value_name = "CAPABILITY")]
     pub grants: Vec<String>,
-    /// Write the canvas texture as a PNG here (only when the plugin returns one).
+    /// Write the canvas texture as a PNG, or the text output when there is no texture, here.
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(inline)]
+struct ContributesDoc {
+    commands: Vec<String>,
+    tools: Vec<String>,
+    panels: Vec<String>,
+    signature_styles: Vec<String>,
+    selection_actions: Vec<String>,
+    export_actions: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -48,6 +65,9 @@ pub struct PluginDoc {
     name: String,
     version: String,
     api_version: u32,
+    entry: String,
+    capabilities: Vec<String>,
+    contributes: ContributesDoc,
     grants: Vec<String>,
     #[schemars(with = "Vec<serde_json::Value>")]
     controls: Vec<Control>,
@@ -56,6 +76,8 @@ pub struct PluginDoc {
     edit: Option<Edit>,
     #[schemars(with = "serde_json::Value")]
     storage: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     texture: Option<TextureDoc>,
 }
@@ -85,9 +107,10 @@ fn capability(code: &str) -> Result<Capability, Fail> {
         "canvas.shader" => Capability::CanvasShader,
         "gpu.offscreen" => Capability::GpuOffscreen,
         "storage.local" => Capability::StorageLocal,
+        "output.text" => Capability::TextOutput,
         _ => {
             return Err(Fail::usage(format!(
-                "--grant {code}: give document.read, document.edit, ui.surface, canvas.shader, gpu.offscreen or storage.local"
+                "--grant {code}: give document.read, document.edit, ui.surface, canvas.shader, gpu.offscreen, storage.local or output.text"
             )));
         }
     })
@@ -144,6 +167,43 @@ fn read_file(path: &str, max: usize) -> Result<Vec<u8>, Fail> {
 fn read_stdin(max: usize) -> Result<Vec<u8>, Fail> {
     crate::confine::read("-")?;
     read_bounded(std::io::stdin().lock(), max, "stdin")
+}
+
+fn read_input(path: &str, max: usize) -> Result<Vec<u8>, Fail> {
+    if path == "-" {
+        read_stdin(max)
+    } else {
+        read_file(path, max)
+    }
+}
+
+fn read_text(path: &str, max: usize) -> Result<String, Fail> {
+    let bytes = read_input(path, max)?;
+    let from = if path == "-" { "stdin" } else { path };
+    String::from_utf8(bytes)
+        .map_err(|_| Fail::new("plugin_package", 2, format!("{from}: not UTF-8")).file(from))
+}
+
+fn from_name(path: &str) -> &str {
+    if path == "-" { "stdin" } else { path }
+}
+
+/// Parse one package file (or stdin). A package with --source reads
+/// only the explicitly named script and shader; nothing beside plugin.toml is discovered.
+fn load_package(a: &PluginArgs) -> Result<Package, Fail> {
+    let from = from_name(&a.package);
+    let manifest_bytes = read_input(&a.package, reader_plugins::MAX_PACKAGE_BYTES)?;
+    let Some(source_path) = &a.source else {
+        return Package::parse(&manifest_bytes).map_err(|f| fault(f).file(from));
+    };
+    let manifest = std::str::from_utf8(&manifest_bytes)
+        .map_err(|_| Fail::new("plugin_package", 2, format!("{from}: not UTF-8")).file(from))?;
+    let source = read_text(source_path, reader_plugins::MAX_SOURCE_BYTES)?;
+    let shader = match &a.shader {
+        Some(path) => Some(read_text(path, reader_plugins::MAX_SHADER_BYTES)?),
+        None => None,
+    };
+    Package::new(manifest, &source, shader.as_deref()).map_err(|f| fault(f).file(from))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(bytes: &[u8], from: &str, what: &str) -> Result<T, Fail> {
@@ -215,30 +275,45 @@ fn texture_doc(t: &Texture, path: Option<&str>) -> TextureDoc {
 }
 
 pub fn run(a: &PluginArgs, g: &Global) -> Result<(), Fail> {
-    if a.package == "-" && (a.event.as_deref() == Some("-") || a.event_file.as_deref() == Some("-")) {
+    let stdin_uses = [
+        a.package == "-",
+        a.event.as_deref() == Some("-"),
+        a.event_file.as_deref() == Some("-"),
+        a.source.as_deref() == Some("-"),
+        a.shader.as_deref() == Some("-"),
+    ]
+    .into_iter()
+    .filter(|used| *used)
+    .count();
+    if stdin_uses > 1 {
         return Err(Fail::usage("only one input may read standard input"));
     }
     let builtin = bundled(&a.package);
+    if builtin.is_some() && (a.source.is_some() || a.shader.is_some()) {
+        return Err(Fail::usage("--source and --shader need a plugin.toml package"));
+    }
+    if a.shader.is_some() && a.source.is_none() {
+        return Err(Fail::usage("--shader needs --source"));
+    }
     let input = (builtin.is_none() && a.package != "-").then_some(a.package.as_str());
-    let package = match builtin {
-        Some(p) => p,
-        None if a.package == "-" => {
-            Package::parse(&read_stdin(reader_plugins::MAX_PACKAGE_BYTES)?).map_err(|f| fault(f).file("stdin"))?
-        }
-        None => Package::parse(&read_file(&a.package, reader_plugins::MAX_PACKAGE_BYTES)?)
-            .map_err(|f| fault(f).file(&a.package))?,
-    };
+    let package = match builtin { Some(package) => package, None => load_package(a)? };
     let event = read_event(a)?;
     if let Some(out) = &a.output {
         if out == "-" {
-            return Err(Fail::usage("give a PNG file path: the result is JSON on stdout"));
+            return Err(Fail::usage("give a file path: the result is JSON on stdout"));
         }
-        let inputs: Vec<String> = input
+        let mut inputs: Vec<String> = Vec::new();
+        if let Some(p) = input {
+            inputs.push(p.to_string());
+        }
+        for p in [a.event_file.as_deref(), a.source.as_deref(), a.shader.as_deref()]
             .into_iter()
-            .chain(a.event_file.as_deref())
-            .filter(|p| *p != "-")
-            .map(str::to_string)
-            .collect();
+            .flatten()
+        {
+            if p != "-" {
+                inputs.push(p.to_string());
+            }
+        }
         crate::write::check_not_input(out, &inputs)?;
     }
     let mut grants = Vec::new();
@@ -249,25 +324,42 @@ pub fn run(a: &PluginArgs, g: &Global) -> Result<(), Fail> {
         }
         grants.push(c);
     }
+    let manifest = &package.manifest;
     let info = (
-        package.manifest.id.clone(),
-        package.manifest.name.clone(),
-        package.manifest.version.clone(),
-        package.manifest.api_version,
+        manifest.id.clone(),
+        manifest.name.clone(),
+        manifest.version.clone(),
+        manifest.api_version,
     );
+    let entry = manifest.entry.clone();
+    let capabilities: Vec<String> = manifest.capabilities.iter().map(|c| c.code().to_owned()).collect();
+    let contributes = ContributesDoc {
+        commands: manifest.contributes.commands.clone(),
+        tools: manifest.contributes.tools.clone(),
+        panels: manifest.contributes.panels.clone(),
+        signature_styles: manifest.contributes.signature_styles.clone(),
+        selection_actions: manifest.contributes.selection_actions.clone(),
+        export_actions: manifest.contributes.export_actions.clone(),
+    };
     let mut instance = Instance::start(package, &grants).map_err(fault)?;
     instance.submit(event).map_err(fault)?;
     let frame = wait(&mut instance)?;
     let storage = instance.storage().clone();
-    let path = if let Some(out) = &a.output {
-        let tex = frame.texture.as_ref().ok_or_else(|| {
-            Fail::new("no_texture", 6, "the plugin returned no canvas texture")
-                .hint("write PNG output only for an action that draws with the canvas capability")
-        })?;
-        crate::write::write_file(out, &tex.png)?;
-        Some(out.as_str())
+    let (path, text_path) = if let Some(out) = &a.output {
+        if let Some(tex) = frame.texture.as_ref() {
+            crate::write::write_file(out, &tex.png)?;
+            (Some(out.as_str()), None)
+        } else if let Some(text) = frame.output.as_ref() {
+            crate::write::write_file(out, text.as_bytes())?;
+            (None, Some(out.as_str()))
+        } else {
+            return Err(
+                Fail::new("no_texture", 6, "the plugin returned neither a canvas texture nor text output")
+                    .hint("write output only for an action that draws with the canvas capability or returns output text"),
+            );
+        }
     } else {
-        None
+        (None, None)
     };
     if g.json {
         return print_json(&PluginDoc {
@@ -276,10 +368,14 @@ pub fn run(a: &PluginArgs, g: &Global) -> Result<(), Fail> {
             name: info.1,
             version: info.2,
             api_version: info.3,
+            entry,
+            capabilities,
+            contributes,
             grants: a.grants.clone(),
             controls: frame.controls,
             edit: frame.edit,
             storage,
+            output: frame.output,
             texture: frame.texture.as_ref().map(|t| texture_doc(t, path)),
         });
     }
@@ -294,6 +390,12 @@ pub fn run(a: &PluginArgs, g: &Global) -> Result<(), Fail> {
     }
     for (k, v) in &storage {
         line(format!("storage: {k} = {v}"))?;
+    }
+    if let Some(o) = &frame.output {
+        line(format!("output: {o}"))?;
+        if let Some(p) = text_path {
+            line(format!("text: wrote {p} ({} bytes)", o.len()))?;
+        }
     }
     if let Some(t) = frame.texture.as_ref() {
         match path {

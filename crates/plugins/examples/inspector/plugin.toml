@@ -1,0 +1,13 @@
+api_version = 1
+id = "inspector"
+name = "Inspector"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "ui.surface", "output.text"]
+
+[contributes]
+commands = ["inspect"]
+panels = ["inspector"]
+tools = ["show-page-size"]
+selection_actions = ["quote-selection"]
+export_actions = ["export-summary"]

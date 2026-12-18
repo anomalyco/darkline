@@ -3,10 +3,11 @@
 //! options are kept for the session, per format.
 
 use crate::app::App;
+use crate::plugins::{self, Hook};
 use reader_core::{CancelToken, Document, PageKind};
 use reader_i18n::t;
-use rune::{El, FileDialogOptions, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field, Kit, SegmentedControl, TextInput};
+use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field, Kit, ScrollBar, SegmentedControl, TextInput};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -299,6 +300,37 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     if busy {
         body = body.child(text(t::export_working()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().key("export-working"));
+    } else {
+        let plugin_actions = plugins::actions(s, Hook::Export);
+        if !plugin_actions.is_empty() {
+            let mut buttons = Vec::new();
+            for action in plugin_actions {
+                let key = format!("export-plugin-{}", action.key);
+                let button = Button::new(action.label.clone())
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        close(s);
+                        plugins::invoke(s, &action, tx);
+                    })
+                    .build(k)
+                    .key(key)
+                    .shrink()
+                    .max_w(408.0);
+                buttons.push(button);
+            }
+            let list = row().w_full().gap(8.0).flex_wrap().children(buttons);
+            body = body.child(
+                col()
+                    .key("export-plugins")
+                    .w_full()
+                    .max_h(160.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(list)
+                    .scroll_bar(k),
+            );
+        }
     }
     if let Some(e) = &st.error {
         body = body.child(crate::chrome::inline_error("export-error", e.clone(), k).w_full());

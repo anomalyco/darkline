@@ -795,6 +795,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
         _ => None,
     };
     let fit = tab.view.fit;
+    let plugin_actions = if selected { crate::plugins::actions(s, crate::plugins::Hook::Selection) } else { Vec::new() };
     let mut rows = Rows::new().item_if(link.is_some(), Item::new("split", t::open_in_split_view()).icon(&ic::SPLIT));
     if selected {
         let color = s.edit.mk.color;
@@ -819,6 +820,12 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                 }
             }
         }
+        if !plugin_actions.is_empty() {
+            rows = rows.group();
+            for action in &plugin_actions {
+                rows = rows.item(Item::new(action.key.clone(), action.label.clone()).icon(&ic::EXTENSIONS));
+            }
+        }
     } else {
         if image_hit.is_some() {
             rows = rows
@@ -838,39 +845,45 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
             .item(Item::new("width", t::fit_width()).checked(fit == Fit::Width).shortcut_of("fit-width"))
             .item(Item::new("page", t::fit_page()).checked(fit == Fit::Page).shortcut_of("fit-page"));
     }
-    crate::own_menu::open(s, t::copy(), rows.done(), at, move |s, picked, tx| match picked {
-        "split" => {
-            if let Some((page, top)) = link {
-                crate::split::open_link(s, page, top);
-            }
+    crate::own_menu::open(s, t::copy(), rows.done(), at, move |s, picked, tx| {
+        if let Some(action) = plugin_actions.iter().find(|a| a.key.as_str() == picked) {
+            crate::plugins::invoke(s, action, tx);
+            return;
         }
-        "copy-image" => {
-            if let Some(hit) = &image_hit {
-                crate::reading::images::copy_page_image(s, hit, tx);
+        match picked {
+            "split" => {
+                if let Some((page, top)) = link {
+                    crate::split::open_link(s, page, top);
+                }
             }
-        }
-        "save-image" => {
-            if let Some(hit) = &image_hit {
-                crate::reading::images::save_page_image(s, hit, tx);
+            "copy-image" => {
+                if let Some(hit) = &image_hit {
+                    crate::reading::images::copy_page_image(s, hit, tx);
+                }
             }
-        }
-        "width" => s.fit(Fit::Width),
-        "page" => s.fit(Fit::Page),
-        "edit-text-here" => {
-            if let Some((page, pt)) = edit_at {
-                crate::edit::markup::edit_text_at(s, page, pt);
+            "save-image" => {
+                if let Some(hit) = &image_hit {
+                    crate::reading::images::save_page_image(s, hit, tx);
+                }
             }
-        }
-        "take-snapshot" => crate::snapshot::open(s),
-        c if c.starts_with("colour-") => {
-            if let Ok(i) = c["colour-".len()..].parse::<usize>() {
-                s.edit.mk.color = i;
-                crate::edit::markup::command(s, crate::edit::markup::Tool::Highlight);
+            "take-snapshot" => crate::snapshot::open(s),
+            "width" => s.fit(Fit::Width),
+            "page" => s.fit(Fit::Page),
+            "edit-text-here" => {
+                if let Some((page, pt)) = edit_at {
+                    crate::edit::markup::edit_text_at(s, page, pt);
+                }
             }
-        }
-        id => {
-            if let Some(c) = crate::commands::by_id(id) {
-                c.run(s, tx);
+            c if c.starts_with("colour-") => {
+                if let Ok(i) = c["colour-".len()..].parse::<usize>() {
+                    s.edit.mk.color = i;
+                    crate::edit::markup::command(s, crate::edit::markup::Tool::Highlight);
+                }
+            }
+            id => {
+                if let Some(c) = crate::commands::by_id(id) {
+                    c.run(s, tx);
+                }
             }
         }
     });
@@ -1310,6 +1323,10 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
     // Reading mode: Contents.
     if tab.reading.on {
         return crate::reading::view::contents(s, k, dark);
+    }
+    // An enabled plugin's panel.
+    if s.edit.panel == crate::edit::Panel::Plugins && crate::plugins::has_panels(s) {
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::plugins::panel(s, k))));
     }
     // Comparing: the Changes list.
     if s.edit.panel == crate::edit::Panel::Changes && crate::compare::active(s) {

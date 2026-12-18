@@ -2691,6 +2691,7 @@ dependencies = [
  "reader-js",
  "serde",
  "serde_json",
+ "toml",
  "wasm-bindgen",
  "web-sys",
  "web-time",

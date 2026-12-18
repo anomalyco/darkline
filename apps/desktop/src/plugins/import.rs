@@ -1,5 +1,5 @@
 //! Bounded plugin package intake. Only the files the person explicitly selected are read:
-//! one single-file package JSON, or the flat trio `plugin.json` / `main.js` / `shade.wgsl`.
+//! one single-file TOML package, or the flat trio `plugin.toml` / `main.js` / `shade.wgsl`.
 //! Plugin manifests are never used to resolve paths.
 
 use super::install;
@@ -35,7 +35,7 @@ pub fn import(s: &mut App, tx: &mut Tx) {
         title: t::plugins_import().trim_end_matches('…').trim_end().to_owned(),
         ..Default::default()
     }
-    .filter(t::plugins_title(), &["json", "js", "wgsl"]);
+    .filter(t::plugins_title(), &["toml", "js", "wgsl"]);
     s.plugins.import.picking = true;
     tx.pick_files(options, |s: &mut App, result, _tx| match result {
         Ok(Some(handles)) if !handles.is_empty() => {
@@ -111,7 +111,7 @@ fn select(handles: &[FileHandle]) -> Result<Selection, Fault> {
             let (mut manifest, mut source, mut shader) = (false, false, false);
             for handle in many {
                 match handle.name() {
-                    "plugin.json" if !manifest => manifest = true,
+                    "plugin.toml" if !manifest => manifest = true,
                     "main.js" if !source => source = true,
                     "shade.wgsl" if !shader => shader = true,
                     _ => return Err(Fault::Package),
@@ -131,7 +131,7 @@ fn cap(selection: Selection, name: &str) -> usize {
     match selection {
         Selection::Single => MAX_PACKAGE_BYTES,
         Selection::Flat => match name {
-            "plugin.json" => MAX_PACKAGE_BYTES,
+            "plugin.toml" => MAX_PACKAGE_BYTES,
             "main.js" => MAX_SOURCE_BYTES,
             "shade.wgsl" => MAX_SHADER_BYTES,
             _ => MAX_PACKAGE_BYTES,
@@ -157,7 +157,7 @@ fn parse_flat(files: Vec<(String, Vec<u8>)>) -> Result<Package, Fault> {
     let (mut manifest, mut source, mut shader) = (None, None, None);
     for (name, bytes) in files {
         match name.as_str() {
-            "plugin.json" if manifest.is_none() => manifest = Some(bytes),
+            "plugin.toml" if manifest.is_none() => manifest = Some(bytes),
             "main.js" if source.is_none() => source = Some(bytes),
             "shade.wgsl" if shader.is_none() => shader = Some(bytes),
             _ => return Err(Fault::Package),

@@ -44,15 +44,16 @@ const SHADER_OK: &str =
     "fn shade(h: f32, s: f32, d: f32, g: f32) -> f32 { return 0.46 + h * 0.45 + d * 0.28 + s * g * 1.2; }";
 const SHADER_BAD: &str = "fn shade(h: f32, s: f32, d: f32, g: f32) -> f32 { loop { } }";
 
-const PROBE_MANIFEST: &str = r#"{
-  "apiVersion": 1,
-  "id": "tear-probe",
-  "name": "Tear probe",
-  "version": "1.0.0",
-  "entry": "main.js",
-  "capabilities": ["document.read", "document.edit", "ui.surface", "canvas.shader", "storage.local"],
-  "contributes": { "signatureStyles": ["tear-probe"] }
-}"#;
+const PROBE_MANIFEST: &str = r#"api_version = 1
+id = "tear-probe"
+name = "Tear probe"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "document.edit", "ui.surface", "canvas.shader", "storage.local"]
+
+[contributes]
+signature_styles = ["tear-probe"]
+"#;
 
 const PROBE_SOURCE: &str = r#"const base = event.storage.runs || "0";
 const n = +base + 1;
@@ -68,14 +69,13 @@ return {
   storage: { runs: "" + n, last: event.action }
 };"#;
 
-const FAULTS_MANIFEST: &str = r#"{
-  "apiVersion": 1,
-  "id": "tear-faults",
-  "name": "Tear faults",
-  "version": "1.0.0",
-  "entry": "main.js",
-  "capabilities": ["storage.local"]
-}"#;
+const FAULTS_MANIFEST: &str = r#"api_version = 1
+id = "tear-faults"
+name = "Tear faults"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["storage.local"]
+"#;
 
 const FAULTS_SOURCE: &str = r#"if (event.action === "flood") {
   return { controls: [
@@ -102,45 +102,57 @@ if (event.action === "throw") {
 }
 return {};"#;
 
-const BOMB_MANIFEST: &str = r#"{
-  "apiVersion": 1,
-  "id": "tear-bomb",
-  "name": "Tear bomb",
-  "version": "1.0.0",
-  "entry": "main.js",
-  "capabilities": ["ui.surface"]
-}"#;
+const BOMB_MANIFEST: &str = r#"api_version = 1
+id = "tear-bomb"
+name = "Tear bomb"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+"#;
 
 const BOMB_SOURCE: &str = "const a = new Array(1e9); return { controls: [] };";
 
-const BAD_SHADER_MANIFEST: &str = r#"{
-  "apiVersion": 1,
-  "id": "tear-bad-shader",
-  "name": "Tear bad shader",
-  "version": "1.0.0",
-  "entry": "main.js",
-  "capabilities": ["canvas.shader"]
-}"#;
+const BAD_SHADER_MANIFEST: &str = r#"api_version = 1
+id = "tear-bad-shader"
+name = "Tear bad shader"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["canvas.shader"]
+"#;
 
-const DENY_STORAGE_MANIFEST: &str = r#"{
-  "apiVersion": 1,
-  "id": "tear-deny-storage",
-  "name": "Tear deny storage",
-  "version": "1.0.0",
-  "entry": "main.js",
-  "capabilities": ["ui.surface"]
-}"#;
+const DENY_STORAGE_MANIFEST: &str = r#"api_version = 1
+id = "tear-deny-storage"
+name = "Tear deny storage"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+"#;
 
 const DENY_STORAGE_SOURCE: &str = r#"return { controls: [{ kind: "label", text: "ok" }], storage: { key: "value" } };"#;
 
-const PRIVATE_MANIFEST: &str = r#"{
-  "apiVersion": 1,
-  "id": "tear-private",
-  "name": "Tear private",
-  "version": "1.0.0",
-  "entry": "main.js",
-  "capabilities": ["ui.surface"]
-}"#;
+const PRIVATE_MANIFEST: &str = r#"api_version = 1
+id = "tear-private"
+name = "Tear private"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+"#;
+
+const OUTPUT_MANIFEST: &str = r#"api_version = 1
+id = "tear-output"
+name = "Tear output"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["output.text"]
+"#;
+
+const DENY_OUTPUT_MANIFEST: &str = r#"api_version = 1
+id = "tear-deny-output"
+name = "Tear deny output"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+"#;
 
 const PRIVATE_SOURCE: &str = r#"const hidden = event.document === null && event.storage === null;
 return { controls: [{ kind: "label", text: hidden ? "hidden" : "leaked" }] };"#;
@@ -169,6 +181,26 @@ fn private_package() -> Package {
     Package::new(PRIVATE_MANIFEST, PRIVATE_SOURCE, None).expect("private package")
 }
 
+fn inspector_package() -> Package {
+    reader_plugins::bundled()
+        .into_iter()
+        .find(|p| p.manifest.id == "inspector")
+        .expect("bundled inspector package")
+}
+
+fn deny_output_package() -> Package {
+    Package::new(DENY_OUTPUT_MANIFEST, r#"return { output: "secret" };"#, None).expect("deny output package")
+}
+
+fn bad_output_type_package() -> Package {
+    Package::new(OUTPUT_MANIFEST, "return { output: 7 };", None).expect("bad output type package")
+}
+
+fn oversize_output_package() -> Package {
+    let source = format!(r#"return {{ output: "{}" }};"#, "x".repeat(5000));
+    Package::new(OUTPUT_MANIFEST, &source, None).expect("oversize output package")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum ApiKind {
     Flow,
@@ -187,6 +219,16 @@ enum ApiKind {
     MalformedShader,
     Private,
     DropBusy,
+    Inspector,
+    RejectCamel,
+    RejectUnknown,
+    RejectDuplicate,
+    RejectLegacyJson,
+    ParseSelfContained,
+    SelectionWithoutRead,
+    DenyOutput,
+    BadOutputType,
+    OversizeOutput,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -195,6 +237,7 @@ enum Action {
     Disable { idx: u8 },
     Reload { idx: u8 },
     RunProbe { cmd: u8 },
+    RunInspector { which: u8 },
     RunFault { which: u8 },
     Change { value: u8 },
     Draw { idx: u8, points: u8 },
@@ -231,6 +274,14 @@ struct FrameFact {
     png: PngFact,
     storage_runs: Option<String>,
     storage_last: Option<String>,
+    output: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct ParsedFact {
+    id: String,
+    source: String,
+    shader: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -242,6 +293,8 @@ struct ApiReport {
     storage: Option<Storage>,
     poll_empty: Option<bool>,
     busy_after_submits: Option<bool>,
+    schema_faults: Vec<(String, Option<Fault>)>,
+    parsed: Option<ParsedFact>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -258,6 +311,9 @@ enum Reply {
     Install {
         error: bool,
     },
+    Inspector {
+        output: Option<String>,
+    },
     Api(ApiReport),
 }
 
@@ -273,6 +329,7 @@ struct EntrySnap {
     png: bool,
     values: BTreeMap<String, f64>,
     busy: bool,
+    output: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -428,6 +485,7 @@ fn snapshot_frame(frame: &Frame) -> FrameFact {
         png,
         storage_runs,
         storage_last,
+        output: frame.output.clone(),
     }
 }
 
@@ -485,9 +543,186 @@ fn full_caps(package: &Package) -> Vec<Capability> {
     package.manifest.capabilities.clone()
 }
 
+fn schema_scenario(kind: ApiKind) -> ApiReport {
+    let mut report = ApiReport::default();
+    match kind {
+        ApiKind::RejectCamel => {
+            let top = r#"apiVersion = 1
+id = "camel-top"
+name = "Camel top"
+version = "1.0.0"
+entry = "main.js"
+capabilities = []
+"#;
+            let contributes = r#"api_version = 1
+id = "camel-style"
+name = "Camel style"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+
+[contributes]
+signatureStyles = ["camel-style"]
+"#;
+            report
+                .schema_faults
+                .push(("top-apiVersion".into(), Package::new(top, "return {};", None).err()));
+            report.schema_faults.push((
+                "contributes-signatureStyles".into(),
+                Package::new(contributes, "return {};", None).err(),
+            ));
+        }
+        ApiKind::RejectUnknown => {
+            let top = r#"api_version = 1
+id = "unknown-top"
+name = "Unknown top"
+version = "1.0.0"
+entry = "main.js"
+capabilities = []
+unknown_key = true
+"#;
+            let contributes = r#"api_version = 1
+id = "unknown-contributes"
+name = "Unknown contributes"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+
+[contributes]
+widgets = ["x"]
+"#;
+            report
+                .schema_faults
+                .push(("unknown-top".into(), Package::new(top, "return {};", None).err()));
+            report.schema_faults.push((
+                "unknown-contributes".into(),
+                Package::new(contributes, "return {};", None).err(),
+            ));
+        }
+        ApiKind::RejectDuplicate => {
+            let across = r#"api_version = 1
+id = "dupe-across"
+name = "Dupe across"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "ui.surface"]
+
+[contributes]
+commands = ["same"]
+panels = ["same"]
+"#;
+            let within = r#"api_version = 1
+id = "dupe-within"
+name = "Dupe within"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+
+[contributes]
+commands = ["same", "same"]
+"#;
+            report.schema_faults.push((
+                "duplicate-across".into(),
+                Package::new(across, "return {};", None).err(),
+            ));
+            report.schema_faults.push((
+                "duplicate-within".into(),
+                Package::new(within, "return {};", None).err(),
+            ));
+        }
+        ApiKind::RejectLegacyJson => {
+            let manifest = r#"{"apiVersion":1,"id":"legacy-json","name":"Legacy JSON","version":"1.0.0","entry":"main.js","capabilities":[],"contributes":{}}"#;
+            let package = r#"{"manifest":{"apiVersion":1,"id":"legacy-json","name":"Legacy JSON","version":"1.0.0","entry":"main.js","capabilities":[],"contributes":{}},"source":"return {};"}"#;
+            report.schema_faults.push((
+                "new-legacy-json".into(),
+                Package::new(manifest, "return {};", None).err(),
+            ));
+            report
+                .schema_faults
+                .push(("parse-legacy-json".into(), Package::parse(package.as_bytes()).err()));
+        }
+        ApiKind::ParseSelfContained => {
+            let manifest_only = r#"api_version = 1
+id = "tear-parsed"
+name = "Tear parsed"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["canvas.shader"]
+"#;
+            let valid = format!(
+                r#"{manifest_only}source = "return {{}};"
+shader = "{}"
+"#,
+                SHADER_OK
+            );
+            match Package::parse(valid.as_bytes()) {
+                Ok(package) => {
+                    report.parsed = Some(ParsedFact {
+                        id: package.manifest.id,
+                        source: package.source,
+                        shader: package.shader,
+                    });
+                }
+                Err(fault) => report.schema_faults.push(("parse-valid".into(), Some(fault))),
+            }
+            report.schema_faults.push((
+                "parse-missing-source".into(),
+                Package::parse(manifest_only.as_bytes()).err(),
+            ));
+            let unknown_root = format!("{manifest_only}source = \"return {{}};\"\nunknown_root = 1\n");
+            report.schema_faults.push((
+                "parse-unknown-root".into(),
+                Package::parse(unknown_root.as_bytes()).err(),
+            ));
+            report.schema_faults.push((
+                "new-manifest-only".into(),
+                Package::new(&valid, "return {};", Some(SHADER_OK)).err(),
+            ));
+        }
+        ApiKind::SelectionWithoutRead => {
+            let missing = r#"api_version = 1
+id = "selection-missing"
+name = "Selection missing"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface"]
+
+[contributes]
+selection_actions = ["quote-selection"]
+"#;
+            let ready = r#"api_version = 1
+id = "selection-ready"
+name = "Selection ready"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "ui.surface"]
+
+[contributes]
+selection_actions = ["quote-selection"]
+"#;
+            report.schema_faults.push((
+                "selection-without-read".into(),
+                Package::new(missing, "return {};", None).err(),
+            ));
+            report.schema_faults.push((
+                "selection-with-read".into(),
+                Package::new(ready, "return {};", None).err(),
+            ));
+        }
+        _ => {}
+    }
+    report
+}
+
 fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
     let mut report = ApiReport::default();
     match kind {
+        ApiKind::RejectCamel
+        | ApiKind::RejectUnknown
+        | ApiKind::RejectDuplicate
+        | ApiKind::RejectLegacyJson
+        | ApiKind::ParseSelfContained
+        | ApiKind::SelectionWithoutRead => return Ok(schema_scenario(kind)),
         ApiKind::Flow => {
             let package = probe_package();
             let caps = full_caps(&package);
@@ -625,10 +860,16 @@ fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
         | ApiKind::MalformedShader
         | ApiKind::DenyEdit
         | ApiKind::DenyCanvas
-        | ApiKind::DenyStorage => {
+        | ApiKind::DenyStorage
+        | ApiKind::DenyOutput
+        | ApiKind::BadOutputType
+        | ApiKind::OversizeOutput => {
             let package = match kind {
                 ApiKind::Bomb => bomb_package(),
                 ApiKind::Shader => bad_shader_package(),
+                ApiKind::DenyOutput => deny_output_package(),
+                ApiKind::BadOutputType => bad_output_type_package(),
+                ApiKind::OversizeOutput => oversize_output_package(),
                 ApiKind::MalformedShader => {
                     let too_big = " ".repeat(reader_plugins::MAX_SHADER_BYTES + 1);
                     if !matches!(
@@ -675,6 +916,39 @@ fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
             match submit_wait(&mut inst, event("open"))? {
                 Ok(frame) => report.frames.push(snapshot_frame(&frame)),
                 Err(fault) => report.faults.push(fault),
+            }
+            report.storage = Some(inst.storage().clone());
+            report.poll_empty = Some(inst.poll().is_none());
+            drop(inst);
+        }
+        ApiKind::Inspector => {
+            let package = inspector_package();
+            let caps = full_caps(&package);
+            let mut inst = match start_instance(&package, &caps)? {
+                Ok(inst) => inst,
+                Err(fault) => {
+                    report.start_fault = Some(fault);
+                    return Ok(report);
+                }
+            };
+            let document = Snapshot {
+                pages: 7,
+                page: 3,
+                width: 612.0,
+                height: 792.0,
+                title: "Field Notes.pdf".into(),
+                selection: "Curious hedgehogs crossed the quiet meadow".into(),
+            };
+            for action in ["quote-selection", "export-summary"] {
+                let event = Event {
+                    action: action.into(),
+                    document: Some(document.clone()),
+                    ..Event::default()
+                };
+                match submit_wait(&mut inst, event)? {
+                    Ok(frame) => report.frames.push(snapshot_frame(&frame)),
+                    Err(fault) => report.faults.push(fault),
+                }
             }
             report.storage = Some(inst.storage().clone());
             report.poll_empty = Some(inst.poll().is_none());
@@ -958,6 +1232,11 @@ fn snapshot(rt: &Rt) -> AppSnap {
                 .is_some_and(|t| t.png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])),
             values: e.values.clone(),
             busy: e.busy(),
+            output: e
+                .frame
+                .as_ref()
+                .and_then(|f| f.output.as_ref())
+                .is_some_and(|s| !s.is_empty()),
         })
         .collect();
     let (placements, history, can_undo) = match rt.state.tab().and_then(|t| t.edit.editor.as_ref()) {
@@ -1001,6 +1280,23 @@ fn apply_action(rt: &mut Rt, action: &Action, bug: bool) -> Result<Reply, String
             let name = if *cmd == 0 { "ping" } else { "gloss" };
             hp::run(&mut rt.state, PROBE, name);
             Ok(Reply::Ack)
+        }
+        Action::RunInspector { which } => {
+            let name = if *which == 0 {
+                "quote-selection"
+            } else {
+                "export-summary"
+            };
+            hp::run(&mut rt.state, INSPECTOR, name);
+            settle_plugins(rt)?;
+            let output = rt
+                .state
+                .plugins
+                .entries
+                .get(INSPECTOR)
+                .and_then(|e| e.frame.as_ref())
+                .and_then(|f| f.output.clone());
+            Ok(Reply::Inspector { output })
         }
         Action::RunFault { which } => {
             let name = match which {
@@ -1167,6 +1463,7 @@ struct EntryM {
     busy: bool,
     pending: Option<Pending>,
     runs: u32,
+    output: bool,
 }
 
 impl EntryM {
@@ -1182,6 +1479,7 @@ impl EntryM {
             busy: false,
             pending: None,
             runs: 0,
+            output: false,
         }
     }
 
@@ -1195,6 +1493,7 @@ impl EntryM {
         self.values.clear();
         self.busy = false;
         self.pending = None;
+        self.output = false;
     }
 }
 
@@ -1246,6 +1545,7 @@ impl Model {
         entry.values.clear();
         entry.busy = false;
         entry.pending = None;
+        entry.output = false;
         match idx {
             LIQUID => entry.label = Some("Liquid ink".to_owned()),
             INSPECTOR => entry.label = Some("Document".to_owned()),
@@ -1274,6 +1574,50 @@ impl Model {
     fn disable_entry(&mut self, idx: usize) {
         self.entries[idx].reset();
     }
+}
+
+fn forbidden_text_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00..=0x1F
+            | 0x7F..=0x9F
+            | 0x061C
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0xFEFF
+    )
+}
+
+fn check_output(name: &str, output: &Option<String>) -> Result<String, Failure> {
+    let Some(text) = output else {
+        return Err(Failure::assert(format!("{name}-present"), "missing output"));
+    };
+    if text.is_empty() || text.len() > 4096 {
+        return Err(Failure::assert(
+            format!("{name}-bounded"),
+            format!("output length {} is outside 1..=4096", text.len()),
+        ));
+    }
+    if text.chars().any(forbidden_text_char) {
+        return Err(Failure::assert(
+            format!("{name}-plain"),
+            "output contains a control or bidi character",
+        ));
+    }
+    Ok(text.clone())
+}
+
+fn check_schema(name: &str, report: &ApiReport, expected: &[(&str, Option<Fault>)]) -> Result<(), Failure> {
+    expect_eq!(&format!("{name}-count"), report.schema_faults.len(), expected.len());
+    for (i, ((got_name, got_fault), (want_name, want_fault))) in
+        report.schema_faults.iter().zip(expected.iter()).enumerate()
+    {
+        expect_eq!(&format!("{name}-{i}-name"), got_name.as_str(), *want_name);
+        expect_eq!(&format!("{name}-{i}-fault"), *got_fault, *want_fault);
+    }
+    Ok(())
 }
 
 fn check_dims(name: &str, fact: &PngFact) -> Result<(), Failure> {
@@ -1495,6 +1839,98 @@ fn check_api(kind: ApiKind, report: &ApiReport) -> Result<(), Failure> {
             );
             expect_eq!("api-drop-empty-poll", report.poll_empty, Some(true));
         }
+        ApiKind::Inspector => {
+            expect_eq!("api-inspector-start", report.start_fault, None::<Fault>);
+            expect_eq!("api-inspector-faults", report.faults.clone(), Vec::<Fault>::new());
+            expect_eq!("api-inspector-frames", report.frames.len(), 2);
+            expect_eq!("api-inspector-empty-poll", report.poll_empty, Some(true));
+            let quote = check_output("api-inspector-quote", &report.frames[0].output)?;
+            if !quote.contains("Curious hedgehogs crossed the quiet meadow")
+                || !quote.contains("Field Notes.pdf")
+                || !quote.contains('3')
+            {
+                return Err(Failure::assert(
+                    "api-inspector-quote-content",
+                    format!("quote lacked selected excerpt, title or page: {quote:?}"),
+                ));
+            }
+            let export = check_output("api-inspector-export", &report.frames[1].output)?;
+            if !export.contains("Field Notes.pdf") || !export.contains('7') {
+                return Err(Failure::assert(
+                    "api-inspector-export-content",
+                    format!("export lacked title or page count: {export:?}"),
+                ));
+            }
+            if quote == export {
+                return Err(Failure::assert(
+                    "api-inspector-distinct",
+                    "quote-selection and export-summary returned the same output",
+                ));
+            }
+        }
+        ApiKind::RejectCamel => check_schema(
+            "api-reject-camel",
+            report,
+            &[
+                ("top-apiVersion", Some(Fault::Package)),
+                ("contributes-signatureStyles", Some(Fault::Package)),
+            ],
+        )?,
+        ApiKind::RejectUnknown => check_schema(
+            "api-reject-unknown",
+            report,
+            &[
+                ("unknown-top", Some(Fault::Package)),
+                ("unknown-contributes", Some(Fault::Package)),
+            ],
+        )?,
+        ApiKind::RejectDuplicate => check_schema(
+            "api-reject-duplicate",
+            report,
+            &[
+                ("duplicate-across", Some(Fault::Package)),
+                ("duplicate-within", Some(Fault::Package)),
+            ],
+        )?,
+        ApiKind::RejectLegacyJson => check_schema(
+            "api-reject-legacy-json",
+            report,
+            &[
+                ("new-legacy-json", Some(Fault::Package)),
+                ("parse-legacy-json", Some(Fault::Package)),
+            ],
+        )?,
+        ApiKind::ParseSelfContained => {
+            check_schema(
+                "api-parse-self-contained",
+                report,
+                &[
+                    ("parse-missing-source", Some(Fault::Package)),
+                    ("parse-unknown-root", Some(Fault::Package)),
+                    ("new-manifest-only", Some(Fault::Package)),
+                ],
+            )?;
+            expect_eq!(
+                "api-parse-fact",
+                report.parsed.clone(),
+                Some(ParsedFact {
+                    id: "tear-parsed".into(),
+                    source: "return {};".into(),
+                    shader: Some(SHADER_OK.into()),
+                })
+            );
+        }
+        ApiKind::SelectionWithoutRead => check_schema(
+            "api-selection-without-read",
+            report,
+            &[
+                ("selection-without-read", Some(Fault::Denied)),
+                ("selection-with-read", None),
+            ],
+        )?,
+        ApiKind::DenyOutput => single_fault("api-deny-output", report, Fault::Denied, false)?,
+        ApiKind::BadOutputType => single_fault("api-bad-output-type", report, Fault::Protocol, false)?,
+        ApiKind::OversizeOutput => single_fault("api-oversize-output", report, Fault::Limit, false)?,
     }
     Ok(())
 }
@@ -1556,6 +1992,10 @@ impl Test for Plugins {
             out.push(Choice::exact(Action::RunProbe { cmd: 1 }).weight(1));
             out.push(Choice::exact(Action::Change { value: 0 }).weight(1));
             out.push(Choice::exact(Action::Change { value: 1 }).weight(1));
+        }
+        if s.entries[INSPECTOR].enabled && s.entries[INSPECTOR].fault.is_none() && !s.entries[INSPECTOR].busy {
+            out.push(Choice::exact(Action::RunInspector { which: 0 }).weight(2));
+            out.push(Choice::exact(Action::RunInspector { which: 1 }).weight(3));
         }
         if s.entries[FAULTS].enabled {
             for which in 0..4u8 {
@@ -1623,8 +2063,19 @@ impl Test for Plugins {
             ApiKind::MalformedShader,
             ApiKind::Private,
             ApiKind::DropBusy,
+            ApiKind::Inspector,
+            ApiKind::RejectCamel,
+            ApiKind::RejectUnknown,
+            ApiKind::RejectDuplicate,
+            ApiKind::RejectLegacyJson,
+            ApiKind::ParseSelfContained,
+            ApiKind::SelectionWithoutRead,
+            ApiKind::DenyOutput,
+            ApiKind::BadOutputType,
+            ApiKind::OversizeOutput,
         ] {
-            out.push(Choice::exact(Action::Api { kind }).weight(1));
+            let weight = if kind == ApiKind::Inspector { 2 } else { 1 };
+            out.push(Choice::exact(Action::Api { kind }).weight(weight));
         }
         out
     }
@@ -1652,6 +2103,18 @@ impl Test for Plugins {
                     let name = if *cmd == 0 { "ping" } else { "gloss" };
                     entry.label = Some(format!("Runs {} {}", entry.runs, name));
                     entry.pixels = entry.strokes > 0;
+                }
+            }
+            Action::RunInspector { which } => {
+                let entry = &mut s.entries[INSPECTOR];
+                if entry.enabled && entry.fault.is_none() {
+                    if *which == 0 {
+                        entry.label = Some("Document".to_owned());
+                        entry.output = false;
+                    } else {
+                        entry.label = Some("Document summary".to_owned());
+                        entry.output = true;
+                    }
                 }
             }
             Action::RunFault { which } => {
@@ -1788,6 +2251,22 @@ impl Test for Plugins {
                 };
                 expect_eq!("install-error", error, true);
             }
+            Action::RunInspector { which } => {
+                let Reply::Inspector { output } = reply else {
+                    return Err(Failure::assert("inspector-reply", "expected inspector output"));
+                };
+                if which == 0 {
+                    expect_eq!("inspector-app-quote-empty", output, None::<String>);
+                } else {
+                    let text = check_output("inspector-app-export", &output)?;
+                    if !text.contains("blank.pdf") || !text.contains('1') {
+                        return Err(Failure::assert(
+                            "inspector-app-export",
+                            format!("export output lacks title or page count: {text:?}"),
+                        ));
+                    }
+                }
+            }
             _ => {
                 if !matches!(reply, Reply::Ack) {
                     return Err(Failure::assert("plugins-ack", "expected an acknowledgement"));
@@ -1815,6 +2294,7 @@ impl Test for Plugins {
             expect_eq!(&format!("entry-{i}-label"), got.label, want.label);
             expect_eq!(&format!("entry-{i}-values"), got.values, want.values);
             expect_eq!(&format!("entry-{i}-busy"), got.busy, want.busy);
+            expect_eq!(&format!("entry-{i}-output"), got.output, want.output);
             if want.pixels {
                 expect_eq!(&format!("entry-{i}-pixels"), got.pixels, Some((896, 320)));
                 expect_eq!(&format!("entry-{i}-texture"), got.texture, Some((896, 320)));

@@ -40,6 +40,8 @@ pub enum Capability {
     GpuOffscreen,
     #[serde(rename = "storage.local")]
     StorageLocal,
+    #[serde(rename = "output.text")]
+    TextOutput,
 }
 
 impl Capability {
@@ -52,6 +54,7 @@ impl Capability {
             Self::CanvasShader => "canvas.shader",
             Self::GpuOffscreen => "gpu.offscreen",
             Self::StorageLocal => "storage.local",
+            Self::TextOutput => "output.text",
         }
     }
 }
@@ -64,7 +67,7 @@ impl fmt::Display for Capability {
 
 /// Contribution points a plugin advertises to the host.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Contributes {
     #[serde(default)]
     pub commands: Vec<String>,
@@ -76,11 +79,13 @@ pub struct Contributes {
     pub signature_styles: Vec<String>,
     #[serde(default)]
     pub export_actions: Vec<String>,
+    #[serde(default)]
+    pub selection_actions: Vec<String>,
 }
 
 /// Plugin manifest. Every field is data; nothing here grants an effect on its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub api_version: u32,
     pub id: String,
@@ -126,14 +131,23 @@ impl Manifest {
             &self.contributes.panels,
             &self.contributes.signature_styles,
             &self.contributes.export_actions,
+            &self.contributes.selection_actions,
         ];
         let total = groups.iter().fold(0usize, |sum, group| sum.saturating_add(group.len()));
         if total > MAX_CONTRIBUTIONS {
             return Err(Fault::Limit);
         }
 
+        if (!self.contributes.selection_actions.is_empty() && !self.has(Capability::DocumentRead))
+            || (!self.contributes.panels.is_empty() && !self.has(Capability::UiSurface))
+            || (!self.contributes.export_actions.is_empty() && !self.has(Capability::TextOutput))
+        {
+            return Err(Fault::Denied);
+        }
+        // The event uses a single action namespace. A name cannot mean something else in
+        // another menu, or shadow an automatic lifecycle event.
+        let mut seen = HashSet::from(["open", "clear", "draw"]);
         for group in groups {
-            let mut seen = HashSet::new();
             for item in group {
                 if !valid_identifier(item) || !seen.insert(item.as_str()) {
                     return Err(Fault::Package);
@@ -147,7 +161,7 @@ impl Manifest {
 
 /// A validated plugin package: manifest, entry script and optional shader.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Package {
     pub manifest: Manifest,
     pub source: String,
@@ -156,16 +170,16 @@ pub struct Package {
 }
 
 impl Package {
-    /// Build a package from a manifest JSON string and its script and shader.
-    pub fn new(manifest_json: &str, source: &str, shader: Option<&str>) -> Result<Self, Fault> {
-        let total = manifest_json
+    /// Build a package from a plugin.toml manifest and its script and shader.
+    pub fn new(manifest_toml: &str, source: &str, shader: Option<&str>) -> Result<Self, Fault> {
+        let total = manifest_toml
             .len()
             .saturating_add(source.len())
             .saturating_add(shader.map_or(0, str::len));
         if total > MAX_PACKAGE_BYTES {
             return Err(Fault::Limit);
         }
-        let manifest: Manifest = serde_json::from_str(manifest_json).map_err(|_| Fault::Package)?;
+        let manifest: Manifest = toml::from_str(manifest_toml).map_err(|_| Fault::Package)?;
         let package = Self {
             manifest,
             source: source.to_owned(),
@@ -175,13 +189,26 @@ impl Package {
         Ok(package)
     }
 
-    /// Parse and validate a single-file JSON package.
+    /// A self-contained plugin.toml has the same manifest, plus source and optionally
+    /// shader as top-level TOML strings. Never interpret a manifest field as a file path.
     pub fn parse(bytes: &[u8]) -> Result<Self, Fault> {
         if bytes.len() > MAX_PACKAGE_BYTES {
             return Err(Fault::Limit);
         }
         let text = std::str::from_utf8(bytes).map_err(|_| Fault::Package)?;
-        let package: Self = serde_json::from_str(text).map_err(|_| Fault::Package)?;
+        let mut table: toml::Table = toml::from_str(text).map_err(|_| Fault::Package)?;
+        let string = |v| match v {
+            toml::Value::String(s) => Ok(s),
+            _ => Err(Fault::Package),
+        };
+        let source = string(table.remove("source").ok_or(Fault::Package)?)?;
+        let shader = table.remove("shader").map(string).transpose()?;
+        let manifest = table.try_into().map_err(|_| Fault::Package)?;
+        let package = Self {
+            manifest,
+            source,
+            shader,
+        };
         package.validate()?;
         Ok(package)
     }

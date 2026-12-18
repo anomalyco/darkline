@@ -48,19 +48,14 @@ fn encode(records: &[Record]) -> Option<Vec<u8>> {
 }
 fn parse_saved(bytes: &[u8]) -> Option<Vec<(Package, Storage)>> {
     let saved: Saved = serde_json::from_slice(bytes).ok()?;
-    let builtins = reader_plugins::bundled();
     let mut items: Vec<(Package, Storage)> = Vec::new();
     if bytes.len() > MAX_FILE_BYTES || saved.version != VERSION || saved.plugins.len() > MAX_PACKAGES {
         return None;
     }
     for Record { package, storage } in saved.plugins {
-        let mut package = Package::parse(&serde_json::to_vec(&package).ok()?).ok()?;
+        package.validate().ok()?;
         if validate_storage(&storage).is_err() || items.iter().any(|(p, _)| p.manifest.id == package.manifest.id) {
             return None;
-        }
-        // Exact package match on load: keep the current bundled package, with its saved storage.
-        if let Some(i) = builtins.iter().position(|b| b == &package) {
-            package = builtins[i].clone();
         }
         items.push((package, storage));
     }

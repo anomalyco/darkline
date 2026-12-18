@@ -12,6 +12,7 @@ use reader_i18n::t;
 use crate::app::App;
 use crate::edit::markup::{self, Tool};
 use crate::commands::{self, Command};
+use crate::plugins::{self, Hook};
 use rune::{Drag, El, Icon, Live, Phase, PointerPress, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
@@ -414,6 +415,18 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         m = m.group_label(title);
         for e in ids.iter().filter_map(|id| crate::commands::by_id(id)) {
             m = m.item(item(e));
+        }
+        m = m.separator();
+    }
+    let plugin_tools = plugins::actions(s, Hook::Tool);
+    if !plugin_tools.is_empty() {
+        m = m.group_label(t::plugins_title());
+        for action in plugin_tools {
+            let key = format!("more-plugin-{}", action.key);
+            m = m.item(MenuItem::new(action.label.clone()).key(key).icon(&ic::EXTENSIONS).on_select_tx(move |s: &mut App, tx: &mut Tx| {
+                s.custom.menu = None;
+                plugins::invoke(s, &action, tx);
+            }));
         }
         m = m.separator();
     }

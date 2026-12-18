@@ -119,6 +119,8 @@ pub struct Response {
     pub canvas: Option<Canvas>,
     pub edit: Option<Edit>,
     pub storage: Option<Storage>,
+    /// Plain text for preview. Only the host's own Copy or Save gesture can deliver it.
+    pub output: Option<String>,
 }
 
 /// A rendered raster texture. The binary payloads stay out of band; JSON carries only metadata.
@@ -156,6 +158,8 @@ pub struct Frame {
     pub texture: Option<Texture>,
     pub edit: Option<Edit>,
     pub storage: Option<Storage>,
+    /// Plain text for preview. Only the host's own Copy or Save gesture can deliver it.
+    pub output: Option<String>,
 }
 
 /// Validate plugin storage size, key count and text.
@@ -228,6 +232,7 @@ pub(crate) fn validate_response(manifest: &Manifest, response: &Response) -> Res
         &response.controls,
         response.edit.as_ref(),
         response.storage.as_ref(),
+        response.output.as_deref(),
     )?;
     if let Some(canvas) = &response.canvas {
         if !manifest.has(Capability::CanvasShader) {
@@ -243,7 +248,13 @@ pub(crate) fn validate_response(manifest: &Manifest, response: &Response) -> Res
 // The UI also checks the decoded message independently of the execution environment.
 #[cfg(any(feature = "engine", target_arch = "wasm32"))]
 pub(crate) fn validate_frame(manifest: &Manifest, frame: &Frame) -> Result<(), Fault> {
-    surface(manifest, &frame.controls, frame.edit.as_ref(), frame.storage.as_ref())?;
+    surface(
+        manifest,
+        &frame.controls,
+        frame.edit.as_ref(),
+        frame.storage.as_ref(),
+        frame.output.as_deref(),
+    )?;
     if let Some(texture) = &frame.texture {
         if !manifest.has(Capability::CanvasShader) {
             return Err(Fault::Denied);
@@ -265,7 +276,14 @@ fn surface(
     controls: &[Control],
     edit: Option<&Edit>,
     storage: Option<&Storage>,
+    output: Option<&str>,
 ) -> Result<(), Fault> {
+    if let Some(text) = output {
+        if !manifest.has(Capability::TextOutput) {
+            return Err(Fault::Denied);
+        }
+        check_text(text, 4096, false)?;
+    }
     if controls.len() > MAX_CONTROLS {
         return Err(Fault::Limit);
     }

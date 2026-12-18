@@ -52,7 +52,8 @@ impl Engine {
         if package_json.len() > MAX_PACKAGE_BYTES || grants_json.len() > MAX_GRANTS_JSON {
             return Err(js_fault(Fault::Limit));
         }
-        let package = Package::parse(package_json.as_bytes()).map_err(js_fault)?;
+        // Internal typed worker transport, never a second format for imported packages.
+        let package: Package = serde_json::from_str(package_json).map_err(|_| js_fault(Fault::Package))?;
         let grants: Vec<Capability> = serde_json::from_str(grants_json).map_err(|_| js_fault(Fault::Protocol))?;
         let engine = CoreEngine::new(package, &grants).map_err(js_fault)?;
         Ok(Engine { engine })

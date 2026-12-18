@@ -1,7 +1,7 @@
 //! Exercise the public worker boundary, including a healthy neighbour after each revocation.
 #![cfg(all(feature = "engine", not(target_arch = "wasm32")))]
 
-use reader_plugins::{Capability, Event, Fault, Frame, Instance, Package, bundled};
+use reader_plugins::{Event, Fault, Frame, Instance, Package, bundled};
 
 fn run(instance: &mut Instance, event: Event) -> Result<Frame, Fault> {
     instance.submit(event)?;
@@ -34,7 +34,7 @@ fn an_unauthorized_effect_revokes_the_entire_reply() {
             source: format!("return {{ controls: [{{kind:'label',text:'ok'}}], {effect} }};"),
             ..inspector.clone()
         };
-        let mut instance = Instance::start(package, &[Capability::DocumentRead, Capability::UiSurface]).unwrap();
+        let mut instance = Instance::start(package, &inspector.manifest.capabilities).unwrap();
         assert_eq!(run(&mut instance, open()), Err(Fault::Denied));
         assert_eq!(instance.submit(open()), Err(Fault::Denied));
         assert!(instance.storage().is_empty());

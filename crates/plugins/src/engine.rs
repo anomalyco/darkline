@@ -64,6 +64,7 @@ impl Engine {
             texture,
             edit: response.edit,
             storage: response.storage,
+            output: response.output,
         })
     }
 }
