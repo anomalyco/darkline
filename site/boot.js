@@ -1,52 +1,72 @@
 (function () {
-  var D = 'https://anoma.ly/release/darkline/';
+  // Opens the tab for the visitor's platform (?platform=mac|win|linux|web overrides it) and picks
+  // their architecture. Without this script the macOS tab shows and index.md lists every download.
   var ua = navigator.userAgent;
-  var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
-  var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (/Mac/.test(p) && navigator.maxTouchPoints > 1);
-  var arm = /arm|aarch64/i.test(ua);
-  var os = mobile ? 'web' : /Win/i.test(p) ? 'win' : /Mac/i.test(p) ? 'mac' : /Linux|X11|CrOS/i.test(p + ua) ? 'linux' : 'mac';
-  var T = {
-    mac: ['Download for macOS', D + 'desktop/dev/macos-arm64-dmg', 'Universal .dmg for Apple silicon and Intel.'],
-    win: ['Download for Windows', D + 'desktop/dev/windows-' + (arm ? 'arm64' : 'x64') + '-setup', 'Installer for ' + (arm ? 'ARM64' : 'x64') + '.'],
-    linux: ['Download for Linux', D + 'desktop/dev/linux-' + (arm ? 'arm64' : 'x64') + '-appimage', 'AppImage for ' + (arm ? 'ARM64' : 'x64') + '. Also .deb, .rpm and .tar.gz.'],
-    cli: ['Copy install command', '#', /Win/i.test(p) ? 'irm ' + D + 'cli/dev/install-ps1 | iex' : 'curl -fsSL ' + D + 'cli/dev/install-sh | sh'],
-    web: ['Desktop downloads', '#mac', 'Available for macOS, Windows and Linux.']
-  };
-  var get = document.getElementById('get');
-  var label = document.getElementById('get-label');
-  var detail = document.getElementById('get-detail');
-  var cur;
-  function pick(k) {
-    cur = k;
-    label.textContent = T[k][0];
-    get.href = T[k][1];
-    detail.textContent = T[k][2];
-    detail.classList.toggle('mono', k === 'cli');
-    [].forEach.call(document.querySelectorAll('.os button'), function (b) {
-      b.setAttribute('aria-pressed', String(b.dataset.os === k));
+  var hint = navigator.userAgentData;
+  var p = (hint && hint.platform) || navigator.platform || '';
+  var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (hint && hint.mobile) || (/Mac/.test(p) && navigator.maxTouchPoints > 1);
+  var tabs = document.querySelector('.tabs');
+  var has = function (id) { return !!document.getElementById('tab-' + id); };
+  var forced = new URLSearchParams(location.search).get('platform');
+  var os = forced && has(forced) ? forced
+    : mobile ? (has('web') ? 'web' : 'mac')
+    : /Win/i.test(p) ? 'win' : /Mac/i.test(p) ? 'mac' : /Linux|X11|CrOS/i.test(p + ua) ? 'linux' : 'mac';
+  var state = { arch: /arm|aarch64/i.test(ua) ? 'arm64' : 'x64', pkg: '-deb' };
+  function all(sel) { return [].slice.call(document.querySelectorAll(sel)); }
+  function render() {
+    all('[data-arch]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.arch === state.arch)); });
+    all('[data-pkg]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.pkg === state.pkg)); });
+    all('a[data-tpl]').forEach(function (a) { a.href = a.dataset.tpl.replace('{arch}', state.arch).replace('{pkg}', state.pkg); });
+  }
+  function place() {
+    var tab = tabs.querySelector('[aria-selected="true"]');
+    tabs.style.setProperty('--tab-x', tab.offsetLeft + 'px');
+    tabs.style.setProperty('--tab-w', tab.offsetWidth + 'px');
+    tabs.dataset.measured = '';
+  }
+  function pick(id) {
+    all('.tabs [role="tab"]').forEach(function (t) {
+      var on = t.dataset.os === id;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).toggleAttribute('data-active', on);
     });
+    place();
   }
   pick(os);
-  document.querySelector('.os').addEventListener('click', function (e) {
-    if (e.target.dataset.os) pick(e.target.dataset.os);
+  render();
+  if (window.ResizeObserver) new ResizeObserver(place).observe(tabs);
+  tabs.addEventListener('click', function (e) {
+    var t = e.target.closest('[role="tab"]');
+    if (!t) return;
+    tabs.dataset.animate = '';
+    pick(t.dataset.os);
   });
-  get.addEventListener('click', function (e) {
-    if (cur === 'web') {
-      e.preventDefault();
-      pick('mac');
+  tabs.addEventListener('keydown', function (e) {
+    var list = all('.tabs [role="tab"]');
+    var i = list.indexOf(document.activeElement);
+    var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (i < 0 || !d) return;
+    var next = list[(i + d + list.length) % list.length];
+    tabs.dataset.animate = '';
+    pick(next.dataset.os);
+    next.focus();
+  });
+  document.querySelector('.panels').addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.arch) state.arch = b.dataset.arch;
+    else if (b.dataset.pkg !== undefined) state.pkg = b.dataset.pkg;
+    else if (b.classList.contains('copy') && navigator.clipboard) {
+      navigator.clipboard.writeText(b.parentNode.querySelector('code').textContent).then(function () {
+        b.classList.add('done');
+        b.title = 'Copied';
+        clearTimeout(b.timer);
+        b.timer = setTimeout(function () { b.classList.remove('done'); b.title = 'Copy'; }, 1600);
+      }, function () {});
       return;
     }
-    if (cur !== 'cli') return;
-    e.preventDefault();
-    var text = T.cli[2];
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(function () {
-        label.textContent = 'Copied';
-        setTimeout(function () {
-          if (cur === 'cli') label.textContent = T.cli[0];
-        }, 1400);
-      }, function () {});
-    }
+    render();
   });
   try {
     if (localStorage.getItem('darkline.trace')) {
