@@ -40,7 +40,7 @@ tear-pbt = { git = "ssh://git@github.com/anomalyco/tear.git", rev = "e2fa2f3b438
 hayro-syntax = "0.9.0"
 hayro-interpret = "0.9.0"
 
-# The root Cargo.toml's patched engine crates and Rune's forked crates, for the ones this crate
+# The root Cargo.toml's patched engine crates, for the ones this crate
 # builds (scripts/guardrails.sh checks the vendored ones match).
 [patch.crates-io]
 hayro-syntax = { path = "../vendor/hayro-syntax" }
@@ -50,8 +50,3 @@ hayro-cmap = { path = "../vendor/hayro-cmap" }
 hayro-jpeg2000 = { path = "../vendor/hayro-jpeg2000" }
 hayro-jbig2 = { path = "../vendor/hayro-jbig2" }
 zune-jpeg = { path = "../vendor/zune-jpeg" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }

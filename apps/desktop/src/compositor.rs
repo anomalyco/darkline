@@ -52,8 +52,7 @@ pub(crate) fn draw_ui(f: &mut rune::Frame<'_, App>, overlays: &mut dyn Overlays)
         return;
     }
     let clear = f.rt.clear_color();
-    f.ui.set_fade_stops(f.rt.fade_stops());
-    f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
+    f.prepare_ui();
     let (device, queue) = (f.device, f.queue);
     f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
         overlays.draw(device, queue, pass, site);
@@ -81,6 +80,12 @@ pub fn compositor(trace: bool) -> Compositor {
 }
 
 impl rune::Compositor<App> for Compositor {
+    // The first page is ordinary tiles. Rune can paint it before the device is ready;
+    // draw_ui reports NeedsGpu when a page or 3D viewport actually has an effect slot.
+    fn supports_cpu(&self) -> bool {
+        true
+    }
+
     fn render(&mut self, f: &mut rune::Frame<'_, App>) {
         #[cfg(feature = "gpu")]
         if let Some(pages) = self.pages.as_mut() {

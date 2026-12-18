@@ -1428,7 +1428,7 @@ mod tests {
     }
 
     /// The accessibility node keyed `key`, as Rune's headless tree nests it.
-    fn a11y_node<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    fn a11y_node<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
         if v.get("key").and_then(|k| k.as_str()) == Some(key) {
             return Some(v);
         }
@@ -1446,7 +1446,7 @@ mod tests {
             dialogs(s, k, &mut layer);
             rune_kit::root(rune::col().w_full().h_full(), layer)
         }
-        fn tree(tab: &str, prompt: HostPrompt) -> serde_json::Value {
+        fn tree(tab: &str, prompt: HostPrompt) -> rune::rune_json::Value {
             let p = Pending { event: Event::Shown, answers: PromptAnswers::new(), id: 1, prompt, since: Instant::now() };
             let mut app = test_app_with_dialog(Some(p), None);
             app.tabs[0].title = tab.to_string();
@@ -1493,13 +1493,13 @@ mod tests {
             dialogs(s, k, &mut layer);
             rune_kit::root(rune::col().w_full().h_full(), layer)
         }
-        fn tree(ask: Ask) -> serde_json::Value {
+        fn tree(ask: Ask) -> rune::rune_json::Value {
             let app = test_app_with_dialog(None, Some(ask));
             let mut rt = rune::Runtime::new(app, view, (1000.0, 700.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
             rt.accessibility_json()
         }
-        fn focused(v: &serde_json::Value, key: &str) -> bool {
+        fn focused(v: &rune::rune_json::Value, key: &str) -> bool {
             a11y_node(v, key).and_then(|n| n["states"].as_array()).is_some_and(|s| s.iter().any(|s| s == "focused"))
         }
 
@@ -1523,9 +1523,9 @@ mod tests {
 
         // The address's box is bounded and scrolls its overflow, so the verb stays on screen.
         let address = a11y_node(&leaked, "script-link-address").expect("the address's box");
-        let bounds = address["bounds"].as_array().expect("bounds").iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>();
+        let bounds = address["bounds"].as_array().expect("bounds").iter().filter_map(rune::rune_json::Value::as_f64).collect::<Vec<_>>();
         assert!(bounds[3] <= 360.0, "the address's box takes no more than 360 points: {leaked}");
-        let scroll = address["scroll"].as_array().expect("a scroll viewport").iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>();
+        let scroll = address["scroll"].as_array().expect("a scroll viewport").iter().filter_map(rune::rune_json::Value::as_f64).collect::<Vec<_>>();
         assert!(scroll[2] > 0.0, "a long address scrolls instead of growing: {leaked}");
         let ok = a11y_node(&leaked, "script-ask-ok").expect("Open link");
         let ok_bottom = ok["bounds"].as_array().and_then(|b| Some(b[1].as_f64()? + b[3].as_f64()?)).expect("Open link's bounds");
@@ -1677,7 +1677,7 @@ mod tests {
         }
     }
 
-    fn submit_tree(p: PreparedSubmit) -> serde_json::Value {
+    fn submit_tree(p: PreparedSubmit) -> rune::rune_json::Value {
         fn view(s: &App, _cx: &mut rune::Cx<App>) -> El {
             let k = crate::chrome::kit(false);
             let mut layer = Vec::new();
@@ -1690,7 +1690,7 @@ mod tests {
         rt.accessibility_json()
     }
 
-    fn focused(v: &serde_json::Value, key: &str) -> bool {
+    fn focused(v: &rune::rune_json::Value, key: &str) -> bool {
         a11y_node(v, key).and_then(|n| n["states"].as_array()).is_some_and(|s| s.iter().any(|s| s == "focused"))
     }
 

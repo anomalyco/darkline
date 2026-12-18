@@ -305,7 +305,7 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         .on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))
         .build(k)
         .key("new-tab").preserve_focus_on_press(true);
-    let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), failed: t::tab_failed() };
+    let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), saved: t::image_saved(), failed: t::tab_failed() };
     let strip = TabStrip::new(STRIP, TabOrientation::Horizontal)
         .tabs(items)
         .active(active.as_deref())

@@ -22,6 +22,13 @@ mod state;
 mod platform {
     #[derive(Clone, Debug)]
     pub struct Staged;
+
+    #[cfg(test)]
+    impl Staged {
+        pub fn dummy() -> Self {
+            Self
+        }
+    }
 }
 
 

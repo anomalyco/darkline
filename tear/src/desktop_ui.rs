@@ -18,7 +18,7 @@ use reader_core::layers::FlatLayerKind;
 use reader_core::Document;
 use reader_desktop::app::App;
 use reader_desktop::edit::{self, Closing, Panel};
-use reader_desktop::rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
+use reader_desktop::rune::{Env, Key, KeyEvent, Mods, Runtime, Tx, rune_json};
 use reader_desktop::tab::Fit;
 use reader_desktop::{js, layers as layers_ui, nav};
 use serde::{Deserialize, Serialize};
@@ -408,10 +408,11 @@ fn snap(rt: &Runtime<App>) -> Snap {
 
 const UI_KEYS: [&str; 15] = ["tabs", "toolbar", "document", "thumbs", "outline", "layers", "notes", "notes-head", "l0", "l1", "l2", "l3", "l4", "app-menu", "layers-reset"];
 
-fn collect_keys(v: &Value, out: &mut Vec<String>) {
+fn collect_keys(v: &rune_json::Value, out: &mut Vec<String>) {
+    use rune_json::Value;
     match v {
         Value::Object(map) => {
-            if let Some(Value::String(k)) = map.get("key") {
+            if let Some(Value::String(k)) = v.get("key") {
                 out.push(k.clone());
             }
             for (_, x) in map {

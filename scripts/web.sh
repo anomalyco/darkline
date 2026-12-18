@@ -41,9 +41,11 @@ build=(bash "$rune/scripts/web-build.sh" reader-desktop --no-default-features)
 $watch && exec "${build[@]}" "${args[@]}"
 # The page is this script's (apps/desktop/assets/web): the loading screen, the title and the icons.
 build+=(--no-html)
-# app_bg.wasm is the whole app, and the site's host refuses a file over 25 MiB, so a release build
-# takes the slower link for the smaller module. Measured on Linux with wasm-opt -Oz:
-# thin LTO 22,301,521 bytes, fat 20,808,929 (1.4 MiB less, about 80 s more).
+# Keep the main download small. Use Rune's size preset for the optimized build, but let
+# the pinned Binaryen below do the only wasm-opt pass, with exception handling enabled.
+if $opt && ! $dev; then
+  build+=(--size --opt-level none)
+fi
 $dev || export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-fat}
 # Psychoscript budgets the native stack a compile may use at 16 KiB a nesting level in a build with
 # debug assertions, and 1 KiB without, against 512 KiB; a wasm32 build has no thread to compile on.
@@ -60,10 +62,14 @@ if $opt; then
   $names && keep=(-g)
   # --converge repeats -Oz until a pass changes nothing: on this module that is ~29 KB less, at
   # about half a minute.
-  "$wasm_opt" -Oz --converge ${keep[@]+"${keep[@]}"} --enable-bulk-memory --enable-nontrapping-float-to-int \
-    --enable-sign-ext --enable-reference-types --enable-exception-handling --enable-multivalue \
-    --enable-mutable-globals "$out/app_bg.wasm" -o "$out/app_bg.wasm.opt"
-  mv "$out/app_bg.wasm.opt" "$out/app_bg.wasm"
+  flags=(--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types
+    --enable-exception-handling --enable-multivalue --enable-mutable-globals)
+  "$wasm_opt" -Oz --converge ${keep[@]+"${keep[@]}"} "${flags[@]}" "$out/app_bg.wasm" -o "$out/app_bg.wasm.opt"
+  # Stream the code and the initial memory image in parallel. Rust's wasm32 stack occupies
+  # the first MiB. Extract only after --converge: running the pass twice loses the data.
+  "$wasm_opt" ${keep[@]+"${keep[@]}"} "${flags[@]}" "$out/app_bg.wasm.opt" -o "$out/app_bg.wasm" \
+    --separate-data-segments="$out/app.data" --pass-arg=separate-data-segments-global-base@1048576
+  rm "$out/app_bg.wasm.opt"
 fi
 # The app's name and icon on the tab and the home screen, and the loading screen's own icon inline
 # so it is there on the first frame (apps/desktop/assets/icon); what installs it (the manifest, its
@@ -139,7 +145,7 @@ PY
 # Google Drive's Open with and New (src/drive): drive.js picks the site's OAuth client by host;
 # READER_GOOGLE_CLIENT_ID stamps another into the page instead (a test's, a fork's).
 google_client_id=${READER_GOOGLE_CLIENT_ID:-}
-dev=$dev google_client_id=$google_client_id python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
+opt=$opt dev=$dev google_client_id=$google_client_id python3 - "$out" "$web" "$icons/icon-128.png" "$NAME" "$VERSION" <<'PY'
 import base64, gzip, hashlib, html, json, os, pathlib, re, shutil, sys
 out, web, icon, name, version = sys.argv[1:]
 out, web = pathlib.Path(out), pathlib.Path(web)
@@ -163,6 +169,26 @@ page = page.replace("%GOOGLE_CLIENT_ID%", html.escape(os.environ["google_client_
 modules = ["app.js"] + sorted(p.relative_to(out).as_posix() for p in (out / "snippets").rglob("*.js"))
 # Match boot.js's fetch mode and credentials so its streaming compiler consumes the preload.
 links = [f'<link rel="preload" as="fetch" crossorigin href="./{wasm_rel}">']
+if os.environ["opt"] == "true":
+    # A mismatched image would corrupt the instance. Pin it by digest, and install it
+    # before wasm-bindgen starts Rust. The service worker precaches both as one build.
+    image = (out / "app.data").read_bytes()
+    integrity = "sha256-" + base64.b64encode(hashlib.sha256(image).digest()).decode()
+    links.append('<link rel="preload" as="fetch" crossorigin href="./app.data">')
+    glue = out / "app.js"
+    js = glue.read_text(encoding="utf-8")
+    start = "    wasm.__wbindgen_start();"
+    if js.count(start) != 1 or not image:
+        sys.exit("cannot install the initial memory image before wasm-bindgen starts")
+    load = f"""const image = await fetch(new URL('./app.data', import.meta.url), {{ integrity: '{integrity}' }});
+if (!image.ok) throw new Error(`app.data: ${{image.status}}`);
+let initialMemory = new Uint8Array(await image.arrayBuffer());
+"""
+    install = """    new Uint8Array(wasm.memory.buffer, 1048576).set(initialMemory);
+    initialMemory = null;
+"""
+    glue.write_text(load + js.replace(start, install + start), encoding="utf-8")
+    print(f"{out}/app.data: {len(image):,} bytes raw, {len(gzip.compress(image, mtime=0)):,} bytes gzip")
 links.extend(f'<link rel="modulepreload" href="./{html.escape(m)}">' for m in modules)
 page = page.replace("%MODULES%", "\n".join(links))
 manifest = (web / "manifest.webmanifest").read_text(encoding="utf-8").replace("%NAME%", json.dumps(name)[1:-1])

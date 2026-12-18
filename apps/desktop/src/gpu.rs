@@ -1157,8 +1157,7 @@ mod imp {
             // Rune's pass opens: a second pass cannot nest inside it.
             let extra = overlays.prepare(f);
             let clear = f.rt.clear_color();
-            f.ui.set_fade_stops(f.rt.fade_stops());
-            f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
+            f.prepare_ui();
             // The pages show what they showed last frame (the target wasn't drawn again, nor moved):
             // Rune redraws only what else changed, the agent's grid say, not the whole window. A 3D
             // viewport drawn anew this frame is a change too.

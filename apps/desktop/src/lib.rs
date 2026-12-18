@@ -365,7 +365,10 @@ pub fn run() {
         portable::dxc();
         launch::mark("dxc.ready");
     }
-    if std::env::var_os(brand::env_var("NO_PREWARM")).is_none() {
+    // Headless captures create their own device. A speculative Vulkan worker can otherwise
+    // still be starting while the process exits after a CPU capture.
+    let cpu_only = cfg!(any(target_os = "linux", windows)) && !gpu::enabled();
+    if !cpu_only && !rune::is_headless() && std::env::var_os(brand::env_var("NO_PREWARM")).is_none() {
         rune::prewarm_gpu();
     }
     // Open the document the first frame shows before Rune starts (not for headless runs).
@@ -403,6 +406,9 @@ pub fn run() {
     // draw in Rune's frame through the compositor, on every build: the browser has no page engine
     // but still shows a page's 3D viewport. A frame with neither is Rune's own.
     let app = app.compositor(compositor::compositor(std::env::var_os(brand::env_var("TRACE")).is_some()));
+    // On Linux and Windows a CPU-only page renderer needs no background device:
+    // Rune will still promote the window on demand for GPU-only content such as 3D.
+    let app = if cpu_only { app.cpu_first(rune::CpuFirst::Only) } else { app };
     // The print dialogs' parent window (none in the browser, which takes no native window hooks).
     let app = print::attach(app);
     let app = app

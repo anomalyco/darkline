@@ -623,7 +623,7 @@ impl Host for LifeHost {
             }
             Action::Closedoc { doc, drop: discarded } => {
                 let doc_id = doc_of(doc);
-                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).map(|s| key_of(s)).filter(|k| k.doc == doc_id).collect();
+                let keys: Vec<MediaKey> = (0..KEYS.len() as u8).map(&key_of).filter(|k| k.doc == doc_id).collect();
                 let mut held = Vec::new();
                 for k in keys {
                     let fx = step(&mut app.p, Event::DocumentClosed { doc: k.doc });

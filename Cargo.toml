@@ -50,8 +50,6 @@ codegen-units = 1
 lto = "fat"
 panic = "abort"
 
-# Rune vendors patched crates; an app that builds Rune applies the same patches, from the same
-# rev as the `rune` dependency in apps/desktop/Cargo.toml.
 [patch.crates-io]
 # Our patches to vendored crates: vendor/CRATE.patch against its crates.io release, regenerated
 # with scripts/vendor-patch.sh. Each fix is commented where it's made; all are worth proposing upstream.
@@ -100,16 +98,13 @@ hayro-jbig2 = { path = "vendor/hayro-jbig2" }
 # progressive image keeping only the coefficients drawn), so a JPEG past the decode limit is drawn
 # less sharp, not left out (24000 x 24000: 1.2 s at 455 MB).
 zune-jpeg = { path = "vendor/zune-jpeg" }
-# vello (only the optional reader-render-gpu): work buffers sized per frame by the caller, with
+# vello (only the optional reader-render-gpu): on Rune's GPU device so a page draws directly
+# into the window's frame. Work buffers sized per frame by the caller, with
 # the GPU's use read back (upstream sizes them once, by hand: a USGS map overflows and draws
 # blank), and a binning room that doesn't underflow on scenes with a lot of draw-object info.
 vello = { path = "vendor/vello" }
 # vello_shaders: the fine stage bounded (a bounded command count, no backward jumps, no reads
 # past the segments buffer), so too-small buffers or corrupt data end a frame wrong in
-# milliseconds instead of keeping the GPU busy.
+# milliseconds instead of keeping the GPU busy. Spell out workgroupUniformLoad (a barrier on
+# either side of the shared read), which Rune's shader compiler doesn't implement.
 vello_shaders = { path = "vendor/vello_shaders" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "32e23e6225ac2f15871c9b41ebaff0ff2c876c0f" }

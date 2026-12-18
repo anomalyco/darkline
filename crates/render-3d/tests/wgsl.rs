@@ -13,7 +13,7 @@ use reader_render_3d::{
     DRAW_SIZE, DRAW_STRIDE, DrawUniforms, FRAME_SIZE, FrameUniforms, GpuLight, VERTEX_ATTRIBUTES,
     VERTEX_STRIDE,
 };
-use wgpu::naga::{
+use naga::{
     self, AddressSpace, ResourceBinding, StructMember, TypeInner,
     valid::{Capabilities, ValidationFlags, Validator},
 };

@@ -1,6 +1,33 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -55,7 +55,6 @@
+ wgpu-profiler = ["dep:wgpu-profiler"]
+ wgpu_default = [
+     "wgpu",
+-    "wgpu/default",
+ ]
+
+ [lib]
+@@ -103,11 +102,10 @@
+ optional = true
+
+ [dependencies.wgpu]
+-version = "30.0.0"
+-features = [
+-    "std",
+-    "wgsl",
+-]
++package = "rune-gpu"
++git = "https://github.com/anomalyco/rune"
++rev = "d525746df3cf35fdf6750bd2aba2d673360559ea"
++features = ["metal-backend"]
+ optional = true
+ default-features = false
+
 diff -ruN a/Cargo.toml.orig b/Cargo.toml.orig
---- a/Cargo.toml.orig	2026-11-28 18:04:38
-+++ b/Cargo.toml.orig	1970-01-01 01:00:00
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
 @@ -1,60 +0,0 @@
 -[package]
 -name = "vello"
@@ -65,7 +92,17 @@ diff -ruN a/Cargo.toml.orig b/Cargo.toml.orig
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -145,7 +145,7 @@
+@@ -114,8 +114,7 @@
+ mod scene;
+ mod shaders;
+
+-#[cfg(feature = "wgpu")]
+-pub mod util;
++// Rune owns the surface and device; its GPU facade has no standalone surface helpers.
+ #[cfg(feature = "wgpu")]
+ mod wgpu_engine;
+
+@@ -145,7 +144,7 @@
  pub use wgpu;
  
  pub use scene::{DrawGlyphs, Scene};
@@ -74,7 +111,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  
  use low_level::ShaderId;
  #[cfg(feature = "wgpu")]
-@@ -155,7 +155,7 @@
+@@ -155,7 +154,7 @@
  #[cfg(feature = "wgpu")]
  use debug::DebugLayers;
  #[cfg(feature = "wgpu")]
@@ -83,7 +120,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  #[cfg(feature = "wgpu")]
  use wgpu_engine::{ExternalResource, WgpuEngine};
  
-@@ -334,6 +334,8 @@
+@@ -334,6 +333,8 @@
      resolver: Resolver,
      image_atlas: Option<recording::ImageProxy>,
      shaders: FullShaders,
@@ -92,7 +129,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      #[cfg(feature = "debug_layers")]
      debug: debug::DebugRenderer,
      #[cfg(feature = "wgpu-profiler")]
-@@ -450,6 +452,7 @@
+@@ -450,6 +451,7 @@
              resolver: Resolver::new(),
              image_atlas: None,
              shaders,
@@ -100,12 +137,10 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              #[cfg(feature = "debug_layers")]
              debug,
              #[cfg(feature = "wgpu-profiler")]
-@@ -514,6 +517,79 @@
-         }
- 
+@@ -516,6 +518,79 @@
          Ok(())
-+    }
-+
+     }
+
 +    /// Like [`Self::render_to_texture`], with the dynamic GPU buffers sized by `sizes` (lines,
 +    /// binning, tile, seg_counts, segments, ptcl; a zero keeps the hand-picked default), and the
 +    /// GPU's actual use of them read back for [`Self::bump_usage`]. A render that ran out of
@@ -177,9 +212,31 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +        buf.unmap();
 +        self.pending_bump = None;
 +        Some(bump)
-     }
- 
++    }
++
      /// Overwrite `image` with `texture`.
+     ///
+     /// Most users should prefer [`register_texture`](Self::register_texture), which
+@@ -538,8 +613,8 @@
+     pub fn override_image(
+         &mut self,
+         image: &ImageData,
+-        texture: Option<wgpu::TexelCopyTextureInfoBase<wgpu::Texture>>,
+-    ) -> Option<wgpu::TexelCopyTextureInfoBase<wgpu::Texture>> {
++        texture: Option<wgpu::TexelCopyTextureInfo<wgpu::Texture>>,
++    ) -> Option<wgpu::TexelCopyTextureInfo<wgpu::Texture>> {
+         self.resolver.mark_image_dirty(image);
+         match texture {
+             Some(texture) => self.engine.image_overrides.insert(image.data.id(), texture),
+@@ -586,7 +661,7 @@
+         };
+
+         // For this utility API, we take the full texture and use the base layer and mip level
+-        let texture_base = wgpu::TexelCopyTextureInfoBase {
++        let texture_base = wgpu::TexelCopyTextureInfo {
+             texture,
+             mip_level: 0,
+             origin: wgpu::Origin3d::ZERO,
 diff -ruN a/src/render.rs b/src/render.rs
 --- a/src/render.rs
 +++ b/src/render.rs
@@ -243,12 +300,10 @@ diff -ruN a/src/render.rs b/src/render.rs
          // HACK: The coarse workgroup counts is the number of active bins.
          if (cpu_config.workgroup_counts.coarse.0
              * cpu_config.workgroup_counts.coarse.1
-@@ -649,5 +675,51 @@
-     #[cfg(feature = "debug_layers")]
-     pub fn take_captured_buffers(&mut self) -> Option<CapturedBuffers> {
+@@ -651,3 +677,49 @@
          self.captured_buffers.take()
-+    }
-+}
+     }
+ }
 +
 +/// `RenderConfig::new` but for the binning room. vello_encoding gives `bin_data` a fixed 2^18
 +/// words and the binning what the draw objects' info (`bin_data_start` words) leaves of them, which
@@ -293,11 +348,20 @@ diff -ruN a/src/render.rs b/src/render.rs
 +        },
 +        workgroup_counts,
 +        buffer_sizes,
-     }
- }
++    }
++}
 diff -ruN a/src/wgpu_engine.rs b/src/wgpu_engine.rs
 --- a/src/wgpu_engine.rs
 +++ b/src/wgpu_engine.rs
+@@ -39,7 +39,7 @@
+     /// Overrides from a specific `Image::data`'s [`id`](peniko::Blob::id) to a wgpu `Texture`.
+     ///
+     /// The `Texture` should have the same size as the `Image`.
+-    pub(crate) image_overrides: HashMap<u64, wgpu::TexelCopyTextureInfoBase<Texture>>,
++    pub(crate) image_overrides: HashMap<u64, wgpu::TexelCopyTextureInfo<Texture>>,
+     pipeline_cache: Option<PipelineCache>,
+ }
+
 @@ -780,6 +780,15 @@
          self.downloads.get(&buf.id)
      }
@@ -314,3 +378,24 @@ diff -ruN a/src/wgpu_engine.rs b/src/wgpu_engine.rs
      pub fn free_download(&mut self, buf: BufferProxy) {
          self.downloads.remove(&buf.id);
      }
+@@ -843,16 +852,10 @@
+         entries: Vec<wgpu::BindGroupLayoutEntry>,
+         cache: Option<&PipelineCache>,
+     ) -> WgpuShader {
+-        // SAFETY: We only call this with trusted shaders (written by Vello developers)
+-        let shader_module = unsafe {
+-            device.create_shader_module_trusted(
+-                wgpu::ShaderModuleDescriptor {
+-                    label: Some(label),
+-                    source: wgpu::ShaderSource::Wgsl(wgsl),
+-                },
+-                wgpu::ShaderRuntimeChecks::unchecked(),
+-            )
+-        };
++        let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++            label: Some(label),
++            source: wgpu::ShaderSource::Wgsl(wgsl),
++        });
+         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+             label: None,
+             entries: &entries,

@@ -15,7 +15,11 @@ doctest = false
 [dependencies]
 # The scene IR, its math and the viewer's draw list: no UI, no GPU.
 reader-3d = { path = "../pdf3d" }
-# The same wgpu the desktop app's UI framework uses, so a viewport shares its device and
-# encoder. Nothing here needs a feature beyond wgpu::Features::empty(): WebGL2 is the floor.
-wgpu = "30"
+# The same GPU API the desktop app's UI framework uses, so a viewport shares its device and
+# encoder. Nothing here needs a feature beyond wgpu::Features::empty(): the browser draws them too.
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["metal-backend"] }
 bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# Validate the shaders and uniform layouts without a device.
+naga = { version = "30", features = ["wgsl-in"] }

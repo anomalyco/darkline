@@ -44,7 +44,9 @@ fn main(
         let failed = (atomicLoad(&bump.failed) & (STAGE_BINNING | STAGE_FLATTEN)) != 0u;
         sh_previous_failed = u32(failed);
     }
-    let failed = workgroupUniformLoad(&sh_previous_failed);
+    workgroupBarrier();
+    let failed = sh_previous_failed;
+    workgroupBarrier();
     if failed != 0u {
         return;
     }    

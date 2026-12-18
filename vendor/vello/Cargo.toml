@@ -55,7 +55,6 @@ wgpu = [
 wgpu-profiler = ["dep:wgpu-profiler"]
 wgpu_default = [
     "wgpu",
-    "wgpu/default",
 ]
 
 [lib]
@@ -103,11 +102,10 @@ version = "0.11.0"
 optional = true
 
 [dependencies.wgpu]
-version = "30.0.0"
-features = [
-    "std",
-    "wgsl",
-]
+package = "rune-gpu"
+git = "https://github.com/anomalyco/rune"
+rev = "d525746df3cf35fdf6750bd2aba2d673360559ea"
+features = ["metal-backend"]
 optional = true
 default-features = false
 

@@ -169,7 +169,9 @@ fn main(
         // Reuse sh_part_count to hold failed flag, shmem is tight
         sh_part_count[0] = u32(failed);
     }
-    let failed = workgroupUniformLoad(&sh_part_count[0]);
+    workgroupBarrier();
+    let failed = sh_part_count[0];
+    workgroupBarrier();
     if failed != 0u {
         if wg_id.x == 0u && local_id.x == 0u {
             // propagate PATH_COUNT failure to path_tiling_setup so it doesn't need to bind config
@@ -235,7 +237,9 @@ fn main(
                     workgroupBarrier();
                 }
                 sh_part_count[local_id.x] = part_start_ix + count;
-                ready_ix = workgroupUniformLoad(&sh_part_count[WG_SIZE - 1u]);
+                workgroupBarrier();
+                ready_ix = sh_part_count[WG_SIZE - 1u];
+                workgroupBarrier();
                 partition_ix += WG_SIZE;
             }
             // use binary search to find draw object to read

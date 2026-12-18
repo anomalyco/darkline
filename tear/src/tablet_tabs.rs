@@ -1192,7 +1192,9 @@ impl Host for TabletHost {
                         let (path, r) = (app.path(doc), doc_ref(doc, app.names[doc]));
                         let (p, k) = (cstr(&path.display().to_string())?, cstr(&r)?);
                         status("save-as", unsafe { reader::reader_edit_save_as(edit, p.as_ptr(), -1, k.as_ptr(), &mut rep, ptr::null_mut()) })?;
-                        app.sessions.get_mut(&id).map(|s| s.r = r.clone());
+                        if let Some(s) = app.sessions.get_mut(&id) {
+                            s.r = r.clone();
+                        }
                         app.send(Event::Renamed { id, doc: r, title: title(doc, app.names[doc]) })?;
                         app.send(Event::Edited { id, edited: false })?;
                     }

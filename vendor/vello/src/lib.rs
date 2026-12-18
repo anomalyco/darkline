@@ -114,8 +114,7 @@ mod render;
 mod scene;
 mod shaders;
 
-#[cfg(feature = "wgpu")]
-pub mod util;
+// Rune owns the surface and device; its GPU facade has no standalone surface helpers.
 #[cfg(feature = "wgpu")]
 mod wgpu_engine;
 
@@ -614,8 +613,8 @@ impl Renderer {
     pub fn override_image(
         &mut self,
         image: &ImageData,
-        texture: Option<wgpu::TexelCopyTextureInfoBase<wgpu::Texture>>,
-    ) -> Option<wgpu::TexelCopyTextureInfoBase<wgpu::Texture>> {
+        texture: Option<wgpu::TexelCopyTextureInfo<wgpu::Texture>>,
+    ) -> Option<wgpu::TexelCopyTextureInfo<wgpu::Texture>> {
         self.resolver.mark_image_dirty(image);
         match texture {
             Some(texture) => self.engine.image_overrides.insert(image.data.id(), texture),
@@ -662,7 +661,7 @@ impl Renderer {
         };
 
         // For this utility API, we take the full texture and use the base layer and mip level
-        let texture_base = wgpu::TexelCopyTextureInfoBase {
+        let texture_base = wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,

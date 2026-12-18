@@ -66,7 +66,9 @@ fn main(
         sh_previous_failed = u32(failed);
     }
     // also functions as barrier to protect zeroing of bitmaps
-    let failed = workgroupUniformLoad(&sh_previous_failed);
+    workgroupBarrier();
+    let failed = sh_previous_failed;
+    workgroupBarrier();
     if failed != 0u {
         if global_id.x == 0u {
             atomicOr(&bump.failed, STAGE_FLATTEN);

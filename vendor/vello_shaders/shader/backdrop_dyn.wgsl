@@ -34,7 +34,9 @@ fn main(
     if local_id.x == 0u {
         sh_row_count[0] = atomicLoad(&bump.failed);
     }
-    let failed = workgroupUniformLoad(&sh_row_count[0]);
+    workgroupBarrier();
+    let failed = sh_row_count[0];
+    workgroupBarrier();
     if failed != 0u {
         return;
     }

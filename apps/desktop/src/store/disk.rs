@@ -6,7 +6,7 @@ use crate::config::FILE;
 use reader_i18n::t;
 use reader_ops::edit::sign::{Ink, Signature};
 use reader_ops::edit::stamps::Library;
-use rune::El;
+use rune::{El, rune_json};
 use rune::dirs::AppDirs;
 use rune_kit::Kit;
 use serde::{Serialize, de::DeserializeOwned};
@@ -90,11 +90,15 @@ pub fn state() -> State {
 
 impl State {
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.0.get(key)
+        let value = self.0.get::<rune_json::Value>(key)?;
+        serde_json::from_slice(&rune_json::to_vec(&value).ok()?).ok()
     }
 
     pub fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<(), String> {
-        self.0.set(key, value).map_err(|e| e.to_string())
+        // Keep serde records as objects in state.json so earlier builds can read them too.
+        let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
+        let value = rune_json::parse_owned(&json).map_err(|e| e.to_string())?;
+        self.0.set(key, &value).map_err(|e| e.to_string())
     }
 }
 

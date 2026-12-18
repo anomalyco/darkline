@@ -206,7 +206,9 @@ fn fill_path_ms(fill: CmdFill, local_id: vec2<u32>, result: ptr<function, array<
             workgroupBarrier();
             sh_count[th_ix] = count;
         }
-        let total = workgroupUniformLoad(&sh_count[slice_size - 1u]);
+        workgroupBarrier();
+        let total = sh_count[slice_size - 1u];
+        workgroupBarrier();
         for (var i = th_ix; i < total; i += WG_SIZE) {
             // binary search to find pixel
             var lo = 0u;
@@ -562,7 +564,9 @@ fn fill_path_ms_evenodd(fill: CmdFill, local_id: vec2<u32>, result: ptr<function
             workgroupBarrier();
             sh_count[th_ix] = count;
         }
-        let total = workgroupUniformLoad(&sh_count[slice_size - 1u]);
+        workgroupBarrier();
+        let total = sh_count[slice_size - 1u];
+        workgroupBarrier();
         for (var i = th_ix; i < total; i += WG_SIZE) {
             // binary search to find pixel
             var lo = 0u;
