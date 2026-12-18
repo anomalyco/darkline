@@ -6,6 +6,45 @@ use super::platform;
 use super::protocol::{self, Decision, Target};
 use std::collections::BTreeMap;
 
+/// The default channel for every install (including `0.0.0-dev-*`) when `updates.channel` is unset.
+pub const DEFAULT_CHANNEL: &str = "stable";
+pub const CHANNELS: [&str; 2] = ["stable", "dev"];
+
+/// The channel a build was published on: `dev` for a dev build (`0.0.0-dev-<run>`, as the Release
+/// workflow numbers them), else `stable`. Determines which channel's sequence space
+/// `READER_RELEASE_SEQUENCE` belongs to and what channel `User-Agent` reports.
+pub fn build_channel(version: &str) -> &'static str {
+    if version.starts_with("0.0.0-dev-") { "dev" } else { "stable" }
+}
+
+/// The value to persist for `updates.channel` when the user picks `picked` in Settings:
+/// `None` for the universal default (`"stable"`), `Some("dev")` for `"dev"`.
+pub fn channel_setting_value(picked: &str) -> Option<String> {
+    (picked != DEFAULT_CHANNEL && CHANNELS.contains(&picked)).then(|| picked.to_owned())
+}
+
+/// Resolves the channel to check from an optional `updates.channel` setting: all builds (including
+/// `0.0.0-dev-*`) default to `stable` when unset so launch-day dev installs graduate onto `stable`
+/// automatically, while explicit `updates.channel = "dev"` stays on `dev`.
+pub fn resolve_channel(setting: Option<&str>) -> &'static str {
+    setting
+        .and_then(|c| CHANNELS.iter().copied().find(|&known| known == c))
+        .unwrap_or(DEFAULT_CHANNEL)
+}
+
+/// The channel this install follows without requiring a switch confirmation:
+/// - `stable` builds always anchor to `stable` (switching to `dev` requires confirmation).
+/// - `dev` builds (`0.0.0-dev-*`) anchor to `dev` only when `updates.channel` is explicitly
+///   `"dev"`; when unset (or `"stable"`), they anchor to `stable` so launch-day installs graduate
+///   automatically instead of stalling on `Status::Switch`.
+pub fn follow_channel(version: &str, setting: Option<&str>) -> &'static str {
+    if build_channel(version) == "dev" && setting == Some("dev") {
+        "dev"
+    } else {
+        DEFAULT_CHANNEL
+    }
+}
+
 /// Why this copy never checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Off {
