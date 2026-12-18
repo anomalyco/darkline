@@ -2896,3 +2896,127 @@ grey-done = { $count ->
 }
 grey-failed = Gri tonlamaya dönüştürülemedi
 grey-already = Bu sayfalar zaten gri tonlamalı.
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = Standartları ve erişilebilirliği denetle…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = Erişilebilirliği onar…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = erişilebilirlik, a11y, pdf/ua, pdf/a, wcag, etiketli, etiketler, yapı, standartlar, uygunluk, verapdf, ekran okuyucu, denetçi, accessibility, tagged, tags, structure, conformance, screen reader, inspector
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = alternatif metin, etiketleri düzelt, pdf etiketle, dil, başlık, dekoratif, yapıntı, wcag, pdf/ua, alt text, alternate text, fix tags, tag pdf, language, title, decorative, artifact, accessibility
+# Dialog title for check-accessibility.
+a11y-title = Standartları ve erişilebilirliği denetle
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = Bulgular
+a11y-pane-repair = Onar
+# Section headers inside Findings.
+a11y-sec-claims = Beyanlar
+a11y-sec-doc = Belge ve meta veriler
+a11y-sec-fonts = Yazı tipleri ve metin
+a11y-sec-structure = Yapı
+a11y-sec-person = Kişi gerekli
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $total } denetimden { $fail } tanesi başarısız
+a11y-sec-all-pass = { $total } denetimin tümü geçti
+# Head strip states.
+a11y-checking-pages = { $pages } sayfa denetleniyor…
+a11y-head-fails = { $fail ->
+    [one] 1 denetim başarısız · { $review } tanesi için kişi gerekli
+   *[other] { $fail } denetim başarısız · { $review } tanesi için kişi gerekli
+}
+a11y-head-claim-fails = { $fail ->
+    [one] { $claim } beyan ediliyor, ancak 1 denetim başarısız
+   *[other] { $claim } beyan ediliyor, ancak { $fail } denetim başarısız
+}
+a11y-head-all-pass = { $pass } denetimin tümü geçti · { $review } tanesi için kişi gerekli
+a11y-head-repaired = { $before } başarısız denetimden { $fixed } tanesi düzeltildi. { $remaining } tanesi hâlâ başarısız.
+a11y-head-repaired-all = Başarısız { $fixed } denetimin tümü düzeltildi.
+a11y-head-undone = Onarım geri alındı.
+# Claims section text.
+a11y-claims-note = Dosyanın karşıladığını söylediği standartlar. Beyan kanıt değildir: aşağıdaki denetimler burada sınanabilenleri sınar.
+a11y-not-claimed = Beyan edilmemiş
+a11y-claimed = { $standard } beyan edildi
+a11y-checking = Denetleniyor…
+a11y-fixed-now = Şimdi düzeltildi
+a11y-needs-person = İncele
+a11y-go-to-page = { $page }. sayfaya git
+a11y-show-all = Tümünü göster ({ $count })
+a11y-back-to-check = Denetime dön
+a11y-jump-pill = Sayfa { $page }, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] 1 başarısız denetimi düzeltir. { $guided } tanesi sizden girdi bekler.
+   *[other] { $auto } başarısız denetimi düzeltir. { $guided } tanesi sizden girdi bekler.
+}
+a11y-repair-signed-warn = Onarım imzalı belgeyi değiştirir: imzalar dosyanın değiştirildiğini gösterecek.
+a11y-auto = Yapıyı ve meta verileri düzelt
+a11y-auto-note = Sayfaların görünümünü değiştirmez ve hiçbir zaman alternatif metin yazmaz.
+a11y-what-changes = Değişecekler ({ $count })
+a11y-chg-mark-tagged = Belgeyi etiketli olarak işaretle
+a11y-chg-display-title = Dosya adı yerine başlığı göster
+a11y-chg-tabs = { $count ->
+    [one] Sekme sırasını 1 sayfada yapıyı izleyecek şekilde ayarla
+   *[other] Sekme sırasını { $count } sayfada yapıyı izleyecek şekilde ayarla
+}
+a11y-chg-xmp = Başlığı ve dili XMP meta verilerine kopyala
+a11y-chg-build-tree = Yapı ağacını sayfa düzeninden oluştur
+a11y-chg-repair-tree = Yapı üst ağacını onar
+a11y-chg-tag-text = { $count ->
+    [one] 1 etiketsiz metin parçasını okuma sırasına göre etiketle
+   *[other] { $count } etiketsiz metin parçasını okuma sırasına göre etiketle
+}
+a11y-chg-artifacts = { $count ->
+    [one] 1 etiketsiz grafiği süsleme olarak işaretle
+   *[other] { $count } etiketsiz grafiği süsleme olarak işaretle
+}
+a11y-chg-link-annots = { $links } bağlantı ve { $forms } form alanını yapıya bağla
+a11y-chg-headings = { $count ->
+    [one] 1 atlanmış başlık düzeyini yeniden numaralandır
+   *[other] { $count } atlanmış başlık düzeyini yeniden numaralandır
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = Belge başlığı
+a11y-use-heading = “{ $text }” kullan
+a11y-title-empty-err = Bir başlık yazın veya alanı boş bırakın.
+a11y-guided-lang = Belge dili
+a11y-lang-placeholder = örn. en-US
+a11y-lang-invalid = “{ $tag }” bir dil etiketi değil. Etiketler en-US gibi kısa çizgi kullanır.
+a11y-lang-unknown = Yaygın bir dil etiketi değil. Yazıldığı gibi kaydedilecek.
+a11y-figures-heading = Alternatif metni olmayan şekiller ({ $count })
+a11y-figure-label = Sayfa { $page } · şekil { $index }
+a11y-figure-placeholder = Bu şeklin ne gösterdiğini açıklayın
+a11y-decorative = Dekoratif
+a11y-decorative-note = Ekran okuyucular bunu atlar.
+a11y-alt-weak = Şeklin bir görüntü olduğunu değil, ne gösterdiğini söyleyin.
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [one] 1 düzeltmeyi uygula
+   *[other] { $count } düzeltmeyi uygula
+}
+a11y-apply-step = Uygulamak için bir düzeltmeyi işaretleyin veya bir şekli açıklayın.
+a11y-repaired = { $count ->
+    [one] Erişilebilirlik onarıldı: 1 denetim düzeltildi
+   *[other] Erişilebilirlik onarıldı: { $count } denetim düzeltildi
+}
+a11y-repair-failed = Erişilebilirlik onarılamadı
+a11y-nothing-title = Onarılacak bir şey yok
+a11y-nothing-about = Burada düzeltilebilen tüm denetimler geçiyor.
+a11y-show-findings = Bulguları göster
+a11y-perms-blocked = Bu dosyanın izinleri değişikliğe izin vermiyor.
+a11y-check-failed-title = Bu dosya denetlenemedi
+a11y-check-failed-about = Yapısı okunamadı.
+a11y-check-again = Yeniden denetle
+# Properties -> Info: Standards summary row.
+props-standards = Standartlar
+props-standards-check = Denetle…
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · 1 denetim başarısız
+   *[other] { $claim } · { $tagged } · { $fail } denetim başarısız
+}
+props-standards-summary-pass = { $claim } · { $tagged } · { $pass } denetimin tümü geçti
+props-standards-none-claimed = Beyan edilmemiş
+props-standards-tagged = etiketli
+props-standards-not-tagged = etiketsiz
+a11y-title-placeholder = Belge başlığı ekleyin

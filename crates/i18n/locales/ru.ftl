@@ -3081,3 +3081,147 @@ grey-done = { $count ->
 }
 grey-failed = Не удалось преобразовать в оттенки серого
 grey-already = Эти страницы уже в оттенках серого.
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = Проверить стандарты и доступность…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = Исправить доступность…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = доступность, a11y, pdf/ua, pdf/a, wcag, verapdf, теги, тегированный, структура, стандарты, соответствие, чтение с экрана, программа чтения с экрана, проверка, инспектор
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = альтернативный текст, alt text, описание рисунка, исправить теги, разметить pdf, язык, заголовок, декоративный, артефакт, wcag, pdf/ua, pdf/a, a11y, verapdf, доступность
+# Dialog title for check-accessibility.
+a11y-title = Проверить стандарты и доступность
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = Замечания
+a11y-pane-repair = Исправление
+# Section headers inside Findings.
+a11y-sec-claims = Заявленные стандарты
+a11y-sec-doc = Документ и метаданные
+a11y-sec-fonts = Шрифты и текст
+a11y-sec-structure = Структура
+a11y-sec-person = Нужна проверка
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = Не пройдено: { $fail } из { $total }
+a11y-sec-all-pass = Пройдено проверок: { $total }
+# Head strip states.
+a11y-checking-pages = Проверка страниц: { $pages }…
+a11y-head-fails = { $fail ->
+    [one] 1 проверка не пройдена · на проверку человеком: { $review }
+    [few] { $fail } проверки не пройдены · на проверку человеком: { $review }
+    [many] { $fail } проверок не пройдено · на проверку человеком: { $review }
+   *[other] { $fail } проверки не пройдено · на проверку человеком: { $review }
+}
+a11y-head-claim-fails = { $fail ->
+    [one] Заявлено { $claim }, но 1 проверка не пройдена
+    [few] Заявлено { $claim }, но { $fail } проверки не пройдены
+    [many] Заявлено { $claim }, но { $fail } проверок не пройдено
+   *[other] Заявлено { $claim }, но { $fail } проверки не пройдено
+}
+a11y-head-all-pass = Пройдены все проверки: { $pass } · на проверку человеком: { $review }
+a11y-head-repaired = Исправлено проверок: { $fixed } из { $before }. Не пройдено: { $remaining }.
+a11y-head-repaired-all = Исправлены все непройденные проверки: { $fixed }.
+a11y-head-undone = Исправление отменено.
+# Claims section text.
+a11y-claims-note = То, чему файл заявляет соответствие. Заявление — не доказательство: проверки ниже проверяют то, что можно проверить здесь.
+a11y-not-claimed = Не заявлено
+a11y-claimed = Заявлено: { $standard }
+a11y-checking = Проверка…
+a11y-fixed-now = Исправлено сейчас
+a11y-needs-person = Нужна проверка
+a11y-go-to-page = Перейти на страницу { $page }
+a11y-show-all = Показать все ({ $count })
+a11y-back-to-check = Вернуться к проверке
+a11y-jump-pill = Страница { $page }, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] Исправит 1 непройденную проверку. Требуется ваше участие: { $guided }.
+    [few] Исправит непройденные проверки ({ $auto }). Требуется ваше участие: { $guided }.
+    [many] Исправит непройденные проверки ({ $auto }). Требуется ваше участие: { $guided }.
+   *[other] Исправит непройденные проверки ({ $auto }). Требуется ваше участие: { $guided }.
+}
+a11y-repair-signed-warn = Исправление изменит подписанный документ: подписи покажут, что он был изменён.
+a11y-auto = Исправить структуру и метаданные
+a11y-auto-note = Не меняет внешний вид страниц и никогда не добавляет альтернативный текст.
+a11y-what-changes = Что изменится ({ $count })
+a11y-chg-mark-tagged = Отметить документ как тегированный
+a11y-chg-display-title = Показывать заголовок вместо имени файла
+a11y-chg-tabs = { $count ->
+    [one] Настроить переход по Tab по структуре на 1 странице
+    [few] Настроить переход по Tab по структуре на { $count } страницах
+    [many] Настроить переход по Tab по структуре на { $count } страницах
+   *[other] Настроить переход по Tab по структуре на { $count } страницах
+}
+a11y-chg-xmp = Скопировать заголовок и язык в метаданные XMP
+a11y-chg-build-tree = Построить дерево структуры по макету страниц
+a11y-chg-repair-tree = Исправить родительское дерево структуры
+a11y-chg-tag-text = { $count ->
+    [one] Разметить 1 неразмеченный фрагмент текста в порядке чтения
+    [few] Разметить { $count } неразмеченных фрагмента текста в порядке чтения
+    [many] Разметить { $count } неразмеченных фрагментов текста в порядке чтения
+   *[other] Разметить { $count } неразмеченного фрагмента текста в порядке чтения
+}
+a11y-chg-artifacts = { $count ->
+    [one] Отметить 1 графический объект без тега как декоративный
+    [few] Отметить { $count } графических объекта без тега как декоративные
+    [many] Отметить { $count } графических объектов без тега как декоративные
+   *[other] Отметить { $count } графического объекта без тега как декоративные
+}
+a11y-chg-link-annots = Включить в структуру ссылки ({ $links }) и поля форм ({ $forms })
+a11y-chg-headings = { $count ->
+    [one] Перенумеровать 1 пропущенный уровень заголовка
+    [few] Перенумеровать { $count } пропущенных уровня заголовков
+    [many] Перенумеровать { $count } пропущенных уровней заголовков
+   *[other] Перенумеровать { $count } пропущенного уровня заголовков
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = Заголовок документа
+a11y-use-heading = Использовать «{ $text }»
+a11y-title-empty-err = Введите заголовок или оставьте поле пустым.
+a11y-guided-lang = Язык документа
+a11y-lang-placeholder = например, en-US
+a11y-lang-invalid = «{ $tag }» — не языковой тег. В тегах используются дефисы, например en-US.
+a11y-lang-unknown = Не распространённый языковой тег. Он будет записан как введён.
+a11y-figures-heading = Рисунки без альтернативного текста ({ $count })
+a11y-figure-label = Страница { $page } · рисунок { $index }
+a11y-figure-placeholder = Опишите, что изображено на рисунке
+a11y-decorative = Декоративный
+a11y-decorative-note = Программы чтения с экрана будут его пропускать.
+a11y-alt-weak = Опишите, что изображено на рисунке, а не то, что это изображение.
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [one] Применить 1 исправление
+    [few] Применить { $count } исправления
+    [many] Применить { $count } исправлений
+   *[other] Применить { $count } исправления
+}
+a11y-apply-step = Отметьте исправление или опишите рисунок, чтобы применить.
+a11y-repaired = { $count ->
+    [one] Доступность исправлена: исправлена 1 проверка
+    [few] Доступность исправлена: исправлено { $count } проверки
+    [many] Доступность исправлена: исправлено { $count } проверок
+   *[other] Доступность исправлена: исправлено { $count } проверки
+}
+a11y-repair-failed = Не удалось исправить доступность
+a11y-nothing-title = Нечего исправлять
+a11y-nothing-about = Все проверки, которые можно исправить здесь, пройдены.
+a11y-show-findings = Показать замечания
+a11y-perms-blocked = Права доступа к этому файлу не позволяют вносить изменения.
+a11y-check-failed-title = Не удалось проверить этот файл
+a11y-check-failed-about = Не удалось прочитать его структуру.
+a11y-check-again = Проверить снова
+# Properties -> Info: Standards summary row.
+props-standards = Стандарты
+props-standards-check = Проверить…
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · 1 проверка не пройдена
+    [few] { $claim } · { $tagged } · { $fail } проверки не пройдены
+    [many] { $claim } · { $tagged } · { $fail } проверок не пройдено
+   *[other] { $claim } · { $tagged } · { $fail } проверки не пройдено
+}
+props-standards-summary-pass = { $claim } · { $tagged } · пройдено проверок: { $pass }
+props-standards-none-claimed = Не заявлено
+props-standards-tagged = тегированный
+props-standards-not-tagged = не тегированный
+a11y-title-placeholder = Добавьте заголовок документа

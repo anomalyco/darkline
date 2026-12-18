@@ -14,6 +14,7 @@ pub mod media;
 mod models;
 mod resources;
 mod sizes;
+mod standards;
 
 pub use annots::{Action, Annotation, Dest, Link, OutlineEntry, ViewName};
 #[allow(unused_imports)]
@@ -26,6 +27,7 @@ pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
 pub use color::{AnnotTypeCount, ColorInventory, ColorSpaceEntry};
 pub use resources::{FontInfo, Layer, LayerConfig, LayerOrderNode};
 pub use sizes::{SizeBreakdown, SizeCategory};
+pub use standards::{CheckInstance, CheckSection, CheckStatus, FigureMissingAlt, HeadingInfo, StandardCheck, StandardsClaims, StandardsReport};
 
 use crate::util::{Bytes, bad_pdf, decode_text, pdf_date};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString};

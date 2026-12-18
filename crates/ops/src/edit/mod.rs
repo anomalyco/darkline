@@ -16,6 +16,7 @@
 //! front and held about 30 times the file's size: memory here follows the object count (the
 //! renumbering map, the cross-reference table), not the file's bytes.
 
+pub mod accessibility;
 pub mod annots;
 pub mod artwork;
 pub mod assemble;

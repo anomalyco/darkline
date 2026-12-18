@@ -2713,3 +2713,117 @@ grey-btn = 轉換為灰階
 grey-done = 已將 { $count } 頁轉換為灰階
 grey-failed = 無法轉換為灰階
 grey-already = 這些頁面已經是灰階。
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = 檢查標準與無障礙…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = 修復無障礙…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = 無障礙, 協助工具, accessibility, a11y, pdf/ua, pdf/a, wcag, 已標記, tagged, 標籤, tags, 結構, structure, 標準, standards, 一致性, conformance, verapdf, 螢幕閱讀器, screen reader, 檢查器, inspector
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = 替代文字, alt text, alternate text, 修正標籤, fix tags, 標記 pdf, tag pdf, 語言, language, 標題, title, 裝飾, decorative, 人工製品, artifact, wcag, pdf/ua, pdf/a, a11y, verapdf, 無障礙, accessibility
+# Dialog title for check-accessibility.
+a11y-title = 檢查標準與無障礙
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = 檢查結果
+a11y-pane-repair = 修復
+# Section headers inside Findings.
+a11y-sec-claims = 宣稱
+a11y-sec-doc = 文件與中繼資料
+a11y-sec-fonts = 字型與文字
+a11y-sec-structure = 結構
+a11y-sec-person = 需要人工確認
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $total } 項中有 { $fail } 項未通過
+a11y-sec-all-pass = 全部 { $total } 項皆通過
+# Head strip states.
+a11y-checking-pages = 正在檢查 { $pages } 頁…
+a11y-head-fails = { $fail ->
+   *[other] { $fail } 項檢查未通過 · { $review } 項需要人工確認
+}
+a11y-head-claim-fails = { $fail ->
+   *[other] 宣稱符合 { $claim }，但有 { $fail } 項檢查未通過
+}
+a11y-head-all-pass = 通過全部 { $pass } 項檢查 · { $review } 項需要人工確認
+a11y-head-repaired = 已修正 { $before } 項未通過檢查中的 { $fixed } 項。仍有 { $remaining } 項未通過。
+a11y-head-repaired-all = 已修正全部 { $fixed } 項未通過的檢查。
+a11y-head-undone = 已復原修復。
+# Claims section text.
+a11y-claims-note = 檔案宣稱符合的內容。宣稱並非證明：以下檢查會測試這裡能測試的項目。
+a11y-not-claimed = 未宣稱
+a11y-claimed = 宣稱符合 { $standard }
+a11y-checking = 正在檢查…
+a11y-fixed-now = 現已修正
+a11y-needs-person = 需人工確認
+a11y-go-to-page = 前往第 { $page } 頁
+a11y-show-all = 顯示全部 { $count } 項
+a11y-back-to-check = 返回檢查
+a11y-jump-pill = 第 { $page } 頁，{ $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+   *[other] 修正 { $auto } 項未通過的檢查。{ $guided } 項需要你處理。
+}
+a11y-repair-signed-warn = 修復會變更已簽署的文件：其數位簽章將顯示文件曾遭修改。
+a11y-auto = 修正結構與中繼資料
+a11y-auto-note = 不會改變頁面的外觀，也絕不會寫入替代文字。
+a11y-what-changes = 變更內容（{ $count }）
+a11y-chg-mark-tagged = 將文件標示為已標記
+a11y-chg-display-title = 顯示標題而非檔案名稱
+a11y-chg-tabs = { $count ->
+   *[other] 將 { $count } 頁的 Tab 鍵順序設為依循結構
+}
+a11y-chg-xmp = 將標題與語言複製到 XMP 中繼資料
+a11y-chg-build-tree = 依頁面版面建立結構樹
+a11y-chg-repair-tree = 修復結構父樹
+a11y-chg-tag-text = { $count ->
+   *[other] 依閱讀順序標記 { $count } 段未標記的文字
+}
+a11y-chg-artifacts = { $count ->
+   *[other] 將 { $count } 個未標記的圖形標記為裝飾
+}
+a11y-chg-link-annots = 將 { $links } 個連結與 { $forms } 個表單欄位連結至結構中
+a11y-chg-headings = { $count ->
+   *[other] 重新編號 { $count } 個跳過的標題層級
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = 文件標題
+a11y-use-heading = 使用「{ $text }」
+a11y-title-empty-err = 請輸入標題，或將此欄位留白。
+a11y-guided-lang = 文件語言
+a11y-lang-placeholder = 例如 en-US
+a11y-lang-invalid = 「{ $tag }」不是語言標記。語言標記使用連字號，例如 en-US。
+a11y-lang-unknown = 這不是常見的語言標記。將依輸入內容寫入。
+a11y-figures-heading = 缺少替代文字的圖形（{ $count }）
+a11y-figure-label = 第 { $page } 頁 · 圖形 { $index }
+a11y-figure-placeholder = 描述這個圖形所顯示的內容
+a11y-decorative = 裝飾性
+a11y-decorative-note = 螢幕閱讀器會略過它。
+a11y-alt-weak = 請說明圖形顯示的內容，而不是只說它是一張圖片。
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+   *[other] 套用 { $count } 項修正
+}
+a11y-apply-step = 勾選一項修正，或描述圖形以套用。
+a11y-repaired = { $count ->
+   *[other] 已修復無障礙：修正 { $count } 項檢查
+}
+a11y-repair-failed = 無法修復無障礙
+a11y-nothing-title = 沒有需要修復的項目
+a11y-nothing-about = 所有可在此修正的檢查皆已通過。
+a11y-show-findings = 顯示檢查結果
+a11y-perms-blocked = 此檔案的權限不允許變更。
+a11y-check-failed-title = 無法檢查此檔案
+a11y-check-failed-about = 無法讀取其結構。
+a11y-check-again = 再次檢查
+# Properties -> Info: Standards summary row.
+props-standards = 標準
+props-standards-check = 檢查…
+props-standards-summary-fails = { $fail ->
+   *[other] { $claim } · { $tagged } · { $fail } 項檢查未通過
+}
+props-standards-summary-pass = { $claim } · { $tagged } · 通過 { $pass } 項檢查
+props-standards-none-claimed = 未宣稱任何標準
+props-standards-tagged = 已標記
+props-standards-not-tagged = 未標記
+a11y-title-placeholder = 新增文件標題

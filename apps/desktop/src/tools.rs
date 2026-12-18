@@ -54,6 +54,12 @@ pub static PAPERCLIP: Icon = Icon { name: "paperclip", view: 16.0, body: r#"<pat
 pub static LOCK_OPEN: Icon = Icon { name: "lock-open", view: 16.0, body: r#"<path d="M3.5 7.5H12.5V13.5H3.5V7.5ZM8 10V11M5.5 7.5V4.5C5.5 3.4 6.4 2.5 7.5 2.5C8.6 2.5 9.5 3.4 9.5 4.5V5.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
 /// A page with rules at its head and foot, for Header and footer.
 pub static HEADER_FOOTER: Icon = Icon { name: "header-footer", view: 16.0, body: r#"<path d="M3.5 2.5H12.5V13.5H3.5V2.5ZM5.5 5H10.5M5.5 11H10.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+/// A figure in a circle, for Check standards and accessibility.
+pub static ACCESSIBILITY: Icon = Icon {
+    name: "accessibility",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/><circle cx="8" cy="5" r="1.1" fill="none" stroke="currentColor"/><path d="M5 7.5H11M8 6.1V9.5M8 9.5L6.2 12.2M8 9.5L9.8 12.2" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"#,
+};
 
 /// The toolbar as the settings file has it (`[toolbar]`): its own tools, and their words.
 pub fn load(s: &mut App) {

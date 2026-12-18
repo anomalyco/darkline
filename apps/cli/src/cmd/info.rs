@@ -3,7 +3,7 @@ use crate::input::{Common, Input};
 use crate::out::{Fail, line, par_map, print_json, r2, schema};
 use clap::Args;
 use reader_core::{CancelToken, OutlineItem, PageKind};
-use reader_ops::inspect::{AnnotTypeCount, ColorInventory, SizeBreakdown, Summary};
+use reader_ops::inspect::{AnnotTypeCount, ColorInventory, SizeBreakdown, StandardsReport, Summary};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -23,6 +23,9 @@ pub struct InfoArgs {
     /// Include the colour space inventory and annotation type counts.
     #[arg(long)]
     pub colors: bool,
+    /// Include standards conformance claims and accessibility checks (`reader.standards/1`).
+    #[arg(long)]
+    pub standards: bool,
 }
 
 /// What a page is made of.
@@ -138,6 +141,9 @@ pub struct Info {
     /// Annotation counts by subtype (with --colors).
     #[serde(skip_serializing_if = "Option::is_none")]
     annotation_counts: Option<Vec<AnnotTypeCount>>,
+    /// Standards conformance claims and accessibility checks, when `--standards` was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    standards: Option<StandardsReport>,
     pages: Vec<Page>,
 }
 
@@ -198,6 +204,11 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     } else {
         (None, None)
     };
+    let standards = if a.standards {
+        Some(input.inspector()?.standards(&reader_core::CancelToken::new()).map_err(Fail::from)?.ok_or_else(|| Fail::new("cancelled", 6, "the standards check was cancelled"))?)
+    } else {
+        None
+    };
     let m = doc.info();
     // After the pages were read: repairs found reading them count too.
     let repairs = doc.repairs();
@@ -225,6 +236,7 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
         size_breakdown,
         color_inventory,
         annotation_counts,
+        standards,
         pages: rows,
     };
     if g.json {
@@ -308,6 +320,9 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     {
         let parts: Vec<String> = counts.iter().map(|c| format!("{} {}", c.count, c.subtype)).collect();
         line(format!("markup:    {}", parts.join(", ")))?;
+    }
+    if let Some(s) = &info.standards {
+        line(format!("standards: {} pass, {} fail, {} warn, {} review ({} ms)", s.pass_count, s.fail_count, s.warn_count, s.review_count, s.elapsed_ms))?;
     }
     for p in &info.pages {
         let kind = p.kind.map(|k| format!("{k:?}")).unwrap_or_default();

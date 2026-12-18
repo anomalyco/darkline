@@ -2920,3 +2920,128 @@ grey-done = { $count ->
 }
 grey-failed = Die Umwandlung in Graustufen ist fehlgeschlagen
 grey-already = Diese Seiten sind bereits in Graustufen.
+
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = Standards und Barrierefreiheit prüfen …
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = Barrierefreiheit reparieren …
+# Command palette keywords for check-accessibility.
+check-accessibility-words = barrierefreiheit, barrierefrei, zugänglichkeit, a11y, pdf/ua, pdf/a, wcag, markiert, tags, struktur, aufbau, standards, normen, konformität, verapdf, screenreader, vorleseprogramm, prüfer, prüfung, inspektor
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = alternativtext, alt-text, bildbeschreibung, tags reparieren, pdf taggen, sprache, titel, dekorativ, dekoration, artefakt, a11y, pdf/ua, pdf/a, wcag, verapdf, barrierefreiheit, barrierefrei, struktur, tags
+# Dialog title for check-accessibility.
+a11y-title = Standards und Barrierefreiheit prüfen
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = Befunde
+a11y-pane-repair = Reparieren
+# Section headers inside Findings.
+a11y-sec-claims = Angaben
+a11y-sec-doc = Dokument und Metadaten
+a11y-sec-fonts = Schriften und Text
+a11y-sec-structure = Struktur
+a11y-sec-person = Braucht eine Person
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $fail } von { $total } schlagen fehl
+a11y-sec-all-pass = Alle { $total } bestanden
+# Head strip states.
+a11y-checking-pages = { $pages } Seiten werden geprüft …
+a11y-head-fails = { $fail ->
+    [one] 1 Prüfung schlägt fehl · { $review } persönlich zu prüfen
+   *[other] { $fail } Prüfungen schlagen fehl · { $review } persönlich zu prüfen
+}
+a11y-head-claim-fails = { $fail ->
+    [one] Gibt { $claim } an, aber 1 Prüfung schlägt fehl
+   *[other] Gibt { $claim } an, aber { $fail } Prüfungen schlagen fehl
+}
+a11y-head-all-pass = Besteht alle { $pass } Prüfungen · { $review } persönlich zu prüfen
+a11y-head-repaired = { $fixed } von { $before } fehlgeschlagenen Prüfungen behoben. Noch fehlgeschlagen: { $remaining }.
+a11y-head-repaired-all = Alle fehlgeschlagenen Prüfungen behoben ({ $fixed }).
+a11y-head-undone = Reparatur rückgängig gemacht.
+# Claims section text.
+a11y-claims-note = Was die Datei angibt zu erfüllen. Eine Angabe ist kein Beweis: Die Prüfungen unten testen, was sich hier testen lässt.
+a11y-not-claimed = Nicht angegeben
+a11y-claimed = { $standard } angegeben
+a11y-checking = Wird geprüft …
+a11y-fixed-now = Jetzt behoben
+a11y-needs-person = Prüfen
+a11y-go-to-page = Gehe zu Seite { $page }
+a11y-show-all = Alle { $count } anzeigen
+a11y-back-to-check = Zurück zur Prüfung
+a11y-jump-pill = Seite { $page }, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] Behebt 1 fehlgeschlagene Prüfung. { $guided } brauchen deine Angaben.
+   *[other] Behebt { $auto } fehlgeschlagene Prüfungen. { $guided } brauchen deine Angaben.
+}
+a11y-repair-signed-warn = Die Reparatur ändert das signierte Dokument: Die Signaturen weisen es dann als geändert aus.
+a11y-auto = Struktur und Metadaten reparieren
+a11y-auto-note = Ändert das Aussehen der Seiten nicht und schreibt nie Alternativtext.
+a11y-what-changes = Was sich ändert ({ $count })
+a11y-chg-mark-tagged = Das Dokument als markiert kennzeichnen
+a11y-chg-display-title = Titel statt Dateinamen anzeigen
+a11y-chg-tabs = { $count ->
+    [one] Tab-Reihenfolge auf 1 Seite der Struktur folgen lassen
+   *[other] Tab-Reihenfolge auf { $count } Seiten der Struktur folgen lassen
+}
+a11y-chg-xmp = Titel und Sprache in die XMP-Metadaten kopieren
+a11y-chg-build-tree = Strukturbaum aus dem Seitenlayout aufbauen
+a11y-chg-repair-tree = Übergeordneten Strukturbaum reparieren
+a11y-chg-tag-text = { $count ->
+    [one] 1 nicht markierten Textabschnitt in Lesereihenfolge markieren
+   *[other] { $count } nicht markierte Textabschnitte in Lesereihenfolge markieren
+}
+a11y-chg-artifacts = { $count ->
+    [one] 1 nicht markierte Grafik als Dekoration kennzeichnen
+   *[other] { $count } nicht markierte Grafiken als Dekoration kennzeichnen
+}
+a11y-chg-link-annots = { $links } Links und { $forms } Formularfelder in die Struktur einbinden
+a11y-chg-headings = { $count ->
+    [one] 1 übersprungene Überschriftenebene neu nummerieren
+   *[other] { $count } übersprungene Überschriftenebenen neu nummerieren
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = Dokumenttitel
+a11y-use-heading = „{ $text }“ verwenden
+a11y-title-empty-err = Titel eingeben oder das Feld leer lassen.
+a11y-guided-lang = Dokumentsprache
+a11y-lang-placeholder = z. B. en-US
+a11y-lang-invalid = „{ $tag }“ ist keine Sprachkennung. Sprachkennungen enthalten Bindestriche, wie en-US.
+a11y-lang-unknown = Keine gängige Sprachkennung. Sie wird so geschrieben, wie du sie eingibst.
+a11y-figures-heading = Abbildungen ohne Alternativtext ({ $count })
+a11y-figure-label = Seite { $page } · Abbildung { $index }
+a11y-figure-placeholder = Beschreibe, was diese Abbildung zeigt
+a11y-decorative = Dekorativ
+a11y-decorative-note = Wird von Screenreadern übersprungen.
+a11y-alt-weak = Beschreibe, was die Abbildung zeigt, nicht, dass es ein Bild ist.
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [one] 1 Korrektur anwenden
+   *[other] { $count } Korrekturen anwenden
+}
+a11y-apply-step = Eine Korrektur auswählen oder eine Abbildung beschreiben, um sie anzuwenden.
+a11y-repaired = { $count ->
+    [one] Barrierefreiheit repariert: 1 Prüfung behoben
+   *[other] Barrierefreiheit repariert: { $count } Prüfungen behoben
+}
+a11y-repair-failed = Barrierefreiheit konnte nicht repariert werden
+a11y-nothing-title = Nichts zu reparieren
+a11y-nothing-about = Alle Prüfungen, die sich hier beheben lassen, sind bestanden.
+a11y-show-findings = Befunde anzeigen
+a11y-perms-blocked = Die Berechtigungen dieser Datei lassen keine Änderungen zu.
+a11y-check-failed-title = Diese Datei konnte nicht geprüft werden
+a11y-check-failed-about = Ihre Struktur konnte nicht gelesen werden.
+a11y-check-again = Erneut prüfen
+# Properties -> Info: Standards summary row.
+props-standards = Standards
+props-standards-check = Prüfen …
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · 1 Prüfung schlägt fehl
+   *[other] { $claim } · { $tagged } · { $fail } Prüfungen schlagen fehl
+}
+props-standards-summary-pass = { $claim } · { $tagged } · besteht { $pass } Prüfungen
+props-standards-none-claimed = Keine angegeben
+props-standards-tagged = markiert
+props-standards-not-tagged = nicht markiert
+a11y-title-placeholder = Dokumenttitel hinzufügen

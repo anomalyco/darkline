@@ -4589,3 +4589,128 @@ grey-done = { $count ->
 grey-failed = Couldn’t convert to greyscale
 # Convert to greyscale: shown when selected pages already contain no colour.
 grey-already = These pages are already greyscale.
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = Check standards and accessibility…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = Repair accessibility…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = accessibility, a11y, pdf/ua, pdf/a, wcag, tagged, tags, structure, standards, conformance, verapdf, screen reader, inspector
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = alt text, alternate text, fix tags, tag pdf, language, title, decorative, artifact, wcag, pdf/ua, accessibility
+# Dialog title for check-accessibility.
+a11y-title = Check standards and accessibility
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = Findings
+a11y-pane-repair = Repair
+# Section headers inside Findings.
+a11y-sec-claims = Claims
+a11y-sec-doc = Document and metadata
+a11y-sec-fonts = Fonts and text
+a11y-sec-structure = Structure
+a11y-sec-person = Needs review
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $fail } of { $total } fail
+a11y-sec-all-pass = All { $total } pass
+# Head strip states.
+a11y-checking-pages = Checking { $pages } pages…
+a11y-head-fails = { $fail ->
+    [one] 1 check fails · { $review } need review
+   *[other] { $fail } checks fail · { $review } need review
+}
+a11y-head-claim-fails = { $fail ->
+    [one] Claims { $claim }, but 1 check fails
+   *[other] Claims { $claim }, but { $fail } checks fail
+}
+a11y-head-all-pass = Passes all { $pass } checks · { $review } need review
+a11y-head-repaired = Fixed { $fixed } of { $before } failing checks. { $remaining } still fail.
+a11y-head-repaired-all = Fixed all { $fixed } failing checks.
+a11y-head-undone = Undid the repair.
+# Claims section text.
+a11y-claims-note = What the file says it meets. A claim isn’t proof: the checks below test what can be tested here.
+a11y-not-claimed = Not claimed
+a11y-claimed = { $standard } claimed
+a11y-checking = Checking…
+a11y-fixed-now = Fixed now
+a11y-needs-person = Review
+a11y-go-to-page = Go to page { $page }
+a11y-show-all = Show all { $count }
+a11y-back-to-check = Back to check
+a11y-jump-pill = Page { $page }, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] Fixes 1 failing check. { $guided } need your input.
+   *[other] Fixes { $auto } failing checks. { $guided } need your input.
+}
+a11y-repair-signed-warn = Repairing changes the signed document: its signatures will show it was modified.
+a11y-auto = Fix structure and metadata
+a11y-auto-note = Doesn’t change how pages look, and never writes alternate text.
+a11y-what-changes = What changes ({ $count })
+a11y-chg-mark-tagged = Mark the document as tagged
+a11y-chg-display-title = Show the title instead of the file name
+a11y-chg-tabs = { $count ->
+    [one] Set tab order to follow the structure on 1 page
+   *[other] Set tab order to follow the structure on { $count } pages
+}
+a11y-chg-xmp = Copy title and language into the XMP metadata
+a11y-chg-build-tree = Build the structure tree from the page layout
+a11y-chg-repair-tree = Repair the structure parent tree
+a11y-chg-tag-text = { $count ->
+    [one] Tag 1 untagged text run in reading order
+   *[other] Tag { $count } untagged text runs in reading order
+}
+a11y-chg-artifacts = { $count ->
+    [one] Mark 1 untagged graphic as decoration
+   *[other] Mark { $count } untagged graphics as decoration
+}
+a11y-chg-link-annots = Link { $links } links and { $forms } form fields into the structure
+a11y-chg-headings = { $count ->
+    [one] Renumber 1 skipped heading level
+   *[other] Renumber { $count } skipped heading levels
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = Document title
+a11y-use-heading = Use “{ $text }”
+a11y-title-empty-err = Type a title, or leave the field blank.
+a11y-guided-lang = Document language
+a11y-lang-placeholder = e.g. en-US
+a11y-lang-invalid = “{ $tag }” isn’t a language tag. Tags use hyphens, like en-US.
+a11y-lang-unknown = Not a common language tag. It’ll be written as typed.
+a11y-figures-heading = Figures without alternate text ({ $count })
+a11y-figure-label = Page { $page } · figure { $index }
+a11y-figure-placeholder = Describe what this figure shows
+a11y-decorative = Decorative
+a11y-decorative-note = Screen readers will skip it.
+a11y-alt-weak = Say what the figure shows, not that it’s an image.
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [one] Apply 1 fix
+   *[other] Apply { $count } fixes
+}
+a11y-apply-step = Check a fix or describe a figure to apply.
+a11y-repaired = { $count ->
+    [one] Repaired accessibility: 1 check fixed
+   *[other] Repaired accessibility: { $count } checks fixed
+}
+a11y-repair-failed = Couldn’t repair accessibility
+a11y-nothing-title = Nothing to repair
+a11y-nothing-about = Every check that can be fixed here passes.
+a11y-show-findings = Show findings
+a11y-perms-blocked = This file’s permissions don’t allow changes.
+a11y-check-failed-title = Couldn’t check this file
+a11y-check-failed-about = Its structure couldn’t be read.
+a11y-check-again = Check again
+# Properties -> Info: Standards summary row.
+props-standards = Standards
+props-standards-check = Check…
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · 1 check fails
+   *[other] { $claim } · { $tagged } · { $fail } checks fail
+}
+props-standards-summary-pass = { $claim } · { $tagged } · passes { $pass } checks
+props-standards-none-claimed = None claimed
+props-standards-tagged = tagged
+props-standards-not-tagged = not tagged
+# Repair pane: placeholder hint inside the Document title input.
+a11y-title-placeholder = Add a document title

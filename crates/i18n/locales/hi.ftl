@@ -672,6 +672,7 @@ print-document = दस्तावेज़
 print-save-title = PDF के रूप में सहेजें
 print-file-name = { $name } (प्रिंट).pdf
 print-same-file = कोई दूसरा नाम चुनें: यह दस्तावेज़ ही है।
+
 print-cant-save = { $name } को PDF के रूप में सहेजा नहीं जा सकता।
 print-markups = टिप्पणियाँ और मार्कअप
 print-as-image = छवि के रूप में प्रिंट करें
@@ -2906,3 +2907,127 @@ grey-done = { $count ->
 }
 grey-failed = ग्रेस्केल में नहीं बदला जा सका
 grey-already = ये पृष्ठ पहले से ही ग्रेस्केल में हैं।
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = मानक और सुलभता जाँचें…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = सुलभता सुधारें…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = accessibility, a11y, pdf/ua, pdf/a, wcag, tagged, tags, structure, standards, conformance, verapdf, screen reader, inspector, सुलभता, पहुँचयोग्यता, पहुँच, टैग, टैग किए गए, संरचना, मानक, अनुरूपता, स्क्रीन रीडर, निरीक्षक
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = alt text, alternate text, fix tags, tag pdf, language, title, decorative, artifact, wcag, pdf/ua, accessibility, वैकल्पिक टेक्स्ट, टैग ठीक करें, PDF टैग करें, भाषा, शीर्षक, सजावट, आर्टिफ़ैक्ट, सुलभता, पहुँचयोग्यता
+# Dialog title for check-accessibility.
+a11y-title = मानक और सुलभता जाँचें
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = निष्कर्ष
+a11y-pane-repair = सुधार
+# Section headers inside Findings.
+a11y-sec-claims = दावे
+a11y-sec-doc = दस्तावेज़ और मेटाडेटा
+a11y-sec-fonts = फ़ॉन्ट और टेक्स्ट
+a11y-sec-structure = संरचना
+a11y-sec-person = व्यक्ति की ज़रूरत
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $total } में से { $fail } विफल
+a11y-sec-all-pass = सभी { $total } पास
+# Head strip states.
+a11y-checking-pages = { $pages } पृष्ठ जाँचे जा रहे हैं…
+a11y-head-fails = { $fail ->
+    [one] 1 जाँच विफल · { $review } को व्यक्ति की ज़रूरत
+   *[other] { $fail } जाँचें विफल · { $review } को व्यक्ति की ज़रूरत
+}
+a11y-head-claim-fails = { $fail ->
+    [one] दावा { $claim }, लेकिन 1 जाँच विफल
+   *[other] दावा { $claim }, लेकिन { $fail } जाँचें विफल
+}
+a11y-head-all-pass = सभी { $pass } जाँचें पास · { $review } को व्यक्ति की ज़रूरत
+a11y-head-repaired = { $before } में से { $fixed } विफल जाँचें ठीक की गईं। { $remaining } अब भी विफल हैं।
+a11y-head-repaired-all = सभी { $fixed } विफल जाँचें ठीक की गईं।
+a11y-head-undone = सुधार वापस लिया गया।
+# Claims section text.
+a11y-claims-note = फ़ाइल अपने बारे में जो बताती है कि वह उसे पूरा करती है। दावा प्रमाण नहीं है: नीचे की जाँचें वही परखती हैं जो यहाँ परखा जा सकता है।
+a11y-not-claimed = दावा नहीं किया गया
+a11y-claimed = { $standard } का दावा
+a11y-checking = जाँच हो रही है…
+a11y-fixed-now = अभी ठीक हुआ
+a11y-needs-person = समीक्षा
+a11y-go-to-page = पृष्ठ { $page } पर जाएँ
+a11y-show-all = सभी { $count } दिखाएँ
+a11y-back-to-check = जाँच पर वापस
+a11y-jump-pill = पृष्ठ { $page }, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] 1 विफल जाँच ठीक करता है। { $guided } के लिए आपका इनपुट चाहिए।
+   *[other] { $auto } विफल जाँचें ठीक करता है। { $guided } के लिए आपका इनपुट चाहिए।
+}
+a11y-repair-signed-warn = सुधार करने से हस्ताक्षरित दस्तावेज़ बदल जाता है: उसके हस्ताक्षर दिखाएँगे कि उसे बदला गया है।
+a11y-auto = संरचना और मेटाडेटा ठीक करें
+a11y-auto-note = पृष्ठों के दिखने का तरीका नहीं बदलता, और वैकल्पिक टेक्स्ट कभी नहीं लिखता।
+a11y-what-changes = क्या बदलेगा ({ $count })
+a11y-chg-mark-tagged = दस्तावेज़ को टैग किया हुआ चिह्नित करें
+a11y-chg-display-title = फ़ाइल नाम के बजाय शीर्षक दिखाएँ
+a11y-chg-tabs = { $count ->
+    [one] 1 पृष्ठ पर टैब क्रम को संरचना के अनुसार सेट करें
+   *[other] { $count } पृष्ठों पर टैब क्रम को संरचना के अनुसार सेट करें
+}
+a11y-chg-xmp = शीर्षक और भाषा को XMP मेटाडेटा में कॉपी करें
+a11y-chg-build-tree = पृष्ठ लेआउट से संरचना ट्री बनाएँ
+a11y-chg-repair-tree = संरचना का पैरेंट ट्री सुधारें
+a11y-chg-tag-text = { $count ->
+    [one] पढ़ने के क्रम में 1 बिना टैग वाले टेक्स्ट रन को टैग करें
+   *[other] पढ़ने के क्रम में { $count } बिना टैग वाले टेक्स्ट रन टैग करें
+}
+a11y-chg-artifacts = { $count ->
+    [one] 1 बिना टैग वाले ग्राफ़िक को सजावट के रूप में चिह्नित करें
+   *[other] { $count } बिना टैग वाले ग्राफ़िक को सजावट के रूप में चिह्नित करें
+}
+a11y-chg-link-annots = { $links } लिंक और { $forms } फ़ॉर्म फ़ील्ड को संरचना में जोड़ें
+a11y-chg-headings = { $count ->
+    [one] 1 छूटे शीर्षक स्तर को फिर से क्रमांक दें
+   *[other] { $count } छूटे शीर्षक स्तरों को फिर से क्रमांक दें
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = दस्तावेज़ शीर्षक
+a11y-use-heading = “{ $text }” का उपयोग करें
+a11y-title-empty-err = शीर्षक टाइप करें, या फ़ील्ड खाली छोड़ दें।
+a11y-guided-lang = दस्तावेज़ भाषा
+a11y-lang-placeholder = उदा. en-US
+a11y-lang-invalid = “{ $tag }” भाषा टैग नहीं है। टैग में हाइफ़न होते हैं, जैसे en-US।
+a11y-lang-unknown = यह आम भाषा टैग नहीं है। इसे वैसे ही लिखा जाएगा जैसे टाइप किया गया।
+a11y-figures-heading = बिना वैकल्पिक टेक्स्ट वाले चित्र ({ $count })
+a11y-figure-label = पृष्ठ { $page } · चित्र { $index }
+a11y-figure-placeholder = बताएँ कि यह चित्र क्या दिखाता है
+a11y-decorative = सजावट
+a11y-decorative-note = स्क्रीन रीडर इसे छोड़ देंगे।
+a11y-alt-weak = बताएँ कि चित्र क्या दिखाता है, यह नहीं कि वह एक छवि है।
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [one] 1 सुधार लागू करें
+   *[other] { $count } सुधार लागू करें
+}
+a11y-apply-step = लागू करने के लिए कोई सुधार चुनें या चित्र का वर्णन लिखें।
+a11y-repaired = { $count ->
+    [one] सुलभता सुधारी गई: 1 जाँच ठीक हुई
+   *[other] सुलभता सुधारी गई: { $count } जाँचें ठीक हुईं
+}
+a11y-repair-failed = सुलभता सुधारी नहीं जा सकी
+a11y-nothing-title = सुधारने के लिए कुछ नहीं
+a11y-nothing-about = यहाँ ठीक हो सकने वाली हर जाँच पास है।
+a11y-show-findings = निष्कर्ष दिखाएँ
+a11y-perms-blocked = इस फ़ाइल की अनुमतियाँ बदलाव की इजाज़त नहीं देतीं।
+a11y-check-failed-title = इस फ़ाइल की जाँच नहीं हो सकी
+a11y-check-failed-about = इसकी संरचना पढ़ी नहीं जा सकी।
+a11y-check-again = फिर से जाँचें
+# Properties -> Info: Standards summary row.
+props-standards = मानक
+props-standards-check = जाँचें…
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · 1 जाँच विफल
+   *[other] { $claim } · { $tagged } · { $fail } जाँचें विफल
+}
+props-standards-summary-pass = { $claim } · { $tagged } · { $pass } जाँचें पास
+props-standards-none-claimed = कोई दावा नहीं
+props-standards-tagged = टैग किया हुआ
+props-standards-not-tagged = टैग नहीं किया हुआ
+a11y-title-placeholder = दस्तावेज़ शीर्षक जोड़ें

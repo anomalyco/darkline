@@ -85,6 +85,8 @@ pub enum Command {
     Destinations(cmd::inspect::DestinationsArgs),
     /// Page labels: the ranges, and every page's rendered label.
     Labels(cmd::inspect::LabelsArgs),
+    /// Standards conformance claims and accessibility checks: rule codes, pass/fail/warn/review counts, page instances.
+    Standards(cmd::standards::StandardsArgs),
     // Text
     /// Text per page: plain, Markdown, JSON (lines and words with boxes) or hOCR; --layout keeps the page's columns.
     Text(cmd::text::TextArgs),
@@ -187,6 +189,8 @@ pub enum Command {
     EditText(cmd::edit::EditTextArgs),
     /// Replace text everywhere it matches (or everywhere a kind of text matches: email, phone, iban, card, date, url), as editing it in the app would.
     Replace(cmd::edit::ReplaceArgs),
+    /// Repair accessibility metadata and structure, and set title, language, figure alt text or decorative figures.
+    AccessibilityRepair(cmd::standards::AccessibilityRepairArgs),
     /// Scan into a PDF: one JSON event a page, straightened, cropped, turned upright, blank pages left out, each page black and white (lossless JBIG2), grey or colour (JPEG), its text recognised; `--session` keeps the pages for more runs (the backs, after a jam) until `--finish`; `scan devices` and `scan status` say what is there.
     Scan(cmd::scan::ScanArgs),
     /// EXPERIMENTAL: remove text, image pixels and annotations under areas or search matches, verified by re-extracting.
@@ -223,6 +227,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Layers(a) => cmd::inspect::layers(a, g),
         Command::Destinations(a) => cmd::inspect::destinations(a, g),
         Command::Labels(a) => cmd::inspect::labels(a, g),
+        Command::Standards(a) => cmd::standards::standards(a, g),
         Command::Text(a) => cmd::text::run(a, g),
         Command::Words(a) => cmd::text::words(a, g),
         Command::Export(a) => cmd::export::run(a, g),
@@ -272,6 +277,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::EditImage(a) => cmd::edit::edit_image(a, g),
         Command::EditText(a) => cmd::edit::edit_text(a, g),
         Command::Replace(a) => cmd::edit::replace(a, g),
+        Command::AccessibilityRepair(a) => cmd::standards::repair(a, g),
         Command::Scan(a) => cmd::scan::run(a, g),
         Command::Redact(a) => cmd::redact::run(a, g),
         Command::Commands(a) => meta::commands(a, g),

@@ -2714,3 +2714,100 @@ grey-btn = 转换为灰度
 grey-done = 已将 { $count } 页转换为灰度
 grey-failed = 无法转换为灰度
 grey-already = 这些页面已经是灰度了。
+
+## 标准与无障碍检查器及引导式修复 (#417)
+
+# 文件菜单：打开标准与无障碍检查器对话框。
+check-accessibility = 检查标准与无障碍…
+# 命令面板：直接在“修复”窗格中打开标准对话框。
+repair-accessibility = 修复无障碍…
+# check-accessibility 的命令面板关键词。
+check-accessibility-words = 无障碍, 辅助功能, 标准, 合规, 标记, 标签, 结构, 屏幕阅读器, 检查器, accessibility, a11y, pdf/ua, pdf/a, wcag, tagged, tags, structure, standards, conformance, verapdf, screen reader, inspector
+# repair-accessibility 的命令面板关键词。
+repair-accessibility-words = 替代文本, 替代文字, 修复标签, 标记 PDF, 语言, 标题, 装饰, 伪影, 无障碍, 辅助功能, alt text, alternate text, fix tags, tag pdf, language, title, decorative, artifact, wcag, pdf/ua, a11y
+# check-accessibility 的对话框标题。
+a11y-title = 检查标准与无障碍
+# 对话框内的分段窗格标签。
+a11y-pane-findings = 检查结果
+a11y-pane-repair = 修复
+# “检查结果”内的栏目标题。
+a11y-sec-claims = 声明
+a11y-sec-doc = 文档与元数据
+a11y-sec-fonts = 字体与文本
+a11y-sec-structure = 结构
+a11y-sec-person = 需人工处理
+# 栏目摘要：此栏目有多少项检查未通过。
+a11y-sec-fails = { $total } 项中有 { $fail } 项未通过
+a11y-sec-all-pass = 全部 { $total } 项均通过
+# 顶部状态条状态。
+a11y-checking-pages = 正在检查 { $pages } 页…
+a11y-head-fails = 有 { $fail } 项检查未通过 · 需人工处理 { $review } 项
+a11y-head-claim-fails = 声明符合 { $claim }，但有 { $fail } 项检查未通过
+a11y-head-all-pass = 全部 { $pass } 项检查均通过 · 需人工处理 { $review } 项
+a11y-head-repaired = 已修复 { $before } 项未通过检查中的 { $fixed } 项。仍有 { $remaining } 项未通过。
+a11y-head-repaired-all = 已修复全部 { $fixed } 项未通过的检查。
+a11y-head-undone = 已撤销修复。
+# “声明”栏目文本。
+a11y-claims-note = 文件声称符合的标准。声明并非证明：下方的检查会测试此处能够测试的内容。
+a11y-not-claimed = 未声明
+a11y-claimed = 声明符合 { $standard }
+a11y-checking = 正在检查…
+a11y-fixed-now = 现已修复
+a11y-needs-person = 复核
+a11y-go-to-page = 转到第 { $page } 页
+a11y-show-all = 显示全部 { $count } 项
+a11y-back-to-check = 返回检查
+a11y-jump-pill = 第 { $page } 页，{ $item }
+# “修复”窗格顶部状态条与自动修复。
+a11y-repair-head = { $auto ->
+   *[other] 将修复 { $auto } 项未通过的检查。{ $guided } 项需要您提供信息。
+}
+a11y-repair-signed-warn = 修复会更改已签名的文档：其签名将显示文档已被修改。
+a11y-auto = 修复结构和元数据
+a11y-auto-note = 不改变页面外观，也绝不会写入替代文本。
+a11y-what-changes = 变更内容（{ $count }）
+a11y-chg-mark-tagged = 将文档标记为带标签
+a11y-chg-display-title = 显示标题而不是文件名
+a11y-chg-tabs = 将 { $count } 页的 Tab 键顺序设置为跟随结构
+a11y-chg-xmp = 将标题和语言复制到 XMP 元数据
+a11y-chg-build-tree = 根据页面布局构建结构树
+a11y-chg-repair-tree = 修复结构父树
+a11y-chg-tag-text = 按阅读顺序标记 { $count } 段未标记的文本片段
+a11y-chg-artifacts = 将 { $count } 个未标记的图形标记为装饰
+a11y-chg-link-annots = 将 { $links } 个链接和 { $forms } 个表单字段链接到结构中
+a11y-chg-headings = 重新编号 { $count } 个跳过的标题级别
+# 引导式修复：标题、语言、图形。
+a11y-guided-title = 文档标题
+a11y-use-heading = 使用“{ $text }”
+a11y-title-empty-err = 请输入标题，或将字段留空。
+a11y-guided-lang = 文档语言
+a11y-lang-placeholder = 例如 en-US
+a11y-lang-invalid = “{ $tag }”不是语言标签。标签使用连字符，例如 en-US。
+a11y-lang-unknown = 不是常见的语言标签。将按输入内容原样写入。
+a11y-figures-heading = 没有替代文本的图形（{ $count }）
+a11y-figure-label = 第 { $page } 页 · 图形 { $index }
+a11y-figure-placeholder = 描述此图显示的内容
+a11y-decorative = 装饰性
+a11y-decorative-note = 屏幕阅读器将跳过它。
+a11y-alt-weak = 说明图形显示的内容，而不是说它是一张图像。
+# “修复”窗格操作与空白/错误状态。
+a11y-apply = 应用 { $count } 项修复
+a11y-apply-step = 请勾选一项修复或描述一个图形，然后应用。
+a11y-repaired = 已修复无障碍：{ $count } 项检查已修复
+a11y-repair-failed = 无法修复无障碍
+a11y-nothing-title = 无需修复
+a11y-nothing-about = 可在此修复的检查均已通过。
+a11y-show-findings = 显示检查结果
+a11y-perms-blocked = 此文件的权限不允许更改。
+a11y-check-failed-title = 无法检查此文件
+a11y-check-failed-about = 无法读取其结构。
+a11y-check-again = 重新检查
+# 属性 -> 信息：标准摘要行。
+props-standards = 标准
+props-standards-check = 检查…
+props-standards-summary-fails = { $claim } · { $tagged } · { $fail } 项检查未通过
+props-standards-summary-pass = { $claim } · { $tagged } · 通过 { $pass } 项检查
+props-standards-none-claimed = 未声明
+props-standards-tagged = 已加标签
+props-standards-not-tagged = 未加标签
+a11y-title-placeholder = 添加文档标题

@@ -57,6 +57,18 @@ fn score(query: &str, name: &str) -> Option<i32> {
     q.peek().is_none().then_some(score - name.len() as i32)
 }
 
+/// How well `q` matches `e`: its name or menu title, else its comma-separated keywords at a
+/// -150 penalty so title matches always outrank keyword hits.
+fn best(e: &Command, q: &str) -> Option<i32> {
+    let names = [e.name().as_str(), e.title().trim_end_matches('…')].map(str::to_lowercase);
+    let titles = names.iter().filter_map(|n| score(q, n));
+    let keywords = e.keywords().into_iter().flat_map(|k| k.split(',')).filter_map(|k| {
+        let k = k.trim().to_lowercase();
+        (!k.is_empty()).then(|| score(q, &k).map(|s| s - 150)).flatten()
+    });
+    titles.chain(keywords).max()
+}
+
 /// The commands the query lists, best first (in the table's order with no query).
 fn listed(s: &App) -> Vec<&'static Command> {
     let q = s.palette.query.text.trim().to_lowercase();
@@ -64,18 +76,7 @@ fn listed(s: &App) -> Vec<&'static Command> {
     if q.is_empty() {
         return all.collect();
     }
-    // Its name, or its title as the menu has it ("Toggle split view" for Split view); or a
-    // keyword token, penalised so a real title always ranks first.
-    let best = |e: &Command| {
-        let names = [e.name().as_str(), e.title().trim_end_matches('…')].map(str::to_lowercase);
-        let titles = names.iter().filter_map(|n| score(&q, n));
-        let keywords = e.keywords().into_iter().flat_map(|k| k.split(',')).filter_map(|k| {
-            let k = k.trim().to_lowercase();
-            (!k.is_empty()).then(|| score(&q, &k).map(|s| s - 150)).flatten()
-        });
-        titles.chain(keywords).max()
-    };
-    let mut hits: Vec<(i32, &'static Command)> = all.filter_map(|e| best(e).map(|n| (n, e))).collect();
+    let mut hits: Vec<(i32, &'static Command)> = all.filter_map(|e| best(e, &q).map(|n| (n, e))).collect();
     hits.sort_by_key(|h| -h.0);
     hits.into_iter().map(|h| h.1).collect()
 }
@@ -189,4 +190,26 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
     // The scrim under it, as the kit's dialogs have (OpenCode's `overlay-simple-overlay-scrim`).
     layer.push(el().key("palette-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(c.scrim).a11y_hidden());
     layer.push(k.elevate(card, &k.elevation.overlay).absolute((win_w - w) / 2.0, top));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(query: &str) -> &'static str {
+        let mut hits: Vec<(i32, &'static Command)> = commands::all()
+            .iter()
+            .filter(|e| e.is_command() && e.in_palette() && e.id() != "all-commands")
+            .filter_map(|e| best(e, query).map(|n| (n, e)))
+            .collect();
+        hits.sort_by_key(|h| -h.0);
+        hits.first().map_or("", |h| h.1.id())
+    }
+
+    #[test]
+    fn keywords_find_the_standards_commands() {
+        assert_eq!(first("pdf/ua"), "check-accessibility");
+        assert_eq!(first("alt text"), "repair-accessibility");
+        assert_eq!(first("prop"), "properties");
+    }
 }

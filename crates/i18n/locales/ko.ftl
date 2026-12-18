@@ -2715,3 +2715,117 @@ grey-done = 페이지 { $count }개를 회색조로 변환했습니다
 grey-failed = 회색조로 변환할 수 없습니다
 
 grey-already = 이 페이지들은 이미 회색조입니다.
+## 표준 및 접근성 검사기와 안내형 복구 (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = 표준 및 접근성 검사…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = 접근성 복구…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = 접근성, accessibility, a11y, pdf/ua, pdf/a, wcag, 태그됨, tagged, 태그, tags, 구조, structure, 표준, standards, 적합성, conformance, verapdf, 화면 읽기 프로그램, screen reader, 검사기, inspector
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = 대체 텍스트, alt text, alternate text, 태그 수정, fix tags, PDF 태그 지정, tag pdf, 언어, language, 제목, title, 장식용, decorative, artifact, wcag, pdf/ua, pdf/a, a11y, verapdf, 접근성, accessibility
+# Dialog title for check-accessibility.
+a11y-title = 표준 및 접근성 검사
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = 발견 사항
+a11y-pane-repair = 복구
+# Section headers inside Findings.
+a11y-sec-claims = 선언
+a11y-sec-doc = 문서 및 메타데이터
+a11y-sec-fonts = 글꼴 및 텍스트
+a11y-sec-structure = 구조
+a11y-sec-person = 사람 확인 필요
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $total }개 중 { $fail }개 실패
+a11y-sec-all-pass = { $total }개 모두 통과
+# Head strip states.
+a11y-checking-pages = { $pages }페이지 확인 중…
+a11y-head-fails = { $fail ->
+    *[other] 검사 { $fail }개 실패 · { $review }개는 사람이 확인해야 함
+}
+a11y-head-claim-fails = { $fail ->
+    *[other] { $claim } 선언했지만 검사 { $fail }개 실패
+}
+a11y-head-all-pass = 검사 { $pass }개 모두 통과 · { $review }개는 사람이 확인해야 함
+a11y-head-repaired = 실패한 검사 { $before }개 중 { $fixed }개를 수정했습니다. { $remaining }개는 아직 실패합니다.
+a11y-head-repaired-all = 실패한 검사 { $fixed }개를 모두 수정했습니다.
+a11y-head-undone = 복구를 실행 취소했습니다.
+# Claims section text.
+a11y-claims-note = 파일이 충족한다고 선언한 내용입니다. 선언은 증거가 아닙니다. 아래 검사는 여기서 검사할 수 있는 항목만 확인합니다.
+a11y-not-claimed = 선언 없음
+a11y-claimed = { $standard } 선언됨
+a11y-checking = 확인 중…
+a11y-fixed-now = 수정 완료
+a11y-needs-person = 검토
+a11y-go-to-page = { $page }페이지로 이동
+a11y-show-all = { $count }개 모두 표시
+a11y-back-to-check = 검사로 돌아가기
+a11y-jump-pill = { $page }페이지, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    *[other] 실패한 검사 { $auto }개를 수정합니다. { $guided }개는 직접 입력해야 합니다.
+}
+a11y-repair-signed-warn = 복구하면 서명된 문서가 변경되며, 서명에 수정된 것으로 표시됩니다.
+a11y-auto = 구조 및 메타데이터 수정
+a11y-auto-note = 페이지 모양은 바뀌지 않으며, 대체 텍스트는 기록하지 않습니다.
+a11y-what-changes = 변경 사항 ({ $count })
+a11y-chg-mark-tagged = 문서를 태그됨으로 표시
+a11y-chg-display-title = 파일 이름 대신 제목 표시
+a11y-chg-tabs = { $count ->
+    *[other] { $count }페이지에서 구조에 따라 탭 순서 설정
+}
+a11y-chg-xmp = 제목과 언어를 XMP 메타데이터에 복사
+a11y-chg-build-tree = 페이지 레이아웃에서 구조 트리 생성
+a11y-chg-repair-tree = 구조 부모 트리 복구
+a11y-chg-tag-text = { $count ->
+    *[other] 읽기 순서에 따라 태그 없는 텍스트 구간 { $count }개에 태그 지정
+}
+a11y-chg-artifacts = { $count ->
+    *[other] 태그 없는 그래픽 { $count }개를 장식으로 표시
+}
+a11y-chg-link-annots = 링크 { $links }개와 양식 필드 { $forms }개를 구조에 연결
+a11y-chg-headings = { $count ->
+    *[other] 건너뛴 제목 수준 { $count }개 다시 번호 매기기
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = 문서 제목
+a11y-use-heading = “{ $text }” 사용
+a11y-title-empty-err = 제목을 입력하거나 입력란을 비워 두세요.
+a11y-guided-lang = 문서 언어
+a11y-lang-placeholder = 예: en-US
+a11y-lang-invalid = “{ $tag }”는 언어 태그가 아닙니다. 태그는 en-US처럼 하이픈으로 씁니다.
+a11y-lang-unknown = 일반적인 언어 태그가 아닙니다. 입력한 그대로 기록됩니다.
+a11y-figures-heading = 대체 텍스트가 없는 그림 ({ $count })
+a11y-figure-label = { $page }페이지 · 그림 { $index }
+a11y-figure-placeholder = 이 그림이 무엇을 보여 주는지 설명하세요
+a11y-decorative = 장식용
+a11y-decorative-note = 화면 읽기 프로그램에서 건너뜁니다.
+a11y-alt-weak = 이미지라고 하지 말고 그림이 무엇을 보여 주는지 설명하세요.
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    *[other] 수정 { $count }개 적용
+}
+a11y-apply-step = 수정할 항목을 선택하거나 그림을 설명한 후 적용하세요.
+a11y-repaired = { $count ->
+    *[other] 접근성 복구 완료: 검사 { $count }개 수정됨
+}
+a11y-repair-failed = 접근성을 복구할 수 없습니다
+a11y-nothing-title = 복구할 항목이 없습니다
+a11y-nothing-about = 여기서 수정할 수 있는 검사는 모두 통과했습니다.
+a11y-show-findings = 발견 사항 표시
+a11y-perms-blocked = 이 파일의 권한으로는 변경할 수 없습니다.
+a11y-check-failed-title = 이 파일을 검사할 수 없습니다
+a11y-check-failed-about = 파일 구조를 읽을 수 없습니다.
+a11y-check-again = 다시 검사
+# Properties -> Info: Standards summary row.
+props-standards = 표준
+props-standards-check = 검사…
+props-standards-summary-fails = { $fail ->
+    *[other] { $claim } · { $tagged } · 검사 { $fail }개 실패
+}
+props-standards-summary-pass = { $claim } · { $tagged } · 검사 { $pass }개 통과
+props-standards-none-claimed = 선언 없음
+props-standards-tagged = 태그됨
+props-standards-not-tagged = 태그 안 됨
+a11y-title-placeholder = 문서 제목 추가
