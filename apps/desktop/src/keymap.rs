@@ -490,7 +490,7 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         if !hears {
             return None;
         }
-        commands::all().iter().find(|c| c.layer() == layer && (i < reach || c.always()) && chords(c.id()).iter().any(|ch| ch.matches_tx(ev, tx)) && c.is_enabled(s))
+        pick(commands::all().iter().filter(|c| c.layer() == layer && (i < reach || c.always())), |c| hit(&chords(c.id()), ev, |ch| ch.matches_tx(ev, tx)).filter(|_| c.is_enabled(s)))
     });
     let Some(c) = found else { return false };
     s.keyed = true;
@@ -502,6 +502,37 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         c.run(s, tx);
     }
     true
+}
+
+/// Whether `ev` is one of `chords` (`is`): `Some(true)` by one that holds Shift as `ev` does,
+/// `Some(false)` only by one Rune matches past the Shift that types its character ("mod+equal"
+/// hears German Ctrl+Shift+0, which types "=").
+fn hit(chords: &[Chord], ev: &KeyEvent, is: impl Fn(&Chord) -> bool) -> Option<bool> {
+    let mut found = None;
+    for ch in chords.iter().filter(|ch| is(ch)) {
+        if ch.has(ChordMod::Shift) == ev.mods.shift {
+            return Some(true);
+        }
+        found = Some(false);
+    }
+    found
+}
+
+/// The first of `cmds` a key is (`hit`), one whose chord holds Shift as the key does before
+/// one that only matches past it: German Ctrl+Shift+0 is Linux's Automatic layout
+/// ("ctrl+shift+0"), not Zoom In ("mod+equal").
+fn pick<'a>(cmds: impl Iterator<Item = &'a Command>, hit: impl Fn(&'a Command) -> Option<bool>) -> Option<&'a Command> {
+    let mut loose = None;
+    for c in cmds {
+        match hit(c) {
+            Some(true) => return Some(c),
+            Some(false) => {
+                loose.get_or_insert(c);
+            }
+            None => {}
+        }
+    }
+    loose
 }
 
 /// A key let go: the command held for its release, unless the key was used meanwhile.
@@ -981,5 +1012,41 @@ mod tests {
         assert_eq!(caps_on(&find_prev, KeyPlatform::Mac), "⇧⌘G");
         assert_eq!(caps_on(&find_prev, KeyPlatform::Windows), "Ctrl+Shift+G");
         assert_eq!(caps_on(&find_prev, KeyPlatform::Linux), "Ctrl+Shift+G");
+    }
+
+    /// The command a press with ⌘ (Ctrl off macOS) runs with a document open on `p` by the
+    /// default chords: the character typed with Shift but not ⌘ or Ctrl, as every platform
+    /// reports it, the key's own character (`Tx::key_base`) and the US key in its place.
+    fn runs(p: KeyPlatform, typed: char, shift: bool, base: Option<char>, at: rune::PhysicalKeyCode) -> Option<&'static str> {
+        let ev = KeyEvent { key: Key::Command(typed), mods: rune::Mods { cmd: true, shift, ..Default::default() } };
+        let layer = |l: Layer| pick(commands::all().iter().filter(move |c| c.layer() == l), |c| hit(&defaults(c, p), &ev, |ch| ch.matches_with(&ev, base, Some(at), None, p)));
+        layer(Layer::Document).or_else(|| layer(Layer::Global)).map(Command::id)
+    }
+
+    /// Ctrl++ didn't zoom in on Windows with a US layout (#408): Ctrl+= ran nothing, and
+    /// Ctrl+Shift+= (the + key with Shift) turned the page, Rotate Right's chord there. The
+    /// standard zoom keys on every platform, US and German layouts and the keypad.
+    #[test]
+    fn zoom_keys_on_every_layout_and_the_keypad() {
+        use rune::PhysicalKeyCode as K;
+        for p in [KeyPlatform::Mac, KeyPlatform::Windows, KeyPlatform::Linux] {
+            // US = alone and with Shift (+), German +, the keypad's +.
+            for (typed, shift, base, at) in [('=', false, '=', K::Equal), ('+', true, '=', K::Equal), ('+', false, '+', K::BracketRight), ('+', false, '+', K::NumpadAdd)] {
+                assert_eq!(runs(p, typed, shift, Some(base), at), Some("zoom-in"), "{p:?}: {typed} shift {shift} at {at:?}");
+            }
+            // US -, German - (on the US /), the keypad's -.
+            for at in [K::Minus, K::Slash, K::NumpadSubtract] {
+                assert_eq!(runs(p, '-', false, Some('-'), at), Some("zoom-out"), "{p:?}: - at {at:?}");
+            }
+            // 0, and the keypad's, whose own character is none (Insert without Num Lock).
+            let zero = if p == KeyPlatform::Windows { "fit-page" } else { "fit-width" };
+            assert_eq!(runs(p, '0', false, Some('0'), K::Digit0), Some(zero), "{p:?}: 0");
+            assert_eq!(runs(p, '0', false, None, K::Numpad0), Some(zero), "{p:?}: keypad 0");
+            // Menus and tooltips still show ⌘+ and Ctrl++.
+            let zoom_in = commands::by_id("zoom-in").unwrap();
+            assert_eq!(caps_on(&defaults(zoom_in, p)[0], p), if p == KeyPlatform::Mac { "⌘+" } else { "Ctrl++" });
+        }
+        // German Ctrl+Shift+0 types "=": the chord it is, Linux's Automatic layout, over Zoom In's "mod+equal".
+        assert_eq!(runs(KeyPlatform::Linux, '=', true, Some('0'), K::Digit0), Some("automatic-layout"));
     }
 }
