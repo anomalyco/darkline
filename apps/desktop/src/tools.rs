@@ -45,6 +45,13 @@ pub static BLANK_PAGE: Icon = Icon { name: "blank-page", view: 16.0, body: r#"<p
 pub static INTERLEAVE: Icon = Icon { name: "interleave", view: 16.0, body: r#"<path d="M3.5 2.5V6L8 9.5L12.5 6V2.5M8 9.5V13.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
 pub static DEINTERLEAVE: Icon = Icon { name: "deinterleave", view: 16.0, body: r#"<path d="M8 2.5V6.5M8 6.5L3.5 10V13.5M8 6.5L12.5 10V13.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
 pub static INSERT: Icon = Icon { name: "insert-pages", view: 16.0, body: r#"<path d="M9 2.5H3.5V13.5H12.5V6L9 2.5ZM8.5 2.5V6.5H12.5M8 8V12M6 10H10" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+pub static SPLIT_PAGES: Icon = Icon { name: "split-pages", view: 16.0, body: r#"<path d="M6.5 2.5H2.5V13.5H6.5M9.5 2.5H13.5V13.5H9.5M8 1.5V4M8 6.5V9.5M8 12V14.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+pub static REVERSE: Icon = Icon { name: "reverse", view: 16.0, body: r#"<path d="M4.5 2.5V13M2 10.5L4.5 13L7 10.5M11.5 13.5V3M9 5.5L11.5 3L14 5.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+pub static FLATTEN: Icon = Icon { name: "flatten", view: 16.0, body: r#"<path d="M2.5 2.5H13.5V4.5H2.5V2.5ZM4 6.5H12V8.5H4V6.5ZM8 9.5V13.5M6 11.5L8 13.5L10 11.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+pub static SNAPSHOT: Icon = Icon { name: "snapshot", view: 16.0, body: r#"<path d="M2.5 5.5V2.5H5.5M10.5 2.5H13.5V5.5M13.5 10.5V13.5H10.5M5.5 13.5H2.5V10.5M7 2.5H9M7 13.5H9M2.5 7V9M13.5 7V9" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+pub static PAPERCLIP: Icon = Icon { name: "paperclip", view: 16.0, body: r#"<path d="M11.5 4V10.5A3.5 3.5 0 0 1 4.5 10.5V3.5A2.5 2.5 0 0 1 9.5 3.5V10A1.5 1.5 0 0 1 6.5 10V4.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"# };
+/// An open padlock, for "Not protected" on the Security tab (the theme has only the closed one).
+pub static LOCK_OPEN: Icon = Icon { name: "lock-open", view: 16.0, body: r#"<path d="M3.5 7.5H12.5V13.5H3.5V7.5ZM8 10V11M5.5 7.5V4.5C5.5 3.4 6.4 2.5 7.5 2.5C8.6 2.5 9.5 3.4 9.5 4.5V5.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
 
 /// The toolbar as the settings file has it (`[toolbar]`): its own tools, and their words.
 pub fn load(s: &mut App) {
@@ -353,7 +360,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         m = page_commands::add_to(m.group_label(t::insert_after_page(page_commands::insert_gap(s))), s, |c| c.scope == Scope::Gap, None, close).separator();
         m = page_commands::add_to(m.group_label(t::pages()), s, |c| c.scope == Scope::Document, None, close).separator();
     }
-    let groups: [(&str, &[&str]); 2] = [(t::more_add(), &["image"]), (t::more_document(), &["reduce", "encrypt", "print"])];
+    let groups: [(&str, &[&str]); 2] = [(t::more_add(), &["image"]), (t::more_document(), &["reduce", "encrypt", "flatten-forms-and-markup", "print"])];
     for (title, ids) in groups {
         m = m.group_label(title);
         for e in ids.iter().filter_map(|id| crate::commands::by_id(id)) {

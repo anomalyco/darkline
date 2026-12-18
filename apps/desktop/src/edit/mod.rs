@@ -6,6 +6,7 @@
 pub mod bookmarks;
 pub mod crop;
 pub mod document;
+pub mod flatten;
 pub mod forms;
 pub mod image_pages;
 pub mod interleave;
@@ -17,6 +18,7 @@ pub mod picture;
 pub mod redact;
 pub mod replace;
 pub mod sign;
+pub mod split_merge;
 pub mod stamping;
 pub mod stamps;
 pub mod text_box;
@@ -171,6 +173,10 @@ pub struct Edit {
     pub cr: crop::State,
     /// The find bar's replace field, and what the last replace did.
     pub rp: replace::State,
+    /// Flatten forms and markup.
+    pub fl: flatten::State,
+    /// Split PDF, merge PDFs and related page operations.
+    pub sm: split_merge::State,
     /// The keyboard is on the page sidebar's thumbnails (Select All selects pages there).
     pub pages_focused: bool,
 }
@@ -178,7 +184,7 @@ pub struct Edit {
 /// Work finished off the main thread (a compressed copy, a stamp's preview, the fonts a text edit
 /// can use). True when the view changed.
 pub fn poll(s: &mut App) -> bool {
-    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s)
+    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s) | crop::poll(s) | flatten::poll(s) | split_merge::poll(s)
 }
 
 /// The document dialogs, over everything else.
@@ -186,13 +192,15 @@ pub fn poll(s: &mut App) -> bool {
 /// new signature or stamp, the page size.
 pub fn dialog_open(s: &App) -> bool {
     let e = &s.edit;
-    e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open
+    e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
     stamps::layers(s, k, layer);
     crop::layers(s, k, layer);
     document::layers(s, k, layer);
+    flatten::layers(s, k, layer);
+    split_merge::layers(s, k, layer);
 }
 
 // ---- The sidebar ----

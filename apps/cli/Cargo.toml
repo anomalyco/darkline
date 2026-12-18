@@ -25,7 +25,7 @@ zeroize = "1"
 sha2 = "0.11"
 # Scanning (`scan`): loaded only when the command runs (discovery, SANE and the network start then).
 reader-scan = { path = "../../crates/scan", features = ["serde", "pdf"] }
-reader-export = { path = "../../crates/export", features = ["files", "serde", "json", "docx", "xlsx"] }
+reader-export = { path = "../../crates/export", features = ["files", "serde", "json", "docx", "xlsx", "images"] }
 # `mcp`: the protocol, its limits and the framing of document content.
 reader-mcp = { path = "../../crates/mcp", features = ["pdf"] }
 # The log file and the panic hook.

@@ -2212,3 +2212,258 @@ whats-new = Yang baru
 whats-new-in = Yang baru di versi { $version }
 now-using = Anda sekarang menggunakan versi { $version }
 see-whats-new = Lihat yang baru
+
+## P0 engine tools: properties inspector, permissions, flatten, image export, split/merge, trim margins, snapshot
+
+# File menu and Start screen: combine several PDF files into one document.
+merge-pdfs = Gabungkan PDF…
+# File menu: make a new PDF from image files.
+create-pdf-from-images = Buat PDF dari gambar…
+# Start screen drop zone hint: people can drop PDFs or image files; $keys is the shortcut (⌘O).
+start-drop-hint-media = Letakkan PDF atau gambar di sini, atau tekan { $keys }
+# File -> Export submenu: save pages as PNG, JPEG or WebP images.
+export-page-images = Gambar…
+# Command palette and dialog title for export-page-images.
+export-as-images = Ekspor halaman sebagai gambar
+# Page thumbnail context menu: export selected pages as images.
+page-export-as-images = Ekspor sebagai gambar…
+# File -> Export submenu: extract embedded images from the PDF.
+export-embedded-images = Gambar tersemat…
+# Command palette and dialog title for export-embedded-images.
+export-as-embedded-images = Ekspor gambar tersemat
+# Edit menu: select every odd-numbered page in the Pages panel.
+select-odd-pages = Pilih halaman ganjil
+# Edit menu: select every even-numbered page in the Pages panel.
+select-even-pages = Pilih halaman genap
+# Edit menu: reverse the order of selected pages or all pages.
+reverse-pages = Balik urutan halaman
+# Page thumbnail context menu: reverse the selected pages.
+page-reverse = Balik urutan
+# Edit menu and Pages menu: split the PDF into separate files.
+split-pdf = Pisahkan…
+# Command palette: open the Split dialog.
+split-pdf-long = Pisahkan PDF
+# Edit menu and Document menu: permanently bake form fields and annotations into page content.
+flatten-forms-and-markup = Ratakan formulir dan markup…
+# Edit menu and page context menu: drag a rectangle to copy or save a PNG of part of a page.
+take-snapshot = Ambil tangkapan
+# Command palette: open Properties on Info with Remove all metadata checked.
+remove-metadata-cmd = Hapus semua metadata…
+# Command palette: open Encrypt in Restrictions only mode.
+restrict-permissions-cmd = Batasi izin…
+# Crop bar button and Command palette: crop every page in scope to its drawn content.
+crop-trim-margins = Pangkas margin
+# Tooltip for crop-trim-margins.
+crop-trim-margins-help = Memangkas setiap halaman ke konten yang digambarnya
+# Command palette: open Properties on the Security tab.
+show-security = Tampilkan keamanan
+# Command palette: open Properties on the Fonts tab.
+show-fonts = Tampilkan font
+# Command palette: open Properties on the Attachments tab.
+show-attachments = Tampilkan lampiran
+# Command palette: open Properties on the Page boxes tab.
+show-page-boxes = Tampilkan kotak halaman
+
+# Properties inspector tabs.
+props-tab-info = Info
+props-tab-security = Keamanan
+props-tab-fonts = Font
+props-tab-attachments = Lampiran
+props-tab-boxes = Kotak halaman
+# Properties -> Info: checkbox to clear all Info fields and remove the XMP packet.
+props-strip-metadata = Hapus semua metadata, termasuk XMP
+# Helper text under props-strip-metadata.
+props-strip-metadata-note = Mengosongkan kolom di atas (ketik kembali yang ingin dipertahankan), serta menghapus aplikasi, produser, tanggal, dan paket XMP.
+# Properties -> Info: primary button label when props-strip-metadata is checked.
+props-remove-metadata-btn = Hapus metadata
+# Properties -> Info facts labels.
+meta-words = Kata
+meta-characters = Karakter
+meta-counting = Menghitung…
+meta-tagged = Bertag
+meta-language = Bahasa
+meta-pdfa = PDF/A
+meta-fast-web-view = Tampilan web cepat
+meta-yes = Ya
+meta-no = Tidak
+# Hint pill after stripping metadata.
+props-metadata-removed = Metadata dihapus
+
+# Properties -> Security tab.
+sec-not-protected = Tidak dilindungi
+sec-not-protected-about = Siapa pun dapat membuka, mencetak, menyalin, dan mengubahnya.
+sec-encryption = Enkripsi
+sec-password-to-open = Kata sandi untuk membuka
+sec-encrypted-metadata = Metadata terenkripsi
+sec-what-people-can-do = Yang dapat dilakukan orang
+sec-honour-note = Aplikasi memilih sendiri apakah mematuhi pembatasan ini.
+sec-change-protection = Ubah perlindungan…
+
+# Properties -> Fonts tab.
+fonts-summary = { $total } font
+fonts-summary-unembedded = { $total } font · { $unembedded } tidak tersemat
+fonts-embedded-subset = Subset tersemat
+fonts-embedded = Tersemat
+fonts-not-embedded = Tidak tersemat
+fonts-pages = Halaman { $pages }
+fonts-page = Halaman { $page }
+fonts-empty-title = Tidak ada font
+fonts-empty-about = Halamannya tidak berisi teks, atau hanya gambar.
+
+# Properties -> Attachments tab.
+attach-empty-title = Belum ada lampiran
+attach-empty-about = File yang dilampirkan di sini ikut tersimpan di dalam PDF.
+attach-add = Tambahkan lampiran…
+attach-save = Simpan lampiran…
+attach-remove = Hapus lampiran
+attach-on-page = Di halaman { $page }
+attach-added-date = Ditambahkan { $date }
+attach-removed-hint = “{ $name }” dihapus
+attach-saved-hint = “{ $name }” disimpan
+attach-save-failed = Tidak dapat menyimpan “{ $name }”
+attach-add-failed = Tidak dapat melampirkan “{ $name }”
+
+# Properties -> Page boxes tab.
+boxes-page = Halaman
+boxes-of = dari { $total }
+boxes-prev-page = Halaman sebelumnya
+boxes-next-page = Halaman berikutnya
+boxes-size = Ukuran
+boxes-orientation = Orientasi
+boxes-portrait = Potret
+boxes-landscape = Lanskap
+boxes-square = Persegi
+boxes-rotation = Rotasi
+boxes-media = Kotak media
+boxes-crop = Kotak pangkas
+boxes-trim = Kotak potong
+boxes-bleed = Kotak bleed
+boxes-art = Kotak ilustrasi
+boxes-at = di { $x }, { $y }
+boxes-same-as-crop = Sama dengan kotak pangkas
+boxes-same-as-media = Sama dengan kotak media
+boxes-sizes-heading = Ukuran dalam dokumen ini
+boxes-pages-range = Halaman { $range } · { $desc }
+boxes-page-single = Halaman { $page } · { $desc }
+
+# Encrypt dialog: modes and granular permissions.
+enc-protection = Perlindungan
+enc-mode-open = Kata sandi untuk membuka
+enc-mode-restrict = Hanya pembatasan
+enc-restrict-about = Siapa pun dapat membukanya. Mengubah apa yang diizinkan memerlukan kata sandi izin.
+enc-restrict-toggle = Batasi apa yang dapat dilakukan orang
+enc-owner-password = Kata sandi izin
+enc-owner-verify = Verifikasi kata sandi izin
+enc-allow-heading = Izinkan orang untuk
+enc-perm-print = Mencetak
+enc-perm-print-hq = Mencetak dengan kualitas tinggi
+enc-perm-copy = Menyalin teks dan gambar
+enc-perm-modify = Mengubah konten
+enc-perm-annotate = Menambahkan komentar
+enc-perm-fill = Mengisi formulir
+enc-perm-assemble = Menyisipkan, memutar, dan menghapus halaman
+enc-perm-accessibility = Membaca dengan pembaca layar
+enc-encrypt-metadata = Enkripsi metadata juga
+enc-restrict-button = Batasi izin
+enc-err-same-password = Gunakan kata sandi yang berbeda dari kata sandi untuk membukanya.
+enc-err-nothing-restricted = Tidak ada yang dibatasi. Hapus centang untuk hal yang tidak boleh dilakukan orang.
+
+# Flatten forms and markup dialog.
+flatten-title = Ratakan formulir dan markup di “{ $name }”?
+flatten-about = Semuanya menjadi bagian dari halaman: tidak lagi dapat diisi atau diedit. Urungkan berfungsi sampai Anda menyimpan.
+flatten-forms-check = Ratakan kolom formulir ({ $count })
+flatten-markup-check = Ratakan komentar dan markup ({ $count })
+flatten-scripts-warn = Formulir ini menjalankan skrip (perhitungan, pemeriksaan). Kolom yang telah diratakan tidak lagi menjalankannya.
+flatten-signed-warn = Tanda tangan digitalnya tidak akan lagi valid.
+flatten-btn-both = Ratakan formulir dan markup
+flatten-btn-forms = Ratakan kolom formulir
+flatten-btn-markup = Ratakan markup
+flatten-choose-one = Pilih yang akan diratakan.
+flatten-done-both = { $forms } kolom dan { $markup } komentar telah diratakan
+flatten-done-forms = { $count } kolom formulir telah diratakan
+flatten-done-markup = { $count } komentar telah diratakan
+
+# Export pages as images & embedded images dialogs.
+img-export-format = Format
+img-export-resolution = Resolusi
+img-export-quality = Kualitas
+img-export-webp-note = Gambar WebP disimpan secara lossless.
+img-export-summary-each = { $count } gambar · { $w } × { $h } px
+img-export-summary-first = { $count } gambar · { $w } × { $h } px untuk halaman { $page }
+img-export-size-warn = Halaman { $page } berukuran { $w } × { $h } px; mungkin perlu waktu.
+img-export-btn-one = Ekspor gambar…
+img-export-btn-many = Ekspor { $count } gambar…
+img-export-folder-title = Pilih folder untuk gambar
+img-export-progress = Mengekspor halaman { $current } dari { $total }…
+img-export-replace-title = Ganti { $count } gambar di “{ $folder }”?
+img-export-replace-about = File yang sudah ada dengan nama yang sama akan ditimpa.
+img-export-replace-btn = Ganti gambar
+img-export-done = { $count } gambar diekspor
+img-export-show-folder = Tampilkan di folder
+img-export-failed = Tidak dapat mengekspor gambar
+img-export-try-again = Coba lagi
+
+embed-format-original = Asli
+embed-skip-small = Lewati gambar di bawah 32 × 32 px
+embed-counting = Menghitung gambar…
+embed-summary = { $images } gambar di { $pages } halaman
+embed-summary-one-page = { $images } gambar di 1 halaman
+embed-empty = Tidak ada gambar di halaman-halaman ini
+embed-all-pages-btn = Ekspor dari semua halaman
+embed-export-failed = Tidak dapat mengekspor gambar tersemat
+
+# Split PDF dialog.
+split-title = Pisahkan “{ $name }”
+split-mode = Pisahkan
+split-mode-count = Berdasarkan jumlah halaman
+split-mode-at = Pada halaman
+split-mode-bookmarks = Berdasarkan penanda
+split-pages-per-file = Halaman per file
+split-start-at = Mulai file baru pada
+split-start-at-placeholder = 5, 9, 14
+split-err-count = Ketik angka dari 1 hingga { $max }
+split-err-pages = Ketik nomor halaman dari 2 hingga { $max }
+split-err-bookmarks = Dokumen ini tidak memiliki penanda tingkat atas.
+split-unsaved-note = Termasuk perubahan Anda yang belum disimpan.
+split-btn = Pisahkan menjadi { $count } file…
+split-folder-title = Pilih folder untuk PDF hasil pemisahan
+split-replace-title = Ganti { $count } file di “{ $folder }”?
+split-replace-btn = Ganti file
+split-done = Dipisahkan menjadi { $count } file
+split-failed = Tidak dapat memisahkan dokumen
+
+# Merge PDFs dialog & Create PDF from images.
+merge-title = Gabungkan PDF
+merge-this-document = { $name } (dokumen ini)
+merge-pages-count = { $count } halaman
+merge-remove-file = Hapus dari daftar
+merge-add-files = Tambahkan file…
+merge-total = { $files } file · { $pages } halaman
+merge-btn = Gabungkan { $count } file
+merge-err-need-two = Tambahkan file lain untuk digabungkan.
+merge-failed = Tidak dapat menggabungkan PDF
+merge-picker-title = Pilih PDF untuk digabungkan
+images-to-pdf-picker-title = Pilih gambar untuk PDF baru
+images-to-pdf-done = PDF dibuat dari { $count } gambar
+
+# Trim margins (auto-crop).
+trim-done = { $count } halaman dipangkas
+trim-done-skipped = { $count } halaman dipangkas · { $skipped } tidak ada yang perlu dipangkas
+trim-nothing = Tidak ada yang perlu dipangkas di halaman-halaman ini
+
+# Snapshot (region screenshot capture).
+snapshot-prompt = Seret untuk menangkap area
+snapshot-save = Simpan…
+snapshot-copy = Salin
+snapshot-close = Tutup
+snapshot-copied = Gambar { $w } × { $h } px disalin
+snapshot-saved = Tangkapan disimpan
+snapshot-copy-failed = Tidak dapat menyalin gambar
+snapshot-save-failed = Tidak dapat menyimpan tangkapan
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+
+flatten-title-forms = Ratakan kolom formulir di “{ $name }”?
+flatten-title-markup = Ratakan markup di “{ $name }”?
+embed-empty-all = PDF ini tidak memiliki gambar tersemat.

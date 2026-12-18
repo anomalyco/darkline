@@ -11,11 +11,16 @@ use crate::app::App;
 use reader_core::Point;
 use reader_ops::edit::Op;
 use reader_ops::edit::crop::{Fit, content_bounds};
+use reader_ops::edit::split_merge::auto_crop_boxes;
+use rune::time::Instant;
 use rune::{Color, Cursor, Drag, El, Icon, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, SegmentedControl, TextInput};
+use std::time::Duration;
 
 /// Space left around what a page draws when the box is fitted to it, in points.
 const PADDING: f64 = 6.0;
+/// How long a Trim margins confirmation pill stays up.
+const TRIM_SHOWN: Duration = Duration::from_secs(4);
 /// How near a handle a press must land, in screen points.
 const GRAB: f64 = 7.0;
 /// The smallest box, in page points.
@@ -91,6 +96,10 @@ pub struct State {
     unit: usize,
     fit: Fit,
     pub error: Option<String>,
+    /// The last Trim margins confirmation and when it was made (4 seconds, `done_pill`).
+    pub trim_done: Option<(String, Instant)>,
+    /// A Trim margins failure from the Command Palette, where the crop bar needn't be open.
+    pub trim_error: Option<String>,
 }
 
 impl Default for State {
@@ -110,6 +119,8 @@ impl Default for State {
             unit: 0,
             fit: Fit::Scale,
             error: None,
+            trim_done: None,
+            trim_error: None,
         }
     }
 }
@@ -226,10 +237,94 @@ fn reset(s: &mut App) {
     }
 }
 
+fn trim_message(trimmed: usize, skipped: usize) -> String {
+    if skipped == 0 {
+        t::trim_done(trimmed as u64)
+    } else {
+        t::trim_done_skipped(trimmed as u64, skipped as u64)
+    }
+}
+
+/// The auto-crop boxes for `list`, from the document as it currently shows (edits included).
+fn trim_boxes(s: &App, list: &[usize]) -> Result<Vec<(usize, [f64; 4])>, String> {
+    let Some(doc) = s.tab().and_then(|t| t.doc.as_ref()) else { return Ok(Vec::new()) };
+    auto_crop_boxes(doc, list, PADDING).map_err(|e| e.to_string())
+}
+
+/// Trim margins from the crop bar: crop the chosen pages to their content plus `PADDING` in one
+/// edit, then close the mode and show how many pages were trimmed.
+pub fn trim_margins_in_bar(s: &mut App) {
+    let list = match pages(s) {
+        Ok(p) => p,
+        Err(e) => {
+            s.edit.cr.error = Some(e);
+            return;
+        }
+    };
+    let boxes = match trim_boxes(s, &list) {
+        Ok(b) => b,
+        Err(e) => {
+            s.edit.cr.error = Some(e);
+            return;
+        }
+    };
+    if boxes.is_empty() {
+        s.edit.cr.trim_done = None;
+        s.edit.cr.error = Some(t::trim_nothing().to_string());
+        return;
+    }
+    let trimmed = boxes.len();
+    let skipped = list.len().saturating_sub(trimmed);
+    let msg = trim_message(trimmed, skipped);
+    if super::apply(s, Op::Crop { boxes }).is_some() {
+        if s.trace {
+            eprintln!("trace: trimmed margins on {trimmed} pages ({skipped} skipped)");
+        }
+        close(s);
+        s.edit.cr.trim_error = None;
+        s.edit.cr.trim_done = Some((msg, Instant::now()));
+    } else {
+        s.edit.cr.error = s.edit.error.clone();
+    }
+}
+
+/// Trim margins from the Command Palette: the pages selected in the sidebar when two or more
+/// are, else every page; one undoable edit and a confirmation pill.
+pub fn trim_margins_direct(s: &mut App) {
+    let n = s.tab().map_or(0, |t| t.view.layout.len());
+    let list = super::page_commands::for_dialog(s).unwrap_or_else(|| (0..n).collect());
+    let boxes = match trim_boxes(s, &list) {
+        Ok(b) => b,
+        Err(e) => {
+            s.edit.cr.trim_done = None;
+            s.edit.cr.trim_error = Some(e);
+            return;
+        }
+    };
+    if boxes.is_empty() {
+        s.edit.cr.trim_done = None;
+        s.edit.cr.trim_error = Some(t::trim_nothing().to_string());
+        return;
+    }
+    let trimmed = boxes.len();
+    let skipped = list.len().saturating_sub(trimmed);
+    let msg = trim_message(trimmed, skipped);
+    if super::apply(s, Op::Crop { boxes }).is_some() {
+        if s.trace {
+            eprintln!("trace: trimmed margins on {trimmed} pages from palette ({skipped} skipped)");
+        }
+        s.edit.cr.trim_error = None;
+        s.edit.cr.trim_done = Some((msg, Instant::now()));
+    } else {
+        s.edit.cr.trim_done = None;
+        s.edit.cr.trim_error = s.edit.error.clone();
+    }
+}
+
 /// A size in points as people read it: millimetres and inches.
 fn size_words(w: f64, h: f64) -> String {
     let d = reader_i18n::decimal;
-    format!("{} × {} mm  ({} × {} in)", d(w * 25.4 / 72.0, 0), d(h * 25.4 / 72.0, 0), d(w / 72.0, 2), d(h / 72.0, 2))
+    format!("{} × {} mm ({} × {} in)", d(w * 25.4 / 72.0, 0), d(h * 25.4 / 72.0, 0), d(w / 72.0, 2), d(h / 72.0, 2))
 }
 
 fn scope_picker(s: &App, k: &Kit, key: &'static str) -> El {
@@ -277,12 +372,69 @@ pub fn pill(s: &App) -> Option<String> {
     (cr.on && cr.error.is_none() && !s.tabs.is_empty()).then(|| t::crop_note().into())
 }
 
-/// A crop that couldn't be made, in that pill's place: an error pill until it's closed or the
-/// next try works (DESIGN.md: errors).
+/// Trim margins' confirmation: a neutral hint pill with its time left along its foot, leaving
+/// after 4 seconds (DESIGN.md: a confirmation is a neutral hint pill that leaves with its
+/// countdown line).
+pub fn done_pill(s: &App, k: &Kit) -> Option<El> {
+    let (msg, at) = s.edit.cr.trim_done.as_ref()?;
+    let c = &k.c;
+    let timer = crate::chrome::Countdown::new(TRIM_SHOWN, *at);
+    let widest = rune::text::measure(msg, &[], k.ty.small_medium, None).0.ceil();
+    let avail = if s.canvas[0] > 0.0 { (s.canvas[0] - 32.0).max(0.0) } else { f32::INFINITY };
+    let w = (widest + 24.0).min(avail.max(48.0));
+    let p = row()
+        .key("trim-done-pill")
+        .role("status")
+        .min_h(28.0)
+        .w(w)
+        .px(12.0)
+        .radius(14.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.bg_base)
+        .child(text(msg.as_str()).font(k.ty.small_medium).color(c.text_base).wrap().shrink().min_w(0.0))
+        .child(timer.line("trim-done-time", w, 14.0, k));
+    Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)))
+}
+
+/// A crop that couldn't be made, or a Trim margins that found nothing from the palette, in the
+/// status pills' place: an error pill until it's closed or the next try works (DESIGN.md: errors).
 pub fn error_pill(s: &App, k: &Kit) -> Option<El> {
     let cr = &s.edit.cr;
-    let e = cr.error.clone().filter(|_| cr.on && !s.tabs.is_empty())?;
-    Some(crate::chrome::error_pill(crate::chrome::Failed { key: "crop-error", title: e, about: None, fix: None, details: None, close: |s: &mut App| s.edit.cr.error = None }, k))
+    if s.tabs.is_empty() {
+        return None;
+    }
+    let (key, e) = if cr.on && let Some(e) = cr.error.clone() {
+        ("crop-error", e)
+    } else {
+        let e = cr.trim_error.clone()?;
+        ("trim-error", e)
+    };
+    Some(crate::chrome::error_pill(
+        crate::chrome::Failed {
+            key,
+            title: e,
+            about: None,
+            fix: None,
+            details: None,
+            close: |s: &mut App| {
+                s.edit.cr.error = None;
+                s.edit.cr.trim_error = None;
+            },
+        },
+        k,
+    ))
+}
+
+/// Expire Trim margins' confirmation after its 4 seconds. True when the view changed.
+pub fn poll(s: &mut App) -> bool {
+    let Some((_, at)) = &s.edit.cr.trim_done else { return false };
+    if at.elapsed() < TRIM_SHOWN {
+        return false;
+    }
+    s.edit.cr.trim_done = None;
+    true
 }
 
 /// The mode's row under the toolbar.
@@ -298,6 +450,16 @@ pub fn row_el(s: &App, k: &Kit) -> Option<El> {
         .flex_wrap()
         .shrink()
         .min_w(0.0)
+        .child(
+            Button::new(t::crop_trim_margins())
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Large)
+                .help(t::crop_trim_margins_help())
+                .on_press(trim_margins_in_bar)
+                .build(k)
+                .key("crop-trim")
+                .preserve_focus_on_press(true),
+        )
         .child(small(t::crop_fit_to_content(), "crop-auto", fit_box))
         .child(small(t::crop_reset(), "crop-reset", reset))
         .child(small(t::page_size(), "crop-size", show_size));
@@ -467,9 +629,9 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         e = e.child(el().key(format!("crop-handle-{n}")).absolute(hx - hs / 2.0, hy - hs / 2.0).size(hs, hs).fill(Color::WHITE).border(1.5, k.c.border_focus));
     }
     let label = text(size_words(r[2] - r[0], r[3] - r[1])).font(k.ty.small.features(crate::chrome::TNUM)).color(Color::WHITE);
-    let pill = row().key("crop-size-label").px(6.0).py(2.0).radius(4.0).fill(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.7 }).child(label);
-    // Inside the box's top-left, or above it when the box is too small.
-    let ly = if y1 - y0 > 40.0 { y0 + 6.0 } else { (y0 - 24.0).max(0.0) };
+    let pill = row().key("crop-size-label").px(6.0).py(2.0).radius(11.0).fill(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.7 }).child(label);
+    // Above the box so it never covers content inside the crop area; inside only when the box is at the page top.
+    let ly = if y0 < 28.0 { y0 + 6.0 } else { y0 - 26.0 };
     e.child(pill.absolute(x0 + 6.0, ly))
 }
 
@@ -636,7 +798,7 @@ mod tests {
         fn view(s: &App, _: &mut rune::Cx<App>) -> El {
             col().w_full().h_full().children(row_el(s, crate::chrome::kit(false)))
         }
-        let keys = ["crop-scope", "crop-auto", "crop-reset", "crop-size", "crop-cancel", "crop-apply"];
+        let keys = ["crop-scope", "crop-trim", "crop-auto", "crop-reset", "crop-size", "crop-cancel", "crop-apply"];
 
         // Narrow (360 pt): every control stays inside [0, 360] and no two controls overlap.
         let mut narrow = rune::Runtime::new(test_app(360.0), view, (360.0, 300.0), rune::Env::new(false, 1.0));

@@ -40,6 +40,7 @@ pub mod files;
 pub mod frames;
 pub mod gpu;
 pub mod i18n;
+pub mod image_export;
 pub mod js;
 pub mod keymap;
 pub mod launch;
@@ -94,6 +95,7 @@ pub mod rest;
 pub mod scene3d;
 pub mod session;
 pub mod settings;
+pub mod snapshot;
 // The agents' sounds (taking and giving back control).
 #[cfg(feature = "agents")]
 pub mod sounds;
@@ -239,6 +241,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::redact::dialog(s, k, &mut layer);
     edit::dialogs(s, k, &mut layer);
     export::dialog(s, k, &mut layer);
+    image_export::layers(s, k, &mut layer);
     edit::closing_dialog(s, k, &mut layer);
     // Google Drive's sign-in, asked before Google's own window opens.
     #[cfg(target_arch = "wasm32")]

@@ -2366,3 +2366,311 @@ whats-new = Novidades
 whats-new-in = Novidades na versão { $version }
 now-using = Agora você está usando a versão { $version }
 see-whats-new = Ver novidades
+
+## P0 engine tools: properties inspector, permissions, flatten, image export, split/merge, trim margins, snapshot
+
+# File menu and Start screen: combine several PDF files into one document.
+merge-pdfs = Mesclar PDFs…
+# File menu: make a new PDF from image files.
+create-pdf-from-images = Criar PDF a partir de imagens…
+# Start screen drop zone hint: people can drop PDFs or image files; $keys is the shortcut (⌘O).
+start-drop-hint-media = Solte PDFs ou imagens aqui, ou pressione { $keys }
+# File -> Export submenu: save pages as PNG, JPEG or WebP images.
+export-page-images = Imagens…
+# Command palette and dialog title for export-page-images.
+export-as-images = Exportar páginas como imagens
+# Page thumbnail context menu: export selected pages as images.
+page-export-as-images = Exportar como imagens…
+# File -> Export submenu: extract embedded images from the PDF.
+export-embedded-images = Imagens incorporadas…
+# Command palette and dialog title for export-embedded-images.
+export-as-embedded-images = Exportar imagens incorporadas
+# Edit menu: select every odd-numbered page in the Pages panel.
+select-odd-pages = Selecionar páginas ímpares
+# Edit menu: select every even-numbered page in the Pages panel.
+select-even-pages = Selecionar páginas pares
+# Edit menu: reverse the order of selected pages or all pages.
+reverse-pages = Inverter páginas
+# Page thumbnail context menu: reverse the selected pages.
+page-reverse = Inverter
+# Edit menu and Pages menu: split the PDF into separate files.
+split-pdf = Dividir…
+# Command palette: open the Split dialog.
+split-pdf-long = Dividir PDF
+# Edit menu and Document menu: permanently bake form fields and annotations into page content.
+flatten-forms-and-markup = Achatar formulários e marcações…
+# Edit menu and page context menu: drag a rectangle to copy or save a PNG of part of a page.
+take-snapshot = Fazer captura
+# Command palette: open Properties on Info with Remove all metadata checked.
+remove-metadata-cmd = Remover todos os metadados…
+# Command palette: open Encrypt in Restrictions only mode.
+restrict-permissions-cmd = Restringir permissões…
+# Crop bar button and Command palette: crop every page in scope to its drawn content.
+crop-trim-margins = Aparar margens
+# Tooltip for crop-trim-margins.
+crop-trim-margins-help = Recorta cada página até o que ela desenha
+# Command palette: open Properties on the Security tab.
+show-security = Mostrar segurança
+# Command palette: open Properties on the Fonts tab.
+show-fonts = Mostrar fontes
+# Command palette: open Properties on the Attachments tab.
+show-attachments = Mostrar anexos
+# Command palette: open Properties on the Page boxes tab.
+show-page-boxes = Mostrar caixas da página
+
+# Properties inspector tabs.
+props-tab-info = Informações
+props-tab-security = Segurança
+props-tab-fonts = Fontes
+props-tab-attachments = Anexos
+props-tab-boxes = Caixas da página
+# Properties -> Info: checkbox to clear all Info fields and remove the XMP packet.
+props-strip-metadata = Remover todos os metadados, inclusive XMP
+# Helper text under props-strip-metadata.
+props-strip-metadata-note = Limpa os campos acima (digite qualquer um que queira manter) e remove o aplicativo, o produtor, as datas e o pacote XMP.
+# Properties -> Info: primary button label when props-strip-metadata is checked.
+props-remove-metadata-btn = Remover metadados
+# Properties -> Info facts labels.
+meta-words = Palavras
+meta-characters = Caracteres
+meta-counting = Contando…
+meta-tagged = Marcado
+meta-language = Idioma
+meta-pdfa = PDF/A
+meta-fast-web-view = Visualização rápida na web
+meta-yes = Sim
+meta-no = Não
+# Hint pill after stripping metadata.
+props-metadata-removed = Metadados removidos
+
+# Properties -> Security tab.
+sec-not-protected = Não protegido
+sec-not-protected-about = Qualquer pessoa pode abrir, imprimir, copiar e alterar.
+sec-encryption = Criptografia
+sec-password-to-open = Senha para abrir
+sec-encrypted-metadata = Metadados criptografados
+sec-what-people-can-do = O que as pessoas podem fazer
+sec-honour-note = Cada aplicativo decide se respeita essas restrições.
+sec-change-protection = Alterar proteção…
+
+# Properties -> Fonts tab.
+fonts-summary = { $total ->
+    [one] { $total } fonte
+   *[other] { $total } fontes
+}
+fonts-summary-unembedded = { $total ->
+    [one] { $total } fonte · { $unembedded } não incorporada
+   *[other] { $total } fontes · { $unembedded } não incorporadas
+}
+fonts-embedded-subset = Subconjunto incorporado
+fonts-embedded = Incorporada
+fonts-not-embedded = Não incorporada
+fonts-pages = Páginas { $pages }
+fonts-page = Página { $page }
+fonts-empty-title = Nenhuma fonte
+fonts-empty-about = As páginas dele não têm texto, ou só têm imagens.
+
+# Properties -> Attachments tab.
+attach-empty-title = Nenhum anexo ainda
+attach-empty-about = Arquivos anexados aqui ficam dentro do PDF.
+attach-add = Adicionar anexo…
+attach-save = Salvar anexo…
+attach-remove = Remover anexo
+attach-on-page = Na página { $page }
+attach-added-date = Adicionado em { $date }
+attach-removed-hint = Removido “{ $name }”
+attach-saved-hint = Salvo “{ $name }”
+attach-save-failed = Não foi possível salvar “{ $name }”
+attach-add-failed = Não foi possível anexar “{ $name }”
+
+# Properties -> Page boxes tab.
+boxes-page = Página
+boxes-of = de { $total }
+boxes-prev-page = Página anterior
+boxes-next-page = Próxima página
+boxes-size = Tamanho
+boxes-orientation = Orientação
+boxes-portrait = Retrato
+boxes-landscape = Paisagem
+boxes-square = Quadrado
+boxes-rotation = Rotação
+boxes-media = Caixa de mídia
+boxes-crop = Caixa de recorte
+boxes-trim = Caixa de corte
+boxes-bleed = Caixa de sangria
+boxes-art = Caixa de arte
+boxes-at = em { $x }, { $y }
+boxes-same-as-crop = Igual à caixa de recorte
+boxes-same-as-media = Igual à caixa de mídia
+boxes-sizes-heading = Tamanhos neste documento
+boxes-pages-range = Páginas { $range } · { $desc }
+boxes-page-single = Página { $page } · { $desc }
+
+# Encrypt dialog: modes and granular permissions.
+enc-protection = Proteção
+enc-mode-open = Senha para abrir
+enc-mode-restrict = Somente restrições
+enc-restrict-about = Qualquer pessoa pode abri-lo. Alterar o que é permitido exige a senha de permissões.
+enc-restrict-toggle = Restringir o que as pessoas podem fazer
+enc-owner-password = Senha de permissões
+enc-owner-verify = Verificar senha de permissões
+enc-allow-heading = Permitir que as pessoas
+enc-perm-print = Imprimir
+enc-perm-print-hq = Imprimir em alta qualidade
+enc-perm-copy = Copiar texto e imagens
+enc-perm-modify = Alterar conteúdo
+enc-perm-annotate = Adicionar comentários
+enc-perm-fill = Preencher formulários
+enc-perm-assemble = Inserir, girar e apagar páginas
+enc-perm-accessibility = Ler com leitores de tela
+enc-encrypt-metadata = Criptografar metadados também
+enc-restrict-button = Restringir permissões
+enc-err-same-password = Use uma senha diferente da senha para abrir.
+enc-err-nothing-restricted = Nada está restrito. Desmarque o que as pessoas não podem fazer.
+
+# Flatten forms and markup dialog.
+flatten-title = Achatar formulários e marcações em “{ $name }”?
+flatten-about = Eles viram parte da página: não dá mais para preencher nem editar. Desfazer funciona até você salvar.
+flatten-forms-check = { $count ->
+    [one] Achatar campo de formulário ({ $count })
+   *[other] Achatar campos de formulário ({ $count })
+}
+flatten-markup-check = { $count ->
+    [one] Achatar comentário e marcação ({ $count })
+   *[other] Achatar comentários e marcações ({ $count })
+}
+flatten-scripts-warn = Este formulário executa scripts (cálculos, verificações). Campos achatados deixam de executá-los.
+flatten-signed-warn = As assinaturas digitais dele deixarão de ser válidas.
+flatten-btn-both = Achatar formulários e marcações
+flatten-btn-forms = Achatar campos de formulário
+flatten-btn-markup = Achatar marcações
+flatten-choose-one = Escolha o que achatar.
+flatten-done-both = { $forms } campos e { $markup } comentários achatados
+flatten-done-forms = { $count ->
+    [one] { $count } campo de formulário achatado
+   *[other] { $count } campos de formulário achatados
+}
+flatten-done-markup = { $count ->
+    [one] { $count } comentário achatado
+   *[other] { $count } comentários achatados
+}
+
+# Export pages as images & embedded images dialogs.
+img-export-format = Formato
+img-export-resolution = Resolução
+img-export-quality = Qualidade
+img-export-webp-note = As imagens WebP são salvas sem perdas.
+img-export-summary-each = { $count ->
+    [one] { $count } imagem · { $w } × { $h } px
+   *[other] { $count } imagens · { $w } × { $h } px cada
+}
+img-export-summary-first = { $count } imagens · { $w } × { $h } px para a página { $page }
+img-export-size-warn = A página { $page } tem { $w } × { $h } px; pode demorar um pouco.
+img-export-btn-one = Exportar imagem…
+img-export-btn-many = Exportar { $count } imagens…
+img-export-folder-title = Escolha uma pasta para as imagens
+img-export-progress = Exportando a página { $current } de { $total }…
+img-export-replace-title = { $count ->
+    [one] Substituir { $count } imagem em “{ $folder }”?
+   *[other] Substituir { $count } imagens em “{ $folder }”?
+}
+img-export-replace-about = Os arquivos existentes com os mesmos nomes serão substituídos.
+img-export-replace-btn = Substituir imagens
+img-export-done = { $count ->
+    [one] { $count } imagem exportada
+   *[other] { $count } imagens exportadas
+}
+img-export-show-folder = Mostrar na pasta
+img-export-failed = Não foi possível exportar as imagens
+img-export-try-again = Tentar de novo
+
+embed-format-original = Original
+embed-skip-small = Ignorar imagens menores que 32 × 32 px
+embed-counting = Contando imagens…
+embed-summary = { $images ->
+    [one] { $images } imagem em { $pages } páginas
+   *[other] { $images } imagens em { $pages } páginas
+}
+embed-summary-one-page = { $images ->
+    [one] { $images } imagem em 1 página
+   *[other] { $images } imagens em 1 página
+}
+embed-empty = Nenhuma imagem nestas páginas
+embed-all-pages-btn = Exportar de todas as páginas
+embed-export-failed = Não foi possível exportar as imagens incorporadas
+
+# Split PDF dialog.
+split-title = Dividir “{ $name }”
+split-mode = Dividir
+split-mode-count = Por número de páginas
+split-mode-at = Em páginas
+split-mode-bookmarks = Por favoritos
+split-pages-per-file = Páginas por arquivo
+split-start-at = Iniciar um novo arquivo em
+split-start-at-placeholder = 5, 9, 14
+split-err-count = Digite um número de 1 a { $max }
+split-err-pages = Digite números de página de 2 a { $max }
+split-err-bookmarks = Este documento não tem favoritos de nível superior.
+split-unsaved-note = Inclui suas alterações não salvas.
+split-btn = { $count ->
+    [one] Dividir em { $count } arquivo…
+   *[other] Dividir em { $count } arquivos…
+}
+split-folder-title = Escolha uma pasta para os PDFs divididos
+split-replace-title = { $count ->
+    [one] Substituir { $count } arquivo em “{ $folder }”?
+   *[other] Substituir { $count } arquivos em “{ $folder }”?
+}
+split-replace-btn = Substituir arquivos
+split-done = { $count ->
+    [one] Dividido em { $count } arquivo
+   *[other] Dividido em { $count } arquivos
+}
+split-failed = Não foi possível dividir o documento
+
+# Merge PDFs dialog & Create PDF from images.
+merge-title = Mesclar PDFs
+merge-this-document = { $name } (este documento)
+merge-pages-count = { $count ->
+    [one] { $count } página
+   *[other] { $count } páginas
+}
+merge-remove-file = Remover da lista
+merge-add-files = Adicionar arquivos…
+merge-total = { $files } arquivos · { $pages } páginas
+merge-btn = Mesclar { $count } arquivos
+merge-err-need-two = Adicione outro arquivo para mesclar.
+merge-failed = Não foi possível mesclar os PDFs
+merge-picker-title = Escolha os PDFs para mesclar
+images-to-pdf-picker-title = Escolha imagens para um novo PDF
+images-to-pdf-done = { $count ->
+    [one] PDF criado a partir de { $count } imagem
+   *[other] PDF criado a partir de { $count } imagens
+}
+
+# Trim margins (auto-crop).
+trim-done = { $count ->
+    [one] { $count } página aparada
+   *[other] { $count } páginas aparadas
+}
+trim-done-skipped = { $count ->
+    [one] { $count } página aparada · { $skipped } sem nada para aparar
+   *[other] { $count } páginas aparadas · { $skipped } sem nada para aparar
+}
+trim-nothing = Nada para aparar nestas páginas
+
+# Snapshot (region screenshot capture).
+snapshot-prompt = Arraste para capturar uma área
+snapshot-save = Salvar…
+snapshot-copy = Copiar
+snapshot-close = Fechar
+snapshot-copied = Imagem de { $w } × { $h } px copiada
+snapshot-saved = Captura salva
+snapshot-copy-failed = Não foi possível copiar a imagem
+snapshot-save-failed = Não foi possível salvar a captura
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+flatten-title-forms = Achatar campos de formulário em “{ $name }”?
+flatten-title-markup = Achatar marcações em “{ $name }”?
+embed-empty-all = Este PDF não tem imagens incorporadas.

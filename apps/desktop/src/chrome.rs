@@ -48,9 +48,20 @@ pub fn kit(dark: bool) -> &'static Kit {
             (c.bg_accent, c.text_accent, c.icon_accent, c.border_focus) = (accent, accent, accent, accent);
         }
         // A checked box in the primary button's colours, not the kit's neutral grey, which read
-        // as disabled.
+        // as disabled; its unchecked edge is a 3:1+ grey in both appearances (0x70 in dark on
+        // #242424, 0x8A in light on #FAFAFA) instead of the faint border-weak.
         let c = &k.c;
-        k.metrics.checkbox = Some(rune_kit::CheckboxColors { fill: c.bg_icon_button_contrast, border: c.bg_icon_button_contrast, mark: c.submit_fg, ..rune_kit::CheckboxColors::kit(&k) });
+        let unchecked_border = if dark { Color::srgb_u8(0x70, 0x70, 0x70) } else { Color::srgb_u8(0x8A, 0x8A, 0x8A) };
+        k.metrics.checkbox = Some(rune_kit::CheckboxColors {
+            fill: c.bg_icon_button_contrast,
+            border: c.bg_icon_button_contrast,
+            mark: c.submit_fg,
+            unchecked_border: Some(unchecked_border),
+            ..rune_kit::CheckboxColors::kit(&k)
+        });
+        // Checkbox labels read `std_text`, which the theme resolves to its legacy muted
+        // `text-base` grey; use the app's `text_base` so labels are crisp.
+        k.c.std_text = k.c.text_base;
         k
     })
 }
@@ -760,6 +771,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
         rows = rows
             .group()
             .item_if(editable, Item::new("edit-text-here", t::markup_edit_text()).icon(&crate::edit::text_edit::ICON).shortcut_of("edit-text"))
+            .item(Item::new("take-snapshot", t::take_snapshot()).icon(&crate::tools::SNAPSHOT).shortcut_of("take-snapshot"))
             .group()
             .item(Item::new("select-all", t::select_all()).shortcut_of("select-all"))
             .group()
@@ -789,6 +801,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                 crate::edit::markup::edit_text_at(s, page, pt);
             }
         }
+        "take-snapshot" => crate::snapshot::open(s),
         c if c.starts_with("colour-") => {
             if let Ok(i) = c["colour-".len()..].parse::<usize>() {
                 s.edit.mk.color = i;

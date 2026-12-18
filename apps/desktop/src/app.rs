@@ -169,6 +169,8 @@ pub struct App {
     pub copy_rx: Option<Receiver<String>>,
     /// File ▸ Export's sheet and its options.
     pub export: crate::export::State,
+    pub image_export: crate::image_export::State,
+    pub snapshot: crate::snapshot::State,
     pub sidebar: bool,
     pub search_open: bool,
     pub search_edit: TextEdit,
@@ -416,6 +418,8 @@ pub fn init_with(headless: bool) -> App {
         offers: Default::default(),
         updates: Default::default(),
         export: crate::export::State::default(),
+        image_export: crate::image_export::State::default(),
+        snapshot: crate::snapshot::State::default(),
         sidebar: false,
         search_open: false,
         search_edit: TextEdit::new(""),
@@ -719,6 +723,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= crate::edit::poll(s);
     changed |= crate::export::poll(s);
+    changed |= crate::image_export::poll(s);
+    changed |= crate::snapshot::poll(s);
     changed |= crate::recovery::poll(s, tx);
     changed |= crate::scan::poll(s, tx);
     // Files the browser read for an open (files/memory.rs; nothing with paths on disk).

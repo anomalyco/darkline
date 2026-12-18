@@ -2221,3 +2221,258 @@ whats-new = 新功能
 whats-new-in = 版本 { $version } 的新功能
 now-using = 您当前使用的是版本 { $version }
 see-whats-new = 查看新功能
+
+## P0 引擎工具：属性检查器、权限、拼合、图像导出、拆分/合并、修剪页边距、快照
+
+# 文件菜单和起始屏幕：将多个 PDF 文件合并为一个文稿。
+merge-pdfs = 合并 PDF…
+# 文件菜单：用图像文件创建新的 PDF。
+create-pdf-from-images = 从图像创建 PDF…
+# 起始屏幕拖放提示：可以拖入 PDF 或图像文件；$keys 是快捷键（⌘O）。
+start-drop-hint-media = 将 PDF 或图像拖放到此处，或按 { $keys }
+# 文件 -> 导出子菜单：将页面保存为 PNG、JPEG 或 WebP 图像。
+export-page-images = 图像…
+# export-page-images 的命令面板项和对话框标题。
+export-as-images = 将页面导出为图像
+# 页面缩略图上下文菜单：将所选页面导出为图像。
+page-export-as-images = 导出为图像…
+# 文件 -> 导出子菜单：提取 PDF 中嵌入的图像。
+export-embedded-images = 嵌入的图像…
+# export-embedded-images 的命令面板项和对话框标题。
+export-as-embedded-images = 导出嵌入的图像
+# 编辑菜单：在页面面板中选择所有奇数页。
+select-odd-pages = 选择奇数页
+# 编辑菜单：在页面面板中选择所有偶数页。
+select-even-pages = 选择偶数页
+# 编辑菜单：反转所选页面或所有页面的顺序。
+reverse-pages = 反转页面顺序
+# 页面缩略图上下文菜单：反转所选页面的顺序。
+page-reverse = 反转顺序
+# 编辑菜单和页面菜单：将 PDF 拆分为多个独立文件。
+split-pdf = 拆分…
+# 命令面板：打开拆分对话框。
+split-pdf-long = 拆分 PDF
+# 编辑菜单和文稿菜单：将表单字段和注释永久烘焙到页面内容中。
+flatten-forms-and-markup = 拼合表单和标记…
+# 编辑菜单和页面上下文菜单：拖移出一个矩形，以复制或保存页面部分的 PNG。
+take-snapshot = 截取快照
+# 命令面板：打开属性并进入“信息”页，同时勾选“移除所有元数据”。
+remove-metadata-cmd = 移除所有元数据…
+# 命令面板：以“仅限制权限”模式打开加密。
+restrict-permissions-cmd = 限制权限…
+# 裁剪栏按钮和命令面板：将范围内的每一页裁剪到其绘制内容。
+crop-trim-margins = 修剪页边距
+# crop-trim-margins 的提示。
+crop-trim-margins-help = 将每一页裁剪到其绘制内容范围
+# 命令面板：打开属性并进入“安全”标签页。
+show-security = 显示安全信息
+# 命令面板：打开属性并进入“字体”标签页。
+show-fonts = 显示字体
+# 命令面板：打开属性并进入“附件”标签页。
+show-attachments = 显示附件
+# 命令面板：打开属性并进入“页面框”标签页。
+show-page-boxes = 显示页面框
+
+# 属性检查器标签页。
+props-tab-info = 信息
+props-tab-security = 安全
+props-tab-fonts = 字体
+props-tab-attachments = 附件
+props-tab-boxes = 页面框
+# 属性 -> 信息：清除所有信息字段并移除 XMP 数据包的复选框。
+props-strip-metadata = 移除所有元数据（包括 XMP）
+# props-strip-metadata 下方的辅助说明。
+props-strip-metadata-note = 清空上方字段（可填写想要保留的内容），并移除应用程序、制作程序、日期和 XMP 数据包。
+# 属性 -> 信息：勾选 props-strip-metadata 时的主按钮标签。
+props-remove-metadata-btn = 移除元数据
+# 属性 -> 信息的事实标签。
+meta-words = 字数
+meta-characters = 字符数
+meta-counting = 正在统计…
+meta-tagged = 已加标签
+meta-language = 语言
+meta-pdfa = PDF/A
+meta-fast-web-view = 快速 Web 视图
+meta-yes = 是
+meta-no = 否
+# 移除元数据后的提示条。
+props-metadata-removed = 已移除元数据
+
+# 属性 -> 安全标签页。
+sec-not-protected = 未受保护
+sec-not-protected-about = 任何人都可以打开、打印、复制和更改。
+sec-encryption = 加密
+sec-password-to-open = 打开密码
+sec-encrypted-metadata = 加密元数据
+sec-what-people-can-do = 他人可以执行的操作
+sec-honour-note = 是否遵守这些限制由各应用自行决定。
+sec-change-protection = 更改保护设置…
+
+# 属性 -> 字体标签页。
+fonts-summary = { $total } 个字体
+fonts-summary-unembedded = { $total } 个字体 · { $unembedded } 个未嵌入
+fonts-embedded-subset = 嵌入子集
+fonts-embedded = 已嵌入
+fonts-not-embedded = 未嵌入
+fonts-pages = 页面 { $pages }
+fonts-page = 第 { $page } 页
+fonts-empty-title = 没有字体
+fonts-empty-about = 其页面没有文本，或仅包含图像。
+
+# 属性 -> 附件标签页。
+attach-empty-title = 尚无附件
+attach-empty-about = 附加在此处的文件会随 PDF 一起保存。
+attach-add = 添加附件…
+attach-save = 保存附件…
+attach-remove = 移除附件
+attach-on-page = 第 { $page } 页
+attach-added-date = 添加于 { $date }
+attach-removed-hint = 已移除“{ $name }”
+attach-saved-hint = 已保存“{ $name }”
+attach-save-failed = 无法保存“{ $name }”
+attach-add-failed = 无法附加“{ $name }”
+
+# 属性 -> 页面框标签页。
+boxes-page = 页面
+boxes-of = 共 { $total }
+boxes-prev-page = 上一页
+boxes-next-page = 下一页
+boxes-size = 大小
+boxes-orientation = 方向
+boxes-portrait = 纵向
+boxes-landscape = 横向
+boxes-square = 方形
+boxes-rotation = 旋转
+boxes-media = 媒体框
+boxes-crop = 裁剪框
+boxes-trim = 裁切框
+boxes-bleed = 出血框
+boxes-art = 艺术框
+boxes-at = 位于 { $x }, { $y }
+boxes-same-as-crop = 与裁剪框相同
+boxes-same-as-media = 与媒体框相同
+boxes-sizes-heading = 此文稿中的尺寸
+boxes-pages-range = 页面 { $range } · { $desc }
+boxes-page-single = 第 { $page } 页 · { $desc }
+
+# 加密对话框：模式和细粒度权限。
+enc-protection = 保护
+enc-mode-open = 打开密码
+enc-mode-restrict = 仅限制权限
+enc-restrict-about = 任何人都可以打开。更改允许的操作需要输入权限密码。
+enc-restrict-toggle = 限制他人可执行的操作
+enc-owner-password = 权限密码
+enc-owner-verify = 验证权限密码
+enc-allow-heading = 允许他人
+enc-perm-print = 打印
+enc-perm-print-hq = 高质量打印
+enc-perm-copy = 复制文本和图像
+enc-perm-modify = 更改内容
+enc-perm-annotate = 添加注释
+enc-perm-fill = 填写表单
+enc-perm-assemble = 插入、旋转和删除页面
+enc-perm-accessibility = 使用屏幕阅读器阅读
+enc-encrypt-metadata = 同时加密元数据
+enc-restrict-button = 限制权限
+enc-err-same-password = 请使用与打开密码不同的密码。
+enc-err-nothing-restricted = 未限制任何操作。请取消勾选不允许他人执行的操作。
+
+# 拼合表单和标记对话框。
+flatten-title = 要拼合“{ $name }”中的表单和标记吗？
+flatten-about = 它们会成为页面的一部分：无法再填写或编辑。保存之前可以撤销。
+flatten-forms-check = 拼合 { $count } 个表单字段
+flatten-markup-check = 拼合 { $count } 个注释和标记
+flatten-scripts-warn = 此表单包含脚本（计算、检查）。拼合后的字段将不再运行这些脚本。
+flatten-signed-warn = 其数字签名将不再有效。
+flatten-btn-both = 拼合表单和标记
+flatten-btn-forms = 拼合表单字段
+flatten-btn-markup = 拼合标记
+flatten-choose-one = 选择要拼合的内容。
+flatten-done-both = 已拼合 { $forms } 个字段和 { $markup } 个注释
+flatten-done-forms = 已拼合 { $count } 个表单字段
+flatten-done-markup = 已拼合 { $count } 个注释
+
+# 将页面导出为图像与嵌入图像对话框。
+img-export-format = 格式
+img-export-resolution = 分辨率
+img-export-quality = 质量
+img-export-webp-note = WebP 图像以无损方式保存。
+img-export-summary-each = { $count } 张图像 · 每张 { $w } × { $h } px
+img-export-summary-first = { $count } 张图像 · 第 { $page } 页为 { $w } × { $h } px
+img-export-size-warn = 第 { $page } 页为 { $w } × { $h } px，可能需要一些时间。
+img-export-btn-one = 导出图像…
+img-export-btn-many = 导出 { $count } 张图像…
+img-export-folder-title = 选择保存图像的文件夹
+img-export-progress = 正在导出第 { $current } 页，共 { $total } 页…
+img-export-replace-title = 要替换“{ $folder }”中的 { $count } 张图像吗？
+img-export-replace-about = 同名文件将被覆盖。
+img-export-replace-btn = 替换图像
+img-export-done = 已导出 { $count } 张图像
+img-export-show-folder = 在文件夹中显示
+img-export-failed = 无法导出图像
+img-export-try-again = 重试
+
+embed-format-original = 原始
+embed-skip-small = 跳过小于 32 × 32 px 的图像
+embed-counting = 正在统计图像…
+embed-summary = { $images } 张图像，位于 { $pages } 页中
+embed-summary-one-page = { $images } 张图像，位于 1 页中
+embed-empty = 这些页面中没有图像
+embed-all-pages-btn = 从所有页面导出
+embed-export-failed = 无法导出嵌入的图像
+
+# 拆分 PDF 对话框。
+split-title = 拆分“{ $name }”
+split-mode = 拆分方式
+split-mode-count = 按页面数量
+split-mode-at = 在指定页拆分
+split-mode-bookmarks = 按书签
+split-pages-per-file = 每个文件的页数
+split-start-at = 在以下页开始新文件
+split-start-at-placeholder = 5, 9, 14
+split-err-count = 请输入 1 到 { $max } 之间的数字
+split-err-pages = 请输入 2 到 { $max } 之间的页码
+split-err-bookmarks = 此文稿没有顶层书签。
+split-unsaved-note = 包含您未保存的更改。
+split-btn = 拆分为 { $count } 个文件…
+split-folder-title = 选择拆分后 PDF 的保存文件夹
+split-replace-title = 要替换“{ $folder }”中的 { $count } 个文件吗？
+split-replace-btn = 替换文件
+split-done = 已拆分为 { $count } 个文件
+split-failed = 无法拆分文稿
+
+# 合并 PDF 对话框与从图像创建 PDF。
+merge-title = 合并 PDF
+merge-this-document = { $name }（此文稿）
+merge-pages-count = { $count } 页
+merge-remove-file = 从列表中移除
+merge-add-files = 添加文件…
+merge-total = { $files } 个文件 · { $pages } 页
+merge-btn = 合并 { $count } 个文件
+merge-err-need-two = 请再添加一个文件以进行合并。
+merge-failed = 无法合并 PDF
+merge-picker-title = 选择要合并的 PDF
+images-to-pdf-picker-title = 选择用于创建新 PDF 的图像
+images-to-pdf-done = 已用 { $count } 张图像创建 PDF
+
+# 修剪页边距（自动裁剪）。
+trim-done = 已裁切 { $count } 页
+trim-done-skipped = 已裁切 { $count } 页 · 另有 { $skipped } 页无需裁切
+trim-nothing = 这些页面无需裁切
+
+# 快照（区域截图捕获）。
+snapshot-prompt = 拖移以截取区域
+snapshot-save = 保存…
+snapshot-copy = 复制
+snapshot-close = 关闭
+snapshot-copied = 已复制 { $w } × { $h } px 图像
+snapshot-saved = 已保存快照
+snapshot-copy-failed = 无法复制图像
+snapshot-save-failed = 无法保存快照
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+
+flatten-title-forms = 要拼合“{ $name }”中的表单字段吗？
+flatten-title-markup = 要拼合“{ $name }”中的标记吗？
+embed-empty-all = 此 PDF 中没有嵌入的图像。

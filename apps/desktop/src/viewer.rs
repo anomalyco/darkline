@@ -156,7 +156,8 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El 
         e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
     }
     let e = crate::edit::markup::overlay(app, i, z, k, e);
-    crate::edit::crop::overlay(app, i, z, k, e)
+    let e = crate::edit::crop::overlay(app, i, z, k, e);
+    crate::snapshot::overlay(app, i, z, k, e)
 }
 
 /// A grid page's number under it, and its ring: the page holding the current search hit in the
@@ -200,7 +201,7 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
-    if crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
+    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
         return;
     }
     let Some(tab) = s.tab() else { return };
@@ -286,7 +287,7 @@ fn offer_primary(s: &App, tx: &mut rune::Tx) {
 /// PDF editors and design tools. A markup drawing tool keeps Space-drag for drawing.
 fn pan_drag(s: &mut App, d: &Drag, button: PointerButton, tx: &mut rune::Tx) -> bool {
     if d.phase == Phase::Down {
-        let space = s.space.is_some() && crate::edit::markup::cursor(s).is_none() && !s.edit.cr.on;
+        let space = s.space.is_some() && crate::edit::markup::cursor(s).is_none() && !s.edit.cr.on && !s.snapshot.on;
         if button != PointerButton::Middle && !space {
             return false;
         }
@@ -791,9 +792,10 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let panel = crate::media::panel(app, k, foot);
     // Under them, actions that failed, each in an error pill that stays until it's closed
     // (DESIGN.md: errors), then a scan's notice.
-    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k))].into_iter().flatten().collect();
+    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k))].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
     over.extend(capsule);
+    over.extend(crate::snapshot::bar(app, k));
     over.extend(panel);
     // A notice about the document under the top bar, as the phones' banner: repaired, else its
     // scripts not running, else its asking to open full screen (one at a time: the next shows
@@ -946,13 +948,15 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     if tab.doc.is_none() {
         return body;
     }
+    let snap_cursor = crate::snapshot::cursor(app, 0.0, 0.0);
+    let crop_cursor = crate::edit::crop::cursor(app);
     let cursor = match () {
         _ if v.bar_press.is_some() || v.bar_hover.is_some() => Cursor::Default,
-        _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() { Cursor::Pointer } else { Cursor::Text },
+        _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) { Cursor::Pointer } else { Cursor::Text },
         _ if app.panning.is_some() => Cursor::Grabbing,
-        _ if v.nav.over_link.is_some() && app.space.is_none() && crate::edit::crop::cursor(app).is_none() => Cursor::Pointer,
-        _ if crate::media::hovering(app) && app.space.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
-        _ => crate::edit::crop::cursor(app).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
+        _ if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) && snap_cursor.is_none() && crop_cursor.is_none() => Cursor::Pointer,
+        _ if crate::media::hovering(app) && app.space.is_none() && snap_cursor.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
+        _ => snap_cursor.or(crop_cursor).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
     };
     body = body.cursor(cursor);
     let l = &v.layout;

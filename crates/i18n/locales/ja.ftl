@@ -2221,3 +2221,258 @@ whats-new = 新機能
 whats-new-in = バージョン{ $version }の新機能
 now-using = 現在バージョン{ $version }を使用しています
 see-whats-new = 新機能を見る
+
+## P0 engine tools: properties inspector, permissions, flatten, image export, split/merge, trim margins, snapshot
+
+# File menu and Start screen: combine several PDF files into one document.
+merge-pdfs = PDFを結合…
+# File menu: make a new PDF from image files.
+create-pdf-from-images = 画像からPDFを作成…
+# Start screen drop zone hint: people can drop PDFs or image files; $keys is the shortcut (⌘O).
+start-drop-hint-media = PDFまたは画像をここにドロップするか、{ $keys }を押してください
+# File -> Export submenu: save pages as PNG, JPEG or WebP images.
+export-page-images = 画像…
+# Command palette and dialog title for export-page-images.
+export-as-images = ページを画像として書き出す
+# Page thumbnail context menu: export selected pages as images.
+page-export-as-images = 画像として書き出す…
+# File -> Export submenu: extract embedded images from the PDF.
+export-embedded-images = 埋め込み画像…
+# Command palette and dialog title for export-embedded-images.
+export-as-embedded-images = 埋め込み画像を書き出す
+# Edit menu: select every odd-numbered page in the Pages panel.
+select-odd-pages = 奇数ページを選択
+# Edit menu: select every even-numbered page in the Pages panel.
+select-even-pages = 偶数ページを選択
+# Edit menu: reverse the order of selected pages or all pages.
+reverse-pages = ページを逆順にする
+# Page thumbnail context menu: reverse the selected pages.
+page-reverse = 逆順にする
+# Edit menu and Pages menu: split the PDF into separate files.
+split-pdf = 分割…
+# Command palette: open the Split dialog.
+split-pdf-long = PDFを分割
+# Edit menu and Document menu: permanently bake form fields and annotations into page content.
+flatten-forms-and-markup = フォームとマークアップをフラット化…
+# Edit menu and page context menu: drag a rectangle to copy or save a PNG of part of a page.
+take-snapshot = スナップショットを撮る
+# Command palette: open Properties on Info with Remove all metadata checked.
+remove-metadata-cmd = すべてのメタデータを削除…
+# Command palette: open Encrypt in Restrictions only mode.
+restrict-permissions-cmd = 権限を制限…
+# Crop bar button and Command palette: crop every page in scope to its drawn content.
+crop-trim-margins = 余白を整える
+# Tooltip for crop-trim-margins.
+crop-trim-margins-help = 各ページを描画内容に合わせて切り抜きます
+# Command palette: open Properties on the Security tab.
+show-security = セキュリティを表示
+# Command palette: open Properties on the Fonts tab.
+show-fonts = フォントを表示
+# Command palette: open Properties on the Attachments tab.
+show-attachments = 添付ファイルを表示
+# Command palette: open Properties on the Page boxes tab.
+show-page-boxes = ページボックスを表示
+
+# Properties inspector tabs.
+props-tab-info = 情報
+props-tab-security = セキュリティ
+props-tab-fonts = フォント
+props-tab-attachments = 添付ファイル
+props-tab-boxes = ページボックス
+# Properties -> Info: checkbox to clear all Info fields and remove the XMP packet.
+props-strip-metadata = すべてのメタデータを削除（XMPを含む）
+# Helper text under props-strip-metadata.
+props-strip-metadata-note = 上の欄をクリアし（残したい内容は入力してください）、アプリケーション、作成プログラム、日付、XMPパケットを削除します。
+# Properties -> Info: primary button label when props-strip-metadata is checked.
+props-remove-metadata-btn = メタデータを削除
+# Properties -> Info facts labels.
+meta-words = 単語数
+meta-characters = 文字数
+meta-counting = 数えています…
+meta-tagged = タグ付き
+meta-language = 言語
+meta-pdfa = PDF/A
+meta-fast-web-view = 高速 Web 表示
+meta-yes = はい
+meta-no = いいえ
+# Hint pill after stripping metadata.
+props-metadata-removed = メタデータを削除しました
+
+# Properties -> Security tab.
+sec-not-protected = 保護されていません
+sec-not-protected-about = 誰でも開いて、印刷やコピー、変更ができます。
+sec-encryption = 暗号化
+sec-password-to-open = 開くときのパスワード
+sec-encrypted-metadata = 暗号化されたメタデータ
+sec-what-people-can-do = できる操作
+sec-honour-note = これらの制限を守るかどうかはアプリによって異なります。
+sec-change-protection = 保護を変更…
+
+# Properties -> Fonts tab.
+fonts-summary = { $total }フォント
+fonts-summary-unembedded = { $total }フォント · 未埋め込み { $unembedded }
+fonts-embedded-subset = 埋め込みサブセット
+fonts-embedded = 埋め込み済み
+fonts-not-embedded = 未埋め込み
+fonts-pages = { $pages }ページ
+fonts-page = { $page }ページ
+fonts-empty-title = フォントがありません
+fonts-empty-about = ページにテキストがないか、画像だけです。
+
+# Properties -> Attachments tab.
+attach-empty-title = 添付ファイルはまだありません
+attach-empty-about = ここに添付したファイルはPDFの中に入れて持ち運べます。
+attach-add = 添付ファイルを追加…
+attach-save = 添付ファイルを保存…
+attach-remove = 添付ファイルを削除
+attach-on-page = { $page }ページ
+attach-added-date = { $date }に追加
+attach-removed-hint = 「{ $name }」を削除しました
+attach-saved-hint = 「{ $name }」を保存しました
+attach-save-failed = 「{ $name }」を保存できませんでした
+attach-add-failed = 「{ $name }」を添付できませんでした
+
+# Properties -> Page boxes tab.
+boxes-page = ページ
+boxes-of = { $total }ページ中
+boxes-prev-page = 前のページ
+boxes-next-page = 次のページ
+boxes-size = サイズ
+boxes-orientation = 向き
+boxes-portrait = 縦
+boxes-landscape = 横
+boxes-square = 正方形
+boxes-rotation = 回転
+boxes-media = メディアボックス
+boxes-crop = 切り抜きボックス
+boxes-trim = トリムボックス
+boxes-bleed = ブリードボックス
+boxes-art = アートボックス
+boxes-at = { $x }, { $y } の位置
+boxes-same-as-crop = 切り抜きボックスと同じ
+boxes-same-as-media = メディアボックスと同じ
+boxes-sizes-heading = この文書のサイズ
+boxes-pages-range = { $range }ページ · { $desc }
+boxes-page-single = { $page }ページ · { $desc }
+
+# Encrypt dialog: modes and granular permissions.
+enc-protection = 保護
+enc-mode-open = 開くときのパスワード
+enc-mode-restrict = 制限のみ
+enc-restrict-about = 誰でも開けます。許可する操作を変更するには権限パスワードが必要です。
+enc-restrict-toggle = できる操作を制限する
+enc-owner-password = 権限パスワード
+enc-owner-verify = 権限パスワードを確認
+enc-allow-heading = 許可する操作
+enc-perm-print = 印刷
+enc-perm-print-hq = 高画質で印刷
+enc-perm-copy = テキストと画像のコピー
+enc-perm-modify = 内容の変更
+enc-perm-annotate = コメントの追加
+enc-perm-fill = フォームの入力
+enc-perm-assemble = ページの挿入、回転、削除
+enc-perm-accessibility = スクリーンリーダーでの読み上げ
+enc-encrypt-metadata = メタデータも暗号化する
+enc-restrict-button = 権限を制限
+enc-err-same-password = 開くときのパスワードとは別のパスワードにしてください。
+enc-err-nothing-restricted = 何も制限されていません。禁止したい操作のチェックを外してください。
+
+# Flatten forms and markup dialog.
+flatten-title = 「{ $name }」のフォームとマークアップをフラット化しますか？
+flatten-about = ページの一部になり、入力や編集はできなくなります。保存するまで取り消せます。
+flatten-forms-check = フォームフィールドをフラット化（{ $count }）
+flatten-markup-check = コメントとマークアップをフラット化（{ $count }）
+flatten-scripts-warn = このフォームはスクリプト（計算やチェック）を実行します。フラット化したフィールドでは実行されなくなります。
+flatten-signed-warn = デジタル署名は無効になります。
+flatten-btn-both = フォームとマークアップをフラット化
+flatten-btn-forms = フォームフィールドをフラット化
+flatten-btn-markup = マークアップをフラット化
+flatten-choose-one = フラット化する項目を選択してください。
+flatten-done-both = { $forms }件のフィールドと{ $markup }件のコメントをフラット化しました
+flatten-done-forms = { $count }件のフォームフィールドをフラット化しました
+flatten-done-markup = { $count }件のコメントをフラット化しました
+
+# Export pages as images & embedded images dialogs.
+img-export-format = 形式
+img-export-resolution = 解像度
+img-export-quality = 画質
+img-export-webp-note = WebP画像はロスレスで保存されます。
+img-export-summary-each = { $count }枚の画像 · { $w } × { $h } px
+img-export-summary-first = { $count }枚の画像 · { $page }ページは { $w } × { $h } px
+img-export-size-warn = { $page }ページは { $w } × { $h } px です。しばらく時間がかかる場合があります。
+img-export-btn-one = 画像を書き出す…
+img-export-btn-many = { $count }枚の画像を書き出す…
+img-export-folder-title = 画像の保存先フォルダを選択
+img-export-progress = ページ { $current }/{ $total }を書き出し中…
+img-export-replace-title = 「{ $folder }」の{ $count }枚の画像を置き換えますか？
+img-export-replace-about = 同じ名前の既存ファイルは上書きされます。
+img-export-replace-btn = 画像を置き換える
+img-export-done = { $count }枚の画像を書き出しました
+img-export-show-folder = フォルダに表示
+img-export-failed = 画像を書き出せませんでした
+img-export-try-again = 再試行
+
+embed-format-original = 元の形式
+embed-skip-small = 32 × 32 px 未満の画像をスキップ
+embed-counting = 画像を数えています…
+embed-summary = { $pages }ページの{ $images }枚の画像
+embed-summary-one-page = 1ページの{ $images }枚の画像
+embed-empty = これらのページに画像はありません
+embed-all-pages-btn = すべてのページから書き出す
+embed-export-failed = 埋め込み画像を書き出せませんでした
+
+# Split PDF dialog.
+split-title = 「{ $name }」を分割
+split-mode = 分割方法
+split-mode-count = ページ数で分割
+split-mode-at = 指定ページ
+split-mode-bookmarks = ブックマークで分割
+split-pages-per-file = 1ファイルあたりのページ数
+split-start-at = 新しいファイルの開始ページ
+split-start-at-placeholder = 5, 9, 14
+split-err-count = 1から{ $max }までの数値を入力してください
+split-err-pages = 2から{ $max }までのページ番号を入力してください
+split-err-bookmarks = この文書には最上位のブックマークがありません。
+split-unsaved-note = 保存していない変更も含まれます。
+split-btn = { $count }個のファイルに分割…
+split-folder-title = 分割したPDFの保存先フォルダを選択
+split-replace-title = 「{ $folder }」の{ $count }個のファイルを置き換えますか？
+split-replace-btn = ファイルを置き換える
+split-done = { $count }個のファイルに分割しました
+split-failed = 文書を分割できませんでした
+
+# Merge PDFs dialog & Create PDF from images.
+merge-title = PDFを結合
+merge-this-document = { $name }（この文書）
+merge-pages-count = { $count }ページ
+merge-remove-file = リストから削除
+merge-add-files = ファイルを追加…
+merge-total = { $files }ファイル · { $pages }ページ
+merge-btn = { $count }個のファイルを結合
+merge-err-need-two = 結合するファイルをもう1つ追加してください。
+merge-failed = PDFを結合できませんでした
+merge-picker-title = 結合するPDFを選択
+images-to-pdf-picker-title = 新しいPDFにする画像を選択
+images-to-pdf-done = { $count }枚の画像からPDFを作成しました
+
+# Trim margins (auto-crop).
+trim-done = { $count }ページの余白を整えました
+trim-done-skipped = { $count }ページの余白を整えました · { $skipped }ページは整える余白がありませんでした
+trim-nothing = これらのページには整える余白がありません
+
+# Snapshot (region screenshot capture).
+snapshot-prompt = ドラッグして範囲をキャプチャ
+snapshot-save = 保存…
+snapshot-copy = コピー
+snapshot-close = 閉じる
+snapshot-copied = { $w } × { $h } px の画像をコピーしました
+snapshot-saved = スナップショットを保存しました
+snapshot-copy-failed = 画像をコピーできませんでした
+snapshot-save-failed = スナップショットを保存できませんでした
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+
+flatten-title-forms = 「{ $name }」のフォームフィールドをフラット化しますか？
+flatten-title-markup = 「{ $name }」のマークアップをフラット化しますか？
+embed-empty-all = このPDFには埋め込み画像がありません。

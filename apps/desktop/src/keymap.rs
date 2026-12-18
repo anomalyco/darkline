@@ -144,6 +144,7 @@ pub enum Layer {
     Outline,
     PagesSelected,
     TextSelection,
+    Snapshot,
     Crop,
     Sign,
     Markup,
@@ -165,10 +166,10 @@ pub enum Layer {
 /// The stack's order, top first. Pages selected and a text selection sit under the tools, so ⌫
 /// with a redaction tool takes back its mark rather than deleting the pages selected in the
 /// sidebar (the thumbnails with the keyboard on them come first).
-const ORDER: [Layer; 32] = {
+const ORDER: [Layer; 33] = {
     use Layer::*;
     [
-        Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Customize, Scene3D, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Picked, Thumbnails, Outline, Crop, Sign, Markup, SplitChooser, Scan,
+        Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Customize, Scene3D, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Picked, Thumbnails, Outline, Snapshot, Crop, Sign, Markup, SplitChooser, Scan,
         PagesSelected, TextSelection, ReadingNote, Reading, Presentation, Media, Grid, Document, Global,
     ]
 };
@@ -193,7 +194,7 @@ impl Layer {
             ImageViewer => Scope::ImageViewer,
             Scene3D => Scope::Scene3D,
             OutlinePreview | Picked | Thumbnails | Outline | PagesSelected | TextSelection => Scope::Selection,
-            Crop | Sign | Markup | SplitChooser | Scan => Scope::Tool,
+            Snapshot | Crop | Sign | Markup | SplitChooser | Scan => Scope::Tool,
             ReadingNote | Reading => Scope::Reading,
             Media => Scope::Media,
             Presentation => Scope::Presentation,
@@ -269,6 +270,7 @@ impl Layer {
                     || s.about.open
                     || s.whats_new.open
                     || s.export.open.is_some()
+                    || s.image_export.open.is_some()
                     || crate::media::asking(s)
                     || crate::edit::dialog_open(s)
                     || crate::js::dialog_open(s)
@@ -289,6 +291,7 @@ impl Layer {
             Outline => tx.focus_within("outline"),
             PagesSelected => tab.is_some_and(|t| !t.edit.selected.is_empty()) && (crate::edit::pages::open(s) || crate::arrange::grid(s)),
             TextSelection => tab.is_some_and(|t| t.view.selection.is_some()),
+            Snapshot => s.snapshot.on,
             Crop => s.edit.cr.on,
             Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s),
             Markup => crate::edit::markup::armed(s),
@@ -348,6 +351,7 @@ impl Layer {
                     t.edit.selected.clear();
                 }
             }
+            Snapshot => crate::snapshot::close(s),
             Crop => crate::edit::crop::close(s),
             Sign => {
                 crate::edit::sign::reset(s);
@@ -862,7 +866,7 @@ impl Layer {
         // One sidebar list has focus at a time.
         pair(Thumbnails, Outline)
             // Crop and a markup tool, the split chooser and the scan row each leave the others.
-            || [Crop, Markup, Sign, SplitChooser, Scan].contains(&self) && [Crop, Markup, Sign, SplitChooser, Scan].contains(&other) && self != other
+            || [Snapshot, Crop, Markup, Sign, SplitChooser, Scan].contains(&self) && [Snapshot, Crop, Markup, Sign, SplitChooser, Scan].contains(&other) && self != other
     }
 
     /// Two layers' regions overlap: keys without modifiers can reach both.

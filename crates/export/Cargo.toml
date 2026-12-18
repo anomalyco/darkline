@@ -29,11 +29,15 @@ xlsx = ["dep:rust_xlsxwriter"]
 # Replacing matches' text in place (`replace`), through reader-ops' edits: the agents', the
 # desktop's and the phones' replace.
 edit = ["dep:reader-ops"]
+# Page images (PNG, JPEG, WebP), image extraction and image bundles, portable and UI-free.
+images = ["dep:png", "dep:jpeg-encoder", "dep:image-webp", "dep:zip", "dep:reader-ops"]
 
 [dependencies]
 reader-core = { path = "../core", default-features = false }
 reader-ops = { path = "../ops", default-features = false, optional = true }
 png = { version = "0.18", optional = true }
+jpeg-encoder = { version = "0.6", optional = true }
+image-webp = { version = "0.2", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 schemars = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }

@@ -47,6 +47,7 @@ pub mod page_images;
 pub mod picture;
 pub(crate) mod scripts;
 pub mod sign;
+pub mod split_merge;
 pub mod stamps;
 pub mod text;
 pub mod transition;

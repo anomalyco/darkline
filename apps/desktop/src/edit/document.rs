@@ -7,13 +7,15 @@
 use reader_i18n::{Msg, msg, t};
 use crate::app::App;
 use reader_ops::edit::{self, EditDoc, EncryptOptions, Metadata, Op, SaveMode, SaveOptions};
-use rune::{El, FileDialogOptions, TextEdit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, TextInput};
+use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::time::Instant;
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, ListRow, SegmentedControl, TextInput};
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
@@ -22,6 +24,40 @@ pub enum Which {
     Encrypt,
     Properties,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PropsTab {
+    #[default]
+    Info,
+    Security,
+    Fonts,
+    Attachments,
+    PageBoxes,
+}
+
+impl PropsTab {
+    fn from_index(i: usize) -> PropsTab {
+        match i {
+            0 => PropsTab::Info,
+            1 => PropsTab::Security,
+            2 => PropsTab::Fonts,
+            3 => PropsTab::Attachments,
+            _ => PropsTab::PageBoxes,
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+struct Hint {
+    text: String,
+    at: Instant,
+}
+
+/// How long a neutral document hint (metadata removed, attachment saved) stays.
+const HINT_SHOWN: Duration = Duration::from_secs(5);
 
 /// A reduced copy written beside the file, waiting for Save Copy.
 pub struct Compressed {
@@ -37,6 +73,8 @@ impl Drop for Compressed {
         crate::files::remove(&self.temp);
     }
 }
+
+type StatsRx = Option<Receiver<(u64, Option<(usize, usize)>)>>;
 
 #[derive(Default)]
 pub struct State {
@@ -61,8 +99,46 @@ pub struct State {
     /// Properties: title, author, subject, keywords as typed, and as they were.
     pub fields: [TextEdit; 4],
     before: [String; 4],
+    /// Info fields remembered while Remove all metadata is checked, to restore when unchecked.
+    fields_backup: [String; 4],
+    strip_metadata: bool,
     meta: Option<Metadata>,
     pub error: Option<String>,
+    /// Properties: active tab and its cached inspector data, read once as the dialog opens (and
+    /// refreshed after attachment edits). The inspector shares the preview document's parsed PDF.
+    pub props_tab: PropsTab,
+    inspector: Option<reader_ops::inspect::Inspector>,
+    summary: Option<reader_ops::inspect::Summary>,
+    security: Option<reader_ops::inspect::Security>,
+    sec_open_password: bool,
+    fonts: Vec<reader_ops::inspect::FontInfo>,
+    attachments: Vec<reader_ops::inspect::Attachment>,
+    page_facts: Vec<(reader_core::Size, reader_ops::inspect::PageFacts)>,
+    stats_job: u64,
+    stats_cancel: Option<reader_core::CancelToken>,
+    stats_rx: StatsRx,
+    word_stats: Option<(usize, usize)>,
+    boxes_page: usize,
+    boxes_edit: TextEdit,
+    boxes_unit: usize,
+    attach_removed: Option<String>,
+    attach_error: Option<String>,
+    hint: Option<Hint>,
+    /// Encrypt: mode (0 password to open, 1 restrictions only), the toggle that reveals granular
+    /// permissions in password mode, the owner password, and the permission flags.
+    pub enc_mode: usize,
+    pub enc_restrict: bool,
+    pub owner_pw: TextEdit,
+    pub owner_pw2: TextEdit,
+    enc_print: bool,
+    enc_print_hq: bool,
+    enc_copy: bool,
+    enc_modify: bool,
+    enc_annotate: bool,
+    enc_fill_forms: bool,
+    enc_assemble: bool,
+    enc_accessibility: bool,
+    enc_metadata: bool,
     /// Password asked for a tab: typed, shown as typed (the field's eye), and the tabs whose last
     /// try failed.
     pub ask: TextEdit,
@@ -152,17 +228,25 @@ pub fn pick(s: &mut App, id: &str, tx: &mut Tx) {
     }
 }
 
-pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
+fn begin(s: &mut App, which: Which) -> bool {
     if s.tab().is_none_or(|t| t.doc.is_none()) || super::editor(s).is_none() {
-        return;
+        return false;
     }
     close(s);
     s.popup = None;
     let st = &mut s.edit.dc;
     st.open = Some(which);
     st.error = None;
+    true
+}
+
+pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
+    if !begin(s, which) {
+        return;
+    }
     match which {
         Which::Reduce => {
+            let st = &mut s.edit.dc;
             if st.target == 0 {
                 st.target = PRESETS[1];
             }
@@ -171,20 +255,54 @@ pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
             start_compress(s);
         }
         Which::Encrypt => {
-            st.pw = TextEdit::new("");
-            st.pw2 = TextEdit::new("");
+            reset_encrypt(s, false);
             tx.focus_when_shown("doc-pw", false);
         }
-        Which::Properties => {
-            let Some(ed) = super::editor(s) else { return };
-            let m = edit::get_metadata(&ed.doc, false);
-            let v = [m.title.clone(), m.author.clone(), m.subject.clone(), m.keywords.clone()].map(Option::unwrap_or_default);
-            s.edit.dc.fields = v.clone().map(TextEdit::new);
-            s.edit.dc.before = v;
-            s.edit.dc.meta = Some(m);
-            tx.focus_when_shown("doc-title", false);
-        }
+        Which::Properties => setup_properties(s, PropsTab::Info, false, tx),
     }
+}
+
+/// Open Properties on `tab`. With `strip_checked`, Remove all metadata starts checked and the
+/// four Info fields empty, their values kept to restore if it is unchecked.
+pub fn open_properties_tab(s: &mut App, tab: PropsTab, strip_checked: bool, tx: &mut Tx) {
+    if !begin(s, Which::Properties) {
+        return;
+    }
+    setup_properties(s, tab, strip_checked, tx);
+}
+
+/// Open Encrypt in Restrictions only mode: an owner password and granular permissions, with no
+/// password to open.
+pub fn open_encrypt_restrict(s: &mut App, tx: &mut Tx) {
+    if !begin(s, Which::Encrypt) {
+        return;
+    }
+    reset_encrypt(s, true);
+    tx.focus_when_shown("doc-owner-pw", false);
+}
+
+fn set_enc_defaults(st: &mut State, restrict_mode: bool) {
+    st.enc_print = true;
+    st.enc_print_hq = true;
+    st.enc_copy = false;
+    st.enc_modify = false;
+    st.enc_annotate = true;
+    st.enc_fill_forms = true;
+    st.enc_assemble = false;
+    st.enc_accessibility = true;
+    st.enc_metadata = !restrict_mode;
+}
+
+fn reset_encrypt(s: &mut App, restrict_mode: bool) {
+    let st = &mut s.edit.dc;
+    st.enc_mode = if restrict_mode { 1 } else { 0 };
+    st.enc_restrict = false;
+    st.pw = TextEdit::new("");
+    st.pw2 = TextEdit::new("");
+    st.owner_pw = TextEdit::new("");
+    st.owner_pw2 = TextEdit::new("");
+    st.error = None;
+    set_enc_defaults(st, restrict_mode);
 }
 
 fn close(s: &mut App) {
@@ -194,9 +312,26 @@ fn close(s: &mut App) {
     if let Some(c) = st.cancel.take() {
         c.cancel();
     }
+    st.stats_job += 1;
+    if let Some(c) = st.stats_cancel.take() {
+        c.cancel();
+    }
+    st.rx = None;
+    st.stats_rx = None;
     st.result = None;
     st.pw = TextEdit::new("");
     st.pw2 = TextEdit::new("");
+    st.owner_pw = TextEdit::new("");
+    st.owner_pw2 = TextEdit::new("");
+    st.inspector = None;
+    st.summary = None;
+    st.security = None;
+    st.fonts.clear();
+    st.attachments.clear();
+    st.page_facts.clear();
+    st.word_stats = None;
+    st.attach_removed = None;
+    st.attach_error = None;
 }
 
 // ---- Reduce File Size ----
@@ -305,17 +440,38 @@ fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, job: u64, canc
     }
 }
 
-/// Results from the compress worker. True when the dialog changed.
+/// Results from the compress and text-stats workers, and expired hints. True when the dialog
+/// changed.
 pub fn poll(s: &mut App) -> bool {
     let st = &mut s.edit.dc;
-    let Some(rx) = &st.rx else { return false };
     let mut changed = false;
-    while let Ok((job, r)) = rx.try_recv() {
-        // A stale copy is dropped, and so removed, here.
-        if job == st.job && st.open == Some(Which::Reduce) {
-            st.result = Some(r);
-            changed = true;
+    if let Some(rx) = &st.rx {
+        while let Ok((job, r)) = rx.try_recv() {
+            // A stale copy is dropped, and so removed, here.
+            if job == st.job && st.open == Some(Which::Reduce) {
+                st.result = Some(r);
+                changed = true;
+            }
         }
+    }
+    let mut stats_done = false;
+    if let Some(rx) = &st.stats_rx {
+        while let Ok((job, r)) = rx.try_recv() {
+            if job == st.stats_job && st.open == Some(Which::Properties) {
+                st.word_stats = r;
+                stats_done = true;
+                changed = true;
+            }
+        }
+    }
+    if stats_done {
+        st.stats_rx = None;
+    }
+    if let Some(hint) = &st.hint
+        && Instant::now() >= hint.at + HINT_SHOWN
+    {
+        st.hint = None;
+        changed = true;
     }
     changed
 }
@@ -445,38 +601,49 @@ fn target_row(st: &State, k: &Kit) -> El {
 
 // ---- Passwords: encrypt, change, remove ----
 
-/// The document saved with password `pw` (none: removed) where it is. In the browser a file
+/// The document saved with `opts` (none: password removed) where it is. In the browser a file
 /// opened has nowhere to be written back (files.rs): it asks where first, as Save does.
-fn write_protected(s: &mut App, pw: Option<String>, tx: &mut Tx) {
+fn write_protected(s: &mut App, opts: Option<EncryptOptions>, tx: &mut Tx) {
     let Some(tab) = s.tab() else { return };
     if crate::files::has_place(&tab.path) {
         let path = tab.path.clone();
-        return write_protected_to(s, pw, path);
+        return write_protected_to(s, opts, path);
     }
     let (id, name) = (tab.id, tab.path.file_name().map(|n| crate::files::pdf_file_name(&n.to_string_lossy())));
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, ..Default::default() }.filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
         if s.tab().is_some_and(|t| t.id == id) {
-            write_protected_to(s, pw, crate::files::path_of(&target));
+            write_protected_to(s, opts, crate::files::path_of(&target));
         }
     });
 }
 
-fn write_protected_to(s: &mut App, pw: Option<String>, path: PathBuf) {
+fn write_protected_to(s: &mut App, opts: Option<EncryptOptions>, path: PathBuf) {
     let i = s.active;
     let in_place = s.tab().is_some_and(|t| t.path == path);
     super::forms::commit(s);
     let Some(ed) = super::editor(s) else { return };
-    let o = SaveOptions { mode: SaveMode::Rewrite, encrypt: pw.as_deref().map(encryption), ..Default::default() };
+    let o = SaveOptions { mode: SaveMode::Rewrite, encrypt: opts, ..Default::default() };
     let t0 = rune::time::now();
+    // A file restricted with no password to open opens with none; remember the owner password
+    // (when given) for editing it, while opening the document itself as anyone can.
+    let open_pw = o.encrypt.as_ref().map(|e| e.user_password.clone()).filter(|p| !p.is_empty());
+    let remembered = o.encrypt.as_ref().map(|e| if e.user_password.is_empty() { e.owner_password.clone() } else { e.user_password.clone() });
     // Through `files`, as every save: in the browser the file is held in the page.
-    let r = crate::files::save_doc(&ed.doc, &path, in_place, &o).map_err(|e| e.to_string()).and_then(|_| crate::files::open_document(&path, pw.as_deref()).map_err(t::result_doesnt_open));
+    let r = crate::files::save_doc(&ed.doc, &path, in_place, &o)
+        .map_err(|e| e.to_string())
+        .and_then(|_| crate::files::open_document(&path, open_pw.as_deref()).map_err(t::result_doesnt_open));
     match r {
         Ok(_) => {
             if s.trace {
-                eprintln!("trace: {:>7.1} ms saved {} ({}) in {:.1} ms", crate::app::process_ms(), path.display(), if pw.is_some() { "encrypted" } else { "password removed" }, t0.elapsed().as_secs_f32() * 1000.0);
+                let what = match &o.encrypt {
+                    Some(e) if e.user_password.is_empty() => "restricted",
+                    Some(_) => "encrypted",
+                    None => "password removed",
+                };
+                eprintln!("trace: {:>7.1} ms saved {} ({what}) in {:.1} ms", crate::app::process_ms(), path.display(), t0.elapsed().as_secs_f32() * 1000.0);
             }
-            set_password(&path, pw);
+            set_password(&path, remembered);
             close(s);
             crate::recovery::saved(s, i);
             super::reopen(s, i, path);
@@ -485,14 +652,96 @@ fn write_protected_to(s: &mut App, pw: Option<String>, path: PathBuf) {
     }
 }
 
+fn all_perms(st: &State) -> bool {
+    st.enc_print && st.enc_print_hq && st.enc_copy && st.enc_modify && st.enc_annotate && st.enc_fill_forms && st.enc_assemble && st.enc_accessibility
+}
+
+fn encrypt_options(st: &State) -> Result<EncryptOptions, String> {
+    if st.enc_mode == 1 {
+        let owner = st.owner_pw.text.clone();
+        let owner2 = st.owner_pw2.text.clone();
+        if owner.is_empty() {
+            return Err(t::password_needed().into());
+        }
+        if owner != owner2 {
+            return Err(t::passwords_differ().into());
+        }
+        if all_perms(st) {
+            return Err(t::enc_err_nothing_restricted().into());
+        }
+        return Ok(EncryptOptions {
+            user_password: String::new(),
+            owner_password: owner,
+            print: st.enc_print,
+            print_high_quality: st.enc_print_hq,
+            modify: st.enc_modify,
+            copy: st.enc_copy,
+            annotate: st.enc_annotate,
+            fill_forms: st.enc_fill_forms,
+            accessibility: st.enc_accessibility,
+            assemble: st.enc_assemble,
+            encrypt_metadata: false,
+        });
+    }
+    let pw = st.pw.text.clone();
+    let pw2 = st.pw2.text.clone();
+    if pw.is_empty() {
+        return Err(t::password_needed().into());
+    }
+    if pw != pw2 {
+        return Err(t::passwords_differ().into());
+    }
+    if st.enc_restrict {
+        let owner = st.owner_pw.text.clone();
+        let owner2 = st.owner_pw2.text.clone();
+        if owner.is_empty() {
+            return Err(t::password_needed().into());
+        }
+        if owner != owner2 {
+            return Err(t::passwords_differ().into());
+        }
+        if owner == pw {
+            return Err(t::enc_err_same_password().into());
+        }
+        if all_perms(st) {
+            return Err(t::enc_err_nothing_restricted().into());
+        }
+        return Ok(EncryptOptions {
+            user_password: pw,
+            owner_password: owner,
+            print: st.enc_print,
+            print_high_quality: st.enc_print_hq,
+            modify: st.enc_modify,
+            copy: st.enc_copy,
+            annotate: st.enc_annotate,
+            fill_forms: st.enc_fill_forms,
+            accessibility: st.enc_accessibility,
+            assemble: st.enc_assemble,
+            encrypt_metadata: st.enc_metadata,
+        });
+    }
+    Ok(EncryptOptions {
+        user_password: pw.clone(),
+        owner_password: pw,
+        print: true,
+        print_high_quality: true,
+        modify: true,
+        copy: true,
+        annotate: true,
+        fill_forms: true,
+        accessibility: true,
+        assemble: true,
+        encrypt_metadata: st.enc_metadata,
+    })
+}
+
 fn encrypt(s: &mut App, tx: &mut Tx) {
-    let (a, b) = (s.edit.dc.pw.text.clone(), s.edit.dc.pw2.text.clone());
-    if a.is_empty() {
-        s.edit.dc.error = Some(t::password_needed().into());
-    } else if a != b {
-        s.edit.dc.error = Some(t::passwords_differ().into());
-    } else {
-        write_protected(s, Some(a), tx);
+    match encrypt_options(&s.edit.dc) {
+        Ok(opts) => {
+            s.edit.dc.error = None;
+            write_protected(s, Some(opts), tx);
+        }
+        Err(e) => s.edit.dc.error = Some(e),
     }
 }
 
@@ -500,23 +749,178 @@ fn secure(edit: &TextEdit, key: &str, label: &str, pick: fn(&mut App) -> &mut Te
     TextInput::new(edit).secure().label(label).width(None).on_edit(pick).on_change(|s: &mut App, _tx: &mut Tx| s.edit.dc.error = None).on_submit(encrypt).build(k).key(key.to_string())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Perm {
+    Print,
+    PrintHq,
+    Copy,
+    Modify,
+    Annotate,
+    Fill,
+    Assemble,
+    Accessibility,
+}
+
+fn perm_on(st: &State, p: Perm) -> bool {
+    match p {
+        Perm::Print => st.enc_print,
+        Perm::PrintHq => st.enc_print_hq,
+        Perm::Copy => st.enc_copy,
+        Perm::Modify => st.enc_modify,
+        Perm::Annotate => st.enc_annotate,
+        Perm::Fill => st.enc_fill_forms,
+        Perm::Assemble => st.enc_assemble,
+        Perm::Accessibility => st.enc_accessibility,
+    }
+}
+
+fn set_perm(st: &mut State, p: Perm, on: bool) {
+    match p {
+        Perm::Print => st.enc_print = on,
+        Perm::PrintHq => st.enc_print_hq = on,
+        Perm::Copy => st.enc_copy = on,
+        Perm::Modify => st.enc_modify = on,
+        Perm::Annotate => st.enc_annotate = on,
+        Perm::Fill => st.enc_fill_forms = on,
+        Perm::Assemble => st.enc_assemble = on,
+        Perm::Accessibility => st.enc_accessibility = on,
+    }
+}
+
+fn perm_box(st: &State, k: &Kit, key: &'static str, label: &str, p: Perm) -> El {
+    Checkbox::new(perm_on(st, p))
+        .label(label)
+        .on_toggle(move |s: &mut App| {
+            let next = !perm_on(&s.edit.dc, p);
+            set_perm(&mut s.edit.dc, p, next);
+            if p == Perm::Print && !next {
+                set_perm(&mut s.edit.dc, Perm::PrintHq, false);
+            }
+            if p == Perm::PrintHq && next {
+                set_perm(&mut s.edit.dc, Perm::Print, true);
+            }
+            s.edit.dc.error = None;
+        })
+        .build(k)
+        .key(key)
+}
+
 fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let st = &s.edit.dc;
-    let mut body = col()
+    let restrict_mode = st.enc_mode == 1;
+    let labels = [t::enc_mode_open(), t::enc_mode_restrict()];
+    let mode = SegmentedControl::new(&labels, Some(if restrict_mode { 1 } else { 0 }))
+        .fit()
+        .label(t::enc_protection())
+        .on_pick(|s: &mut App, i, _tx: &mut Tx| {
+            if s.edit.dc.enc_mode != i {
+                s.edit.dc.enc_mode = i;
+                s.edit.dc.enc_restrict = false;
+                s.edit.dc.error = None;
+                set_enc_defaults(&mut s.edit.dc, i == 1);
+            }
+        })
+        .build(k)
+        .key("enc-mode");
+    let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
+    let about = if encrypted(s) {
+        t::password_dialog_about(&name)
+    } else if restrict_mode {
+        t::enc_restrict_about().to_string()
+    } else {
+        t::encrypt_about().to_string()
+    };
+    let description = el()
         .w_full()
-        .px(16.0)
-        .gap(12.0)
-        .child(Field::new().label(t::password()).control(secure(&st.pw, "doc-pw", t::password(), |s| &mut s.edit.dc.pw, k)).build(k))
-        .child(Field::new().label(t::password_verify()).control(secure(&st.pw2, "doc-pw2", t::password_verify(), |s| &mut s.edit.dc.pw2, k)).build(k));
+        .h(36.0)
+        .child(text(about).font(k.ty.ui.lh(k.text_size(20.0))).color(k.c.text_muted).wrap().w_full());
+    let mut inner = col().w_full().gap(12.0).child(description).child(mode);
+    if restrict_mode {
+        inner = inner
+            .child(Field::new().label(t::enc_owner_password()).control(secure(&st.owner_pw, "doc-owner-pw", t::enc_owner_password(), |s| &mut s.edit.dc.owner_pw, k)).build(k))
+            .child(Field::new().label(t::enc_owner_verify()).control(secure(&st.owner_pw2, "doc-owner-pw2", t::enc_owner_verify(), |s| &mut s.edit.dc.owner_pw2, k)).build(k));
+    } else {
+        inner = inner
+            .child(Field::new().label(t::password()).control(secure(&st.pw, "doc-pw", t::password(), |s| &mut s.edit.dc.pw, k)).build(k))
+            .child(Field::new().label(t::password_verify()).control(secure(&st.pw2, "doc-pw2", t::password_verify(), |s| &mut s.edit.dc.pw2, k)).build(k))
+            .child(
+                Checkbox::new(st.enc_restrict)
+                    .label(t::enc_restrict_toggle())
+                    .on_toggle(|s: &mut App| {
+                        s.edit.dc.enc_restrict = !s.edit.dc.enc_restrict;
+                        s.edit.dc.error = None;
+                    })
+                    .build(k)
+                    .key("enc-restrict-toggle"),
+            );
+        if st.enc_restrict {
+            inner = inner
+                .child(Field::new().label(t::enc_owner_password()).control(secure(&st.owner_pw, "doc-owner-pw", t::enc_owner_password(), |s| &mut s.edit.dc.owner_pw, k)).build(k))
+                .child(Field::new().label(t::enc_owner_verify()).control(secure(&st.owner_pw2, "doc-owner-pw2", t::enc_owner_verify(), |s| &mut s.edit.dc.owner_pw2, k)).build(k));
+        }
+    }
+    if restrict_mode || st.enc_restrict {
+        let left = col()
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(perm_box(st, k, "enc-perm-print", t::enc_perm_print(), Perm::Print))
+            .child(el().pl(20.0).child(perm_box(st, k, "enc-perm-print-hq", t::enc_perm_print_hq(), Perm::PrintHq)))
+            .child(perm_box(st, k, "enc-perm-copy", t::enc_perm_copy(), Perm::Copy))
+            .child(perm_box(st, k, "enc-perm-modify", t::enc_perm_modify(), Perm::Modify));
+        let right = col()
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(perm_box(st, k, "enc-perm-annotate", t::enc_perm_annotate(), Perm::Annotate))
+            .child(perm_box(st, k, "enc-perm-fill", t::enc_perm_fill(), Perm::Fill))
+            .child(perm_box(st, k, "enc-perm-assemble", t::enc_perm_assemble(), Perm::Assemble))
+            .child(perm_box(st, k, "enc-perm-accessibility", t::enc_perm_accessibility(), Perm::Accessibility));
+        inner = inner
+            .child(text(t::enc_allow_heading()).font(k.ty.small_medium).color(k.c.text_base).pt(2.0))
+            .child(row().w_full().gap(12.0).items_start().child(left).child(right));
+    }
+    if !restrict_mode {
+        inner = inner.child(
+            Checkbox::new(st.enc_metadata)
+                .label(t::enc_encrypt_metadata())
+                .on_toggle(|s: &mut App| {
+                    s.edit.dc.enc_metadata = !s.edit.dc.enc_metadata;
+                    s.edit.dc.error = None;
+                })
+                .build(k)
+                .key("enc-encrypt-metadata"),
+        );
+    }
+    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
+    let fixed_h = (win_h - 320.0).clamp(240.0, 380.0);
+    let scroll = col()
+        .key("enc-scroll")
+        .w_full()
+        .h(fixed_h)
+        .scroll(ScrollSpec::default())
+        .scroll_edge_fade(16.0)
+        .child(inner);
+    let mut body = col().w_full().px(16.0).gap(10.0).child(scroll);
     if let Some(e) = &st.error {
         body = body.child(crate::chrome::inline_error("doc-error", e.clone(), k).w_full());
     }
     let mut actions = actions(k);
     // An encrypted file's dialog is Password: a new one, or none.
-    if encrypted(s) {
+    if encrypted(s) && !restrict_mode {
         actions = actions.child(Button::new(t::password_remove()).variant(ButtonVariant::Outline).on_press(|s: &mut App, tx: &mut Tx| write_protected(s, None, tx)).build(k).key("decrypt-ok")).child(el().grow(1.0));
     }
-    let label = if encrypted(s) { t::password_change() } else { t::encrypt_button() };
+    let label: String = if restrict_mode {
+        t::enc_restrict_button().to_string()
+    } else if encrypted(s) {
+        t::password_change().to_string()
+    } else {
+        t::encrypt_button().to_string()
+    };
     let actions = actions
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
         .child(Button::new(label).variant(ButtonVariant::Submit).on_press(encrypt).build(k).key("encrypt-ok"));
@@ -527,15 +931,185 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
 
 const FIELDS: [(Msg, &str); 4] = [(msg::META_TITLE, "title"), (msg::META_AUTHOR, "author"), (msg::META_SUBJECT, "subject"), (msg::META_KEYWORDS, "keywords")];
 
-fn apply_properties(s: &mut App) {
-    let st = &s.edit.dc;
-    let mut changes: Vec<(String, Option<String>)> = Vec::new();
-    for (i, (_, key)) in FIELDS.iter().enumerate() {
-        let v = st.fields[i].text.trim().to_string();
-        if v != st.before[i] {
-            changes.push((key.to_string(), (!v.is_empty()).then_some(v)));
-        }
+fn ellipsize_middle(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
     }
+    if max_chars < 2 {
+        return String::new();
+    }
+    let keep = max_chars - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep / 2;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count.saturating_sub(tail)).collect();
+    format!("{start}…{end}")
+}
+
+fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, tx: &mut Tx) {
+    let Some(ed) = super::editor(s) else { return };
+    let m = edit::get_metadata(&ed.doc, false);
+    let v = [m.title.clone(), m.author.clone(), m.subject.clone(), m.keywords.clone()].map(Option::unwrap_or_default);
+    let page = s.tab().map(|t| t.view.current_page(s.viewport)).unwrap_or(0);
+    {
+        let st = &mut s.edit.dc;
+        st.props_tab = tab;
+        st.strip_metadata = strip_checked;
+        st.before = v.clone();
+        if strip_checked {
+            st.fields_backup = v;
+            st.fields = std::array::from_fn(|_| TextEdit::new(""));
+        } else {
+            st.fields_backup = std::array::from_fn(|_| String::new());
+            st.fields = v.map(TextEdit::new);
+        }
+        st.meta = Some(m);
+        st.boxes_page = page;
+        st.boxes_edit = TextEdit::new((page + 1).to_string());
+        st.attach_removed = None;
+        st.attach_error = None;
+    }
+    refresh_properties(s);
+    start_text_stats(s);
+    tx.focus_when_shown(if tab == PropsTab::Info { "doc-title" } else { "props-tabs" }, false);
+}
+
+fn load_inspector(s: &App) -> Option<reader_ops::inspect::Inspector> {
+    let tab = s.tab()?;
+    // The preview document shares the engine's parsed PDF: edits (metadata, attachments) are in
+    // the overlay, so the inspector sees them at once.
+    if let Some(pdf) = tab.doc.as_ref().and_then(|d| d.engine_pdf()) {
+        return Some(reader_ops::inspect::Inspector::from_engine(pdf));
+    }
+    let bytes = crate::files::bytes(&tab.path).ok()?;
+    let pw = password(&tab.path);
+    reader_ops::inspect::Inspector::open(Arc::new(bytes), pw.as_deref()).ok()
+}
+
+fn refresh_properties(s: &mut App) {
+    let insp = load_inspector(s);
+    let sizes = s.tab().and_then(|t| t.doc.as_ref().map(|d| d.page_sizes())).unwrap_or_default();
+    let need_pw = s.tab().is_some_and(|tab| {
+        tab.doc.as_ref().is_some_and(|d| d.is_encrypted())
+            && crate::files::bytes(&tab.path)
+                .ok()
+                .is_some_and(|b| reader_ops::inspect::Inspector::open(Arc::new(b), None).is_err())
+    });
+    let data = insp.as_ref().map(|insp| {
+        let summary = insp.summary();
+        let security = insp.security();
+        let pages: Vec<usize> = (0..insp.page_count()).collect();
+        let mut fonts = insp.fonts(&pages);
+        fonts.sort_by(|a, b| a.embedded.cmp(&b.embedded).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        let attachments = insp.attachments();
+        let mut page_facts = Vec::new();
+        for i in 0..insp.page_count() {
+            if let Ok(f) = insp.page_facts(i) {
+                let size = sizes.get(i).copied().unwrap_or_else(|| {
+                    let m = f.media_box;
+                    reader_core::Size::new((m[2] - m[0]).abs().max(1.0), (m[3] - m[1]).abs().max(1.0))
+                });
+                page_facts.push((size, f));
+            }
+        }
+        (summary, security, fonts, attachments, page_facts)
+    });
+    let st = &mut s.edit.dc;
+    st.inspector = insp;
+    st.sec_open_password = need_pw;
+    if let Some((summary, security, fonts, attachments, page_facts)) = data {
+        st.summary = Some(summary);
+        st.security = security;
+        st.fonts = fonts;
+        st.attachments = attachments;
+        st.page_facts = page_facts;
+    } else {
+        st.summary = None;
+        st.security = None;
+        st.fonts.clear();
+        st.attachments.clear();
+        st.page_facts.clear();
+    }
+}
+
+fn refresh_attachments(s: &mut App) {
+    let insp = load_inspector(s);
+    let attachments = insp.as_ref().map(|i| i.attachments()).unwrap_or_default();
+    let st = &mut s.edit.dc;
+    st.inspector = insp;
+    st.attachments = attachments;
+}
+
+fn start_text_stats(s: &mut App) {
+    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return };
+    let st = &mut s.edit.dc;
+    st.word_stats = None;
+    st.stats_job += 1;
+    let job = st.stats_job;
+    let cancel = reader_core::CancelToken::new();
+    if let Some(old) = st.stats_cancel.replace(cancel.clone()) {
+        old.cancel();
+    }
+    let (tx, rx) = channel();
+    st.stats_rx = Some(rx);
+    crate::background::spawn("document-text-stats", move || {
+        reader_core::memtag::set(reader_core::memtag::Tag::Text);
+        let r = reader_ops::inspect::document_text_stats(&doc, &cancel).ok().flatten();
+        let _ = tx.send((job, r));
+        crate::boot::wake();
+    })
+    .expect("spawn document text stats");
+}
+
+fn fields_dirty(st: &State) -> bool {
+    st.strip_metadata || FIELDS.iter().enumerate().any(|(i, _)| st.fields[i].text.trim() != st.before[i].trim())
+}
+
+fn toggle_strip(s: &mut App) {
+    let st = &mut s.edit.dc;
+    if st.strip_metadata {
+        st.strip_metadata = false;
+        let backup = std::mem::take(&mut st.fields_backup);
+        st.fields = backup.map(TextEdit::new);
+    } else {
+        st.strip_metadata = true;
+        st.fields_backup = std::array::from_fn(|i| st.fields[i].text.clone());
+        st.fields = std::array::from_fn(|_| TextEdit::new(""));
+    }
+}
+
+fn apply_properties(s: &mut App) {
+    if s.edit.dc.strip_metadata {
+        let changes: Vec<(String, Option<String>)> = {
+            let st = &s.edit.dc;
+            let mut changes: Vec<(String, Option<String>)> = Vec::new();
+            for (i, (_, key)) in FIELDS.iter().enumerate() {
+                let v = st.fields[i].text.trim().to_string();
+                if !v.is_empty() {
+                    changes.push((key.to_string(), Some(v)));
+                }
+            }
+            changes
+        };
+        let applied = super::apply(s, Op::SetMetadata { changes, clear: true, strip_xmp: true }).is_some();
+        if applied {
+            close(s);
+            s.edit.dc.hint = Some(Hint { text: t::props_metadata_removed().to_string(), at: Instant::now() });
+        }
+        return;
+    }
+    let mut changes: Vec<(String, Option<String>)> = {
+        let st = &s.edit.dc;
+        let mut changes: Vec<(String, Option<String>)> = Vec::new();
+        for (i, (_, key)) in FIELDS.iter().enumerate() {
+            let v = st.fields[i].text.trim().to_string();
+            if v != st.before[i] {
+                changes.push((key.to_string(), (!v.is_empty()).then_some(v)));
+            }
+        }
+        changes
+    };
     if !changes.is_empty() {
         changes.push(("modification_date".into(), Some("now".into())));
         super::apply(s, Op::SetMetadata { changes, clear: false, strip_xmp: false });
@@ -566,9 +1140,37 @@ fn date_text(iso: &str) -> String {
     t::date_time(date, format_args!("{}{zone}", reader_i18n::time(h, min)))
 }
 
-fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+fn count_text(n: u64) -> String {
+    reader_i18n::decimal(n as f64, 0)
+}
+
+fn yesno(on: bool) -> String {
+    if on { t::meta_yes().to_string() } else { t::meta_no().to_string() }
+}
+
+fn fact_row(k: &Kit, label: &str, value: &str, faint: bool) -> El {
+    row()
+        .w_full()
+        .gap(8.0)
+        .child(text(label.to_string()).font(k.ty.small).color(k.c.text_muted).w(96.0))
+        .child(
+            text(value.to_string())
+                .font(k.ty.small.features(crate::chrome::TNUM))
+                .color(if faint { k.c.text_faint } else { k.c.text_base })
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
+fn open_encrypt_from_props(s: &mut App, tx: &mut Tx) {
+    open(s, Which::Encrypt, tx);
+}
+
+fn info_tab(s: &App, k: &Kit) -> El {
     let st = &s.edit.dc;
-    let mut body = col().w_full().px(16.0).gap(12.0);
+    let c = &k.c;
+    let mut body = col().w_full().gap(10.0);
     for (i, (label, key)) in FIELDS.iter().enumerate() {
         let pick: fn(&mut App) -> &mut TextEdit = match i {
             0 => |s| &mut s.edit.dc.fields[0],
@@ -576,42 +1178,757 @@ fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
             2 => |s| &mut s.edit.dc.fields[2],
             _ => |s| &mut s.edit.dc.fields[3],
         };
-        let input = TextInput::new(&st.fields[i]).label(label.text()).width(None).on_edit(pick).on_submit(|s: &mut App, _tx: &mut Tx| apply_properties(s)).build(k).key(format!("doc-{key}"));
-        body = body.child(Field::new().label(label.text()).control(input).build(k));
+        let input = TextInput::new(&st.fields[i])
+            .label(label.text())
+            .width(None)
+            .on_edit(pick)
+            .on_submit(|s: &mut App, _tx: &mut Tx| apply_properties(s))
+            .build(k)
+            .key(format!("doc-{key}"));
+        body = body.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(text(label.text()).font(k.ty.small).color(c.text_muted).w(96.0))
+                .child(input.grow(1.0).min_w(0.0)),
+        );
     }
+    let strip = Checkbox::new(st.strip_metadata)
+        .label(t::props_strip_metadata())
+        .on_toggle(toggle_strip)
+        .build(k)
+        .key("props-strip");
+    body = body.child(
+        col()
+            .w_full()
+            .gap(2.0)
+            .child(strip)
+            .child(text(t::props_strip_metadata_note()).font(k.ty.small).color(c.text_muted).wrap().w_full().pl(24.0)),
+    );
     // What the file says about itself, not edited here.
     let m = st.meta.clone().unwrap_or_default();
     let tab = s.tab();
-    let mut facts: Vec<(&str, String)> = Vec::new();
+    let mut facts: Vec<(&'static str, String, bool)> = Vec::new();
     if let Some(v) = m.creator.filter(|v| !v.is_empty()) {
-        facts.push((t::meta_application(), v));
+        facts.push((t::meta_application(), v, false));
     }
     if let Some(v) = m.producer.filter(|v| !v.is_empty()) {
-        facts.push((t::meta_producer(), v));
+        facts.push((t::meta_producer(), v, false));
     }
     if let Some(v) = m.creation_date {
-        facts.push((t::meta_created(), date_text(&v)));
+        facts.push((t::meta_created(), date_text(&v), false));
     }
     if let Some(v) = m.modification_date {
-        facts.push((t::meta_modified(), date_text(&v)));
+        facts.push((t::meta_modified(), date_text(&v), false));
     }
     if let Some(doc) = tab.and_then(|t| t.doc.as_ref()) {
-        facts.push((t::pages(), doc.page_count().to_string()));
-        facts.push((t::meta_pdf_version(), doc.info().pdf_version));
+        facts.push((t::pages(), count_text(doc.page_count() as u64), false));
+        facts.push((t::meta_pdf_version(), doc.info().pdf_version, false));
     }
-    if let Some(m) = tab.and_then(|t| std::fs::metadata(&t.path).ok()) {
-        facts.push((t::meta_size(), size_text(m.len())));
+    let summary = st.summary.as_ref();
+    let size = summary
+        .map(|s| s.file_size)
+        .or_else(|| tab.and_then(|t| std::fs::metadata(&t.path).ok()).map(|m| m.len()));
+    if let Some(sz) = size {
+        facts.push((t::meta_size(), size_text(sz), false));
     }
-    facts.push((t::password(), if encrypted(s) { t::meta_password_yes().into() } else { t::meta_password_none().into() }));
+    match st.word_stats {
+        Some((words, chars)) => {
+            facts.push((t::meta_words(), count_text(words as u64), false));
+            facts.push((t::meta_characters(), count_text(chars as u64), false));
+        }
+        None => {
+            facts.push((t::meta_words(), t::meta_counting().to_string(), true));
+            facts.push((t::meta_characters(), t::meta_counting().to_string(), true));
+        }
+    }
+    if let Some(summary) = summary {
+        facts.push((t::meta_tagged(), yesno(summary.tagged), false));
+        if let Some(lang) = summary.lang.as_deref().filter(|l| !l.is_empty()) {
+            facts.push((t::meta_language(), lang.to_string(), false));
+        }
+        if let Some(pdfa) = summary.pdfa.as_deref().filter(|p| !p.is_empty()) {
+            facts.push((t::meta_pdfa(), pdfa.to_string(), false));
+        }
+        facts.push((t::meta_fast_web_view(), yesno(summary.linearized), false));
+    } else {
+        facts.push((t::meta_tagged(), t::meta_no().to_string(), false));
+        facts.push((t::meta_fast_web_view(), t::meta_no().to_string(), false));
+    }
     let mut grid = col().w_full().gap(4.0).pt(4.0).key("doc-facts");
-    for (label, value) in facts {
-        grid = grid.child(row().w_full().gap(12.0).child(text(label).font(k.ty.small).color(k.c.text_muted).w(96.0)).child(text(value).font(k.ty.small).color(k.c.text_base).wrap().grow(1.0).min_w(0.0)));
+    for (label, value, faint) in facts {
+        grid = grid.child(fact_row(k, label, &value, faint));
     }
-    body = body.child(grid);
-    let actions = actions(k)
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
-        .child(Button::new(t::apply()).variant(ButtonVariant::Submit).on_press(apply_properties).build(k).key("properties-ok"));
-    d.child(body).child(actions)
+    body.child(grid)
+}
+
+fn props_body_h(s: &App) -> f32 {
+    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
+    (win_h - 300.0).clamp(240.0, 380.0)
+}
+
+fn security_tab(s: &App, k: &Kit) -> El {
+    let st = &s.edit.dc;
+    let c = &k.c;
+    match &st.security {
+        None => col()
+            .w_full()
+            .h_full()
+            .gap(12.0)
+            .items_center()
+            .justify_center()
+            .child(
+                el()
+                    .size(44.0, 44.0)
+                    .radius(12.0)
+                    .fill(c.layer_02)
+                    .center()
+                    .child(rune::icon(&crate::tools::LOCK_OPEN, 22.0).color(c.icon_base)),
+            )
+            .child(text(t::sec_not_protected()).font(k.ty.ui_medium).color(c.text_base).align(rune::Align::Center))
+            .child(text(t::sec_not_protected_about()).font(k.ty.small).color(c.text_muted).wrap().align(rune::Align::Center).max_w(360.0))
+            .child(el().pt(12.0).child(
+                Button::new(t::encrypt())
+                    .variant(ButtonVariant::Outline)
+                    .on_press(open_encrypt_from_props)
+                    .build(k)
+                    .key("props-encrypt"),
+            )),
+        Some(sec) => {
+            let mut facts = col().w_full().gap(4.0).key("sec-facts");
+            for (label, value) in [
+                (t::sec_encryption(), sec.method.clone()),
+                (t::sec_password_to_open(), yesno(st.sec_open_password)),
+                (t::sec_encrypted_metadata(), yesno(sec.encrypt_metadata)),
+            ] {
+                facts = facts.child(fact_row(k, label, &value, false));
+            }
+            let mut list = col().w_full().gap(6.0).key("sec-perms");
+            for (allowed, label) in [
+                (sec.permissions.print, t::enc_perm_print()),
+                (sec.permissions.print_high_quality, t::enc_perm_print_hq()),
+                (sec.permissions.copy, t::enc_perm_copy()),
+                (sec.permissions.modify, t::enc_perm_modify()),
+                (sec.permissions.annotate, t::enc_perm_annotate()),
+                (sec.permissions.fill_forms, t::enc_perm_fill()),
+                (sec.permissions.assemble, t::enc_perm_assemble()),
+                (sec.permissions.accessibility, t::enc_perm_accessibility()),
+            ] {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            rune::icon(if allowed { &ic::CHECK_SMALL } else { &ic::MINUS }, 14.0)
+                                .color(if allowed { c.text_base } else { c.text_faint }),
+                        )
+                        .child(text(label).font(k.ty.small).color(if allowed { c.text_base } else { c.text_muted }).grow(1.0)),
+                );
+            }
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(facts)
+                .child(text(t::sec_what_people_can_do()).font(k.ty.small_medium).color(c.text_base).pt(4.0))
+                .child(list)
+                .child(text(t::sec_honour_note()).font(k.ty.small).color(c.text_muted).wrap().w_full())
+                .child(
+                    row()
+                        .w_full()
+                        .pt(2.0)
+                        .child(
+                            Button::new(t::sec_change_protection())
+                                .variant(ButtonVariant::Outline)
+                                .on_press(open_encrypt_from_props)
+                                .build(k)
+                                .key("props-change-protection"),
+                        ),
+                )
+        }
+    }
+}
+
+fn page_ranges(pages: &[usize]) -> String {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let start = sorted[i];
+        let mut end = start;
+        while i + 1 < sorted.len() && sorted[i + 1] == end + 1 {
+            i += 1;
+            end = sorted[i];
+        }
+        if start == end {
+            parts.push(start.to_string());
+        } else {
+            parts.push(format!("{start}–{end}"));
+        }
+        i += 1;
+    }
+    parts.join(", ")
+}
+
+fn fonts_tab(s: &App, k: &Kit) -> El {
+    let st = &s.edit.dc;
+    let total = st.fonts.len();
+    let unembedded = st.fonts.iter().filter(|f| !f.embedded).count();
+    let summary = if unembedded > 0 {
+        t::fonts_summary_unembedded(total as u64, unembedded as u64)
+    } else {
+        t::fonts_summary(total as u64)
+    };
+    let mut body = col()
+        .w_full()
+        .gap(8.0)
+        .child(text(summary).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).w_full());
+    if st.fonts.is_empty() {
+        // DESIGN.md read-only empty state exception: the Fonts tab is an inspector report, not a
+        // document being edited, so its empty state is title plus one line rather than a drop zone.
+        body = body.child(
+            col()
+                .w_full()
+                .pt(16.0)
+                .gap(4.0)
+                .items_center()
+                .child(text(t::fonts_empty_title()).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text(t::fonts_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center).w_full()),
+        );
+        return body;
+    }
+    let small = k.ty.small;
+    let muted = k.c.text_muted;
+    let warning = if k.dark { k.c.warning.fg } else { rune::Color::srgb(0x92400e) };
+    let mut list = col().w_full().gap(2.0);
+    for (i, f) in st.fonts.iter().enumerate() {
+        let name = f.name.clone();
+        let kind = f.kind.clone();
+        let encoding = f.encoding.clone();
+        let (status, status_color) = if !f.embedded {
+            (t::fonts_not_embedded().to_string(), warning)
+        } else if f.subset {
+            (t::fonts_embedded_subset().to_string(), muted)
+        } else {
+            (t::fonts_embedded().to_string(), muted)
+        };
+        let pages = page_ranges(&f.pages);
+        let pages_label = if f.pages.len() == 1 {
+            t::fonts_page(f.pages[0] as u64)
+        } else if f.pages.is_empty() {
+            String::new()
+        } else {
+            t::fonts_pages(pages)
+        };
+        let row_name = name.clone();
+        let mut item = ListRow::new(name)
+            .key(format!("font-row-{i}"))
+            .control_size(ControlSize::Small)
+            .title_with(move |font, ink| {
+                let mut desc = row()
+                    .w_full()
+                    .gap(4.0)
+                    .center_y()
+                    .child(text(kind).font(small).color(muted).shrink())
+                    .child(text(" · ").font(small).color(muted).shrink())
+                    .child(text(status).font(small).color(status_color).shrink());
+                if let Some(encoding) = encoding.filter(|e| !e.is_empty()) {
+                    desc = desc
+                        .child(text(" · ").font(small).color(muted).shrink())
+                        .child(text(encoding).font(small).color(muted).truncate().min_w(0.0));
+                }
+                col()
+                    .w_full()
+                    .gap(1.0)
+                    .min_w(0.0)
+                    .child(text(row_name).font(font).color(ink).truncate_middle().w_full())
+                    .child(desc)
+            });
+        if !pages_label.is_empty() {
+            item = item.trailing_accessory(text(pages_label).font(small.features(crate::chrome::TNUM)).color(muted));
+        }
+        list = list.child(item.build(k));
+    }
+    body.child(list)
+}
+
+fn attachment_meta(att: &reader_ops::inspect::Attachment) -> String {
+    if let Some(page) = att.page {
+        return t::attach_on_page(page as u64);
+    }
+    let mut parts = Vec::new();
+    if let Some(mime) = att.mime.as_deref().filter(|m| !m.is_empty()) {
+        parts.push(mime.to_string());
+    }
+    if let Some(size) = att.size {
+        parts.push(size_text(size));
+    }
+    if let Some(date) = att.modified.as_deref().or(att.created.as_deref()) {
+        parts.push(t::attach_added_date(date_text(date)));
+    }
+    parts.join(" · ")
+}
+
+fn add_attachment(_s: &mut App, tx: &mut Tx) {
+    let options = FileDialogOptions { title: t::attach_add().into(), ..Default::default() };
+    crate::files::ask_open(tx, options, |s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| {
+        let mut any = false;
+        for path in paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            match crate::files::read(&path) {
+                Ok(bytes) => {
+                    let spec = edit::attachments::AttachmentSpec { name: name.clone(), bytes: Arc::new(bytes), ..Default::default() };
+                    if super::apply(s, Op::AddAttachment { spec }).is_some() {
+                        any = true;
+                        s.edit.dc.attach_error = None;
+                        s.edit.dc.attach_removed = None;
+                    } else {
+                        s.edit.dc.attach_error = Some(t::attach_add_failed(&name));
+                    }
+                }
+                Err(_) => s.edit.dc.attach_error = Some(t::attach_add_failed(&name)),
+            }
+        }
+        if any {
+            refresh_attachments(s);
+        }
+    });
+}
+
+fn remove_attachment(s: &mut App, name: String) {
+    if super::apply(s, Op::RemoveAttachment { name: name.clone() }).is_some() {
+        s.edit.dc.attach_error = None;
+        s.edit.dc.attach_removed = Some(name);
+        refresh_attachments(s);
+    }
+}
+
+fn undo_attachment(s: &mut App) {
+    super::undo(s);
+    refresh_attachments(s);
+    s.edit.dc.attach_removed = None;
+    s.edit.dc.attach_error = None;
+}
+
+fn save_attachment(s: &mut App, idx: usize, name: String, tx: &mut Tx) {
+    let bytes = match s.edit.dc.inspector.as_ref().map(|i| i.attachment_bytes(idx)) {
+        Some(Ok(bytes)) => bytes,
+        _ => {
+            s.edit.dc.attach_error = Some(t::attach_save_failed(&name));
+            return;
+        }
+    };
+    let options = FileDialogOptions { title: t::attach_save().into(), file_name: Some(name.clone()), ..Default::default() };
+    let hint_name = name.clone();
+    let err_name = name;
+    crate::files::ask_save(tx, options, move |_s: &mut App, target, _tx| {
+        let hint_name = hint_name.clone();
+        let err_name = err_name.clone();
+        crate::files::write_target(&target, bytes, move |s: &mut App, result| match result {
+            Ok(()) => {
+                s.edit.dc.attach_error = None;
+                s.edit.dc.hint = Some(Hint { text: t::attach_saved_hint(&hint_name), at: Instant::now() });
+            }
+            Err(_) => s.edit.dc.attach_error = Some(t::attach_save_failed(&err_name)),
+        });
+    });
+}
+
+fn attachments_tab(s: &App, k: &Kit) -> El {
+    let st = &s.edit.dc;
+    if st.attachments.is_empty() {
+        return col()
+            .w_full()
+            .h_full()
+            .gap(12.0)
+            .items_center()
+            .justify_center()
+            .child(
+                el()
+                    .size(44.0, 44.0)
+                    .radius(12.0)
+                    .fill(k.c.layer_02)
+                    .center()
+                    .child(rune::icon(&crate::tools::PAPERCLIP, 22.0).color(k.c.icon_base)),
+            )
+            .child(text(t::attach_empty_title()).font(k.ty.ui_medium).color(k.c.text_base).align(rune::Align::Center))
+            .child(text(t::attach_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center).max_w(360.0))
+            .child(el().pt(12.0).child(
+                Button::new(t::attach_add())
+                    .variant(ButtonVariant::Outline)
+                    .on_press(add_attachment)
+                    .build(k)
+                    .key("attach-add-empty"),
+            ));
+    }
+    let mut list = col().w_full().gap(2.0);
+    for (i, att) in st.attachments.iter().enumerate() {
+        let idx = att.index;
+        let filename = att.filename.clone();
+        let meta = attachment_meta(att);
+        let save_name = filename.clone();
+        let save = IconButton::new(&ic::DOWNLOAD)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .help(t::attach_save())
+            .label(t::attach_save())
+            .on_press(move |s: &mut App, tx: &mut Tx| save_attachment(s, idx, save_name.clone(), tx))
+            .build(k)
+            .key(format!("attach-save-{i}"));
+        let remove_name = filename.clone();
+        let remove = IconButton::new(&ic::TRASH)
+            .variant(IconButtonVariant::GhostDanger)
+            .control_size(ControlSize::Small)
+            .help(t::attach_remove())
+            .label(t::attach_remove())
+            .on_press(move |s: &mut App| remove_attachment(s, remove_name.clone()))
+            .build(k)
+            .key(format!("attach-remove-{i}"));
+        let title = filename.clone();
+        list = list.child(
+            ListRow::new(filename)
+                .key(format!("attach-row-{i}"))
+                .control_size(ControlSize::Small)
+                .leading(rune::icon(&ic::FILE_DOCUMENT, 16.0).color(k.c.icon_muted))
+                .title_with(move |font, ink| text(title).font(font).color(ink).truncate_middle().w_full())
+                .description(meta)
+                .trailing(save)
+                .trailing(remove)
+                .build(k),
+        );
+    }
+    list
+}
+
+const UNITS: [&str; 3] = ["mm", "in", "pt"];
+
+fn unit_digits(unit: usize) -> usize {
+    match unit {
+        0 => 0,
+        1 => 2,
+        _ => 1,
+    }
+}
+
+fn unit_value(pt: f64, unit: usize) -> String {
+    let v = match unit {
+        0 => pt * 25.4 / 72.0,
+        1 => pt / 72.0,
+        _ => pt,
+    };
+    reader_i18n::decimal(v, unit_digits(unit))
+}
+
+fn orientation(w: f64, h: f64) -> &'static str {
+    if (w - h).abs() < 0.5 {
+        t::boxes_square()
+    } else if w > h {
+        t::boxes_landscape()
+    } else {
+        t::boxes_portrait()
+    }
+}
+
+fn paper_name(w: f64, h: f64) -> Option<&'static str> {
+    let (a, b) = if w <= h { (w, h) } else { (h, w) };
+    let near = |x: f64, y: f64| (x - y).abs() <= 2.0;
+    if near(a, 595.28) && near(b, 841.89) {
+        Some("A4")
+    } else if near(a, 841.89) && near(b, 1190.55) {
+        Some("A3")
+    } else if near(a, 419.53) && near(b, 595.28) {
+        Some("A5")
+    } else {
+        None
+    }
+}
+
+fn format_box(b: [f32; 4], unit: usize, _k: &Kit) -> String {
+    let (w, h) = ((b[2] - b[0]) as f64, (b[3] - b[1]) as f64);
+    let (x, y) = (b[0] as f64, b[1] as f64);
+    format!(
+        "{} × {} {} · {}",
+        unit_value(w, unit),
+        unit_value(h, unit),
+        UNITS[unit],
+        t::boxes_at(unit_value(x, unit), unit_value(y, unit))
+    )
+}
+
+fn set_boxes_page(s: &mut App, page: usize) {
+    let total = s.tab().and_then(|t| t.doc.as_ref()).map_or(s.edit.dc.page_facts.len(), |d| d.page_count());
+    let page = page.min(total.saturating_sub(1));
+    let st = &mut s.edit.dc;
+    st.boxes_page = page;
+    st.boxes_edit = TextEdit::new((page + 1).to_string());
+}
+
+fn step_boxes_page(s: &mut App, delta: isize) {
+    let cur = s.edit.dc.boxes_page;
+    let next = if delta < 0 { cur.saturating_sub(delta.unsigned_abs()) } else { cur.saturating_add(delta as usize) };
+    set_boxes_page(s, next);
+}
+
+fn size_groups(facts: &[(reader_core::Size, reader_ops::inspect::PageFacts)]) -> Vec<(usize, usize, reader_core::Size, &'static str)> {
+    let mut out: Vec<(usize, usize, reader_core::Size, &'static str)> = Vec::new();
+    for (i, (sz, _)) in facts.iter().enumerate() {
+        let orient = orientation(sz.w as f64, sz.h as f64);
+        if let Some(last) = out.last_mut()
+            && last.3 == orient
+            && (last.2.w - sz.w).abs() < 0.5
+            && (last.2.h - sz.h).abs() < 0.5
+        {
+            last.1 = i;
+            continue;
+        }
+        out.push((i, i, *sz, orient));
+    }
+    out
+}
+
+fn boxes_tab(s: &App, k: &Kit) -> El {
+    let st = &s.edit.dc;
+    let c = &k.c;
+    let total = s.tab().and_then(|t| t.doc.as_ref()).map_or(st.page_facts.len(), |d| d.page_count());
+    let page = st.boxes_page.min(total.saturating_sub(1));
+    let page_field = TextInput::new(&st.boxes_edit)
+        .label(t::boxes_page())
+        .text_style(k.ty.ui.features(crate::chrome::TNUM))
+        .width(Some(56.0))
+        .height(28.0)
+        .on_edit(|s: &mut App| &mut s.edit.dc.boxes_edit)
+        .on_change(|s: &mut App, _tx: &mut Tx| {
+            let total = s.tab().and_then(|t| t.doc.as_ref()).map_or(s.edit.dc.page_facts.len(), |d| d.page_count());
+            if let Ok(n) = s.edit.dc.boxes_edit.text.trim().parse::<usize>()
+                && n >= 1
+                && n <= total
+            {
+                s.edit.dc.boxes_page = n - 1;
+            }
+        })
+        .build(k)
+        .key("boxes-page");
+    let prev = IconButton::new(&ic::CHEVRON_LEFT)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .help(t::boxes_prev_page())
+        .label(t::boxes_prev_page())
+        .on_press(|s: &mut App| step_boxes_page(s, -1))
+        .build(k)
+        .key("boxes-prev")
+        .preserve_focus_on_press(true);
+    let next = IconButton::new(&ic::CHEVRON_RIGHT)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .help(t::boxes_next_page())
+        .label(t::boxes_next_page())
+        .on_press(|s: &mut App| step_boxes_page(s, 1))
+        .build(k)
+        .key("boxes-next")
+        .preserve_focus_on_press(true);
+    let unit_labels = ["mm", "in", "pt"];
+    let units = SegmentedControl::new(&unit_labels, Some(st.boxes_unit.min(2)))
+        .fit()
+        .on_pick(|s: &mut App, i, _tx: &mut Tx| s.edit.dc.boxes_unit = i.min(2))
+        .build(k)
+        .key("boxes-units");
+    let header = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(text(t::boxes_page()).font(k.ty.small).color(c.text_muted))
+        .child(page_field)
+        .child(text(t::boxes_of(total as u64)).font(k.ty.small.features(crate::chrome::TNUM)).color(c.text_muted))
+        .child(prev)
+        .child(next)
+        .child(el().grow(1.0))
+        .child(units);
+    let mut body = col().w_full().gap(10.0).child(header);
+    if let Some((size, f)) = st.page_facts.get(page) {
+        let unit = st.boxes_unit.min(2);
+        let (w, h) = (size.w as f64, size.h as f64);
+        let orient = orientation(w, h);
+        let size_line = match paper_name(w, h) {
+            Some(p) => format!("{} × {} {} ({p})", unit_value(w, unit), unit_value(h, unit), UNITS[unit]),
+            None => format!("{} × {} {}", unit_value(w, unit), unit_value(h, unit), UNITS[unit]),
+        };
+        let mut facts = col().w_full().gap(4.0).key("boxes-facts");
+        facts = facts
+            .child(fact_row(k, t::boxes_size(), &size_line, false))
+            .child(fact_row(k, t::boxes_orientation(), orient, false))
+            .child(fact_row(k, t::boxes_rotation(), &format!("{}°", f.rotation), false));
+        body = body.child(facts);
+        let mut table = col().w_full().gap(4.0).key("boxes-table");
+        for (label, b) in [
+            (t::boxes_media(), Some(f.media_box)),
+            (t::boxes_crop(), Some(f.crop_box)),
+            (t::boxes_trim(), f.trim_box),
+            (t::boxes_bleed(), f.bleed_box),
+            (t::boxes_art(), f.art_box),
+        ] {
+            let (value, faint) = match b {
+                Some(b) => (format_box(b, unit, k), false),
+                None => (t::boxes_same_as_crop().to_string(), true),
+            };
+            table = table.child(fact_row(k, label, &value, faint));
+        }
+        body = body.child(table);
+    }
+    body = body.child(text(t::boxes_sizes_heading()).font(k.ty.small_medium).color(c.text_base).pt(12.0));
+    let mut sizes = col().w_full().gap(2.0).key("boxes-sizes");
+    for (start, end, sz, orient) in size_groups(&st.page_facts) {
+        let desc = match paper_name(sz.w as f64, sz.h as f64) {
+            Some(p) => format!("{p} {orient}"),
+            None => orient.to_string(),
+        };
+        let label = if start == end {
+            t::boxes_page_single(start as u64 + 1, desc)
+        } else {
+            t::boxes_pages_range(format!("{}–{}", start + 1, end + 1), desc)
+        };
+        let start_page = start;
+        sizes = sizes.child(
+            ListRow::new(label.clone())
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App| set_boxes_page(s, start_page))
+                .build(k)
+                .key(format!("boxes-size-{start}")),
+        );
+    }
+    body.child(sizes)
+}
+
+fn properties_actions(s: &App, k: &Kit) -> El {
+    let st = &s.edit.dc;
+    let close_btn = || Button::new(t::close()).variant(ButtonVariant::Submit).on_press(close).build(k).key("properties-close");
+    match st.props_tab {
+        PropsTab::Info => {
+            if fields_dirty(st) {
+                let label = if st.strip_metadata { t::props_remove_metadata_btn() } else { t::apply() };
+                actions(k)
+                    .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
+                    .child(Button::new(label).variant(ButtonVariant::Submit).on_press(apply_properties).build(k).key("properties-ok"))
+            } else {
+                actions(k).child(close_btn())
+            }
+        }
+        PropsTab::Attachments => {
+            let mut left = row().gap(6.0).center_y();
+            if let Some(name) = &st.attach_removed {
+                left = left.child(text(t::attach_removed_hint(name)).font(k.ty.small).color(k.c.text_muted)).child(
+                    Button::new(t::undo())
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(undo_attachment)
+                        .build(k)
+                        .key("attach-undo"),
+                );
+            }
+            if !st.attachments.is_empty() {
+                left = left.child(
+                    Button::new(t::attach_add())
+                        .variant(ButtonVariant::Outline)
+                        .on_press(add_attachment)
+                        .build(k)
+                        .key("attach-add-footer"),
+                );
+            }
+            actions(k).child(left).child(el().grow(1.0)).child(close_btn())
+        }
+        _ => actions(k).child(close_btn()),
+    }
+}
+
+fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+    let st = &s.edit.dc;
+    let labels = [
+        t::props_tab_info(),
+        t::props_tab_security(),
+        t::props_tab_fonts(),
+        t::props_tab_attachments(),
+        t::props_tab_boxes(),
+    ];
+    let tabs = SegmentedControl::new(&labels, Some(st.props_tab.index()))
+        .width(None)
+        .label(t::properties_title())
+        .on_pick(|s: &mut App, i, _tx: &mut Tx| {
+            let tab = PropsTab::from_index(i);
+            s.edit.dc.props_tab = tab;
+        })
+        .build(k)
+        .key("props-tabs");
+    let content_h = props_body_h(s);
+    let inner = match st.props_tab {
+        PropsTab::Info => info_tab(s, k),
+        PropsTab::Security => security_tab(s, k),
+        PropsTab::Fonts => fonts_tab(s, k),
+        PropsTab::Attachments => attachments_tab(s, k),
+        PropsTab::PageBoxes => boxes_tab(s, k),
+    };
+    let body = col()
+        .w_full()
+        .px(16.0)
+        .gap(10.0)
+        .child(row().w_full().child(tabs))
+        .child(
+            col()
+                .key(format!("props-body-{}", st.props_tab.index()))
+                .w_full()
+                .h(content_h)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .scroll_edge_fade(16.0)
+                .child(inner),
+        );
+    d.child(body).child(properties_actions(s, k))
+}
+
+fn dismiss_attach_error(s: &mut App) {
+    s.edit.dc.attach_error = None;
+}
+
+/// The document's last neutral hint (metadata removed, attachment saved), leaving with its time
+/// left along its foot.
+pub fn pill(s: &App, k: &Kit) -> Option<El> {
+    let hint = s.edit.dc.hint.as_ref()?;
+    let (msg, at) = (&hint.text, hint.at);
+    if Instant::now() >= at + HINT_SHOWN {
+        return None;
+    }
+    let c = &k.c;
+    let timer = crate::chrome::Countdown::new(HINT_SHOWN, at);
+    let widest = rune::text::measure(msg, &[], k.ty.small_medium, None).0.ceil() + 24.0;
+    let avail = if s.canvas[0] > 0.0 { (s.canvas[0] - 32.0).max(0.0) } else { f32::INFINITY };
+    let w = widest.min(avail.max(48.0));
+    let p = row()
+        .key("document-hint-pill")
+        .role("status")
+        .min_h(28.0)
+        .w(w)
+        .px(12.0)
+        .radius(14.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.bg_base)
+        .child(text(msg.as_str()).font(k.ty.small_medium).color(c.text_base).wrap().shrink().min_w(0.0))
+        .child(timer.line("document-hint-time", w, 14.0, k));
+    Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)))
+}
+
+/// An attachment save (or add) that failed, in an error pill that stays until it's closed.
+pub fn error_pill(s: &App, k: &Kit) -> Option<El> {
+    let title = s.edit.dc.attach_error.clone()?;
+    Some(crate::chrome::error_pill(
+        crate::chrome::Failed { key: "document-attach-error", title, about: None, fix: None, details: None, close: dismiss_attach_error },
+        k,
+    ))
 }
 
 // ---- Asking for a password ----
@@ -765,13 +2082,19 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     password_dialog(s, k, layer);
     let Some(which) = s.edit.dc.open else { return };
     let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
-    let d = |title: String, desc: &str| Dialog::new("document", title).close_button(false).description(desc.to_string()).width(440.0).fit().open(true).on_close(close);
+    let base = |title: String| Dialog::new("document", title).close_button(false).width(440.0).fit().open(true).on_close(close);
+    let d = |title: String, desc: &str| base(title).description(desc.to_string());
     let d = match which {
         // Wider for the four choices and Target size's sizes beside its field.
         Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name)).width(480.0)),
-        Which::Encrypt if encrypted(s) => encrypt_dialog(s, k, d(t::password().into(), &t::password_dialog_about(&name))),
-        Which::Encrypt => encrypt_dialog(s, k, d(t::encrypt_title(&name), t::encrypt_about())),
-        Which::Properties => properties_dialog(s, k, d(t::properties_title().into(), &name)),
+        Which::Encrypt => {
+            let title = if encrypted(s) { t::password().to_string() } else { t::encrypt_title(&name) };
+            encrypt_dialog(s, k, base(title).width(520.0))
+        }
+        Which::Properties => {
+            let desc = ellipsize_middle(&name, 64);
+            properties_dialog(s, k, d(t::properties_title().into(), &desc).width(560.0))
+        }
     };
     d.build(k, layer);
 }

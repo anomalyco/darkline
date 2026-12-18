@@ -6,10 +6,14 @@ use reader_ops::Bytes;
 use reader_ops::edit::compress::{Failed, Level, Reduced, Targeted};
 use reader_ops::edit::{EditDoc, SaveOptions, SaveReport};
 use rune::{El, FileDialogOptions, Tx};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 /// Where a save goes.
 pub type Target = PathBuf;
+
+/// Folders are real directories on disk (the web build exports a ZIP instead).
+pub const SUPPORTS_FOLDERS: bool = true;
 
 /// The file at `path`, whole.
 pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -94,6 +98,22 @@ pub fn write(target: &Target, bytes: &[u8]) -> std::result::Result<(), String> {
         })
 }
 
+/// `bytes` written to `target`, reporting the result on the UI thread at the next `poll`.
+pub fn write_target(target: &Target, bytes: Vec<u8>, on_done: impl FnOnce(&mut App, std::result::Result<(), String>) + 'static) {
+    let result = write(target, &bytes);
+    if let Err(e) = &result {
+        tracing::warn!("can't write {}: {e}", name(target));
+    }
+    WRITTEN.with(|w| w.borrow_mut().push((result, Box::new(on_done))));
+}
+
+type WriteCallback = Box<dyn FnOnce(&mut App, std::result::Result<(), String>)>;
+
+thread_local! {
+    /// Completed writes waiting for `poll` to hand their outcome to the UI thread's callback.
+    static WRITTEN: RefCell<Vec<(std::result::Result<(), String>, WriteCallback)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// The file at `from` (one of `temp_beside`'s) moved to `target`: renamed; on another volume,
 /// copied beside it first and renamed from there, so `target` is never half written. The path
 /// that stands for it.
@@ -132,6 +152,39 @@ pub fn has_place(_path: &Path) -> bool {
     true
 }
 
+/// How many of `names` already exist in `dir`.
+pub fn existing_in_folder(dir: &Path, names: &[String]) -> usize {
+    names.iter().filter(|name| dir.join(name.as_str()).exists()).count()
+}
+
+/// `bytes` written durably to `name` inside `dir`. `name` must be a single normal file name.
+pub fn write_in_folder(dir: &Path, name: &str, bytes: &[u8]) -> std::result::Result<(), String> {
+    let mut parts = Path::new(name).components();
+    let valid = !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && matches!(parts.next(), Some(std::path::Component::Normal(_)))
+        && parts.next().is_none();
+    if !valid {
+        return Err(format!("invalid file name: {name}"));
+    }
+    write(&dir.join(name), bytes)
+}
+
+/// Reveal `dir` in the system's file manager, without blocking.
+pub fn open_folder_in_shell(dir: &Path) {
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(windows)]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    if let Err(e) = cmd.arg(dir).spawn() {
+        tracing::warn!("can't open folder {}: {e}", dir.display());
+    }
+}
+
 /// An untitled document's first save asks where (only the browser's Google Drive knows already).
 pub fn new_place(_path: &Path) -> bool {
     false
@@ -145,6 +198,15 @@ pub fn path_of(target: &Target) -> PathBuf {
 /// The system's Save dialog; `then` when a place was chosen.
 pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Target, &mut Tx) + 'static) {
     tx.save_file(options, move |s: &mut App, result, tx| {
+        if let Ok(Some(path)) = result {
+            then(s, path, tx);
+        }
+    });
+}
+
+/// The system's folder picker; `then` when a folder was chosen.
+pub fn ask_folder(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, PathBuf, &mut Tx) + 'static) {
+    tx.open_folder(options, move |s: &mut App, result, tx| {
         if let Ok(Some(path)) = result {
             then(s, path, tx);
         }
@@ -167,6 +229,11 @@ pub fn drop_target(root: El) -> El {
     root
 }
 
-pub fn poll(_s: &mut App, _tx: &mut Tx) -> bool {
-    false
+pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
+    let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    let any = !written.is_empty();
+    for (result, on_done) in written {
+        on_done(s, result);
+    }
+    any
 }

@@ -194,6 +194,8 @@ pub enum Op {
     DeleteFields { names: Vec<String> },
     /// Bake form widgets into the pages' content (all pages when `pages` is None).
     FlattenForm { pages: Option<Vec<usize>> },
+    /// Bake form widgets and/or non-link annotations into page content (all pages when `pages` is None).
+    Flatten { forms: bool, annotations: bool, pages: Option<Vec<usize>> },
     /// Replace the outline (bookmarks) with this tree (see [`super::outline`]).
     SetOutline { items: Vec<super::outline::Entry> },
     /// Add a layer (an optional content group), shown or hidden, locked or not.
@@ -256,6 +258,7 @@ impl Op {
             Op::SetFieldScript { code: None, .. } => Some("removing a field script"),
             Op::SetCalculationOrder { fields } if fields.is_empty() => Some("removing the calculation order"),
             Op::FlattenForm { .. } => Some("flattening form fields"),
+            Op::Flatten { .. } => Some("flattening forms and annotations"),
             Op::DeleteLayer { .. } => Some("removing layers"),
             Op::RemoveAttachment { .. } => Some("removing attachments"),
             Op::DeleteDests { .. } => Some("removing destinations"),
@@ -337,6 +340,7 @@ impl Op {
             Op::SetPageDuration { pages, seconds } => super::transition::set_durations(d, pages, *seconds).map(|_| OpResult::None),
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
+            Op::Flatten { forms, annotations, pages } => super::form_author::flatten_doc(d, *forms, *annotations, pages.as_deref()).map(|(f, a)| OpResult::Count(f + a)),
             Op::SetOutline { items } => super::outline::set(d, items).map(|_| OpResult::None),
             Op::AddLayer { spec } => super::layers::add_layer(d, spec).map(|_| OpResult::None),
             Op::EditLayer { layer, patch } => super::layers::edit_layer(d, layer, patch).map(|_| OpResult::None),

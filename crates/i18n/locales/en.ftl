@@ -3958,3 +3958,314 @@ whats-new-in = What’s new in v{ $version }
 now-using = You’re now using v{ $version }
 # All apps, the button or menu item that opens what's new.
 see-whats-new = See what’s new
+
+## P0 engine tools: properties inspector, permissions, flatten, image export, split/merge, trim margins, snapshot
+
+# File menu and Start screen: combine several PDF files into one document.
+merge-pdfs = Merge PDFs…
+# File menu: make a new PDF from image files.
+create-pdf-from-images = Create PDF from images…
+# Start screen drop zone hint: people can drop PDFs or image files; $keys is the shortcut (⌘O).
+start-drop-hint-media = Drop PDFs or images here, or press { $keys }
+# File -> Export submenu: save pages as PNG, JPEG or WebP images.
+export-page-images = Images…
+# Command palette and dialog title for export-page-images.
+export-as-images = Export pages as images
+# Page thumbnail context menu: export selected pages as images.
+page-export-as-images = Export as images…
+# File -> Export submenu: extract embedded images from the PDF.
+export-embedded-images = Embedded images…
+# Command palette and dialog title for export-embedded-images.
+export-as-embedded-images = Export embedded images
+# Edit menu: select every odd-numbered page in the Pages panel.
+select-odd-pages = Select odd pages
+# Edit menu: select every even-numbered page in the Pages panel.
+select-even-pages = Select even pages
+# Edit menu: reverse the order of selected pages or all pages.
+reverse-pages = Reverse pages
+# Page thumbnail context menu: reverse the selected pages.
+page-reverse = Reverse
+# Edit menu and Pages menu: split the PDF into separate files.
+split-pdf = Split…
+# Command palette: open the Split dialog.
+split-pdf-long = Split PDF
+# Edit menu and Document menu: permanently bake form fields and annotations into page content.
+flatten-forms-and-markup = Flatten forms and markup…
+# Edit menu and page context menu: drag a rectangle to copy or save a PNG of part of a page.
+take-snapshot = Take snapshot
+# Command palette: open Properties on Info with Remove all metadata checked.
+remove-metadata-cmd = Remove all metadata…
+# Command palette: open Encrypt in Restrictions only mode.
+restrict-permissions-cmd = Restrict permissions…
+# Crop bar button and Command palette: crop every page in scope to its drawn content.
+crop-trim-margins = Trim margins
+# Tooltip for crop-trim-margins.
+crop-trim-margins-help = Crops each page to what it draws
+# Command palette: open Properties on the Security tab.
+show-security = Show security
+# Command palette: open Properties on the Fonts tab.
+show-fonts = Show fonts
+# Command palette: open Properties on the Attachments tab.
+show-attachments = Show attachments
+# Command palette: open Properties on the Page boxes tab.
+show-page-boxes = Show page boxes
+
+# Properties inspector tabs.
+props-tab-info = Info
+props-tab-security = Security
+props-tab-fonts = Fonts
+props-tab-attachments = Attachments
+props-tab-boxes = Page boxes
+# Properties -> Info: checkbox to clear all Info fields and remove the XMP packet.
+props-strip-metadata = Remove all metadata, XMP included
+# Helper text under props-strip-metadata.
+props-strip-metadata-note = Clears the fields above (type any you want to keep), and removes the application, producer, dates and the XMP packet.
+# Properties -> Info: primary button label when props-strip-metadata is checked.
+props-remove-metadata-btn = Remove metadata
+# Properties -> Info facts labels.
+meta-words = Words
+meta-characters = Characters
+meta-counting = Counting…
+meta-tagged = Tagged
+meta-language = Language
+meta-pdfa = PDF/A
+meta-fast-web-view = Fast web view
+meta-yes = Yes
+meta-no = No
+# Hint pill after stripping metadata.
+props-metadata-removed = Removed metadata
+
+# Properties -> Security tab.
+sec-not-protected = Not protected
+sec-not-protected-about = Anyone can open, print, copy and change it.
+sec-encryption = Encryption
+sec-password-to-open = Password to open
+sec-encrypted-metadata = Encrypted metadata
+sec-what-people-can-do = What people can do
+sec-honour-note = Apps choose whether to honour these restrictions.
+sec-change-protection = Change protection…
+
+# Properties -> Fonts tab.
+fonts-summary = { $total ->
+    [one] { $total } font
+   *[other] { $total } fonts
+}
+fonts-summary-unembedded = { $total ->
+    [one] { $total } font · { $unembedded } not embedded
+   *[other] { $total } fonts · { $unembedded } not embedded
+}
+fonts-embedded-subset = Embedded subset
+fonts-embedded = Embedded
+fonts-not-embedded = Not embedded
+fonts-pages = Pages { $pages }
+fonts-page = Page { $page }
+fonts-empty-title = No fonts
+fonts-empty-about = Its pages have no text, or only images.
+
+# Properties -> Attachments tab.
+attach-empty-title = No attachments yet
+attach-empty-about = Files attached here travel inside the PDF.
+attach-add = Add attachment…
+attach-save = Save attachment…
+attach-remove = Remove attachment
+attach-on-page = On page { $page }
+attach-added-date = Added { $date }
+attach-removed-hint = Removed “{ $name }”
+attach-saved-hint = Saved “{ $name }”
+attach-save-failed = Couldn’t save “{ $name }”
+attach-add-failed = Couldn’t attach “{ $name }”
+
+# Properties -> Page boxes tab.
+boxes-page = Page
+boxes-of = of { $total }
+boxes-prev-page = Previous page
+boxes-next-page = Next page
+boxes-size = Size
+boxes-orientation = Orientation
+boxes-portrait = Portrait
+boxes-landscape = Landscape
+boxes-square = Square
+boxes-rotation = Rotation
+boxes-media = Media box
+boxes-crop = Crop box
+boxes-trim = Trim box
+boxes-bleed = Bleed box
+boxes-art = Art box
+boxes-at = at { $x }, { $y }
+boxes-same-as-crop = Same as crop box
+boxes-same-as-media = Same as media box
+boxes-sizes-heading = Sizes in this document
+boxes-pages-range = Pages { $range } · { $desc }
+boxes-page-single = Page { $page } · { $desc }
+
+# Encrypt dialog: modes and granular permissions.
+enc-protection = Protection
+enc-mode-open = Password to open
+enc-mode-restrict = Restrictions only
+enc-restrict-about = Anyone can open it. Changing what it allows takes the permissions password.
+enc-restrict-toggle = Restrict what people can do
+enc-owner-password = Permissions password
+enc-owner-verify = Verify permissions password
+enc-allow-heading = Allow people to
+enc-perm-print = Print
+enc-perm-print-hq = Print in high quality
+enc-perm-copy = Copy text and images
+enc-perm-modify = Change content
+enc-perm-annotate = Add comments
+enc-perm-fill = Fill in forms
+enc-perm-assemble = Insert, rotate and delete pages
+enc-perm-accessibility = Read with screen readers
+enc-encrypt-metadata = Encrypt metadata too
+enc-restrict-button = Restrict permissions
+enc-err-same-password = Use a different password from the one to open it.
+enc-err-nothing-restricted = Nothing is restricted. Uncheck what people can’t do.
+
+# Flatten forms and markup dialog.
+flatten-title = Flatten forms and markup in “{ $name }”?
+flatten-about = They become part of the page: no longer fillable or editable. Undo works until you save.
+flatten-forms-check = { $count ->
+    [one] Flatten form field ({ $count })
+   *[other] Flatten form fields ({ $count })
+}
+flatten-markup-check = { $count ->
+    [one] Flatten comment and markup ({ $count })
+   *[other] Flatten comments and markup ({ $count })
+}
+flatten-scripts-warn = This form runs scripts (calculations, checks). Flattened fields stop running them.
+flatten-signed-warn = Its digital signatures will no longer be valid.
+flatten-btn-both = Flatten forms and markup
+flatten-btn-forms = Flatten form fields
+flatten-btn-markup = Flatten markup
+flatten-choose-one = Choose what to flatten.
+flatten-done-both = Flattened { $forms } fields and { $markup } comments
+flatten-done-forms = { $count ->
+    [one] Flattened { $count } form field
+   *[other] Flattened { $count } form fields
+}
+flatten-done-markup = { $count ->
+    [one] Flattened { $count } comment
+   *[other] Flattened { $count } comments
+}
+
+# Export pages as images & embedded images dialogs.
+img-export-format = Format
+img-export-resolution = Resolution
+img-export-quality = Quality
+img-export-webp-note = WebP images are saved losslessly.
+img-export-summary-each = { $count ->
+    [one] { $count } image · { $w } × { $h } px
+   *[other] { $count } images · { $w } × { $h } px each
+}
+img-export-summary-first = { $count } images · { $w } × { $h } px for page { $page }
+img-export-size-warn = Page { $page } is { $w } × { $h } px; it may take a while.
+img-export-btn-one = Export image…
+img-export-btn-many = Export { $count } images…
+img-export-folder-title = Choose a folder for the images
+img-export-progress = Exporting page { $current } of { $total }…
+img-export-replace-title = { $count ->
+    [one] Replace { $count } image in “{ $folder }”?
+   *[other] Replace { $count } images in “{ $folder }”?
+}
+img-export-replace-about = Existing files with the same names will be overwritten.
+img-export-replace-btn = Replace images
+img-export-done = { $count ->
+    [one] Exported { $count } image
+   *[other] Exported { $count } images
+}
+img-export-show-folder = Show in folder
+img-export-failed = Couldn’t export the images
+img-export-try-again = Try again
+
+embed-format-original = Original
+embed-skip-small = Skip images under 32 × 32 px
+embed-counting = Counting images…
+embed-summary = { $images ->
+    [one] { $images } image on { $pages } pages
+   *[other] { $images } images on { $pages } pages
+}
+embed-summary-one-page = { $images ->
+    [one] { $images } image on 1 page
+   *[other] { $images } images on 1 page
+}
+embed-empty = No images on these pages
+embed-all-pages-btn = Export from all pages
+embed-export-failed = Couldn’t export the embedded images
+
+# Split PDF dialog.
+split-title = Split “{ $name }”
+split-mode = Split
+split-mode-count = By page count
+split-mode-at = At pages
+split-mode-bookmarks = By bookmarks
+split-pages-per-file = Pages per file
+split-start-at = Start a new file at
+split-start-at-placeholder = 5, 9, 14
+split-err-count = Type a number from 1 to { $max }
+split-err-pages = Type page numbers from 2 to { $max }
+split-err-bookmarks = This document has no top-level bookmarks.
+split-unsaved-note = Includes your unsaved changes.
+split-btn = { $count ->
+    [one] Split into { $count } file…
+   *[other] Split into { $count } files…
+}
+split-folder-title = Choose a folder for the split PDFs
+split-replace-title = { $count ->
+    [one] Replace { $count } file in “{ $folder }”?
+   *[other] Replace { $count } files in “{ $folder }”?
+}
+split-replace-btn = Replace files
+split-done = { $count ->
+    [one] Split into { $count } file
+   *[other] Split into { $count } files
+}
+split-failed = Couldn’t split the document
+
+# Merge PDFs dialog & Create PDF from images.
+merge-title = Merge PDFs
+merge-this-document = { $name } (this document)
+merge-pages-count = { $count ->
+    [one] { $count } page
+   *[other] { $count } pages
+}
+merge-remove-file = Remove from list
+merge-add-files = Add files…
+merge-total = { $files } files · { $pages } pages
+merge-btn = Merge { $count } files
+merge-err-need-two = Add another file to merge.
+merge-failed = Couldn’t merge the PDFs
+merge-picker-title = Choose PDFs to merge
+images-to-pdf-picker-title = Choose images for a new PDF
+images-to-pdf-done = { $count ->
+    [one] Made a PDF from { $count } image
+   *[other] Made a PDF from { $count } images
+}
+
+# Trim margins (auto-crop).
+trim-done = { $count ->
+    [one] Trimmed { $count } page
+   *[other] Trimmed { $count } pages
+}
+trim-done-skipped = { $count ->
+    [one] Trimmed { $count } page · { $skipped } had nothing to trim
+   *[other] Trimmed { $count } pages · { $skipped } had nothing to trim
+}
+trim-nothing = Nothing to trim on these pages
+
+# Snapshot (region screenshot capture).
+snapshot-prompt = Drag to capture an area
+snapshot-save = Save…
+snapshot-copy = Copy
+snapshot-close = Close
+snapshot-copied = Copied { $w } × { $h } px image
+snapshot-saved = Saved snapshot
+snapshot-copy-failed = Couldn’t copy the image
+snapshot-save-failed = Couldn’t save the snapshot
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+# Flatten dialog title when the document only has form fields (no comments or markup).
+flatten-title-forms = Flatten form fields in “{ $name }”?
+# Flatten dialog title when the document only has comments or markup (no form fields).
+flatten-title-markup = Flatten markup in “{ $name }”?
+# Export embedded images: when All pages is selected and the PDF contains zero embedded images.
+embed-empty-all = This PDF has no embedded images.

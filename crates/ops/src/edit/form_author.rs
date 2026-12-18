@@ -1542,3 +1542,153 @@ pub fn flatten(d: &mut EditDoc, pages: Option<&[usize]>) -> Result<usize> {
     }
     Ok(baked.len())
 }
+
+/// Whether annotation dictionary `a` has a subtype that `flatten_annotations` bakes: not a
+/// widget, link or popup.
+fn is_flattenable_subtype(a: &Dict) -> bool {
+    let st = a.name(b"Subtype");
+    st != Some(b"Widget") && st != Some(b"Link") && st != Some(b"Popup")
+}
+
+/// Bake every non-widget, non-link, non-popup annotation on `pages` (all pages when `None`) into
+/// their page content and remove them, along with any popups linked from or to them. Hidden and
+/// never-viewed annotations are removed without painting their appearance. Returns how many
+/// annotations were flattened (excluding removed helper popups).
+pub fn flatten_annotations(d: &mut EditDoc, pages: Option<&[usize]>) -> Result<usize> {
+    let list: Vec<usize> = match pages {
+        Some(p) => p.to_vec(),
+        None => (0..d.page_count()).collect(),
+    };
+    for &p in &list {
+        if p >= d.page_count() {
+            return Err(invalid(format!("page {} isn't in the document ({} pages)", p + 1, d.page_count())));
+        }
+    }
+    let mut flattened = 0usize;
+    for &page in &list {
+        let pr = d.page(page)?;
+        let annots: Vec<Ref> = d
+            .dget(&d.get_dict(pr).unwrap_or_default(), b"Annots")
+            .and_then(|a| a.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|o| o.as_ref())
+            .collect();
+        let targets: Vec<Ref> = annots
+            .iter()
+            .copied()
+            .filter(|r| d.get_dict(*r).is_some_and(|a| is_flattenable_subtype(&a)))
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+        let target_set: HashSet<Ref> = targets.iter().copied().collect();
+        let mut remove: HashSet<Ref> = target_set.clone();
+        for &r in &targets {
+            if let Some(popup) = d.get_dict(r).and_then(|a| a.get(b"Popup").and_then(Obj::as_ref)) {
+                remove.insert(popup);
+            }
+        }
+        for &r in &annots {
+            if let Some(a) = d.get_dict(r)
+                && a.name(b"Subtype") == Some(b"Popup")
+                && a.get(b"Parent").and_then(Obj::as_ref).is_some_and(|p| target_set.contains(&p))
+            {
+                remove.insert(r);
+            }
+        }
+        let mut pd = d.get_dict(pr).ok_or_else(|| invalid("page object missing"))?;
+        let mut content = String::new();
+        for aref in &targets {
+            let Some(ad) = d.get_dict(*aref) else { continue };
+            let flags = ad.get(b"F").and_then(|o| d.resolve(o).as_f64()).unwrap_or(0.0) as u32;
+            if flags & (forms::F_HIDDEN | forms::F_NO_VIEW) != 0 {
+                flattened += 1;
+                continue;
+            }
+            let Some(rect) = ad.get(b"Rect").and_then(|r| rect_of(d, r)) else {
+                flattened += 1;
+                continue;
+            };
+            let Some(ap) = normal_appearance(d, &ad) else {
+                flattened += 1;
+                continue;
+            };
+            let Some(sd) = d.get_dict(ap) else {
+                flattened += 1;
+                continue;
+            };
+            let bbox = d.dget(&sd, b"BBox").map(|o| numbers(d, &o)).filter(|v| v.len() >= 4).map(|v| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])]).unwrap_or([0.0, 0.0, rect[2] - rect[0], rect[3] - rect[1]]);
+            let m = d.dget(&sd, b"Matrix").map(|o| numbers(d, &o)).filter(|v| v.len() >= 6).unwrap_or(vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            let corners = [(bbox[0], bbox[1]), (bbox[2], bbox[1]), (bbox[2], bbox[3]), (bbox[0], bbox[3])].map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+            let xs = corners.map(|c| c.0);
+            let ys = corners.map(|c| c.1);
+            let (x0, y0) = (xs.iter().cloned().fold(f64::INFINITY, f64::min), ys.iter().cloned().fold(f64::INFINITY, f64::min));
+            let (x1, y1) = (xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max), ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+            if x1 - x0 < 1e-6 || y1 - y0 < 1e-6 {
+                flattened += 1;
+                continue;
+            }
+            let sx = (rect[2] - rect[0]) / (x1 - x0);
+            let sy = (rect[3] - rect[1]) / (y1 - y0);
+            let tx = rect[0] - x0 * sx;
+            let ty = rect[1] - y0 * sy;
+            let name = add_resource(d, pr, &mut pd, b"XObject", "An", ap);
+            let _ = writeln!(content, "q {sx:.4} 0 0 {sy:.4} {tx:.4} {ty:.4} cm /{name} Do Q");
+            flattened += 1;
+        }
+        if !content.is_empty() {
+            add_content(d, &mut pd, content.as_bytes(), false);
+            d.set(pr, Obj::Dict(pd));
+        }
+        remove_annots(d, pr, &remove)?;
+    }
+    Ok(flattened)
+}
+
+/// Bake form widgets and/or annotations into page content. With `forms`, field appearances are
+/// brought up to date first so filled values are shown. Returns `(widgets, annotations)`.
+pub fn flatten_doc(d: &mut EditDoc, forms: bool, annotations: bool, pages: Option<&[usize]>) -> Result<(usize, usize)> {
+    let f_count = if forms {
+        let _ = forms::ensure_appearances(d);
+        flatten(d, pages)?
+    } else {
+        0
+    };
+    let a_count = if annotations {
+        flatten_annotations(d, pages)?
+    } else {
+        0
+    };
+    Ok((f_count, a_count))
+}
+
+/// Total number of `/Widget` annotations across all pages.
+pub fn count_form_widgets(d: &EditDoc) -> usize {
+    let mut n = 0;
+    for p in 0..d.page_count() {
+        let Some(pd) = d.page(p).ok().and_then(|pr| d.get_dict(pr)) else { continue };
+        let Some(list) = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()) else { continue };
+        for r in list.iter().filter_map(|o| o.as_ref()) {
+            if d.get_dict(r).is_some_and(|a| a.name(b"Subtype") == Some(b"Widget")) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Total number of non-widget, non-link, non-popup annotations across all pages.
+pub fn count_flattenable_annotations(d: &EditDoc) -> usize {
+    let mut n = 0;
+    for p in 0..d.page_count() {
+        let Some(pd) = d.page(p).ok().and_then(|pr| d.get_dict(pr)) else { continue };
+        let Some(list) = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()) else { continue };
+        for r in list.iter().filter_map(|o| o.as_ref()) {
+            if d.get_dict(r).is_some_and(|a| is_flattenable_subtype(&a)) {
+                n += 1;
+            }
+        }
+    }
+    n
+}

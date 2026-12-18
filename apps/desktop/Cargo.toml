@@ -62,7 +62,7 @@ reader-scan = { path = "../../crates/scan", features = ["pdf"], optional = true 
 # output: "files"), and the find bar's replace ("edit": src/edit/replace.rs). Word, Excel and
 # replace are asked for here, not left to reader-mcp turning them on: the browser build has them
 # without it.
-reader-export = { path = "../../crates/export", default-features = false, features = ["docx", "xlsx", "edit"] }
+reader-export = { path = "../../crates/export", default-features = false, features = ["docx", "xlsx", "edit", "images"] }
 # The log file, the panic hook and the debug switch (src/logs.rs).
 reader-log = { path = "../../crates/log" }
 # Agents in the window (src/agents): the MCP protocol, its limits, and the WebSocket to OpenCode.

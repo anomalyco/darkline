@@ -23,6 +23,8 @@ mod doc;
 mod docx;
 #[cfg(feature = "files")]
 pub mod files;
+#[cfg(feature = "images")]
+pub mod images;
 mod layout;
 mod markdown;
 mod model;

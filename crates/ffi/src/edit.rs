@@ -495,6 +495,7 @@ impl Session {
             }
             // Flattening writes the pages' content and takes their widgets away.
             Op::FlattenForm { pages: p } => p.clone().map_or_else(every, pages),
+            Op::Flatten { pages: p, .. } => p.clone().map_or_else(every, pages),
             Op::AddFieldWidget { page, rect, .. } => vec![dirty(*page, *rect)],
             Op::AddImage { page, rect, .. } => vec![dirty(*page, *rect)],
             // A stamp's opacity is redrawn where it is; placed or turned, its page (turning moves its bounds).

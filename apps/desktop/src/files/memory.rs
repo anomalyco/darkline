@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex};
 /// Where a save goes: a handle from the browser's save picker.
 pub type Target = FileHandle;
 
+/// Web has no folder pickers; multi-file exports use a ZIP save instead.
+pub const SUPPORTS_FOLDERS: bool = false;
+
 #[derive(Default)]
 struct Held {
     files: HashMap<PathBuf, Arc<Vec<u8>>>,
@@ -212,6 +215,19 @@ fn deliver(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// Web has no filesystem folders to scan.
+pub fn existing_in_folder(_dir: &Path, _names: &[String]) -> usize {
+    0
+}
+
+/// Web cannot write into filesystem folders.
+pub fn write_in_folder(_dir: &Path, _name: &str, _bytes: &[u8]) -> std::result::Result<(), String> {
+    Err("folder writes are not supported on web".into())
+}
+
+/// Web has no system file manager to reveal a folder in.
+pub fn open_folder_in_shell(_dir: &Path) {}
+
 /// Whether saves of `path` have somewhere to go: a file the browser's save picker gave, or a
 /// Google Drive file the person may change (src/drive). A file that was opened has none (the
 /// browser lends it to read only), so its first Save asks where.
@@ -237,6 +253,11 @@ pub fn new_place(_path: &Path) -> bool {
 pub fn write(target: &Target, bytes: &[u8]) -> std::result::Result<(), String> {
     write_async(target.clone(), bytes.to_vec(), None, None);
     Ok(())
+}
+
+/// `bytes` written to `target`, reporting the async browser write result on the UI thread (`poll`).
+pub fn write_target(target: &Target, bytes: Vec<u8>, on_done: impl FnOnce(&mut App, std::result::Result<(), String>) + 'static) {
+    write_async(target.clone(), bytes, None, Some(Box::new(on_done)));
 }
 
 /// `bytes` written to `target`, reporting the async browser write result on the UI thread (`poll`).
@@ -324,6 +345,9 @@ pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut 
         }
     });
 }
+
+/// Web doesn't use folder pickers (multi-file exports use `ask_save` with a .zip file).
+pub fn ask_folder(_tx: &mut Tx, _options: FileDialogOptions, _then: impl FnOnce(&mut App, PathBuf, &mut Tx) + 'static) {}
 
 /// The browser's file picker; `then` with the files once they're read (none when it was
 /// cancelled). PDF open pickers omit `accept=".pdf"` via `web_open_options` so macOS `NSOpenPanel`

@@ -2221,3 +2221,258 @@ whats-new = 새로운 기능
 whats-new-in = 버전 { $version }의 새로운 기능
 now-using = 이제 버전 { $version }을(를) 사용 중입니다
 see-whats-new = 새로운 기능 보기
+
+## P0 엔진 도구: 속성 검사기, 권한, 평탄화, 이미지 내보내기, 분할/병합, 여백 자르기, 스냅샷
+
+# 파일 메뉴 및 시작 화면: 여러 PDF 파일을 하나의 문서로 합칩니다.
+merge-pdfs = PDF 병합…
+# 파일 메뉴: 이미지 파일로 새 PDF를 만듭니다.
+create-pdf-from-images = 이미지로 PDF 만들기…
+# 시작 화면 드롭 영역 안내: PDF 또는 이미지 파일을 끌어다 놓거나 $keys 단축키를 누를 수 있습니다.
+start-drop-hint-media = PDF 또는 이미지를 여기로 드래그하거나 { $keys } 키를 누르세요
+# 파일 -> 내보내기 하위 메뉴: 페이지를 PNG, JPEG 또는 WebP 이미지로 저장합니다.
+export-page-images = 이미지…
+# export-page-images의 명령 팔레트 및 대화 상자 제목.
+export-as-images = 페이지를 이미지로 내보내기
+# 페이지 썸네일 상황별 메뉴: 선택한 페이지를 이미지로 내보냅니다.
+page-export-as-images = 이미지로 내보내기…
+# 파일 -> 내보내기 하위 메뉴: PDF에 포함된 이미지를 추출합니다.
+export-embedded-images = 포함된 이미지…
+# export-embedded-images의 명령 팔레트 및 대화 상자 제목.
+export-as-embedded-images = 포함된 이미지 내보내기
+# 편집 메뉴: 페이지 패널에서 홀수 페이지를 모두 선택합니다.
+select-odd-pages = 홀수 페이지 선택
+# 편집 메뉴: 페이지 패널에서 짝수 페이지를 모두 선택합니다.
+select-even-pages = 짝수 페이지 선택
+# 편집 메뉴: 선택한 페이지 또는 모든 페이지의 순서를 뒤집습니다.
+reverse-pages = 페이지 순서 뒤집기
+# 페이지 썸네일 상황별 메뉴: 선택한 페이지의 순서를 뒤집습니다.
+page-reverse = 뒤집기
+# 편집 메뉴 및 페이지 메뉴: PDF를 별도 파일로 분할합니다.
+split-pdf = 분할…
+# 명령 팔레트: 분할 대화 상자를 엽니다.
+split-pdf-long = PDF 분할
+# 편집 메뉴 및 문서 메뉴: 양식 필드와 주석을 페이지 내용에 영구적으로 반영합니다.
+flatten-forms-and-markup = 양식과 마크업 평탄화…
+# 편집 메뉴 및 페이지 상황별 메뉴: 사각형을 드래그하여 페이지 일부의 PNG를 복사하거나 저장합니다.
+take-snapshot = 스냅샷 찍기
+# 명령 팔레트: 모든 메타데이터 제거가 선택된 상태로 정보 탭의 속성을 엽니다.
+remove-metadata-cmd = 모든 메타데이터 제거…
+# 명령 팔레트: 제한 사항만 모드로 암호화를 엽니다.
+restrict-permissions-cmd = 권한 제한…
+# 자르기 막대 버튼 및 명령 팔레트: 범위 내 모든 페이지를 그려진 내용에 맞게 자릅니다.
+crop-trim-margins = 여백 자르기
+# crop-trim-margins의 도움말.
+crop-trim-margins-help = 각 페이지를 그려진 내용에 맞게 자릅니다
+# 명령 팔레트: 보안 탭의 속성을 엽니다.
+show-security = 보안 정보 표시
+# 명령 팔레트: 글꼴 탭의 속성을 엽니다.
+show-fonts = 글꼴 정보 표시
+# 명령 팔레트: 첨부 파일 탭의 속성을 엽니다.
+show-attachments = 첨부 파일 표시
+# 명령 팔레트: 페이지 상자 탭의 속성을 엽니다.
+show-page-boxes = 페이지 상자 표시
+
+# 속성 검사기 탭.
+props-tab-info = 정보
+props-tab-security = 보안
+props-tab-fonts = 글꼴
+props-tab-attachments = 첨부 파일
+props-tab-boxes = 페이지 상자
+# 속성 -> 정보: 모든 정보 필드를 지우고 XMP 패킷을 제거하는 확인란.
+props-strip-metadata = XMP 포함 모든 메타데이터 제거
+# props-strip-metadata 아래 도우미 텍스트.
+props-strip-metadata-note = 위 필드를 지우고(유지할 항목을 입력하세요), 애플리케이션, 생성기, 날짜 및 XMP 패킷을 제거합니다.
+# 속성 -> 정보: props-strip-metadata가 선택되었을 때의 기본 버튼 레이블.
+props-remove-metadata-btn = 메타데이터 제거
+# 속성 -> 정보 사실 레이블.
+meta-words = 단어
+meta-characters = 문자
+meta-counting = 계산하는 중…
+meta-tagged = 태그 지정됨
+meta-language = 언어
+meta-pdfa = PDF/A
+meta-fast-web-view = 빠른 웹 보기
+meta-yes = 예
+meta-no = 아니요
+# 메타데이터 제거 후 표시되는 힌트 알약.
+props-metadata-removed = 메타데이터 제거됨
+
+# 속성 -> 보안 탭.
+sec-not-protected = 보호되지 않음
+sec-not-protected-about = 누구나 열고 인쇄하고 복사하고 변경할 수 있습니다.
+sec-encryption = 암호화
+sec-password-to-open = 열기 암호
+sec-encrypted-metadata = 메타데이터 암호화
+sec-what-people-can-do = 사용자가 할 수 있는 작업
+sec-honour-note = 앱에서 이 제한 사항을 적용할지 선택합니다.
+sec-change-protection = 보호 설정 변경…
+
+# 속성 -> 글꼴 탭.
+fonts-summary = 글꼴 { $total }개
+fonts-summary-unembedded = 글꼴 { $total }개 · 포함되지 않음 { $unembedded }개
+fonts-embedded-subset = 포함된 하위 집합
+fonts-embedded = 포함됨
+fonts-not-embedded = 포함되지 않음
+fonts-pages = 페이지 { $pages }
+fonts-page = 페이지 { $page }
+fonts-empty-title = 글꼴 없음
+fonts-empty-about = 페이지에 텍스트가 없거나 이미지만 있습니다.
+
+# 속성 -> 첨부 파일 탭.
+attach-empty-title = 첨부 파일 없음
+attach-empty-about = 여기에 첨부된 파일은 PDF 안에 함께 들어 있습니다.
+attach-add = 첨부 파일 추가…
+attach-save = 첨부 파일 저장…
+attach-remove = 첨부 파일 제거
+attach-on-page = 페이지 { $page }
+attach-added-date = 추가됨 { $date }
+attach-removed-hint = “{ $name }” 제거됨
+attach-saved-hint = “{ $name }” 저장됨
+attach-save-failed = “{ $name }”을(를) 저장할 수 없습니다
+attach-add-failed = “{ $name }”을(를) 첨부할 수 없습니다
+
+# 속성 -> 페이지 상자 탭.
+boxes-page = 페이지
+boxes-of = 전체 { $total }
+boxes-prev-page = 이전 페이지
+boxes-next-page = 다음 페이지
+boxes-size = 크기
+boxes-orientation = 방향
+boxes-portrait = 세로
+boxes-landscape = 가로
+boxes-square = 정사각형
+boxes-rotation = 회전
+boxes-media = 미디어 상자
+boxes-crop = 자르기 상자
+boxes-trim = 재단 상자
+boxes-bleed = 도련 상자
+boxes-art = 아트 상자
+boxes-at = 위치 { $x }, { $y }
+boxes-same-as-crop = 자르기 상자와 같음
+boxes-same-as-media = 미디어 상자와 같음
+boxes-sizes-heading = 이 문서의 크기
+boxes-pages-range = 페이지 { $range } · { $desc }
+boxes-page-single = 페이지 { $page } · { $desc }
+
+# 암호화 대화 상자: 모드 및 세부 권한.
+enc-protection = 보호
+enc-mode-open = 열기 암호
+enc-mode-restrict = 제한 사항만
+enc-restrict-about = 누구나 열 수 있습니다. 허용 항목을 변경하려면 권한 암호가 필요합니다.
+enc-restrict-toggle = 사용자가 할 수 있는 작업 제한
+enc-owner-password = 권한 암호
+enc-owner-verify = 권한 암호 확인
+enc-allow-heading = 허용할 작업
+enc-perm-print = 인쇄
+enc-perm-print-hq = 고화질 인쇄
+enc-perm-copy = 텍스트 및 이미지 복사
+enc-perm-modify = 내용 변경
+enc-perm-annotate = 주석 추가
+enc-perm-fill = 양식 작성
+enc-perm-assemble = 페이지 삽입, 회전 및 삭제
+enc-perm-accessibility = 화면 읽기 프로그램으로 읽기
+enc-encrypt-metadata = 메타데이터도 암호화
+enc-restrict-button = 권한 제한
+enc-err-same-password = 열기 암호와 다른 암호를 사용하세요.
+enc-err-nothing-restricted = 제한된 항목이 없습니다. 사용자가 할 수 없게 할 항목의 선택을 해제하세요.
+
+# 양식 및 마크업 평탄화 대화 상자.
+flatten-title = “{ $name }”의 양식과 마크업을 평탄화하시겠습니까?
+flatten-about = 페이지의 일부가 되어 더 이상 작성하거나 편집할 수 없습니다. 저장할 때까지 실행 취소할 수 있습니다.
+flatten-forms-check = 양식 필드 평탄화 ({ $count })
+flatten-markup-check = 주석 및 마크업 평탄화 ({ $count })
+flatten-scripts-warn = 이 양식은 스크립트(계산, 검사)를 실행합니다. 평탄화된 필드는 스크립트를 더 이상 실행하지 않습니다.
+flatten-signed-warn = 디지털 서명이 더 이상 유효하지 않게 됩니다.
+flatten-btn-both = 양식과 마크업 평탄화
+flatten-btn-forms = 양식 필드 평탄화
+flatten-btn-markup = 마크업 평탄화
+flatten-choose-one = 평탄화할 항목을 선택하세요.
+flatten-done-both = 필드 { $forms }개와 주석 { $markup }개를 평탄화했습니다
+flatten-done-forms = 양식 필드 { $count }개를 평탄화했습니다
+flatten-done-markup = 주석 { $count }개를 평탄화했습니다
+
+# 페이지를 이미지로 내보내기 및 포함된 이미지 대화 상자.
+img-export-format = 형식
+img-export-resolution = 해상도
+img-export-quality = 품질
+img-export-webp-note = WebP 이미지는 무손실로 저장됩니다.
+img-export-summary-each = 이미지 { $count }개 · 각각 { $w } × { $h } px
+img-export-summary-first = 이미지 { $count }개 · { $page }페이지는 { $w } × { $h } px
+img-export-size-warn = { $page }페이지는 { $w } × { $h } px이므로 시간이 걸릴 수 있습니다.
+img-export-btn-one = 이미지 내보내기…
+img-export-btn-many = 이미지 { $count }개 내보내기…
+img-export-folder-title = 이미지를 저장할 폴더 선택
+img-export-progress = { $total }페이지 중 { $current }페이지 내보내는 중…
+img-export-replace-title = “{ $folder }” 폴더의 이미지 { $count }개를 바꾸시겠습니까?
+img-export-replace-about = 이름이 같은 기존 파일은 덮어씁니다.
+img-export-replace-btn = 이미지 바꾸기
+img-export-done = 이미지 { $count }개를 내보냈습니다
+img-export-show-folder = 폴더에서 보기
+img-export-failed = 이미지를 내보낼 수 없습니다
+img-export-try-again = 다시 시도
+
+embed-format-original = 원본
+embed-skip-small = 32 × 32 px 미만 이미지 건너뛰기
+embed-counting = 이미지 계산하는 중…
+embed-summary = 페이지 { $pages }개에 이미지 { $images }개
+embed-summary-one-page = 1페이지에 이미지 { $images }개
+embed-empty = 이 페이지에는 이미지가 없습니다
+embed-all-pages-btn = 모든 페이지에서 내보내기
+embed-export-failed = 포함된 이미지를 내보낼 수 없습니다
+
+# PDF 분할 대화 상자.
+split-title = “{ $name }” 분할
+split-mode = 분할 기준
+split-mode-count = 페이지 수 기준
+split-mode-at = 지정 페이지에서
+split-mode-bookmarks = 책갈피 기준
+split-pages-per-file = 파일당 페이지 수
+split-start-at = 새 파일 시작 페이지
+split-start-at-placeholder = 5, 9, 14
+split-err-count = 1에서 { $max } 사이의 숫자를 입력하세요
+split-err-pages = 2에서 { $max } 사이의 페이지 번호를 입력하세요
+split-err-bookmarks = 이 문서에는 최상위 책갈피가 없습니다.
+split-unsaved-note = 저장하지 않은 변경 사항이 포함됩니다.
+split-btn = 파일 { $count }개로 분할…
+split-folder-title = 분할된 PDF를 저장할 폴더 선택
+split-replace-title = “{ $folder }” 폴더의 파일 { $count }개를 바꾸시겠습니까?
+split-replace-btn = 파일 바꾸기
+split-done = 파일 { $count }개로 분할했습니다
+split-failed = 문서를 분할할 수 없습니다
+
+# PDF 병합 대화 상자 및 이미지로 PDF 만들기.
+merge-title = PDF 병합
+merge-this-document = { $name }(이 문서)
+merge-pages-count = 페이지 { $count }개
+merge-remove-file = 목록에서 제거
+merge-add-files = 파일 추가…
+merge-total = 파일 { $files }개 · 페이지 { $pages }개
+merge-btn = 파일 { $count }개 병합
+merge-err-need-two = 병합할 파일을 하나 더 추가하세요.
+merge-failed = PDF를 병합할 수 없습니다
+merge-picker-title = 병합할 PDF 선택
+images-to-pdf-picker-title = 새 PDF에 사용할 이미지 선택
+images-to-pdf-done = 이미지 { $count }개로 PDF를 만들었습니다
+
+# 여백 자르기(자동 자르기).
+trim-done = 페이지 { $count }개를 잘랐습니다
+trim-done-skipped = 페이지 { $count }개를 잘랐습니다 · { $skipped }개는 자를 내용이 없습니다
+trim-nothing = 이 페이지에는 자를 내용이 없습니다
+
+# 스냅샷(영역 화면 캡처).
+snapshot-prompt = 드래그하여 영역을 캡처하세요
+snapshot-save = 저장…
+snapshot-copy = 복사
+snapshot-close = 닫기
+snapshot-copied = { $w } × { $h } px 이미지를 복사했습니다
+snapshot-saved = 스냅샷을 저장했습니다
+snapshot-copy-failed = 이미지를 복사할 수 없습니다
+snapshot-save-failed = 스냅샷을 저장할 수 없습니다
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+
+flatten-title-forms = “{ $name }”의 양식 필드를 평탄화하시겠습니까?
+flatten-title-markup = “{ $name }”의 마크업을 평탄화하시겠습니까?
+embed-empty-all = 이 PDF에는 포함된 이미지가 없습니다.

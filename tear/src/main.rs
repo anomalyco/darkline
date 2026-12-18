@@ -26,6 +26,7 @@ mod journal;
 mod layers;
 mod media;
 mod mobile;
+mod p0_engine_ui;
 mod page_image_ctx;
 mod pdf3d;
 mod pdfjs;
@@ -45,7 +46,7 @@ mod updates;
 mod whats_new;
 
 fn main() {
-    let tests = [desktop_ui::tests(), mobile_view::tests(), editing::tests(), extensionless::tests(), forms::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), page_image_ctx::tests(), pdf3d::tests(), presentation::tests(), redaction::tests(), reduce::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), whats_new::tests()].into_iter().flatten().collect();
+    let tests = [desktop_ui::tests(), mobile_view::tests(), editing::tests(), p0_engine_ui::tests(), extensionless::tests(), forms::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), page_image_ctx::tests(), pdf3d::tests(), presentation::tests(), redaction::tests(), reduce::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), whats_new::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);

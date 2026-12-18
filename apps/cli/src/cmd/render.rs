@@ -12,6 +12,7 @@ pub enum ImgFormat {
     Png,
     #[value(alias = "jpg")]
     Jpeg,
+    Webp,
 }
 
 #[derive(Args, Debug)]
@@ -156,6 +157,11 @@ pub fn encode(bm_w: u32, bm_h: u32, rgba: &[u8], fmt: ImgFormat, quality: u8, ou
             let enc = jpeg_encoder::Encoder::new(out, quality.clamp(1, 100));
             enc.encode(&rgb, bm_w.min(65535) as u16, bm_h.min(65535) as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| Fail::io(format!("JPEG: {e}")))
         }
+        ImgFormat::Webp => {
+            let bytes = reader_export::images::encode_rgba(bm_w, bm_h, rgba, reader_export::images::PageImageFormat::Webp, quality)?;
+            out.extend_from_slice(&bytes);
+            Ok(())
+        }
     }
 }
 
@@ -219,10 +225,10 @@ fn stem(name: &str) -> String {
     std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "doc".into())
 }
 
-/// Whether `s` names an image to write (a .png, .jpg or .jpeg, not a PDF that happens to).
+/// Whether `s` names an image to write (a .png, .jpg, .jpeg or .webp, not a PDF that happens to).
 fn image_output(s: &str) -> bool {
     let ext = std::path::Path::new(s).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
-    if !matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg")) {
+    if !matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp")) {
         return false;
     }
     use std::io::Read;
@@ -263,7 +269,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     let fmt_for = |path: &str| {
         a.format.unwrap_or_else(|| {
             let l = path.to_ascii_lowercase();
-            if l.ends_with(".jpg") || l.ends_with(".jpeg") { ImgFormat::Jpeg } else { ImgFormat::Png }
+            if l.ends_with(".webp") { ImgFormat::Webp } else if l.ends_with(".jpg") || l.ends_with(".jpeg") { ImgFormat::Jpeg } else { ImgFormat::Png }
         })
     };
     let mut outputs = Vec::new();

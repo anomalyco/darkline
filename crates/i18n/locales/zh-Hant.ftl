@@ -2221,3 +2221,257 @@ whats-new = 新功能
 whats-new-in = 版本 { $version } 的新功能
 now-using = 你現在使用的是版本 { $version }
 see-whats-new = 查看新功能
+
+## P0 engine tools: properties inspector, permissions, flatten, image export, split/merge, trim margins, snapshot
+
+# File menu and Start screen: combine several PDF files into one document.
+merge-pdfs = 合併 PDF…
+# File menu: make a new PDF from image files.
+create-pdf-from-images = 從影像建立 PDF…
+# Start screen drop zone hint: people can drop PDFs or image files; $keys is the shortcut (⌘O).
+start-drop-hint-media = 將 PDF 或影像拖放到這裡，或按 { $keys }
+# File -> Export submenu: save pages as PNG, JPEG or WebP images.
+export-page-images = 影像…
+# Command palette and dialog title for export-page-images.
+export-as-images = 將頁面匯出為影像
+# Page thumbnail context menu: export selected pages as images.
+page-export-as-images = 匯出為影像…
+# File -> Export submenu: extract embedded images from the PDF.
+export-embedded-images = 內嵌影像…
+# Command palette and dialog title for export-embedded-images.
+export-as-embedded-images = 匯出內嵌影像
+# Edit menu: select every odd-numbered page in the Pages panel.
+select-odd-pages = 選取奇數頁
+# Edit menu: select every even-numbered page in the Pages panel.
+select-even-pages = 選取偶數頁
+# Edit menu: reverse the order of selected pages or all pages.
+reverse-pages = 反轉頁面順序
+# Page thumbnail context menu: reverse the selected pages.
+page-reverse = 反轉
+# Edit menu and Pages menu: split the PDF into separate files.
+split-pdf = 分割…
+# Command palette: open the Split dialog.
+split-pdf-long = 分割 PDF
+# Edit menu and Document menu: permanently bake form fields and annotations into page content.
+flatten-forms-and-markup = 平面化表單與標示…
+# Edit menu and page context menu: drag a rectangle to copy or save a PNG of part of a page.
+take-snapshot = 擷取快照
+# Command palette: open Properties on Info with Remove all metadata checked.
+remove-metadata-cmd = 移除所有中繼資料…
+# Command palette: open Encrypt in Restrictions only mode.
+restrict-permissions-cmd = 限制權限…
+# Crop bar button and Command palette: crop every page in scope to its drawn content.
+crop-trim-margins = 修剪邊界
+# Tooltip for crop-trim-margins.
+crop-trim-margins-help = 將每頁裁切至其內容範圍
+# Command palette: open Properties on the Security tab.
+show-security = 顯示安全性
+# Command palette: open Properties on the Fonts tab.
+show-fonts = 顯示字型
+# Command palette: open Properties on the Attachments tab.
+show-attachments = 顯示附件
+# Command palette: open Properties on the Page boxes tab.
+show-page-boxes = 顯示頁面方框
+
+# Properties inspector tabs.
+props-tab-info = 資訊
+props-tab-security = 安全性
+props-tab-fonts = 字型
+props-tab-attachments = 附件
+props-tab-boxes = 頁面方框
+# Properties -> Info: checkbox to clear all Info fields and remove the XMP packet.
+props-strip-metadata = 移除所有中繼資料，包含 XMP
+# Helper text under props-strip-metadata.
+props-strip-metadata-note = 清除上方欄位（可輸入任何要保留的內容），並移除應用程式、製作程式、日期與 XMP 封包。
+# Properties -> Info: primary button label when props-strip-metadata is checked.
+props-remove-metadata-btn = 移除中繼資料
+# Properties -> Info facts labels.
+meta-words = 字詞數
+meta-characters = 字元數
+meta-counting = 計算中…
+meta-tagged = 已標記
+meta-language = 語言
+meta-pdfa = PDF/A
+meta-fast-web-view = 快速網頁檢視
+meta-yes = 是
+meta-no = 否
+# Hint pill after stripping metadata.
+props-metadata-removed = 已移除中繼資料
+
+# Properties -> Security tab.
+sec-not-protected = 未受保護
+sec-not-protected-about = 任何人都能開啟、列印、複製與變更。
+sec-encryption = 加密
+sec-password-to-open = 開啟密碼
+sec-encrypted-metadata = 加密中繼資料
+sec-what-people-can-do = 使用者可執行的操作
+sec-honour-note = 各應用程式會自行決定是否遵循這些限制。
+sec-change-protection = 變更保護…
+
+# Properties -> Fonts tab.
+fonts-summary = { $total } 個字型
+fonts-summary-unembedded = { $total } 個字型 · { $unembedded } 個未內嵌
+fonts-embedded-subset = 內嵌子集
+fonts-embedded = 已內嵌
+fonts-not-embedded = 未內嵌
+fonts-pages = 第 { $pages } 頁
+fonts-page = 第 { $page } 頁
+fonts-empty-title = 沒有字型
+fonts-empty-about = 頁面沒有文字，或只有影像。
+
+# Properties -> Attachments tab.
+attach-empty-title = 尚無附件
+attach-empty-about = 附加於此處的檔案會隨 PDF 一起傳遞。
+attach-add = 加入附件…
+attach-save = 儲存附件…
+attach-remove = 移除附件
+attach-on-page = 位於第 { $page } 頁
+attach-added-date = 加入日期 { $date }
+attach-removed-hint = 已移除「{ $name }」
+attach-saved-hint = 已儲存「{ $name }」
+attach-save-failed = 無法儲存「{ $name }」
+attach-add-failed = 無法附加「{ $name }」
+
+# Properties -> Page boxes tab.
+boxes-page = 頁面
+boxes-of = 共 { $total } 頁
+boxes-prev-page = 上一頁
+boxes-next-page = 下一頁
+boxes-size = 大小
+boxes-orientation = 方向
+boxes-portrait = 直向
+boxes-landscape = 橫向
+boxes-square = 正方形
+boxes-rotation = 旋轉
+boxes-media = 媒體方框
+boxes-crop = 裁切方框
+boxes-trim = 修剪方框
+boxes-bleed = 出血方框
+boxes-art = 圖稿方框
+boxes-at = 位於 { $x }、{ $y }
+boxes-same-as-crop = 與裁切方框相同
+boxes-same-as-media = 與媒體方框相同
+boxes-sizes-heading = 此文件中的尺寸
+boxes-pages-range = 第 { $range } 頁 · { $desc }
+boxes-page-single = 第 { $page } 頁 · { $desc }
+
+# Encrypt dialog: modes and granular permissions.
+enc-protection = 保護
+enc-mode-open = 開啟密碼
+enc-mode-restrict = 僅限制
+enc-restrict-about = 任何人都能開啟。變更允許的操作需要權限密碼。
+enc-restrict-toggle = 限制使用者可執行的操作
+enc-owner-password = 權限密碼
+enc-owner-verify = 確認權限密碼
+enc-allow-heading = 允許使用者
+enc-perm-print = 列印
+enc-perm-print-hq = 高品質列印
+enc-perm-copy = 複製文字與影像
+enc-perm-modify = 變更內容
+enc-perm-annotate = 加入註解
+enc-perm-fill = 填寫表單
+enc-perm-assemble = 插入、旋轉與刪除頁面
+enc-perm-accessibility = 使用螢幕閱讀器閱讀
+enc-encrypt-metadata = 一併加密中繼資料
+enc-restrict-button = 限制權限
+enc-err-same-password = 請使用與開啟密碼不同的密碼。
+enc-err-nothing-restricted = 尚未限制任何項目。請取消勾選不允許使用者執行的操作。
+
+# Flatten forms and markup dialog.
+flatten-title = 要在「{ $name }」中平面化表單與標示嗎？
+flatten-about = 它們會成為頁面的一部分：將無法再填寫或編輯。在儲存前仍可復原。
+flatten-forms-check = 平面化表單欄位（{ $count }）
+flatten-markup-check = 平面化註解與標示（{ $count }）
+flatten-scripts-warn = 此表單會執行指令碼（計算、檢查）。平面化後，欄位將不再執行這些指令碼。
+flatten-signed-warn = 其數位簽章將不再有效。
+flatten-btn-both = 平面化表單與標示
+flatten-btn-forms = 平面化表單欄位
+flatten-btn-markup = 平面化標示
+flatten-choose-one = 選擇要平面化的項目。
+flatten-done-both = 已平面化 { $forms } 個欄位與 { $markup } 則註解
+flatten-done-forms = 已平面化 { $count } 個表單欄位
+flatten-done-markup = 已平面化 { $count } 則註解
+
+# Export pages as images & embedded images dialogs.
+img-export-format = 格式
+img-export-resolution = 解析度
+img-export-quality = 品質
+img-export-webp-note = WebP 影像會以無失真方式儲存。
+img-export-summary-each = { $count } 張影像 · 每張 { $w } × { $h } px
+img-export-summary-first = { $count } 張影像 · 第 { $page } 頁為 { $w } × { $h } px
+img-export-size-warn = 第 { $page } 頁為 { $w } × { $h } px，可能需要一些時間。
+img-export-btn-one = 匯出影像…
+img-export-btn-many = 匯出 { $count } 張影像…
+img-export-folder-title = 選擇影像的資料夾
+img-export-progress = 正在匯出第 { $current } 頁，共 { $total } 頁…
+img-export-replace-title = 要在「{ $folder }」中取代 { $count } 張影像嗎？
+img-export-replace-about = 名稱相同的現有檔案將被覆寫。
+img-export-replace-btn = 取代影像
+img-export-done = 已匯出 { $count } 張影像
+img-export-show-folder = 在資料夾中顯示
+img-export-failed = 無法匯出影像
+img-export-try-again = 再試一次
+
+embed-format-original = 原始
+embed-skip-small = 略過小於 32 × 32 px 的影像
+embed-counting = 正在計算影像…
+embed-summary = { $images } 張影像，分佈於 { $pages } 頁
+embed-summary-one-page = { $images } 張影像，位於 1 頁
+embed-empty = 這些頁面沒有影像
+embed-all-pages-btn = 從所有頁面匯出
+embed-export-failed = 無法匯出內嵌影像
+
+# Split PDF dialog.
+split-title = 分割「{ $name }」
+split-mode = 分割
+split-mode-count = 依頁數
+split-mode-at = 於指定頁面
+split-mode-bookmarks = 依書籤
+split-pages-per-file = 每個檔案的頁數
+split-start-at = 新檔案開始於
+split-start-at-placeholder = 5, 9, 14
+split-err-count = 請輸入 1 到 { $max } 之間的數字
+split-err-pages = 請輸入 2 到 { $max } 之間的頁碼
+split-err-bookmarks = 此文件沒有最上層書籤。
+split-unsaved-note = 包含你尚未儲存的變更。
+split-btn = 分割為 { $count } 個檔案…
+split-folder-title = 選擇分割後 PDF 的資料夾
+split-replace-title = 要在「{ $folder }」中取代 { $count } 個檔案嗎？
+split-replace-btn = 取代檔案
+split-done = 已分割為 { $count } 個檔案
+split-failed = 無法分割文件
+
+# Merge PDFs dialog & Create PDF from images.
+merge-title = 合併 PDF
+merge-this-document = { $name }（此文件）
+merge-pages-count = { $count } 頁
+merge-remove-file = 從清單移除
+merge-add-files = 加入檔案…
+merge-total = { $files } 個檔案 · { $pages } 頁
+merge-btn = 合併 { $count } 個檔案
+merge-err-need-two = 請再加入一個檔案以合併。
+merge-failed = 無法合併 PDF
+merge-picker-title = 選擇要合併的 PDF
+images-to-pdf-picker-title = 選擇要建立新 PDF 的影像
+images-to-pdf-done = 已用 { $count } 張影像製作 PDF
+
+# Trim margins (auto-crop).
+trim-done = 已修剪 { $count } 頁
+trim-done-skipped = 已修剪 { $count } 頁 · { $skipped } 頁無可修剪
+trim-nothing = 這些頁面沒有可修剪的內容
+
+# Snapshot (region screenshot capture).
+snapshot-prompt = 拖曳以擷取區域
+snapshot-save = 儲存…
+snapshot-copy = 複製
+snapshot-close = 關閉
+snapshot-copied = 已複製 { $w } × { $h } px 影像
+snapshot-saved = 已儲存快照
+snapshot-copy-failed = 無法複製影像
+snapshot-save-failed = 無法儲存快照
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+flatten-title-forms = 要在「{ $name }」中平面化表單欄位嗎？
+flatten-title-markup = 要在「{ $name }」中平面化標示嗎？
+embed-empty-all = 此 PDF 沒有內嵌影像。

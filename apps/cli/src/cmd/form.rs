@@ -766,12 +766,20 @@ pub struct FlattenArgs {
     /// Pages whose fields are flattened (default all).
     #[arg(short, long, default_value = "all")]
     pub pages: String,
+    /// Also flatten annotations into the page content.
+    #[arg(long)]
+    pub annotations: bool,
 }
 
 fn flatten(a: &FlattenArgs, g: &Global) -> Result<(), Fail> {
     edit_each("form", &a.files, g, |_, doc| {
         let pages = parse_pages(&a.pages, doc.page_count(), false)?;
-        let n = match doc.apply(Op::FlattenForm { pages: Some(pages.clone()) }).map_err(Fail::from)? {
+        let op = if a.annotations {
+            Op::Flatten { forms: true, annotations: true, pages: Some(pages.clone()) }
+        } else {
+            Op::FlattenForm { pages: Some(pages.clone()) }
+        };
+        let n = match doc.apply(op).map_err(Fail::from)? {
             reader_ops::edit::OpResult::Count(n) => n,
             _ => 0,
         };

@@ -2506,3 +2506,340 @@ whats-new = ما الجديد
 whats-new-in = ما الجديد في الإصدار { $version }
 now-using = أنت الآن على الإصدار { $version }
 see-whats-new = اطّلع على الجديد
+
+merge-pdfs = دمج ملفات PDF…
+create-pdf-from-images = إنشاء PDF من الصور…
+start-drop-hint-media = أفلت ملفات PDF أو الصور هنا، أو اضغط { $keys }
+export-page-images = الصور…
+export-as-images = تصدير الصفحات كصور
+page-export-as-images = تصدير كصور…
+export-embedded-images = الصور المضمّنة…
+export-as-embedded-images = تصدير الصور المضمّنة
+select-odd-pages = تحديد الصفحات الفردية
+select-even-pages = تحديد الصفحات الزوجية
+reverse-pages = عكس ترتيب الصفحات
+page-reverse = عكس
+split-pdf = تقسيم…
+split-pdf-long = تقسيم PDF
+flatten-forms-and-markup = تسطيح النماذج والعلامات…
+take-snapshot = التقاط لقطة
+remove-metadata-cmd = إزالة كل البيانات الوصفية…
+restrict-permissions-cmd = تقييد الأذونات…
+crop-trim-margins = قص الهوامش
+crop-trim-margins-help = يقصّ كل صفحة لتقتصر على ما ترسمه
+show-security = إظهار الأمان
+show-fonts = إظهار الخطوط
+show-attachments = إظهار المرفقات
+show-page-boxes = إظهار صناديق الصفحة
+
+props-tab-info = المعلومات
+props-tab-security = الأمان
+props-tab-fonts = الخطوط
+props-tab-attachments = المرفقات
+props-tab-boxes = صناديق الصفحة
+props-strip-metadata = إزالة كل البيانات الوصفية، بما فيها XMP
+props-strip-metadata-note = يمسح الحقول أعلاه (اكتب أيًّا منها تريد الاحتفاظ به)، ويزيل التطبيق والمنتج والتواريخ وحزمة XMP.
+props-remove-metadata-btn = إزالة البيانات الوصفية
+meta-words = الكلمات
+meta-characters = الأحرف
+meta-counting = جارٍ العدّ…
+meta-tagged = موسوم
+meta-language = اللغة
+meta-pdfa = PDF/A
+meta-fast-web-view = عرض الويب السريع
+meta-yes = نعم
+meta-no = لا
+props-metadata-removed = تمت إزالة البيانات الوصفية
+
+sec-not-protected = غير محمي
+sec-not-protected-about = يمكن لأي شخص فتحه وطباعته ونسخه وتغييره.
+sec-encryption = التشفير
+sec-password-to-open = كلمة سر للفتح
+sec-encrypted-metadata = بيانات وصفية مشفّرة
+sec-what-people-can-do = ما يمكن للمستخدمين فعله
+sec-honour-note = تختار التطبيقات ما إذا كانت تحترم هذه القيود.
+sec-change-protection = تغيير الحماية…
+
+fonts-summary = { $total ->
+    [zero] لا خطوط
+    [one] خط واحد
+    [two] خطان
+    [few] { $total } خطوط
+    [many] { $total } خطًا
+   *[other] { $total } خط
+}
+fonts-summary-unembedded = { $total ->
+    [zero] لا خطوط · غير المضمّن: { $unembedded }
+    [one] خط واحد · غير المضمّن: { $unembedded }
+    [two] خطان · غير المضمّن: { $unembedded }
+    [few] { $total } خطوط · غير المضمّن: { $unembedded }
+    [many] { $total } خطًا · غير المضمّن: { $unembedded }
+   *[other] { $total } خط · غير المضمّن: { $unembedded }
+}
+fonts-embedded-subset = مجموعة فرعية مضمّنة
+fonts-embedded = مضمّن
+fonts-not-embedded = غير مضمّن
+fonts-pages = الصفحات { $pages }
+fonts-page = صفحة { $page }
+fonts-empty-title = لا خطوط
+fonts-empty-about = لا تحتوي صفحاته على نص، أو لا تحتوي إلا على صور.
+
+attach-empty-title = لا مرفقات بعد
+attach-empty-about = تُحفظ الملفات المرفقة هنا داخل ملف PDF.
+attach-add = إضافة مرفق…
+attach-save = حفظ المرفق…
+attach-remove = إزالة المرفق
+attach-on-page = في الصفحة { $page }
+attach-added-date = أُضيف في { $date }
+attach-removed-hint = أُزيل «{ $name }»
+attach-saved-hint = تم حفظ «{ $name }»
+attach-save-failed = تعذّر حفظ «{ $name }»
+attach-add-failed = تعذّر إرفاق «{ $name }»
+
+boxes-page = الصفحة
+boxes-of = من { $total }
+boxes-prev-page = الصفحة السابقة
+boxes-next-page = الصفحة التالية
+boxes-size = الحجم
+boxes-orientation = الاتجاه
+boxes-portrait = عمودي
+boxes-landscape = أفقي
+boxes-square = مربع
+boxes-rotation = التدوير
+boxes-media = صندوق الوسائط
+boxes-crop = صندوق الاقتصاص
+boxes-trim = صندوق التشذيب
+boxes-bleed = صندوق النزيف
+boxes-art = صندوق الفن
+boxes-at = عند { $x }، { $y }
+boxes-same-as-crop = مطابق لصندوق الاقتصاص
+boxes-same-as-media = مطابق لصندوق الوسائط
+boxes-sizes-heading = الأحجام في هذا المستند
+boxes-pages-range = الصفحات { $range } · { $desc }
+boxes-page-single = الصفحة { $page } · { $desc }
+
+enc-protection = الحماية
+enc-mode-open = كلمة سر للفتح
+enc-mode-restrict = القيود فقط
+enc-restrict-about = يمكن لأي شخص فتحه. أما تغيير ما يسمح به فيتطلب كلمة سر الأذونات.
+enc-restrict-toggle = تقييد ما يمكن للمستخدمين فعله
+enc-owner-password = كلمة سر الأذونات
+enc-owner-verify = التحقق من كلمة سر الأذونات
+enc-allow-heading = السماح للمستخدمين بـ
+enc-perm-print = الطباعة
+enc-perm-print-hq = الطباعة بجودة عالية
+enc-perm-copy = نسخ النص والصور
+enc-perm-modify = تغيير المحتوى
+enc-perm-annotate = إضافة تعليقات
+enc-perm-fill = ملء النماذج
+enc-perm-assemble = إدراج الصفحات وتدويرها وحذفها
+enc-perm-accessibility = القراءة باستخدام قارئات الشاشة
+enc-encrypt-metadata = تشفير البيانات الوصفية أيضًا
+enc-restrict-button = تقييد الأذونات
+enc-err-same-password = استخدم كلمة سر مختلفة عن كلمة سر الفتح.
+enc-err-nothing-restricted = لا شيء مقيّد. أزل تحديد ما لا يمكن للمستخدمين فعله.
+
+flatten-title = تسطيح النماذج والعلامات في «{ $name }»؟
+flatten-about = تصبح جزءًا من الصفحة: غير قابلة للملء أو التعديل بعد الآن. يبقى التراجع متاحًا إلى أن تحفظ.
+flatten-forms-check = { $count ->
+    [zero] تسطيح حقول النموذج ({ $count })
+    [one] تسطيح حقل نموذج واحد ({ $count })
+    [two] تسطيح حقلي نموذج ({ $count })
+    [few] تسطيح حقول النموذج ({ $count })
+    [many] تسطيح حقول النموذج ({ $count })
+   *[other] تسطيح حقول النموذج ({ $count })
+}
+flatten-markup-check = { $count ->
+    [zero] تسطيح التعليقات والعلامات ({ $count })
+    [one] تسطيح تعليق وعلامة ({ $count })
+    [two] تسطيح تعليقين وعلامتين ({ $count })
+    [few] تسطيح التعليقات والعلامات ({ $count })
+    [many] تسطيح التعليقات والعلامات ({ $count })
+   *[other] تسطيح التعليقات والعلامات ({ $count })
+}
+flatten-scripts-warn = يشغّل هذا النموذج نصوصًا برمجية (حسابات وفحوص). تتوقف الحقول المسطّحة عن تشغيلها.
+flatten-signed-warn = ستبطل توقيعاته الرقمية.
+flatten-btn-both = تسطيح النماذج والعلامات
+flatten-btn-forms = تسطيح حقول النموذج
+flatten-btn-markup = تسطيح العلامات
+flatten-choose-one = اختر ما تريد تسطيته.
+flatten-done-both = سُطّح { $forms } من حقول النموذج و{ $markup } من التعليقات
+flatten-done-forms = { $count ->
+    [zero] لم يُسطَّح أي حقل نموذج
+    [one] تم تسطيح حقل نموذج واحد
+    [two] تم تسطيح حقلَي نموذج
+    [few] تم تسطيح { $count } حقول نموذج
+    [many] تم تسطيح { $count } حقل نموذج
+   *[other] تم تسطيح { $count } حقل نموذج
+}
+flatten-done-markup = { $count ->
+    [zero] لم يُسطَّح أي تعليق
+    [one] تم تسطيح تعليق واحد
+    [two] تم تسطيح تعليقين
+    [few] تم تسطيح { $count } تعليقات
+    [many] تم تسطيح { $count } تعليق
+   *[other] تم تسطيح { $count } تعليق
+}
+
+img-export-format = التنسيق
+img-export-resolution = الدقة
+img-export-quality = الجودة
+img-export-webp-note = تُحفظ صور WebP دون فقدان.
+img-export-summary-each = { $count ->
+    [zero] لا صور · { $w } × { $h } بكسل
+    [one] صورة واحدة · { $w } × { $h } بكسل
+    [two] صورتان · { $w } × { $h } بكسل لكل صورة
+    [few] { $count } صور · { $w } × { $h } بكسل لكل صورة
+    [many] { $count } صورة · { $w } × { $h } بكسل لكل صورة
+   *[other] { $count } صورة · { $w } × { $h } بكسل لكل صورة
+}
+img-export-summary-first = عدد الصور: { $count } · { $w } × { $h } بكسل للصفحة { $page }
+img-export-size-warn = الصفحة { $page } بحجم { $w } × { $h } بكسل؛ قد يستغرق التصدير بعض الوقت.
+img-export-btn-one = تصدير الصورة…
+img-export-btn-many = تصدير { $count } من الصور…
+img-export-folder-title = اختر مجلدًا للصور
+img-export-progress = جارٍ تصدير الصفحة { $current } من { $total }…
+img-export-replace-title = { $count ->
+    [zero] هل تريد استبدال الصور في «{ $folder }»؟
+    [one] هل تريد استبدال صورة واحدة في «{ $folder }»؟
+    [two] هل تريد استبدال صورتين في «{ $folder }»؟
+    [few] هل تريد استبدال { $count } صور في «{ $folder }»؟
+    [many] هل تريد استبدال { $count } صورة في «{ $folder }»؟
+   *[other] هل تريد استبدال { $count } صورة في «{ $folder }»؟
+}
+img-export-replace-about = ستُستبدل الملفات الموجودة بالأسماء نفسها.
+img-export-replace-btn = استبدال الصور
+img-export-done = { $count ->
+    [zero] لم تُصدَّر أي صورة
+    [one] تم تصدير صورة واحدة
+    [two] تم تصدير صورتين
+    [few] تم تصدير { $count } صور
+    [many] تم تصدير { $count } صورة
+   *[other] تم تصدير { $count } صورة
+}
+img-export-show-folder = إظهار في المجلد
+img-export-failed = تعذّر تصدير الصور
+img-export-try-again = حاول مرة أخرى
+
+embed-format-original = الأصلي
+embed-skip-small = تخطَّ الصور الأصغر من 32 × 32 بكسل
+embed-counting = جارٍ عدّ الصور…
+embed-summary = { $images ->
+    [zero] لا صور في { $pages } من الصفحات
+    [one] صورة واحدة في { $pages } من الصفحات
+    [two] صورتان في { $pages } من الصفحات
+    [few] { $images } صور في { $pages } من الصفحات
+    [many] { $images } صورة في { $pages } من الصفحات
+   *[other] { $images } صورة في { $pages } من الصفحات
+}
+embed-summary-one-page = { $images ->
+    [zero] لا صور في صفحة واحدة
+    [one] صورة واحدة في صفحة واحدة
+    [two] صورتان في صفحة واحدة
+    [few] { $images } صور في صفحة واحدة
+    [many] { $images } صورة في صفحة واحدة
+   *[other] { $images } صورة في صفحة واحدة
+}
+embed-empty = لا توجد صور في هذه الصفحات
+embed-all-pages-btn = تصدير من كل الصفحات
+embed-export-failed = تعذّر تصدير الصور المضمّنة
+
+split-title = تقسيم «{ $name }»
+split-mode = التقسيم
+split-mode-count = حسب عدد الصفحات
+split-mode-at = عند صفحات محددة
+split-mode-bookmarks = حسب الإشارات المرجعية
+split-pages-per-file = الصفحات في كل ملف
+split-start-at = بدء ملف جديد عند
+split-start-at-placeholder = 5, 9, 14
+split-err-count = اكتب عددًا من 1 إلى { $max }
+split-err-pages = اكتب أرقام صفحات من 2 إلى { $max }
+split-err-bookmarks = لا يحتوي هذا المستند على إشارات مرجعية من المستوى الأعلى.
+split-unsaved-note = يتضمن تغييراتك غير المحفوظة.
+split-btn = { $count ->
+    [zero] تقسيم إلى ملفات…
+    [one] تقسيم إلى ملف واحد…
+    [two] تقسيم إلى ملفين…
+    [few] تقسيم إلى { $count } ملفات…
+    [many] تقسيم إلى { $count } ملفًا…
+   *[other] تقسيم إلى { $count } ملف…
+}
+split-folder-title = اختر مجلدًا لملفات PDF المقسمة
+split-replace-title = { $count ->
+    [zero] هل تريد استبدال الملفات في «{ $folder }»؟
+    [one] هل تريد استبدال ملف واحد في «{ $folder }»؟
+    [two] هل تريد استبدال ملفين في «{ $folder }»؟
+    [few] هل تريد استبدال { $count } ملفات في «{ $folder }»؟
+    [many] هل تريد استبدال { $count } ملفًا في «{ $folder }»؟
+   *[other] هل تريد استبدال { $count } ملف في «{ $folder }»؟
+}
+split-replace-btn = استبدال الملفات
+split-done = { $count ->
+    [zero] لم يُقسَّم إلى ملفات
+    [one] تم التقسيم إلى ملف واحد
+    [two] تم التقسيم إلى ملفين
+    [few] تم التقسيم إلى { $count } ملفات
+    [many] تم التقسيم إلى { $count } ملفًا
+   *[other] تم التقسيم إلى { $count } ملف
+}
+split-failed = تعذّر تقسيم المستند
+
+merge-title = دمج ملفات PDF
+merge-this-document = { $name } (هذا المستند)
+merge-pages-count = { $count ->
+    [zero] لا صفحات
+    [one] صفحة واحدة
+    [two] صفحتان
+    [few] { $count } صفحات
+    [many] { $count } صفحة
+   *[other] { $count } صفحة
+}
+merge-remove-file = إزالة من القائمة
+merge-add-files = إضافة ملفات…
+merge-total = الملفات: { $files } · الصفحات: { $pages }
+merge-btn = دمج { $count } من الملفات
+merge-err-need-two = أضف ملفًا آخر للدمج.
+merge-failed = تعذّر دمج ملفات PDF
+merge-picker-title = اختر ملفات PDF للدمج
+images-to-pdf-picker-title = اختر صورًا لملف PDF جديد
+images-to-pdf-done = { $count ->
+    [zero] لم يُنشأ ملف PDF من أي صورة
+    [one] تم إنشاء ملف PDF من صورة واحدة
+    [two] تم إنشاء ملف PDF من صورتين
+    [few] تم إنشاء ملف PDF من { $count } صور
+    [many] تم إنشاء ملف PDF من { $count } صورة
+   *[other] تم إنشاء ملف PDF من { $count } صورة
+}
+
+trim-done = { $count ->
+    [zero] لم تُقص أي صفحة
+    [one] تم قص صفحة واحدة
+    [two] تم قص صفحتين
+    [few] تم قص { $count } صفحات
+    [many] تم قص { $count } صفحة
+   *[other] تم قص { $count } صفحة
+}
+trim-done-skipped = { $count ->
+    [zero] لم تُقص أي صفحة · { $skipped } لم يُقصّ منها شيء
+    [one] تم قص صفحة واحدة · { $skipped } لم يُقصّ منها شيء
+    [two] تم قص صفحتين · { $skipped } لم يُقصّ منها شيء
+    [few] تم قص { $count } صفحات · { $skipped } لم يُقصّ منها شيء
+    [many] تم قص { $count } صفحة · { $skipped } لم يُقصّ منها شيء
+   *[other] تم قص { $count } صفحة · { $skipped } لم يُقصّ منها شيء
+}
+trim-nothing = لا يوجد ما يُقصّ في هذه الصفحات
+
+snapshot-prompt = اسحب لالتقاط منطقة
+snapshot-save = حفظ…
+snapshot-copy = نسخ
+snapshot-close = إغلاق
+snapshot-copied = تم نسخ صورة بمقاس { $w } × { $h } بكسل
+snapshot-saved = تم حفظ اللقطة
+snapshot-copy-failed = تعذّر نسخ الصورة
+snapshot-save-failed = تعذّر حفظ اللقطة
+snapshot-dpi-72 = 72 dpi
+snapshot-dpi-144 = 144 dpi
+snapshot-dpi-288 = 288 dpi
+flatten-title-forms = تسطيح حقول النموذج في «{ $name }»؟
+flatten-title-markup = تسطيح العلامات في «{ $name }»؟
+embed-empty-all = لا يحتوي ملف PDF هذا على صور مضمّنة.

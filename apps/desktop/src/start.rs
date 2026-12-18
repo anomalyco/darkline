@@ -1,6 +1,6 @@
 //! The start screen: the window with no document, and a split's new pane under its chooser.
 //! Darkline's stroke, dimmed, over what to do: with no recent files (the browser, which keeps
-//! none, always starts so) a card to drop PDFs on over Open…, Scan…, New blank and Try the
+//! none, always starts so) a card to drop PDFs on over Open…, Scan…, New blank, Merge PDFs… and Try the
 //! sample; with some, their first pages (recents.rs) beside a tile to drop more on. The maker's
 //! wordmark at the foot, as About's. The owner's choice of 2026-12-11 (directions A and C).
 
@@ -154,7 +154,7 @@ fn fresh(s: &App, k: &Kit, w: f32, dark: bool) -> El {
         .child(el().h(16.0))
         .child(text(t::open_a_pdf()).font(TITLE).color(c.text_base))
         .child(el().h(4.0))
-        .child(text(t::start_drop_hint(crate::keymap::label("open"))).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center));
+        .child(text(t::start_drop_hint_media(crate::keymap::label("open"))).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center));
     col().items_center().child(card).child(el().h(24.0)).child(actions(s, k, w))
 }
 
@@ -309,7 +309,7 @@ fn rows(s: &App, k: &Kit, w: f32) -> El {
 
 // ---- The actions ----
 
-/// Open…, Scan… (where the build scans), New blank, and with no recent files Try the sample: on as
+/// Open…, Scan… (where the build scans), New blank, Merge PDFs…, and with no recent files Try the sample: on as
 /// few lines as `w` allows.
 fn actions(s: &App, k: &Kit, w: f32) -> El {
     let lines = layout_actions(s, k, w).into_iter().map(|line| row().gap(8.0).center_y().children(line.into_iter().map(|a| action(k, a))));
@@ -321,6 +321,7 @@ enum Action {
     Open,
     Scan,
     Blank,
+    Merge,
     Sample,
 }
 
@@ -329,6 +330,7 @@ fn label(a: Action) -> &'static str {
         Action::Open => t::open(),
         Action::Scan => t::start_scan(),
         Action::Blank => t::start_new_blank(),
+        Action::Merge => t::merge_pdfs(),
         Action::Sample => t::start_try_sample(),
     }
 }
@@ -339,6 +341,7 @@ fn wanted(s: &App) -> Vec<Action> {
         all.push(Action::Scan);
     }
     all.push(Action::Blank);
+    all.push(Action::Merge);
     if s.recent.is_empty() {
         all.push(Action::Sample);
     }
@@ -371,6 +374,7 @@ fn action(k: &Kit, a: Action) -> El {
         Action::Open => ("open", Button::new(label(a)).variant(ButtonVariant::Submit).icon(&ic::FOLDER).on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))),
         Action::Scan => ("scan", Button::new(label(a)).icon(&crate::tools::SCANNER).on_press(crate::scan::new_document)),
         Action::Blank => ("new-blank", Button::new(label(a)).icon(&crate::tools::BLANK_PAGE).on_press(|s: &mut App| new_blank(s))),
+        Action::Merge => ("merge-pdfs", Button::new(label(a)).icon(&crate::tools::SPLIT_PAGES).on_press(|s: &mut App, tx: &mut Tx| crate::edit::split_merge::open_merge(s, tx))),
         Action::Sample => ("sample", Button::new(label(a)).variant(ButtonVariant::GhostMuted).icon(&ic::FILE_DOCUMENT).on_press(|s: &mut App| open_sample(s))),
     };
     b.build(k).key(key)

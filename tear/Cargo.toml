@@ -50,6 +50,7 @@ reader-ffi = { path = "../crates/ffi" }
 reader-js = { path = "../crates/js" }
 reader-mcp = { path = "../crates/mcp" }
 reader-ops = { path = "../crates/ops" }
+reader-export = { path = "../crates/export", features = ["images"] }
 reader-scan = { path = "../crates/scan" }
 # The fake eSCL scanner's pages (crates/scan/dev/escl_fake.rs).
 jpeg-encoder = "0.6"
