@@ -50,7 +50,7 @@ const PLUGIN_MAX_STEPS: u64 = 100_000;
 const PLUGIN_HEAP_BYTES: u64 = 2 * 1024 * 1024;
 const PLUGIN_OUTPUT_BYTES: usize = 32 * 1024;
 const PLUGIN_VALUE_DEPTH: usize = 16;
-const PLUGIN_COMPILE_STACK_BYTES: usize = 256 * 1024;
+const PLUGIN_COMPILE_STACK_BYTES: usize = 512 * 1024;
 
 /// Why a plugin program could not be compiled or run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +169,18 @@ fn pre_scan(source: &str) -> Result<(), Failure> {
         if tokens > MAX_TOKENS {
             return Err(Failure::Limit);
         }
+        let tail = &bytes[i - 1..];
+        if tail.starts_with(b"===") || tail.starts_with(b"!==") {
+            i += 2;
+            continue;
+        }
+        if matches!(
+            tail,
+            [b'=' | b'!' | b'<' | b'>', b'=', ..] | [b'?', b'?', ..] | [b'&', b'&', ..] | [b'|', b'|', ..]
+        ) {
+            i += 1;
+            continue;
+        }
         match byte {
             b'\'' | b'"' => loop {
                 let c = *bytes.get(i).ok_or(Failure::Script)?;
@@ -212,7 +224,8 @@ fn pre_scan(source: &str) -> Result<(), Failure> {
                 }
             }
             b'=' | b'!' | b'+' | b'-' | b'?' | b'*' => recursive += 1,
-            b'.' | b':' | b',' | b';' | b'%' | b'|' | b'&' | b'<' | b'>' => {}
+            b';' => recursive = 0,
+            b'.' | b':' | b',' | b'%' | b'|' | b'&' | b'<' | b'>' => {}
             _ => return Err(Failure::Script),
         }
         if brackets.len() > MAX_NESTING || recursive > 64 {

@@ -182,11 +182,12 @@ impl Renderer {
                 px.fill(0);
             }
         }
-        let png = encode_png_cropped(&rgba)?;
+        let (png, origin) = encode_png_cropped(&rgba)?;
         Ok(Texture {
             width: WIDTH as u32,
             height: HEIGHT as u32,
             rgba,
+            origin,
             png,
         })
     }
@@ -669,7 +670,7 @@ fn shade_cpu(packed: &[u32], color_gloss: [f32; 4], coeff: [f32; 4]) -> Vec<u8> 
 
 /// Encode the tight bounding box of non-transparent pixels plus a 4px transparent margin.
 /// The full 896x320 rgba stays in Texture for the preview; the PNG is what other hosts embed.
-fn encode_png_cropped(rgba: &[u8]) -> Result<Vec<u8>, Fault> {
+fn encode_png_cropped(rgba: &[u8]) -> Result<(Vec<u8>, [u32; 2]), Fault> {
     let mut min_x = WIDTH;
     let mut min_y = HEIGHT;
     let mut max_x = 0usize;
@@ -712,5 +713,5 @@ fn encode_png_cropped(rgba: &[u8]) -> Result<Vec<u8>, Fault> {
         writer.write_image_data(&cropped).map_err(|_| Fault::Unavailable)?;
         writer.finish().map_err(|_| Fault::Unavailable)?;
     }
-    Ok(out)
+    Ok((out, [x0 as u32, y0 as u32]))
 }

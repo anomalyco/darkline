@@ -300,8 +300,24 @@ fn save_plugin(s: &mut App, id: &str) {
         set_error(s, t::sign_no_folder().into());
         return;
     }
-    let ready = s.plugins.entries.get(i).and_then(|e| e.pixels.clone()).map(|px| (px, sig.size[0], sig.size[1]));
+    let ready = plugin_thumb(&s.plugins.entries[i]);
     keep(s, sig, ready);
+}
+
+// Match the worker's crop exactly. Reusing the full pad here would squash tall signatures
+// into the cropped stamp's aspect ratio. No PNG decode or bounds scan on the UI thread.
+fn plugin_thumb(entry: &crate::plugins::Entry) -> Option<Thumb> {
+    let texture = entry.frame.as_ref()?.texture.as_ref()?;
+    let [x, y, w, h] = texture.ink_rect()?;
+    entry.pixels.as_ref()?.with_rgba(|width, height, bytes| {
+        if (width, height) != (texture.width, texture.height) { return None; }
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for row in y..y + h {
+            let offset = ((row * width + x) * 4) as usize;
+            rgba.extend_from_slice(bytes.get(offset..offset + w as usize * 4)?);
+        }
+        Some((Pixels::from_rgba(w, h, rgba), w as f32 / 2., h as f32 / 2.))
+    })?
 }
 
 fn remove(s: &mut App, i: usize) {

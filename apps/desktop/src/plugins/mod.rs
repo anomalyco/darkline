@@ -17,11 +17,34 @@ use reader_plugins::{
 };
 use rune::{Pixels, Tx};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const MAX_INSTALLED: usize = 8;
 
+// A callback may outlive the tree it was built for. Neither the vector slot nor a package
+// id distinguishes a removed and re-imported tool from the one whose permissions were shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Target(u64);
+
+impl Target {
+    fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn new(entry: &Entry) -> Self {
+        entry.target
+    }
+
+    fn index(self, s: &App) -> Option<usize> {
+        s.plugins.entries.iter().position(|entry| entry.target == self)
+    }
+}
+
 pub struct Entry {
+    target: Target,
+    reopen: bool,
     pub package: Package,
     pub enabled: bool,
     pub fault: Option<Fault>,
@@ -38,6 +61,8 @@ impl Entry {
     fn new(package: Package) -> Self {
         Self {
             package,
+            target: Target::fresh(),
+            reopen: false,
             enabled: false,
             fault: None,
             frame: None,
@@ -51,10 +76,12 @@ impl Entry {
     }
 
     pub fn busy(&self) -> bool {
-        self.instance.as_ref().is_some_and(Instance::busy)
+        self.reopen || self.instance.as_ref().is_some_and(Instance::busy)
     }
 
     fn reset(&mut self) {
+        self.target = Target::fresh();
+        self.reopen = false;
         self.instance = None;
         self.frame = None;
         self.pixels = None;
@@ -70,6 +97,7 @@ impl Entry {
     }
 
     fn submit(&mut self, action: &str, doc: Option<DocumentKey>, snapshot: Option<Snapshot>) -> Result<(), Fault> {
+        self.reopen = false;
         if self.instance.is_none() {
             let mut instance = Instance::start(self.package.clone(), &self.package.manifest.capabilities)?;
             if !self.storage.is_empty() {
@@ -301,12 +329,7 @@ pub fn signature(s: &App, i: usize) -> Option<Signature> {
         return None;
     }
     let image = frame.texture.as_ref()?;
-    // The worker crops the PNG to ink bounds; the live pad remains full-size.
-    let size = |offset: usize| Some(u32::from_be_bytes(image.png.get(offset..offset + 4)?.try_into().ok()?));
-    let (w, h) = (size(16)?, size(20)?);
-    if !(1..=image.width).contains(&w) || !(1..=image.height).contains(&h) {
-        return None;
-    }
+    let [_, _, w, h] = image.ink_rect()?;
     Some(Signature {
         ink: Ink::Image { png: image.png.clone() },
         size: [w as f32 / 2., h as f32 / 2.],
@@ -348,6 +371,7 @@ impl State {
         for entry in &mut self.entries {
             if entry.instance.is_some() && entry.document != doc {
                 entry.reset();
+                entry.reopen = entry.enabled;
                 changed = true;
             }
         }
@@ -369,10 +393,12 @@ impl State {
                     }
                     // Draw intermediate frames during a long gesture. They are not eligible for
                     // placement until the newest request has finished.
+                    if entry.strokes.is_empty() {
+                        frame.texture = None;
+                    }
                     entry.pixels = frame
                         .texture
                         .as_mut()
-                        .filter(|_| !entry.strokes.is_empty())
                         .map(|t| Pixels::from_rgba(t.width, t.height, std::mem::take(&mut t.rgba)));
                     entry.frame = Some(frame);
                 }
@@ -403,6 +429,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= state.receive(doc);
+    // Revoke all old endpoints together, but stagger cold starts (especially module Workers)
+    // across polls. The new snapshot comes from the active tab, never the old job.
+    if let Some(i) = state.entries.iter().position(|e| e.reopen) {
+        run(s, i, "open");
+        changed = true;
+    }
+    let state = &mut s.plugins;
     if state.started && state.dirty && !state.store.busy() {
         state.store.save(
             state

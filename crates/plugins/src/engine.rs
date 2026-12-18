@@ -51,7 +51,7 @@ impl Engine {
         let texture = match response.canvas {
             Some(canvas) => {
                 let renderer = self.renderer.as_mut().ok_or(Fault::Shader)?;
-                if event.strokes.is_empty() {
+                if event.strokes.iter().all(Vec::is_empty) {
                     None
                 } else {
                     Some(renderer.render(&canvas, &event.strokes)?)

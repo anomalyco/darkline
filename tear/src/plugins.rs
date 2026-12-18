@@ -1087,23 +1087,20 @@ fn apply_action(rt: &mut Rt, action: &Action, bug: bool) -> Result<Reply, String
             rt.state.close_tab(0);
             rt.invalidate();
             rt.frame(FRAME);
+            settle_plugins(rt)?;
             if rt.state.tab().is_some()
-                || rt
-                    .state
-                    .plugins
-                    .entries
-                    .iter()
-                    .any(|e| e.busy() || e.pixels.is_some() || e.frame.is_some())
+                || rt.state.plugins.entries.iter().any(|e| {
+                    e.pixels.is_some()
+                        || !e.strokes.is_empty()
+                        || e.frame.as_ref().is_some_and(|f| f.texture.is_some())
+                        || (e.enabled && e.frame.is_none())
+                })
             {
-                return Err("a plugin outlived the closed document".into());
+                return Err("stale document pixels or missing controls after close".into());
             }
             rt.state.open_path(path);
             wait_document(rt)?;
-            for i in 0..rt.state.plugins.entries.len() {
-                if rt.state.plugins.entries[i].enabled {
-                    hp::reload(&mut rt.state, i);
-                }
-            }
+            settle_plugins(rt)?;
             Ok(Reply::Ack)
         }
         Action::LeaveBusy { idx } => {
@@ -1724,7 +1721,8 @@ impl Test for Plugins {
             Action::CloseBusy => {
                 for i in 0..s.entries.len() {
                     if s.entries[i].enabled {
-                        s.open_entry(i);
+                        s.open_entry(i); // No document.
+                        s.open_entry(i); // Reopened document.
                     }
                 }
             }

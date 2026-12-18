@@ -122,7 +122,8 @@ if $dev; then
   plugins_dir=debug
 fi
 mkdir -p "$out/plugins"
-RUSTFLAGS="-C link-arg=--max-memory=67108864" "$cargo" build -p reader-plugins-wasm --target wasm32-unknown-unknown --profile "$plugins_profile"
+# As above for web-dev, use the release compiler's stack accounting in the worker.
+CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false RUSTFLAGS="-C link-arg=--max-memory=67108864" "$cargo" build -p reader-plugins-wasm --target wasm32-unknown-unknown --profile "$plugins_profile"
 bindgen=(--target web --out-dir "$out/plugins" --out-name plugins --no-typescript)
 $dev || $names || bindgen+=(--remove-name-section)
 wasm-bindgen "${bindgen[@]}" "$TARGET/wasm32-unknown-unknown/$plugins_dir/reader_plugins_wasm.wasm"

@@ -725,9 +725,6 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         crate::edit::stamping::sync_store(s);
         changed = true;
     }
-    if crate::edit::sign::sync_font(s) {
-        changed = true;
-    }
     // Let deferred work go once the first page is up (or after a second and a half, whatever
     // happened to it).
     if !s.released && (crate::launch::page_shown() || process_ms() > 1500.0) {
@@ -808,6 +805,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::print::poll(s, tx);
     changed |= crate::js::poll(s, tx);
     changed |= crate::plugins::poll(s, tx);
+    changed |= crate::edit::sign::sync_font(s);
     changed |= crate::about::poll(s, now, tx);
     changed |= crate::edit::replace::tick(s, tx);
     let recognised = crate::ocr::finished(s);

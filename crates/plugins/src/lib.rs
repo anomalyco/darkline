@@ -54,6 +54,7 @@ impl std::fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 fn authorize(package: &Package, grants: &[Capability]) -> Result<(), Fault> {
     package.validate()?;
     let requested = &package.manifest.capabilities;

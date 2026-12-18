@@ -5,7 +5,9 @@
 //! app_bg.wasm. The transport mirrors `native::Worker`: one request in flight, bounded inputs and
 //! outputs, a sticky fault and a hard watchdog. Any error, timeout or drop terminates the worker.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+
+thread_local! { static LIVE: Cell<usize> = const { Cell::new(0) }; }
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -105,7 +107,8 @@ impl Worker {
         let document = window.document().ok_or(Fault::Unavailable)?;
         let base = base_uri(&document).ok_or(Fault::Unavailable)?;
         let url = web_sys::Url::new_with_base(WORKER_PATH, &base).map_err(|_| Fault::Unavailable)?;
-        let document_url = web_sys::Url::new(&document.url().map_err(|_| Fault::Unavailable)?).map_err(|_| Fault::Unavailable)?;
+        let document_url =
+            web_sys::Url::new(&document.url().map_err(|_| Fault::Unavailable)?).map_err(|_| Fault::Unavailable)?;
         let origin = url.origin();
         if origin == "null" || origin != document_url.origin() {
             return Err(Fault::Denied);
@@ -113,6 +116,9 @@ impl Worker {
 
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
+        if LIVE.get() >= 8 {
+            return Err(Fault::Unavailable);
+        }
         let browser_worker = BrowserWorker::new_with_options(&url.href(), &options).map_err(|_| Fault::Unavailable)?;
 
         let inbox = Rc::new(RefCell::new(Inbox::default()));
@@ -139,6 +145,7 @@ impl Worker {
             return Err(Fault::Unavailable);
         }
 
+        LIVE.set(LIVE.get() + 1);
         Ok(Self {
             worker: Some(browser_worker),
             on_message: Some(on_message),
@@ -248,7 +255,12 @@ impl Worker {
         if request.started.elapsed() < deadline {
             None
         } else {
-            Some(Err(self.stop(Fault::Unavailable)))
+            let fault = if request.loaded {
+                Fault::Limit
+            } else {
+                Fault::Unavailable
+            };
+            Some(Err(self.stop(fault)))
         }
     }
 
@@ -261,6 +273,7 @@ impl Worker {
 
     fn retire(&mut self) {
         if let Some(worker) = self.worker.take() {
+            LIVE.set(LIVE.get() - 1);
             worker.set_onmessage(None);
             worker.set_onerror(None);
             worker.terminate();

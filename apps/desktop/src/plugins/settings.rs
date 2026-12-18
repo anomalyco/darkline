@@ -71,21 +71,15 @@ fn permission(capability: Capability) -> &'static str {
 fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
     let entry = &s.plugins.entries[i];
     let manifest = &entry.package.manifest;
+    let plugin_id = manifest.id.as_str();
+    let target = super::Target::new(entry);
     let name = manifest.name.clone();
     let enabled = entry.enabled;
-    let identity = manifest.clone();
     let switch = Switch::new(enabled)
         .label(name.clone())
         .hide_label()
         .on_toggle(move |s: &mut App| {
-            if !s
-                .plugins
-                .entries
-                .get(i)
-                .is_some_and(|entry| entry.package.manifest == identity)
-            {
-                return;
-            }
+            let Some(i) = target.index(s) else { return };
             if enabled {
                 super::disable(s, i);
             } else {
@@ -93,7 +87,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
             }
         })
         .build(crate::chrome::switch_kit(k.dark))
-        .key(format!("plugins-toggle-{i}"));
+        .key(format!("plugins-toggle-{plugin_id}"));
 
     let (status, status_color) = if entry.enabled {
         if entry.busy() {
@@ -106,7 +100,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
     };
 
     let header = row()
-        .key(format!("plugins-header-{i}"))
+        .key(format!("plugins-header-{plugin_id}"))
         .w_full()
         .gap(12.0)
         .center_y()
@@ -116,12 +110,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .child(
-                    text(manifest.name.clone())
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong)
-                        .truncate(),
-                )
+                .child(text(name).font(k.ty.ui_medium).color(k.c.text_strong).truncate())
                 .child(
                     text(format!("{} · {}", manifest.id, manifest.version))
                         .font(k.ty.small)
@@ -132,7 +121,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
         .child(switch);
 
     let mut card = col()
-        .key(format!("plugins-card-{i}"))
+        .key(format!("plugins-card-{plugin_id}"))
         .w_full()
         .gap(12.0)
         .padding(16.0)
@@ -141,12 +130,12 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
         .border(1.0, k.c.border_muted)
         .child(header);
 
-    let mut body = col().key(format!("plugins-body-{i}")).w_full().gap(12.0);
+    let mut body = col().key(format!("plugins-body-{plugin_id}")).w_full().gap(12.0);
     let mut has_body = false;
 
     if entry.fault.is_some() {
         body = body.child(crate::chrome::inline_error(
-            &format!("plugins-fault-{i}"),
+            &format!("plugins-fault-{plugin_id}"),
             t::plugins_fault().to_owned(),
             k,
         ));
@@ -154,7 +143,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
     }
 
     if !manifest.capabilities.is_empty() {
-        let mut permissions = col().key(format!("plugins-permissions-{i}")).w_full().gap(6.0);
+        let mut permissions = col().key(format!("plugins-permissions-{plugin_id}")).w_full().gap(6.0);
         for capability in &manifest.capabilities {
             permissions = permissions.child(
                 row()
@@ -177,17 +166,17 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
         has_body = true;
     }
 
-    if let Some(actions) = actions(i, entry, k) {
+    if let Some(actions) = actions(target, plugin_id, entry, k) {
         body = body.child(actions);
         has_body = true;
     }
 
     if entry.enabled && entry.fault.is_none() && entry.frame.as_ref().is_some_and(|frame| !frame.controls.is_empty()) {
-        body = body.child(super::controls(s, i, k));
+        body = body.child(super::controls::scoped(s, i, k, "settings"));
         has_body = true;
     }
 
-    if let Some(preview) = preview(i, entry, k) {
+    if let Some(preview) = preview(target, plugin_id, entry, k) {
         body = body.child(preview);
         has_body = true;
     }
@@ -203,9 +192,13 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Regular)
                 .icon(&ic::REFRESH)
-                .on_press(move |s: &mut App| super::reload(s, i))
+                .on_press(move |s: &mut App| {
+                    if let Some(i) = target.index(s) {
+                        super::reload(s, i);
+                    }
+                })
                 .build(k)
-                .key(format!("plugins-reload-{i}")),
+                .key(format!("plugins-reload-{plugin_id}")),
         );
     }
     if i >= 2 {
@@ -213,15 +206,19 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
             Button::new(t::plugins_remove())
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut App| super::remove(s, i))
+                .on_press(move |s: &mut App| {
+                    if let Some(i) = target.index(s) {
+                        super::remove(s, i);
+                    }
+                })
                 .build(k)
-                .key(format!("plugins-remove-{i}")),
+                .key(format!("plugins-remove-{plugin_id}")),
         );
     }
     if !footer.is_empty() {
         card = card.child(
             row()
-                .key(format!("plugins-footer-{i}"))
+                .key(format!("plugins-footer-{plugin_id}"))
                 .w_full()
                 .gap(8.0)
                 .justify_end()
@@ -233,7 +230,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
 }
 
 /// The contributions an enabled plugin offers, as buttons that run each one through the host.
-fn actions(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
+fn actions(target: super::Target, plugin_id: &str, entry: &Entry, k: &Kit) -> Option<El> {
     if !entry.enabled || entry.fault.is_some() {
         return None;
     }
@@ -245,17 +242,25 @@ fn actions(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
     ];
     let mut buttons = Vec::new();
     for (kind, ids) in groups {
-        for (n, id) in ids.iter().enumerate() {
-            let action = id.clone();
-            let title = if kind == "command" && ids.len() == 1 { t::plugins_run().into() } else { id.clone() };
+        for action_id in ids {
+            let action = action_id.clone();
+            let title = if kind == "command" && ids.len() == 1 {
+                t::plugins_run().into()
+            } else {
+                action_id.clone()
+            };
             buttons.push(
                 Button::new(title)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Regular)
                     .help(t::plugins_run())
-                    .on_press(move |s: &mut App| super::run(s, i, &action))
+                    .on_press(move |s: &mut App| {
+                        if let Some(i) = target.index(s) {
+                            super::run(s, i, &action);
+                        }
+                    })
                     .build(k)
-                    .key(format!("plugins-{kind}-{i}-{n}")),
+                    .key(format!("plugins-{kind}-{plugin_id}-{action_id}")),
             );
         }
     }
@@ -264,7 +269,7 @@ fn actions(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
     } else {
         Some(
             row()
-                .key(format!("plugins-actions-{i}"))
+                .key(format!("plugins-actions-{plugin_id}"))
                 .w_full()
                 .gap(8.0)
                 .flex_wrap()
@@ -281,14 +286,14 @@ fn is_signature_entry(entry: &Entry) -> bool {
         && !manifest.contributes.signature_styles.is_empty()
 }
 
-fn preview(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
+fn preview(target: super::Target, plugin_id: &str, entry: &Entry, k: &Kit) -> Option<El> {
     if !entry.enabled || !is_signature_entry(entry) {
         return None;
     }
     let manifest = &entry.package.manifest;
     let style = manifest.name.clone();
     let header = row()
-        .key(format!("plugins-style-{i}"))
+        .key(format!("plugins-style-{plugin_id}"))
         .w_full()
         .gap(8.0)
         .center_y()
@@ -305,11 +310,15 @@ fn preview(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
         .help(t::clear())
-        .on_press(move |s: &mut App| super::clear(s, i))
+        .on_press(move |s: &mut App| {
+            if let Some(i) = target.index(s) {
+                super::clear(s, i);
+            }
+        })
         .build(k)
-        .key(format!("plugins-clear-{i}"));
+        .key(format!("plugins-clear-{plugin_id}"));
     let mut block = col()
-        .key(format!("plugins-preview-{i}-field"))
+        .key(format!("plugins-preview-{plugin_id}-field"))
         .w_full()
         .gap(10.0)
         .child(header);
@@ -319,17 +328,17 @@ fn preview(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
             .gap(12.0)
             .items_start()
             .flex_wrap()
-            .child(pad(i, entry, k))
+            .child(pad(target, plugin_id, entry, k))
             .child(clear),
     );
     Some(block)
 }
 
-fn pad(i: usize, entry: &Entry, k: &Kit) -> El {
+fn pad(target: super::Target, plugin_id: &str, entry: &Entry, k: &Kit) -> El {
     let paper = crate::chrome::kit(false);
     let interactive = entry.enabled && entry.fault.is_none();
     let mut pad = el()
-        .key(format!("plugins-preview-{i}"))
+        .key(format!("plugins-preview-{plugin_id}"))
         .label(t::plugins_preview())
         .help(t::plugins_preview())
         .size(PAD_W, PAD_H)
@@ -346,6 +355,7 @@ fn pad(i: usize, entry: &Entry, k: &Kit) -> El {
             if d.phase == Phase::Up {
                 return;
             }
+            let Some(i) = target.index(s) else { return };
             let point = [(d.x / PAD_W).clamp(0.0, 1.0), (d.y / PAD_H).clamp(0.0, 1.0)];
             super::draw(s, i, point, d.phase == Phase::Down);
         });

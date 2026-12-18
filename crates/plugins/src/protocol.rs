@@ -1,11 +1,14 @@
 //! Wire types and validation for the plugin protocol.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+use std::collections::HashSet;
 
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::Fault;
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 use crate::manifest::{Capability, Manifest};
 
 /// Maximum number of controls one response may show.
@@ -29,6 +32,7 @@ pub const MAX_SWATCHES: usize = 16;
 /// Maximum number of numeric values in an event.
 pub const MAX_VALUES: usize = 64;
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 const MAX_IDENTIFIER_BYTES: usize = 64;
 
 /// Plugin storage is an opaque string map scoped to one plugin by the host.
@@ -123,10 +127,25 @@ pub struct Response {
 pub struct Texture {
     pub width: u32,
     pub height: u32,
+    /// Top left of the cropped stamp in the full preview, computed by the renderer.
+    pub origin: [u32; 2],
     #[serde(skip)]
     pub rgba: Vec<u8>,
     #[serde(skip)]
     pub png: Vec<u8>,
+}
+
+impl Texture {
+    /// Validate the cropped PNG's header and placement without decoding it on the UI thread.
+    pub fn ink_rect(&self) -> Option<[u32; 4]> {
+        if !self.png.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") {
+            return None;
+        }
+        let [x, y] = self.origin;
+        let w = u32::from_be_bytes(self.png.get(16..20)?.try_into().ok()?);
+        let h = u32::from_be_bytes(self.png.get(20..24)?.try_into().ok()?);
+        (w > 0 && h > 0 && x.checked_add(w)? <= self.width && y.checked_add(h)? <= self.height).then_some([x, y, w, h])
+    }
 }
 
 /// The validated output of one plugin run.
@@ -146,12 +165,8 @@ pub fn validate_storage(storage: &Storage) -> Result<(), Fault> {
     }
     let mut total = 0usize;
     for (key, value) in storage {
-        if key.is_empty() {
-            return Err(Fault::Protocol);
-        }
-        if key.chars().any(forbidden_char) || value.chars().any(forbidden_char) {
-            return Err(Fault::Protocol);
-        }
+        check_text(key, 64, false)?;
+        check_text(value, MAX_STORAGE_BYTES, true)?;
         total = total
             .checked_add(key.len())
             .and_then(|sum| sum.checked_add(value.len()))
@@ -164,6 +179,7 @@ pub fn validate_storage(storage: &Storage) -> Result<(), Fault> {
 }
 
 /// Validate an event and the host storage snapshot it arrives with.
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 pub(crate) fn validate_event(event: &Event, storage: &Storage) -> Result<(), Fault> {
     validate_identifier(&event.action)?;
     if event.values.len() > MAX_VALUES {
@@ -185,6 +201,9 @@ pub(crate) fn validate_event(event: &Event, storage: &Storage) -> Result<(), Fau
     }
     let mut total_points = 0usize;
     for stroke in &event.strokes {
+        if stroke.is_empty() {
+            return Err(Fault::Protocol);
+        }
         total_points = total_points.checked_add(stroke.len()).ok_or(Fault::Limit)?;
         if total_points > MAX_POINTS {
             return Err(Fault::Limit);
@@ -222,6 +241,7 @@ pub(crate) fn validate_response(manifest: &Manifest, response: &Response) -> Res
 }
 
 // The UI also checks the decoded message independently of the execution environment.
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 pub(crate) fn validate_frame(manifest: &Manifest, frame: &Frame) -> Result<(), Fault> {
     surface(manifest, &frame.controls, frame.edit.as_ref(), frame.storage.as_ref())?;
     if let Some(texture) = &frame.texture {
@@ -231,7 +251,7 @@ pub(crate) fn validate_frame(manifest: &Manifest, frame: &Frame) -> Result<(), F
         if (texture.width, texture.height) != (896, 320)
             || texture.rgba.len() != 896 * 320 * 4
             || texture.png.len() > 2 << 20
-            || !texture.png.starts_with(b"\x89PNG\r\n\x1a\n")
+            || texture.ink_rect().is_none()
         {
             return Err(Fault::Protocol);
         }
@@ -239,6 +259,7 @@ pub(crate) fn validate_frame(manifest: &Manifest, frame: &Frame) -> Result<(), F
     Ok(())
 }
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 fn surface(
     manifest: &Manifest,
     controls: &[Control],
@@ -272,6 +293,7 @@ fn surface(
     Ok(())
 }
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 fn validate_snapshot(document: &Snapshot) -> Result<(), Fault> {
     if document.pages == 0 || document.page == 0 || document.page > document.pages {
         return Err(Fault::Protocol);
@@ -284,6 +306,7 @@ fn validate_snapshot(document: &Snapshot) -> Result<(), Fault> {
     Ok(())
 }
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 fn validate_control(control: &Control, ids: &mut HashSet<String>) -> Result<(), Fault> {
     match control {
         Control::Label { text } => check_text(text, MAX_LABEL_BYTES, false),
@@ -344,6 +367,7 @@ fn validate_control(control: &Control, ids: &mut HashSet<String>) -> Result<(), 
     }
 }
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 fn validate_control_id(id: &str, ids: &mut HashSet<String>) -> Result<(), Fault> {
     validate_identifier(id)?;
     if !ids.insert(id.to_owned()) {
@@ -367,6 +391,7 @@ fn validate_canvas(canvas: &Canvas) -> Result<(), Fault> {
     Ok(())
 }
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 fn validate_color(color: u32) -> Result<(), Fault> {
     if color > 0xFF_FFFF {
         return Err(Fault::Protocol);
@@ -374,6 +399,7 @@ fn validate_color(color: u32) -> Result<(), Fault> {
     Ok(())
 }
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
 fn validate_identifier(value: &str) -> Result<(), Fault> {
     if value.is_empty() || value.len() > MAX_IDENTIFIER_BYTES {
         return Err(if value.is_empty() {

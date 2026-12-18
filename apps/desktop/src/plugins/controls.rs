@@ -2,6 +2,7 @@
 //! buttons, drawn with Rune Kit. They are capped at the signature pad's 448 pt measure so the same
 //! column fits Settings and the signature editor.
 
+use super::Target;
 use crate::app::App;
 use reader_plugins::Control;
 use rune::{Color, Direction, El, Key, KeyEvent, TextStyle, Tx, col, el, row, text};
@@ -11,8 +12,14 @@ use std::collections::BTreeMap;
 /// The widest a control column grows: the signature pad's width.
 const MAX_W: f32 = 448.0;
 
-/// One plugin's controls, or an empty column while it has no frame.
+/// The signature editor's controls, or an empty column while the plugin has no frame.
 pub fn controls(s: &App, i: usize, k: &Kit) -> El {
+    scoped(s, i, k, "sign")
+}
+
+/// One plugin's controls in a surface. Settings and the signature editor can both exist in the
+/// tree, so their keys carry the surface scope too.
+pub(super) fn scoped(s: &App, i: usize, k: &Kit, scope: &str) -> El {
     let Some(entry) = s.plugins.entries.get(i) else {
         return col();
     };
@@ -20,36 +27,39 @@ pub fn controls(s: &App, i: usize, k: &Kit) -> El {
     if frame.controls.is_empty() {
         return col();
     }
-    // Scope keys by plugin index: the same controls can be mounted in Settings and in the
-    // signature editor, and a plugin's own ids are only unique within one frame.
-    let prefix = format!("plugin-{i}");
+    let target = Target::new(entry);
+    // Keys use the plugin's manifest id and the surface scope, never the row index: removing or
+    // reloading an earlier plugin must not retarget a late callback.
+    let prefix = format!("{scope}-plugin-{}", entry.package.manifest.id);
     let mut children = Vec::new();
     let mut buttons: Vec<El> = Vec::new();
     let mut action_group = 0usize;
-    for (n, control) in frame.controls.iter().enumerate() {
-        match control {
-            Control::Button { id, label } => {
-                let key = format!("{prefix}-control-{id}");
-                let action = id.clone();
-                let shown = label.clone();
-                let button = Button::new(label.clone())
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Regular)
-                    .label_with(move |font, ink| text(shown).font(font).color(ink).truncate().shrink().min_w(0.0))
-                    .on_press(move |s: &mut App| super::run(s, i, &action))
-                    .build(k)
-                    .key(key)
-                    .max_w(MAX_W)
-                    .shrink()
-                    .min_w(0.0);
-                buttons.push(button);
-            }
-            other => {
-                if !buttons.is_empty() {
-                    children.push(actions_row(&prefix, &mut action_group, std::mem::take(&mut buttons)));
-                }
-                children.push(control_el(i, k, &prefix, &entry.values, n, other));
-            }
+    let mut label_n = 0usize;
+    for control in &frame.controls {
+        if let Control::Button { id, label } = control {
+            let key = format!("{prefix}-control:{id}");
+            let action = id.clone();
+            let shown = label.clone();
+            let button = Button::new(label.clone())
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Regular)
+                .label_with(move |font, ink| text(shown).font(font).color(ink).truncate().shrink().min_w(0.0))
+                .on_press(move |s: &mut App| run_for(target, s, &action))
+                .build(k)
+                .key(key)
+                .max_w(MAX_W)
+                .shrink()
+                .min_w(0.0);
+            buttons.push(button);
+            continue;
+        }
+        if !buttons.is_empty() {
+            children.push(actions_row(&prefix, &mut action_group, std::mem::take(&mut buttons)));
+        }
+        let is_label = matches!(control, Control::Label { .. });
+        children.push(control_el(target, k, &prefix, &entry.values, label_n, control));
+        if is_label {
+            label_n += 1;
         }
     }
     if !buttons.is_empty() {
@@ -63,9 +73,21 @@ pub fn controls(s: &App, i: usize, k: &Kit) -> El {
         .children(children)
 }
 
+fn run_for(target: Target, s: &mut App, action: &str) {
+    if let Some(i) = target.index(s) {
+        super::run(s, i, action);
+    }
+}
+
+fn change_for(target: Target, s: &mut App, id: &str, value: f64) {
+    if let Some(i) = target.index(s) {
+        super::change(s, i, id.to_owned(), value);
+    }
+}
+
 /// Consecutive buttons share one wrapping row, so a pair of commands sits side by side.
 fn actions_row(prefix: &str, group: &mut usize, buttons: Vec<El>) -> El {
-    let key = format!("{prefix}-actions-{group}");
+    let key = format!("{prefix}-actions:{group}");
     *group += 1;
     row()
         .key(key)
@@ -76,10 +98,17 @@ fn actions_row(prefix: &str, group: &mut usize, buttons: Vec<El>) -> El {
         .children(buttons)
 }
 
-fn control_el(plugin: usize, k: &Kit, prefix: &str, values: &BTreeMap<String, f64>, n: usize, control: &Control) -> El {
+fn control_el(
+    target: Target,
+    k: &Kit,
+    prefix: &str,
+    values: &BTreeMap<String, f64>,
+    label_n: usize,
+    control: &Control,
+) -> El {
     match control {
         Control::Label { text: words } => text(words.clone())
-            .key(format!("{prefix}-label-{n}"))
+            .key(format!("{prefix}-label:{label_n}"))
             .font(k.ty.ui)
             .color(k.c.text_base)
             .wrap_anywhere()
@@ -90,14 +119,14 @@ fn control_el(plugin: usize, k: &Kit, prefix: &str, values: &BTreeMap<String, f6
             min,
             max,
             value,
-        } => slider(plugin, k, prefix, values, id, label, [*min, *max, *value]),
-        Control::Toggle { id, label, value } => toggle(plugin, k, prefix, values, id, label, *value),
+        } => slider(target, k, prefix, values, id, label, [*min, *max, *value]),
+        Control::Toggle { id, label, value } => toggle(target, k, prefix, values, id, label, *value),
         Control::Swatches {
             id,
             label,
             colors,
             value,
-        } => swatches(plugin, k, prefix, values, id, label, (colors, *value)),
+        } => swatches(target, k, prefix, values, id, label, (colors, *value)),
         Control::Button { .. } => unreachable!("buttons are collected in actions rows"),
     }
 }
@@ -135,7 +164,7 @@ fn shown_number(value: f64, min: f64, max: f64) -> String {
 }
 
 fn slider(
-    plugin: usize,
+    target: Target,
     k: &Kit,
     prefix: &str,
     values: &BTreeMap<String, f64>,
@@ -143,7 +172,7 @@ fn slider(
     label: &str,
     [min, max, initial]: [f64; 3],
 ) -> El {
-    let key = format!("{prefix}-control-{id}");
+    let key = format!("{prefix}-control:{id}");
     let raw = stored(values, id).map_or(initial, |v| v.clamp(min, max));
     let shown = shown_number(raw, min, max);
     let lo = min as f32;
@@ -177,10 +206,10 @@ fn slider(
         .hide_label()
         .value_text(shown)
         .fill()
-        .on_change(move |s: &mut App, v: f32, _done: bool| super::change(s, plugin, action.clone(), v as f64))
+        .on_change(move |s: &mut App, v: f32, _done: bool| change_for(target, s, &action, v as f64))
         .build(k);
     col()
-        .key(format!("{key}-field"))
+        .key(format!("{key}:field"))
         .w_full()
         .gap(4.0)
         .child(head)
@@ -188,7 +217,7 @@ fn slider(
 }
 
 fn toggle(
-    plugin: usize,
+    target: Target,
     k: &Kit,
     prefix: &str,
     values: &BTreeMap<String, f64>,
@@ -196,17 +225,17 @@ fn toggle(
     label: &str,
     initial: bool,
 ) -> El {
-    let key = format!("{prefix}-control-{id}");
+    let key = format!("{prefix}-control:{id}");
     let on = stored(values, id).map_or(initial, |v| v != 0.0);
     let action = id.to_owned();
     let switch = Switch::new(on)
         .key(key.clone())
         .label(label.to_owned())
         .hide_label()
-        .on_toggle(move |s: &mut App| super::change(s, plugin, action.clone(), if on { 0.0 } else { 1.0 }))
+        .on_toggle(move |s: &mut App| change_for(target, s, &action, if on { 0.0 } else { 1.0 }))
         .build(crate::chrome::switch_kit(k.dark));
     row()
-        .key(format!("{key}-row"))
+        .key(format!("{key}:row"))
         .w_full()
         .min_h(24.0)
         .gap(12.0)
@@ -235,7 +264,7 @@ fn swatch_color(rgb: u32) -> Color {
 }
 
 fn swatches(
-    plugin: usize,
+    target: Target,
     k: &Kit,
     prefix: &str,
     values: &BTreeMap<String, f64>,
@@ -243,7 +272,7 @@ fn swatches(
     label: &str,
     (colors, initial): (&[u32], u32),
 ) -> El {
-    let key = format!("{prefix}-control-{id}");
+    let key = format!("{prefix}-control:{id}");
     let active = stored(values, id)
         .map(|v| v.round() as u32)
         .filter(|c| colors.contains(c))
@@ -254,7 +283,7 @@ fn swatches(
         .iter()
         .enumerate()
         .map(|(j, &color)| {
-            let item_key = format!("{key}-{j}");
+            let item_key = format!("{key}:swatch:{j}");
             let name = format!("#{color:06X}");
             let on = chosen == Some(j);
             let ring = if on {
@@ -284,11 +313,13 @@ fn swatches(
                 .focus_ring(2.0, 1.0, k.c.border_focus)
                 .focus_ring_radius(12.0)
                 .on_press(move |s: &mut App| {
+                    let Some(index) = target.index(s) else { return };
                     if color != active {
-                        super::change(s, plugin, press_id.clone(), color as f64);
+                        super::change(s, index, press_id.clone(), color as f64);
                     }
                 })
                 .on_key(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+                    let Some(index) = target.index(s) else { return false };
                     let len = nav_colors.len();
                     if len == 0 {
                         return false;
@@ -304,9 +335,13 @@ fn swatches(
                     };
                     let Some(next) = next else { return false };
                     if nav_colors[next] != active {
-                        super::change(s, plugin, nav_id.clone(), nav_colors[next] as f64);
+                        super::change(s, index, nav_id.clone(), nav_colors[next] as f64);
                     }
-                    tx.focus(format!("{nav_key}-{next}"), true);
+                    // The change can fail and retire this plugin; never focus a key of a stale tree.
+                    if target.index(s).is_none() {
+                        return true;
+                    }
+                    tx.focus(format!("{nav_key}:swatch:{next}"), true);
                     true
                 })
                 .child(
@@ -319,7 +354,7 @@ fn swatches(
         })
         .collect();
     col()
-        .key(format!("{key}-field"))
+        .key(format!("{key}:field"))
         .w_full()
         .gap(6.0)
         .child(
@@ -332,7 +367,7 @@ fn swatches(
         )
         .child(
             row()
-                .key(format!("{key}-group"))
+                .key(format!("{key}:group"))
                 .role("radiogroup")
                 .label(label.to_owned())
                 .gap(6.0)

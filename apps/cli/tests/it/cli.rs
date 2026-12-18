@@ -310,6 +310,7 @@ fn agent_surface() {
     }
     let all = json(&["schema", "--all"]);
     assert!(all["reader.info/1"].is_object() && all["reader.error/1"].is_object());
+    assert!(all["reader.plugin/1"].is_object());
     // Batch: in order, ids kept, a bad job doesn't stop the rest.
     // Written with serde_json, which escapes the path (a Windows path's backslashes aren't JSON).
     let jobs = [

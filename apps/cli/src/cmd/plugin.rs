@@ -105,9 +105,39 @@ fn read_bounded(mut r: impl Read, max: usize, what: &str) -> Result<Vec<u8>, Fai
     Ok(bytes)
 }
 
+fn check_regular(meta: &std::fs::Metadata, path: &str, max: usize) -> Result<(), Fail> {
+    if !meta.is_file() {
+        return Err(Fail::usage(format!("{path}: not a regular file")));
+    }
+    if meta.len() > max as u64 {
+        return Err(Fail::new("plugin_limit", 6, format!("{path}: over {max} bytes")));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_nonblocking(path: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_nonblocking(path: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+fn file_err(path: &str, e: std::io::Error) -> Fail {
+    Fail::io(format!("{path}: {e}")).file(path)
+}
+
 fn read_file(path: &str, max: usize) -> Result<Vec<u8>, Fail> {
     crate::confine::read(path)?;
-    let f = std::fs::File::open(path).map_err(|e| Fail::io(format!("{path}: {e}")).file(path))?;
+    check_regular(&std::fs::metadata(path).map_err(|e| file_err(path, e))?, path, max)?;
+    let f = open_nonblocking(path).map_err(|e| file_err(path, e))?;
+    check_regular(&f.metadata().map_err(|e| file_err(path, e))?, path, max)?;
     read_bounded(f, max, path)
 }
 
