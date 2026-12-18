@@ -256,7 +256,7 @@ pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&
             }
         }
     }
-    let built = doc::build(drafts, pass.tagged, opts, &[&pass.measures, &flow_edges(doc, pages)], true);
+    let built = doc::build(drafts, pass.tagged, opts, &[&pass.measures, &flow_edges(doc, pages)], true, cancel)?;
     report.heading_source = built.heading_source.map(|s| match s {
         HeadingSource::Tagged => "tagged".into(),
         HeadingSource::Text => "text".into(),
@@ -371,7 +371,7 @@ pub fn selection_markdown(doc: &Document, sel: &Selection, cancel: &CancelToken)
     let opts = Options { tables: Tables::None, ..Options::default() };
     let how = page::Read { tables: Tables::None, headings: true, images: None, tagged: None };
     let (drafts, _) = read_pages(doc, &pages, Some(&ranges), &how, 0, cancel)?;
-    let built = doc::build(drafts, false, &opts, &[], true);
+    let built = doc::build(drafts, false, &opts, &[], true, cancel)?;
     Ok(markdown::write(&built.blocks, &opts, &doc.info()).trim_end().to_string())
 }
 
@@ -396,6 +396,7 @@ pub struct Pass {
     measures: doc::Measures,
     /// Its headings are tagged: a window's come from the structure tree, for its own pages.
     tagged: bool,
+    scan_ops: usize,
 }
 
 impl Pass {
@@ -403,6 +404,12 @@ impl Pass {
     /// draws a page's figure or table at the scale its own text has to the page's.
     pub fn body_size(&self) -> Option<f32> {
         self.measures.body_size()
+    }
+
+    /// Deterministic heuristic scan-step count accumulated during sampling (for regression guards).
+    #[doc(hidden)]
+    pub fn scan_ops(&self) -> usize {
+        self.scan_ops
     }
 
     pub fn sample(doc: &Document, cancel: &CancelToken) -> Result<Pass> {
@@ -417,11 +424,12 @@ impl Pass {
         // ("This Month" over the Treasury statement's tables) are no running head. No slower.
         let how = page::Read { tables: Tables::Auto, headings: !tagged, images: None, tagged: None };
         let (drafts, _) = read_pages(doc, &pages, None, &how, 0, cancel)?;
+        let scan_ops = drafts.iter().fold(0usize, |acc, d| acc.saturating_add(d.scan_ops));
         let mut measures = doc::Measures::default();
         for d in &drafts {
             measures.measure(d, !tagged);
         }
-        Ok(Pass { measures, tagged })
+        Ok(Pass { measures, tagged, scan_ops })
     }
 }
 
@@ -449,6 +457,15 @@ pub struct Flow {
     pub runs: Vec<FigureRun>,
     /// Pages that failed conversion (1-based).
     pub failed_pages: Vec<usize>,
+    scan_ops: usize,
+}
+
+impl Flow {
+    /// Deterministic heuristic scan-step count accumulated during flow (for regression guards).
+    #[doc(hidden)]
+    pub fn scan_ops(&self) -> usize {
+        self.scan_ops
+    }
 }
 
 /// A figure of the document, as `figures` lists them.
@@ -500,11 +517,13 @@ pub fn figures(doc: &Document, pass: &Pass, cancel: &CancelToken) -> Result<Vec<
 pub fn flow(doc: &Document, pages: &[usize], pass: &Pass, cancel: &CancelToken) -> Result<Flow> {
     let opts = Options::default();
     let (drafts, failed_pages) = flow_drafts(doc, pages, pass, Tables::Auto, None, opts.threads, cancel)?;
-    let built = doc::build(drafts, pass.tagged, &opts, &[&pass.measures, &flow_edges(doc, pages)], false);
+    let page_ops = drafts.iter().fold(0usize, |acc, d| acc.saturating_add(d.scan_ops));
+    let built = doc::build(drafts, pass.tagged, &opts, &[&pass.measures, &flow_edges(doc, pages)], false, cancel)?;
+    let scan_ops = page_ops.saturating_add(built.scan_ops);
     let mut blocks: Vec<FlowBlock> = built.blocks.into_iter().zip(built.sources).map(|(block, s)| FlowBlock { block, source: s.lines, region: s.region }).collect();
     number_notes(&mut blocks);
     let runs = figure_runs(&blocks);
-    Ok(Flow { pages: pages.to_vec(), blocks, left_out: built.left_out, body_size: pass.body_size(), runs, failed_pages })
+    Ok(Flow { pages: pages.to_vec(), blocks, left_out: built.left_out, body_size: pass.body_size(), runs, failed_pages, scan_ops })
 }
 
 /// Footnotes numbered once per document, not per window: page p's k-th note (0-based p, in the

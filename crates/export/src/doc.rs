@@ -6,8 +6,9 @@
 use crate::model::{Block, Inline, Link, Source, Span};
 use crate::page::{Item, Line, PageDraft, is_cjk};
 use crate::Options;
-use reader_core::Rect;
+use reader_core::{CancelToken, Error, Rect};
 use reader_core::outline::{HeadingLines, furniture_key, text_headings};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -33,6 +34,8 @@ pub(crate) struct Built {
     pub counts: Counts,
     /// Text left out of the blocks: running heads, feet and page numbers, vertical lines.
     pub left_out: Vec<Source>,
+    /// Deterministic document-pass heuristic scan-step count (furniture/shapes/heads).
+    pub scan_ops: usize,
 }
 
 /// Where a block is: its lines, and a figure's or table's region (page, box).
@@ -650,10 +653,408 @@ pub(crate) fn caption(text: &str) -> bool {
     })
 }
 
+/// 3 pt spatial cell coordinate for exact `|a - b| <= 3.0` neighbourhood queries.
+fn cell_coord(v: f32) -> Option<i64> {
+    (v.is_finite() && v.abs() <= 1e15).then(|| (v as f64 / 3.0).floor() as i64)
+}
+
+/// Whether sorted finite slice `sorted` contains any value within `tol` of `target` (IEEE-754 exact).
+fn has_near(sorted: &[f32], target: f32, tol: f32, ops: &Cell<usize>) -> bool {
+    if sorted.is_empty() || !target.is_finite() || !tol.is_finite() || tol < 0.0 {
+        return false;
+    }
+    ops.set(ops.get().saturating_add(1));
+    let idx = sorted.partition_point(|&v| v < target);
+    (idx < sorted.len() && (sorted[idx] - target).abs() <= tol) || (idx > 0 && (sorted[idx - 1] - target).abs() <= tol)
+}
+
+/// Top two distinct-page extremes `(page, value)` tracked for O(1) "other page" queries.
+type Top2 = (Option<(usize, f32)>, Option<(usize, f32)>);
+
+fn update_top2_max(top: &mut Top2, page: usize, val: f32) {
+    if let Some((p0, v0)) = top.0
+        && p0 == page
+    {
+        if val > v0 {
+            top.0 = Some((page, val));
+        }
+        return;
+    }
+    if let Some((p1, v1)) = top.1
+        && p1 == page
+    {
+        if val > v1 {
+            top.1 = Some((page, val));
+            if top.0.is_none_or(|(_, v0)| val > v0) {
+                std::mem::swap(&mut top.0, &mut top.1);
+            }
+        }
+        return;
+    }
+    if top.0.is_none_or(|(_, v0)| val > v0) {
+        top.1 = top.0;
+        top.0 = Some((page, val));
+    } else if top.1.is_none_or(|(_, v1)| val > v1) {
+        top.1 = Some((page, val));
+    }
+}
+
+fn update_top2_min(top: &mut Top2, page: usize, val: f32) {
+    if let Some((p0, v0)) = top.0
+        && p0 == page
+    {
+        if val < v0 {
+            top.0 = Some((page, val));
+        }
+        return;
+    }
+    if let Some((p1, v1)) = top.1
+        && p1 == page
+    {
+        if val < v1 {
+            top.1 = Some((page, val));
+            if top.0.is_none_or(|(_, v0)| val < v0) {
+                std::mem::swap(&mut top.0, &mut top.1);
+            }
+        }
+        return;
+    }
+    if top.0.is_none_or(|(_, v0)| val < v0) {
+        top.1 = top.0;
+        top.0 = Some((page, val));
+    } else if top.1.is_none_or(|(_, v1)| val < v1) {
+        top.1 = Some((page, val));
+    }
+}
+
+fn other_extreme(top: Top2, page: usize) -> Option<f32> {
+    match top {
+        (Some((p0, v0)), _) if p0 != page => Some(v0),
+        (Some(_), Some((_, v1))) => Some(v1),
+        _ => None,
+    }
+}
+
+/// One 3 pt vertical band `[3*g, 3*(g+1))` tracking enough per-page extremes to answer
+/// `exists entry on another page with |y0 - y| <= 3.0` in O(1) time.
+#[derive(Default)]
+struct YBand {
+    pages: (Option<usize>, Option<usize>),
+    max: Top2,
+    min: Top2,
+}
+
+impl YBand {
+    fn insert(&mut self, page: usize, y: f32) {
+        if self.pages.0.is_none() {
+            self.pages.0 = Some(page);
+        } else if self.pages.0 != Some(page) && self.pages.1.is_none() {
+            self.pages.1 = Some(page);
+        }
+        update_top2_max(&mut self.max, page, y);
+        update_top2_min(&mut self.min, page, y);
+    }
+
+    fn has_other_page(&self, page: usize) -> bool {
+        self.pages.0.is_some_and(|p| p != page) || self.pages.1.is_some_and(|p| p != page)
+    }
+}
+
+fn has_other_y_near(bands: &HashMap<i64, YBand>, page: usize, y: f32, ops: &Cell<usize>) -> bool {
+    let Some(g) = cell_coord(y) else { return false };
+    ops.set(ops.get().saturating_add(1));
+    if bands.get(&g).is_some_and(|b| b.has_other_page(page)) {
+        return true;
+    }
+    if bands.get(&(g - 1)).and_then(|b| other_extreme(b.max, page)).is_some_and(|y0| (y0 - y).abs() <= 3.0) {
+        return true;
+    }
+    bands.get(&(g + 1)).and_then(|b| other_extreme(b.min, page)).is_some_and(|y0| (y0 - y).abs() <= 3.0)
+}
+
+/// Per-page summary of outer-tenth (`band > 0`) edge lines for a single `furniture_key`.
+struct EdgePageSummary {
+    sizes: Vec<f32>,
+    band_x0: [Vec<f32>; 2],
+}
+
+/// Deduplicated spatial entry for 3 pt `(x0, y0)` place queries: `(page, size, x0, y0, band, exact)`.
+type PlaceEntry = (usize, f32, f32, f32, u8, u64);
+
+/// Indexed view of all `EdgeLine`s sharing one `furniture_key`, avoiding O(N^2) linear scans when
+/// a page holds thousands of lines with the same key (e.g. isolated digit lines, T14-003).
+struct FurnitureBucket {
+    total_pages: usize,
+    edge_pages: Vec<EdgePageSummary>,
+    /// Sorted by finite `size`, holding `(size, cumulative_total, cumulative_opens)`.
+    size_prefix: Vec<(f32, usize, usize)>,
+    /// Top-2 distinct pages by max `size` (NaN mapped to +inf so `l.size >= 1.5 * other` is false).
+    masthead_max: Top2,
+    /// Spatial/y-band indices populated only when `total_pages >= 2`.
+    spatial: HashMap<(i64, i64), Vec<PlaceEntry>>,
+    exact_pages: HashMap<u64, HashSet<usize>>,
+    exact_y: HashMap<u64, HashMap<i64, YBand>>,
+    offset_y: HashMap<i64, HashMap<i64, YBand>>,
+}
+
+impl FurnitureBucket {
+    fn from_entries(entries: Vec<EdgeLine>, ops: &Cell<usize>) -> Self {
+        ops.set(ops.get().saturating_add(entries.len()));
+        let mut all_pages: HashSet<usize> = HashSet::new();
+        let mut by_edge_page: HashMap<usize, (Vec<f32>, [Vec<f32>; 2])> = HashMap::new();
+        let mut size_counts: HashMap<u32, (f32, usize, usize)> = HashMap::new();
+        let mut masthead_max = (None, None);
+        for &(page, s, r, b, _, opens, _) in &entries {
+            all_pages.insert(page);
+            let ms = if s.is_nan() { f32::INFINITY } else { s };
+            update_top2_max(&mut masthead_max, page, ms);
+            if s.is_finite() {
+                let e = size_counts.entry(s.to_bits()).or_insert((s, 0, 0));
+                e.1 += 1;
+                e.2 += usize::from(opens);
+            }
+            if b > 0 {
+                let pe = by_edge_page.entry(page).or_default();
+                if s.is_finite() {
+                    pe.0.push(s);
+                }
+                if (b == 1 || b == 2) && r.x0.is_finite() {
+                    pe.1[(b - 1) as usize].push(r.x0);
+                }
+            }
+        }
+        let total_pages = all_pages.len();
+        let mut edge_pages: Vec<EdgePageSummary> = by_edge_page
+            .into_values()
+            .map(|(mut sizes, mut band_x0)| {
+                sizes.sort_by(f32::total_cmp);
+                sizes.dedup_by(|a, b| a.to_bits() == b.to_bits());
+                for xs in &mut band_x0 {
+                    xs.sort_by(f32::total_cmp);
+                    xs.dedup_by(|a, b| a.to_bits() == b.to_bits());
+                }
+                EdgePageSummary { sizes, band_x0 }
+            })
+            .collect();
+        // Deterministic iteration order.
+        edge_pages.sort_by_key(|p| (p.sizes.first().map_or(0, |s| s.to_bits()), p.sizes.len()));
+
+        let mut size_prefix: Vec<(f32, usize, usize)> = size_counts.into_values().collect();
+        size_prefix.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut cum_tot, mut cum_open) = (0usize, 0usize);
+        for item in &mut size_prefix {
+            cum_tot += item.1;
+            cum_open += item.2;
+            item.1 = cum_tot;
+            item.2 = cum_open;
+        }
+
+        let mut spatial: HashMap<(i64, i64), Vec<PlaceEntry>> = HashMap::new();
+        let mut exact_pages: HashMap<u64, HashSet<usize>> = HashMap::new();
+        let mut exact_y: HashMap<u64, HashMap<i64, YBand>> = HashMap::new();
+        let mut offset_y: HashMap<i64, HashMap<i64, YBand>> = HashMap::new();
+        if total_pages >= 2 {
+            let mut seen_place: HashSet<(usize, u32, u32, u32, u8, u64)> = HashSet::new();
+            for (page, s, r, b, ex, _, offsets) in entries {
+                exact_pages.entry(ex).or_default().insert(page);
+                if let Some(gy) = cell_coord(r.y0) {
+                    exact_y.entry(ex).or_default().entry(gy).or_default().insert(page, r.y0);
+                    for o in offsets {
+                        offset_y.entry(o).or_default().entry(gy).or_default().insert(page, r.y0);
+                    }
+                    if let Some(gx) = cell_coord(r.x0)
+                        && seen_place.insert((page, s.to_bits(), r.x0.to_bits(), r.y0.to_bits(), b, ex))
+                    {
+                        spatial.entry((gx, gy)).or_default().push((page, s, r.x0, r.y0, b, ex));
+                    }
+                }
+            }
+        }
+        Self { total_pages, edge_pages, size_prefix, masthead_max, spatial, exact_pages, exact_y, offset_y }
+    }
+
+    /// Equivalent to `copies(l, h, false) >= need`.
+    fn copies_edge_at_least(&self, l: &Line, h: f32, need: usize, ops: &Cell<usize>) -> bool {
+        ops.set(ops.get().saturating_add(1));
+        if self.edge_pages.len() < need {
+            return false;
+        }
+        let lb = band(&l.bbox, h);
+        let mut hits = 0usize;
+        for p in &self.edge_pages {
+            if has_near(&p.sizes, l.size, 0.15 * l.size, ops)
+                || ((lb == 1 || lb == 2) && has_near(&p.band_x0[(lb - 1) as usize], l.bbox.x0, 0.5 * l.size, ops))
+            {
+                hits += 1;
+                if hits >= need {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Equivalent to `copies(l, h, true) >= most`.
+    fn copies_place_at_least(&self, l: &Line, h: f32, most: usize, ops: &Cell<usize>) -> bool {
+        ops.set(ops.get().saturating_add(1));
+        if self.total_pages < most {
+            return false;
+        }
+        let (Some(gx), Some(gy)) = (cell_coord(l.bbox.x0), cell_coord(l.bbox.y0)) else { return false };
+        let lb = band(&l.bbox, h);
+        let ex = exact(&l.text);
+        let is_pn = page_number(&l.text);
+        let mut matched: HashSet<usize> = HashSet::new();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(cell) = self.spatial.get(&(gx + dx, gy + dy)) else { continue };
+                for &(page, s, x0, y0, b, t) in cell {
+                    ops.set(ops.get().saturating_add(1));
+                    if matched.contains(&page) {
+                        continue;
+                    }
+                    let sized = (s - l.size).abs() <= 0.15 * l.size || (b == lb && (x0 - l.bbox.x0).abs() <= 0.5 * l.size);
+                    if sized && (t == ex || is_pn) && (x0 - l.bbox.x0).abs() <= 3.0 && (y0 - l.bbox.y0).abs() <= 3.0 {
+                        matched.insert(page);
+                        if matched.len() >= most {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Equivalent to distinct pages within 3 pt of `l.bbox` being `< most_pages`.
+    fn article_places_under(&self, l: &Line, most_pages: usize, ops: &Cell<usize>) -> bool {
+        ops.set(ops.get().saturating_add(1));
+        if self.total_pages < most_pages {
+            return true;
+        }
+        let (Some(gx), Some(gy)) = (cell_coord(l.bbox.x0), cell_coord(l.bbox.y0)) else { return 0 < most_pages };
+        let mut matched: HashSet<usize> = HashSet::new();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(cell) = self.spatial.get(&(gx + dx, gy + dy)) else { continue };
+                for &(page, _, x0, y0, _, _) in cell {
+                    ops.set(ops.get().saturating_add(1));
+                    if matched.contains(&page) {
+                        continue;
+                    }
+                    if (x0 - l.bbox.x0).abs() <= 3.0 && (y0 - l.bbox.y0).abs() <= 3.0 {
+                        matched.insert(page);
+                        if matched.len() >= most_pages {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Equivalent to `masthead(l, page)`.
+    fn masthead(&self, l: &Line, page: usize, ops: &Cell<usize>) -> bool {
+        ops.set(ops.get().saturating_add(1));
+        other_extreme(self.masthead_max, page).is_some_and(|s| l.size >= 1.5 * s)
+    }
+
+    /// Equivalent to `title_line(l)`.
+    fn title_line(&self, l: &Line, ops: &Cell<usize>) -> bool {
+        ops.set(ops.get().saturating_add(1));
+        if !l.size.is_finite() || l.size < 0.0 || self.size_prefix.is_empty() {
+            return true;
+        }
+        let tol = 0.15 * l.size;
+        let lo = self.size_prefix.partition_point(|&(s, _, _)| s < l.size && (s - l.size).abs() > tol);
+        let hi = self.size_prefix.partition_point(|&(s, _, _)| s <= l.size || (s - l.size).abs() <= tol);
+        let (tot_hi, open_hi) = if hi == 0 { (0, 0) } else { (self.size_prefix[hi - 1].1, self.size_prefix[hi - 1].2) };
+        let (tot_lo, open_lo) = if lo == 0 { (0, 0) } else { (self.size_prefix[lo - 1].1, self.size_prefix[lo - 1].2) };
+        (open_hi - open_lo) * 2 >= (tot_hi - tot_lo)
+    }
+
+    /// Equivalent to `everywhere || exact_y_match || offset_y_match` in `copied(l, page)`.
+    fn copied_match(&self, l: &Line, page: usize, most_pages: usize, offsets: &[i64], ops: &Cell<usize>) -> bool {
+        ops.set(ops.get().saturating_add(1));
+        if self.total_pages < 2 {
+            return false;
+        }
+        let ex = exact(&l.text);
+        let other_exact = self.exact_pages.get(&ex).map_or(0, |ps| ps.len() - usize::from(ps.contains(&page)));
+        if other_exact + 1 >= most_pages.max(3) {
+            return true;
+        }
+        if self.exact_y.get(&ex).is_some_and(|bands| has_other_y_near(bands, page, l.bbox.y0, ops)) {
+            return true;
+        }
+        offsets.iter().any(|o| self.offset_y.get(o).is_some_and(|bands| has_other_y_near(bands, page, l.bbox.y0, ops)))
+    }
+}
+
+/// Deduplicated spatial point for shape queries: `(page, x0, y0)`.
+type ShapePoint = (usize, f32, f32);
+
+/// Indexed view of `shapes[shape]` for `here * 4 >= seen.len()` in `copied(l, page)`.
+struct ShapesBucket {
+    total_pages: usize,
+    spatial: HashMap<(i64, i64), Vec<ShapePoint>>,
+}
+
+impl ShapesBucket {
+    fn from_entries(entries: Vec<(usize, Rect)>, seen_len: usize, ops: &Cell<usize>) -> Self {
+        ops.set(ops.get().saturating_add(entries.len()));
+        let total_pages = entries.iter().map(|&(p, _)| p).collect::<HashSet<usize>>().len();
+        let mut spatial: HashMap<(i64, i64), Vec<ShapePoint>> = HashMap::new();
+        if total_pages * 4 >= seen_len {
+            let mut seen_pts: HashSet<(usize, u32, u32)> = HashSet::new();
+            for (page, r) in entries {
+                if let (Some(gx), Some(gy)) = (cell_coord(r.x0), cell_coord(r.y0))
+                    && seen_pts.insert((page, r.x0.to_bits(), r.y0.to_bits()))
+                {
+                    spatial.entry((gx, gy)).or_default().push((page, r.x0, r.y0));
+                }
+            }
+        }
+        Self { total_pages, spatial }
+    }
+
+    fn here_at_least_quarter(&self, l: &Line, seen_len: usize, ops: &Cell<usize>) -> bool {
+        ops.set(ops.get().saturating_add(1));
+        if self.total_pages * 4 < seen_len {
+            return false;
+        }
+        let (Some(gx), Some(gy)) = (cell_coord(l.bbox.x0), cell_coord(l.bbox.y0)) else { return seen_len == 0 };
+        let mut matched: HashSet<usize> = HashSet::new();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(cell) = self.spatial.get(&(gx + dx, gy + dy)) else { continue };
+                for &(page, x0, y0) in cell {
+                    ops.set(ops.get().saturating_add(1));
+                    if matched.contains(&page) {
+                        continue;
+                    }
+                    if (x0 - l.bbox.x0).abs() <= 3.0 && (y0 - l.bbox.y0).abs() <= 3.0 {
+                        matched.insert(page);
+                        if matched.len() * 4 >= seen_len {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        matched.len() * 4 >= seen_len
+    }
+}
+
 /// The blocks of `drafts` (pages in order). The document's measures are the drafts' own, with
 /// those of `context` (a sample of the document, the window's neighbours) for the rest; `anchors`:
 /// links to pages become links to the headings there (Markdown's), else they stay links to pages.
-pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, context: &[&Measures], anchors: bool) -> Built {
+pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, context: &[&Measures], anchors: bool, cancel: &CancelToken) -> reader_core::Result<Built> {
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
+    let scan_ops = Cell::new(0usize);
     let mut counts = Counts::default();
     let sample = context.first().copied();
     // Pages read turned upright: their sources go back on the page as it's shown, at the end.
@@ -695,21 +1096,18 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     // section's label on its first page, Full Circle's "NEWS"; the census's cover title, its feet
     // below). A small or thin figure at its place on most pages (a logo, a band every slide repeats)
     // is furniture too; a chart the size of a paragraph isn't.
+    let seen_len = seen.len();
+    let furniture: HashMap<String, FurnitureBucket> = furniture.into_iter().map(|(k, v)| (k, FurnitureBucket::from_entries(v, &scan_ops))).collect();
+    let shapes: HashMap<String, ShapesBucket> = shapes.into_iter().map(|(k, v)| (k, ShapesBucket::from_entries(v, seen_len, &scan_ops))).collect();
     let edge = |l: &Line, h: f32| l.bbox.y0 < 0.1 * h || l.bbox.y1 > 0.9 * h;
-    let need = if seen.len() == 2 { 2 } else { 3 };
-    let copies = |l: &Line, h: f32, place: bool| {
-        let sized = |s: f32, r: &Rect, b: u8| (s - l.size).abs() <= 0.15 * l.size || (b == band(&l.bbox, h) && (r.x0 - l.bbox.x0).abs() <= 0.5 * l.size);
-        let alike = |&&(_, s, r, b, t, _, _): &&EdgeLine| sized(s, &r, b) && if place { (t == exact(&l.text) || page_number(&l.text)) && (r.x0 - l.bbox.x0).abs() <= 3.0 && (r.y0 - l.bbox.y0).abs() <= 3.0 } else { b > 0 };
-        furniture.get(&furniture_key(&l.text)).map_or(0, |v| v.iter().filter(alike).map(|e| e.0).collect::<HashSet<usize>>().len())
-    };
+    let need = if seen_len == 2 { 2 } else { 3 };
+    let most_pages = seen_len.div_ceil(2).max(need);
     // An article's label at a page's top or foot ("Art 28" over the Grundgesetz's footer), its word
     // one of the document's labels and its number its own, is the article's heading: unless it
     // stands at one place on most pages, as a running head naming the article would. Several
     // articles that happen to end a full page share its last line's place (Art 123, 131, 139, 144).
-    let most_pages = seen.len().div_ceil(2).max(need);
-    let article = |l: &Line| {
-        label(&l.text).is_some_and(|(w, _)| labels.contains(&w))
-            && furniture.get(&furniture_key(&l.text)).map_or(0, |v| v.iter().filter(|e| (e.2.x0 - l.bbox.x0).abs() <= 3.0 && (e.2.y0 - l.bbox.y0).abs() <= 3.0).map(|e| e.0).collect::<HashSet<usize>>().len()) < most_pages
+    let article = |l: &Line, bucket: Option<&FurnitureBucket>| {
+        label(&l.text).is_some_and(|(w, _)| labels.contains(&w)) && bucket.is_none_or(|b| b.article_places_under(l, most_pages, &scan_ops))
     };
     // And copied, not only alike with its numbers folded away: the same text at its height on
     // another page (not an article's date under its title, another article's on a later page), or
@@ -717,40 +1115,40 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     // under articles' titles), or at its place on a quarter of the pages
     // (a section's number over each: "SECTION 3.1"). Not a figure's source note on a few ("Source
     // data: Table 1"), a calendar's dates (Full Circle's "05/07/2026").
-    let copied = |l: &Line, page: usize| {
-        let v = furniture.get(&furniture_key(&l.text)).map_or(&[][..], |v| v.as_slice());
-        let others = || v.iter().filter(|e| e.0 != page);
-        let offsets = page_offsets(&l.text, page);
-        let at = shapes.get(&shape(&l.text)).map_or(&[][..], |v| v.as_slice());
-        let here = at.iter().filter(|(_, r)| (r.x0 - l.bbox.x0).abs() <= 3.0 && (r.y0 - l.bbox.y0).abs() <= 3.0).map(|e| e.0).collect::<HashSet<usize>>().len();
+    let copied = |l: &Line, page: usize, bucket: Option<&FurnitureBucket>| {
         // A front matter's page number at its start or end ("iii", "iv"): the body's are arabic.
         let words: Vec<&str> = l.text.split_whitespace().collect();
         let front = words.len() > 1 && [words[0], words[words.len() - 1]].iter().any(|w| w.len() <= 5 && w.chars().all(|c| "ivxlc".contains(c)));
-        // The same text anywhere on most pages, three at least: the W-9's name and revision over
-        // pages 2 to 6, at page 1's foot.
-        let everywhere = others().filter(|e| e.4 == exact(&l.text)).map(|e| e.0).collect::<HashSet<usize>>().len() + 1 >= most_pages.max(3);
-        front || everywhere || others().any(|e| e.4 == exact(&l.text) && (e.2.y0 - l.bbox.y0).abs() <= 3.0) || others().any(|e| (e.2.y0 - l.bbox.y0).abs() <= 3.0 && e.6.iter().any(|o| offsets.contains(o))) || here * 4 >= seen.len()
+        if front {
+            return true;
+        }
+        let offsets = page_offsets(&l.text, page);
+        if bucket.is_some_and(|b| b.copied_match(l, page, most_pages, &offsets, &scan_ops)) {
+            return true;
+        }
+        shapes.get(&shape(&l.text)).is_some_and(|s| s.here_at_least_quarter(l, seen_len, &scan_ops))
     };
     // A line half again larger than every copy of it is a masthead over the first page (PLOS ONE's
     // name over the paper, its running heads small over the rest): the document's.
-    let masthead = |l: &Line, page: usize| {
-        let v = furniture.get(&furniture_key(&l.text)).map_or(&[][..], |v| v.as_slice());
-        let mut others = v.iter().filter(|e| e.0 != page).peekable();
-        others.peek().is_some() && others.all(|e| l.size >= 1.5 * e.1)
+    let masthead = |l: &Line, page: usize, bucket: Option<&FurnitureBucket>| bucket.is_some_and(|b| b.masthead(l, page, &scan_ops));
+    let repeated = |l: &Line, h: f32, page: usize| {
+        let key = furniture_key(&l.text);
+        let bucket = furniture.get(&key);
+        bucket.is_some_and(|b| b.copies_edge_at_least(l, h, need, &scan_ops)) && !article(l, bucket) && !masthead(l, page, bucket) && copied(l, page, bucket)
     };
-    let repeated = |l: &Line, h: f32, page: usize| copies(l, h, false) >= need && !article(l) && !masthead(l, page) && copied(l, page);
-    let title_line = |l: &Line| {
-        let same: Vec<bool> = furniture.get(&furniture_key(&l.text)).map_or(Vec::new(), |v| v.iter().filter(|e| (e.1 - l.size).abs() <= 0.15 * l.size).map(|e| e.5).collect());
-        same.iter().filter(|&&o| o).count() * 2 >= same.len()
-    };
+    let title_line = |l: &Line| furniture.get(&furniture_key(&l.text)).is_none_or(|b| b.title_line(l, &scan_ops));
     // Further in, on most pages: a heading or a code line at one place on many pages of a manual
     // (PostgreSQL's "Synopsis") is the text, a statement's account block on all of them isn't.
-    let most = seen.len().div_ceil(2).max(need);
+    let most = most_pages;
     let repeated_figure = |r: &Rect| {
         let here = |o: &Rect| (o.x0 - r.x0).abs() <= 2.0 && (o.y0 - r.y0).abs() <= 2.0 && (o.x1 - r.x1).abs() <= 2.0 && (o.y1 - r.y1).abs() <= 2.0;
         figures.iter().filter(|(_, o)| here(o)).map(|e| e.0).collect::<HashSet<usize>>().len() >= most
     };
-    let is_furniture = |l: &Line, h: f32, page: usize| (edge(l, h) && (repeated(l, h, page) || page_number(&l.text))) || ((l.bbox.y0 < 0.2 * h || l.bbox.y1 > 0.8 * h || across(l)) && copies(l, h, true) >= most);
+    let is_furniture = |l: &Line, h: f32, page: usize| {
+        (edge(l, h) && (page_number(&l.text) || repeated(l, h, page)))
+            || ((l.bbox.y0 < 0.2 * h || l.bbox.y1 > 0.8 * h || across(l))
+                && furniture.get(&furniture_key(&l.text)).is_some_and(|b| b.copies_place_at_least(l, h, most, &scan_ops)))
+    };
 
     // Headings.
     let mut hs: Vec<H> = Vec::new();
@@ -879,7 +1277,30 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         let top = all.iter().filter(|l| !page_number(&l.text)).map(|l| l.bbox.y0).fold(f32::MAX, f32::min);
         let bottom = all.iter().filter(|l| !page_number(&l.text)).map(|l| l.bbox.y1).fold(f32::MIN, f32::max);
         let outermost = |r: &Rect| r.y0 <= top + 0.5 * r.height() || r.y1 >= bottom - 0.5 * r.height();
-        let heads: Vec<(Rect, f32, bool)> = all.iter().filter(|l| edge(l, h) && (repeated(l, h, d.page) || page_number(&l.text)) && outermost(&l.bbox)).map(|l| (l.bbox, l.size, page_number(&l.text))).collect();
+        // Keep at most two distinct rects per `(y0, y1, size, is_page_number)`: `beside_head`
+        // uses only `*r != l.bbox` plus vertical overlap and size, so two distinct rects suffice
+        // even on a synthetic page with thousands of lines on its outermost row.
+        let mut head_seen: HashMap<(u32, u32, u32, bool), (usize, Rect)> = HashMap::new();
+        let mut heads: Vec<(Rect, f32, bool)> = Vec::new();
+        for l in &all {
+            if edge(l, h) && outermost(&l.bbox) {
+                let pn = page_number(&l.text);
+                if pn || repeated(l, h, d.page) {
+                    let key = (l.bbox.y0.to_bits(), l.bbox.y1.to_bits(), l.size.to_bits(), pn);
+                    match head_seen.get_mut(&key) {
+                        None => {
+                            head_seen.insert(key, (1, l.bbox));
+                            heads.push((l.bbox, l.size, pn));
+                        }
+                        Some((n, first)) if *n < 2 && *first != l.bbox => {
+                            *n += 1;
+                            heads.push((l.bbox, l.size, pn));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         // At the foot, beside a foot of words (the W-9's name and revision: its "Cat. No."), not a
         // sentence (Full Circle's disclaimer) or a line beside a page number alone (a chart's
         // source note on its row: the Treasury statement's "Source data: Table 1").
@@ -890,7 +1311,10 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             let foot = l.bbox.y1 > 0.9 * h;
             edge(l, h)
                 && (!foot || !terminated(&l.text))
-                && heads.iter().any(|(r, s, number)| *r != l.bbox && !(foot && *number) && (*number || l.size <= 1.25 * body) && l.bbox.y1.min(r.y1) - l.bbox.y0.max(r.y0) > 0.6 * l.bbox.height().min(r.height()) && (l.size - s).abs() <= 0.2 * s)
+                && heads.iter().any(|(r, s, number)| {
+                    scan_ops.set(scan_ops.get().saturating_add(1));
+                    *r != l.bbox && !(foot && *number) && (*number || l.size <= 1.25 * body) && l.bbox.y1.min(r.y1) - l.bbox.y0.max(r.y0) > 0.6 * l.bbox.height().min(r.height()) && (l.size - s).abs() <= 0.2 * s
+                })
         };
         // A one-page document's foot, which no other page repeats: its last lines, in the page's
         // bottom 6% and far below the rest of the text (a letter's date and name).
@@ -950,6 +1374,9 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             }
         }
         for (k, it) in d.items.into_iter().enumerate() {
+            if (k & 1023) == 0 && cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
             if into[k].is_some() {
                 continue;
             }
@@ -982,17 +1409,23 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                         .collect();
                     let mut cur: Vec<Line> = Vec::new();
                     for (k, mut l) in lines.into_iter().enumerate() {
+                        if (k & 1023) == 0 && cancel.is_cancelled() {
+                            return Err(Error::cancelled());
+                        }
                         // A line beside a foot of words, printed once (the W-9's "Cat. No. 10231X" beside
                         // its name): the page's, its own line after its body, not in the paragraph
                         // the reading order would have it in.
-                        if !opts.keep_furniture && !opens[k] && l.bbox.y1 > 0.9 * h && beside_head(&l) && !is_furniture(&l, h, page) {
-                            foot_row.push(l);
-                            continue;
-                        }
-                        if !opts.keep_furniture && (((is_furniture(&l, h, page) || beside_head(&l)) && !opens[k]) || lone_foot(&l)) {
-                            counts.furniture += 1;
-                            left_out.extend(Src::of(page, std::slice::from_ref(&l)).lines);
-                            continue;
+                        if !opts.keep_furniture {
+                            let furn = !opens[k] && is_furniture(&l, h, page);
+                            if !opens[k] && !furn && l.bbox.y1 > 0.9 * h && beside_head(&l) {
+                                foot_row.push(l);
+                                continue;
+                            }
+                            if furn || (!opens[k] && beside_head(&l)) || lone_foot(&l) {
+                                counts.furniture += 1;
+                                left_out.extend(Src::of(page, std::slice::from_ref(&l)).lines);
+                                continue;
+                            }
                         }
                         for s in &mut l.spans {
                             if s.link.is_some() {
@@ -1375,7 +1808,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         }
         left_out.iter_mut().for_each(back);
     }
-    Built { blocks, sources, heading_source: source, counts, left_out }
+    Ok(Built { blocks, sources, heading_source: source, counts, left_out, scan_ops: scan_ops.get() })
 }
 
 /// A run of lines (no headings in it) on page `page` as code, a caption, lists and paragraphs.

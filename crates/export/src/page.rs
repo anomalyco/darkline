@@ -77,6 +77,8 @@ pub(crate) struct PageDraft {
     pub fields: usize,
     /// How it was turned to read upright (its boxes are the turned page's).
     pub turn: Turn,
+    /// Deterministic heuristic scan-step count accumulated across table/figure/line/block passes.
+    pub scan_ops: usize,
 }
 
 /// The structure tree's headings by page: level, marked-content ids, alternate text.
@@ -373,14 +375,21 @@ fn drawn_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, image
 /// one baseline running right of it (the x axis). Not in a table, nor on an image figure, nor
 /// a line `taken` already. Each chart's box (up to a line above its y axis, the x axis's spacing
 /// right of its last number) and the short lines in it, its labels.
-fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images: &[Rect], taken: &[usize]) -> Vec<(Rect, Vec<usize>)> {
+fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images: &[Rect], taken: &[usize], scan_ops: &mut usize) -> Vec<(Rect, Vec<usize>)> {
+    let mut is_taken = vec![false; tp.lines.len()];
+    for &li in taken {
+        if let Some(slot) = is_taken.get_mut(li) {
+            *slot = true;
+        }
+    }
     let text = |li: usize| tp.chars[tp.lines[li].chars.clone()].iter().map(|c| c.c).collect::<String>();
-    let free = |li: usize| !vertical(tp, li) && !taken.contains(&li) && in_table(&tp.lines[li].bbox).is_none() && !images.iter().any(|f| f.contains(tp.lines[li].bbox.center()));
+    let free = |li: usize| !vertical(tp, li) && !is_taken[li] && in_table(&tp.lines[li].bbox).is_none() && !images.iter().any(|f| f.contains(tp.lines[li].bbox.center()));
     let number = |li: usize| {
         let t = text(li);
         t.chars().any(|c| c.is_ascii_digit()) && t.split_whitespace().count() <= 3 && t.chars().all(|c| c.is_ascii_digit() || " ,.$%-–—".contains(c))
     };
-    let nums: Vec<usize> = (0..tp.lines.len()).filter(|&li| free(li) && number(li)).collect();
+    let free_lines: Vec<usize> = (0..tp.lines.len()).filter(|&li| free(li)).collect();
+    let nums: Vec<usize> = free_lines.iter().copied().filter(|&li| number(li)).collect();
     let b = |li: usize| tp.lines[li].bbox;
     // Evenly spaced: every gap within half to two and a half times the middle one (two labels set
     // as one line, census's "1995 2 000", leave a double gap).
@@ -390,12 +399,22 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
         let m = gaps[gaps.len() / 2];
         m > 0.0 && gaps.iter().all(|&g| g >= 0.5 * m && g <= 2.5 * m)
     };
-    let runs = |key: &dyn Fn(usize) -> f32, along: &dyn Fn(usize) -> f32, tol: f32| -> Vec<Vec<usize>> {
+    // Sort by `key` so grouping within `tol` is O(N log N) rather than an O(N^2) group scan
+    // when a page has thousands of isolated numeric lines at distinct baselines (T14-003).
+    let mut runs = |key: &dyn Fn(usize) -> f32, along: &dyn Fn(usize) -> f32, tol: f32| -> Vec<Vec<usize>> {
+        let mut sorted: Vec<(f32, usize)> = nums.iter().map(|&li| (key(li), li)).collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut out: Vec<Vec<usize>> = Vec::new();
-        for &li in &nums {
-            match out.iter_mut().find(|g| (key(g[0]) - key(li)).abs() <= tol) {
-                Some(g) => g.push(li),
-                None => out.push(vec![li]),
+        let mut anchor = 0.0f32;
+        for (k, li) in sorted {
+            *scan_ops = scan_ops.saturating_add(1);
+            if let Some(g) = out.last_mut()
+                && (k - anchor).abs() <= tol
+            {
+                g.push(li);
+            } else {
+                anchor = k;
+                out.push(vec![li]);
             }
         }
         out.retain_mut(|g| {
@@ -406,6 +425,11 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
     };
     let columns = runs(&|li| b(li).x1, &|li| b(li).y0, 3.0);
     let rows = runs(&|li| b(li).y0, &|li| b(li).x0, 2.0);
+    if columns.is_empty() || rows.is_empty() {
+        return Vec::new();
+    }
+    let mut free_by_cy: Vec<(f32, usize)> = free_lines.iter().map(|&li| (b(li).center().y, li)).collect();
+    free_by_cy.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut out = Vec::new();
     for col in &columns {
         let (top, foot, left, right) = (b(col[0]).y0, b(*col.last().unwrap()).y1, col.iter().map(|&li| b(li).x0).fold(f32::MAX, f32::min), b(col[0]).x1);
@@ -423,7 +447,13 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
             continue;
         }
         // Running text in it: not a chart (a magazine's columns beside a run of dates).
-        let on: Vec<usize> = (0..tp.lines.len()).filter(|&li| free(li) && area.contains(b(li).center())).collect();
+        let lo = free_by_cy.partition_point(|&(cy, _)| cy < area.y0);
+        let on: Vec<usize> = free_by_cy[lo..]
+            .iter()
+            .take_while(|&&(cy, _)| cy <= area.y1)
+            .map(|&(_, li)| li)
+            .filter(|&li| area.contains(b(li).center()))
+            .collect();
         if on.iter().any(|&li| text(li).split_whitespace().count() > 6) {
             continue;
         }
@@ -437,7 +467,7 @@ fn axis_figures(tp: &TextPage, in_table: &dyn Fn(&Rect) -> Option<usize>, images
 /// Lines into blocks: a line joins the block whose last line is just above it, overlapping it
 /// or aligned with it, in the same size and kind (code, bold); of two as near, the one it starts
 /// under (a CV's bullets under the job title, not the dates at the right on its line).
-fn blocks(lines: Vec<Line>, cancel: &CancelToken) -> reader_core::Result<Vec<Vec<Line>>> {
+fn blocks(lines: Vec<Line>, cancel: &CancelToken, scan_ops: &mut usize) -> reader_core::Result<Vec<Vec<Line>>> {
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by(|&a, &b| lines[a].bbox.y0.total_cmp(&lines[b].bbox.y0).then(lines[a].bbox.x0.total_cmp(&lines[b].bbox.x0)));
     let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -521,6 +551,7 @@ fn blocks(lines: Vec<Line>, cancel: &CancelToken) -> reader_core::Result<Vec<Vec
             }
         }
     }
+    *scan_ops = scan_ops.saturating_add(ops);
     let mut slots: Vec<Option<Line>> = lines.into_iter().map(Some).collect();
     Ok(groups.into_iter().map(|g| g.into_iter().map(|i| slots[i].take().unwrap()).collect()).collect())
 }
@@ -750,7 +781,8 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
             n > 0 && m * 5 >= n * 4
         })
         .collect();
-    let found: Vec<Found> = if how.tables == Tables::None || range.is_some() { Vec::new() } else { tables::find(&tp, &content.rules, how.tables, &mono_lines, cancel)? };
+    let mut scan_ops = 0usize;
+    let found: Vec<Found> = if how.tables == Tables::None || range.is_some() { Vec::new() } else { tables::find(&tp, &content.rules, how.tables, &mono_lines, cancel, &mut scan_ops)? };
     let in_table = |r: &Rect| found.iter().position(|t| t.bbox.contains(r.center()));
 
     // Figures: images an inch or more each way, not the whole page; short lines on them are
@@ -770,7 +802,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     let mut drawn = if tp.source == TextSource::Pdf && range.is_none() && content.paths > 0 { drawn_figures(&tp, &in_table, &figures) } else { Vec::new() };
     if tp.source == TextSource::Pdf && range.is_none() && content.paths > 0 {
         let taken: Vec<usize> = drawn.iter().flat_map(|(_, ls)| ls.iter().copied()).collect();
-        drawn.extend(axis_figures(&tp, &in_table, &figures, &taken));
+        drawn.extend(axis_figures(&tp, &in_table, &figures, &taken, &mut scan_ops));
     }
     let mut owner: Vec<Option<usize>> = vec![None; tp.lines.len()];
     for (k, (f, ls)) in drawn.iter().enumerate() {
@@ -925,6 +957,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 m.chars.append(&mut mark.chars);
             }
         }
+        scan_ops = scan_ops.saturating_add(ops);
         lines = slots.into_iter().flatten().collect();
     }
     // A line drawn in pieces: a label and its value set as runs of their own, the value first (an
@@ -998,6 +1031,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 a.pieces = true;
             }
         }
+        scan_ops = scan_ops.saturating_add(ops);
         lines = slots.into_iter().flatten().collect();
     }
     // Lines on a figure: its labels, unless it holds running text (a background). The region
@@ -1108,7 +1142,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     });
 
     // Blocks, then everything in reading order.
-    let groups = blocks(lines, cancel)?;
+    let groups = blocks(lines, cancel, &mut scan_ops)?;
     enum Raw {
         Block(Vec<Line>),
         Table(usize),
@@ -1154,6 +1188,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 }
             }
         }
+        scan_ops = scan_ops.saturating_add(ops);
     }
     let line_h = median(raws.iter().filter(|r| r.3 > 0).map(|r| r.1.height() / r.3 as f32).collect()).max(4.0);
     let mut order: Vec<usize> = Vec::new();
@@ -1287,5 +1322,5 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         }
     }
     let fields = doc.form_fields(page);
-    Ok(PageDraft { page, size, items, source: tp.source, heading_lines, tagged, chars, unmapped, left, fields, turn })
+    Ok(PageDraft { page, size, items, source: tp.source, heading_lines, tagged, chars, unmapped, left, fields, turn, scan_ops })
 }

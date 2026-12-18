@@ -2,9 +2,9 @@
 
 use reader_core::{Backend, Bitmap, CancelToken, DocInfo, Document, OutlineItem, PageContent, Point, Quad, Rasterizer, RawGlyph, Rect, RenderRequest, Result, Size, Transform};
 use reader_export::{Format, Options, Pass, TextMode, export, flow, layout};
-use std::time::Instant;
 
 struct SyntheticBackend {
+    pages: usize,
     size: Size,
     content: PageContent,
 }
@@ -14,7 +14,7 @@ impl Backend for SyntheticBackend {
         "synthetic-export-bounds"
     }
     fn page_count(&self) -> usize {
-        1
+        self.pages
     }
     fn page_size(&self, _page: usize) -> Result<Size> {
         Ok(self.size)
@@ -75,13 +75,14 @@ fn t14_001_lattice_dense_crossing_grid_is_bounded() {
         rules,
         ..Default::default()
     };
-    let doc = Document::from_backend(Box::new(SyntheticBackend { size: Size { w: span + 20.0, h: span + 20.0 }, content }));
+    let doc = Document::from_backend(Box::new(SyntheticBackend { pages: 1, size: Size { w: span + 20.0, h: span + 20.0 }, content }));
     let cancel = CancelToken::new();
-    let t0 = Instant::now();
     let pass = Pass::sample(&doc, &cancel).unwrap();
     let f = flow(&doc, &[0], &pass, &cancel).unwrap();
-    let elapsed = t0.elapsed();
-    assert!(elapsed.as_secs_f64() < 0.5, "dense 600x600 crossing rule mesh took {elapsed:?}; lattice grid must be capped");
+    let ops = pass.scan_ops() + f.scan_ops();
+    // Deterministic work bound: crossing union-find is ~360k pairs per pass (<= 1M total),
+    // whereas an uncapped anchor/cells scan does ~4.3e8 checks per pass.
+    assert!(ops > 0 && ops < 1_000_000, "dense 600x600 crossing rule mesh ran {ops} scan ops; lattice grid must stay capped");
     // The oversized 360k-cell mesh is rejected as a lattice table; text still extracts.
     assert!(!f.blocks.iter().any(|b| matches!(b.block, reader_export::Block::Table { method: reader_export::TableMethod::Lattice, .. })), "oversized crossing mesh must not emit a lattice table");
 }
@@ -107,44 +108,72 @@ fn t14_002_hybrid_unbounded_coordinate_span_is_bounded() {
         ],
         ..Default::default()
     };
-    let doc = Document::from_backend(Box::new(SyntheticBackend { size: Size { w: 612.0, h: 792.0 }, content }));
+    let doc = Document::from_backend(Box::new(SyntheticBackend { pages: 1, size: Size { w: 612.0, h: 792.0 }, content }));
     let cancel = CancelToken::new();
-    let t0 = Instant::now();
     let pass = Pass::sample(&doc, &cancel).unwrap();
     let f = flow(&doc, &[0], &pass, &cancel).unwrap();
-    let elapsed = t0.elapsed();
-    assert!(elapsed.as_secs_f64() < 0.5, "hybrid table with wide coordinates took {elapsed:?}");
+    let ops = pass.scan_ops() + f.scan_ops();
+    // Deterministic work bound: rejected before allocating/scanning the 4e7-bin coverage bitmap.
+    assert!(ops < 1_000, "hybrid table with wide coordinates ran {ops} scan ops");
     assert!(!f.blocks.iter().any(|b| matches!(b.block, reader_export::Block::Table { method: reader_export::TableMethod::Hybrid, .. })), "unbounded-coordinate region must not build a hybrid coverage table");
 }
 
-/// T14-003: Export line-joining heuristics must bound quadratic scans over thousands of separate
-/// digit-only lines and respect cancellation inside a single page.
-#[test]
-fn t14_003_many_digit_lines_avoid_quadratic_stall_and_honor_cancel() {
-    // 8,000 independent single-digit lines at the same x with separated baselines.
-    // Without the fix, both the footnote-mark scan and the piece-joining scan do ~6.4e7 checks
-    // each (plus Pass::sample runs the page once and flow runs it again).
-    let n = 8_000usize;
-    let mut glyphs = Vec::with_capacity(n);
-    for i in 0..n {
+fn digit_lines_doc(pages: usize, lines_per_page: usize, paths: usize) -> Document {
+    let mut glyphs = Vec::with_capacity(lines_per_page);
+    for i in 0..lines_per_page {
         let y = 10.0 + (i as f32) * 20.0;
         glyphs.push(glyph("1", 20.0, y, 26.0, y + 10.0, 10.0));
     }
-    let content = PageContent { glyphs, ..Default::default() };
-    let doc = Document::from_backend(Box::new(SyntheticBackend { size: Size { w: 612.0, h: (n as f32) * 20.0 + 40.0 }, content }));
+    let content = PageContent { glyphs, paths, ..Default::default() };
+    Document::from_backend(Box::new(SyntheticBackend { pages, size: Size { w: 612.0, h: (lines_per_page as f32) * 20.0 + 40.0 }, content }))
+}
 
-    let cancel = CancelToken::new();
-    let t0 = Instant::now();
-    let pass = Pass::sample(&doc, &cancel).unwrap();
-    let _f = flow(&doc, &[0], &pass, &cancel).unwrap();
-    let elapsed = t0.elapsed();
-    assert!(elapsed.as_secs_f64() < 0.5, "8,000 separated digit lines took {elapsed:?}; line-joining must not run uncapped quadratic scans");
+/// T14-003: Export line-joining, axis-figure and furniture scans must stay O(N) over thousands of
+/// separate digit-only lines and respect cancellation inside a single page.
+#[test]
+fn t14_003_many_digit_lines_avoid_quadratic_stall_and_honor_cancel() {
+    let run = |pages: usize, n: usize, paths: usize| {
+        let doc = digit_lines_doc(pages, n, paths);
+        let cancel = CancelToken::new();
+        let page_ids: Vec<usize> = (0..pages).collect();
+        let pass = Pass::sample(&doc, &cancel).unwrap();
+        let f = flow(&doc, &page_ids, &pass, &cancel).unwrap();
+        (doc, pass, f)
+    };
 
-    // Pre-cancelled token must abort inside page::read immediately.
+    // Single page: scaling 4x (2,000 -> 8,000 lines) must scale ~linearly (~4x), not quadratically
+    // (~16x) and must never trip the per-page 500k work cap (which exceeds 64 ops/line at n=2,000).
+    let (n_small, n_large) = (2_000usize, 8_000usize);
+    let (_, pass_s, f_s) = run(1, n_small, 0);
+    let (doc_l, pass_l, f_l) = run(1, n_large, 0);
+    let ops_s = pass_s.scan_ops() + f_s.scan_ops();
+    let ops_l = pass_l.scan_ops() + f_l.scan_ops();
+    assert!(ops_s > 0 && ops_s <= n_small * 64, "1p {n_small} digit lines ran {ops_s} scan ops (expected linear <= {})", n_small * 64);
+    assert!(ops_l <= n_large * 64, "1p {n_large} digit lines ran {ops_l} scan ops (expected linear <= {})", n_large * 64);
+    assert!(ops_l <= ops_s * 6, "1p 4x growth ({n_small} -> {n_large}) scaled {:.2}x ({ops_s} -> {ops_l}); expected linear ~4x, not quadratic ~16x", ops_l as f64 / ops_s as f64);
+    assert!(f_l.blocks.len() > n_large / 2, "separated digit lines must remain extracted (got {} blocks)", f_l.blocks.len());
+
+    // Vector paths present (exercises page::axis_figures numeric run grouping).
+    let (_, pass_ps, f_ps) = run(1, 1_000, 1);
+    let (_, pass_pl, f_pl) = run(1, 4_000, 1);
+    let ops_ps = pass_ps.scan_ops() + f_ps.scan_ops();
+    let ops_pl = pass_pl.scan_ops() + f_pl.scan_ops();
+    assert!(ops_ps > 0 && ops_ps <= 1_000 * 64, "paths=1 1k lines ran {ops_ps} scan ops");
+    assert!(ops_pl <= 4_000 * 64 && ops_pl <= ops_ps * 6, "paths=1 4x growth scaled {:.2}x ({ops_ps} -> {ops_pl})", ops_pl as f64 / ops_ps as f64);
+
+    // Multi-page (3 pages >= furniture `need` threshold): exercises indexed furniture/shapes queries.
+    let (_, pass_ms, f_ms) = run(3, 500, 0);
+    let (_, pass_ml, f_ml) = run(3, 2_000, 0);
+    let ops_ms = pass_ms.scan_ops() + f_ms.scan_ops();
+    let ops_ml = pass_ml.scan_ops() + f_ml.scan_ops();
+    assert!(ops_ms > 0 && ops_ms <= 3 * 500 * 96, "3p 500 lines/page ran {ops_ms} scan ops");
+    assert!(ops_ml <= 3 * 2_000 * 96 && ops_ml <= ops_ms * 6, "3p 4x growth scaled {:.2}x ({ops_ms} -> {ops_ml})", ops_ml as f64 / ops_ms as f64);
+
+    // Pre-cancelled token must abort both Pass::sample and flow immediately.
     let cancelled = CancelToken::new();
     cancelled.cancel();
-    let err = flow(&doc, &[0], &pass, &cancelled).unwrap_err();
-    assert_eq!(err.kind, reader_core::ErrorKind::Cancelled);
+    assert_eq!(Pass::sample(&doc_l, &cancelled).err().map(|e| e.kind), Some(reader_core::ErrorKind::Cancelled));
+    assert_eq!(flow(&doc_l, &[0], &pass_l, &cancelled).unwrap_err().kind, reader_core::ErrorKind::Cancelled);
 }
 
 /// T14-004: Layout text export must clamp column padding so an extreme glyph x coordinate cannot
@@ -158,7 +187,7 @@ fn t14_004_layout_text_clamps_extreme_column_padding() {
         ],
         ..Default::default()
     };
-    let doc = Document::from_backend(Box::new(SyntheticBackend { size: Size { w: 612.0, h: 792.0 }, content }));
+    let doc = Document::from_backend(Box::new(SyntheticBackend { pages: 1, size: Size { w: 612.0, h: 792.0 }, content }));
     let tp = doc.text_page(0).unwrap();
     let out = layout(&tp);
     assert!(out.len() < 16_384, "layout() padded to {} bytes from an extreme x coordinate", out.len());
