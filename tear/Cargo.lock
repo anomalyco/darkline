@@ -2395,9 +2395,11 @@ dependencies = [
  "reader-i18n",
  "reader-js",
  "reader-log",
+ "reader-mobile-view",
  "reader-ocr",
  "reader-ops",
  "reader-render-3d",
+ "reader-view-core",
  "rune",
  "rune-kit",
  "rune-theme-opencode",
@@ -2498,6 +2500,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-mobile-view"
+version = "1.0.0"
+dependencies = [
+ "reader-core",
+ "reader-export",
+ "reader-i18n",
+ "reader-ops",
+ "reader-view-core",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
+]
+
+[[package]]
 name = "reader-ocr"
 version = "0.1.0"
 dependencies = [
@@ -2595,12 +2611,21 @@ dependencies = [
  "reader-ffi",
  "reader-js",
  "reader-mcp",
+ "reader-mobile-view",
  "reader-ops",
  "reader-scan",
  "serde",
  "serde_json",
  "tear-host",
  "tear-pbt",
+]
+
+[[package]]
+name = "reader-view-core"
+version = "1.0.0"
+dependencies = [
+ "reader-core",
+ "rune",
 ]
 
 [[package]]

@@ -668,18 +668,41 @@ pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
 /// includes the new words.
 pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
     remember(s);
-    let mut changed = Vec::new();
-    let events = reader_ocr_take_events();
-    if let Ok(Value::Array(events)) = serde_json::from_str::<Value>(&events) {
-        for event in events {
-            s.ocr.event(&event, &mut changed);
-        }
+    s.ocr.advance()
+}
+
+impl Ocr {
+    /// A host that has already obtained consent can run the same browser worker without tabs.
+    pub(crate) fn recognize_document(&mut self, doc: Document) {
+        let pages = (0..doc.page_count()).filter(|&p| doc.ocr_page(p).is_none() &&
+            doc.ocr_regions(p).is_ok_and(|regions| !regions.is_empty())).collect();
+        self.web.consent = Consent::Granted;
+        self.web.error = None;
+        if self.web.prepare == Prepare::Failed { self.web.prepare = Prepare::Idle; }
+        self.start_batch(doc, pages, false);
+        self.ensure_bridge();
     }
-    s.ocr.prune();
-    s.ocr.maybe_write_save();
-    s.ocr.drive();
-    s.ocr.web.probe_budget = true;
-    changed
+
+    pub(crate) fn progress(&self) -> Result<Option<String>, String> {
+        if let Some((_, detail, _)) = &self.web.error { return Err(detail.clone()); }
+        if let Some((loaded,total)) = self.web.download { return Ok(Some(format!("Downloading models: {loaded} / {total} bytes"))); }
+        Ok(self.web.batch.as_ref().map(|b| format!("Recognizing text: {} / {}", b.done, b.total)))
+    }
+
+    pub(crate) fn advance(&mut self) -> Vec<(u64, usize)> {
+        let mut changed = Vec::new();
+        let events = reader_ocr_take_events();
+        if let Ok(Value::Array(events)) = serde_json::from_str::<Value>(&events) {
+            for event in events {
+                self.event(&event, &mut changed);
+            }
+        }
+        self.prune();
+        self.maybe_write_save();
+        self.drive();
+        self.web.probe_budget = true;
+        changed
+    }
 }
 
 impl Ocr {

@@ -44,7 +44,7 @@ pub mod js;
 pub mod keymap;
 pub mod launch;
 pub mod layers;
-pub mod layout;
+pub use reader_view_core::layout;
 pub mod logs;
 // Media: the documents' videos and sounds, their controls, and each platform's player.
 pub mod media;
@@ -118,6 +118,8 @@ pub mod viewer;
 // before the first words are drawn.
 #[cfg(target_arch = "wasm32")]
 pub mod web_assets;
+#[cfg(target_arch = "wasm32")]
+mod mobile_web;
 
 use app::App;
 #[doc(hidden)]
@@ -362,6 +364,12 @@ pub fn run() {
     rune::set_app_icon_resource(1);
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = rune::set_app_icon(include_bytes!("../assets/icon/png/icon-256.png"));
+    #[cfg(target_arch = "wasm32")]
+    if mobile_web::selected() {
+        web_assets::start();
+        i18n::init();
+        return mobile_web::run();
+    }
     frames::init();
     // The theme's kit is parsed from its tokens once per appearance; do it while AppKit starts.
     let _ = crate::background::spawn("kit", || {

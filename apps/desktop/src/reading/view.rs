@@ -64,7 +64,7 @@ pub fn ink(st: &Style, app_dark: bool) -> Ink {
 /// Serif, as the iOS and Android readers set it (Charter, then the platform's own book faces,
 /// ending in Caladea from `reader_ops`'s bundled fonts so serif renders in the browser and on
 /// desktops without any of the system faces above).
-pub const SERIF: Family = Family::Named("Charter, Iowan Old Style, Palatino Linotype, Georgia, Noto Serif, DejaVu Serif, Liberation Serif, Caladea");
+pub use reader_view_core::SERIF;
 
 pub fn body(st: &Style) -> TextStyle {
     let mut f = TextStyle::new(st.size, 400.0);

@@ -1,0 +1,10 @@
+[package]
+name = "reader-view-core"
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+reader-core = { path = "../core", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["icons"] }

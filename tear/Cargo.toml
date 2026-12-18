@@ -12,6 +12,7 @@ description = "tear tests of the shared core: sequences of real calls, checked s
 [workspace]
 
 [dependencies]
+reader-mobile-view = { path = "../crates/mobile-view" }
 reader-core = { path = "../crates/core" }
 # The real desktop app (its state, view and Rune wiring), which the desktop-ui suite drives
 # through Rune's headless runtime. No GPU: the page path is the CPU one.

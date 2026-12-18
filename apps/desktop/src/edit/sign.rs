@@ -12,7 +12,7 @@ use reader_ops::edit::sign::{self as engine, Signature};
 use reader_ops::edit::{Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
-use rune::{Color, Cursor, Drag, El, FileDialogOptions, Icon, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
+use rune::{Color, Cursor, Drag, El, FileDialogOptions, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, TextInput};
 use rune_theme_opencode::icons as ic;
 
@@ -76,7 +76,7 @@ pub fn sync_font(s: &mut App) -> bool {
 pub fn sync_font(_s: &mut App) -> bool {
     false
 }
-pub static SIGN: Icon = Icon { name: "markup-sign", view: 16.0, body: r#"<path d="M2.5 10C3.5 6.5 5 4 6 5C7 6 4.8 10.5 6.2 10.5C7.5 10.5 8 7.5 9 8C10 8.5 9.6 10 10.6 10C11.5 10 12.3 8.8 13.5 8.8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 13H13.5" stroke="currentColor" stroke-linecap="round"/>"# };
+pub use reader_view_core::icons::SIGN;
 
 /// The inks: the theme's light scales (signatures sit on paper), black at step 12 (the darkest,
 /// since ink's 11 is a mid grey) and blue at step 11 (`#0069db`, as markup's pen uses — step 12

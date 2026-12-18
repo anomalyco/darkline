@@ -49,6 +49,7 @@ agents = ["dep:reader-mcp", "dep:base64", "scanner", "fs"]
 updates = ["threads", "fs", "dep:sha2"]
 
 [dependencies]
+reader-view-core = { path = "../../crates/view-core" }
 reader-core = { path = "../../crates/core", default-features = false }
 # Editing (src/edit): operations, previews, saving.
 reader-ops = { path = "../../crates/ops", default-features = false }
@@ -121,6 +122,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750
 # asynchronous, run on the page's microtask queue (src/files/memory.rs). The page's service worker
 # and launch queue, through pwa.js (src/pwa.rs): the versions Rune uses.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+reader-mobile-view = { path = "../../crates/mobile-view" }
 wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
 js-sys = "0.3"

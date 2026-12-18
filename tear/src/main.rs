@@ -18,6 +18,7 @@
 mod agent_tools;
 mod common;
 mod desktop_ui;
+mod mobile_view;
 mod editing;
 mod extensionless;
 mod forms;
@@ -41,7 +42,7 @@ mod text;
 mod updates;
 
 fn main() {
-    let tests = [desktop_ui::tests(), editing::tests(), extensionless::tests(), forms::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), pdf3d::tests(), presentation::tests(), redaction::tests(), reduce::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), selection::tests(), signature_ink::tests(), submit::tests(), tablet_tabs::tests(), updates::tests()].into_iter().flatten().collect();
+    let tests = [desktop_ui::tests(), mobile_view::tests(), editing::tests(), extensionless::tests(), forms::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), pdf3d::tests(), presentation::tests(), redaction::tests(), reduce::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), selection::tests(), signature_ink::tests(), submit::tests(), tablet_tabs::tests(), updates::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);
