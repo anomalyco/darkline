@@ -65,6 +65,8 @@ fn stress(mut x: u32) -> u32 {
 #[derive(Default)]
 struct Film {
     cells: Vec<f32>,
+    lowest: f32,
+    sprays: Vec<[f32; 2]>,
     outlets: Vec<Outlet>,
 }
 
@@ -85,13 +87,16 @@ impl Film {
         let ds = (p.x - prev.x).hypot(p.y - prev.y);
         let r = (p.radius + prev.radius) * 0.5;
         self.cells[y * STRIDE + x] += r * r * ds;
-        if !bottom || p.y > 147.0 || p.radius < 1.0 {
+        self.lowest = self.lowest.max(p.y);
+        if !bottom || p.y < self.lowest - 36.0 || p.y > 147.0 || p.radius < 1.38 {
             return;
         }
         let catchment =
             || (y - 1..=y + 1).flat_map(|row| (x - 1..=x + 1).map(move |col| row * STRIDE + col));
         let volume: f32 = catchment().map(|i| self.cells[i]).sum();
-        let capacity = 315.0 + 480.0 * unit(stress(seed ^ SALT_DRIP));
+        // Thick ink accelerates as the nib reverses, but a final lift
+        // takes the excess with it. Grain perturbs the pinning threshold.
+        let capacity = 232.0 + 466.0 * unit(stress(seed ^ SALT_DRIP));
         if volume <= capacity {
             return;
         }
@@ -101,11 +106,9 @@ impl Film {
             self.cells[i] *= 0.18;
         }
         let excess = ((volume - capacity) / 400.0).min(1.6);
-        if let Some(outlet) = self
-            .outlets
-            .iter_mut()
-            .find(|o| (o.contact.x - p.x).abs() < 26.0 && (o.contact.y - p.y).abs() < 30.0)
-        {
+        if let Some(outlet) = self.outlets.iter_mut().find(|o| {
+            ((o.contact.x - p.x) / 24.0).powi(2) + ((o.contact.y - p.y) / 25.0).powi(2) < 1.0
+        }) {
             // A second pass feeds the hanging drop over the capillary travel
             // time; never snap its head to the new contact or reset its clock.
             let travel = ((time - p.time) / 0.48).clamp(0.0, 1.0);
@@ -169,8 +172,8 @@ fn speed_at(p: &Point, prev: Option<&Point>) -> f32 {
 
 fn local_bottom(stroke: &[Point], pi: usize) -> bool {
     let p = &stroke[pi];
-    let lo = pi.saturating_sub(2);
-    let hi = (pi + 2).min(stroke.len() - 1);
+    let lo = pi.saturating_sub(4);
+    let hi = (pi + 4).min(stroke.len() - 1);
     let mut lower = false;
     for (j, q) in stroke.iter().enumerate().take(hi + 1).skip(lo) {
         if j == pi || !q.y.is_finite() {
@@ -288,22 +291,27 @@ fn stroke_effects(take: u32, stroke: &[Point], time: f32, out: &mut Vec<Segment>
         }
 
         // Gravity pulls a Carreau-thinning thread down from pooled ink.
-        let dwell = pi > 0 && speed < 55.0;
-        let pooled = (pi > 0 && local_bottom(stroke, pi))
-            || (dwell && p.radius >= 1.5)
-            || (last && prev.is_some_and(|q| p.y >= q.y - 1.5));
+        let dwell = pi > 0 && speed < 16.0;
+        let pooled = !last && ((pi > 0 && local_bottom(stroke, pi)) || (dwell && p.radius >= 1.5));
         if started && let Some(q) = prev {
             film.feed(p, q, pooled, seed, time);
         }
 
         // A sparse burst of droplets flung off a fast pass.
-        if !splattered
+        if (!splattered || last && speed > 530.)
             && p.radius >= 0.9
-            && speed >= 85.0
+            && speed >= 210.0
+            && started
+            && film.sprays.len() < 6
+            && film
+                .sprays
+                .iter()
+                .all(|[x, y]| (p.x - x).hypot(p.y - y) > 61.)
             && let Some(q) = prev
-            && unit(cell_roll(take, p, 14.0, SALT_SPLAT)) < 0.24
+            && (last || unit(cell_roll(take, p, 14.0, SALT_SPLAT)) < 0.24)
             && splatter(out, p, q, time, seed, fresh)
         {
+            film.sprays.push([p.x, p.y]);
             splattered = true;
         }
     }
@@ -314,8 +322,8 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, exc
     let phase = unit(stress(seed ^ SALT_DRIP_PHASE));
     let wave = unit(stress(seed ^ SALT_DRIP_WAVE));
 
-    let stem = (p.radius * 0.20 + 0.35).clamp(0.55, 1.35);
-    let bulb = (p.radius * 0.34 + 0.95).clamp(1.45, 2.75);
+    let stem = (p.radius * 0.16 + 0.39).clamp(0.62, 1.32);
+    let bulb = (p.radius * 0.37 + 1.2 + 0.65 * shape).clamp(1.75, 3.9);
     let sway = 0.5 + wave * 0.7;
     let floor = H - EDGE - bulb * 1.38 - 1.5;
     let room = floor - p.y;
@@ -332,11 +340,9 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, exc
     let mobility = (stem * stem * 0.009 / mu).clamp(0.45, 2.6);
     let grow = ((0.95 + shape * 0.18) / mobility.sqrt()).min(SETTLE - 0.10 - delay);
     let u = ((time - p.time - delay) / grow).clamp(0.0, 1.0);
-    let target =
-        (7.0 + mobility.sqrt() * shape * 12.0 + (p.radius - 1.5).max(0.0) * 1.8 + excess * 3.9)
-            .clamp(6.0, 32.0)
-            .min(room);
-
+    let target = (9.0 + shape.powf(1.5) * 11.0 + p.radius * 1.15 + excess * 5.2)
+        .min(room)
+        .min(34.0);
     if u > 0.0 {
         let e = u * u * (3.0 - 2.0 * u);
         let length = target * e;
@@ -348,7 +354,7 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, exc
         let stem_end = stem * (1.0 - 0.22 * e);
         let start_r = stem * 1.12;
         let wiggle = phase * TAU;
-        let n = (2.0 + (length / 7.0).ceil()).min(5.0) as usize;
+        let n = 12;
         let x_at = |f: f32, rad: f32| {
             let s = sway * (f * 4.2 + wiggle).sin() * f * (1.0 - 0.35 * f);
             (top_x + s).clamp(EDGE + rad + 0.25, W - EDGE - rad - 0.25)
@@ -361,7 +367,12 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, exc
         };
         for j in 1..=n {
             let f = j as f32 / n as f32;
-            let r = start_r + (stem_end - start_r) * f;
+            // The pinned shoulder pinches into a thread; the thread broadens
+            // again where it feeds the suspended drop.
+            let r = start_r
+                + (stem_end - start_r) * f
+                + 0.71 * p.radius * (1. - f).powi(7)
+                + (bulb_now - stem_end) * f.powi(8);
             let b = Node {
                 x: x_at(f, r),
                 y: start_y + length * f,
@@ -373,7 +384,7 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, exc
 
         let tip_sway = sway * (4.2 + wiggle).sin() * 0.65;
         let bx = (top_x + tip_sway).clamp(EDGE + bulb_now + 0.3, W - EDGE - bulb_now - 0.3);
-        let half = bulb_now * 0.38;
+        let half = bulb_now * 0.09;
         let cap = Node {
             x: bx,
             y: tip_y - half,
@@ -398,7 +409,7 @@ fn splatter(
 ) -> bool {
     let (tx, ty) = dir(p.x - prev.x, p.y - prev.y);
     let burst = stress(seed ^ SALT_SPLAT_BURST);
-    let count = 9 + ((burst >> 8) % 7) as usize;
+    let count = 16 + ((burst >> 8) % 10) as usize;
 
     for k in 0..count {
         let h = stress(burst ^ (k as u32 + 1).wrapping_mul(0x9e37_79b9));
@@ -407,14 +418,14 @@ fn splatter(
         let r = unit(stress(h ^ 0x6a09_e667));
         let s = unit(stress(h ^ 0xbb67_ae85));
 
-        let ang = (a * 2.0 - 1.0) * 1.65;
+        let ang = (a * 2.0 - 1.0) * 2.35;
         let (sin, cos) = ang.sin_cos();
         let (ux, uy) = (tx * cos - ty * sin, tx * sin + ty * cos);
         let dist = 6.0 + d.powf(1.35) * 27.0;
         let rad = if k % 8 == 0 {
-            0.95 + r * 0.8
+            1.05 + r * 1.8
         } else {
-            0.24 + r * 0.52
+            0.31 + r * 0.56
         };
         let jitter_x = (s - 0.5) * 1.6;
         let sag = 1.0 + unit(stress(h ^ 0x3c6e_f372)) * 4.2;

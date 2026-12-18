@@ -27,6 +27,8 @@ pub(super) struct Animation {
     offset: f32,
     time: f32,
     software: Option<Pixels>,
+    #[cfg(target_arch = "wasm32")]
+    browser: bool,
     export: Option<Export>,
     reduced: Cell<bool>,
 }
@@ -104,6 +106,14 @@ pub(super) fn refresh(s: &mut App, replay: bool) {
     a.offset = offset;
     a.time = offset;
     a.start = Some(now());
+    #[cfg(target_arch = "wasm32")]
+    {
+        a.browser = !s.headless;
+        if a.browser {
+            reader_ink_webgl::animate(&a.drawing, c.material.unwrap(), ink_rgb(c.ink), offset);
+            return;
+        }
+    }
     if s.headless
         || rune::gpu_ready_instant().is_none()
         || (!cfg!(target_arch = "wasm32") && !crate::gpu::enabled())
@@ -126,24 +136,23 @@ fn frame(c: &Create, settled: bool) -> Option<Frame> {
     Some(a.drawing.frame(c.material?, ink_rgb(c.ink), time))
 }
 
-fn fallback(frame: &Frame, w: u32, h: u32) -> Vec<u8> {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(bytes) = reader_ink_webgl::raster(frame, w, h) {
-        return bytes;
-    }
-    reader_ink::raster(frame, w, h)
-}
-
 fn paint_cpu(c: &Create) {
     if let Some(px) = &c.anim.software
         && let Some(frame) = frame(c, false)
     {
-        px.set(448, 160, fallback(&frame, 448, 160));
+        px.set(448, 160, reader_ink::raster(&frame, 448, 160));
     }
 }
 
 pub(super) fn layer(c: &Create) -> El {
     let a = &c.anim;
+    #[cfg(target_arch = "wasm32")]
+    if a.browser {
+        return el()
+            .key("sign-preview")
+            .absolute(0., 0.)
+            .size(PAD[0], PAD[1]);
+    }
     let layer = if let Some(px) = &a.software {
         el().pixels(px)
     } else {
@@ -206,6 +215,12 @@ pub(super) fn save(s: &mut App) -> bool {
             receive,
             submitted: Cell::new(false),
         });
+        #[cfg(target_arch = "wasm32")]
+        if c.anim.browser
+            && let Some(settled) = frame(c, true)
+        {
+            reader_ink_webgl::export(&settled, finish_ink(s));
+        }
         crate::boot::wake();
     }
     true
@@ -221,13 +236,32 @@ fn complete(s: &mut App, pixels: Option<Vec<u8>>) {
         Some(data) => data,
         None => {
             let Some(frame) = frame(c, true) else { return };
-            fallback(&frame, w, h)
+            reader_ink::raster(&frame, w, h)
         }
     };
     match engine::texture(w, h, &rgba) {
         Ok(sig) => store(s, sig),
         Err(e) => set_error(s, t::sign_cant_keep(e)),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn position(s: &App, cx: &mut rune::Cx<App>) {
+    if s.edit.sg.create.is_none() {
+        reader_ink_webgl::release();
+        return;
+    }
+    let active = s
+        .edit
+        .sg
+        .create
+        .as_ref()
+        .is_some_and(|c| c.anim.browser && !c.anim.drawing.strokes.is_empty());
+    let rect = active.then(|| {
+        cx.layout_with("sign-pad", |r| [r[0], r[1], r[2], r[3]])
+            .unwrap_or_default()
+    });
+    reader_ink_webgl::position(rect, cx.is_reduced_motion());
 }
 
 pub(crate) fn motion(s: &App, reduced: bool) {
@@ -253,6 +287,10 @@ pub(crate) fn tick(s: &mut App, tx: &mut Tx) -> bool {
             return true;
         }
         tx.wake_after(remaining);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if a.browser {
+        return false;
     }
     if a.start.is_none() || a.drawing.strokes.is_empty() {
         return false;

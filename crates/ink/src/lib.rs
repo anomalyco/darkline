@@ -8,6 +8,18 @@ mod handwriting;
 pub use cpu::raster;
 pub use handwriting::supported;
 
+/// Original font notices for redistributing the derived pressure paths.
+pub const FACE_LICENCES: &[(&str, &str)] = &[
+    ("Kaushan Script", include_str!("../faces/rush-OFL.txt")),
+    ("Dancing Script", include_str!("../faces/loop-OFL.txt")),
+    (
+        "Architects Daughter",
+        include_str!("../faces/draft-OFL.txt"),
+    ),
+    ("Caveat", include_str!("../faces/note-OFL.txt")),
+    ("Playball", include_str!("../faces/flourish-OFL.txt")),
+];
+
 pub const SETTLE: f32 = 1.6;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -144,12 +156,19 @@ impl Drawing {
     /// The same function at duration + SETTLE is the immutable export.
     pub fn frame(&self, material: Material, color: [f32; 3], time: f32) -> Frame {
         let time = time.clamp(0.0, self.duration + SETTLE);
-        let gain = [1.0, 1.18, 0.52, 0.29][material as usize];
+        // A ball rolls a much more even track than a soft nib. Keep its
+        // hairlines printable rather than scaling every stroke to a thread.
+        let (gain, tip) = match material {
+            Material::Blood => (0.98, 0.14),
+            Material::Watercolor => (0.73, 0.08),
+            Material::Fountain => (0.52, 0.36),
+            Material::Ballpoint => (0.165, 0.60),
+        };
         let pack = |p: Point| {
             [
                 p.x,
                 p.y,
-                p.radius * gain,
+                p.radius * gain + tip,
                 (1.0 - (time - p.time) / SETTLE).clamp(0.0, 1.0),
             ]
         };

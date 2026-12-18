@@ -295,8 +295,34 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> &wgpu::Texture {
-        let w = width.max(1);
-        let h = height.max(1);
+        self.encode(device, queue, encoder, frame, [width, height], None);
+        &self.out.as_ref().expect("ink output allocated").texture
+    }
+
+    /// Paint directly into a transparent premultiplied browser surface.
+    pub fn present(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &Frame,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+    ) {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.encode(device, queue, &mut encoder, frame, size, Some(view));
+        queue.submit([encoder.finish()]);
+    }
+
+    fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame,
+        size: [u32; 2],
+        target: Option<&wgpu::TextureView>,
+    ) {
+        let [w, h] = size.map(|n| n.max(1));
         let pixel = LOGICAL_W / w as f32;
         let deposit = DepositParams {
             pixel: [pixel, 0.0, 0.0, 0.0],
@@ -306,7 +332,7 @@ impl Renderer {
                 pixel,
                 (frame.seed & 255) as f32,
                 ((frame.seed >> 8) & 255) as f32,
-                0.0,
+                u8::from(target.is_some()) as f32,
             ],
             color: [frame.color[0], frame.color[1], frame.color[2], 1.0],
         };
@@ -365,7 +391,7 @@ impl Renderer {
                 bind,
             ));
         }
-        if stale(self.out.as_ref()) {
+        if target.is_none() && stale(self.out.as_ref()) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("ink output"),
                 size: extent,
@@ -436,12 +462,12 @@ impl Renderer {
             Material::Fountain => &self.pipelines[2],
             Material::Ballpoint => &self.pipelines[3],
         };
-        let out = self.out.as_ref().expect("ink output target allocated");
+        let view = target.unwrap_or_else(|| &self.out.as_ref().expect("ink output allocated").view);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ink present"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &out.view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -458,6 +484,5 @@ impl Renderer {
             pass.set_bind_group(0, field_bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        &out.texture
     }
 }

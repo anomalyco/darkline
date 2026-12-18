@@ -1,13 +1,16 @@
-//! A WebGL2 pad for a browser that could not acquire a WebGPU surface.
-//! The page is CPU-composited in this case, so read the small preview back
-//! into the same straight-alpha pixel buffer as the software renderer.
+//! A dedicated browser pad. Reuse Rune’s WebGPU device when available,
+//! otherwise use the same two passes in WebGL2, then the software rasterizer.
+//! The pad is its own transparent browser layer, with the same bounds as
+//! Rune's pad. Ink animation never invalidates the surrounding PDF or copies
+//! the live framebuffer back through WASM. Only Save reads the export FBO.
 #![cfg(target_arch = "wasm32")]
 
-use reader_ink::Frame;
+use reader_ink::{Drawing, Frame, Material, SETTLE};
 use std::cell::RefCell;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsValue, closure::Closure, prelude::wasm_bindgen};
 use web_sys::{
-    OffscreenCanvas, WebGl2RenderingContext as Gl, WebGlFramebuffer, WebGlProgram, WebGlTexture,
+    HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlFramebuffer, WebGlProgram, WebGlTexture,
 };
 
 macro_rules! shader {
@@ -90,13 +93,8 @@ struct Pad {
 }
 
 impl Pad {
-    fn new() -> Option<Self> {
-        let gl: Gl = OffscreenCanvas::new(1, 1)
-            .ok()?
-            .get_context("webgl2")
-            .ok()??
-            .dyn_into()
-            .ok()?;
+    fn new(canvas: &HtmlCanvasElement) -> Option<Self> {
+        let gl: Gl = context(canvas).ok()?.dyn_into().ok()?;
         let deposit = program(&gl, shader!("vs_deposit"), shader!("fs_deposit"))?;
         let field = Target::new(&gl)?;
         let output = Target::new(&gl)?;
@@ -121,7 +119,7 @@ impl Pad {
         })
     }
 
-    fn paint(&mut self, frame: &Frame, w: i32, h: i32) -> Option<Vec<u8>> {
+    fn paint(&mut self, frame: &Frame, w: i32, h: i32, export: bool) -> Option<()> {
         let gl = &self.gl;
         if gl.is_context_lost() {
             return None;
@@ -138,7 +136,9 @@ impl Pad {
         }
         if self.size != [w, h] {
             self.field.resize(gl, w, h)?;
-            self.output.resize(gl, w, h)?;
+            if export {
+                self.output.resize(gl, w, h)?;
+            }
             gl.viewport(0, 0, w, h);
             self.size = [w, h];
         }
@@ -171,10 +171,16 @@ impl Pad {
             gl.draw_arrays_instanced(Gl::TRIANGLE_STRIP, 0, 4, frame.segments.len() as i32);
             gl.disable(Gl::BLEND);
         }
-        gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&self.output.framebuffer));
+        gl.bind_framebuffer(Gl::FRAMEBUFFER, export.then_some(&self.output.framebuffer));
         gl.bind_texture(Gl::TEXTURE_2D, Some(&self.field.texture));
         gl.use_program(self.materials[index].as_ref());
         gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+        Some(())
+    }
+
+    fn export(&mut self, frame: &Frame, w: i32, h: i32) -> Option<Vec<u8>> {
+        self.paint(frame, w, h, true)?;
+        let gl = &self.gl;
         // Naga flips clip-space Y. Row zero of the GL target is therefore
         // already row zero of the pad; no CPU flip or colour conversion.
         let mut bytes = vec![0; (w * h * 4) as usize];
@@ -184,16 +190,255 @@ impl Pad {
     }
 }
 
-pub fn raster(frame: &Frame, width: u32, height: u32) -> Option<Vec<u8>> {
-    thread_local! { static PAD: RefCell<Option<Pad>> = RefCell::new(Pad::new()); }
-    if width == 0 || height == 0 || width > 1792 || height > 640 {
-        return None;
+// The GL drawing buffer is straight-alpha. The Y flip happens in CSS on
+// presentation only, keeping the texture's row order correct for PNG export.
+#[wasm_bindgen(inline_js = "
+export function layer() {
+    const c = document.createElement('canvas');
+    c.setAttribute('aria-hidden', 'true');
+    c.style.cssText = 'position:fixed;pointer-events:none;display:none;contain:strict;z-index:1;';
+    c.width = 896; c.height = 320;
+    document.body.appendChild(c);
+    return c;
+}
+export function context(c) {
+    const gl = c.getContext('webgl2', {alpha:true,antialias:false,depth:false,stencil:false,premultipliedAlpha:false});
+    if (gl) c.style.transform = 'scaleY(-1)';
+    return gl;
+}
+export function place(c,x,y,w,h) {
+    c.style.display = w>0 ? 'block' : 'none';
+    if (w>0) Object.assign(c.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+}
+export function paint(c,bytes) {
+    if(c.width!==448){ c.width=448; c.height=160; }
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.length),448,160),0,0);
+}
+export function detach(c){c.remove()}
+export function clock(){return performance.now()}
+export function schedule(f){requestAnimationFrame(f)}
+")]
+extern "C" {
+    fn layer() -> HtmlCanvasElement;
+    #[wasm_bindgen(catch)]
+    fn context(canvas: &HtmlCanvasElement) -> Result<JsValue, JsValue>;
+    fn place(canvas: &HtmlCanvasElement, x: f32, y: f32, w: f32, h: f32);
+    fn paint(canvas: &HtmlCanvasElement, bytes: &[u8]);
+    fn detach(canvas: &HtmlCanvasElement);
+    fn clock() -> f64;
+    fn schedule(callback: &Closure<dyn FnMut()>);
+}
+
+struct Take {
+    drawing: Drawing,
+    material: Material,
+    color: [f32; 3],
+    origin: f64,
+}
+
+struct WebGpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    renderer: reader_ink_gpu::Renderer,
+}
+
+impl WebGpu {
+    fn new(canvas: &HtmlCanvasElement) -> Option<Self> {
+        let (device, queue) = DEVICE.with_borrow(Clone::clone)?;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .ok()?;
+        surface.configure(
+            &device,
+            &wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width: 896,
+                height: 320,
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+                view_formats: Vec::new(),
+            },
+        );
+        let renderer = reader_ink_gpu::Renderer::new(&device);
+        Some(Self {
+            device,
+            queue,
+            surface,
+            renderer,
+        })
     }
-    PAD.with_borrow_mut(|pad| {
-        let pixels = pad.as_mut()?.paint(frame, width as i32, height as i32);
-        if pixels.is_none() {
-            *pad = None;
+
+    fn draw(&mut self, frame: &Frame) -> Option<()> {
+        use wgpu::CurrentSurfaceTexture as Surface;
+        let target = match self.surface.get_current_texture() {
+            Surface::Success(t) | Surface::Suboptimal(t) => t,
+            _ => return None,
+        };
+        let view = target.texture.create_view(&Default::default());
+        self.renderer
+            .present(&self.device, &self.queue, frame, &view, [896, 320]);
+        target.present();
+        Some(())
+    }
+}
+
+/// Keep the device only while a signing dialog can use it. A replacement
+/// device after loss gets a new canvas and pipelines.
+pub fn attach(device: &wgpu::Device, queue: &wgpu::Queue) {
+    DEVICE.with_borrow_mut(|slot| {
+        slot.get_or_insert_with(|| (device.clone(), queue.clone()));
+    });
+}
+
+pub fn release() {
+    DEVICE.with_borrow_mut(|slot| *slot = None);
+    PREVIEW.with_borrow_mut(|slot| {
+        if let Some(p) = slot.take() {
+            detach(&p.canvas)
         }
-        pixels
+    });
+}
+
+struct Preview {
+    canvas: HtmlCanvasElement,
+    gpu: Option<Pad>,
+    web: Option<WebGpu>,
+    rect: [f32; 4],
+    take: Option<Take>,
+    queued: bool,
+    reduced: bool,
+}
+
+thread_local! {
+    static DEVICE: RefCell<Option<(wgpu::Device,wgpu::Queue)>> = const {RefCell::new(None)};
+    static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
+    static CALLBACK: Closure<dyn FnMut()> = Closure::new(|| {
+        PREVIEW.with_borrow_mut(|state| {
+            if let Some(view) = state {
+                view.queued = false;
+                view.draw();
+            }
+        });
+    });
+}
+
+impl Preview {
+    fn new() -> Self {
+        let canvas = layer();
+        let web = WebGpu::new(&canvas);
+        let gpu = if web.is_none() {
+            Pad::new(&canvas)
+        } else {
+            None
+        };
+        let canvas = if gpu.is_some() || web.is_some() {
+            canvas
+        } else {
+            // A canvas that acquired a GL context cannot become a 2D canvas.
+            detach(&canvas);
+            layer()
+        };
+        Self {
+            canvas,
+            gpu,
+            web,
+            rect: [0.; 4],
+            take: None,
+            queued: false,
+            reduced: false,
+        }
+    }
+
+    fn queue(&mut self) {
+        if !self.queued {
+            self.queued = true;
+            CALLBACK.with(schedule);
+        }
+    }
+
+    fn draw(&mut self) {
+        let Some(take) = &self.take else { return };
+        let end = take.drawing.duration + SETTLE;
+        let time = if self.reduced {
+            end
+        } else {
+            ((clock() - take.origin) * 0.001) as f32
+        };
+        let frame = take.drawing.frame(take.material, take.color, time);
+        let lost = if let Some(web) = &mut self.web {
+            web.draw(&frame).is_none()
+        } else {
+            self.gpu
+                .as_mut()
+                .is_some_and(|gpu| gpu.paint(&frame, 896, 320, false).is_none())
+        };
+        if lost {
+            self.web = None;
+            self.gpu = None;
+            detach(&self.canvas);
+            self.canvas = layer();
+            let [x, y, w, h] = self.rect;
+            place(&self.canvas, x, y, w, h);
+        }
+        if self.web.is_none() && self.gpu.is_none() {
+            paint(&self.canvas, &reader_ink::raster(&frame, 448, 160));
+        }
+        if time < end {
+            self.queue()
+        }
+    }
+}
+
+/// Coalesce pointer events and keystrokes onto one display callback. The
+/// browser stops requesting frames once the last stroke has dried.
+pub fn animate(drawing: &Drawing, material: Material, color: [f32; 3], offset: f32) {
+    PREVIEW.with_borrow_mut(|state| {
+        let view = state.get_or_insert_with(Preview::new);
+        view.take = Some(Take {
+            drawing: drawing.clone(),
+            material,
+            color,
+            origin: clock() - 1000. * f64::from(offset),
+        });
+        view.queue();
+    });
+}
+
+pub fn position(rect: Option<[f32; 4]>, reduced: bool) {
+    PREVIEW.with_borrow_mut(|state| {
+        let Some(view) = state else { return };
+        let [x, y, w, h] = rect.unwrap_or_default();
+        view.rect = [x, y, w, h];
+        place(&view.canvas, x, y, w, h);
+        view.reduced = reduced;
+        if rect.is_none() {
+            view.take = None;
+        }
+    });
+}
+
+/// Exactly one GPU-to-host copy, from the settled 4x texture on Save.
+pub fn export(frame: &Frame, done: impl FnOnce(Option<Vec<u8>>) + Send + 'static) {
+    PREVIEW.with_borrow_mut(|state| {
+        if let Some(web) = state.as_mut().and_then(|p| p.web.as_mut()) {
+            let mut encoder = web.device.create_command_encoder(&Default::default());
+            let texture =
+                web.renderer
+                    .render(&web.device, &web.queue, &mut encoder, frame, 1792, 640);
+            web.queue.submit([encoder.finish()]);
+            reader_ink_gpu::readback::capture(&web.device, &web.queue, texture, done);
+        } else {
+            done(
+                state
+                    .as_mut()
+                    .and_then(|p| p.gpu.as_mut())
+                    .and_then(|gl| gl.export(frame, 1792, 640)),
+            );
+        }
     })
 }
