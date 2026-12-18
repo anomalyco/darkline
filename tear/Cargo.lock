@@ -2421,6 +2421,7 @@ dependencies = [
  "reader-ocr",
  "reader-ops",
  "reader-render-3d",
+ "reader-rune-view",
  "reader-view-core",
  "rune",
  "rune-kit",
@@ -2601,6 +2602,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-rune-view"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "reader-core",
+ "reader-view-core",
+ "rune",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "reader-scan"
 version = "0.1.0"
 dependencies = [
@@ -2638,6 +2651,7 @@ dependencies = [
  "reader-mcp",
  "reader-mobile-view",
  "reader-ops",
+ "reader-rune-view",
  "reader-scan",
  "serde",
  "serde_json",

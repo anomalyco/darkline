@@ -1,0 +1,107 @@
+//! Rune `Pixels` tile upload and viewport visibility-key helpers layered on top of
+//! [`reader_view_core::tiles`].
+
+use crate::view::{View, VisKey};
+use reader_core::{PageRenderer, TILE, Tile, TileKey, TileKind};
+pub use reader_view_core::tiles::{Plan, meets, plan, plan_with, preview_key, preview_scale, solid_color};
+use rune::{Color, Pixels};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// A bitmap the view shows, and where it sits on its page (pixels at its own scale).
+pub struct Shown {
+    /// The pixels, or none for a tile of one colour (`solid`), drawn as a filled rectangle.
+    pub px: Option<Pixels>,
+    pub solid: Color,
+    /// From another zoom's display list; replaced when the exact tile lands.
+    pub provisional: bool,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    /// The tile taken out of the renderer's cache for these pixels (its `data` moved into
+    /// `px`), to give them back when the view lets go; none for a copy.
+    pub lent: Option<Arc<Tile>>,
+}
+
+/// What, if it changes while scrolling, needs the view rebuilt: the visible pages, the
+/// current page, and which half-tile cell the view's corner is in.
+pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
+    let l = &v.layout;
+    let vis = l.range(v.scroll[1], v.scroll[1] + viewport[1]);
+    let cell = TILE as f32 / scale.max(0.1) * 0.5;
+    VisKey {
+        first: vis.start,
+        last: vis.end,
+        current: v.current_page(viewport),
+        cell: if l.arrange.grid() { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
+    }
+}
+
+/// Optional trace hook invoked when a tile is uploaded in [`show_landed`].
+pub type TraceTileFn<'a> = &'a dyn Fn(&TileKey, &Tile);
+
+/// Make pixels of what's landed among `show` and `wanted` now, at most `budget` of them (the
+/// rest set `more`). True when something new shows.
+#[allow(clippy::too_many_arguments)]
+pub fn show_landed(
+    tiles: &mut HashMap<TileKey, Shown>,
+    renderer: &PageRenderer,
+    show: &HashSet<TileKey>,
+    wanted: &dyn Fn(&TileKey) -> bool,
+    budget: &mut usize,
+    more: &mut bool,
+    trace_log: Option<TraceTileFn<'_>>,
+) -> bool {
+    let mut changed = false;
+    let pad = std::env::var_os("PAD_TILES").is_some();
+    for k in show {
+        let stale = tiles.get(k).is_some_and(|sh| sh.provisional);
+        if !wanted(k) || !(stale || !tiles.contains_key(k)) {
+            continue;
+        }
+        let Some(t) = renderer.get(k) else { continue };
+        if stale && t.provisional() {
+            continue;
+        }
+        if *budget == 0 {
+            *more = true;
+            continue;
+        }
+        *budget -= 1;
+        let pad = pad && matches!(k.kind, TileKind::Tile { .. });
+        let (t, moved) = if t.provisional() || pad {
+            (t, None)
+        } else {
+            drop(t);
+            let Some(mut own) = renderer.take(k) else { continue };
+            let data = std::mem::take(&mut own.bitmap.data);
+            (Arc::new(own), Some(data))
+        };
+        let lent = moved.is_some().then(|| t.clone());
+        let solid = solid_color(t.solid);
+        if t.solid.is_some() {
+            tiles.insert(*k, Shown { px: None, solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
+            changed = true;
+            continue;
+        }
+        let px = Pixels::new();
+        if pad {
+            let (w, h) = (t.bitmap.width as usize, t.bitmap.height as usize);
+            let mut buf = vec![255u8; TILE as usize * TILE as usize * 4];
+            for y in 0..h {
+                buf[y * TILE as usize * 4..y * TILE as usize * 4 + w * 4].copy_from_slice(&t.bitmap.data[y * w * 4..(y + 1) * w * 4]);
+            }
+            px.set(TILE, TILE, buf);
+            tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: TILE, h: TILE, lent: None });
+            continue;
+        }
+        px.set(t.bitmap.width, t.bitmap.height, moved.unwrap_or_else(|| t.bitmap.data.clone()));
+        if let Some(log) = trace_log {
+            log(k, &t);
+        }
+        tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
+        changed = true;
+    }
+    changed
+}

@@ -113,6 +113,19 @@ pub fn preview_key(l: &Layout, id: u64, i: usize, layers: u64) -> TileKey {
 }
 
 
+/// Whether tile or preview `k` of the page at `r` meets `view` (content points).
+pub fn meets(k: &TileKey, r: Rect, view: &Rect, scale: f32) -> bool {
+    match k.kind {
+        TileKind::Tile { col, row } => {
+            let px = TILE as f32 / scale.max(0.1);
+            let x0 = r.x0 + col as f32 * px;
+            let y0 = r.y0 + row as f32 * px;
+            Rect::new(x0, y0, x0 + px, y0 + px).intersects(view)
+        }
+        TileKind::Preview => r.intersects(view),
+    }
+}
+
 /// Decodes a solid tile's sRGB RGBA8 bytes (`Tile::solid`) into Rune's linear sRGB `Color`,
 /// matching the sRGB-to-linear decode Rune performs when sampling adjacent `Pixels` tiles.
 pub fn solid_color(solid: Option<[u8; 4]>) -> rune::Color {

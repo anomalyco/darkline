@@ -3,33 +3,13 @@
 //! split (split.rs) the other pane's pages are fed too, after the focused pane's.
 
 use crate::app::App;
-use crate::tab::{View, VisKey};
-use reader_core::{Document, PageRenderer, Rect, TILE, Tile, TileJob, TileKey, TileKind};
-use std::ops::Range;
-use rune::{Color, Pixels};
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use rune::time::Instant;
-use std::time::Duration;
-
-/// A bitmap the view shows, and where it sits on its page (pixels at its own scale).
-pub struct Shown {
-    /// The pixels, or none for a tile of one colour (`solid`), drawn as a filled rectangle.
-    pub px: Option<Pixels>,
-    pub solid: Color,
-    /// From another zoom's display list; replaced when the exact tile lands.
-    pub provisional: bool,
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
-    /// The tile taken out of the renderer's cache for these pixels (its `data` moved into
-    /// `px`), to give them back when the view lets go (`give_back`); none for a copy.
-    pub lent: Option<Arc<Tile>>,
-}
-
+use reader_core::{Document, PageRenderer, Rect, TILE, TileJob, TileKey, TileKind};
+pub use reader_rune_view::tiles::{Shown, vis_key};
 pub use reader_view_core::tiles::*;
-
+use rune::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::time::Duration;
 /// Whether page `page` of the active tab is drawn from its document as it is now, not from pixels
 /// kept from before an edit: its GPU scene rebuilt, or its CPU tiles on screen and none of them
 /// provisional. (A line just edited stays drawn over the page until then.)
@@ -90,75 +70,22 @@ fn other(s: &App, scale: f32) -> Option<Other> {
     Some(Other { doc, id, moving, rs: l.zoom * scale, scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid })
 }
 
-/// Whether tile or preview `k` of the page at `r` meets `view` (content points).
-fn meets(k: &TileKey, r: Rect, view: &Rect, scale: f32) -> bool {
-    match k.kind {
-        TileKind::Tile { col, row } => {
-            let px = TILE as f32 / scale;
-            let x0 = r.x0 + col as f32 * px;
-            let y0 = r.y0 + row as f32 * px;
-            Rect::new(x0, y0, x0 + px, y0 + px).intersects(view)
-        }
-        TileKind::Preview => r.intersects(view),
-    }
-}
-
-/// Make pixels of what's landed among `show` and `wanted` now, at most `budget` of them (the
-/// rest set `more`). True when something new shows.
 fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, show: &HashSet<TileKey>, wanted: &dyn Fn(&TileKey) -> bool, budget: &mut usize, more: &mut bool, trace: bool) -> bool {
-    let mut changed = false;
-    let pad = std::env::var_os("PAD_TILES").is_some();
-    for k in show {
-        let stale = tiles.get(k).is_some_and(|sh| sh.provisional);
-        if !wanted(k) || !(stale || !tiles.contains_key(k)) {
-            continue;
-        }
-        let Some(t) = renderer.get(k) else { continue };
-        if stale && t.provisional() {
-            continue;
-        }
-        if *budget == 0 {
-            *more = true;
-            continue;
-        }
-        *budget -= 1;
-        let pad = pad && matches!(k.kind, TileKind::Tile { .. });
-        // An exact tile moves out of the renderer's cache into the view, no copy (`give_back`
-        // returns it); a placeholder stays cached for the exact one to replace, and is copied.
-        let (t, moved) = if t.provisional() || pad {
-            (t, None)
-        } else {
-            drop(t);
-            let Some(mut own) = renderer.take(k) else { continue };
-            let data = std::mem::take(&mut own.bitmap.data);
-            (Arc::new(own), Some(data))
-        };
-        let lent = moved.is_some().then(|| t.clone());
-        let solid = solid_color(t.solid);
-        if t.solid.is_some() {
-            tiles.insert(*k, Shown { px: None, solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
-            changed = true;
-            continue;
-        }
-        let px = Pixels::new();
-        if pad {
-            let (w, h) = (t.bitmap.width as usize, t.bitmap.height as usize);
-            let mut buf = vec![255u8; TILE as usize * TILE as usize * 4];
-            for y in 0..h {
-                buf[y * TILE as usize * 4..y * TILE as usize * 4 + w * 4].copy_from_slice(&t.bitmap.data[y * w * 4..(y + 1) * w * 4]);
-            }
-            px.set(TILE, TILE, buf);
-            tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: TILE, h: TILE, lent: None });
-            continue;
-        }
-        px.set(t.bitmap.width, t.bitmap.height, moved.unwrap_or_else(|| t.bitmap.data.clone()));
-        if trace {
-            eprintln!("trace: {:>7.1} ms show {:?} at {},{} {}x{} ({:.1} ms){}", crate::app::process_ms(), k, t.x, t.y, t.bitmap.width, t.bitmap.height, t.ms, if t.provisional() { " provisional" } else { "" });
-        }
-        tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: t.bitmap.width, h: t.bitmap.height, lent });
-        changed = true;
-    }
-    changed
+    let log = |k: &TileKey, t: &reader_core::Tile| {
+        eprintln!(
+            "trace: {:>7.1} ms show {:?} at {},{} {}x{} ({:.1} ms){}",
+            crate::app::process_ms(),
+            k,
+            t.x,
+            t.y,
+            t.bitmap.width,
+            t.bitmap.height,
+            t.ms,
+            if t.provisional() { " provisional" } else { "" }
+        );
+    };
+    let hook: Option<reader_rune_view::tiles::TraceTileFn<'_>> = trace.then_some(&log);
+    reader_rune_view::tiles::show_landed(tiles, renderer, show, wanted, budget, more, hook)
 }
 
 /// Lets go of every shown tile (a relayout, another tab or pane), giving back what can be.
@@ -642,20 +569,7 @@ fn settle_other(s: &mut App, o: &Other, scale: f32) -> bool {
     false
 }
 
-/// What, if it changes while scrolling, needs the view rebuilt: the visible pages, the
-/// current page, and which half-tile cell the view's corner is in.
-pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
-    let l = &v.layout;
-    let vis = l.range(v.scroll[1], v.scroll[1] + viewport[1]);
-    let cell = TILE as f32 / scale * 0.5;
-    VisKey {
-        first: vis.start,
-        last: vis.end,
-        current: v.current_page(viewport),
-        // The grid has no tiles: only its rows rebuild the view.
-        cell: if l.arrange.grid() { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
-    }
-}
+
 
 #[cfg(test)]
 mod tests {

@@ -2854,7 +2854,6 @@ name = "reader-desktop"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
- "blake3",
  "ed25519-dalek",
  "embed-resource",
  "js-sys",
@@ -2876,7 +2875,7 @@ dependencies = [
  "reader-ocr",
  "reader-ops",
  "reader-render-3d",
- "reader-render-gpu",
+ "reader-rune-view",
  "reader-scan",
  "reader-view-core",
  "rune",
@@ -3087,6 +3086,20 @@ dependencies = [
  "reader-core",
  "rune-gpu",
  "vello",
+]
+
+[[package]]
+name = "reader-rune-view"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "reader-core",
+ "reader-render-gpu",
+ "reader-view-core",
+ "rune",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

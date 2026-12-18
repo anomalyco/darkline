@@ -34,6 +34,7 @@ reader-mobile-view = { debug = "line-tables-only" }
 reader-ocr = { debug = "line-tables-only" }
 reader-ops = { debug = "line-tables-only" }
 reader-render-3d = { debug = "line-tables-only" }
+reader-rune-view = { debug = "line-tables-only" }
 reader-scan = { debug = "line-tables-only" }
 reader-view-core = { debug = "line-tables-only" }
 
@@ -43,6 +44,7 @@ reader-core = { path = "../crates/core" }
 # The real desktop app (its state, view and Rune wiring), which the desktop-ui suite drives
 # through Rune's headless runtime. No GPU: the page path is the CPU one.
 reader-desktop = { path = "../apps/desktop", default-features = false, features = ["fs", "threads", "system-fonts"] }
+reader-rune-view = { path = "../crates/rune-view", default-features = false, features = ["threads", "system-fonts"] }
 # The 3D scene, viewer and software rasteriser the pdf3d suite drives.
 reader-3d = { path = "../crates/pdf3d" }
 # The phones' C interface (its library is `reader`).
