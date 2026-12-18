@@ -1,8 +1,22 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// A file's name as a person types it (Save as PDF, Rename): why one won't do, and the file renamed
 /// where it is.
 enum FileName {
+    /// Content types for PDF file pickers: include `.data` alongside `.pdf` because iOS Files
+    /// classifies extensionless PDF files as `public.data` rather than `com.adobe.pdf`, greying
+    /// them out under `[.pdf]` alone. Folders remain navigable, and the engine validates `%PDF-`
+    /// structure on open.
+    static let openPdfTypes: [UTType] = [.pdf, .data]
+
+    /// Whether the file at `url` carries a `%PDF-` header within its first 1024 bytes (ISO 32000-1).
+    static func hasPdfHeader(_ url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        guard let head = try? fh.read(upToCount: 1024), head.count >= 5 else { return false }
+        return head.range(of: Data("%PDF-".utf8)) != nil
+    }
     /// What a file name can't hold here: the path's separator, and the colon Files shows as one.
     private static let forbidden: [Character] = ["/", ":"]
 

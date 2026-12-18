@@ -221,7 +221,7 @@ internal fun StampsSheet(model: ReaderModel, page: Int, onDismiss: () -> Unit) {
                 }
                 row(R.drawable.ic_r_image, R.string.stamps_photos) { photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                 if (context.packageManager.hasSystemFeature("android.hardware.camera.any")) row(R.drawable.ic_r_scan, R.string.stamps_camera) { camera.launch(null) }
-                row(R.drawable.ic_m_source, R.string.stamps_files) { file.launch(arrayOf("image/png", "image/jpeg", "application/pdf")) }
+                row(R.drawable.ic_m_source, R.string.stamps_files) { file.launch(FileNames.OPEN_PDF_MIME_TYPES) }
                 row(R.drawable.ic_m_save_copy, R.string.stamps_paste) {
                     val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
                     val uri = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri

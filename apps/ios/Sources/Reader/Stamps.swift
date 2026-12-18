@@ -108,7 +108,7 @@ struct StampsSheet: View {
                     if let data = try? await item.loadTransferable(type: Data.self) { take(data, label: "", paperOut: nil) }
                 }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.png, .jpeg, .pdf]) { r in
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.png, .jpeg, .pdf, .data]) { r in
                 guard case let .success(url) = r else { return }
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }

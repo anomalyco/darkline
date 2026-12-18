@@ -241,9 +241,9 @@ fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, on
             when (val s = state) {
                 ReaderModel.State.Opening -> Opening()
                 is ReaderModel.State.Password -> PasswordPrompt(s, onCancel = onBack, onOpen = model::unlock)
-                is ReaderModel.State.Failed -> Failed(s, onBack, onOpenAnother = { pick.launch(arrayOf("application/pdf")) }, onChooseAgain = {
+                is ReaderModel.State.Failed -> Failed(s, onBack, onOpenAnother = { pick.launch(FileNames.OPEN_PDF_MIME_TYPES) }, onChooseAgain = {
                     model.forget()
-                    pick.launch(arrayOf("application/pdf"))
+                    pick.launch(FileNames.OPEN_PDF_MIME_TYPES)
                 }, onRetry = model::retry)
                 // A new document (a share into the open reader) is a new reading: its own page view and state.
                 is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onOpenRemote, onShare, window, keys, strip, onClose) }
@@ -863,7 +863,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 fileFailed = null
                 fileAfter = ff.after
                 picks.gap = ff.after
-                chooseFile.launch(arrayOf("application/pdf"))
+                chooseFile.launch(FileNames.OPEN_PDF_MIME_TYPES)
             }
         }
     } ?: saveError?.let { Failure(stringResource(R.string.save_failed, name), stringResource(R.string.save_copy), onClose = model::dismissSaveError, onFix = model::askSaveCopy) }
@@ -909,7 +909,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         insertFile = { after ->
             toPages()
             fileAfter = after
-            chooseFile.launch(arrayOf("application/pdf"))
+            chooseFile.launch(FileNames.OPEN_PDF_MIME_TYPES)
         },
         scan = { after ->
             toPages()
@@ -1954,7 +1954,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     (remote as? ReaderModel.Remote.Pick)?.takeIf { !it.picking }?.let { r ->
         RemoteFileDialog(r.target.file, onPick = {
             model.pickingRemote()
-            pickRemote.launch(arrayOf("application/pdf"))
+            pickRemote.launch(FileNames.OPEN_PDF_MIME_TYPES)
         }, onDismiss = model::dismissRemote)
     }
     signing?.let { at ->

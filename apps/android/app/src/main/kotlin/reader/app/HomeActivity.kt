@@ -226,7 +226,7 @@ private fun Home() {
             read(uri)
         }
     }
-    val open = { pick.launch(arrayOf("application/pdf")) }
+    val open = { pick.launch(FileNames.OPEN_PDF_MIME_TYPES) }
     val scan = { context.startActivity(ScanActivity.intent(context)) }
     val settings = { context.startActivity(Intent(context, SettingsActivity::class.java)) }
     val sample: () -> Unit = { scope.launch { read(withContext(Dispatchers.IO) { sampleCopy(context) }) } }

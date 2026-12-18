@@ -204,7 +204,7 @@ struct InsertFileFlow: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fileImporter(isPresented: $session.choosingFile, allowedContentTypes: [.pdf], allowsMultipleSelection: false) { r in
+            .fileImporter(isPresented: $session.choosingFile, allowedContentTypes: FileName.openPdfTypes, allowsMultipleSelection: false) { r in
                 if case let .success(urls) = r, let url = urls.first { session.insertFile(url, after: session.fileAfter) } else { session.insertLine = nil }
             } onCancellation: {
                 session.insertLine = nil

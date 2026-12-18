@@ -39,4 +39,16 @@ class FileNamesTest {
         // Legitimate international filenames are preserved intact.
         assertEquals("Rechnung März 2026.pdf", FileNames.sanitizeSuggested("Rechnung März 2026.pdf", "Document"))
     }
+
+    @Test
+    fun pdfHeaderSniffingAcceptsExtensionlessPdfAndRejectsNonPdf() {
+        assertTrue(FileNames.hasPdfHeader("%PDF-1.7\n".toByteArray()))
+        val withPreamble = ByteArray(512) { ' '.code.toByte() } + "%PDF-1.4\n".toByteArray()
+        assertTrue(FileNames.hasPdfHeader(withPreamble))
+        val pastLimit = ByteArray(1024) { 'x'.code.toByte() } + "%PDF-1.4\n".toByteArray()
+        assertFalse(FileNames.hasPdfHeader(pastLimit))
+        assertFalse(FileNames.hasPdfHeader("plain text".toByteArray()))
+        assertFalse(FileNames.hasPdfHeader(ByteArray(0)))
+        assertEquals(listOf("*/*"), FileNames.OPEN_PDF_MIME_TYPES.toList())
+    }
 }

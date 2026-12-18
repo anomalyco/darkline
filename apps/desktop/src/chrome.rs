@@ -1584,22 +1584,16 @@ impl Failure {
     /// bytes (where the format allows it), cut short before any of its pages (the engine's
     /// `truncated`), else damaged past what the engine repairs.
     pub fn of(path: &std::path::Path, error: &str) -> Failure {
-        use std::io::{ErrorKind, Read};
-        match std::fs::metadata(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Failure::Missing,
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Failure::Denied,
-            Ok(m) if m.is_dir() => return Failure::Folder,
-            Ok(m) if m.len() == 0 => return Failure::Empty,
-            _ => {}
-        }
-        let mut head = [0u8; 1024];
-        match std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => Failure::Denied,
-            Err(_) => Failure::Unreadable,
-            Ok(n) if !head[..n].windows(5).any(|w| w == b"%PDF-") => Failure::NotPdf,
-            Ok(_) if error.starts_with("io:") => Failure::Unreadable,
-            Ok(_) if error.starts_with("truncated:") => Failure::Truncated,
-            Ok(_) => Failure::Damaged,
+        match crate::files::probe(path) {
+            crate::files::Probe::Missing => Failure::Missing,
+            crate::files::Probe::Denied => Failure::Denied,
+            crate::files::Probe::Folder => Failure::Folder,
+            crate::files::Probe::Empty => Failure::Empty,
+            crate::files::Probe::NotPdf => Failure::NotPdf,
+            crate::files::Probe::Unreadable => Failure::Unreadable,
+            crate::files::Probe::Pdf if error.starts_with("io:") => Failure::Unreadable,
+            crate::files::Probe::Pdf if error.starts_with("truncated:") => Failure::Truncated,
+            crate::files::Probe::Pdf => Failure::Damaged,
         }
     }
 

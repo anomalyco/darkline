@@ -126,7 +126,7 @@ class ReaderActivity : ComponentActivity() {
         }
     }
 
-    private fun pickNew() = pickTab.launch(arrayOf("application/pdf"))
+    private fun pickNew() = pickTab.launch(FileNames.OPEN_PDF_MIME_TYPES)
 
     /** Settings ▸ Keep the screen on: read beside the opening, the flag set once it's known. */
     private fun keepScreenOn() = thread(name = "keep screen on") {

@@ -774,7 +774,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     private func pickRemote(_ target: RemoteDestination) {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf])
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: FileName.openPdfTypes)
         picker.allowsMultipleSelection = false
         picker.directoryURL = session.url.deletingLastPathComponent()
         let delegate = RemotePicker { [weak self] url in

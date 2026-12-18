@@ -196,7 +196,12 @@ internal object AllPdfs {
                             queue.add(id to "$path/$n")
                             dates[id] = c.getLong(4)
                         }
-                        else if (mime == "application/pdf" || n.endsWith(".pdf", ignoreCase = true)) out += Pdf(DocumentsContract.buildDocumentUriUsingTree(tree, id), n, path, c.getLong(3), c.getLong(4))
+                        else {
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                            if (mime == "application/pdf" || n.endsWith(".pdf", ignoreCase = true) || (!n.contains('.') && FileNames.hasPdfHeader(r, docUri))) {
+                                out += Pdf(docUri, n, path, c.getLong(3), c.getLong(4))
+                            }
+                        }
                     }
                 }
             }

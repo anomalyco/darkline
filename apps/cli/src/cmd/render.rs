@@ -226,10 +226,10 @@ fn image_output(s: &str) -> bool {
         return false;
     }
     use std::io::Read;
-    let mut head = [0u8; 5];
+    let mut head = [0u8; 1024];
     if let Ok(mut f) = std::fs::File::open(s)
-        && f.read_exact(&mut head).is_ok()
-        && &head == b"%PDF-"
+        && let Ok(n) = f.read(&mut head)
+        && head[..n].windows(5).any(|w| w == b"%PDF-")
     {
         return false;
     }

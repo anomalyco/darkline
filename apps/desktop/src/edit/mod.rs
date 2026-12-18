@@ -820,7 +820,7 @@ pub fn extract(s: &mut App, pages: &[usize], path: &Path) {
 #[cfg(target_arch = "wasm32")]
 pub fn download_copy(s: &mut App, tx: &mut Tx) {
     let Some(tab) = s.tab().filter(|t| t.doc.is_some()) else { return };
-    let (id, name) = (tab.id, tab.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let (id, name) = (tab.id, tab.path.file_name().map(|n| crate::files::pdf_file_name(&n.to_string_lossy())));
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, ..Default::default() }.filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
         let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return };
@@ -1225,9 +1225,9 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
     if tab.doc.is_none() {
         return;
     }
-    let (id, name) = (tab.id, tab.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let (id, name) = (tab.id, tab.path.file_name().map(|n| crate::files::pdf_file_name(&n.to_string_lossy())));
     // An untitled document's file is under the cache: the dialog starts where it likes.
-    let (name, directory) = if tab.edit.untitled { (Some(format!("{}.pdf", tab.title)), None) } else { (name, tab.path.parent().map(Path::to_path_buf)) };
+    let (name, directory) = if tab.edit.untitled { (Some(crate::files::pdf_file_name(&tab.title)), None) } else { (name, tab.path.parent().map(Path::to_path_buf)) };
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, directory, ..Default::default() }.filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
         if let Some(i) = s.tabs.iter().position(|t| t.id == id)
@@ -1373,7 +1373,7 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     if keep && (s.tabs[i].edit.untitled || !crate::files::has_place(&s.tabs[i].path)) {
         // Where to, first; the closing goes on once it's saved (cancelling keeps the tab).
         let id = s.tabs[i].id;
-        let options = FileDialogOptions { title: t::save_as_title().into(), file_name: Some(format!("{}.pdf", s.tabs[i].title)), ..Default::default() }.filter("PDF", &["pdf"]);
+        let options = FileDialogOptions { title: t::save_as_title().into(), file_name: Some(crate::files::pdf_file_name(&s.tabs[i].title)), ..Default::default() }.filter("PDF", &["pdf"]);
         crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
             if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
                 if save(s, i, Some(crate::files::path_of(&target))) {

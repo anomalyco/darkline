@@ -189,7 +189,8 @@ final class PdfIndex {
         guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
         let base = root.standardizedFileURL.path + "/", wanted = Set(keys)
         for case let url as URL in e {
-            guard let v = try? url.resourceValues(forKeys: wanted), v.isRegularFile == true, v.contentType?.conforms(to: .pdf) == true else { continue }
+            guard let v = try? url.resourceValues(forKeys: wanted), v.isRegularFile == true,
+                  v.contentType?.conforms(to: .pdf) == true || (url.pathExtension.isEmpty && FileName.hasPdfHeader(url)) else { continue }
             let full = url.standardizedFileURL.path
             guard seen.insert(full).inserted else { continue }
             let path = full.hasPrefix(base) ? String(full.dropFirst(base.count)) : url.lastPathComponent

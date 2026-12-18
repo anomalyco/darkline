@@ -28,6 +28,26 @@ pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
     Document::open_with_password(path, password)
 }
 
+/// Quick inspection of `path`'s leading bytes to classify an open failure.
+pub fn probe(path: &Path) -> super::Probe {
+    use std::io::{ErrorKind, Read};
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return super::Probe::Missing,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return super::Probe::Denied,
+        Ok(m) if m.is_dir() => return super::Probe::Folder,
+        Ok(m) if m.len() == 0 => return super::Probe::Empty,
+        _ => {}
+    }
+    let mut head = [0u8; super::PDF_HEADER_SNIFF_LEN];
+    match std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => super::Probe::Denied,
+        Err(_) => super::Probe::Unreadable,
+        Ok(0) => super::Probe::Empty,
+        Ok(n) if !super::has_pdf_header(&head[..n]) => super::Probe::NotPdf,
+        Ok(_) => super::Probe::Pdf,
+    }
+}
+
 /// `EditDoc::save`: written beside `path`, read back, renamed over it.
 pub fn save_doc(doc: &EditDoc, path: &Path, in_place: bool, o: &SaveOptions) -> Result<SaveReport> {
     doc.save(path, in_place, o)
@@ -131,9 +151,15 @@ pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut 
     });
 }
 
+/// Whether `path` is a PDF candidate on disk: either it ends in `.pdf` (case-insensitive) or
+/// its first 1024 bytes contain a `%PDF-` header.
+pub fn is_pdf_file(path: &Path) -> bool {
+    super::has_pdf_extension(&path.to_string_lossy()) || matches!(probe(path), super::Probe::Pdf)
+}
+
 /// The system's Open dialog; `then` with the files chosen (none when it was cancelled).
 pub fn ask_open(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Vec<PathBuf>, &mut Tx) + 'static) {
-    tx.open_files(options, move |s: &mut App, result, tx| then(s, result.ok().flatten().unwrap_or_default(), tx));
+    tx.open_files(super::native_open_options(options), move |s: &mut App, result, tx| then(s, result.ok().flatten().unwrap_or_default(), tx));
 }
 
 /// Files dropped on the window come by path (`on_drop_files`, in main.rs).

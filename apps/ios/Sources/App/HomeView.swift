@@ -105,7 +105,7 @@ struct HomeView: View {
         }
         .toolbar { toolbar }
         .sheet(isPresented: $settings) { SettingsView().presentationSizing(.page) }
-        .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : [.pdf]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : FileName.openPdfTypes) { result in
             if case let .success(url) = result { if pickingFolder { pdfs.add(url) } else { window.open(url: url) } }
             pickingFolder = false
         }

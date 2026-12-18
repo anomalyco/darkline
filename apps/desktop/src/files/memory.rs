@@ -94,6 +94,20 @@ pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
     Document::from_bytes(get(path)?.as_ref().clone(), password)
 }
 
+/// Quick inspection of the held bytes at `path` to classify an open failure.
+pub fn probe(path: &Path) -> super::Probe {
+    let Some(bytes) = with(|h| h.files.get(path).cloned()) else {
+        return super::Probe::Missing;
+    };
+    if bytes.is_empty() {
+        super::Probe::Empty
+    } else if !super::has_pdf_header(&bytes) {
+        super::Probe::NotPdf
+    } else {
+        super::Probe::Pdf
+    }
+}
+
 /// The document written whole into memory, read back (it parses, with the password it's saved
 /// under) and kept under `path`, then handed out: to the handle saves of it go to, else as a
 /// download.
@@ -312,19 +326,37 @@ pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut 
 }
 
 /// The browser's file picker; `then` with the files once they're read (none when it was
-/// cancelled).
+/// cancelled). PDF open pickers omit `accept=".pdf"` via `web_open_options` so macOS `NSOpenPanel`
+/// does not grey out extensionless PDF files; for PDF-only pickers, non-`.pdf` selections are
+/// header-sniffed first so accidentally selecting a huge non-PDF never loads it into Wasm memory.
 pub fn ask_open(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Vec<PathBuf>, &mut Tx) + 'static) {
-    tx.pick_files(options, move |s: &mut App, result, tx| match result {
-        Ok(Some(handles)) if !handles.is_empty() => read_all(handles, Box::new(then)),
+    let pdf_only = super::is_pdf_only_options(&options);
+    tx.pick_files(super::web_open_options(options), move |s: &mut App, result, tx| match result {
+        Ok(Some(handles)) if !handles.is_empty() => {
+            if pdf_only {
+                read_pdfs(handles, false, Box::new(then));
+            } else {
+                read_all(handles, Box::new(then));
+            }
+        }
         _ => then(s, Vec::new(), tx),
     });
 }
 
-/// PDFs dropped on the window: opened, as from the file picker.
+/// PDFs dropped on the window: opened, as from the file picker. Accepts files ending in `.pdf`
+/// (case-insensitive) or whose first 1024 bytes contain a `%PDF-` header, regardless of whether
+/// the browser reports an empty MIME type for extensionless files.
 pub fn drop_target(root: El) -> El {
-    root.on_drop_file_handles(|_s: &mut App, files: &[FileHandle], _tx: &mut Tx| {
-        let pdfs: Vec<FileHandle> = files.iter().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))).cloned().collect();
-        read_all(pdfs, Box::new(|s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| paths.into_iter().for_each(|p| s.open_path(p))));
+    root.on_drop_file_handles(|s: &mut App, files: &[FileHandle], tx: &mut Tx| {
+        s.drop_hover = false;
+        // A file dropped on a split's chooser with ⌥ (Alt) held is compared (it's old).
+        if tx.mods().alt
+            && let Some(sp) = &mut s.split
+            && sp.choosing()
+        {
+            sp.compare_pick = true;
+        }
+        read_pdfs(files.to_vec(), true, Box::new(|s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| paths.into_iter().for_each(|p| s.open_path(p))));
     })
 }
 
@@ -351,6 +383,85 @@ fn read_all(handles: Vec<FileHandle>, then: Then) {
     });
     #[cfg(not(target_arch = "wasm32"))]
     arrived(handles.iter().filter_map(|h| h.read_bytes().ok().map(|b| (h.name().to_string(), b))).collect());
+}
+
+/// Read PDF handles by sniffing the first 1024 bytes of any file without a `.pdf` extension before
+/// loading its full bytes. When `skip_non_pdf_sidecars` is true (drag-and-drop), non-PDF files
+/// dropped alongside valid PDFs are ignored, while a drop of only non-PDF files hands back the
+/// first file's sniffed header so the viewer displays a clear "not a PDF" error without loading
+/// large non-PDF payloads into Wasm memory. When false (explicit file picker), every chosen file
+/// is forwarded (non-PDFs truncated to their sniffed header) so each selection gets a clear error.
+fn read_pdfs(handles: Vec<FileHandle>, skip_non_pdf_sidecars: bool, then: Then) {
+    if handles.is_empty() {
+        return;
+    }
+    let deliver = move |accepted: Vec<(String, Vec<u8>)>, first_rejected: Option<(String, Vec<u8>)>| {
+        let files = if !accepted.is_empty() || !skip_non_pdf_sidecars {
+            accepted
+        } else {
+            first_rejected.into_iter().collect()
+        };
+        if !files.is_empty() {
+            ARRIVED.with(|a| a.borrow_mut().push((files, then)));
+            crate::ocr::wake();
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut accepted = Vec::new();
+        let mut first_rejected: Option<(String, Vec<u8>)> = None;
+        for h in handles {
+            let name = h.name().to_string();
+            if super::has_pdf_extension(&name) {
+                match h.read().await {
+                    Ok(b) => accepted.push((name, b)),
+                    Err(e) => tracing::warn!("can't read {name}: {e}"),
+                }
+                continue;
+            }
+            match h.read_range(0, super::PDF_HEADER_SNIFF_LEN).await {
+                Ok(head) if super::has_pdf_header(&head) => match h.read().await {
+                    Ok(b) => accepted.push((name, b)),
+                    Err(e) => tracing::warn!("can't read {name}: {e}"),
+                },
+                Ok(head) => {
+                    if !skip_non_pdf_sidecars {
+                        accepted.push((name, head));
+                    } else if first_rejected.is_none() {
+                        first_rejected = Some((name, head));
+                    }
+                }
+                Err(e) => tracing::warn!("can't sniff {name}: {e}"),
+            }
+        }
+        deliver(accepted, first_rejected);
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut accepted = Vec::new();
+        let mut first_rejected: Option<(String, Vec<u8>)> = None;
+        for h in handles {
+            let name = h.name().to_string();
+            if super::has_pdf_extension(&name) {
+                if let Ok(b) = h.read_bytes() {
+                    accepted.push((name, b));
+                }
+                continue;
+            }
+            if let Ok(head) = h.read_range_bytes(0, super::PDF_HEADER_SNIFF_LEN) {
+                if super::has_pdf_header(&head) {
+                    if let Ok(b) = h.read_bytes() {
+                        accepted.push((name, b));
+                    }
+                } else if !skip_non_pdf_sidecars {
+                    accepted.push((name, head));
+                } else if first_rejected.is_none() {
+                    first_rejected = Some((name, head));
+                }
+            }
+        }
+        deliver(accepted, first_rejected);
+    }
 }
 
 /// Mark every tab at `path` as unsaved again, opening an editor first if a redacted/reopened
@@ -458,9 +569,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 fn open_launched(s: &mut App) -> bool {
-    let pdfs: Vec<_> = crate::pwa::launched().into_iter().filter(|(name, _)| Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))).collect();
-    let any = !pdfs.is_empty();
-    for (name, bytes) in pdfs {
+    let files = super::filter_pdf_intake(crate::pwa::launched());
+    let any = !files.is_empty();
+    for (name, bytes) in files {
         s.open_path(hold(&name, bytes));
     }
     any

@@ -453,7 +453,7 @@ fn write_protected(s: &mut App, pw: Option<String>, tx: &mut Tx) {
         let path = tab.path.clone();
         return write_protected_to(s, pw, path);
     }
-    let (id, name) = (tab.id, tab.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let (id, name) = (tab.id, tab.path.file_name().map(|n| crate::files::pdf_file_name(&n.to_string_lossy())));
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, ..Default::default() }.filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
         if s.tab().is_some_and(|t| t.id == id) {

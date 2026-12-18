@@ -161,6 +161,22 @@ pub fn enable_cache() {
     }
 }
 
+/// Whether `path` in a directory listing is a PDF: ends in `.pdf` (case-insensitive) or has no
+/// extension and carries a `%PDF-` header within its first 1024 bytes.
+fn is_dir_pdf(path: &std::path::Path) -> bool {
+    if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) {
+        return true;
+    }
+    if path.extension().is_some() {
+        return false;
+    }
+    use std::io::Read;
+    let mut head = [0u8; 1024];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .is_ok_and(|n| head[..n].windows(5).any(|w| w == b"%PDF-"))
+}
+
 /// Expand paths, globs and directories, in the order given; matches of one glob sorted.
 pub fn expand(patterns: &[String]) -> Result<Vec<String>, Fail> {
     let mut out = Vec::new();
@@ -176,7 +192,7 @@ pub fn expand(patterns: &[String]) -> Result<Vec<String>, Fail> {
                 .map_err(|e| Fail::io(format!("{p}: {e}")))?
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                .filter(|q| q.is_file() && q.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")))
+                .filter(|q| q.is_file() && is_dir_pdf(q))
                 .map(|q| q.to_string_lossy().into_owned())
                 .collect();
             v.sort();
@@ -274,5 +290,32 @@ impl Common {
 
     pub fn pages(&self, input: &Input) -> Result<Vec<usize>, Fail> {
         parse_pages(&self.pages, input.page_count()?, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_finds_extensionless_pdfs_and_skips_non_pdfs_in_directories() {
+        let dir = std::env::temp_dir().join(format!("reader-cli-extless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let extless_pdf = dir.join("quarterly-report");
+        let extless_bad = dir.join("notes");
+        let named_pdf = dir.join("doc.pdf");
+        std::fs::write(&extless_pdf, b"%PDF-1.7
+").unwrap();
+        std::fs::write(&extless_bad, b"not a pdf").unwrap();
+        std::fs::write(&named_pdf, b"%PDF-1.7
+").unwrap();
+
+        let direct = expand(&[extless_pdf.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(direct, vec![extless_pdf.to_string_lossy().into_owned()]);
+
+        let found = expand(&[dir.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(found, vec![named_pdf.to_string_lossy().into_owned(), extless_pdf.to_string_lossy().into_owned()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

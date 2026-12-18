@@ -58,7 +58,7 @@ fn hover(s: &mut App, row: usize, at: Option<usize>) {
 }
 
 fn takes(p: &std::path::Path) -> bool {
-    super::image_pages::is_pdf(p) || super::image_pages::is_image(p)
+    super::image_pages::is_pdf(p) || super::image_pages::is_image(p) || p.extension().is_none()
 }
 /// No wider than 160 pt, so the render (about 320 px at 2x) stays sharp.
 const BOX: (f32, f32) = (160.0, 160.0);

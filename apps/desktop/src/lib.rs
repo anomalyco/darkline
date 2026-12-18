@@ -150,36 +150,52 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.tab_into_view();
     cx.focus_into_popovers();
     cx.option_tab();
-    let root = col()
+    #[allow(unused_mut)]
+    let mut root = col()
         .key("root")
         .w_full()
         .h_full()
         .fill(k.c.bg_deep)
-        .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], tx: &mut Tx| {
-            s.drop_hover = false;
-            // A file dropped on a split's chooser with ⌥ (Alt) held is compared (it's old).
-            if tx.mods().alt
-                && let Some(sp) = &mut s.split
-                && sp.choosing()
-            {
-                sp.compare_pick = true;
-            }
-            // Images on an empty window: a new document of them (with a document open, images
-            // go on a page or in the sidebar, which take them first).
-            let images: Vec<std::path::PathBuf> = files.iter().filter(|f| edit::image_pages::is_image(f)).cloned().collect();
-            if !images.is_empty() && s.tabs.is_empty() {
-                edit::image_pages::new_document(s, &images);
-            }
-            for f in files.iter().filter(|f| edit::image_pages::is_pdf(f)) {
-                s.open_path(f.clone());
-            }
-        })
         .on_drop_hover(|s: &mut App, over: bool, tx: &mut Tx| {
             tx.instant();
             s.drop_hover = over;
-        })
-        .accepts_drag(|s: &App, paths: &[std::path::PathBuf]| paths.iter().any(|p| edit::image_pages::is_pdf(p)) || (s.tabs.is_empty() && paths.iter().any(|p| edit::image_pages::is_image(p))))
-        .accepts_files(|p| edit::image_pages::is_pdf(p) || edit::image_pages::is_image(p))
+        });
+    // Desktop path drops filter by extension; browser handle drops (`files::drop_target`) must
+    // receive extensionless files unfiltered so `files/memory.rs` can sniff `%PDF-` headers.
+    #[cfg(feature = "fs")]
+    {
+        root = root
+            .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], tx: &mut Tx| {
+                s.drop_hover = false;
+                // A file dropped on a split's chooser with ⌥ (Alt) held is compared (it's old).
+                if tx.mods().alt
+                    && let Some(sp) = &mut s.split
+                    && sp.choosing()
+                {
+                    sp.compare_pick = true;
+                }
+                // Images on an empty window: a new document of them (with a document open, images
+                // go on a page or in the sidebar, which take them first).
+                let (images, other): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) = files.iter().cloned().partition(|f| edit::image_pages::is_image(f));
+                if !images.is_empty() && s.tabs.is_empty() {
+                    edit::image_pages::new_document(s, &images);
+                }
+                let pdfs: Vec<std::path::PathBuf> = other.iter().filter(|f| files::is_pdf_file(f)).cloned().collect();
+                if !pdfs.is_empty() {
+                    for f in pdfs {
+                        s.open_path(f);
+                    }
+                } else if images.is_empty()
+                    && let Some(first) = other.into_iter().next()
+                {
+                    // Only non-PDF file(s) dropped: open the first so the viewer displays a clear
+                    // "This file isn't a PDF." (or folder/empty) error instead of failing silently.
+                    s.open_path(first);
+                }
+            })
+            .accepts_drag(|s: &App, paths: &[std::path::PathBuf]| s.tabs.is_empty() || paths.iter().any(|p| !edit::image_pages::is_image(p)));
+    }
+    let root = root
         .on_key_up(keymap::key_up)
         .on_any_press(|s: &mut App, _, _, _| s.keyed = false)
         // Nothing fades, scales or slides in (DESIGN.md); leaving keeps its motion.

@@ -80,6 +80,42 @@ internal object FileNames {
 
     /** [name] without ".pdf": what the field shows, all of it selected. */
     fun base(name: String) = name.removeSuffix(".pdf").removeSuffix(".PDF")
+
+    // MIME filter for PDF document pickers: Android's DocumentsProvider assigns extensionless PDFs
+    // application/octet-stream or generic MIME types, so arrayOf("application/pdf") greys them out.
+    // Allowing all MIME types keeps extensionless PDFs selectable; the engine validates %PDF-
+    // structure on open and surfaces R.string.error_invalid for non-PDFs.
+    val OPEN_PDF_MIME_TYPES = arrayOf("*/*")
+
+    private val PDF_MAGIC = byteArrayOf('%'.code.toByte(), 'P'.code.toByte(), 'D'.code.toByte(), 'F'.code.toByte(), '-'.code.toByte())
+    private const val PDF_HEADER_SNIFF_LEN = 1024
+
+    /** Whether [bytes] carries a `%PDF-` header within its first 1024 bytes (ISO 32000-1). */
+    fun hasPdfHeader(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val limit = minOf(length, bytes.size, PDF_HEADER_SNIFF_LEN)
+        if (limit < PDF_MAGIC.size) return false
+        outer@ for (i in 0..(limit - PDF_MAGIC.size)) {
+            for (j in PDF_MAGIC.indices) {
+                if (bytes[i + j] != PDF_MAGIC[j]) continue@outer
+            }
+            return true
+        }
+        return false
+    }
+
+    /** Sniff up to the first 1024 bytes of [uri] via [resolver] for a `%PDF-` header. */
+    fun hasPdfHeader(resolver: android.content.ContentResolver, uri: Uri): Boolean = runCatching {
+        resolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(PDF_HEADER_SNIFF_LEN)
+            var total = 0
+            while (total < buf.size) {
+                val n = input.read(buf, total, buf.size - total)
+                if (n <= 0) break
+                total += n
+            }
+            hasPdfHeader(buf, total)
+        } == true
+    }.getOrDefault(false)
 }
 
 /** What renaming a file came to. */

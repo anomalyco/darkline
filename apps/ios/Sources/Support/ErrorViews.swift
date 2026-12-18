@@ -155,7 +155,7 @@ struct CantOpenView: View {
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cant-open")
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: FileName.openPdfTypes) { result in
             if case let .success(url) = result { open(url) }
         }
     }

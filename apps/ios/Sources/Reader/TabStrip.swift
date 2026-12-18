@@ -16,7 +16,7 @@ struct TabbedReader: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if tabs.stripShown { TabStrip(tabs: tabs) { id in tabs.moveToNewWindow(id) { openWindow(value: $0) } } }
             }
-            .fileImporter(isPresented: $tabs.picking, allowedContentTypes: [.pdf]) { r in
+            .fileImporter(isPresented: $tabs.picking, allowedContentTypes: FileName.openPdfTypes) { r in
                 if case let .success(url) = r { window.open(url: url) }
             }
             // Closing a tab with unsaved changes (×, ⌘W, Close other tabs once a tab, Back with one):
