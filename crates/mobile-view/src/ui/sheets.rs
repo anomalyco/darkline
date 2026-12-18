@@ -227,7 +227,13 @@ impl<H: Host> Ui<'_, H> {
             Privacy => t::web_privacy(),
             Find => unreachable!(),
         };
+        let two_columns = width >= 560. && available < 460. && matches!(sheet, More | Tools | Arrange);
         let mut items = Vec::new();
+        let rule = |items: &mut Vec<El>| {
+            if !two_columns {
+                items.push(self.menu_rule());
+            }
+        };
         let info = |label: &str| text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full().px(8.).py(12.);
         let link = |label: &str, sheet| self.item(label, move |s| s.show(Some(sheet)));
         match sheet {
@@ -264,7 +270,7 @@ impl<H: Host> Ui<'_, H> {
                     }));
                 }
                 if present {
-                    items.push(self.menu_rule());
+                    rule(&mut items);
                     items.push(self.danger_row(t::delete_bookmark(), &ic::TRASH, toggle));
                 }
             }
@@ -351,7 +357,7 @@ impl<H: Host> Ui<'_, H> {
                     items.push(self.menu_row(tool_name(tool), glyph, move |s| s.select_tool(tool)));
                 }
                 items.push(self.menu_row(t::mobile_sign(), &icons::SIGN, MobileView::sign));
-                items.push(self.menu_rule());
+                rule(&mut items);
                 items.push(self.danger_row(t::markup_redact(), &icons::REDACT, |s| s.select_tool(Tool::Redact)));
             }
             More => {
@@ -363,18 +369,18 @@ impl<H: Host> Ui<'_, H> {
                 }
                 items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
                 items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
-                items.push(self.menu_rule());
+                rule(&mut items);
                 items.push(self.menu_row(t::pages(), &bars::PAGES, |s| s.show(Some(Pages))));
                 items.push(self.menu_row(t::mobile_contents(), &ic::BULLET_LIST, |s| s.show(Some(Outline))));
                 items.push(self.menu_row(t::menu_bookmarks(), &BOOKMARK, |s| s.show(Some(Bookmarks))));
                 items.push(self.menu_row(t::layers(), &ic::CUBE, |s| s.show(Some(Layers))));
-                items.push(self.menu_rule());
+                rule(&mut items);
                 items.push(self.menu_row(t::scope_tool(), &ic::PENCIL_LINE, |s| s.show(Some(Tools))));
                 items.push(self.menu_row(t::web_arrange_pages(), &ic::OUTLINE_SLIDERS, |s| s.show(Some(Arrange))));
-                items.push(self.menu_rule());
+                rule(&mut items);
                 items.push(self.menu_row(t::web_export_reduce(), &ic::OUTLINE_SHARE, |s| s.show(Some(Export))));
                 items.push(self.menu_row(t::ocr_web_find(), &ic::MAGNIFYING_GLASS, |s| s.show(Some(Ocr))));
-                items.push(self.menu_rule());
+                rule(&mut items);
                 items.push(self.menu_row(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Settings))));
             }
             Settings => {
@@ -415,7 +421,7 @@ impl<H: Host> Ui<'_, H> {
                     }
                 };
                 items.push(self.menu_row(t::rotate_right(), &ic::OUTLINE_ROTATE_CLOCKWISE, run(Action::Rotate)));
-                items.push(self.menu_rule());
+                rule(&mut items);
                 if s.page() > 0 {
                     items.push(self.menu_row(t::web_move_earlier(), &ic::ARROW_LEFT, run(Action::Earlier)));
                 }
@@ -423,12 +429,12 @@ impl<H: Host> Ui<'_, H> {
                     items.push(self.menu_row(t::web_move_later(), &ic::ARROW_RIGHT, run(Action::Later)));
                 }
                 if s.layout.len() > 1 {
-                    items.push(self.menu_rule());
+                    rule(&mut items);
                 }
                 items.push(self.menu_row(t::pages_duplicate(), &ic::COPY, run(Action::Duplicate)));
                 items.push(self.menu_row(t::mobile_insert_blank_page(), &ic::PLUS, run(Action::Insert)));
                 if s.layout.len() > 1 {
-                    items.push(self.menu_rule());
+                    rule(&mut items);
                     items.push(self.danger_row(t::mobile_delete_page(), &ic::TRASH, run(Action::Delete)));
                 }
             }
@@ -489,7 +495,7 @@ impl<H: Host> Ui<'_, H> {
             Close => {
                 items.push(info(t::save_changes_about()));
                 items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
-                items.push(self.menu_rule());
+                rule(&mut items);
                 items.push(self.danger_row(t::dont_save(), &ic::CLOSE, MobileView::close));
             }
             Save => {
@@ -506,7 +512,12 @@ impl<H: Host> Ui<'_, H> {
             Find => unreachable!(),
         }
         let read_narrow = width - 32. < 420.;
+        let max_height = (h - top - bottom - if centered { 48. } else { 12. }).max(1.);
         let height = match sheet {
+            _ if two_columns => {
+                let rows = items.len().div_ceil(2) as f32;
+                68. + rows.min(((max_height - 68.) / 48.).floor().max(1.)) * 48.
+            }
             Pages => {
                 let rows = s.layout.len().saturating_sub(s.grid).min(6).div_ceil(3);
                 let cell = grid_thumb_h(grid_cell(width - 32.)) + 28.;
@@ -528,7 +539,6 @@ impl<H: Host> Ui<'_, H> {
             }
             _ => 84. + items.len() as f32 * 52. + if matches!(sheet, Privacy | Ocr) { 90. } else { 0. },
         };
-        let max_height = (h - top - bottom - if centered { 48. } else { 12. }).max(1.);
         let height = height.min(max_height);
         let y = (if centered { top + (h - top - bottom - height) / 2. } else { h - bottom - height }) + s.sheet_offset;
         let head = row()
@@ -538,8 +548,21 @@ impl<H: Host> Ui<'_, H> {
             .child(text(title.to_owned()).font(TextStyle::new(18., 600.)).color(k.c.text_base).grow(1.).min_w(0.).truncate_middle())
             .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back).key("close-sheet"));
         let mut body = col().key(format!("sheet-{sheet:?}")).w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).gap(4.);
-        for item in items {
-            body = body.child(item);
+        if two_columns {
+            body = body.gap(0.);
+            let cell = (width - 40.) * 0.5;
+            let mut actions = items.into_iter();
+            while let Some(first) = actions.next() {
+                let mut pair = row().w_full().h(48.).gap(8.).child(first.w(cell));
+                if let Some(second) = actions.next() {
+                    pair = pair.child(second.w(cell));
+                }
+                body = body.child(pair);
+            }
+        } else {
+            for item in items {
+                body = body.child(item);
+            }
         }
         let mut panel = col()
             .key("mobile-sheet")
@@ -579,7 +602,7 @@ impl<H: Host> Ui<'_, H> {
         let scrim = el()
             .absolute(0., 0.)
             .size(w, h)
-            .fill(Color::BLACK.alpha(if sheet == Read { 0. } else { 0.35 }))
+            .fill(Color::BLACK.alpha(if sheet == Read { 0.12 } else { 0.35 }))
             .on_background_press(|h: &mut H| h.mobile().back());
         root.child(scrim).child(panel)
     }
@@ -590,7 +613,9 @@ impl<H: Host> Ui<'_, H> {
         let mut grid = col().w_full().gap(8.);
         let n = s.layout.len();
         let cell = grid_cell(width);
-        let thumb = grid_thumb_h(cell);
+        let rows = n.saturating_sub(s.grid).min(6).div_ceil(3).max(1) as f32;
+        let available = s.viewport[1] - s.insets[0] - s.insets[2] - 96. - if n > 6 { 48. } else { 0. };
+        let thumb = grid_thumb_h(cell).min((available / rows - 36.).floor().max(48.));
         let cell_h = (thumb + 28.).ceil();
         for start in (s.grid..(s.grid + 6).min(n)).step_by(3) {
             let mut line = row().w_full().gap(8.).justify_center();

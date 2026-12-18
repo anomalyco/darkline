@@ -42,7 +42,7 @@ impl<H: Host> Ui<'_, H> {
         }
         bar = bar.child(el().grow(1.));
         if inline_pages {
-            bar = bar.child(self.scrubber(s.layout.len(), 210.).0);
+            bar = bar.child(self.scrubber(s.layout.len(), (w - left - right - 560.).clamp(136., 210.)).0);
         }
         if wide && !s.reading && s.selection.is_none() && s.tool.is_none() {
             for (name, glyph, action) in tools() {
@@ -107,7 +107,7 @@ impl<H: Host> Ui<'_, H> {
         let [top, right, bottom, left] = s.insets;
         let width = w - left - right;
         let wide = width >= 680.;
-        let inline_pages = width >= 760. && h < 440. && !s.reading && s.tool.is_none() && s.selection.is_none();
+        let inline_pages = width >= 720. && h < 440. && !s.reading && s.tool.is_none() && s.selection.is_none();
         root = root.child(self.top_bar(wide, inline_pages));
         let pill = |y: f32, width: f32| {
             row()

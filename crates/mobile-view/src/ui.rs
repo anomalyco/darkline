@@ -130,7 +130,10 @@ impl<H: Host> Ui<'_, H> {
         const SAMPLE: &[u8] = include_bytes!("../../../apps/sample/Sample.pdf");
         let [w, h] = s.viewport;
         let [top, right, bottom, left] = s.insets;
-        let width = (w - left - right - 32.).clamp(1., 560.);
+        let height = (h - top - bottom - 64.).max(1.);
+        let split = height < 370. && w - left - right >= 600.;
+        let width = (w - left - right - 32.).clamp(1., if split { 680. } else { 560. });
+        let column = if split { (width - 24.) * 0.5 } else { width };
         let x = left + (w - left - right - width) / 2.;
         let header = row()
             .absolute(x, top + 4.)
@@ -138,16 +141,10 @@ impl<H: Host> Ui<'_, H> {
             .center_y()
             .child(text(s.brand.clone()).font(TextStyle::new(22., 600.)).color(k.c.text_base).grow(1.).truncate())
             .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))).key("mobile-settings"));
-        let mut body = col()
-            .key("mobile-home")
-            .absolute(x, top + 64.)
-            .size(width, (h - top - bottom - 64.).max(1.))
-            .scroll(ScrollSpec::default())
-            .center_y()
-            .gap(8.);
+        let mut body = col().key("mobile-home").absolute(x, top + 64.).size(column, height).scroll(ScrollSpec::default()).center_y().gap(8.);
         if s.recent_files().is_empty() {
             body = body
-                .child(el().h(((h - top - bottom - 360.) * 0.41).max(0.)))
+                .child(el().h(if split { ((height - 160.) * 0.5).max(0.) } else { ((h - top - bottom - 360.) * 0.41).max(0.) }))
                 .child(
                     el().size(64., 64.)
                         .center()
@@ -183,8 +180,10 @@ impl<H: Host> Ui<'_, H> {
             }
             body = body.child(el().h(8.));
         }
-        let action = width.min(320.);
-        body = body
+        let action = column.min(320.);
+        let actions = col()
+            .w(action)
+            .gap(8.)
             .child(self.primary(t::mobile_open_a_pdf(), |s| s.request(Request::Open)).key("mobile-open").w(action).radius(12.))
             .child(
                 self.word(t::web_open_from_drive(), |s| s.request(Request::DriveOpen))
@@ -204,7 +203,13 @@ impl<H: Host> Ui<'_, H> {
                 .fill(k.c.layer_01)
                 .border(1., k.c.border_base),
             );
-        el().size(w, h).child(header).child(body)
+        let home = el().size(w, h).child(header);
+        if split {
+            let y = top + 64. + ((height - 160.) * 0.5).max(0.);
+            home.child(body).child(actions.absolute(x + width - action, y).h(height.min(160.)).scroll(ScrollSpec::default()))
+        } else {
+            home.child(body.child(actions))
+        }
     }
     fn canvas(&self, doc: &Document) -> El {
         let s = self.s;
