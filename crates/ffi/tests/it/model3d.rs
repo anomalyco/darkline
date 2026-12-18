@@ -326,8 +326,13 @@ unsafe fn name(strings: *const u8, offset: u32, len: u32) -> String {
     unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(strings.add(offset as usize), len as usize)).into_owned() }
 }
 
+/// The tests that open scenes take this: `reader_3d_live_scenes` counts the whole process's scenes,
+/// so one test's count is only exact while no other test holds a scene.
+static SCENES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_page_lists_its_model_and_a_scene_outlives_the_document() {
+    let _scenes = SCENES.lock().unwrap_or_else(|e| e.into_inner());
     let (s, d) = open(&fixture());
     assert_eq!(s, ReaderStatus::Ok);
     unsafe {
@@ -454,6 +459,7 @@ fn a_page_lists_its_model_and_a_scene_outlives_the_document() {
 // survives, so an app can draw its own dark-aware ground only when the file names none.
 #[test]
 fn a_view_without_bg_is_flagged_and_an_explicit_one_keeps_its_colour() {
+    let _scenes = SCENES.lock().unwrap_or_else(|e| e.into_inner());
     let cases = [
         ("", false, [1.0, 1.0, 1.0]),
         ("/BG<</Subtype/SC/C[0.2 0.4 0.6]>>", true, [0.2, 0.4, 0.6]),
