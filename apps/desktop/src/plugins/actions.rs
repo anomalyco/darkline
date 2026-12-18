@@ -315,13 +315,13 @@ fn save_text(s: &mut App, ticket: Ticket, tx: &mut Tx) {
                 wake();
             }
         };
-        #[cfg(feature = "fs")]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = std::thread::Builder::new()
                 .name("plugin-export".into())
                 .spawn(move || done(files::write(&dest, value.as_bytes()).is_ok()));
         }
-        #[cfg(not(feature = "fs"))]
+        #[cfg(target_arch = "wasm32")]
         files::write_then(&dest, value.as_bytes(), move |_, result| done(result.is_ok()));
     });
 }
