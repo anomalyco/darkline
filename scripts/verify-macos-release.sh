@@ -37,6 +37,8 @@ check_app() {
   local app=$1 plist="$1/Contents/Info.plist"
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = "$ID" ] || die "$app has the wrong identifier."
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$v" ] || die "$app is not version $v."
+  [ -s "$app/Contents/Resources/Assets.car" ] || die "$app has no Assets.car."
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$plist")" = "AppIcon" ] || die "$app has the wrong CFBundleIconName."
   [ "$(lipo -archs "$app/Contents/MacOS/$NAME" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')" = "arm64 x86_64 " ] ||
     die "$app is not universal (arm64 and x86_64)."
   codesign --verify --deep --strict --verbose=2 "$app"

@@ -20,6 +20,7 @@ mkdir -p "$OUT/privacy"
 
 # Real brand icons from apps/desktop/assets/icon (one source of truth)
 cp ../apps/desktop/assets/icon/icon.svg "$OUT/icon.svg"
+cp ../apps/desktop/assets/icon/favicon.svg "$OUT/favicon.svg"
 cp ../apps/desktop/assets/icon/png/icon-32.png "$OUT/favicon-32.png"
 cp ../apps/desktop/assets/icon/png/apple-touch-icon.png "$OUT/apple-touch-icon.png"
 cp ../apps/desktop/assets/icon/png/icon-256.png "$OUT/icon-256.png"

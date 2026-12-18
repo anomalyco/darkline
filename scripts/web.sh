@@ -111,8 +111,8 @@ fi
 sed "s|%OCR_MODEL_BASE%|https://anoma.ly/release/$LOWER/files/|g" \
   "$web/ocr/ocr-storage.js" > "$out/ocr/ocr-storage.js"
 cp "$web/ocr/ocr-worker.js" "$web/ocr/ocr-bridge.js" "$out/ocr/"
-cp "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" "$icons/icon-192.png" "$icons/icon-512.png" \
-  "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
+cp apps/desktop/assets/icon/favicon.svg "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" \
+  "$icons/icon-192.png" "$icons/icon-512.png" "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
 cp "$web/boot.js" "$web/notice.js" "$web/pwa.js" "$web/drive.js" "$out/"
 # The fonts an edit of page text falls back to, which the browser build fetches after its first
 # page rather than carry in app_bg.wasm (crates/ops/src/edit/chain.rs), with their licences.

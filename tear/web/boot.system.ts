@@ -124,6 +124,7 @@ const files: Record<string, string | Uint8Array> = {
   "pwa.js": read("apps/desktop/assets/web/pwa.js"),
   // The module a build writes beside the wasm; here, the little of it the screen uses.
   "app.js": readFileSync(new URL("stand-in/app.js", import.meta.url), "utf8"),
+  "favicon.svg": read("apps/desktop/assets/icon/favicon.svg"),
   "icon-16.png": new Uint8Array(readFileSync(repo("apps/desktop/assets/icon/png/icon-16.png"))),
   "icon-32.png": new Uint8Array(readFileSync(repo("apps/desktop/assets/icon/png/icon-32.png"))),
   "apple-touch-icon.png": new Uint8Array(readFileSync(repo("apps/desktop/assets/icon/png/apple-touch-icon.png"))),

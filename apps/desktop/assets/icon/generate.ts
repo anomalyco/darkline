@@ -7,7 +7,10 @@
 // tile flat, below that; icon-win.svg is that tile filling the square (Windows); icon-bleed.svg is
 // icon.svg's paper edge to edge (iOS masks the square itself), icon-dark-bleed.svg that at night
 // (the stroke in paper on a dark tile) and icon-mono.svg the stroke alone (iOS's tinted icons).
-// Android's adaptive icon is the same stroke as vectors (apps/android/.../ic_launcher_*.xml).
+// AppIcon.icon/ is the layered Icon Composer source compiled by scripts/bundle-macos.sh via
+// actool into Assets.car for macOS 26+ Light, Dark, Clear and Tinted icons; favicon.svg is the
+// browser tab favicon switching between paper and dark ink via prefers-color-scheme; Android's
+// adaptive icon is the same stroke as vectors (apps/android/.../ic_launcher_*.xml).
 // Every build takes its icon from these files. On a Mac: bun install && bun run generate.ts, then
 // commit what changed.
 import { Resvg } from "@resvg/resvg-js"
