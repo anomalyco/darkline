@@ -1329,9 +1329,7 @@ impl App {
     fn panned(&mut self) -> bool {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return false };
-        if rune::system_scroll_bars().is_overlay(rune::system_scroller_overlay()) {
-            tab.view.bars_shown.pulse(1.0, 0.0, Duration::from_millis(800));
-        }
+        tab.view.show_bars();
         let changed = tiles::vis_key(&tab.view, viewport, scale) != tab.view.vis;
         // Split and synced: the other pane follows.
         let followed = crate::split::moved(self);

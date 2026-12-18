@@ -3,7 +3,7 @@
 
 use reader_i18n::t;
 use crate::app::App;
-use crate::tab::{Tab, View};
+use crate::tab::{BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, Tab, View};
 use crate::tiles::Shown;
 use reader_core::{Granularity, Point, Rect, Selection, TileKey, TileKind};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Spring, WheelEvent, el};
@@ -311,13 +311,19 @@ fn pan_drag(s: &mut App, d: &Drag, button: PointerButton, tx: &mut rune::Tx) -> 
 
 /// The overlay scroll bars: thumbs only, dark with a light edge like the system's so they read
 /// over any page, placed through live values (`Tab::place_bars`), so
-/// scrolling moves them without a rebuild. Shown while scrolling or, under the system's
-/// "always", whenever the content overflows.
+/// scrolling moves them without a rebuild. Shown while scrolling, while the pointer is near
+/// their edge or holds one, or, under the system's "always", whenever the content overflows.
+/// The pane's own handlers take the pointer for them (`bar_hover`, `bar_drag`), so they never
+/// stand between the pages and the wheel.
 fn scroll_bars(tab: &Tab, v: &View, k: &Kit) -> Option<El> {
     tab.doc.as_ref()?;
     let always = !rune::system_scroll_bars().is_overlay(rune::system_scroller_overlay());
     let thumb = |i: usize| {
-        let e = el().key(if i == 0 { "bar-y" } else { "bar-x" }).absolute(0.0, 0.0).live_rect(&v.bars[i]).radius(3.0).fill(k.c.text_faint.alpha(0.8)).border(1.0, k.c.bg_base.alpha(0.5));
+        // On its strip or held, the thumb is wider and darker (the bars' order is down, across).
+        let a = 1 - i;
+        let hot = v.bar_hover == Some(a) || v.bar_press.is_some_and(|(p, _)| p == a);
+        let (w, fill) = if hot { (BAR_W_HOT, k.c.text_muted) } else { (BAR_W, k.c.text_faint.alpha(0.8)) };
+        let e = el().key(if i == 0 { "bar-y" } else { "bar-x" }).absolute(0.0, 0.0).live_rect(&v.bars[i]).radius(w * 0.5).fill(fill).border(1.0, k.c.bg_base.alpha(0.5));
         // Approved exception to DESIGN.md's "nothing fades in": overlay scroll bars fade in and
         // out as the system's own do.
         if always { e } else { e.live_opacity(v.bars_shown.smooth(Spring::new(0.2, 0.0))) }
@@ -325,6 +331,122 @@ fn scroll_bars(tab: &Tab, v: &View, k: &Kit) -> Option<El> {
     Some(el().key("bars").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(thumb(0)).child(thumb(1)))
 }
 
+/// Whether a pane's pages have scroll bars to take the pointer: a document's, but not the new
+/// side of a comparison, whose change map is its scroll indicator.
+fn bars_on(app: &App, tab: &Tab) -> bool {
+    tab.doc.is_some() && !crate::compare::is_new(app, tab.id)
+}
+
+/// The scroll bar whose edge the view point (x, y) is within `reach` of: the vertical one's,
+/// along the right, before the horizontal one's, along the bottom; none for an axis the pages
+/// fit or while a pinch is in progress.
+fn bar_at(v: &View, viewport: [f32; 2], x: f32, y: f32, reach: f32) -> Option<usize> {
+    let [vw, vh] = viewport;
+    if v.pinch != 1.0 || !(0.0..=vw).contains(&x) || !(0.0..=vh).contains(&y) {
+        return None;
+    }
+    if x >= vw - reach && v.bar_track(1, viewport).is_some() {
+        return Some(1);
+    }
+    (y >= vh - reach && v.bar_track(0, viewport).is_some()).then_some(0)
+}
+
+/// The pointer over a pane, before `nav::hover`: near a scroll bar's edge it brings an overlay
+/// bar up; on the bar's strip the thumb widens, the pointer is an arrow, and a press takes the
+/// bar rather than the pages (`bar_drag`). True when the move is the bar's.
+fn bar_hover(s: &mut App, p: &PointerEvent, tx: &mut rune::Tx) -> bool {
+    let viewport = s.viewport;
+    let Some(tab) = s.tab() else { return false };
+    if tab.view.bar_press.is_some() {
+        tx.live_only();
+        return true;
+    }
+    // Not while another drag (a selection) passes the edge.
+    let on = bars_on(s, tab) && !p.pressing;
+    let near = on && bar_at(&tab.view, viewport, p.x, p.y, BAR_REVEAL).is_some();
+    let hover = if on { bar_at(&tab.view, viewport, p.x, p.y, BAR_STRIP) } else { None };
+    let Some(tab) = s.tab_mut() else { return false };
+    let v = &mut tab.view;
+    if near != v.bar_near {
+        v.bar_near = near;
+        v.show_bars();
+    }
+    if hover == v.bar_hover {
+        if hover.is_some() {
+            tx.live_only();
+        }
+        return hover.is_some();
+    }
+    // The view is built again for the thumb's colour and the cursor.
+    v.bar_hover = hover;
+    v.place_bars(viewport);
+    if hover.is_some() {
+        v.nav.over_link = None;
+    }
+    true
+}
+
+/// The pointer left the pane: a bar it held up fades, its thumb narrows.
+fn bar_leave(s: &mut App, tx: &mut rune::Tx) {
+    let viewport = s.viewport;
+    let Some(v) = s.tab_mut().map(|t| &mut t.view) else { return };
+    if v.bar_press.is_some() || (!v.bar_near && v.bar_hover.is_none()) {
+        tx.live_only();
+        return;
+    }
+    let hot = v.bar_hover.take().is_some();
+    v.bar_near = false;
+    v.place_bars(viewport);
+    v.show_bars();
+    if !hot {
+        tx.live_only();
+    }
+}
+
+/// A press on a scroll bar's strip: on the thumb it drags the thumb, the pages following it 1:1
+/// in proportion; on the track the thumb jumps to put its middle under the pointer, and drags
+/// on from there. The bar keeps the pointer until the button goes up, wherever it goes
+/// meanwhile. True when the drag is the bar's.
+fn bar_drag(s: &mut App, d: &Drag, tx: &mut rune::Tx) -> bool {
+    let viewport = s.viewport;
+    if d.phase == Phase::Down {
+        let Some(tab) = s.tab() else { return false };
+        if tx.button() != PointerButton::Primary || !bars_on(s, tab) {
+            return false;
+        }
+        let Some((a, t)) = bar_at(&tab.view, viewport, d.x, d.y, BAR_STRIP).and_then(|a| Some((a, tab.view.bar_track(a, viewport)?))) else { return false };
+        let along = [d.x, d.y][a] - t.start;
+        let grab = if (t.at..=t.at + t.thumb).contains(&along) { along - t.at } else { t.thumb * 0.5 };
+        let Some(tab) = s.tab_mut() else { return false };
+        let v = &mut tab.view;
+        (v.bar_press, v.bar_hover, v.bar_near) = (Some((a, grab)), Some(a), true);
+        v.place_bars(viewport);
+        v.show_bars();
+    }
+    let Some(v) = s.tab().map(|t| &t.view) else { return false };
+    let Some((a, grab)) = v.bar_press else { return false };
+    let mut moved = false;
+    if let Some(t) = v.bar_track(a, viewport) {
+        let mut by = [0.0; 2];
+        by[a] = t.scroll_at([d.x, d.y][a] - grab) - v.scroll[a];
+        if by[a] != 0.0 {
+            moved = s.pan(by[0], by[1]);
+        }
+    }
+    match d.phase {
+        Phase::Up => {
+            let Some(v) = s.tab_mut().map(|t| &mut t.view) else { return true };
+            v.bar_press = None;
+            v.bar_hover = bar_at(v, viewport, d.x, d.y, BAR_STRIP);
+            v.bar_near = bar_at(v, viewport, d.x, d.y, BAR_REVEAL).is_some();
+            v.place_bars(viewport);
+            v.show_bars();
+        }
+        Phase::Move if !moved => tx.live_only(),
+        _ => {}
+    }
+    true
+}
 /// The pages, with the find bar and the status pill floating over them; split, two panes
 /// (split.rs).
 pub fn viewer(app: &App, k: &Kit, dark: bool) -> El {
@@ -510,6 +632,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             if d.phase == Phase::Down {
                 crate::split::pressed(s, side);
             }
+            if bar_drag(s, d, tx) {
+                return;
+            }
             let button = tx.button();
             if !pan_drag(s, d, button, tx) && button == PointerButton::Primary {
                 on_drag(s, d, tx);
@@ -527,7 +652,20 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             }
             crate::chrome::page_menu_at(s, p.window_x, p.window_y, tx)
         })
-        .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| crate::split::route(s, side, |s| crate::nav::hover(s, p, tx)));
+        .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
+            crate::split::route(s, side, |s| {
+                if !bar_hover(s, &p, tx) {
+                    crate::nav::hover(s, p, tx);
+                }
+            })
+        })
+        .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
+            if inside {
+                tx.live_only();
+            } else {
+                crate::split::route(s, side, |s| bar_leave(s, tx));
+            }
+        });
     let Some((tab, v)) = shown else {
         return body.child(crate::start::view(app, k, None));
     };
@@ -542,6 +680,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         return body;
     }
     let cursor = match () {
+        _ if v.bar_press.is_some() || v.bar_hover.is_some() => Cursor::Default,
         _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() { Cursor::Pointer } else { Cursor::Text },
         _ if app.panning.is_some() => Cursor::Grabbing,
         _ if v.nav.over_link.is_some() && app.space.is_none() && crate::edit::crop::cursor(app).is_none() => Cursor::Pointer,
@@ -580,4 +719,122 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     }
     body = body.child(world);
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A document of `n` letter pages.
+    fn pdf(n: usize) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut at = Vec::new();
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", i + 3)).collect();
+        let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" "))];
+        objs.extend((0..n).map(|_| "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_string()));
+        for (i, o) in objs.iter().enumerate() {
+            at.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj {o} endobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1).as_bytes());
+        for off in at {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    fn app(viewport: [f32; 2]) -> App {
+        let doc = reader_core::Document::from_bytes(pdf(20), None).expect("open the 20-page pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init();
+        (app.viewport, app.canvas, app.scale) = (viewport, viewport, 1.0);
+        let mut tab = Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, viewport, 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, viewport);
+        tab.view.apply_scroll(viewport, 1.0);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn view(s: &App) -> &View {
+        &s.tab().expect("a tab").view
+    }
+
+    /// Launch users found the browser build's scroll bar couldn't be seen with the pointer over
+    /// it, nor grabbed and dragged: it was drawn but took no pointer. On its edge it now shows
+    /// and widens, its thumb drags the pages 1:1 even with the pointer off the strip, a press on
+    /// the track jumps there, and none of it reaches the pages (no text selection).
+    #[test]
+    fn the_scroll_bar_shows_on_hover_and_drags_the_pages() {
+        let mut rt = rune::Runtime::new(app([800.0, 600.0]), |s: &App, _: &mut rune::Cx<App>| rune::col().w_full().h_full().child(pane(s, crate::chrome::kit(false), false, None)), (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let [vw, vh] = rt.state.viewport;
+        let max = view(&rt.state).bar_track(1, rt.state.viewport).expect("20 pages overflow").max;
+        let step = |rt: &mut rune::Runtime<App>| rt.frame(1.0 / 60.0);
+
+        // Near the edge the bar shows; on its strip it widens and the pointer is an arrow.
+        rt.pointer_move(vw / 2.0, vh / 2.0);
+        step(&mut rt);
+        rt.pointer_move(vw - 18.0, vh / 2.0);
+        step(&mut rt);
+        assert!(view(&rt.state).bar_near && view(&rt.state).bar_hover.is_none());
+        assert_eq!(view(&rt.state).bars_shown.get(), 1.0, "near the edge the overlay bar shows");
+        rt.pointer_move(vw - 4.0, vh / 2.0);
+        step(&mut rt);
+        assert_eq!(view(&rt.state).bar_hover, Some(1));
+        assert_eq!(view(&rt.state).bars[0].get()[2], BAR_W_HOT);
+        assert_eq!(rt.cursor(), Cursor::Default);
+
+        // The thumb dragged down, the pointer wandering off the strip: the pages follow, to the end.
+        let [_, y, _, h] = view(&rt.state).bars[0].get();
+        let grab = y + h / 2.0;
+        rt.pointer_down(vw - 4.0, grab);
+        step(&mut rt);
+        rt.pointer_move(vw / 2.0, grab + 100.0);
+        step(&mut rt);
+        let t = view(&rt.state).bar_track(1, rt.state.viewport).unwrap();
+        let s = view(&rt.state).scroll[1];
+        assert!((s - 100.0 / (t.len - t.thumb) * max).abs() < 1.0, "{s}: 1:1 with the thumb");
+        rt.pointer_move(vw / 2.0, vh + 300.0);
+        step(&mut rt);
+        assert_eq!(view(&rt.state).scroll[1], max);
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 19);
+        rt.pointer_up(vw / 2.0, vh + 300.0);
+        step(&mut rt);
+        assert_eq!((view(&rt.state).bar_press, view(&rt.state).bar_hover), (None, None));
+
+        // And back up to the first page.
+        rt.pointer_move(vw - 4.0, vh - 20.0);
+        step(&mut rt);
+        let [_, y, _, h] = view(&rt.state).bars[0].get();
+        rt.pointer_down(vw - 4.0, y + h / 2.0);
+        step(&mut rt);
+        rt.pointer_move(vw - 4.0, -200.0);
+        step(&mut rt);
+        rt.pointer_up(vw - 4.0, -200.0);
+        step(&mut rt);
+        assert_eq!(view(&rt.state).scroll[1], 0.0);
+
+        // A press on the track below the thumb jumps to put its middle there.
+        rt.pointer_move(vw - 4.0, vh / 2.0);
+        step(&mut rt);
+        rt.pointer_down(vw - 4.0, vh / 2.0);
+        step(&mut rt);
+        rt.pointer_up(vw - 4.0, vh / 2.0);
+        step(&mut rt);
+        let t = view(&rt.state).bar_track(1, rt.state.viewport).unwrap();
+        let s = view(&rt.state).scroll[1];
+        assert!((s - t.scroll_at(vh / 2.0 - t.thumb / 2.0)).abs() < 1.0 && s > 0.4 * max && s < 0.6 * max, "{s} of {max}");
+        assert!(view(&rt.state).selection.is_none(), "the bar's presses never reach the pages");
+
+        // Off the edge the bar lets go.
+        rt.pointer_move(vw / 2.0, vh / 2.0);
+        step(&mut rt);
+        assert!(!view(&rt.state).bar_near && view(&rt.state).bar_hover.is_none());
+        assert_eq!(rt.cursor(), Cursor::Text);
+    }
 }

@@ -741,9 +741,7 @@ fn follow_moved(s: &mut App) -> bool {
     v.scroll = scroll_for(&v.layout, to, vp);
     v.over = [0.0, 0.0];
     v.apply_scroll(vp, scale);
-    if rune::system_scroll_bars().is_overlay(rune::system_scroller_overlay()) {
-        v.bars_shown.pulse(1.0, 0.0, std::time::Duration::from_millis(800));
-    }
+    v.show_bars();
     let changed = crate::tiles::vis_key(v, vp, scale) != v.vis;
     if s.trace
         && let Some((_, v)) = other_view(s)
