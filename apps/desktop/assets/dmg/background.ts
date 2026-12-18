@@ -1,8 +1,13 @@
 // Draws the installer window's background, 660×400 pt, into $OUT/background@1x.png and @2x.png
-// for render.sh: the app's dark surface (rune_theme_opencode's bg-base #161616, deepening to its
-// edges), an arrow from the app (left) to Applications (right) in its border-base grey, chips
-// under the icons' labels, and the caption in text-weak. Finder draws the icons and their labels on top,
-// at layout.py's positions: (170, 178) and (490, 178), 128 pt.
+// for render.sh: warm paper (#f3eee4, matching the site and app icon, deepening gently to its
+// edges), an ink-muted arrow from the app (left) to Applications (right), and the caption in
+// soft ink. Finder draws the icons and their labels on top at layout.py's positions: (170, 178)
+// and (490, 178), 128 pt.
+//
+// Finder always draws icon labels in black over a background picture, in both Light and Dark
+// appearance. A light paper surface keeps those labels legible everywhere (>16:1) without
+// fixed-position label chips, which miss the text whenever Finder uses a smaller icon size, a
+// localised Applications name, or moved icons.
 import { Resvg } from "@resvg/resvg-js"
 import { join } from "node:path"
 
@@ -12,21 +17,11 @@ const W = 660, H = 400
 /** The arrow, 48 pt long and centred between the icons, in round-capped 4 pt strokes. */
 const arrow = `<path d="M${W / 2 - 24} 178H${W / 2 + 22}M${W / 2 + 10} 166L${W / 2 + 22} 178L${W / 2 + 10} 190"/>`
 
-// Finder draws the icons' labels in black over a background picture, whatever the appearance or
-// the window's background colour, so each label sits on a mid-grey chip: black text reads on it
-// (about 7:1), and white would too (about 3:1). Sized from the label, about 7.3 pt a character at
-// 13 pt; the label's centre is 84 pt below its icon's.
-const chip = (x: number, label: string) => {
-  const w = Math.round(label.length * 7.3 + 20), h = 20
-  return `<rect x="${x - w / 2}" y="${178 + 84 - h / 2}" width="${w}" height="${h}" rx="${h / 2}"/>`
-}
-
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <defs><radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#1b1b1b"/><stop offset="1" stop-color="#101010"/></radialGradient></defs>
+  <defs><radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#f3eee4"/><stop offset="1" stop-color="#e8e1d3"/></radialGradient></defs>
   <rect width="${W}" height="${H}" fill="url(#bg)"/>
-  <g fill="none" stroke="#4d4c4a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${arrow}</g>
-  <g fill="#8c8c8c">${chip(170, name)}${chip(490, "Applications")}</g>
-  <text x="${W / 2}" y="336" text-anchor="middle" font-family="Inter, Helvetica Neue, Helvetica, Arial" font-size="13" font-weight="500" fill="#707070">Drag ${name} to Applications</text>
+  <g fill="none" stroke="#968f83" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${arrow}</g>
+  <text x="${W / 2}" y="336" text-anchor="middle" font-family="Inter, Helvetica Neue, Helvetica, Arial" font-size="13" font-weight="500" fill="#635e59">Drag ${name} to Applications</text>
 </svg>`
 
 for (const scale of [1, 2]) {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Regenerates the installer window (a fixed 660×400 window: the app's icon, an arrow to
-# Applications, on a dark background): background.tiff, its 660×400 pt picture at 1× and
+# Applications, on a warm paper background): background.tiff, its 660×400 pt picture at 1× and
 # 2× (background.ts), and DS_Store, the Finder layout, taken from a throwaway image dmgbuild
 # makes (layout.py), as Hex's packaging/macos/dmg/render.sh does. The DS_Store names the volume
 # and the app, so run it again after a rename. Needs macOS, Bun and python3; dmgbuild is pinned
