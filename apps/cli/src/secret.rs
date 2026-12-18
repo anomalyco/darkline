@@ -75,7 +75,7 @@ pub fn stdin_is_password() -> bool {
     STDIN.get().is_some()
 }
 
-fn from_stdin() -> Result<Secret, Fail> {
+pub fn from_stdin() -> Result<Secret, Fail> {
     if STDIN_TAKEN.load(Ordering::Relaxed) {
         return Err(Fail::usage("standard input carries other data here: give the password with --password-file"));
     }

@@ -446,9 +446,9 @@ fn remove_annots(d: &mut EditDoc, pr: Ref, remove: &HashSet<Ref>) -> Result<()> 
 /// Open (or bootstrap) the catalog's `/AcroForm`, with `/DR /Font /Helv` and a `/DA`, and its
 /// `/Fields` list.
 /// The catalog, its `/AcroForm` (and the object holding it), and the form's `/Fields`.
-type OpenedForm = (Ref, Dict, Option<Ref>, Dict, Option<Ref>, Vec<Obj>);
+pub(crate) type OpenedForm = (Ref, Dict, Option<Ref>, Dict, Option<Ref>, Vec<Obj>);
 
-fn open_form(d: &mut EditDoc) -> Result<OpenedForm> {
+pub(crate) fn open_form(d: &mut EditDoc) -> Result<OpenedForm> {
     let cat_ref = d.root().ok_or_else(|| invalid("no catalog"))?;
     let cat = d.get_dict(cat_ref).ok_or_else(|| invalid("no catalog"))?;
     let (af_ref, mut af) = match cat.get(b"AcroForm").cloned() {
@@ -605,7 +605,7 @@ fn keep_font(d: &mut EditDoc, dict: &mut Dict, spec: &Option<super::fonts::FontS
 }
 
 /// Put the form's pieces back: its fields (where they were), its `/AcroForm` and the catalog.
-fn store(d: &mut EditDoc, cat_ref: Ref, mut cat: Dict, af_ref: Option<Ref>, mut af: Dict, fields_holder: Option<Ref>, fields: Vec<Obj>) {
+pub(crate) fn store(d: &mut EditDoc, cat_ref: Ref, mut cat: Dict, af_ref: Option<Ref>, mut af: Dict, fields_holder: Option<Ref>, fields: Vec<Obj>) {
     match fields_holder {
         Some(r) => d.set(r, Obj::Array(fields)),
         None => af.set("Fields", Obj::Array(fields)),

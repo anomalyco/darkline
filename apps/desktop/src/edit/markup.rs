@@ -593,7 +593,7 @@ pub fn click(s: &mut App, page: usize, pt: [f64; 2]) -> bool {
     found.is_some()
 }
 
-fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
+pub(crate) fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
     let sz = l.sizes.get(page)?;

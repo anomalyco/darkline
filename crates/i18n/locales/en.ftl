@@ -983,6 +983,31 @@ sign-need-name = Type your name first.
 sign-need-image = Choose a picture of your signature first.
 sign-no-folder = There’s no folder to keep signatures in on this computer.
 sign-cant-keep = Can’t keep the signature: { $error }
+# Sign's menu: a certificate (digital) signature, which a reader can check.
+sign-cert-menu = Sign with certificate…
+sign-cert-title = Sign with a certificate
+sign-cert-about = A digital signature made with your certificate (.p12 or .pfx). Anyone can check who signed, and that nothing changed after.
+sign-cert-file = Certificate
+sign-cert-choose = Choose certificate…
+sign-cert-choose-title = Choose your certificate
+sign-cert-filter = Certificates
+sign-cert-none = No certificate chosen
+sign-cert-reason = Reason
+sign-cert-location = Location
+sign-cert-optional = Optional
+# Where the signature shows (a segmented control).
+sign-cert-shown = Shown
+sign-cert-on-page = On the page
+sign-cert-invisible = Not on the page
+sign-cert-with-ink = Include my handwritten signature
+sign-cert-sign = Sign…
+sign-cert-need-file = Choose your certificate first.
+sign-cert-save-first = Save your changes first: a signature covers the file as it’s saved.
+sign-cert-unsaved = Save the document as a file first.
+sign-cert-save-title = Save the signed PDF
+sign-cert-same-file = Save the signed copy under another name.
+sign-cert-failed = Couldn’t sign: { $error }
+sign-cert-click-where = Click where the certificate signature goes
 sign-cant-use = Can’t use { $name }: { $error }
 # The Redact tool's row.
 redact-drag = Drag to mark an area

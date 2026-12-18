@@ -65,6 +65,8 @@ pub const META: &[CmdMeta] = &[
     m("decrypt", "transform", true, false, &["write"]),
     m("repair", "transform", true, false, &["repair"]),
     m("encrypt", "transform", true, false, &["write"]),
+    m("sign", "transform", true, false, &["sign"]),
+    m("signatures", "inspect", false, false, &["signatures"]),
     m("metadata", "transform", true, false, &["metadata", "write"]),
     m("layer", "transform", true, false, &["write"]),
     m("attach", "transform", true, false, &["write"]),
@@ -165,6 +167,8 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
         "scan-event" => schema_for!(cmd::scan::ScanEvent),
         "scan-devices" => schema_for!(cmd::scan::DevicesDoc),
         "scan-status" => schema_for!(cmd::scan::StatusDoc),
+        "sign" => schema_for!(cmd::sign::SignDoc),
+        "signatures" => schema_for!(cmd::sign::SignaturesDoc),
         _ => return None,
     })
 }
@@ -172,7 +176,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "repair", "metadata", "bookmarks", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
+    "textdiff", "write", "repair", "metadata", "bookmarks", "scan-event", "scan-devices", "scan-status", "sign", "signatures", "batch", "commands", "error",
 ];
 
 /// `reader.error/1`, on stderr.

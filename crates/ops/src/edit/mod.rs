@@ -37,6 +37,7 @@ pub mod links;
 pub mod media_author;
 pub mod ops;
 pub mod outline;
+pub mod pades;
 mod pages;
 pub mod redact;
 mod redact_paths;

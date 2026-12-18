@@ -21,6 +21,7 @@ pub mod render;
 pub mod scan;
 pub mod script;
 pub mod search;
+pub mod sign;
 pub mod stamp;
 pub mod text;
 pub mod transition;

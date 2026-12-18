@@ -17,6 +17,7 @@ pub mod picture;
 pub mod redact;
 pub mod replace;
 pub mod sign;
+pub mod cert_sign;
 pub mod stamping;
 pub mod stamps;
 pub mod text_box;

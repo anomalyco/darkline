@@ -200,6 +200,12 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
+    // A certificate signature waiting for its place takes the press first.
+    let under = s.tab().filter(|t| !t.view.layout.is_empty()).map(|t| hit(t, d.x, d.y).0);
+    let at = under.and_then(|p| crate::edit::markup::page_point(s, p, d).map(|pt| (p, pt)));
+    if crate::edit::cert_sign::on_drag(s, at, d, tx) {
+        return;
+    }
     if crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
         return;
     }

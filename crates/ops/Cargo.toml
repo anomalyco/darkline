@@ -57,6 +57,22 @@ fax = "0.3"
 jbig2enc-rust = { version = "=0.6.2", default-features = false, features = ["encode"] }
 aes = "0.9"
 sha2 = "0.11"
+# Certificate (PAdES) signatures and their verification (edit/pades), pure Rust so they build for
+# every target the core does: RustCrypto's CMS (SignedData and its builder), X.509 and RFC 3161
+# timestamp types over `der`; RSA PKCS#1 v1.5 and ECDSA P-256/P-384 keys, read from a PKCS#12
+# (.p12/.pfx, as certificate authorities issue them) or PKCS#8 PEM. SHA-1 only to verify old
+# signatures, never to make one. `cms` and `x509-tsp` are release candidates (their 0.3/0.2 lines
+# are the ones on der 0.8 and digest 0.11, which the rest of the tree uses).
+cms = { version = "=0.3.0-rc.2", default-features = false, features = ["builder"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+x509-tsp = { version = "=0.2.0-rc.0" }
+der = { version = "0.8", features = ["derive", "alloc", "oid"] }
+spki = { version = "0.8", features = ["alloc"] }
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "getrandom", "pkcs1v15"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+sha1 = "0.11"
+p12-keystore = "0.4"
 rustc-hash = "2"
 getrandom = "0.4"
 # Passwords and keys wiped from memory when dropped (pdf/crypt.rs).

@@ -121,7 +121,7 @@ impl StandardFont {
     }
 
     /// The code `c` is drawn with (Symbol's and ZapfDingbats' own encodings: the character's code).
-    fn code(self, c: char) -> Option<u8> {
+    pub(crate) fn code(self, c: char) -> Option<u8> {
         if self.own_encoding() {
             (('\u{20}'..='\u{ff}').contains(&c)).then_some(c as u8)
         } else {

@@ -140,6 +140,8 @@ pub struct State {
     /// The typed signature's text.
     pub text: TextEdit,
     grab: Option<Grab>,
+    /// Signing with a certificate (`cert_sign`).
+    pub cert: super::cert_sign::State,
 }
 
 pub fn ink_color(i: usize) -> Color {
@@ -188,6 +190,11 @@ pub fn sync_store(s: &mut App) {
             library(s);
         }
     }
+}
+
+/// Whether a handwritten signature is kept (a certificate signature can show the newest).
+pub(super) fn has_saved(s: &App) -> bool {
+    s.edit.sg.library.as_ref().is_some_and(|l| !l.is_empty())
 }
 
 fn library(s: &mut App) -> &mut Vec<Saved> {
@@ -507,7 +514,7 @@ pub fn frames(subtype: &str) -> bool {
 }
 
 pub fn cursor(s: &App) -> Option<Cursor> {
-    s.edit.sg.placing.map(|_| Cursor::Crosshair)
+    (s.edit.sg.placing.is_some() || s.edit.sg.cert.placing).then_some(Cursor::Crosshair)
 }
 
 /// The signatures' menu is open (its Esc is the menu's).
@@ -517,13 +524,14 @@ pub fn menu_open(s: &App) -> bool {
 
 /// A signature waits to be placed (Esc lets go of it: `reset`).
 pub fn placing(s: &App) -> bool {
-    s.edit.sg.placing.is_some()
+    s.edit.sg.placing.is_some() || super::cert_sign::placing(s)
 }
 
 /// Another tool armed: nothing waits to be placed.
 pub fn reset(s: &mut App) {
     let sg = &mut s.edit.sg;
     (sg.placing, sg.menu_open, sg.grab) = (None, false, None);
+    super::cert_sign::reset(s);
 }
 
 // ---- Sign's ▾, its menu and the dialog ----
@@ -544,12 +552,13 @@ pub fn start(s: &mut App) {
     }
 }
 
+/// Sign's ▾: the signatures kept, New Signature, and Sign with certificate (so the menu opens
+/// even with none kept).
 fn open_menu(s: &mut App) {
     if s.edit.sg.menu_open {
         s.edit.sg.menu_open = false;
-    } else if library(s).is_empty() {
-        open_create(s);
     } else {
+        library(s);
         s.edit.sg.menu_open = true;
     }
 }
@@ -568,6 +577,9 @@ pub fn arrow(s: &App, k: &Kit) -> El {
 /// What a click on the page does now, while a signature waits to be placed (the pill over the
 /// pages).
 pub fn hint(s: &App) -> Option<String> {
+    if let Some(h) = super::cert_sign::hint(s) {
+        return Some(h);
+    }
     s.edit.sg.placing?;
     Some(t::sign_click_where().to_string())
 }
@@ -589,7 +601,10 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let delete = IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostMuted).help(t::sign_delete()).on_press(move |s: &mut App| remove(s, i)).build(k).key(format!("sign-delete-{i}"));
         list = list.child(row().w_full().gap(4.0).center_y().child(pick).child(delete));
     }
-    list = list.child(el().h(2.0)).child(Button::new(t::sign_create()).variant(ButtonVariant::Ghost).on_press(open_create).build(k).key("sign-new"));
+    list = list
+        .child(el().h(2.0))
+        .child(Button::new(t::sign_create()).variant(ButtonVariant::Ghost).on_press(open_create).build(k).key("sign-new"))
+        .child(Button::new(t::sign_cert_menu()).variant(ButtonVariant::Ghost).on_press(super::cert_sign::open).build(k).key("sign-cert"));
     let _ = popover(s, k).padding(8.0).child(list).build(k, layer);
 }
 
@@ -703,6 +718,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         menu(s, k, layer);
     }
     create_dialog(s, k, layer);
+    super::cert_sign::dialog(s, k, layer);
 }
 
 #[cfg(test)]

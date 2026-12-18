@@ -211,7 +211,7 @@ pub struct AddArgs {
     pub keystroke_script: Option<String>,
 }
 
-fn box_of(s: &str) -> Result<[f64; 4], Fail> {
+pub(crate) fn box_of(s: &str) -> Result<[f64; 4], Fail> {
     let v: Vec<f64> = s.split(',').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| Fail::usage(format!("--box `{s}` is not x,y,w,h")))?;
     match v[..] {
         [x, y, w, h] if w > 0.0 && h > 0.0 => Ok([x, y, x + w, y + h]),

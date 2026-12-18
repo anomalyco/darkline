@@ -134,6 +134,10 @@ pub enum Command {
     Repair(cmd::repair::RepairArgs),
     /// Encrypt with AES-256, with a user and owner password and permissions.
     Encrypt(cmd::edit::EncryptArgs),
+    /// Sign with a certificate (PAdES): a PKCS#12 (.p12/.pfx) or PEM key and certificate, appended as an incremental update so earlier signatures stay valid; invisible, or drawn in a box with an optional handwritten signature; optionally timestamped (RFC 3161).
+    Sign(cmd::sign::SignArgs),
+    /// Check every certificate signature: the signed bytes unchanged, the signer's signature over them, what was added after, the certificate's dates and chain, any timestamp. Exits 1 when one doesn't hold.
+    Signatures(cmd::sign::SignaturesArgs),
     /// Read or change document metadata (title, author, dates...).
     Metadata(cmd::edit::MetadataArgs),
     /// Layers (optional content groups): add, change, remove, or put a page's content in one.
@@ -232,6 +236,8 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Decrypt(a) => cmd::edit::decrypt(a, g),
         Command::Repair(a) => cmd::repair::run(a, g),
         Command::Encrypt(a) => cmd::edit::encrypt(a, g),
+        Command::Sign(a) => cmd::sign::run(a, g),
+        Command::Signatures(a) => cmd::sign::signatures(a, g),
         Command::Metadata(a) => cmd::edit::metadata(a, g),
         Command::Layer(a) => cmd::document::layer(a, g),
         Command::Attach(a) => cmd::document::attach(a, g),
