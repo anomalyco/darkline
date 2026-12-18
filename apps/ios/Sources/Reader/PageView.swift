@@ -36,8 +36,6 @@ final class PageView: UIView {
         // Paper and pixels are opaque: nothing under them is blended.
         previewLayer.isOpaque = true
         previewLayer.zPosition = 0
-        hitsLayer.fillColor = Palette.hit.cgColor
-        currentHitLayer.fillColor = Palette.currentHit.cgColor
         focusLayer.fillColor = nil
         ThemeColor.observe(self) { [unowned self] in recolour() }
         focusLayer.lineWidth = 2
@@ -52,6 +50,9 @@ final class PageView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func recolour() {
+        hitsLayer.fillColor = (darkPages ? Palette.hit.withAlphaComponent(0.22) : Palette.hit).cgColor
+        currentHitLayer.fillColor = (darkPages ? Palette.currentHit.withAlphaComponent(0.32) : Palette.currentHit).cgColor
+        for o in overlays { o.recolour(o.layer) }
         selectionLayer.fillColor = (darkPages ? Palette.darkPageAccent.withAlphaComponent(0.32) : Palette.selection).cgColor
         fieldsLayer.fillColor = (darkPages ? Palette.darkPageAccent.withAlphaComponent(0.12) : Palette.field).cgColor
         focusLayer.strokeColor = focusColour.cgColor
@@ -325,14 +326,15 @@ final class PageView: UIView {
 
     /// Drawings made before the core's own (a stroke as it's drawn), each kept until the page's
     /// revision with it is on screen.
-    private var overlays: [(layer: CALayer, until: Int?)] = []
+    private var overlays: [(layer: CAShapeLayer, until: Int?, recolour: (CAShapeLayer) -> Void)] = []
 
-    func addOverlay(_ l: CALayer) {
+    func addOverlay(_ l: CAShapeLayer, recolour: @escaping (CAShapeLayer) -> Void) {
         without {
+            recolour(l)
             l.frame = bounds
             layer.addSublayer(l)
         }
-        overlays.append((l, nil))
+        overlays.append((l, nil, recolour))
     }
 
     /// `l` stays until revision `rev` of the page is drawn.

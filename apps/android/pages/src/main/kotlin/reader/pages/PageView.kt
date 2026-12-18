@@ -765,6 +765,7 @@ class PageView(context: Context) : View(context) {
         selectionPaint.blendMode = blend
         // The page under an editor is a separate render, outside the tile cache.
         committed.clear()
+        setParagraphs.clear()
         para?.let(::redrawParagraph)
         boxKept.clear()
         patch = null

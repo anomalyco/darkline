@@ -1,6 +1,7 @@
 //! Applied once, before a paint reaches either the CPU canvas or a recorded GPU scene.
 use crate::PageTheme;
 use hayro_interpret::{ImageData, LumaData};
+use std::sync::LazyLock;
 use vello_cpu::color::{AlphaColor, LinearSrgb, Oklab, Srgb};
 
 impl PageTheme {
@@ -18,6 +19,26 @@ impl PageTheme {
             return neutral(r, a);
         }
         night(AlphaColor::from_rgba8(r, g, b, a), text, highlight).to_rgba8().to_u8_array()
+    }
+
+    /// A mesh commonly repeats the same 8-bit colour across hundreds of adjacent pixels.
+    /// Cache the unassociated colour, not the alpha, and keep the day path allocation-free.
+    pub(super) fn texture_mapper(self) -> impl FnMut([f32; 4]) -> AlphaColor<Srgb> {
+        let mut cache = (self == Self::Night).then(|| vec![None; 256]);
+        move |sample| {
+            let color = AlphaColor::<Srgb>::new(sample);
+            let Some(table) = &mut cache else { return color };
+            let [r, g, b, _] = color.to_rgba8().to_u8_array();
+            let index = r.wrapping_mul(17).wrapping_add(g.wrapping_mul(5)).wrapping_add(b);
+            let slot = &mut table[index as usize];
+            if let Some((key, mapped)) = *slot && key == [r, g, b] {
+                return AlphaColor::<Srgb>::new(mapped).with_alpha(sample[3]);
+            }
+            let [r1, g1, b1, _] = self.ink([r, g, b, 255], false);
+            let mapped = AlphaColor::<Srgb>::from_rgba8(r1, g1, b1, 255);
+            *slot = Some(([r, g, b], mapped.components));
+            mapped.with_alpha(sample[3])
+        }
     }
 
     pub(super) fn shade(self, rgba: [f32; 4]) -> AlphaColor<Srgb> {
@@ -42,8 +63,11 @@ fn night(color: AlphaColor<Srgb>, text: bool, highlight: bool) -> AlphaColor<Srg
     // so the bright end of a colour scale still stands out. Highlights need room for ink.
     let accent = (spread * 2.5).min(1.0);
     let gray = ((r * 0.213 + g * 0.715 + blue * 0.072) * 255.0).round() as u8;
-    let [nr, ng, nb, _] = neutral(gray, 255);
-    let base = AlphaColor::<Srgb>::from_rgba8(nr, ng, nb, 255).convert::<Oklab>().components[0];
+    static BASE: LazyLock<[f32; 256]> = LazyLock::new(|| std::array::from_fn(|i| {
+        let [r, g, b, _] = neutral(i as u8, 255);
+        AlphaColor::<Srgb>::from_rgba8(r, g, b, 255).convert::<Oklab>().components[0]
+    }));
+    let base = BASE[gray as usize];
     let vivid = if highlight { 0.43 } else if text { 0.76 } else { (0.93 - l * 0.72).max(l * 0.91).max(0.59) };
     let target = base + (vivid - base) * accent;
     // Reducing both chromatic axes together keeps the hue. Clipping RGB instead shifts
@@ -67,18 +91,30 @@ fn night(color: AlphaColor<Srgb>, text: bool, highlight: bool) -> AlphaColor<Srg
     at(low).convert()
 }
 
+fn luma([r, g, b]: [u8; 3]) -> u8 {
+    ((54 * u16::from(r) + 183 * u16::from(g) + 19 * u16::from(b) + 128) >> 8) as u8
+}
+
+fn spread([r, g, b]: [u8; 3]) -> u8 {
+    r.max(g).max(b) - r.min(g).min(b)
+}
+
 /// Decide on the whole decoded source, before tile clipping, alpha premultiplication or
 /// image resampling. Colour spaces (including ICC and CMYK) have already become RGB or gray.
-pub(super) fn adapt(image: &mut ImageData, alpha: Option<&LumaData>, fraction: f64) {
-    if fraction < 0.35 && alpha.is_none() {
-        return;
+/// Returns true for a mapped single-channel image so expansion can add the paper's blue tint.
+pub(super) fn adapt(image: &mut ImageData, alpha: Option<&LumaData>, paper_sized: bool, glyph: bool) -> bool {
+    if !paper_sized && !glyph && alpha.is_none() {
+        return false;
     }
-    let (w, h) = match image {
-        ImageData::Luma(i) => (i.width as usize, i.height as usize),
-        ImageData::Rgb(i) => (i.width as usize, i.height as usize),
+    let (w, h, pixels) = match image {
+        ImageData::Luma(i) => (i.width, i.height, i.data.len()),
+        ImageData::Rgb(i) => (i.width, i.height, i.data.len() / 3),
     };
-    if w == 0 || h == 0 || alpha.is_some_and(|m| m.width == 0 || m.height == 0) {
-        return;
+    if pixels == 0 || u64::from(w) * u64::from(h) != pixels as u64 {
+        return false;
+    }
+    if let Some(m) = alpha && (m.data.is_empty() || u64::from(m.width) * u64::from(m.height) != m.data.len() as u64) {
+        return false;
     }
     let mut visible = 0;
     let mut transparent = false;
@@ -87,14 +123,14 @@ pub(super) fn adapt(image: &mut ImageData, alpha: Option<&LumaData>, fraction: f
     let mut dark = 0;
     // Stratify the samples: a regular stride along a text scan can land between every line.
     let mut seed = 17u32;
-    let count = (w * h).min(4096);
+    let count = pixels.min(4096);
     for n in 0..count {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let i = ((n as u64 * 65536 + (seed >> 16) as u64) * (w * h) as u64 / (count as u64 * 65536)) as usize;
+        let i = ((n as u64 * 65536 + (seed >> 16) as u64) * pixels as u64 / (count as u64 * 65536)) as usize;
         if let Some(mask) = alpha {
-            let x = ((i % w) as u64 * u64::from(mask.width) / w as u64) as usize;
-            let y = ((i / w) as u64 * u64::from(mask.height) / h as u64) as usize;
-            let opacity = mask.data[y * mask.width as usize + x];
+            let x = (i as u64 % u64::from(w)) * u64::from(mask.width) / u64::from(w);
+            let y = (i as u64 / u64::from(w)) * u64::from(mask.height) / u64::from(h);
+            let opacity = mask.data[(y * u64::from(mask.width) + x) as usize];
             transparent |= opacity < 240;
             if opacity < 12 {
                 continue;
@@ -103,24 +139,28 @@ pub(super) fn adapt(image: &mut ImageData, alpha: Option<&LumaData>, fraction: f
         let y = match image {
             ImageData::Luma(gray) => gray.data[i],
             ImageData::Rgb(rgb) => {
-                let [r, g, b] = rgb.data.as_chunks::<3>().0[i];
-                coloured += i32::from(r.max(g).max(b) - r.min(g).min(b) > 26);
-                g
+                let sample = rgb.data.as_chunks::<3>().0[i];
+                let y = luma(sample);
+                // Cream stock and the pale background plane of a segmented scan are paper.
+                coloured += i32::from(spread(sample) > if y >= 200 { 64 } else { 28 });
+                y
             }
         };
         visible += 1;
-        paper += i32::from(y >= 209);
+        paper += i32::from(y >= 200);
         dark += i32::from(y <= 80);
     }
-    // A continuous-tone monochrome photo is not a scan. Require a dominant paper peak
-    // and few midtones, or transparent, predominantly dark line work.
-    let scan = fraction >= 0.35 && paper * 100 >= visible * 56 && (paper + dark) * 100 >= visible * 78;
+    if visible == 0 {
+        return false;
+    }
+    // Require a dominant paper peak and few midtones, or transparent dark line work.
+    // A small stamp or highlighter need not disqualify an otherwise neutral page.
+    let scan = paper_sized && paper * 100 >= visible * 56 && (paper + dark) * 100 >= visible * 78;
     let drawing = transparent && dark * 100 >= visible * 80;
-    if coloured * 100 > visible || (!scan && !drawing) {
-        return;
+    if (!scan && !drawing && !glyph) || coloured * 100 > visible * if scan { 8 } else { 1 } {
+        return false;
     }
     // Scanner shadows and off-white stock shouldn't turn into luminous borders.
-    // The small table also keeps the per-sample work independent of colour-space math.
     let ramp: [[u8; 4]; 256] = std::array::from_fn(|i| {
         let value = if scan { (i.saturating_sub(16) * 255 / 206).min(255) } else { i };
         neutral(value as u8, 255)
@@ -130,13 +170,25 @@ pub(super) fn adapt(image: &mut ImageData, alpha: Option<&LumaData>, fraction: f
             for p in &mut gray.data {
                 *p = ramp[*p as usize][0];
             }
+            true
         }
         ImageData::Rgb(rgb) => {
-            for [r, g, b] in rgb.data.as_chunks_mut::<3>().0 {
-                if (*r).max(*g).max(*b) - (*r).min(*g).min(*b) <= 26 {
-                    [*r, *g, *b, _] = ramp[*g as usize];
-                }
+            for sample in rgb.data.as_chunks_mut::<3>().0 {
+                let [r, g, b, _] = ramp[luma(*sample) as usize];
+                // Ease from paper into coloured marks, rather than leaving a bright fringe
+                // where scanner noise crosses a chroma threshold.
+                let weight = spread(*sample).saturating_sub(64).min(64);
+                *sample = if weight == 0 {
+                    [r, g, b]
+                } else {
+                    let [x, y, z] = *sample;
+                    let [u, v, w, _] = PageTheme::Night.ink([x, y, z, 255], false);
+                    let t = u16::from(weight);
+                    let mix = |a, b| ((u16::from(a) * (64 - t) + u16::from(b) * t) / 64) as u8;
+                    [mix(r, u), mix(g, v), mix(b, w)]
+                };
             }
+            false
         }
     }
 }

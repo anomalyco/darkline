@@ -12,6 +12,7 @@ extension FocusedValues {
 struct ReaderCommands: Commands {
     @FocusedValue(\.reader) private var session
     @FocusedValue(\.tabs) private var tabs
+    @AppStorage(Tiles.darkPagesKey) private var defaultDarkPages = false
 
     var body: some Commands {
         // Save, the only thing that writes the file (leaving keeps the edits in the journal).
@@ -62,6 +63,10 @@ struct ReaderCommands: Commands {
                 // Reading mode, the desktop's key: ⌥⌘R (Esc goes back to the page: ReaderController).
                 Toggle(Strings.readingMode, isOn: Binding(get: { session?.readingText ?? false }, set: { session?.setReadingText($0) }))
                     .keyboardShortcut("r", modifiers: [.command, .option])
+                if let session, !session.readingText {
+                    Toggle(Strings.darkPages, isOn: session.darkPagesBinding(defaultDarkPages))
+                        .keyboardShortcut("d", modifiers: [.command, .shift])
+                }
                 // While reading, the text's size (Aa's) a step; on the pages, the zoom.
                 Button(Strings.zoomIn) { if let s = session, s.readingText { s.nudgeReadingSize(1) } else { session?.surface?.zoom(.zoomIn) } }
                     .keyboardShortcut("+")
@@ -115,6 +120,10 @@ struct ReaderCommand: Identifiable {
 }
 
 extension ReaderSession {
+    fileprivate func darkPagesBinding(_ preferred: Bool) -> Binding<Bool> {
+        Binding(get: { self.darkPagesOverride ?? preferred }, set: { self.darkPagesOverride = $0 == preferred ? nil : $0 })
+    }
+
     /// The commands that can run now, the desktop's order.
     func commands() -> [ReaderCommand] {
         let selected = surface?.hasSelection ?? false
@@ -145,6 +154,9 @@ extension ReaderSession {
         if !selectedPages.isEmpty {
             add("duplicate-pages", Strings.duplicatePages, "plus.square.on.square") { self.duplicatePages(self.targetPages) }
             add("delete-pages", Strings.deletePages, "trash") { self.deletePages(self.targetPages) }
+        }
+        if !readingText {
+            add("dark-pages", Strings.darkPages, "moon") { self.darkPagesBinding(Tiles.defaultDarkPages).wrappedValue.toggle() }
         }
         add("go-to-page", Strings.goToPage, "arrow.turn.down.right") { self.goToShown = true }
         add("copy-page-text", Strings.copyPageText, "doc.on.doc") { self.copyPageText() }

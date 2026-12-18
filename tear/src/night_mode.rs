@@ -209,6 +209,9 @@ impl Trial {
         pixels(&doc.render(&region, &cancel).map_err(|e| e.to_string())?, phone_theme)?;
         let scan = doc.render(&RenderRequest { page: 1, ..request }, &cancel).map_err(|e| e.to_string())?;
         contrast(&scan, phone_theme, 12, 100)?;
+        let strips = doc.render(&RenderRequest { page: 2, ..request }, &cancel).map_err(|e| e.to_string())?;
+        contrast(&strips, phone_theme, 12, 100)?;
+        contrast(&strips, phone_theme, 40, 62)?;
         // An ordinary render of this same document must still use the file's colours.
         pixels(&doc.render(&RenderRequest::page(0, 1.), &cancel).map_err(|e| e.to_string())?, PageTheme::Original)?;
         if self.phone.save_bytes()? != self.bytes {
@@ -219,7 +222,8 @@ impl Trial {
 }
 
 // A 128 × 64 page: unpainted paper, a black H, black ink on a white fill, and an
-// opaque RGB image covering half the page. The next page is a full-page gray scan.
+// opaque RGB image covering half the page. Then a gray scan, and a cream scan in
+// narrow bands with a transparent black diagram on top (including the hole in it).
 fn pages() -> Vec<u8> {
     let stream = |dict: &str, s: &str| format!("<< {dict} /Length {} >>\nstream\n{s}\nendstream", s.len());
     let image = |space: &str, row: &str| stream(
@@ -228,7 +232,7 @@ fn pages() -> Vec<u8> {
     );
     common::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 128 64] >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R] /Count 3 /MediaBox [0 0 128 64] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 5 0 R >> /XObject << /Photo 6 0 R >> >> /Contents 7 0 R >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Scan 8 0 R >> >> /Contents 9 0 R >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
@@ -236,6 +240,11 @@ fn pages() -> Vec<u8> {
         stream("", "BT /F 28 Tf 6 22 Td (H) Tj ET 1 g 32 0 32 64 re f 0 g 36 16 12 32 re f q 64 0 0 64 64 0 cm /Photo Do Q"),
         image("DeviceGray", "0000FFFFFFFFFFFF"),
         stream("", "q 128 0 0 64 0 0 cm /Scan Do Q"),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Band 11 0 R /Ink 12 0 R >> >> /Contents 14 0 R >>".into(),
+        image("DeviceRGB", &format!("000000000000{}", "F8ECD4".repeat(6))),
+        stream("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /SMask 13 0 R /BitsPerComponent 8 /Filter /ASCIIHexDecode", &format!("{}>", "00".repeat(64))),
+        image("DeviceGray", "FFFFFFFF00000000"),
+        stream("", "q 128 0 0 16 0 0 cm /Band Do Q q 128 0 0 16 0 16 cm /Band Do Q q 128 0 0 16 0 32 cm /Band Do Q q 128 0 0 16 0 48 cm /Band Do Q q 32 0 0 32 36 16 cm /Ink Do Q"),
     ])
 }
 

@@ -10280,7 +10280,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ページを暗くする"
+            "value" : "ダークページ"
           }
         },
         "ko" : {
@@ -11624,7 +11624,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ページを暗くする"
+            "value" : "ページの明るさを抑える"
           }
         },
         "ko" : {

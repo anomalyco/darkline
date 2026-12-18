@@ -123,7 +123,11 @@ pub struct PresentState {
 
 /// Whether a presentation is open (the keys' Presentation layer, and what the view draws).
 pub fn is_active(s: &App) -> bool {
-    s.present.active.is_some()
+    tab_id(s).is_some()
+}
+
+pub fn tab_id(s: &App) -> Option<u64> {
+    s.present.active.as_ref().map(|sess| sess.tab_id)
 }
 
 fn clock_ms(tx: &rune::Tx) -> u64 {
@@ -267,6 +271,7 @@ pub fn exit(s: &mut App, tx: &mut Tx) {
     let resume_reading = sess.saved_reading;
     if let Some(i) = s.tabs.iter().position(|t| t.id == sess.tab_id) {
         s.active = i;
+        s.tabs[i].apply_page_theme(crate::tab::default_page_theme());
         s.go_to_page(page, None);
         if let Some(t) = s.tabs.get_mut(i) {
             t.reading.resume = resume_reading;

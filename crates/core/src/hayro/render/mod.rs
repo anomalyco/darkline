@@ -157,6 +157,10 @@ impl GlobalState {
 pub(crate) struct Renderer<'a> {
     theme: crate::PageTheme,
     page_area: f64,
+    page_extent: (f64, f64),
+    // Depth from the outermost highlight group, including any nested normal groups.
+    highlight_depth: usize,
+    in_glyph_run: bool,
     global: &'a GlobalState,
     pub(crate) ctx: &'a mut dyn Canvas,
     pub(crate) inside_pattern: bool,
@@ -170,11 +174,18 @@ impl<'r> Renderer<'r> {
             global,
             theme: crate::PageTheme::Original,
             page_area: f64::INFINITY,
+            page_extent: (f64::INFINITY, f64::INFINITY),
+            highlight_depth: 0,
+            in_glyph_run: false,
             ctx,
             inside_pattern: false,
             soft_mask_cache: FxHashMap::default(),
             in_type3_glyph: false,
         }
+    }
+
+    fn is_highlight(&self) -> bool {
+        self.highlight_depth != 0 || self.ctx.blend_mode().mix == Mix::Screen
     }
 
     fn misses_target(&self, bbox: Rect) -> bool {
@@ -282,7 +293,10 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         if self.global.guard.charge(8 * glyph_run.glyphs().len() as u64) {
             return;
         }
+        // Type 3 glyphs can draw ordinary paths and even nested glyph runs.
+        let previous = std::mem::replace(&mut self.in_glyph_run, true);
         Self::draw_glyph_run(self, glyph_run, props, draw_mode);
+        self.in_glyph_run = previous;
     }
 }
 
@@ -372,12 +386,11 @@ pub(crate) fn render_into<'a>(
         let crop_box = page.intersected_crop_box().to_kurbo();
         let [a, b, c, d, _, _] = transform.as_coeffs();
         let axis_aligned = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
-        let mapped_crop_box = transform
-            .transform_rect_bbox(crop_box)
-            .inflate(1.0 / 256.0, 1.0 / 256.0);
+        let mapped_crop_box = transform.transform_rect_bbox(crop_box);
         device.theme = render_settings.theme;
+        device.page_extent = (mapped_crop_box.width(), mapped_crop_box.height());
         device.page_area = mapped_crop_box.width() * mapped_crop_box.height();
-        let clip_crop_box = !axis_aligned || !mapped_crop_box.contains_rect(target);
+        let clip_crop_box = !axis_aligned || !mapped_crop_box.inflate(1.0 / 256.0, 1.0 / 256.0).contains_rect(target);
 
         if clip_crop_box {
             device.ctx.set_transform(transform);

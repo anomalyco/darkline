@@ -13,6 +13,15 @@ use vello_cpu::peniko::{ColorStop, Gradient, ImageQuality, ImageSampler};
 use vello_cpu::{Image, ImageSource, PaintType, PixelMetadata, Pixmap, peniko};
 
 impl Renderer<'_> {
+    pub(super) fn solid_color(&self, rgba: [u8; 4]) -> AlphaColor<Srgb> {
+        let [r, g, b, a] = if self.in_glyph_run {
+            self.theme.ink(rgba, true)
+        } else {
+            self.theme.paint(rgba, false, self.is_highlight())
+        };
+        AlphaColor::from_rgba8(r, g, b, a)
+    }
+
     #[must_use]
     pub(super) fn set_paint(
         &mut self,
@@ -26,10 +35,7 @@ impl Renderer<'_> {
         let mut clip_path = None;
 
         let paint: PaintType = match paint.clone() {
-            Paint::Color(c) => {
-                let c = self.theme.paint(c.to_rgba().to_rgba8(), false, self.ctx.blend_mode().mix == peniko::Mix::Screen);
-                AlphaColor::from_rgba8(c[0], c[1], c[2], c[3]).into()
-            }
+            Paint::Color(c) => self.solid_color(c.to_rgba().to_rgba8()).into(),
             Paint::Pattern(p) => {
                 let path_transform = self.ctx.transform();
                 let bbox = {
@@ -108,10 +114,10 @@ impl Renderer<'_> {
                             let (width, height) = texture_dimensions(bbox, 1.0);
                             let mut image = Vec::with_capacity(width as usize * height as usize);
                             let mut may_have_transparency = false;
+                            let mut shade_pixel = self.theme.texture_mapper();
                             let (width, height, transform) =
                                 encoded.sample_texture(bbox, 1.0, |sample| {
-                                    let pixel =
-                                        self.theme.shade(sample).premultiply().to_rgba8();
+                                    let pixel = shade_pixel(sample).premultiply().to_rgba8();
                                     may_have_transparency |= pixel.a != 255;
                                     image.push(pixel);
                                 });
@@ -182,13 +188,14 @@ fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Opti
     let (w, h) = texture_dimensions(bbox, 1.0);
     let space = &s.shading.color_space;
     // As hayro's `EncodedShadingPattern::sample`: opacity, then the transfer function.
-    let finish = |c: HayroColor| {
+    let mut shade_pixel = theme.texture_mapper();
+    let mut finish = |c: HayroColor| {
         let mut k = c.components();
         k[3] *= s.opacity;
         if let Some(tf) = &s.transfer_function {
             k = tf.apply(&HayroColor::new(k)).components();
         }
-        theme.shade(k).premultiply().to_rgba8()
+        shade_pixel(k).premultiply().to_rgba8()
     };
     let background = finish(s.shading.background.as_ref().map_or(HayroColor::TRANSPARENT, |b| space.to_rgba(b, 1.0)));
     let mut px = vec![background; w as usize * h as usize];

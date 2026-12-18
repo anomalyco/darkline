@@ -68,6 +68,10 @@ impl Renderer<'_> {
         let mut ctx = self.child_context(x.size, y.size);
         let mut renderer = Renderer::new(&mut ctx, self.global);
         renderer.theme = self.theme;
+        renderer.page_area = self.page_area;
+        renderer.page_extent = self.page_extent;
+        renderer.highlight_depth = usize::from(self.is_highlight());
+        renderer.in_glyph_run = self.in_glyph_run;
         renderer.inside_pattern = true;
 
         for j in y.copies.clone() {

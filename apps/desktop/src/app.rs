@@ -902,12 +902,16 @@ impl App {
 
     pub fn apply_page_theme_default(&mut self) {
         let default = crate::tab::default_page_theme();
+        let presenting = crate::present::tab_id(self);
         let mut changed = false;
         for tab in &mut self.tabs {
-            changed |= tab.apply_page_theme(default);
+            // A presentation keeps its original frames. Pick up a new default on exit.
+            if Some(tab.id) != presenting || tab.page_theme_override.is_some() {
+                changed |= tab.apply_page_theme(default);
+            }
         }
         if changed {
-            tiles::sync(self);
+            tiles::jumped(self);
         }
     }
 

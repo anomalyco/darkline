@@ -706,6 +706,9 @@ pub(crate) fn run(s: &mut App, r: Request) {
             Ok(Answer::Doc(d, info(s, i)))
         }),
         Action::Show { doc, page, rects, message, dark_pages, figure } => tab_index(s, doc).and_then(|i| {
+            if dark_pages.is_some() && crate::present::is_active(s) {
+                return Err("can't change page appearance during a presentation; try again when it ends".into());
+            }
             claim(s, doc, &session)?;
             busy(s, doc, message, Some(figure));
             s.activate(i);

@@ -1151,7 +1151,7 @@ pub fn restore(s: &mut App, saved: &crate::session::SavedSplit, ids: [u64; 2]) {
         && let Some(t) = s.tabs.iter_mut().find(|t| t.id == ids[0])
         && t.second.is_none()
     {
-        t.second = Some(View::new());
+        t.second = Some(crate::tab::new_view(t.view.page_theme));
     }
     s.split = Some(sp);
     // The views take their panes' sizes now (at launch the canvas is the window's guess, and a

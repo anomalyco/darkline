@@ -400,10 +400,16 @@ impl Renderer {
             let [r, g, b, a] = p.scene.theme().paper();
             let paper = peniko::Brush::Solid(Color::from_rgba8(r, g, b, a));
             let page = Rect::new(0.0, 0.0, p.scene.size.0 as f64, p.scene.size.1 as f64);
-            // Paper, then the page in an isolated group over it: a PDF page group is
-            // isolated, so blend modes at its top level blend with transparency, not the paper.
-            self.frame.fill(Fill::NonZero, p.transform, &paper, None, &page);
+            // Keep the original page isolated over white. At night, top-level Screen
+            // highlights need the same dark backdrop the CPU clears its target with.
+            if p.scene.theme() == PageTheme::Original {
+                self.frame.fill(Fill::NonZero, p.transform, &paper, None, &page);
+            }
             self.frame.push_layer(Fill::NonZero, peniko::BlendMode::default(), 1.0, p.transform, &page);
+            if p.scene.theme() == PageTheme::Night {
+                // Only the layer clip should antialias the paper's edges.
+                self.frame.fill(Fill::NonZero, Affine::IDENTITY, &paper, None, &p.bounds().expand());
+            }
             self.frame.append(&p.scene.scene, Some(p.transform * Affine::scale(1.0 / p.scene.scale as f64)));
             self.frame.pop_layer();
         }

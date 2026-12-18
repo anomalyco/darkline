@@ -1372,14 +1372,15 @@ fn bubble_anchor_span(s: &App) -> Option<[f32; 2]> {
 /// What markup draws on page `i` (at zoom `z`): the shape being drawn, the picked annotation's
 /// outline (where it would go while it's dragged), and the strips for the selection or it.
 pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
-    e = super::forms::overlay(s, i, z, k, e);
+    let paper = crate::chrome::kit(s.dark_pages());
+    e = super::forms::overlay(s, i, z, paper, e);
     e = super::picture::page(s, i, z, k, e);
     e = super::text_edit::linger(s, i, z, e);
     let Some(tab) = s.tab() else { return e };
     let Some(sz) = tab.view.layout.sizes.get(i) else { return e };
     let (w, h) = (sz.w * z, sz.h * z);
     let mk = &s.edit.mk;
-    e = super::redact::overlay(s, i, z, k, e);
+    e = super::redact::overlay(s, i, z, paper, e);
     if let Some((p, pts)) = &mk.drawing
         && *p == i
     {
@@ -1396,7 +1397,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 };
                 d.stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], lw, c)
             }
-            Tool::Redact => Drawn::new().stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], 1.5, crate::chrome::kit(s.dark_pages()).c.border_strong),
+            Tool::Redact => Drawn::new().stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], 1.5, paper.c.border_strong),
             _ => {
                 let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
                 let len = (dx * dx + dy * dy).sqrt().max(1e-3);
@@ -1462,7 +1463,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         }
     }
     // What an agent is working on, over everything on the page but the strips.
-    e = crate::agents::view::pointers(s, i, z, k, e);
+    e = crate::agents::view::pointers(s, i, z, paper, e);
     e = crate::reading::view::page_mark(s, i, z, k, e);
     e
 }
