@@ -478,7 +478,7 @@ mark-up = Mark up
 # Edit ▸ Mark up item and toolbar button: starts drawing on the pages with a pen, rectangles or arrows (a verb).
 draw = Draw
 # Edit ▸ Mark up item and toolbar button (short): adds a box of typed text to the page.
-text-box = Text
+text-box = Add text
 # The Text tool's full name, in tooltips and the command palette: adds a box of typed text to the page.
 add-text-box = Add text box
 # The Note tool's full name, in tooltips and the command palette: adds a note (a comment) to the page.

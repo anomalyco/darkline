@@ -357,6 +357,15 @@ fn edit_selection(s: &mut App) {
     super::text_edit::press(s, page, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0], false);
 }
 
+/// Edit text at page point `pt` of `page` (the page's right-click menu): the tool on, and the
+/// paragraph or line there opened.
+pub fn edit_text_at(s: &mut App, page: usize, pt: [f64; 2]) {
+    if s.edit.mk.tool != Tool::Text {
+        set_tool(s, Tool::Text);
+    }
+    super::text_edit::press(s, page, pt, false);
+}
+
 /// After the text selection's drag (the viewer's): a text mark that's on marks what was selected.
 pub fn after_select(s: &mut App, phase: Phase) {
     if phase == Phase::Up && s.edit.mk.tool.marks() {

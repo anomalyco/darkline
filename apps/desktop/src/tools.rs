@@ -1,11 +1,12 @@
 //! The toolbar's tool group, between the page number and the layout: the tools as labelled
-//! buttons (Highlight ▾, Note, Draw ▾, Text, Sign ▾ by default), the ▾ menus beside three of them,
-//! the ⋯ menu after Find (Insert after page n, Pages, Add, Document, then Customize toolbar…,
+//! buttons (Highlight ▾, Note, Draw ▾, Edit text, Add text, Sign ▾, Stamp ▾ by default), the ▾
+//! menus beside four of them, the ⋯ menu after Find (Insert after page n, Pages, Add, Document, then Customize toolbar…,
 //! Settings… and All commands…), and customising the group: Customize toolbar… (⋯, View, a right-click on the
 //! toolbar) shows a grid of every tool to drag into the group, out of it or along it, or click to
 //! add, with Reset to default. Only the group changes; the ends stay. Each tool is a command with a tool id in the
 //! one table (`menu.rs`), so the group runs what the menus and the palette do and adds no logic.
-//! A narrow toolbar drops the labels, then folds tools from the end into ⋯.
+//! A narrow toolbar folds its last tool into ⋯, then drops the labels, then folds more tools from
+//! the end.
 
 use reader_i18n::t;
 use crate::app::App;
@@ -15,8 +16,10 @@ use rune::{Drag, El, Icon, Live, Phase, PointerPress, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
 
-/// The group by default: the most-used marks, then signing.
-pub const DEFAULT: &[&str] = &["highlight", "note", "draw", "text-box", "sign", "stamps"];
+/// The group by default: the most-used marks, changing the page's own text beside adding a text
+/// box (with only Add text in view, people took it for the way to change text and found none),
+/// then signing.
+pub const DEFAULT: &[&str] = &["highlight", "note", "draw", "edit-text", "text-box", "sign", "stamps"];
 
 /// The theme has the clockwise turn only; this is its mirror.
 pub static ROTATE_LEFT: Icon = Icon { name: "rotate-counterclockwise", view: 16.0, body: r#"<g transform="matrix(-1 0 0 1 16 0)"><path d="M14.1992 8C14.1992 9.18669 13.8473 10.3467 13.188 11.3334C12.5288 12.3201 11.5917 13.0892 10.4953 13.5433C9.39897 13.9974 8.19257 14.1162 7.02868 13.8847C5.86479 13.6532 4.7957 13.0818 3.95658 12.2426C3.11747 11.4035 2.54602 10.3344 2.31451 9.17054C2.083 8.00666 2.20182 6.80026 2.65594 5.7039C3.11007 4.60754 3.87911 3.67047 4.8658 3.01118C5.85249 2.35189 7.01253 2 8.19922 2C9.87922 2 11.4859 2.66667 12.6926 3.82667L14.1992 5.33333M10.866 5.33333L14.1992 5.33333L14.1993 2" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/></g>"# };
@@ -138,8 +141,17 @@ fn fit(s: &App, k: &Kit, tools: &[&'static Command]) -> (bool, usize) {
     }
     let room = |labels: bool| s.canvas[0] - 2.0 * end_w(s, k, labels) - 16.0;
     let all = |labels: bool| tools.iter().map(|e| tool_w(k, e, labels)).sum::<f32>();
-    if !s.hide_labels && all(true) <= room(true) {
-        return (true, tools.len());
+    if !s.hide_labels {
+        if all(true) <= room(true) {
+            return (true, tools.len());
+        }
+        // The words go only when folding the last tool into ⋯ isn't enough: Edit text and Add text
+        // are told apart by them (their icons alone read alike), and at 1280 pt the default group
+        // is one tool too wide for them.
+        let last = tools.last().map_or(0.0, |e| tool_w(k, e, true));
+        if all(true) - last <= room(true) {
+            return (true, tools.len().saturating_sub(1));
+        }
     }
     let room = room(false);
     let mut used = 0.0;

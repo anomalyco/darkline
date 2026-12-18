@@ -124,6 +124,8 @@ pub struct State {
     pub text: TextEdit,
     /// Why what was clicked can't be edited, until the next click.
     pub note: Option<String>,
+    /// The paragraph or line under the pointer, what a click opens: its tab, page and rectangle.
+    hover: Option<(u64, usize, [f64; 4])>,
     /// What's open as typed so far, drawn: what it was drawn for (the text, the pixels per
     /// point), and the drawing.
     drawn: RefCell<Option<(DrawnFor, Rc<Drawn>)>>,
@@ -385,6 +387,33 @@ fn lacking(o: &Open, run: &Run, cov: &Coverage, doc: Option<&reader_ops::pdf::Ed
 pub fn on_text(s: &App, page: usize, pt: [f64; 2]) -> bool {
     let on = |r: &[f64; 4]| pt[0] >= r[0] - 1.0 && pt[0] <= r[2] + 1.0 && pt[1] >= r[1] - 1.0 && pt[1] <= r[3] + 1.0;
     paras(s, page).is_some_and(|ps| ps.iter().any(|p| on(&p.rect))) || runs(s, page).iter().any(|r| on(&r.rect))
+}
+
+/// What a plain click at `pt` on `page` opens (`press`): the paragraph's rectangle, or the
+/// line's, and whether it can change.
+fn target(s: &App, page: usize, pt: [f64; 2]) -> Option<([f64; 4], bool)> {
+    let on = |r: &[f64; 4]| pt[0] >= r[0] - 1.0 && pt[0] <= r[2] + 1.0 && pt[1] >= r[1] - 1.0 && pt[1] <= r[3] + 1.0;
+    if let Some(p) = paras(s, page).and_then(|ps| ps.iter().filter(|p| on(&p.rect)).min_by_key(|p| p.why.is_some()).cloned()).filter(|p| p.why.is_none()) {
+        return Some((p.rect, true));
+    }
+    runs(s, page).iter().rev().find(|r| on(&r.rect)).map(|r| (r.rect, r.blocked.is_none()))
+}
+
+/// The pointer at view point (x, y) of the pages while the tool is on: the paragraph or line a
+/// click would open is marked (`overlay`). True when that changed.
+pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
+    let h = (|| {
+        if !active(s) || s.edit.te.ask.is_some() {
+            return None;
+        }
+        let tab = s.tab()?;
+        let l = &tab.view.layout;
+        let page = l.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
+        let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
+        let (rect, can) = target(s, page, pt)?;
+        can.then_some((tab.id, page, rect))
+    })();
+    std::mem::replace(&mut s.edit.te.hover, h) != h
 }
 
 pub fn press(s: &mut App, page: usize, pt: [f64; 2], alt: bool) {
@@ -785,9 +814,12 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     let outline = Color { a: 0.45, ..k.c.border_focus };
     let muted = Color { a: 0.35, ..k.c.border_base };
     let ps = paras(s, i);
+    // What a click opens, under the pointer: outlined in full, on a wash of the accent.
+    let hovered = s.edit.te.hover.filter(|h| h.1 == i && tab.is_some_and(|t| t.id == h.0)).map(|h| h.2);
     let box_at = |r: [f64; 4], c: Color| {
         let [x0, y0, x1, y1] = r.map(|v| v as f32 * z);
-        el().absolute(x0 - 1.0, y0 - 1.0).size(x1 - x0 + 2.0, y1 - y0 + 2.0).radius(2.0).border(1.0, c)
+        let b = el().absolute(x0 - 1.0, y0 - 1.0).size(x1 - x0 + 2.0, y1 - y0 + 2.0).radius(2.0);
+        if hovered == Some(r) { b.fill(Color { a: 0.08, ..k.c.border_focus }).border(1.5, k.c.border_focus) } else { b.border(1.0, c) }
     };
     // Each paragraph as one; each other line (a block's that changes a line at a time, and lines
     // in no block) on its own.

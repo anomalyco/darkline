@@ -683,20 +683,28 @@ fn zoom_menu(s: &mut App, _tx: &mut Tx) {
 const SELECTION: [&[&str]; 4] = [&["copy", "copy-as-markdown"], &["highlight", "underline", "strike-through", "note"], &["redact", "edit-text"], &["select-all"]];
 
 /// The page's right-click menu: a link's Open in split view, then with text selected the
-/// selection's commands (`SELECTION`, Highlight's colours beside it), else Select all and the fits.
-pub fn page_menu_at(s: &mut App, x: f32, y: f32, _tx: &mut Tx) {
-    open_page_menu(s, crate::own_menu::At::Point(x, y));
+/// selection's commands (`SELECTION`, Highlight's colours beside it), else Edit text where it was
+/// pressed (`local`, the view point), Select all and the fits.
+pub fn page_menu_at(s: &mut App, local: (f32, f32), x: f32, y: f32, _tx: &mut Tx) {
+    let on_page = s.tab().and_then(|tab| {
+        let l = &tab.view.layout;
+        let (page, pt) = l.to_page(reader_core::Point::new(tab.view.scroll[0] + local.0, tab.view.scroll[1] + local.1));
+        let sz = l.sizes.get(page)?;
+        (pt.x >= 0.0 && pt.y >= 0.0 && pt.x <= sz.w && pt.y <= sz.h).then_some((page, [pt.x as f64, pt.y as f64]))
+    });
+    open_page_menu(s, crate::own_menu::At::Point(x, y), on_page);
 }
 
 /// The selection's menu from the keyboard (the menu key, Shift+F10): under its last line,
 /// scrolled into view.
 pub fn selection_menu(s: &mut App, _tx: &mut Tx) {
     if let Some((x, y)) = crate::edit::markup::reveal_selection(s) {
-        open_page_menu(s, crate::own_menu::At::Point(x, y));
+        open_page_menu(s, crate::own_menu::At::Point(x, y), None);
     }
 }
 
-fn open_page_menu(s: &mut App, at: crate::own_menu::At) {
+/// `edit_at`: the page and page point pressed, where Edit text opens what's there.
+fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, [f64; 2])>) {
     use crate::own_menu::{Item, Rows};
     let Some(tab) = s.tab() else { return };
     if tab.doc.is_none() {
@@ -734,7 +742,11 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At) {
             }
         }
     } else {
+        // Changing the page's own text, from where people look for it: on the text itself.
+        let editable = edit_at.is_some() && crate::commands::by_id("edit-text").is_some_and(|c| c.is_enabled(s));
         rows = rows
+            .group()
+            .item_if(editable, Item::new("edit-text-here", t::markup_edit_text()).icon(&crate::edit::text_edit::ICON).shortcut_of("edit-text"))
             .group()
             .item(Item::new("select-all", t::select_all()).shortcut_of("select-all"))
             .group()
@@ -749,6 +761,11 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At) {
         }
         "width" => s.fit(Fit::Width),
         "page" => s.fit(Fit::Page),
+        "edit-text-here" => {
+            if let Some((page, pt)) = edit_at {
+                crate::edit::markup::edit_text_at(s, page, pt);
+            }
+        }
         c if c.starts_with("colour-") => {
             if let Ok(i) = c["colour-".len()..].parse::<usize>() {
                 s.edit.mk.color = i;

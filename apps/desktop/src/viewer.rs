@@ -650,7 +650,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             if crate::edit::markup::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
                 return;
             }
-            crate::chrome::page_menu_at(s, p.window_x, p.window_y, tx)
+            crate::chrome::page_menu_at(s, (p.x, p.y), p.window_x, p.window_y, tx)
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| {
