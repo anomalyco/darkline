@@ -5,7 +5,7 @@ use super::{EditDoc, PageGeom, SaveMode, SaveOptions, SaveReport, annots, catalo
 use crate::pdf::{Dict, Obj, Ref, durable};
 use crate::util::{Bytes, encode_text, invalid};
 use reader_core::{Error, ErrorKind, Result};
-pub use reader_sign::{Identity, NoIdentities, Source, TimestampServer, Token, Trust, Verification, tokens};
+pub use reader_sign::{CertificateInfo, Identity, NoIdentities, Source, TimestampServer, Token, Trust, Verification, tokens};
 use std::{
     collections::{HashMap, HashSet},
     io::{Seek, SeekFrom, Write},
@@ -15,7 +15,7 @@ use std::{
 mod appearance;
 
 mod verify;
-pub use verify::{SignatureReport, verify};
+pub use verify::{SignatureReport, has_signatures, verify};
 
 #[derive(Clone)]
 pub enum Placement {
@@ -46,6 +46,13 @@ pub fn unsigned_fields(doc: &EditDoc) -> Vec<String> {
 /// accept an invisible signature without offering an on-page target.
 pub fn fields_with_signatures(doc: &EditDoc) -> Vec<forms::FormField> {
     let mut fields = forms::fields(doc);
+    for field in &mut fields {
+        if field.kind == forms::Kind::Signature && has_value(doc, field) {
+            for widget in &mut field.widgets {
+                widget.signed = visible_widget(doc, widget);
+            }
+        }
+    }
     for i in unsigned_indices(doc, &fields) {
         for widget in &mut fields[i].widgets {
             widget.signable = visible_widget(doc, widget);
@@ -88,8 +95,12 @@ fn widget_uses(fields: &[forms::FormField]) -> HashMap<Ref, usize> {
     uses
 }
 
+fn has_value(doc: &EditDoc, f: &forms::FormField) -> bool {
+    forms::inherited(doc, f.field, b"V").is_some_and(|v| !matches!(v, Obj::Null))
+}
+
 fn available(doc: &EditDoc, f: &forms::FormField, uses: &HashMap<Ref, usize>) -> bool {
-    if f.kind != forms::Kind::Signature || f.read_only || forms::inherited(doc, f.field, b"V").is_some_and(|v| !matches!(v, Obj::Null)) {
+    if f.kind != forms::Kind::Signature || f.read_only || has_value(doc, f) {
         return false;
     }
     // Even an invisible signature replaces every widget's appearance. A malformed

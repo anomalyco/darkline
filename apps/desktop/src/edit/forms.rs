@@ -14,13 +14,18 @@
 use crate::app::App;
 use reader_core::LinkTarget;
 #[cfg(feature = "fs")]
-pub(crate) use reader_ops::edit::certificate::fields_with_signatures as fields;
+pub(crate) use reader_ops::edit::certificate::{fields_with_signatures as fields, has_signatures};
 #[cfg(not(feature = "fs"))]
 pub(crate) use reader_ops::edit::forms::fields;
 use reader_ops::edit::forms::{self, FormField, Kind, Value};
 use reader_ops::edit::Op;
 use rune::{Color, Cursor, El, TextEdit, Tx, el, text_input};
 use rune_kit::{Kit, Menu, MenuItem};
+
+#[cfg(not(feature = "fs"))]
+pub(crate) fn has_signatures(_: &reader_core::Document) -> bool {
+    false
+}
 
 #[derive(Default)]
 pub struct State {
@@ -45,23 +50,22 @@ pub struct State {
 /// certification (at level 1, it does).
 ///
 /// The level comes from `forms::certification`, which only checks the signature dictionary's
-/// structure: it is advisory until full PKCS#7 and `/ByteRange` digest verification lands, so the
-/// pill must not be read as proof that a valid certification signature covers the file.
+/// structure. Inspecting a signature separately checks what it covers.
 pub fn pill(s: &App) -> Option<String> {
     let tab = s.tab()?;
-    s.edit.fm.focus.filter(|f| f.0 == tab.id)?;
+    let (fi, wi) = focused(s)?;
+    if tab.edit.fields[fi].widgets[wi].signed {
+        return None;
+    }
     match s.edit.fm.certified.filter(|c| c.0 == tab.id)?.1? {
         1 => Some(reader_i18n::t::form_certified_locked().to_string()),
         _ => Some(reader_i18n::t::form_certified().to_string()),
     }
 }
 
-/// The fields of the file at `path` (none without a form), read on the opening worker, and
-/// whether the document has scripts anywhere (its form, pages, catalog): only then does a session
-/// start for it.
-pub fn load(path: &std::path::Path) -> (Vec<FormField>, bool) {
-    let Ok(b) = crate::files::bytes(path) else { return (vec![], false) };
-    let Ok(d) = reader_ops::edit::open(std::sync::Arc::new(b), super::document::password(path).as_deref(), None) else { return (vec![], false) };
+/// The form fields and presence of scripts, read on the opening worker.
+pub fn load(doc: &reader_core::Document, path: &std::path::Path) -> (Vec<FormField>, bool) {
+    let Ok(d) = super::open_edit(doc, path) else { return (vec![], false) };
     let t0 = rune::time::now();
     let actions = reader_ops::action::document_actions(&d);
     let scripts = !actions.names.is_empty() || !actions.scripts.is_empty();
@@ -71,10 +75,8 @@ pub fn load(path: &std::path::Path) -> (Vec<FormField>, bool) {
     (fields(&d), scripts)
 }
 
-/// Widget `wi` of field `fi` takes input: its field is filled here, and the widget itself isn't
-/// locked (a widget's own `/Ff` bit 1 leaves its field's other widgets editable), hidden or left
-/// out of the view (a script can hide a field: then it's out of the way).
-fn editable(s: &App, fi: usize, wi: usize) -> bool {
+/// A visible widget can take input for filling, signing or inspecting a signature.
+fn interactive(s: &App, fi: usize, wi: usize) -> bool {
     field(s, fi).is_some_and(|f| f.widgets.get(wi).is_some_and(|w| f.accepts_input(w)))
 }
 
@@ -147,13 +149,13 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
     let buttons = crate::js::active(s);
     for (fi, f) in tab.edit.fields.iter().enumerate() {
         for (wi, w) in f.widgets.iter().enumerate() {
-            if w.page != Some(i) || w.read_only || !w.is_visible() {
+            if w.page != Some(i) || !w.is_visible() {
                 continue;
             }
             // A push button takes a click while its scripts run, or when it carries an action of
             // its own (a layer switch, a sound, a page) — even in a document with no scripts.
             // The field's actions include its widgets' `/A` and `/AA`, split fields included.
-            let button = f.kind == Kind::PushButton && !f.read_only && (buttons || !f.actions.is_empty());
+            let button = f.kind == Kind::PushButton && !f.read_only && !w.read_only && (buttons || !f.actions.is_empty());
             // A push button that takes no click is drawn by the page alone, not washed as a field.
             if !button && !f.accepts_input(w) {
                 continue;
@@ -242,11 +244,19 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
                 .role(role)
                 .absolute(x, y)
                 .size(ww, hh)
-                .fill(wash)
+                .fill(if w.signed { Color::TRANSPARENT } else { wash })
                 .cursor(cursor)
                 .on_press(move |s: &mut App, tx: &mut Tx| press(s, fi, wi, tx));
             #[cfg(feature = "fs")]
-            let mut b = if w.signable { signing_target(b, &label, ww, hh, paper) } else { b.label(label) };
+            let mut b = if w.signed {
+                let words = reader_i18n::t::signature_details();
+                let label = if label.is_empty() { words.to_owned() } else { format!("{words} · {label}") };
+                b.label(label.clone()).help(label).hover_fill(wash)
+            } else if w.signable {
+                signing_target(b, &label, ww, hh, paper)
+            } else {
+                b.label(label)
+            };
             #[cfg(not(feature = "fs"))]
             let mut b = b.label(label);
             // A text field's focus is its editor's, which takes this one's place.
@@ -290,7 +300,7 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         for (fi, f) in tab.edit.fields.iter().enumerate() {
             let button = f.kind == Kind::PushButton && !f.read_only;
             for (wi, w) in f.widgets.iter().enumerate() {
-                if w.page != Some(page) || w.read_only || !w.is_visible() || (!button && !f.accepts_input(w)) {
+                if w.page != Some(page) || w.read_only || w.signed || !w.is_visible() || (!button && !f.accepts_input(w)) {
                     continue;
                 }
                 let r = w.rect;
@@ -349,7 +359,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
 // ---- Acting ----
 
 fn press(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
-    if !editable(s, fi, wi) {
+    if !interactive(s, fi, wi) {
         return;
     }
     if focused(s).is_some_and(|f| f != (fi, wi)) && !leave(s, 1) {
@@ -361,12 +371,17 @@ fn press(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
     let name = f.name.clone();
     let toggle = matches!(f.kind, Kind::Check | Kind::Radio);
     let signing = f.kind == Kind::Signature;
-    crate::js::pressed(s, &name, true);
+    // Inspecting signed content is a reader action. Do not let a field's
+    // own scripts redirect inspection or change the document before it.
+    let inspect = f.widgets.get(wi).is_some_and(|w| w.signed);
+    if !inspect {
+        crate::js::pressed(s, &name, true);
+    }
     // A click on a signature sends the keys straight to the dialog.
     focus(s, fi, wi, (!signing).then_some(tx));
     // A check box or radio button lets its toggle run the widget's `/A` (else `/AA /U`) after the
     // new value is in: a Mouse Up here would run it before the value changed, or twice.
-    if !toggle {
+    if !toggle && !inspect {
         crate::js::pressed(s, &name, false);
     }
     if focused(s) == Some((fi, wi)) {
@@ -402,13 +417,14 @@ fn click_button(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
 }
 /// Focus widget `wi` of field `fi`: a text field takes its value to type over.
 fn focus(s: &mut App, fi: usize, wi: usize, tx: Option<&mut Tx>) {
-    if !editable(s, fi, wi) {
+    if !interactive(s, fi, wi) {
         return;
     }
     let Some(tab) = s.tab() else { return };
     let id = tab.id;
     let Some(f) = tab.edit.fields.get(fi) else { return };
     let text = matches!(f.kind, Kind::Text { .. });
+    let inspect = f.widgets[wi].signed;
     let refocused = s.edit.fm.focus == Some((id, fi, wi));
     if s.trace {
         eprintln!("trace: form field {fi}/{wi} focused: {} {:?}", f.name, f.widgets.get(wi).map(|w| (w.page, w.rect)));
@@ -427,10 +443,10 @@ fn focus(s: &mut App, fi: usize, wi: usize, tx: Option<&mut Tx>) {
         let _ = super::editor(s);
     }
     // Whether the document is certified, read once per tab when filling starts.
-    if s.edit.fm.certified.is_none_or(|c| c.0 != id) {
+    if !inspect && s.edit.fm.certified.is_none_or(|c| c.0 != id) {
         let level = match s.tab().and_then(|t| t.edit.editor.as_ref()) {
             Some(ed) => forms::certification(&ed.doc),
-            None => s.tab().and_then(|t| crate::files::bytes(&t.path).ok().and_then(|b| reader_ops::edit::open(std::sync::Arc::new(b), super::document::password(&t.path).as_deref(), None).ok())).and_then(|d| forms::certification(&d)),
+            None => s.tab().and_then(|t| super::open_edit(t.doc.as_ref()?, &t.path).ok()).and_then(|d| forms::certification(&d)),
         };
         s.edit.fm.certified = Some((id, level));
     }
@@ -441,7 +457,7 @@ fn focus(s: &mut App, fi: usize, wi: usize, tx: Option<&mut Tx>) {
     if let Some(tx) = tx {
         tx.focus_when_shown(key(f, fi, wi), true);
     }
-    if !refocused {
+    if !refocused && !inspect {
         let name = f.name.clone();
         crate::js::focused(s, &name);
     }
@@ -451,7 +467,7 @@ fn focus(s: &mut App, fi: usize, wi: usize, tx: Option<&mut Tx>) {
 /// scrolled into view.
 pub fn focus_named(s: &mut App, name: &str, tx: &mut Tx) {
     let Some(fi) = s.tab().and_then(|t| t.edit.fields.iter().position(|f| f.name == name)) else { return };
-    let Some(wi) = field(s, fi).and_then(|f| (0..f.widgets.len()).find(|&wi| editable(s, fi, wi))) else { return };
+    let Some(wi) = field(s, fi).and_then(|f| (0..f.widgets.len()).find(|&wi| interactive(s, fi, wi))) else { return };
     if focused(s).is_some_and(|f| f != (fi, wi)) && !leave(s, 0) {
         refocus(s, tx);
         return;
@@ -470,15 +486,20 @@ fn refocus(s: &mut App, tx: &mut Tx) {
 }
 
 /// What a click or Space does to the focused field: a check box flips, a radio button is chosen,
-/// a combo or list box opens, an empty signature field starts signing.
+/// a combo or list box opens, a signature is inspected or an empty field signed.
 pub fn act(s: &mut App) {
     let Some((fi, wi)) = focused(s) else { return };
     let Some(f) = field(s, fi) else { return };
     #[cfg(feature = "fs")]
-    if f.kind == Kind::Signature && editable(s, fi, wi) {
+    if f.kind == Kind::Signature && interactive(s, fi, wi) {
+        let (name, annot) = (f.name.clone(), f.widgets[wi].annot);
+        if f.widgets[wi].signed {
+            s.edit.fm.focus = None;
+            crate::signatures::open_field(s, name);
+            return;
+        }
         // A blur script can change the form. Run it once before the signing
         // dialog records the document revision and check the target again.
-        let (name, annot) = (f.name.clone(), f.widgets[wi].annot);
         let target = s.edit.fm.focus.take();
         blurred(s, fi);
         if in_view(s, target).is_some()
@@ -625,7 +646,7 @@ fn leave(s: &mut App, key: i64) -> bool {
 }
 
 fn blurred(s: &mut App, fi: usize) {
-    if let Some(name) = field(s, fi).map(|f| f.name.clone()) {
+    if let Some(name) = field(s, fi).filter(|f| !f.widgets.iter().any(|w| w.signed)).map(|f| f.name.clone()) {
         crate::js::blurred(s, &name);
     }
 }
@@ -688,9 +709,9 @@ fn reveal(s: &mut App, fi: usize, wi: usize) {
     crate::tiles::sync(s);
 }
 
-/// Return and Space activate a check box, radio button, choice or empty signature field.
+/// Return and Space activate a check box, radio button, choice or signature field.
 pub fn on_widget(s: &App) -> bool {
-    focused(s).is_some_and(|(fi, wi)| editable(s, fi, wi) && field(s, fi).is_some_and(|f| !matches!(f.kind, Kind::Text { .. })))
+    focused(s).is_some_and(|(fi, wi)| interactive(s, fi, wi) && field(s, fi).is_some_and(|f| !matches!(f.kind, Kind::Text { .. })))
 }
 
 #[cfg(test)]

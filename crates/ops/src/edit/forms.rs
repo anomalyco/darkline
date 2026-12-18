@@ -143,6 +143,8 @@ pub struct Widget {
     pub read_only: bool,
     /// A visible target for a certificate signature, set by `certificate::fields_with_signatures`.
     pub signable: bool,
+    /// A visible signature whose details can be inspected, even on a locked form.
+    pub signed: bool,
     /// `/F`: the annotation flags.
     pub annot_flags: u32,
     /// `/AS`: the appearance state this widget shows.
@@ -207,7 +209,7 @@ impl FormField {
     /// Pointer and keyboard input use the same set of widgets. A signature starts a
     /// signing operation, so it must never become writable by a regular form fill.
     pub fn accepts_input(&self, widget: &Widget) -> bool {
-        !self.read_only && !widget.read_only && widget.is_visible() && (self.kind.is_fillable() || widget.signable)
+        widget.is_visible() && (widget.signed || (!self.read_only && !widget.read_only && (self.kind.is_fillable() || widget.signable)))
     }
 }
 
@@ -430,6 +432,7 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
                 on,
                 read_only,
                 signable: false,
+                signed: false,
                 annot_flags,
                 state,
                 background: mk.get(b"BG").and_then(|o| color_arr(d, o)),
@@ -472,8 +475,8 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
 }
 
 /// The order Tab goes through the fields' widgets: page by page, each page's annotation order
-/// (radio groups once, at their first visible button). Read-only fields, read-only widgets and
-/// buttons are skipped, and so are fields whose widgets are hidden or not shown, so a script that
+/// (radio groups once, at their first visible button). Read-only fields and widgets are skipped
+/// except for signature details. Buttons and hidden fields are skipped too, so a script that
 /// hides a field takes it out of the keyboard's way.
 pub fn tab_order(fields: &[FormField]) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize, usize)> = Vec::new();

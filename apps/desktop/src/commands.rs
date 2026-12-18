@@ -857,6 +857,8 @@ fn table() -> Vec<Command> {
         item("View", msg::OUTLINE, per("mod+alt+3", "f12", "ctrl+alt+3"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Outline)).doc(),
         // Only for a document with layers, as Next change only while comparing.
         item("View", msg::LAYERS, per("mod+alt+5", "ctrl+shift+6", "ctrl+alt+5"), |s, _| crate::layers::show(s)).when(crate::layers::available).doc(),
+        #[cfg(feature = "fs")]
+        plain("View", msg::SIGNATURES_TITLE, |s, _| crate::signatures::open(s)).doc().id_("signatures"),
         // Preview's key for its notes; the list is on the right (edit::notes). Ctrl+Alt types
         // characters on Windows (AltGr), so Ctrl+Shift there.
         item("View", msg::NOTES, per("mod+alt+4", "ctrl+shift+4", "ctrl+alt+4"), |s, _| crate::edit::notes::toggle(s)).doc().id_("notes"),
@@ -1117,6 +1119,8 @@ fn table() -> Vec<Command> {
         key(Customize, msg::MOVE_TOOL_RIGHT, same("alt+right"), |s, tx| crate::tools::move_focused(s, tx, true)).instead(&["forward", "picked-grow"]),
         key(Dialog, msg::CLOSE_ABOUT, same("mod+w"), |s, _| crate::about::close(s)).when(|s| s.about.open).id_("close-about"),
         key(Dialog, msg::CLOSE, same("mod+w"), |s, _| crate::whats_new::close(s)).when(|s| s.whats_new.open).id_("close-whats-new"),
+        #[cfg(feature = "fs")]
+        key(Dialog, msg::CLOSE, same("mod+w"), |s, _| crate::signatures::close(s)).when(crate::signatures::active).id_("close-signatures"),
     ];
     // Tabs 1–8 by place, after the last (Show last tab is ⌘9).
     for n in 1..=8u8 {

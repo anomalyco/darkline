@@ -330,7 +330,7 @@ pub use timestamp::TimestampServer;
 #[cfg(feature = "timestamp")]
 mod verify;
 #[cfg(feature = "timestamp")]
-pub use verify::{Trust, Verification, verify};
+pub use verify::{CertificateInfo, Trust, Verification, verify};
 
 /// Fetch and authenticate a signature timestamp. The authority receives only an imprint.
 pub trait Timestamp {

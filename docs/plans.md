@@ -192,7 +192,7 @@ their entries.
 - **Ready when:** a two-column paper is read column by column with no running head or page number spoken; the highlight stays on the spoken word over 50 pages; playback continues locked and in the background with no gap over 300 ms between paragraphs.
 
 #### Certificate signature validation and long-term preservation
-- **Deferred 2026-12-18.** The CLI verifies individual signed revisions. A desktop Signatures panel and MCP reports need trust settings and a policy for explaining which later changes DocMDP and FieldMDP permit. Resume when those views are requested.
+- **Deferred 2026-12-18.** Desktop and CLI report later revisions separately from integrity. Classifying changes under DocMDP and FieldMDP needs a comparison of the signed and current objects. Resume when permission checks are requested. MCP reports need a policy for choosing trusted roots. Resume when requested for automation.
 - **Long-term preservation** (B-LT) needs revocation data and a document security store. Resume when offline revocation evidence is required. Revisit post-quantum algorithms when PDF standards and validators support them.
 - **macOS token middleware** in signed releases uses the system token integration. Loading third-party PKCS#11 libraries requires a separately signed helper to preserve library validation in the app. Resume for a device without a system driver.
 - **Mobile signing** needs system identity pickers and hardware-backed signing on each platform. Resume when those integrations are requested.

@@ -277,11 +277,15 @@ impl TstInfo {
 }
 
 /// An embedded signature timestamp covers the raw signature octets, not the PDF byte ranges.
-pub(crate) fn verify_signature_timestamp(token: &ContentInfo, signature: &[u8], root: Option<&CertificateDer<'_>>) -> Result<UnixTime> {
+pub(crate) fn verify_signature_timestamp(
+    token: &ContentInfo,
+    signature: &[u8],
+    root: Option<&CertificateDer<'_>>,
+) -> Result<(UnixTime, String)> {
     verify(token, Expected::Signature(signature), root)
 }
 
-fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&CertificateDer<'_>>) -> Result<UnixTime> {
+fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&CertificateDer<'_>>) -> Result<(UnixTime, String)> {
     let data = signed_data(token)?;
     let content = &data.encap_content_info;
     if content.econtent_type != TST_INFO || data.signer_infos.0.len() != 1 {
@@ -299,7 +303,7 @@ fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&Certificate
     }
     let mut leaf = None;
     let mut chain = vec![];
-    for choice in data.certificates.ok_or("missing timestamp certificates")?.0.iter() {
+    for choice in data.certificates.as_ref().ok_or("missing timestamp certificates")?.0.iter() {
         let CertificateChoices::Certificate(cert) = choice else { continue };
         let tbs = cert.tbs_certificate();
         let matches = match &signer.sid {
@@ -331,9 +335,9 @@ fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&Certificate
         }
         let der = CertificateDer::from(cert.to_der()?);
         binding(attrs, der.as_ref())?;
-        leaf = Some(der);
+        leaf = Some((der, tbs.subject()));
     }
-    let leaf = leaf.ok_or("timestamp signing certificate not found")?;
+    let (leaf, subject) = leaf.ok_or("timestamp signing certificate not found")?;
     let cert = webpki::EndEntityCert::try_from(&leaf)?;
     let anchor = root.map(webpki::anchor_from_trusted_cert).transpose()?;
     // An old timestamp can outlive the TSA certificate. For a live response also
@@ -376,7 +380,9 @@ fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&Certificate
         check_path(now)?;
     }
     verify_signature(&cert, signer, &attrs.to_der()?)?;
-    Ok(issued)
+    // A saved token carries a signer certificate, not the server URL used to fetch it.
+    let provider = subject.common_name().ok().flatten().map(String::from).unwrap_or_else(|| subject.to_string());
+    Ok((issued, provider))
 }
 
 pub(crate) fn verify_signature(cert: &webpki::EndEntityCert<'_>, signer: &SignerInfo, attrs: &[u8]) -> Result<()> {

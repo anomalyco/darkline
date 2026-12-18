@@ -236,14 +236,15 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         let _ = tx.send(Opened::Outline { tab: id, rows });
         wake();
         let t0 = Instant::now();
-        // Reading the fields opens the file a second time for editing (its cross-reference
-        // table and page tree), which a long document without a form shouldn't pay for.
-        let (fields, scripts) = if doc.info().has_form { crate::edit::forms::load(&path) } else { (Vec::new(), false) };
-        if !fields.is_empty() || scripts {
+        // A signature can be invisible or exist only in the catalog. Probe it even
+        // without a form, but leave the cost of verification until asked.
+        let signed = crate::edit::forms::has_signatures(&doc);
+        let (fields, scripts) = if doc.info().has_form { crate::edit::forms::load(&doc, &path) } else { (Vec::new(), false) };
+        if !fields.is_empty() || scripts || signed {
             if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {
                 eprintln!("trace: form: {} fields read in {:.1} ms", fields.len(), t0.elapsed().as_secs_f32() * 1000.0);
             }
-            let _ = tx.send(Opened::Form { tab: id, fields, scripts });
+            let _ = tx.send(Opened::Form { tab: id, source: doc.id(), fields, scripts, signed });
             wake();
         }
     }

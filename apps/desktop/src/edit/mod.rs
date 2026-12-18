@@ -77,6 +77,8 @@ pub struct TabEdit {
     pub anchor: Option<usize>,
     /// The document's form fields (none without a form), read again after each edit.
     pub fields: Vec<reader_ops::edit::forms::FormField>,
+    /// A signature is present in the saved PDF. Its integrity and trust are checked on demand.
+    pub signed: bool,
     /// Made from dropped images and not saved yet: its file is under the app's cache, saving asks
     /// where, and closing asks to save.
     pub untitled: bool,
@@ -254,10 +256,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | accessibility::poll(s)
 }
 
-/// The document dialogs, over everything else.
-/// One of the editing dialogs is open: stamps, a document operation, the redaction question, a
-/// new signature or stamp, the page size.
+/// A document dialog owns the keyboard.
 pub fn dialog_open(s: &App) -> bool {
+    #[cfg(feature = "fs")]
+    if crate::signatures::active(s) {
+        return true;
+    }
     let e = &s.edit;
     e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
 }
@@ -459,6 +463,16 @@ fn open_bytes(path: &Path) -> reader_core::Result<Arc<Bytes>> {
     crate::files::bytes(path).map(Arc::new)
 }
 
+/// Keep the fields, including signature targets, on the same snapshot as the
+/// editor and the displayed pages even if another app replaces the file.
+fn open_edit(doc: &Document, path: &Path) -> reader_core::Result<EditDoc> {
+    let password = document::password(path);
+    match doc.engine_file() {
+        Some(pdf) => edit::open_engine(pdf, password.as_deref(), Some(path)),
+        None => open_bytes(path).and_then(|b| edit::open(b, password.as_deref(), Some(path))),
+    }
+}
+
 /// The active tab's editor, opened on its first edit.
 pub(crate) fn editor(s: &mut App) -> Option<&mut Editor> {
     editor_at(s, s.active)
@@ -470,13 +484,7 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
     if tab.edit.editor.is_none() {
         let base = tab.doc.clone()?;
         let t0 = rune::time::now();
-        // The file the tab shows, as read for it: not read again.
-        let password = document::password(&tab.path);
-        let doc = match base.engine_file() {
-            Some(pdf) => edit::open_engine(pdf, password.as_deref(), Some(&tab.path)),
-            None => open_bytes(&tab.path).and_then(|b| edit::open(b, password.as_deref(), Some(&tab.path))),
-        };
-        let doc = match doc {
+        let doc = match open_edit(&base, &tab.path) {
             Ok(d) => d,
             Err(e) => {
                 s.edit.error = Some(t::cant_edit(&tab.title, e));
@@ -1261,6 +1269,7 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
     let tab = &mut s.tabs[i];
     tab.edit.revs = tab.edit.rev() + 1;
     tab.edit.editor = None;
+    tab.edit.signed = forms::has_signatures(&doc);
     // Agents' steps were ranges of the history that's gone.
     s.agents.steps.remove(&tab.id);
     if tab.path != path {
@@ -1316,7 +1325,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     bookmarks::clear_selection(s);
     s.edit.ol.renaming = None;
     s.edit.ol.applied = None;
-    let (fields, scripts) = forms::load(&path);
+    let (fields, scripts) = forms::load(&doc, &path);
     let rows = crate::app::outline_rows(&doc.outline());
     let sizes = Arc::new(doc.page_sizes());
     let tab = &mut s.tabs[i];
@@ -1325,6 +1334,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     tab.edit.selected.clear();
     tab.edit.anchor = None;
     tab.edit.fields = fields;
+    tab.edit.signed = forms::has_signatures(&doc);
     s.agents.steps.remove(&tab.id);
     if tab.path != path {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
@@ -1864,7 +1874,7 @@ mod tests {
         let mut s = crate::app::init_headless();
         s.tabs.clear();
         s.open_path(path.clone());
-        let fields = forms::load(&path).0;
+        let fields = forms::load(s.tabs[0].doc.as_ref().unwrap(), &path).0;
         s.tabs[0].edit.fields = fields;
         let id = s.tabs[0].id;
         assert!(!s.tabs[0].edit.dirty());

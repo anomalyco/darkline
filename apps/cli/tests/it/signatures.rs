@@ -33,6 +33,12 @@ fn sign_twice_and_detect_changed_page_text() {
     for later in [true, false] {
         assert!(signatures.iter().any(|sig| sig["later_revision"] == later && sig["integrity"] == "valid"), "{report}");
     }
+    let version = d.join("signed-version.pdf");
+    let extract = ["signatures", s(&second), "--signed-version", "1", "-o", s(&version)];
+    ok(&extract);
+    assert_eq!(fs::read(&version).unwrap(), original_revision);
+    assert!(!run(&extract).status.success(), "overwrote an existing file");
+    fs::remove_file(&version).unwrap();
 
     // Change text covered by both signatures without shifting any PDF offsets.
     let text = b"Hello World";
@@ -46,4 +52,6 @@ fn sign_twice_and_detect_changed_page_text() {
     let signatures = report["signatures"].as_array().unwrap();
     assert_eq!(signatures.len(), 2, "{report}");
     assert!(signatures.iter().all(|sig| sig["integrity"] == "invalid"), "{report}");
+    assert!(!run(&extract).status.success());
+    assert!(!version.exists(), "published a revision with changed signed bytes");
 }

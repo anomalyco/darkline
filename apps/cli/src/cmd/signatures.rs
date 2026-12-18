@@ -23,6 +23,13 @@ pub struct SignaturesArgs {
     /// Verify timestamps against this PEM root instead of the bundled roots.
     #[arg(long, value_name = "FILE")]
     timestamp_root: Option<String>,
+    /// Extract the exact revision covered by signature NUMBER, starting at 1 in report order.
+    /// Requires intact signed bytes. Signer trust is checked separately only with --trust-root.
+    #[arg(long, value_name = "NUMBER", requires = "output")]
+    signed_version: Option<usize>,
+    /// New PDF for --signed-version. Never overwrites an existing file.
+    #[arg(short, long, value_name = "PATH", requires = "signed_version")]
+    output: Option<String>,
 }
 
 /// `reader.signatures/1`
@@ -31,6 +38,16 @@ pub struct SignaturesDoc {
     schema: String,
     file: String,
     signatures: Vec<SignatureReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extracted: Option<Extracted>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Extracted {
+    /// Signature number, counting from 1 in report order.
+    signature: usize,
+    path: String,
+    bytes: u64,
 }
 
 pub fn run(a: &SignaturesArgs, g: &Global) -> Result<(), Fail> {
@@ -44,28 +61,63 @@ pub fn run(a: &SignaturesArgs, g: &Global) -> Result<(), Fail> {
     let doc = super::edit::open(&input, password)?;
     let signatures = certificate::verify(&doc, &trust).map_err(|e| Fail::from(e).file(&a.file))?;
     let valid = signatures.iter().all(SignatureReport::valid);
+    let extracted = if let (Some(number), Some(path)) = (a.signed_version, &a.output) {
+        let signature = number.checked_sub(1).and_then(|i| signatures.get(i)).ok_or_else(|| {
+            Fail::usage(format!("signature {number} does not exist")).hint("use a signature number from the report, starting at 1")
+        })?;
+        if signature.verification.integrity == "valid" {
+            let bytes = signature.signed_version(&doc).map_err(|e| Fail::from(e).file(&a.file))?;
+            crate::write::write_new_file(path, &bytes)?;
+            Some(Extracted { signature: number, path: path.clone(), bytes: bytes.len() as u64 })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     if g.json {
-        print_json(&SignaturesDoc { schema: schema("signatures"), file: a.file.clone(), signatures })?;
+        print_json(&SignaturesDoc { schema: schema("signatures"), file: a.file.clone(), signatures, extracted })?;
     } else if signatures.is_empty() {
         line("No signatures.")?;
     } else {
-        for signature in &signatures {
-            show(signature)?;
+        for (i, signature) in signatures.iter().enumerate() {
+            show(i + 1, signature)?;
+        }
+        if let Some(out) = extracted {
+            line(format!("Wrote signature {}’s revision to {} ({} bytes).", out.signature, out.path.escape_debug(), out.bytes))?;
+        } else if a.signed_version.is_some() {
+            line("No revision written. The selected signature’s integrity could not be verified.")?;
         }
     }
     if valid { Ok(()) } else { Err(Fail { reported: true, ..Fail::new("verification_failed", 1, "") }) }
 }
 
-fn show(s: &SignatureReport) -> Result<(), Fail> {
+fn show(number: usize, s: &SignatureReport) -> Result<(), Fail> {
     let v = &s.verification;
     // A field name or reason supplied by the PDF must not print a second status line.
     let detail = |label: &str, value: &str| line(format!("  {label:<21} {}", value.escape_debug()));
-    line(format!("Signature field {}", s.field.escape_debug()))?;
+    line(format!("Signature {number} · field {}", s.field.escape_debug()))?;
     detail("Integrity", &v.integrity)?;
     if let Some(bytes) = s.signed_bytes {
         detail("Signed bytes", &bytes.to_string())?;
     }
-    detail("Later revision", if s.later_revision { "yes" } else { "no" })?;
+    detail(
+        "Later revision",
+        match s.later_revision {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        },
+    )?;
+    if let Some(cert) = &v.certificate {
+        detail("Issuer", &cert.issuer)?;
+        detail("Serial number", &cert.serial)?;
+        detail("Valid from", &cert.not_before)?;
+        detail("Expires", &cert.not_after)?;
+    }
+    if let Some(allowed) = v.certificate_usage {
+        detail("Document signing", if allowed { "permitted" } else { "not permitted" })?;
+    }
     if let Some(valid) = v.certificate_valid {
         let label = match v.certificate_time_source.as_deref() {
             Some("timestamp") => "Valid at timestamp",
@@ -79,12 +131,14 @@ fn show(s: &SignatureReport) -> Result<(), Fail> {
         detail("Chain checked at", if v.timestamp == "valid" { "timestamp" } else { "current time" })?;
         detail("Revocation", "not checked")?;
     }
-    detail("Timestamp", &v.timestamp)?;
+    detail("Timestamp", if v.timestamp == "not_checked" { "not checked" } else { &v.timestamp })?;
     for (label, value) in [
         ("Timestamp time", &v.timestamp_time),
+        ("Timestamp provider", &v.timestamp_provider),
         ("Signer", &v.signer),
         ("SHA-256 fingerprint", &v.fingerprint),
-        ("Signing time", &v.signing_time),
+        ("Claimed signing time", &v.signing_time),
+        ("Time source", &v.signing_time_source),
         ("Reason", &s.reason),
         ("Location", &s.location),
         ("Contact", &s.contact),

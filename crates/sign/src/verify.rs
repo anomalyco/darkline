@@ -16,7 +16,7 @@ use x509_cert::{
 const SIGNING_TIME: Oid = Oid::new_unwrap("1.2.840.113549.1.9.5");
 const SIGNATURE_TIMESTAMP: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.14");
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Trust {
     signer: Option<CertificateDer<'static>>,
     timestamp: Option<CertificateDer<'static>>,
@@ -37,34 +37,60 @@ impl Trust {
     }
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct CertificateInfo {
+    pub subject: String,
+    pub common_name: Option<String>,
+    pub issuer: String,
+    pub serial: String,
+    pub not_before: String,
+    pub not_after: String,
+}
+
+#[derive(Clone, Serialize, JsonSchema)]
 pub struct Verification {
     pub integrity: String,
+    /// Whether the signed content digest differed. Unknown if this check could not run.
+    pub content_changed: Option<bool>,
     pub signer: Option<String>,
     pub fingerprint: Option<String>,
     pub signing_time: Option<String>,
+    /// The signer claims a time in the PDF or CMS. A verified timestamp is independent.
+    pub signing_time_source: Option<String>,
+    pub certificate: Option<CertificateInfo>,
     pub certificate_valid: Option<bool>,
+    pub certificate_usage: Option<bool>,
     pub certificate_time_source: Option<String>,
     pub trust: String,
     pub chain: Vec<String>,
     pub timestamp: String,
     pub timestamp_time: Option<String>,
+    pub timestamp_provider: Option<String>,
     pub error: Option<String>,
 }
 
 impl Verification {
+    pub fn signer_name(&self) -> Option<&str> {
+        self.certificate.as_ref().and_then(|cert| cert.common_name.as_deref()).or(self.signer.as_deref())
+    }
+
     fn new(status: &str, error: Option<String>) -> Self {
         Self {
             integrity: status.into(),
+            content_changed: None,
             signer: None,
             fingerprint: None,
             signing_time: None,
+            signing_time_source: None,
+            certificate: None,
             certificate_valid: None,
+            certificate_usage: None,
             certificate_time_source: None,
             trust: "not_checked".into(),
             chain: vec![],
-            timestamp: "absent".into(),
+            timestamp: "not_checked".into(),
             timestamp_time: None,
+            timestamp_provider: None,
             error,
         }
     }
@@ -74,10 +100,14 @@ impl Verification {
     pub fn unsupported(error: impl Into<String>) -> Self {
         Self::new("unsupported", Some(error.into()))
     }
+    pub fn content_changed(&self) -> bool {
+        self.content_changed == Some(true)
+    }
     pub fn valid(&self) -> bool {
         self.integrity == "valid"
             && self.certificate_valid == Some(true)
-            && self.trust != "untrusted"
+            && self.certificate_usage == Some(true)
+            && matches!(self.trust.as_str(), "trusted" | "not_checked")
             && matches!(self.timestamp.as_str(), "absent" | "valid")
             && self.error.is_none()
     }
@@ -85,7 +115,10 @@ impl Verification {
 
 pub fn verify(cms: &[u8], parts: &[&[u8]], claimed_time: Option<String>, cades: bool, trust: &Trust) -> Verification {
     let mut report = Verification::new("invalid", None);
-    report.signing_time = claimed_time;
+    if let Some(time) = claimed_time {
+        report.signing_time = Some(time);
+        report.signing_time_source = Some("pdf".into());
+    }
     if let Err(e) = check(&mut report, cms, parts, cades, trust) {
         let message = e.to_string();
         if message.starts_with("unsupported ") {
@@ -136,17 +169,30 @@ fn check(report: &mut Verification, cms: &[u8], parts: &[&[u8]], cades: bool, tr
     let tbs = cert.tbs_certificate();
     report.signer = Some(tbs.subject().to_string());
     report.fingerprint = Some(hex::encode(Sha256::digest(der.as_ref())));
+    report.certificate = Some(CertificateInfo {
+        subject: tbs.subject().to_string(),
+        common_name: tbs.subject().common_name().ok().flatten().map(String::from).filter(|s| !s.trim().is_empty()),
+        issuer: tbs.issuer().to_string(),
+        serial: hex::encode_upper(tbs.serial_number().as_bytes()),
+        not_before: tbs.validity().not_before.to_date_time().to_string(),
+        not_after: tbs.validity().not_after.to_date_time().to_string(),
+    });
+    let allowed = check_usage(cert, None);
+    report.certificate_usage = Some(allowed.is_ok());
     if cades || attrs.iter().any(|a| matches!(a.oid, SIGNING_CERT | SIGNING_CERT_V2)) {
         binding(attrs, der.as_ref())?;
     }
     let end = webpki::EndEntityCert::try_from(&der)?;
     verify_signature(&end, signer, &attrs.to_der()?)?;
-    if require(attrs, MESSAGE_DIGEST)?.decode_as::<OctetString>()?.as_bytes() != hash_parts(signer.digest_alg.oid, parts)? {
+    let digest = require(attrs, MESSAGE_DIGEST)?.decode_as::<OctetString>()?;
+    report.content_changed = Some(digest.as_bytes() != hash_parts(signer.digest_alg.oid, parts)?);
+    if report.content_changed() {
         return Err("signed PDF bytes have changed".into());
     }
     if attrs.iter().any(|a| a.oid == SIGNING_TIME) {
         let when = Time::from_der(&require(attrs, SIGNING_TIME)?.to_der()?)?;
         report.signing_time = Some(when.to_date_time().to_string());
+        report.signing_time_source = Some("cms".into());
     }
     report.integrity = "valid".into();
 
@@ -155,14 +201,15 @@ fn check(report: &mut Verification, cms: &[u8], parts: &[&[u8]], cades: bool, tr
     if let Some(unsigned) = &signer.unsigned_attrs
         && unsigned.iter().any(|a| a.oid == SIGNATURE_TIMESTAMP)
     {
-        let stamp = (|| -> Result<UnixTime> {
+        let stamp = (|| -> Result<_> {
             let token = require(unsigned, SIGNATURE_TIMESTAMP)?.decode_as::<ContentInfo>()?;
             verify_signature_timestamp(&token, signer.signature.as_bytes(), trust.timestamp.as_ref())
         })();
         match stamp {
-            Ok(when) => {
+            Ok((when, provider)) => {
                 report.timestamp = "valid".into();
                 report.timestamp_time = Some(DateTime::from_unix_duration(Duration::from_secs(when.as_secs()))?.to_string());
+                report.timestamp_provider = Some(provider);
                 at = Some(when);
             }
             Err(e) => {
@@ -178,6 +225,8 @@ fn check(report: &mut Verification, cms: &[u8], parts: &[&[u8]], cades: bool, tr
                 report.error = Some(msg);
             }
         }
+    } else {
+        report.timestamp = "absent".into();
     }
     let claimed = (|| {
         let time = time::OffsetDateTime::parse(report.signing_time.as_deref()?, &time::format_description::well_known::Rfc3339).ok()?;
@@ -195,7 +244,7 @@ fn check(report: &mut Verification, cms: &[u8], parts: &[&[u8]], cades: bool, tr
     report.certificate_time_source = Some(source.into());
     report.certificate_valid =
         Some((valid.not_before.to_unix_duration().as_secs()..=valid.not_after.to_unix_duration().as_secs()).contains(&when.as_secs()));
-    let mut allowed = check_usage(cert, None)?;
+    let mut allowed = allowed?;
     if let Some(root) = &trust.signer {
         let anchor = webpki::anchor_from_trusted_cert(root)?;
         let trusted = allowed.any(|usage| {
