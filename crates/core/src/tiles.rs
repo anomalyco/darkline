@@ -121,6 +121,8 @@ struct Entry {
 }
 
 struct State {
+    #[cfg(not(feature = "threads"))]
+    last_preview: Option<(u64, PageTheme)>,
     queue: VecDeque<TileJob>,
     in_flight: HashMap<TileKey, CancelToken>,
     cache: HashMap<TileKey, Entry>,
@@ -189,6 +191,8 @@ impl PageRenderer {
         };
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                #[cfg(not(feature = "threads"))]
+                last_preview: None,
                 queue: VecDeque::new(),
                 in_flight: HashMap::new(),
                 cache: HashMap::new(),
@@ -297,6 +301,13 @@ impl PageRenderer {
     /// for these jobs are kept out of eviction.
     pub fn want(&self, jobs: Vec<TileJob>) {
         let mut s = self.shared.state.lock().unwrap();
+        // With no workers a queued preview lands several browser frames after the paper
+        // changes. On a switch, draw just the leading visible preview in the same turn.
+        #[cfg(not(feature = "threads"))]
+        let switching = jobs.first().filter(|j| j.key.kind == TileKind::Preview).and_then(|j| {
+            let (doc, theme) = s.last_preview.replace((j.key.doc, j.key.theme))?;
+            (doc == j.key.doc && theme != j.key.theme).then_some(j.key)
+        });
         let wanted: HashSet<TileKey> = jobs.iter().map(|j| j.key).collect();
         for (k, c) in &s.in_flight {
             if !wanted.contains(k) {
@@ -325,7 +336,17 @@ impl PageRenderer {
         }
         queue.extend(redo);
         s.queue = queue;
+        #[cfg(not(feature = "threads"))]
+        let preview = s.queue.front().filter(|j| switching == Some(j.key)).map(|j| (j.doc.clone(), j.key));
         drop(s);
+        #[cfg(not(feature = "threads"))]
+        if let Some((doc, key)) = preview
+            && let Ok(size) = doc.page_size(key.page as usize)
+            && size.w.max(size.h) * key.scale() <= 1024.0
+            && let Some((job, cancel)) = next_job(&self.shared, Some(key))
+        {
+            draw(&self.shared, job, cancel);
+        }
         self.shared.work.notify_all();
         #[cfg(not(feature = "threads"))]
         kick(&self.shared);
@@ -418,7 +439,7 @@ impl PageRenderer {
         let t0 = crate::par::Instant::now();
         // No workers: the queue is drawn here.
         #[cfg(not(feature = "threads"))]
-        while let Some((job, cancel)) = next_job(&self.shared) {
+        while let Some((job, cancel)) = next_job(&self.shared, None) {
             draw(&self.shared, job, cancel);
         }
         while self.busy() {
@@ -545,9 +566,9 @@ fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
 
 /// The next job, marked in flight.
 #[cfg(not(feature = "threads"))]
-fn next_job(shared: &Shared) -> Option<(TileJob, CancelToken)> {
+fn next_job(shared: &Shared, only: Option<TileKey>) -> Option<(TileJob, CancelToken)> {
     let mut s = shared.state.lock().unwrap();
-    let job = s.queue.pop_front()?;
+    let job = s.queue.pop_front_if(|j| only.is_none_or(|k| k == j.key))?;
     let cancel = CancelToken::new();
     s.in_flight.insert(job.key, cancel.clone());
     Some((job, cancel))
@@ -559,7 +580,7 @@ fn kick(shared: &Arc<Shared>) {
     use std::sync::atomic::Ordering;
     let spawn = shared.spawn.lock().unwrap().clone();
     let Some(spawn) = spawn else {
-        while let Some((job, cancel)) = next_job(shared) {
+        while let Some((job, cancel)) = next_job(shared, None) {
             draw(shared, job, cancel);
         }
         return;
@@ -579,7 +600,7 @@ fn step(shared: Arc<Shared>) {
     if shared.state.lock().unwrap().shutdown {
         return;
     }
-    match next_job(&shared) {
+    match next_job(&shared, None) {
         Some((job, cancel)) => {
             draw(&shared, job, cancel);
             kick(&shared);
