@@ -1,8 +1,8 @@
 //! Editing text: the Edit text tool (Edit ▸ Mark up, the selection's menu). The page's paragraphs
-//! are outlined, and its other lines; a click on a paragraph opens it for typing where it stands,
-//! set anew a line at a time as it's typed, and a click on a line (⌥-click on a paragraph's) opens
-//! the line. What can only change a line at a time says why. Under what's open, what its font can
-//! do: the font kept, or which characters it lacks and the font that will set them instead (the
+//! are outlined, and its other lines. A click picks one up (dragged or the arrow keys move it, its
+//! own text kept as drawn); a double-click or Return opens it for typing where it stands, set anew a
+//! line at a time as it's typed. ⌥ takes one line of a paragraph. What can only change a line at a
+//! time says why. Under what's open, what its font can do: the font kept, or which characters it lacks and the font that will set them instead (the
 //! engine's font chain), before anything is changed. Return (or a click elsewhere) changes it as
 //! one edit; Esc leaves it as it was.
 //!
@@ -108,8 +108,31 @@ type Lines = RefCell<HashMap<(u64, usize), Rc<Vec<Run>>>>;
 /// Each page's blocks, for the document shown, worked out on a worker.
 type Paras = Arc<Mutex<HashMap<(u64, usize), Arc<Vec<Para>>>>>;
 
+/// The two layers are rendered once, on crossing the drag threshold.
+struct DragPreview {
+    paper: rune::Pixels,
+    ink: rune::Pixels,
+    origin: [f32; 2],
+    size: [f32; 2],
+}
+
+struct Grab {
+    doc: u64,
+    preview: Option<DragPreview>,
+    tab: u64,
+    page: usize,
+    from: [f64; 2],
+    start: [f64; 4],
+    rect: [f64; 4],
+    target: engine::MoveTarget,
+    alt: bool,
+    moving: bool,
+}
+
 #[derive(Default)]
 pub struct State {
+    grab: Option<Grab>,
+    picked: Option<Grab>,
     runs: Lines,
     paras: Paras,
     asked: RefCell<HashSet<(u64, usize)>>,
@@ -389,14 +412,168 @@ pub fn on_text(s: &App, page: usize, pt: [f64; 2]) -> bool {
     paras(s, page).is_some_and(|ps| ps.iter().any(|p| on(&p.rect))) || runs(s, page).iter().any(|r| on(&r.rect))
 }
 
-/// What a plain click at `pt` on `page` opens (`press`): the paragraph's rectangle, or the
-/// line's, and whether it can change.
-fn target(s: &App, page: usize, pt: [f64; 2]) -> Option<([f64; 4], bool)> {
+/// Use the same hit for the hover outline and the drag, even if paragraph detection
+/// finishes while the pointer is down.
+fn target(s: &App, page: usize, pt: [f64; 2], alt: bool) -> Option<([f64; 4], engine::MoveTarget)> {
     let on = |r: &[f64; 4]| pt[0] >= r[0] - 1.0 && pt[0] <= r[2] + 1.0 && pt[1] >= r[1] - 1.0 && pt[1] <= r[3] + 1.0;
-    if let Some(p) = paras(s, page).and_then(|ps| ps.iter().filter(|p| on(&p.rect)).min_by_key(|p| p.why.is_some()).cloned()).filter(|p| p.why.is_none()) {
-        return Some((p.rect, true));
+    if !alt && let Some(ps) = paras(s, page)
+        && let Some(p) = ps.iter().find(|p| p.why.is_none() && on(&p.rect))
+    {
+        return Some((p.rect, engine::MoveTarget::Block(p.lines.clone())));
     }
-    runs(s, page).iter().rev().find(|r| on(&r.rect)).map(|r| (r.rect, r.blocked.is_none()))
+    runs(s, page).iter().rev().find(|r| on(&r.rect)).filter(|r| r.blocked.is_none()).map(|r| (r.rect, engine::MoveTarget::Run(r.index)))
+}
+
+/// Compare the actual page with a private copy where the selection is outside the crop.
+/// The difference carries only the ink, including embedded fonts and mixed colours. The
+/// clean patch restores the paper, rules and pictures behind the original during the drag.
+fn drag_preview(s: &App, g: &Grab) -> Option<DragPreview> {
+    use reader_core::{CancelToken, PixelRect, RenderRequest};
+    let tab = s.tab()?;
+    let ed = tab.edit.editor.as_ref()?;
+    let page = tab.view.layout.sizes.get(g.page)?;
+    let [l, t, r, b] = g.start.map(|v| v as f32);
+    // Bound temporary textures even for poster-sized pages at extreme zoom.
+    let z = tab.view.layout.zoom;
+    let scale = (z * s.scale).min(2048.0 / (r - l).max(b - t).max(1.0));
+    let x = ((l * scale).floor() - 3.0).max(0.0);
+    let y = ((t * scale).floor() - 3.0).max(0.0);
+    let region = PixelRect::new(x as u32, y as u32, ((r * scale).ceil() + 3.0 - x) as u32, ((b * scale).ceil() + 3.0 - y) as u32);
+    let mut req = RenderRequest::page(g.page, scale).region(region);
+    req.no_zoom = false;
+    let mut copy = ed.doc.clone();
+    copy.apply_unrecorded(Op::MoveText { page: g.page, target: g.target.clone(), delta: [f64::from(page.w + 10.0 - l), 0.0] }).ok()?;
+    let clean = ed.base.with_overlay(copy.overlay().ok()?).ok()?;
+    let cancel = CancelToken::new();
+    let bg = clean.render(&req, &cancel).ok()?;
+    let mut fg = tab.doc.as_ref()?.render(&req, &cancel).ok()?;
+    if bg.truncated || fg.truncated || bg.data.len() != fg.data.len() || bg.data == fg.data {
+        return None;
+    }
+    for (pixel, paper) in fg.data.as_chunks_mut::<4>().0.iter_mut().zip(bg.data.as_chunks::<4>().0) {
+        if pixel == paper {
+            pixel.fill(0);
+        }
+    }
+    if s.trace {
+        eprintln!("trace: text: drag preview {}x{} px", fg.width, fg.height);
+    }
+    let paper = rune::Pixels::new();
+    let ink = rune::Pixels::new();
+    paper.set(bg.width, bg.height, bg.data);
+    ink.set(fg.width, fg.height, fg.data);
+    let k = z / scale;
+    Some(DragPreview { paper, ink, origin: [x * k, y * k], size: [fg.width as f32 * k, fg.height as f32 * k] })
+}
+
+fn selection(s: &App) -> Option<&Grab> {
+    let g = s.edit.te.picked.as_ref()?;
+    let tab = s.tab()?;
+    (active(s) && s.edit.te.open.is_none() && g.tab == tab.id && g.doc == tab.doc.as_ref()?.id()).then_some(g)
+}
+
+pub(super) fn picked(s: &App) -> bool {
+    selection(s).is_some()
+}
+
+pub(super) fn deselect(s: &mut App) {
+    s.edit.te.picked = None;
+}
+
+pub(super) fn cursor(s: &App) -> Option<rune::Cursor> {
+    if s.edit.te.grab.is_some() {
+        Some(rune::Cursor::Grabbing)
+    } else if s.edit.te.open.is_none() && s.edit.te.hover.is_some_and(|h| s.tab().is_some_and(|t| t.id == h.0)) {
+        Some(rune::Cursor::Grab)
+    } else {
+        None
+    }
+}
+
+pub(super) fn edit_selected(s: &mut App) {
+    if let Some(g) = s.edit.te.picked.take() {
+        press(s, g.page, g.from, g.alt);
+    }
+}
+
+fn place(s: &mut App, mut g: Grab) {
+    let delta = [g.rect[0] - g.start[0], g.rect[1] - g.start[1]];
+    if delta != [0.0; 2] {
+        if !changed(s, Op::MoveText { page: g.page, target: g.target.clone(), delta }, g.tab, g.page, None) {
+            return;
+        }
+        let Some(doc) = s.tab().and_then(|t| t.doc.as_ref()) else { return };
+        g.doc = doc.id();
+        g.from[0] += delta[0];
+        g.from[1] += delta[1];
+        if let engine::MoveTarget::Block(lines) = &mut g.target {
+            for line in lines {
+                for (i, v) in line.iter_mut().enumerate() {
+                    *v += delta[i % 2];
+                }
+            }
+        }
+    }
+    s.edit.te.hover = None;
+    s.edit.te.picked = Some(g);
+}
+
+pub(super) fn nudge(s: &mut App, by: [f64; 2]) {
+    let Some(mut g) = s.edit.te.picked.take() else { return };
+    let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(g.page)) else { return };
+    g.preview = None;
+    g.start = g.rect;
+    g.rect = super::sign::dragged(g.start, None, [0.0; 2], by, [0.0, 0.0, size.w as f64, size.h as f64]);
+    place(s, g);
+}
+
+/// Click to pick up a line or paragraph for the arrow keys. A double-click goes inside.
+pub(super) fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &Drag, alt: bool, shift: bool) {
+    use super::sign::{beyond, dragged, moved};
+    if d.phase == Phase::Down {
+        s.edit.te.grab = None;
+        if !commit(s) {
+            return;
+        }
+        let Some((start, target)) = target(s, page, pt, alt) else {
+            press(s, page, pt, alt);
+            return;
+        };
+        let Some(tab) = s.tab() else { return };
+        let Some(doc) = tab.doc.as_ref() else { return };
+        s.edit.te.grab = Some(Grab { doc: doc.id(), preview: None, tab: tab.id, page, from: pt, start, rect: start, target, alt, moving: false });
+        s.edit.te.note = None;
+        return;
+    }
+    let Some(mut g) = s.edit.te.grab.take() else { return };
+    let Some(tab) = s.tab().filter(|t| t.id == g.tab && t.doc.as_ref().is_some_and(|doc| doc.id() == g.doc)) else { return };
+    if d.cancelled || d.escaped {
+        return;
+    }
+    let z = tab.view.layout.zoom;
+    let Some(size) = tab.view.layout.sizes.get(g.page) else { return };
+    let mut by = [f64::from(d.dx / z), f64::from(d.dy / z)];
+    if shift {
+        let minor = usize::from(by[0].abs() >= by[1].abs());
+        by[minor] = 0.0;
+    }
+    let to = [g.from[0] + by[0], g.from[1] + by[1]];
+    if !g.moving && beyond(g.from, to, z) {
+        g.moving = true;
+        g.preview = drag_preview(s, &g);
+    }
+    g.rect = dragged(g.start, None, g.from, to, [0.0, 0.0, size.w as f64, size.h as f64]);
+    if d.phase == Phase::Move {
+        s.edit.te.grab = Some(g);
+    } else if !g.moving && d.clicks >= 2 {
+        press(s, g.page, g.from, g.alt);
+    } else {
+        if !g.moving || !moved(g.rect, g.start, z) {
+            g.rect = g.start;
+            g.preview = None;
+        }
+        place(s, g);
+    }
 }
 
 /// The pointer at view point (x, y) of the pages while the tool is on: the paragraph or line a
@@ -410,13 +587,14 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         let l = &tab.view.layout;
         let page = l.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
         let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
-        let (rect, can) = target(s, page, pt)?;
-        can.then_some((tab.id, page, rect))
+        let (rect, _) = target(s, page, pt, false)?;
+        Some((tab.id, page, rect))
     })();
     std::mem::replace(&mut s.edit.te.hover, h) != h
 }
 
 pub fn press(s: &mut App, page: usize, pt: [f64; 2], alt: bool) {
+    deselect(s);
     if s.trace {
         eprintln!("trace: text: press on page {} at {:.1}, {:.1}", page + 1, pt[0], pt[1]);
     }
@@ -626,6 +804,7 @@ pub(super) fn has_uncommitted(s: &App) -> bool {
 /// (a paragraph that doesn't fit below it asks what to do, and stays open). A line that can't be
 /// set stays open, saying why.
 pub fn commit(s: &mut App) -> bool {
+    s.edit.te.grab = None;
     let Some(o) = &s.edit.te.open else { return true };
     if s.tab().is_none_or(|t| t.id != o.tab) {
         s.edit.te.open = None;
@@ -851,6 +1030,28 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         }
         e = e.child(box_at(r.rect, if r.blocked.is_some() { muted } else { outline }));
     }
+    let dragging = s.edit.te.grab.as_ref().filter(|g| g.moving && tab.is_some_and(|t| t.id == g.tab));
+    if let Some(g) = dragging.or_else(|| selection(s)).filter(|g| g.page == i) {
+        if let Some(preview) = &g.preview
+            && (dragging.is_some() || !crate::tiles::page_current(s, i))
+        {
+            let [x, y] = preview.origin;
+            let [w, h] = preview.size;
+            let dx = (g.rect[0] - g.start[0]) as f32 * z;
+            let dy = (g.rect[1] - g.start[1]) as f32 * z;
+            e = e.child(el().key("move-paper").absolute(x, y).size(w, h).pixels(&preview.paper))
+                .child(el().key("move-ink").absolute(x + dx, y + dy).size(w, h).pixels(&preview.ink));
+        }
+        let [x, y, right, bottom] = g.rect.map(|v| v as f32 * z);
+        let w = right - x;
+        let h = bottom - y;
+        let mut frame = el().key("text-move-frame").absolute(x - 2.0, y - 2.0).size(w + 4.0, h + 4.0)
+            .radius(3.0).border(2.0, k.c.border_focus).fill(Color { a: 0.06, ..k.c.border_focus });
+        for (left, top) in [(0.0, 0.0), (w + 4.0, 0.0), (0.0, h + 4.0), (w + 4.0, h + 4.0)] {
+            frame = frame.child(el().absolute(left - 3.0, top - 3.0).size(6.0, 6.0).radius(3.0).fill(k.c.border_focus));
+        }
+        e = e.child(frame);
+    }
     // What the paragraph just changed offers.
     if let Some(o) = s.edit.te.offer.as_ref().filter(|o| o.page == i && tab.is_some_and(|t| t.id == o.tab && t.doc.as_ref().is_some_and(|d| d.id() == o.doc)))
         && open.is_none()
@@ -951,7 +1152,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     e = e.child(input);
     // Under it: what its font can do with what's typed, or what to do with a paragraph that
     // doesn't fit, and splitting and joining blocks told wrong.
-    let mut chip = bar(k, tone).key("text-edit-note").absolute(bx0, by0 + bh + 6.0);
+    let mut chip = bar(k, tone).key("text-edit-note").absolute(bx0, by0 + bh + 6.0)
+        .child(text(t::text_typing()).font(k.ty.small).color(k.c.text_base));
     let said = !msg.is_empty();
     if said {
         chip = chip.child(match tone {
@@ -960,7 +1162,6 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             Tone::Quiet => text(msg).font(k.ty.small).color(k.c.text_muted),
         });
     }
-    let mut offers = false;
     let small = |label: String, key: &'static str, f: fn(&mut App)| Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(f).build(k).key(key).preserve_focus_on_press(true);
     match (&s.edit.te.ask, o.para()) {
         (Some(fits), Some(_)) => {
@@ -968,22 +1169,19 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 chip = chip.child(Button::new(t::text_fit(format!("{pt:.1}"))).control_size(ControlSize::Small).on_press(fit).build(k).key("text-fit").preserve_focus_on_press(true));
             }
             chip = chip.child(small(t::text_overlap().into(), "text-overlap", overlap)).child(small(t::undo().into(), "text-undo", cancel));
-            offers = true;
         }
         (None, Some(para)) if t.text == o.from => {
             let line = p.baselines.get(index(t.focus)).and_then(|b| para.lines.iter().position(|l| *b >= l[1] && *b <= l[3] + 0.5));
             if line.is_some_and(|k| k > 0) {
                 chip = chip.child(small(t::text_split().into(), "text-split", split));
-                offers = true;
             }
             if below(s, o.page, para).is_some() {
                 chip = chip.child(small(t::text_join().into(), "text-join", join));
-                offers = true;
             }
         }
         _ => {}
     }
-    if said || offers { e.child(chip) } else { e }
+    e.child(chip)
 }
 
 /// Where the field's characters are drawn (`p`: it as typed, `text`; its type's `size`, at zoom `z`,
@@ -1114,6 +1312,12 @@ fn past_edge(runs: &[Run], run: &Run, p: &Preview) -> bool {
 pub fn hint(s: &App) -> Option<String> {
     if !active(s) || s.edit.te.open.is_some() {
         return None;
+    }
+    if s.edit.te.grab.as_ref().is_some_and(|g| g.moving) {
+        return Some(t::text_moving().into());
+    }
+    if picked(s) {
+        return Some(t::text_move_selected().into());
     }
     let click = if cfg!(target_os = "macos") { t::text_click_block_mac().into() } else { t::text_click_block(crate::i18n::keycap("Alt")) };
     Some(s.edit.te.note.clone().unwrap_or(click))

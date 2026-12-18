@@ -132,6 +132,8 @@ pub enum Op {
     InsertScans { at: usize, pages: Vec<super::scan::ScanPage> },
     /// Invisible text over page `page` (recognised words), so it can be searched and selected.
     AddTextLayer { page: usize, words: Vec<super::scan::LayerWord> },
+    /// Translate original page text by points, positive right and down.
+    MoveText { page: usize, target: super::text::MoveTarget, delta: [f64; 2] },
     /// Change the text of run `index` of page `page` (see [`super::text`]). With `font`, the run
     /// is set in that face at the size and place it had (it can't be edited as its own font).
     EditText {
@@ -290,7 +292,7 @@ impl Op {
         {
             d.st.removes_data.push(why.to_string());
         }
-        if matches!(self, Op::EditText { .. } | Op::EditBlock { .. }) {
+        if matches!(self, Op::MoveText { .. } | Op::EditText { .. } | Op::EditBlock { .. }) {
             d.st.text_changed = true;
         }
         if matches!(self, Op::ReplacePageImage { .. } | Op::RemovePageImage { .. } | Op::RemoveImage { .. }) {
@@ -389,6 +391,7 @@ impl Op {
             Op::InsertImages { at, images } => super::images::insert(d, *at, images).map(|_| OpResult::None),
             Op::InsertScans { at, pages } => super::scan::insert(d, *at, pages).map(|_| OpResult::None),
             Op::AddTextLayer { page, words } => super::scan::add_text_layer(d, *page, words).map(|_| OpResult::None),
+            Op::MoveText { page, target, delta } => super::text::move_text(d, *page, target, *delta).map(|_| OpResult::None),
             Op::EditText { page, index, text, font } => match font {
                 Some(face) => super::text::edit_in(d, *page, *index, text, face).map(OpResult::Text),
                 None => super::text::edit(d, *page, *index, text).map(OpResult::Text),

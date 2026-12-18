@@ -91,6 +91,7 @@ pub const META: &[CmdMeta] = &[
     m("add-image", "transform", true, false, &["write"]),
     m("edit-image", "transform", true, false, &["write"]),
     m("edit-text", "transform", true, false, &["write"]),
+    m("move-text", "transform", true, false, &["write"]),
     m("replace", "transform", true, false, &["write"]),
     m("accessibility-repair", "transform", true, false, &["write"]),
     m("print", "render", true, false, &["write"]),

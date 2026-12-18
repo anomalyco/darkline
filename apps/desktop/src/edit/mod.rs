@@ -1025,7 +1025,7 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     crate::scan::text_layers(s, i);
     let tab = &mut s.tabs[i];
     let ed = tab.edit.editor.as_ref().expect("editor");
-    let (id, texts) = (tab.id, ed.doc.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. })));
+    let (id, texts) = (tab.id, ed.doc.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::MoveText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. })));
     let redacted = ed.doc.history().iter().any(|o| matches!(o, Op::Redact { .. }));
     let whole = ed.rebased || tab.damaged.is_some();
     let saved_file = ed.saved_file;

@@ -219,6 +219,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
     s.edit.te.note = None;
     super::sign::reset(s);
     super::stamping::reset(s);
+    super::text_edit::deselect(s);
     s.edit.mk.tool = t;
     s.edit.mk.picked = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
@@ -604,7 +605,7 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
 
 /// The viewer's drag: drawing, placing notes and text boxes, picking and moving annotations.
 /// False leaves it to the text selection (the text marks, and a press off anything movable).
-pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
+pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
     let Some(tab) = s.tab() else { return false };
     if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.pinch != 1.0 || tab.view.layout.arrange.grid() {
         return false;
@@ -633,6 +634,9 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
         _ => under,
     };
     let Some(pt) = page_point(s, page, d) else { return false };
+    if d.phase == Phase::Down {
+        super::text_edit::deselect(s);
+    }
     if super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d) {
         return true;
     }
@@ -640,9 +644,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
     match tool {
         Tool::Highlight | Tool::Underline | Tool::StrikeOut => false,
         Tool::Text => {
-            if d.phase == Phase::Down {
-                super::text_edit::press(s, page, pt, alt);
-            }
+            super::text_edit::on_drag(s, page, pt, d, alt, shift);
             true
         }
         Tool::Select => match d.phase {
@@ -831,6 +833,9 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     }
     let mk = &s.edit.mk;
     let t = mk.tool;
+    if t == Tool::Text {
+        return super::text_edit::cursor(s);
+    }
     if t == Tool::Select && !super::text_box::typing(s) {
         // What's picked, or could be, moves where it's dragged; a text box's edges set its width.
         if mk.sizing.is_some() {
@@ -888,12 +893,14 @@ fn text_box_edge(s: &App, page: usize, pt: [f64; 2]) -> Option<(usize, (Ref, [f6
 
 /// A text box is picked (Return types in it).
 pub fn picked_text_box(s: &App) -> bool {
-    !super::text_box::typing(s) && picked_annot(s).is_some_and(|(_, a)| matches!(a.markup.map(|m| m.shape), Some(Shape::FreeText { .. })))
+    super::text_edit::picked(s) || !super::text_box::typing(s) && picked_annot(s).is_some_and(|(_, a)| matches!(a.markup.map(|m| m.shape), Some(Shape::FreeText { .. })))
 }
 
 /// Return on a picked text box: typed in, the caret at its end.
 pub fn edit_picked(s: &mut App) {
-    if let Some((page, r)) = s.edit.mk.picked {
+    if super::text_edit::picked(s) {
+        super::text_edit::edit_selected(s);
+    } else if let Some((page, r)) = s.edit.mk.picked {
         super::text_box::edit(s, page, r, None);
     }
 }
@@ -915,7 +922,9 @@ pub fn place_in_view(s: &mut App) {
 
 /// An arrow key on what's picked: moved `d` points (one edit).
 pub fn nudge(s: &mut App, d: [f64; 2]) {
-    if let Some((page, a)) = picked_annot(s)
+    if super::text_edit::picked(s) {
+        super::text_edit::nudge(s, d);
+    } else if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
         && let Some(shape) = m.shape.shifted(d)
     {
@@ -928,7 +937,7 @@ pub fn nudge(s: &mut App, d: [f64; 2]) {
 
 /// Something that moves is picked (the arrow keys move it): a markup's shape, a stamp.
 pub fn nudgeable(s: &App) -> bool {
-    !super::text_box::typing(s) && (picked_annot(s).is_some_and(|(_, a)| a.markup.is_some_and(|m| m.shape.shifted([0.0, 0.0]).is_some())) || super::stamping::picked_movable(s))
+    super::text_edit::picked(s) || !super::text_box::typing(s) && (picked_annot(s).is_some_and(|(_, a)| a.markup.is_some_and(|m| m.shape.shifted([0.0, 0.0]).is_some())) || super::stamping::picked_movable(s))
 }
 
 /// The colours, the ink or the note editor is open (each a popover with its own Esc).
@@ -939,11 +948,12 @@ pub fn popover_open(s: &App) -> bool {
 
 /// An annotation or an image is picked on the page.
 pub fn picked(s: &App) -> bool {
-    s.edit.mk.picked.is_some() || s.edit.pi.picked.is_some()
+    super::text_edit::picked(s) || s.edit.mk.picked.is_some() || s.edit.pi.picked.is_some()
 }
 
 /// Esc on what's picked: let go of it.
 pub fn let_go(s: &mut App) {
+    super::text_edit::deselect(s);
     if !super::picture::reset(s) {
         s.edit.mk.picked = None;
     }

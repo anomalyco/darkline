@@ -185,6 +185,8 @@ pub enum Command {
     AddImage(cmd::draw::AddImageArgs),
     /// Move, resize (--to), replace (--replace) or remove (--remove) an image a page draws, given by page and its place among the page's images, numbered 1-based as images lists them.
     EditImage(cmd::edit::EditImageArgs),
+    /// Move a run or paragraph of original PDF text by an offset in page points.
+    MoveText(cmd::edit::MoveTextArgs),
     /// Change a run of page text where it stands, given by page and its 1-based place among the page's runs (-r) or by its exact text (--match, with --occurrence or --all when several runs say it): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned). With --font or --font-file, set the run in that face at its size and place.
     EditText(cmd::edit::EditTextArgs),
     /// Replace text everywhere it matches (or everywhere a kind of text matches: email, phone, iban, card, date, url), as editing it in the app would.
@@ -275,6 +277,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::AddText(a) => cmd::draw::add_text(a, g),
         Command::AddImage(a) => cmd::draw::add_image(a, g),
         Command::EditImage(a) => cmd::edit::edit_image(a, g),
+        Command::MoveText(a) => cmd::edit::move_text(a, g),
         Command::EditText(a) => cmd::edit::edit_text(a, g),
         Command::Replace(a) => cmd::edit::replace(a, g),
         Command::AccessibilityRepair(a) => cmd::standards::repair(a, g),
