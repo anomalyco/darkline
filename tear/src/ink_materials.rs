@@ -647,6 +647,19 @@ impl InkMaterialsApp {
         let settled = drawing.frame(material, color, settled_at).segments.len();
         let used_time = if self.bug { settled_at } else { at };
         let frame = drawing.frame(material, color, used_time);
+        // The same absolute time reached after a seek must land on exactly
+        // the same drops, even when the user changed pigment in between.
+        let other = drawing.frame(material, COLORS[(usize::from(color_idx) + 1) % COLORS.len()], used_time);
+        if frame.seed != other.seed || frame.segments.len() != other.segments.len()
+            || frame.segments.iter().zip(&other.segments).any(|(a, b)| a.a != b.a || a.b != b.b)
+        {
+            return Err("recolouring moved the ink".into());
+        }
+        for end in frame.segments.iter().flat_map(|s| [s.a, s.b]) {
+            if !end.iter().all(|v| v.is_finite()) || end[2] < 0.0 || !(0.0..=1.0).contains(&end[3]) {
+                return Err(format!("invalid brush sample {end:?}"));
+            }
+        }
         let segs = frame.segments.len();
         let fresh = frame.segments.iter().map(|s| s.a[3].max(s.b[3])).fold(0.0f32, f32::max);
         let rgba = reader_ink::raster(&frame, w, h);

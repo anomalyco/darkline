@@ -126,11 +126,19 @@ fn frame(c: &Create, settled: bool) -> Option<Frame> {
     Some(a.drawing.frame(c.material?, ink_rgb(c.ink), time))
 }
 
+fn fallback(frame: &Frame, w: u32, h: u32) -> Vec<u8> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(bytes) = reader_ink_webgl::raster(frame, w, h) {
+        return bytes;
+    }
+    reader_ink::raster(frame, w, h)
+}
+
 fn paint_cpu(c: &Create) {
     if let Some(px) = &c.anim.software
         && let Some(frame) = frame(c, false)
     {
-        px.set(448, 160, reader_ink::raster(&frame, 448, 160));
+        px.set(448, 160, fallback(&frame, 448, 160));
     }
 }
 
@@ -213,7 +221,7 @@ fn complete(s: &mut App, pixels: Option<Vec<u8>>) {
         Some(data) => data,
         None => {
             let Some(frame) = frame(c, true) else { return };
-            reader_ink::raster(&frame, w, h)
+            fallback(&frame, w, h)
         }
     };
     match engine::texture(w, h, &rgba) {

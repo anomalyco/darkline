@@ -3,7 +3,7 @@
 //! A frame is deposited as capsules into an `Rgba8Unorm` heightfield with max blending, then a
 //! fullscreen pass samples that field and runs the selected material. The output is straight
 //! RGBA sRGB in `Rgba8Unorm`: the bytes can be copied for export, uploaded as a texture, or
-//! blitted by the host. No feature beyond `wgpu::Features::empty()` is used, so WebGL2 draws it.
+//! blitted by the host. No feature beyond `wgpu::Features::empty()` is used. The WebGL2 adapter translates the same shaders.
 
 pub mod readback;
 
