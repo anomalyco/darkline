@@ -976,8 +976,8 @@ pub fn strip_button(k: &Kit, glyph: Option<&'static Icon>, label: &str, danger: 
         None => b,
     };
     if danger {
-        let (label, ink) = (label.to_string(), k.c.danger.fg);
-        b.label_with(move |font, _| text(label).font(font).color(ink))
+        let ink = k.c.danger.fg;
+        b.skin_with(move |skin| skin.ink(ink).icon(ink))
     } else {
         b
     }
