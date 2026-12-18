@@ -16,7 +16,10 @@ use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts};
 use sha2::{Digest, Sha256, Sha384};
 use signature::hazmat::PrehashVerifier;
 use std::{path::PathBuf, time::SystemTime};
-use x509_cert::{Certificate, ext::pkix::KeyUsage};
+use x509_cert::{
+    Certificate,
+    ext::pkix::{ExtendedKeyUsage, KeyUsage},
+};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -39,7 +42,7 @@ impl Source {
             Self::System => system::open()?,
         };
         if ids.is_empty() {
-            return Err("no signing certificate found (RSA 2048+ or ECDSA P-256/P-384)".into());
+            return Err("no currently valid document signing certificate found (RSA 2048+ or ECDSA P-256/P-384)".into());
         }
         Ok(ids)
     }
@@ -59,7 +62,44 @@ pub struct Identity {
 }
 
 trait Key: Send {
+    // A system store can restrict uses further without changing the signed certificate.
+    fn store_usage(&self) -> Result<Option<ExtendedKeyUsage>> {
+        Ok(None)
+    }
+
     fn sign(&self, algorithm: Algorithm, digest: &[u8], pin: Option<&str>) -> Result<Vec<u8>>;
+}
+
+fn check_eligibility(cert: &Certificate, key: &dyn Key) -> Result<()> {
+    let tbs = cert.tbs_certificate();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
+    if now < tbs.validity().not_before.to_unix_duration() || now > tbs.validity().not_after.to_unix_duration() {
+        return Err("the certificate is outside its validity period".into());
+    }
+    if let Some((_, usage)) = tbs.get_extension::<KeyUsage>()?
+        && !usage.digital_signature()
+        && !usage.non_repudiation()
+    {
+        return Err("certificate key usage excludes signing".into());
+    }
+
+    // A digitalSignature bit alone also occurs on TLS and device identities. If a
+    // purpose is restricted, the same signing purpose must be allowed by both lists.
+    const DOCUMENT_SIGNING: [Oid; 4] = [
+        Oid::new_unwrap("1.3.6.1.5.5.7.3.36"),      // RFC 9336
+        Oid::new_unwrap("1.3.6.1.4.1.311.10.3.12"), // Microsoft document signing
+        Oid::new_unwrap("1.2.840.113583.1.1.5"),    // PDF signing
+        Oid::new_unwrap("2.5.29.37.0"),             // anyExtendedKeyUsage
+    ];
+    let extension = tbs.get_extension::<ExtendedKeyUsage>()?.map(|(_, usage)| usage);
+    let store = key.store_usage()?;
+    if !DOCUMENT_SIGNING
+        .iter()
+        .any(|oid| extension.as_ref().is_none_or(|u| u.0.contains(oid)) && store.as_ref().is_none_or(|u| u.0.contains(oid)))
+    {
+        return Err("extended key usage excludes document signing".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -97,13 +137,8 @@ impl Algorithm {
 impl Identity {
     fn new(der: &[u8], key: impl Key + 'static) -> Result<Self> {
         let cert = Certificate::from_der(der)?;
+        check_eligibility(&cert, &key)?;
         let tbs = cert.tbs_certificate();
-        if let Some((_, usage)) = tbs.get_extension::<KeyUsage>()?
-            && !usage.digital_signature()
-            && !usage.non_repudiation()
-        {
-            return Err("certificate key usage excludes signing".into());
-        }
         let spki = tbs.subject_public_key_info().to_der()?;
         let algorithm = if let Ok(key) = rsa::PublicKey::from_public_key_der(&spki) {
             if key.n().bit_width() < 2048 {
@@ -157,12 +192,9 @@ impl Identity {
     /// Verify the provider's answer before publishing anything. A stale store handle, a
     /// mismatched key bag or a reused token object ID must never produce an invalid PDF.
     fn sign_attributes(&self, attrs: &[u8], pin: Option<&str>) -> Result<Vec<u8>> {
-        let tbs = self.cert.tbs_certificate();
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
-        if now < tbs.validity().not_before.to_unix_duration() || now > tbs.validity().not_after.to_unix_duration() {
-            return Err("the certificate is outside its validity period".into());
-        }
-        let spki = tbs.subject_public_key_info().to_der()?;
+        // The picker may have been open past expiry or a change to the store policy.
+        check_eligibility(&self.cert, self.key.as_ref())?;
+        let spki = self.cert.tbs_certificate().subject_public_key_info().to_der()?;
         let digest = self.algorithm.hash(&[attrs]);
         let sig = self.key.sign(self.algorithm, &digest, pin)?;
         match self.algorithm {

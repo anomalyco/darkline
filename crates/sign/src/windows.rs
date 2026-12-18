@@ -1,11 +1,15 @@
 //! The current user's Personal store. Let Windows route the signing operation to the
 //! certificate's key storage provider (CNG) or a legacy smart-card provider (CryptoAPI).
-use super::{Algorithm, Identity, Key, Result};
+use super::{Algorithm, ExtendedKeyUsage, Identity, Key, Result};
+use der::Decode;
 use std::{
     io,
     ptr::{null, null_mut},
 };
-use windows_sys::{Win32::Security::Cryptography::*, core::w};
+use windows_sys::{
+    Win32::{Foundation::CRYPT_E_NOT_FOUND, Security::Cryptography::*},
+    core::w,
+};
 
 struct Context(*const CERT_CONTEXT);
 
@@ -76,6 +80,28 @@ fn add_issuers(cert: *const CERT_CONTEXT, id: &mut Identity) {
 }
 
 impl Key for Context {
+    fn store_usage(&self) -> Result<Option<ExtendedKeyUsage>> {
+        // Windows stores an administrator's additional restrictions as DER. An absent
+        // property leaves the certificate's own EKU in force. An empty list denies all.
+        let mut size = 0;
+        // SAFETY: self owns the context. The first call sizes the buffer for the second.
+        unsafe {
+            if CertGetCertificateContextProperty(self.0, CERT_ENHKEY_USAGE_PROP_ID, null_mut(), &mut size) == 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(CRYPT_E_NOT_FOUND) {
+                    return Ok(None);
+                }
+                return Err(err.into());
+            }
+            let mut bytes = vec![0u8; size as usize];
+            if CertGetCertificateContextProperty(self.0, CERT_ENHKEY_USAGE_PROP_ID, bytes.as_mut_ptr().cast(), &mut size) == 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            bytes.truncate(size as usize);
+            Ok(Some(ExtendedKeyUsage::from_der(&bytes)?))
+        }
+    }
+
     fn sign(&self, algorithm: Algorithm, digest: &[u8], _: Option<&str>) -> Result<Vec<u8>> {
         let (mut key, mut spec, mut free) = (0, 0, 0);
         // SAFETY: the certificate lives through the operation. The provider determines
