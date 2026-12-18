@@ -214,6 +214,7 @@ pub(super) fn with_cache<R>(b: &HayroBackend, f: impl for<'q> FnOnce(&'q Pdf, &R
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ListKey {
+    theme: crate::PageTheme,
     doc: u64,
     page: usize,
     scale: u32,
@@ -325,6 +326,7 @@ pub(crate) fn page_list(b: &HayroBackend, page: usize, scale: f32, opts: crate::
         settings.render_content.remove(hayro_interpret::RenderContent::NO_ZOOM);
     }
     let mut req = RenderRequest::page(page, scale);
+    req.theme = opts.theme;
     req.annotations = opts.annotations;
     req.no_zoom = opts.no_zoom;
     req.provisional_ok = false;
@@ -340,7 +342,7 @@ fn serving(l: &mut Lists, key: ListKey, scale: f32) -> Option<(f32, Arc<DisplayL
     let (k, from, list) = l
         .map
         .iter()
-        .filter(|(k, _)| k.doc == key.doc && k.page == key.page && k.annotations == key.annotations && k.no_zoom == key.no_zoom && k.layers == key.layers && !k.vector)
+        .filter(|(k, _)| **k == ListKey { scale: k.scale, ..key })
         .filter_map(|(k, e)| Some((*k, f32::from_bits(k.scale), e.cell.get()?.clone()?)))
         .filter(|(_, from, list)| list.serves(*from, scale))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -355,7 +357,7 @@ fn serving(l: &mut Lists, key: ListKey, scale: f32) -> Option<(f32, Arc<DisplayL
 fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::InterpreterSettings, vector: bool) -> Source {
     let _tag = crate::memtag::scope(crate::memtag::Tag::Record);
     let layers = settings.ocg_visibility.as_ref().map_or(0, |v| v.fingerprint());
-    let key = ListKey { doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector, layers };
+    let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector, layers };
     let cell = {
         let mut l = lists().lock().unwrap();
         // Zoomed in on a page whose list doesn't depend on its scale: that list, no new one.
@@ -379,7 +381,7 @@ fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret
             let nearest = l
                 .map
                 .iter()
-                .filter(|(k, _)| k.doc == key.doc && k.page == key.page && k.annotations == key.annotations && k.no_zoom == key.no_zoom && k.layers == key.layers && k.vector == key.vector && **k != key)
+                .filter(|(k, _)| k.scale != key.scale && **k == ListKey { scale: k.scale, ..key })
                 .filter_map(|(k, e)| e.cell.get().and_then(|v| v.clone()).map(|list| (f32::from_bits(k.scale), list)))
                 .min_by(|a, b| (a.0 / req.scale).ln().abs().total_cmp(&(b.0 / req.scale).ln().abs()));
             if let Some((scale, list)) = nearest {
@@ -443,7 +445,7 @@ fn record(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::Int
     let done = guarded(b, || {
         with_cache(b, |pdf, cache| {
             let Some(page) = page(pdf, cache, req.page) else { return };
-            let render_settings = RenderSettings { glyph_caching: !vector, ..RenderSettings::default() };
+            let render_settings = RenderSettings { theme: req.theme, glyph_caching: !vector, ..RenderSettings::default() };
             render_into(&page, cache, settings, &render_settings, &mut rec, page_transform(&page, req.scale as f64), guard.clone());
         })
     });
@@ -565,6 +567,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     }
     let size = crate::backend::Backend::page_size(b, req.page)?;
     let region = req.resolved_region(size);
+    let paper = if req.background == [255; 4] { req.theme.paper() } else { req.background };
     if region.w == 0 || region.h == 0 || !RenderRequest::fits(region.w, region.h) {
         return Err(Error::new(ErrorKind::InvalidArgument, format!("region {}x{} is empty or too large; lower the scale", region.w, region.h)));
     }
@@ -595,7 +598,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     // placeholder). A whole page uses a list only if one is there already.
     let reuse = whole && req.display_list && {
         let mut l = lists().lock().unwrap();
-        let key = ListKey { doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector: false, layers: layer_key };
+        let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector: false, layers: layer_key };
         l.map.get(&key).is_some_and(|e| e.cell.get().is_some_and(Option::is_some)) || serving(&mut l, key, req.scale).is_some()
     };
     if (!whole || reuse) && req.display_list && req.hidden_annot.is_none() {
@@ -619,7 +622,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
             if cancel.is_cancelled() {
                 return Err(Error::cancelled());
             }
-            let mut data = finish(ctx, w, h, req.background, dest.take());
+            let mut data = finish(ctx, w, h, paper, dest.take());
             super::pdf3d::composite_posters(b, req, region, &mut data, page_to_pixel, cancel)?;
             return Ok(Bitmap { width: region.w, height: region.h, data, page_to_pixel, truncated: false, provisional });
         }
@@ -647,7 +650,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
             with_cache(b, |pdf, cache| {
                 let Some(page) = page(pdf, cache, req.page) else { return };
                 let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale as f64);
-                render_into(&page, cache, &settings, &RenderSettings::default(), &mut tracked, transform, guard.clone());
+                render_into(&page, cache, &settings, &RenderSettings { theme: req.theme, ..RenderSettings::default() }, &mut tracked, transform, guard.clone());
             })
         });
         if !finished {
@@ -660,7 +663,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
     if guard.cancelled.get() || cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
-    let mut data = finish(ctx, w, h, req.background, dest.take());
+    let mut data = finish(ctx, w, h, paper, dest.take());
     super::pdf3d::composite_posters(b, req, region, &mut data, page_to_pixel, cancel)?;
     Ok(Bitmap { width: region.w, height: region.h, data, page_to_pixel, truncated: guard.exceeded.get(), provisional: false })
 }

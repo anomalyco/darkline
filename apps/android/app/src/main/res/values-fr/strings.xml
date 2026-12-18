@@ -205,6 +205,8 @@
     <string name="password_wrong">Ce mot de passe ne l’a pas ouvert. Réessayez.</string>
     <string name="open">Ouvrir</string>
     <string name="language">Langue</string>
+    <string name="dark_pages">Pages sombres</string>
+    <string name="dark_pages_about">Affichez du texte clair sur du papier sombre sans modifier le fichier.</string>
     <string name="dim_pages">Assombrir les pages</string>
     <string name="matches">Résultats</string>
     <string name="show_matches">Afficher tous les résultats</string>

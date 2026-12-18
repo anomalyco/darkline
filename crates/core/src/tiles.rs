@@ -7,7 +7,7 @@
 
 use crate::document::Document;
 use crate::geom::PixelRect;
-use crate::render::{Bitmap, CancelToken, RenderRequest};
+use crate::render::{Bitmap, CancelToken, PageTheme, RenderRequest};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -28,6 +28,7 @@ pub struct TileKey {
     pub page: u32,
     pub scale_q: u32,
     pub kind: TileKind,
+    pub theme: PageTheme,
     /// The document's layer generation the tile was drawn for (`0`: unversioned, or no layers).
     pub layers: u64,
 }
@@ -42,18 +43,23 @@ impl TileKey {
         self.scale_q as f32 / 256.0
     }
     pub fn tile(doc: u64, page: usize, scale: f32, col: u32, row: u32) -> Self {
-        Self { doc, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Tile { col: col as u16, row: row as u16 }, layers: 0 }
+        Self { doc, theme: PageTheme::Original, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Tile { col: col as u16, row: row as u16 }, layers: 0 }
     }
     pub fn preview(doc: u64, page: usize, scale: f32) -> Self {
-        Self { doc, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Preview, layers: 0 }
+        Self { doc, theme: PageTheme::Original, page: page as u32, scale_q: Self::quantize(scale), kind: TileKind::Preview, layers: 0 }
     }
     /// The key of a tile drawn for layer generation `generation` ([`Document::layer_generation`]).
     pub fn with_layers(mut self, generation: u64) -> Self {
         self.layers = generation;
         self
     }
+    pub fn with_theme(mut self, theme: PageTheme) -> Self {
+        self.theme = theme;
+        self
+    }
     fn request(&self) -> RenderRequest {
         let mut req = RenderRequest::page(self.page as usize, self.scale());
+        req.theme = self.theme;
         req.provisional_ok = true;
         // The viewer draws notes itself, as markers of one size at any zoom.
         req.no_zoom = false;

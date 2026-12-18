@@ -12,6 +12,8 @@ final class ReaderSession: Hashable, Identifiable {
 
     /// The document: as opened, then as edited once pages move (its text, links and pages).
     private(set) var document: PdfDocument
+    /// The reader menu overrides Settings for this open document only.
+    var darkPagesOverride: Bool?
     /// The document the pages render from: the one opened, then as edited.
     @ObservationIgnored private(set) var pagesDocument: PdfDocument
     /// Each page's revision: an edit that redraws a page moves it on (its old images go as the new
@@ -1633,6 +1635,7 @@ private final class ReplacedBox: @unchecked Sendable {
 /// The page surface in SwiftUI.
 struct PageSurface: UIViewControllerRepresentable {
     let session: ReaderSession
+    @Environment(\.darkPages) private var darkPages
     let dimmed: Bool
     let fitPage: Bool
     var showNotes = true
@@ -1641,7 +1644,7 @@ struct PageSurface: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ReaderController { ReaderController(session: session) }
     func updateUIViewController(_ controller: ReaderController, context: Context) {
         controller.setStrip(top)
-        controller.setDimmed(dimmed)
+        controller.setPageColours(dark: darkPages, dimmed: dimmed)
         controller.setFitPage(fitPage)
         controller.notes.setShown(showNotes)
     }
@@ -1652,6 +1655,7 @@ struct PageSurface: UIViewControllerRepresentable {
 struct TabSurface: UIViewControllerRepresentable {
     let session: ReaderSession
     let tabs: WindowTabs
+    @Environment(\.darkPages) private var darkPages
     let dimmed: Bool
     let fitPage: Bool
     var showNotes = true
@@ -1662,7 +1666,7 @@ struct TabSurface: UIViewControllerRepresentable {
         let c = tabs.surface(for: session)
         host.show(c)
         c.setStrip(strip)
-        c.setDimmed(dimmed)
+        c.setPageColours(dark: darkPages, dimmed: dimmed)
         c.setFitPage(fitPage)
         c.notes.setShown(showNotes)
     }

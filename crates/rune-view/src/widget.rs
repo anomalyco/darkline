@@ -14,9 +14,9 @@ use crate::gpu::Scenes;
 use crate::layout::{Arrange, Layout, MAX_ZOOM, MIN_ZOOM};
 use crate::render::{PageLayer, apply_theme_elevation, grid_marks_el, page_el, scroll_bars_el, viewport_bg};
 use crate::theme::PdfViewTheme;
-use crate::tiles::{Plan, Shown, plan, plan_with, preview_key, show_landed, vis_key};
+use crate::tiles::{Plan, Shown, plan_themed, preview_key, show_landed, vis_key};
 use crate::view::{BAR_REVEAL, BAR_STRIP, Fit, RETURN, Search, View, initial_view};
-use reader_core::{Document, Granularity, LinkTarget, PageRenderer, Point, Rect, Selection, TextPos, TileKey, TileKind};
+use reader_core::{Document, Granularity, LinkTarget, PageRenderer, PageTheme, Point, Rect, Selection, TextPos, TileKey, TileKind};
 use rune::{Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, Waker, WheelEvent, col, el};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "gpu")]
@@ -172,7 +172,9 @@ impl PdfView {
         let sizes = Arc::new(doc.page_sizes());
         let fit = self.view.fit;
         let arrange = self.view.layout.arrange;
+        let page_theme = self.view.page_theme;
         self.view = View::new();
+        self.view.page_theme = page_theme;
         self.view.fit = fit;
         self.doc = Some(doc);
         let vp = self.viewport();
@@ -220,7 +222,9 @@ impl PdfView {
         self.search = Search::default();
         self.doc = None;
         let fit = self.view.fit;
+        let page_theme = self.view.page_theme;
         self.view = View::new();
+        self.view.page_theme = page_theme;
         self.view.fit = fit;
         self.panning = None;
         self.space_pan = false;
@@ -290,7 +294,7 @@ impl PdfView {
         }
         let gpu_landed = self.gpu.as_ref().is_some_and(Scenes::take_landed);
         if self.landed.swap(false, Ordering::AcqRel) || gpu_landed {
-            changed |= self.sync();
+            changed |= self.sync() || gpu_landed;
         }
         changed
     }
@@ -413,6 +417,18 @@ impl PdfView {
         self.theme = theme;
     }
 
+    /// The colours used to render the document, independent of the widget theme.
+    pub fn page_theme(&self) -> PageTheme {
+        self.view.page_theme
+    }
+
+    pub fn set_page_theme(&mut self, theme: PageTheme) {
+        if self.view.page_theme != theme {
+            self.view.page_theme = theme;
+            self.sync();
+        }
+    }
+
     /// Drain all queued [`PdfViewEvent`]s emitted since the last call.
     pub fn take_events(&mut self) -> Vec<PdfViewEvent> {
         std::mem::take(&mut self.events)
@@ -466,7 +482,8 @@ impl PdfView {
     }
 
     /// Returns the window-space rectangles and widget clip rect for every visible page, for hosts
-    /// that drive a custom GPU compositor outside [`crate::PdfCompositor`].
+    /// that drive a custom GPU compositor outside [`crate::PdfCompositor`]. Look up the
+    /// scenes with [`Self::page_theme`] to match the colours of the previews.
     pub fn visible_gpu_placements(&self) -> Vec<GpuPagePlacement> {
         let Some(doc) = &self.doc else { return Vec::new() };
         let l = &self.view.layout;
@@ -834,20 +851,17 @@ impl PdfView {
         }
         let id = doc.id();
         let generation = doc.layer_generation();
+        let theme = self.view.page_theme;
         let scale = self.scale;
         let rs = self.view.layout.zoom * scale;
         let grid = self.view.layout.arrange.grid();
         let near = self.view.layout.range(self.view.scroll[1] - vp[1], self.view.scroll[1] + vp[1] * 2.0);
-        let Plan { mut jobs, show, tiles, vis } = match &self.gpu {
-            Some(g) if !grid => {
-                if g.active() {
-                    let on = self.view.layout.range(self.view.scroll[1], self.view.scroll[1] + vp[1]);
-                    g.want(&doc, on.clone().chain(near.clone().filter(|i| !on.contains(i))), rs);
-                }
-                plan_with(&doc, &self.view.layout, self.view.scroll, vp, scale, &|i| g.draws(id, i))
-            }
-            _ => plan(&doc, &self.view.layout, self.view.scroll, vp, scale),
-        };
+        if !grid && let Some(g) = &self.gpu && g.active() {
+            let on = self.view.layout.range(self.view.scroll[1], self.view.scroll[1] + vp[1]);
+            g.want_themed(&doc, on.clone().chain(near.filter(|i| !on.contains(i))), rs, theme);
+        }
+        let gpu = |i| self.gpu.as_ref().is_some_and(|g| g.draws_themed(id, i, theme));
+        let Plan { mut jobs, show, tiles, vis } = plan_themed(&doc, &self.view.layout, self.view.scroll, vp, scale, theme, &gpu);
         jobs.retain(|j| !self.tiles.get(&j.key).is_some_and(|sh| sh.lent.is_some()));
         self.renderer.want(jobs);
 
@@ -860,7 +874,7 @@ impl PdfView {
         let wanted = |k: &TileKey| -> bool {
             on_screen(k)
                 && match k.kind {
-                    TileKind::Preview => grid || missing.contains(&k.page) || self.gpu.as_ref().is_some_and(|g| g.draws(id, k.page as usize) && !g.has(id, k.page as usize)),
+                    TileKind::Preview => grid || missing.contains(&k.page) || self.gpu.as_ref().is_some_and(|g| g.draws_themed(id, k.page as usize, theme) && !g.has_themed(id, k.page as usize, theme)),
                     TileKind::Tile { .. } => true,
                 }
         };
@@ -875,15 +889,19 @@ impl PdfView {
         }
         let current_q = TileKey::quantize(rs);
         let incomplete: HashSet<u32> = tiles.iter().filter(|k| !self.tiles.contains_key(k)).map(|k| k.page).collect();
-        let previewed: HashSet<u32> = vis.clone().filter(|&i| self.tiles.contains_key(&preview_key(&self.view.layout, id, i, generation))).map(|i| i as u32).collect();
+        let previewed: HashSet<u32> = vis.clone().filter(|&i| self.tiles.contains_key(&preview_key(&self.view.layout, id, i, generation).with_theme(theme))).map(|i| i as u32).collect();
         let moving = self.view.with_flips(vis.clone());
         let gone: Vec<(TileKey, Shown)> = self
             .tiles
             .extract_if(|k, _| {
                 !(show.contains(k)
-                    || (k.doc == id && k.kind == TileKind::Preview && moving.contains(&(k.page as usize)) && !previewed.contains(&k.page))
-                    || (k.doc == id && matches!(k.kind, TileKind::Tile { .. }) && k.scale_q != current_q && vis.contains(&(k.page as usize)) && incomplete.contains(&k.page))
-                    || (k.doc == id && matches!(k.kind, TileKind::Tile { .. }) && k.layers != generation && vis.contains(&(k.page as usize)) && incomplete.contains(&k.page)))
+                    || (k.doc == id && k.theme == theme && k.kind == TileKind::Preview && moving.contains(&(k.page as usize)) && !previewed.contains(&k.page))
+                    || (k.doc == id
+                        && k.theme == theme
+                        && matches!(k.kind, TileKind::Tile { .. })
+                        && (k.scale_q != current_q || k.layers != generation)
+                        && vis.contains(&(k.page as usize))
+                        && incomplete.contains(&k.page)))
             })
             .collect();
         changed |= !gone.is_empty();
@@ -891,7 +909,7 @@ impl PdfView {
             if let Some(lent) = sh.lent.filter(|_| !sh.provisional) {
                 let keep = match k.kind {
                     TileKind::Preview => true,
-                    TileKind::Tile { .. } => k.scale_q == current_q && !self.gpu.as_ref().is_some_and(|g| g.draws(k.doc, k.page as usize)),
+                    TileKind::Tile { .. } => k.scale_q == current_q && !self.gpu.as_ref().is_some_and(|g| g.draws_themed(k.doc, k.page as usize, k.theme)),
                 };
                 if keep {
                     let data = sh.px.map_or_else(Vec::new, |px| px.replace(0, 0, Vec::new()));

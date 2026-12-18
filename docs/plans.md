@@ -234,15 +234,6 @@ their entries.
 - **Risks:** battery and heat (only pages shown, and searches asked for); about a second for the first page; the cache's size on a phone.
 - **Ready when:** on a 100-page scan, the page shown selects within about a second on a mid-range phone, search finds words on every page with progress, a reopen is instant from the cache, and a searchable copy reads back with `darkline text`; the OCR text layer stays a critical-path test.
 
-#### Night mode
-- **Deferred 2026-11-30 by the owner** (only the three in Next are next). Back when: the owner schedules it.
-- **Goal:** dark pages with light text for reading at night, photos and figures natural. Dim pages only darkens white paper, and Android's pages stay white in dark mode.
-- **Approach:** colours mapped where pages are painted, in the rasteriser's paint stage and render-gpu's: fills, strokes, text and gradients get their lightness inverted and their hue kept, images stay as they are, and scanned pages, which are their text, are inverted. Why: one implementation for every platform, exact at edges, with none of the image masks a filter over finished tiles would need.
-- **Scope:** in: Night as a page theme (beside reading mode's Sepia and Dark), off per document for maps and photo books, tiles cached per theme. Out: printing, exporting or saving in night colours.
-- **Order:** core; Android first, then iOS and desktop.
-- **Risks:** black line art in transparent images vanishes on dark paper (invert images with alpha and no colour); colour-coded charts after the flip; highlights need a blend that reads on dark.
-- **Ready when:** a switch re-renders the visible tiles within 150 ms with no white flash on scrolling or turning pages; photos look as by day; a scanned book page goes dark; memory as before.
-
 #### Flatten annotations and form values into a copy
 - **Deferred 2026-11-30 by the owner** (only the three in Next are next). Back when: the owner schedules it.
 - **Goal:** one file that shows the same everywhere: comments, markups, form values and visual signatures drawn into the pages.

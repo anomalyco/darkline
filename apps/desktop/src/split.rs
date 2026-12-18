@@ -466,8 +466,8 @@ pub fn pick_this(s: &mut App) {
     if tab.doc.is_none() {
         return;
     }
-    let mut v = View::new();
     let w = &tab.view;
+    let mut v = crate::tab::new_view(w.page_theme);
     (v.layout, v.fit, v.scroll, v.cover, v.r2l, v.current, v.placed, v.viewport) = (w.layout.clone(), w.fit, w.scroll, w.cover, w.r2l, w.current, w.placed, w.viewport);
     v.apply_scroll(v.viewport, scale);
     tab.second = Some(v);

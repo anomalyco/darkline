@@ -4,7 +4,7 @@
 use crate::background::Lane;
 use crate::layout::{Arrange, GAP, Layout, MAX_ZOOM, MIN_ZOOM, row_size};
 use crate::nav::{Nav, Spot};
-use reader_core::{CancelToken, Document, FindEvent, FindProgress, FindRequest, PageMatches, Point, Query, SearchHit, SearchOptions, Selection, Size};
+use reader_core::{CancelToken, Document, FindEvent, FindProgress, FindRequest, PageMatches, PageTheme, Point, Query, SearchHit, SearchOptions, Selection, Size};
 use rune::time::Instant;
 use rune::{GesturePhase, Live, Spring, Waker, WheelEvent};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -510,6 +510,8 @@ pub struct Place {
 /// A view of a document (a pane's camera): its zoom, fit, layout, scroll, pinch and rubber band,
 /// selection and Back/Forward.
 pub struct View {
+    /// Page colours, independent of the surrounding interface.
+    pub page_theme: PageTheme,
     pub layout: Layout,
     pub fit: Fit,
     /// The view's top-left in content points (at `layout.zoom`).
@@ -584,6 +586,7 @@ impl Default for View {
 impl View {
     pub fn new() -> Self {
         Self {
+            page_theme: PageTheme::Original,
             layout: Layout::default(),
             fit: Fit::Width,
             scroll: [0.0, 0.0],

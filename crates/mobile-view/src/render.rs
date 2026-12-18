@@ -1,6 +1,6 @@
 use super::*;
 use reader_core::{PageRenderer, Tile, TileKey, TileKind};
-use reader_view_core::tiles::{plan, preview_key};
+use reader_view_core::tiles::{plan_themed, preview_key, solid_color};
 use rune::Pixels;
 use std::collections::{HashMap, HashSet};
 
@@ -45,13 +45,13 @@ impl Paint {
         }
     }
 
-    pub(super) fn sync(&mut self, doc: &Document, layout: &Layout, scroll: [f32; 2], viewport: [f32; 2]) -> bool {
+    pub(super) fn sync(&mut self, doc: &Document, layout: &Layout, scroll: [f32; 2], viewport: [f32; 2], theme: PageTheme) -> bool {
         let rev = (doc.id(), doc.layer_generation());
         if self.revision.is_some_and(|old| old != rev) {
             self.clear();
         }
         self.revision = Some(rev);
-        let mut p = plan(doc, layout, scroll, viewport, layout.scale);
+        let mut p = plan_themed(doc, layout, scroll, viewport, layout.scale, theme, &|_| false);
         if p.jobs.len() > MAX_JOBS {
             p.jobs.truncate(MAX_JOBS);
             let wanted: HashSet<_> = p.jobs.iter().map(|job| job.key).collect();
@@ -78,19 +78,20 @@ impl Paint {
             || self.renderer.busy()
     }
 
-    pub(super) fn page(&self, doc: &Document, layout: &Layout, i: usize) -> El {
+    pub(super) fn page(&self, doc: &Document, layout: &Layout, i: usize, theme: PageTheme) -> El {
         let r = layout.page_rect(i);
-        let mut e = el().key(format!("page-{i}")).size(r.width(), r.height()).fill(Color::WHITE).clip_soft(0.);
+        let paper = solid_color(Some(theme.paper()));
+        let mut e = el().key(format!("page-{i}")).size(r.width(), r.height()).fill(paper).clip_soft(0.);
         let id = doc.id();
         let layers = doc.layer_generation();
         let rs = layout.zoom * layout.scale;
-        let pk = preview_key(layout, id, i, layers);
+        let pk = preview_key(layout, id, i, layers).with_theme(theme);
         if let Some(s) = self.shown.get(&pk) {
             e = e.child(Self::bitmap(&pk, s, layout.zoom));
         }
-        let q = TileKey::tile(id, i, rs, 0, 0).scale_q;
+        let q = TileKey::quantize(rs);
         for (key, s) in &self.shown {
-            if key.doc != id || key.page as usize != i || key.layers != layers || key.scale_q != q || key.kind == TileKind::Preview {
+            if key.doc != id || key.page as usize != i || key.layers != layers || key.theme != theme || key.scale_q != q || key.kind == TileKind::Preview {
                 continue;
             }
             e = e.child(Self::bitmap(key, s, layout.zoom));
@@ -102,8 +103,8 @@ impl Paint {
         let k = zoom / key.scale();
         let (x, y, w, h) = (s.x as f32 * k, s.y as f32 * k, s.w as f32 * k, s.h as f32 * k);
         let name = match key.kind {
-            TileKind::Tile { col, row } => format!("t{}-{col}-{row}-{}", key.scale_q, key.layers),
-            TileKind::Preview => "preview".into(),
+            TileKind::Tile { col, row } => format!("t{}-{col}-{row}-{}-{:?}", key.scale_q, key.layers, key.theme),
+            TileKind::Preview => format!("preview-{:?}", key.theme),
         };
         let e = el().key(name).absolute(x, y).size(w, h);
         match &s.px {
@@ -130,7 +131,7 @@ impl Paint {
                 continue;
             }
             let (x, y, w, h) = (t.x, t.y, t.bitmap.width, t.bitmap.height);
-            let solid = reader_view_core::tiles::solid_color(t.solid);
+            let solid = solid_color(t.solid);
             let uniform = t.solid.is_some();
             let (data, lent) = if provisional {
                 (t.bitmap.data.clone(), None)

@@ -72,6 +72,7 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         highlightDrag.allowedTouchTypes = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
         highlightDrag.isEnabled = false
         scroll.addGestureRecognizer(highlightDrag)
+        setDarkPages(host.darkPages)
         for h in handles {
             h.isHidden = true
             h.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:))))
@@ -79,6 +80,10 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         }
         menu = UIEditMenuInteraction(delegate: self)
         scroll.addInteraction(menu)
+    }
+
+    func setDarkPages(_ dark: Bool) {
+        for h in handles { h.darkPages = dark }
     }
 
     // MARK: Work
@@ -414,13 +419,20 @@ final class SelectionHandle: UIView {
     private(set) var caretRect: CGRect = .zero
     private static let knobSize: CGFloat = 10
 
+    var darkPages = false {
+        didSet { recolour() }
+    }
+
+    private func recolour() {
+        let colour = darkPages ? Palette.darkPageAccent : Palette.handle
+        bar.backgroundColor = colour
+        knob.backgroundColor = colour
+    }
+
     init(end: TextSelection.End) {
         self.end = end
         super.init(frame: .zero)
-        ThemeColor.observe(self) { [unowned self] in
-            bar.backgroundColor = Palette.handle
-            knob.backgroundColor = Palette.handle
-        }
+        ThemeColor.observe(self) { [unowned self] in recolour() }
         knob.layer.cornerRadius = Self.knobSize / 2
         addSubview(bar)
         addSubview(knob)

@@ -415,6 +415,10 @@ enum Strings {
     static var open: String { NSLocalizedString("mobile-open", comment: "") }
     /// Both apps, the Settings row that opens the system's setting for the app's own language (Android 13 and up).
     static var language: String { NSLocalizedString("mobile-language", comment: "") }
+    /// Both apps, page colours in the reader menu and appearance settings.
+    static var darkPages: String { NSLocalizedString("mobile-dark-pages", comment: "") }
+    /// Both apps, explanation under the dark pages switch in Settings.
+    static var darkPagesAbout: String { NSLocalizedString("mobile-dark-pages-about", comment: "") }
     /// Both apps, the reader's More menu, a switch: darkens the pages (and what's around them) without changing their colours.
     static var dimPages: String { NSLocalizedString("mobile-dim-pages", comment: "") }
     /// Both apps, the list of a search's matches, each with the words around it: its title, and on iOS the search bar's button that opens it.

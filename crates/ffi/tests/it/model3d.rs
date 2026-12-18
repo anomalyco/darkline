@@ -256,7 +256,7 @@ fn fixture_with(bg: &str) -> Vec<u8> {
 
 #[test]
 fn the_abi_and_3d_record_layouts_are_what_the_apps_read() {
-    assert_eq!(reader_abi_version(), 51);
+    assert_eq!(reader_abi_version(), 52);
     assert_eq!(std::mem::size_of::<ReaderPageModel3D>(), 40);
     assert_eq!(std::mem::size_of::<Reader3DVertex>(), 36);
     assert_eq!(std::mem::size_of::<Reader3DDraw>(), 24);

@@ -2107,6 +2107,10 @@ mobile-password-wrong = That password didn’t open it. Try again.
 mobile-open = Open
 # Both apps, the Settings row that opens the system's setting for the app's own language (Android 13 and up).
 mobile-language = Language
+# Both apps, page colours in the reader menu and appearance settings.
+mobile-dark-pages = Dark pages
+# Both apps, explanation under the dark pages switch in Settings.
+mobile-dark-pages-about = Use light text on dark paper without changing the file.
 # Both apps, the reader's More menu, a switch: darkens the pages (and what's around them) without changing their colours.
 mobile-dim-pages = Dim pages
 # Both apps, the list of a search's matches, each with the words around it: its title, and on iOS the search bar's button that opens it.

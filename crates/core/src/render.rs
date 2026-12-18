@@ -4,10 +4,33 @@ use crate::geom::{PixelRect, Size, Transform};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// An appearance of a rendered page, never a property of the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PageTheme {
+    #[default]
+    Original,
+    Night,
+}
+
+impl PageTheme {
+    pub const fn from_dark(dark: bool) -> Self {
+        if dark { Self::Night } else { Self::Original }
+    }
+
+    /// Opaque sRGB, also used behind tiles while a page is loading.
+    pub const fn paper(self) -> [u8; 4] {
+        match self {
+            Self::Original => [255; 4],
+            Self::Night => [24, 24, 26, 255],
+        }
+    }
+}
+
 /// What to rasterise: a region of one page at a scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderRequest {
     pub page: usize,
+    pub theme: PageTheme,
     /// Device pixels per page-space point (zoom × display scale; 1.0 is 72 dpi).
     pub scale: f32,
     /// The pixels to produce, in the page's pixel grid at `scale`. `None` renders the whole page.
@@ -27,7 +50,7 @@ pub struct RenderRequest {
     /// While another thread records this scale's display list, return a placeholder from a
     /// recorded scale (`Bitmap::provisional`) instead of waiting. Off by default.
     pub provisional_ok: bool,
-    /// The paper: straight-alpha sRGB the page is drawn onto. Opaque white by default; with
+    /// Straight-alpha sRGB. Opaque white selects the theme’s paper; with
     /// alpha below 255 the bitmap carries that alpha where nothing is drawn.
     pub background: [u8; 4],
     /// An annotation left out, by its place in the page's `/Annots` (`PageAnnot::index`): one an
@@ -37,7 +60,7 @@ pub struct RenderRequest {
 
 impl RenderRequest {
     pub fn page(page: usize, scale: f32) -> Self {
-        Self { page, scale, region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
+        Self { page, theme: PageTheme::Original, scale, region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
     }
     pub fn threads(mut self, threads: u16) -> Self {
         self.threads = threads;

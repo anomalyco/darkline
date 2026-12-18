@@ -254,18 +254,23 @@ impl<H: Host> Ui<'_, H> {
             });
         let selected = s.selected_rects();
         let z = s.zoom();
+        let theme = s.page_theme();
+        let night = theme == PageTheme::Night;
+        // The UI may still be light. Lift dark inks only for live overlays; translucent
+        // fills need less opacity to leave the page's light text readable.
+        let on_paper = |c: Color| if night && c.luminance() < 0.2 { c.mix(Color::WHITE, 0.35) } else { c };
+        let wash = |c: Color, opacity: f32| on_paper(c).alpha(if night { 0.18 } else { opacity });
+        let selection = on_paper(self.k.c.bg_accent);
         let highlight = |r: Rect, color: Color| el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(color);
         for i in s.layout.range(s.scroll[1], s.scroll[1] + h) {
             let r = s.layout.page_rect(i);
-            let mut page = s.paint.page(doc, &s.layout, i).absolute(r.x0 - s.scroll[0], r.y0 - s.scroll[1]);
+            let mut page = s.paint.page(doc, &s.layout, i, theme).absolute(r.x0 - s.scroll[0], r.y0 - s.scroll[1]);
             for (r, current) in s.hit_rects(i) {
                 let hit = if current {
-                    // The paper stays white in both appearances. Give the current result
-                    // a distinct outline as well as a different hue from the other hits.
-                    let accent = kit(false).c.bg_accent;
-                    highlight(r, accent.alpha(0.28)).border(1., accent)
+                    let accent = if night { selection } else { kit(false).c.bg_accent };
+                    highlight(r, wash(accent, 0.28)).border(1., accent)
                 } else {
-                    highlight(r, rune_theme_opencode::scale("amber", false, 8).alpha(0.4))
+                    highlight(r, wash(rune_theme_opencode::scale("amber", night, 8), 0.4))
                 };
                 page = page.child(hit);
             }
@@ -273,31 +278,32 @@ impl<H: Host> Ui<'_, H> {
                 let preview = match s.tool.filter(|_| s.marking()) {
                     Some(t @ (Tool::Underline | Tool::Strikeout)) => {
                         let y = if t == Tool::Underline { r.y1 } else { (r.y0 + r.y1) * 0.5 };
-                        el().absolute(r.x0 * z, y * z - 1.).size(r.width() * z, (z * 1.5).max(1.)).fill(s.swatch(t).paint())
+                        el().absolute(r.x0 * z, y * z - 1.).size(r.width() * z, (z * 1.5).max(1.)).fill(on_paper(s.swatch(t).paint()))
                     }
-                    Some(Tool::Highlight) => highlight(*r, s.swatch(Tool::Highlight).paint().alpha(0.35)),
-                    Some(Tool::Redact) => highlight(*r, Color::BLACK.alpha(0.75)),
-                    _ => highlight(*r, self.k.c.bg_accent.alpha(0.3)),
+                    Some(Tool::Highlight) => highlight(*r, wash(s.swatch(Tool::Highlight).paint(), 0.35)),
+                    Some(Tool::Redact) => highlight(*r, (if night { Color::WHITE } else { Color::BLACK }).alpha(0.75)),
+                    _ => highlight(*r, wash(selection, 0.3)),
                 };
                 page = page.child(preview);
             }
             // The shared tiles omit /NoZoom annotations. Keep their markers readable at fit width.
             for note in doc.annots(i).iter().filter(|a| a.note() && a.reply_to.is_none()) {
                 let [r, g, b] = note.color.unwrap_or([1., 0.83, 0.23]).map(rune::color::srgb_decode);
-                let fg = if r * 0.21 + g * 0.72 + b * 0.07 < 0.35 { Color::WHITE } else { Color::BLACK };
+                let marker = on_paper(Color { r, g, b, a: 1. });
+                let fg = if marker.luminance() < 0.35 { Color::WHITE } else { Color::BLACK };
                 page = page.child(
                     el().absolute(note.rect[0] * z, note.rect[1] * z)
                         .size(20., 20.)
                         .radius(4.)
                         .center()
-                        .fill(Color { r, g, b, a: 1. })
+                        .fill(marker)
                         .child(icon(&ic::COMMENT, 16.).color(fg)),
                 );
             }
             if i == s.target.0 && s.stroke.len() > 1 {
                 let points = s.stroke.iter().map(|p| [p.x * z, p.y * z]).collect::<Vec<_>>();
-                let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", false, 11) } else { s.swatch(Tool::Ink).paint() };
-                let stroke = rune::shape::Shape::new().stroke(points, 2. * z, ink);
+                let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", night, 11) } else { s.swatch(Tool::Ink).paint() };
+                let stroke = rune::shape::Shape::new().stroke(points, 2. * z, on_paper(ink));
                 page = page.child(rune::canvas(stroke).absolute(0., 0.).size(r.width(), r.height()));
             }
             canvas = canvas.child(page);
@@ -313,8 +319,8 @@ impl<H: Host> Ui<'_, H> {
                 let y = pt.y - s.scroll[1];
                 let height = rect.height() * z;
                 canvas = canvas
-                    .child(el().absolute(x - 1., y).size(2., height).fill(self.k.c.bg_accent))
-                    .child(el().absolute(x - 5., if start { y - 10. } else { y + height }).size(10., 10.).radius(5.).fill(self.k.c.bg_accent));
+                    .child(el().absolute(x - 1., y).size(2., height).fill(selection))
+                    .child(el().absolute(x - 5., if start { y - 10. } else { y + height }).size(10., 10.).radius(5.).fill(selection));
             }
         }
         canvas

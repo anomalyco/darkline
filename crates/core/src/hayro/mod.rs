@@ -549,7 +549,7 @@ impl Backend for HayroBackend {
             return None;
         }
         let layers = self.current_visibility();
-        raster::page_list(self, page, scale, opts, layers.clone()).map(|list| crate::display::PageList { list, scale, layers: layers.fingerprint() })
+        raster::page_list(self, page, scale, opts, layers.clone()).map(|list| crate::display::PageList { list, scale, theme: opts.theme, layers: layers.fingerprint() })
     }
 
     fn render_with_layers(&self, req: &RenderRequest, turn_on: &[crate::layers::LayerId], turn_off: &[crate::layers::LayerId], preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {

@@ -629,7 +629,7 @@ private class Show(private val model: ReaderModel, private val pages: Pages, sta
                 s.cancel = c
                 try {
                     val b = createBitmap(bw, bh).apply { setHasAlpha(false) }
-                    if (doc.renderInto(p, bw / points, 0, 0, bw, bh, b, c) == Document.FAILED) null else b.also { s.drawn = it }
+                    if (doc.renderInto(p, bw / points, 0, 0, bw, bh, b, c, darkPages = pages.darkPages) == Document.FAILED) null else b.also { s.drawn = it }
                 } catch (_: OutOfMemoryError) {
                     null
                 }

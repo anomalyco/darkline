@@ -35,7 +35,7 @@ pub struct Page {
 
 /// The rail's pages, group by group (an empty group leaves no gap).
 static GROUPS: &[&[Page]] = &[
-    &[pages::GENERAL, #[cfg(feature = "agents")] crate::sounds::SETTINGS, keys::PAGE],
+    &[pages::GENERAL, pages::APPEARANCE, #[cfg(feature = "agents")] crate::sounds::SETTINGS, keys::PAGE],
     #[cfg(feature = "agents")]
     &[crate::agents::SETTINGS],
     &[pages::TEXT_RECOGNITION, pages::TROUBLESHOOTING],

@@ -19,6 +19,7 @@ use vello_cpu::{PaintType, Tint};
 pub struct ListOptions {
     /// Draw annotation appearances (form fields, stamps).
     pub annotations: bool,
+    pub theme: crate::PageTheme,
     /// Draw notes, which keep one size at any zoom (`RenderRequest::no_zoom`).
     pub no_zoom: bool,
     /// Glyphs as outlines instead of cached bitmaps, so the list stays sharp when drawn at
@@ -28,7 +29,7 @@ pub struct ListOptions {
 
 impl Default for ListOptions {
     fn default() -> Self {
-        Self { annotations: true, no_zoom: true, vector_glyphs: true }
+        Self { theme: crate::PageTheme::Original, annotations: true, no_zoom: true, vector_glyphs: true }
     }
 }
 
@@ -61,6 +62,7 @@ pub trait Sink {
 pub struct PageList {
     pub(crate) list: Arc<DisplayList>,
     pub(crate) scale: f32,
+    pub(crate) theme: crate::PageTheme,
     /// The layer state's fingerprint it was recorded with (`0`: every group on).
     pub(crate) layers: u64,
 }
@@ -72,6 +74,11 @@ impl std::fmt::Debug for PageList {
 }
 
 impl PageList {
+    /// Paints already carry this appearance. The compositor supplies its paper.
+    pub fn theme(&self) -> crate::PageTheme {
+        self.theme
+    }
+
     /// The scale it was recorded at (device pixels per point).
     pub fn scale(&self) -> f32 {
         self.scale

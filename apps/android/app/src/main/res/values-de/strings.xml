@@ -194,6 +194,8 @@
     <string name="password_wrong">Dieses Passwort passt nicht. Bitte erneut versuchen.</string>
     <string name="open">Öffnen</string>
     <string name="language">Sprache</string>
+    <string name="dark_pages">Dunkle Seiten</string>
+    <string name="dark_pages_about">Hellen Text auf dunklem Papier anzeigen, ohne die Datei zu ändern.</string>
     <string name="dim_pages">Seiten abdunkeln</string>
     <string name="matches">Treffer</string>
     <string name="show_matches">Alle Treffer zeigen</string>

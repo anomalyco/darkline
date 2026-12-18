@@ -4,6 +4,7 @@ use reader_core::display::vello_cpu::peniko::{self, BlendMode, Compose, Fill, Im
 use reader_core::display::vello_cpu::kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 use reader_core::display::vello_cpu::{ImageSource, PaintType, Pixmap, Tint, TintMode};
 use reader_core::display::Sink;
+use reader_core::PageTheme;
 use std::collections::HashMap;
 use std::sync::Arc;
 use vello::Scene;
@@ -85,6 +86,7 @@ pub(crate) struct Encoder<'a> {
     bounds: Rect,
     transform: Affine,
     fill: Fill,
+    theme: PageTheme,
     paint: PaintType,
     brush: Option<peniko::Brush>,
     paint_transform: Affine,
@@ -97,12 +99,14 @@ pub(crate) struct Encoder<'a> {
     pub(crate) dropped: usize,
 }
 
-fn default_paint() -> PaintType {
-    PaintType::Solid(peniko::color::palette::css::BLACK)
+// Only the implicit black needs a themed value: the list already carries mapped paints.
+fn default_paint(theme: PageTheme) -> PaintType {
+    let [r, g, b, a] = theme.ink([0, 0, 0, 255], false);
+    PaintType::Solid(peniko::Color::from_rgba8(r, g, b, a))
 }
 
 impl<'a> Encoder<'a> {
-    pub(crate) fn new(scene: &'a mut Scene, images: &'a mut Images, view: Affine, bounds: Rect) -> Self {
+    pub(crate) fn new(scene: &'a mut Scene, images: &'a mut Images, view: Affine, bounds: Rect, theme: PageTheme) -> Self {
         Self {
             scene,
             images,
@@ -110,7 +114,8 @@ impl<'a> Encoder<'a> {
             bounds,
             transform: Affine::IDENTITY,
             fill: Fill::NonZero,
-            paint: default_paint(),
+            theme,
+            paint: default_paint(theme),
             brush: None,
             paint_transform: Affine::IDENTITY,
             stroke: Stroke::default(),
@@ -236,7 +241,7 @@ impl Sink for Encoder<'_> {
     fn reset_state(&mut self) {
         self.transform = Affine::IDENTITY;
         self.fill = Fill::NonZero;
-        self.paint = default_paint();
+        self.paint = default_paint(self.theme);
         self.brush = None;
         self.paint_transform = Affine::IDENTITY;
         self.stroke = Stroke::default();

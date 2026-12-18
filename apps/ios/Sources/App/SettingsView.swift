@@ -77,6 +77,7 @@ private struct PaneSection: View {
     /// The pane's name over its group: the iPad's detail names it in its bar, so it leaves it out.
     var titled = true
     @AppStorage(Appearance.key) private var appearance = 0
+    @AppStorage(Tiles.darkPagesKey) private var darkPages = false
     @AppStorage("dim-pages") private var dim = false
     @AppStorage("fit-page") private var fitPage = false
     @AppStorage(ScreenOn.key) private var screenOn = false
@@ -137,6 +138,12 @@ private struct PaneSection: View {
             }
         case .reading:
             section {
+                Toggle(isOn: $darkPages) {
+                    Text(Strings.darkPages)
+                    Text(Strings.darkPagesAbout)
+                }
+                .controlTint()
+                .accessibilityIdentifier("dark-pages-switch")
                 Toggle(isOn: $dim) {
                     Text(Strings.dimPages)
                     Text(Strings.dimPagesAbout)

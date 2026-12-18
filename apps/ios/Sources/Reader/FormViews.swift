@@ -74,6 +74,7 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         let bare = UIView()
         /// The scale (pixels a page point) bare was drawn at.
         var bareScale: CGFloat = 0
+        var bareRender: Cancel?
         let input: UIView & UITextInput
         /// The size its text is shown at, in screen points.
         var shown: CGFloat = 0
@@ -122,8 +123,7 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         live = e
         zooming = false
         host.addOverPages(e.box)
-        place(e)
-        drawBare(e)
+        recolour(e)
         old?.input.unmarkText()
         e.input.becomeFirstResponder()
         if let old {
@@ -308,6 +308,22 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         bringIntoView()
     }
 
+    func pageColoursChanged() {
+        if let live { recolour(live) }
+        for e in leaving { recolour(e) }
+    }
+
+    private func recolour(_ e: Editor) {
+        e.input.tintColor = host.darkPages ? Palette.darkPageAccent : Palette.handle
+        e.paper.backgroundColor = host.darkPages ? Palette.darkPaper : Palette.fieldPaper
+        e.paper.isHidden = e.entry.field.value.isEmpty
+        e.bare.isHidden = true
+        e.bareScale = 0
+        e.shown = 0
+        place(e)
+        drawBare(e)
+    }
+
     /// The field's box as the page is without annotations, at the scale now (again where it's grown
     /// since), drawn off the main thread from the document as edited; it takes the paper's place.
     private func drawBare(_ e: Editor) {
@@ -317,12 +333,14 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         e.bareScale = px
         let x0 = (f.rect.minX * px).rounded(.down), y0 = (f.rect.minY * px).rounded(.down)
         let rect = CGRect(x: x0, y: y0, width: (f.rect.maxX * px).rounded(.up) - x0, height: (f.rect.maxY * px).rounded(.up) - y0)
-        let doc = session.pagesDocument, cancel = Cancel()
+        let doc = session.pagesDocument, cancel = Cancel(), dark = host.darkPages
+        e.bareRender?.cancel()
+        e.bareRender = cancel
         DispatchQueue.global(qos: .userInitiated).async {
-            let image = doc.render(page: page, scale: px, rect: rect, cancel: cancel, annotations: false)
+            let image = doc.render(page: page, scale: px, rect: rect, cancel: cancel, annotations: false, darkPages: dark)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let image, e.box.superview != nil else { return }
+                    guard let image, e.bareRender === cancel, e.box.superview != nil else { return }
                     e.bare.layer.contents = image.image
                     e.bare.backgroundColor = image.solid.map { UIColor(cgColor: $0) }
                     e.bare.isHidden = false
@@ -360,16 +378,11 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
             (input as? UITextField)?.autocorrectionType = .no
             (input as? UITextField)?.spellCheckingType = .no
         }
-        // The accent, made for paper: the chrome's near-white tint would vanish on white paper in dark mode.
-        input.tintColor = Palette.handle
         input.accessibilityLabel = f.label
         input.accessibilityIdentifier = "field-input"
         let e = Editor(entry: entry, input: input)
         e.box.clipsToBounds = true
-        e.paper.backgroundColor = Palette.fieldPaper
-        e.paper.isHidden = f.value.isEmpty
         // The field's box without annotations, with the fields' tint over it.
-        e.bare.isHidden = true
         e.bare.layer.contentsGravity = .resize
         let wash = UIView()
         wash.backgroundColor = Palette.field
@@ -452,7 +465,8 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         let font = Self.font(s, comb: f.comb)
         let para = NSMutableParagraphStyle()
         para.alignment = f.comb ? .left : [.left, .center, .right][min(max(f.align, 0), 2)]
-        let colour = UIColor(red: CGFloat(f.colour[0]), green: CGFloat(f.colour[1]), blue: CGFloat(f.colour[2]), alpha: 1)
+        let ink = host.editorInk((f.colour[0], f.colour[1], f.colour[2]))
+        let colour = UIColor(red: CGFloat(ink.0), green: CGFloat(ink.1), blue: CGFloat(ink.2), alpha: 1)
         if let t = e.input as? PageTextField {
             var left = Self.pad * k, right = Self.pad * k, kern: CGFloat = 0
             if f.comb, f.maxLength > 0 {

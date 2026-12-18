@@ -17,7 +17,7 @@ mod signature;
 mod ui;
 
 pub use gesture::Phase;
-use reader_core::{Document, Point, Rect, Selection};
+use reader_core::{Document, PageTheme, Point, Rect, Selection};
 use reader_ops::edit::{EditDoc, Op};
 use reader_view_core::layout::Layout;
 pub use recents::{RecentChange, RecentFile};
@@ -150,6 +150,8 @@ pub struct MobileView {
     pub dark: bool,
     pub appearance: Appearance,
     system_dark: bool,
+    dark_pages_default: bool,
+    page_theme_override: Option<PageTheme>,
     pub reading: bool,
     pub serif: bool,
     pub font_size: f32,
@@ -205,6 +207,8 @@ impl MobileView {
             dark: false,
             appearance: Appearance::System,
             system_dark: false,
+            dark_pages_default: false,
+            page_theme_override: None,
             reading: false,
             serif: true,
             font_size: 19.,
@@ -238,6 +242,32 @@ impl MobileView {
         self.appearance = appearance;
         self.dark = appearance.dark(self.system_dark);
     }
+    /// Override page colours for this document only, including previews of edits.
+    pub fn set_dark_pages(&mut self, dark: bool) {
+        if dark != self.dark_pages() {
+            self.thumbs.clear();
+        }
+        self.page_theme_override = (dark != self.dark_pages_default).then_some(PageTheme::from_dark(dark));
+    }
+    fn page_theme(&self) -> PageTheme {
+        self.page_theme_override.unwrap_or(PageTheme::from_dark(self.dark_pages_default))
+    }
+    pub fn dark_pages(&self) -> bool {
+        self.page_theme() == PageTheme::Night
+    }
+    /// Only the Settings choice is persisted by the host.
+    pub fn set_dark_pages_default(&mut self, dark: bool) {
+        if self.page_theme_override.is_none() && self.dark_pages_default != dark {
+            self.thumbs.clear();
+        }
+        if self.page_theme_override == Some(PageTheme::from_dark(dark)) {
+            self.page_theme_override = None;
+        }
+        self.dark_pages_default = dark;
+    }
+    pub fn dark_pages_default(&self) -> bool {
+        self.dark_pages_default
+    }
     pub fn open(&mut self, name: impl Into<String>, bytes: Arc<[u8]>) -> Result<(), String> {
         self.open_bytes(name, bytes.to_vec())
     }
@@ -269,6 +299,7 @@ impl MobileView {
         self.flow = None;
         self.sign.pending = None;
         self.paint.clear();
+        self.page_theme_override = None;
         self.doc = None;
         self.edit = None;
         self.saved = 0;
@@ -578,7 +609,7 @@ impl MobileView {
         changed |= self.prepare_reading();
         changed |= self.thumbnail_tick();
         if let Some(doc) = &self.doc {
-            changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport);
+            changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme());
         }
         changed
     }

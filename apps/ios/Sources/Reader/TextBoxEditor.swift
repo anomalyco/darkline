@@ -89,6 +89,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// glyphs, its selection, caret and marked text, its frame. Takes no touches.
     private let canvas = UIView()
     private let under = CALayer()
+    private var underRender: Cancel?
     private let glyphs = CALayer()
     private let selection = CAShapeLayer()
     private let caret = CAShapeLayer()
@@ -109,19 +110,16 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         canvas.isUserInteractionEnabled = false
         canvas.layer.anchorPoint = .zero
         for l in [under, glyphs] {
-            l.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+            l.actions = ["contents": NSNull(), "backgroundColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
             l.anchorPoint = .zero
             canvas.layer.addSublayer(l)
         }
-        selection.actions = ["path": NSNull()]
-        selection.fillColor = Palette.accent.withAlphaComponent(0.25).cgColor
+        selection.actions = ["path": NSNull(), "fillColor": NSNull()]
         canvas.layer.addSublayer(selection)
-        caret.actions = ["path": NSNull()]
-        caret.fillColor = UIColor(white: 0.09, alpha: 1).cgColor
+        caret.actions = ["path": NSNull(), "fillColor": NSNull()]
         canvas.layer.addSublayer(caret)
-        border.actions = ["path": NSNull(), "lineWidth": NSNull()]
+        border.actions = ["path": NSNull(), "lineWidth": NSNull(), "strokeColor": NSNull()]
         border.fillColor = nil
-        border.strokeColor = Palette.handle.cgColor
         canvas.layer.addSublayer(border)
         input.editor = self
         input.delegate = self
@@ -180,7 +178,6 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         set = nil
         zoomed = false
         zooming = false
-        under.contents = nil
         glyphs.contents = nil
         host.addOverPages(canvas)
         host.addOverPages(grip)
@@ -189,8 +186,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         session.textBox = TextBoxState(size: o.size, color: o.color)
         place()
         input.becomeFirstResponder()
-        drawUnder(o)
-        setBox()
+        recolour(o)
         bringIntoView()
     }
 
@@ -255,10 +251,11 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     }
 
     /// Why what's typed can't be set (nil: it can), said in the bar, the box outlined in the
-    /// danger colour (as the page's paper has it, light).
+    /// danger colour for the paper.
     private func refuse(_ problem: String?) {
         if session.textBox?.problem != problem { session.textBox?.problem = problem }
-        border.strokeColor = (problem == nil ? Palette.handle : UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))).cgColor
+        let accent = host.darkPages ? Palette.darkPageAccent : Palette.handle
+        border.strokeColor = (problem == nil ? accent : UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: host.darkPages ? .dark : .light))).cgColor
     }
 
     /// The box typed in closed without keeping what's typed (its error's Close): a new one isn't
@@ -290,9 +287,10 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
 
     private func close() {
         open = nil
+        underRender?.cancel()
+        underRender = nil
         set = nil
         asked += 1
-        border.strokeColor = Palette.handle.cgColor
         input.unmarkText()
         input.resignFirstResponder()
         canvas.removeFromSuperview()
@@ -341,11 +339,28 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// View points a page point at the zoom now.
     private func zoom(_ page: Int) -> CGFloat { host.rectInScroll(CGRect(x: 0, y: 0, width: 100, height: 100), page: page).width / 100 }
 
+    func pageColoursChanged() {
+        for e in leaving { e.view.removeFromSuperview() }
+        leaving.removeAll()
+        if let o = open { recolour(o) }
+        if let d = dragged { prepareDrag(d.annotation, page: d.page) }
+    }
+
+    private func recolour(_ o: Open) {
+        under.contents = nil
+        under.backgroundColor = nil
+        selection.fillColor = (host.darkPages ? Palette.darkPageAccent : Palette.accent).withAlphaComponent(0.25).cgColor
+        caret.fillColor = (host.darkPages ? Palette.darkInk : UIColor(white: 0.09, alpha: 1)).cgColor
+        refuse(session.textBox?.problem)
+        drawUnder(o)
+        setBox()
+    }
+
     /// The box set again (its text, size, colour or the zoom changed); the newest asked for is drawn.
     private func setBox() {
         guard let o = open else { return }
         asked += 1
-        let n = asked, text = input.text ?? "", rect = layoutRect(o), size = o.size, color = o.color
+        let n = asked, text = input.text ?? "", rect = layoutRect(o), size = o.size, color = host.editorInk(o.color)
         let scale = zoom(o.page) * host.traitCollection.displayScale
         queue.async {
             let s = TextBoxSet.make(text: text, rect: rect, size: size, color: color, scale: scale)
@@ -384,12 +399,14 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         let r = w.rect.insetBy(dx: -2, dy: -2)
         let x0 = (max(0, r.minX) * px).rounded(.down), y0 = (max(0, r.minY) * px).rounded(.down)
         let pixels = CGRect(x: x0, y: y0, width: (r.maxX * px).rounded(.up) - x0, height: (r.maxY * px).rounded(.up) - y0)
-        let doc = session.pagesDocument, cancel = Cancel(), page = o.page
+        let doc = session.pagesDocument, cancel = Cancel(), page = o.page, dark = host.darkPages
+        underRender?.cancel()
+        underRender = cancel
         DispatchQueue.global(qos: .userInitiated).async {
-            let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index)
+            let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index, darkPages: dark)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { [weak self] in
-                    guard let self, let image, self.open?.page == page else { return }
+                    guard let self, let image, self.underRender === cancel else { return }
                     self.under.contents = image.image
                     self.under.backgroundColor = image.solid
                     self.under.frame = CGRect(x: x0 / px, y: y0 / px, width: pixels.width / px, height: pixels.height / px)
@@ -525,7 +542,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
             view.isUserInteractionEnabled = false
             view.layer.anchorPoint = .zero
             for l in [under, glyphs] {
-                l.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+                l.actions = ["contents": NSNull(), "backgroundColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
                 l.anchorPoint = .zero
                 view.layer.addSublayer(l)
             }
@@ -543,7 +560,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         dragged = d
         host.addOverPages(d.view)
         place(d.view, page: page)
-        let c = (a.style.red, a.style.green, a.style.blue), size = CGFloat(a.style.width), text = a.text, rect = a.rect
+        let c = host.editorInk((a.style.red, a.style.green, a.style.blue)), size = CGFloat(a.style.width), text = a.text, rect = a.rect
         let scale = zoom(page) * host.traitCollection.displayScale
         queue.async {
             let s = TextBoxSet.make(text: text, rect: rect, size: size, color: c, scale: scale)
@@ -556,12 +573,12 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
             let pr = rect.insetBy(dx: -2, dy: -2)
             let x0 = (max(0, pr.minX) * px).rounded(.down), y0 = (max(0, pr.minY) * px).rounded(.down)
             let pixels = CGRect(x: x0, y: y0, width: (pr.maxX * px).rounded(.up) - x0, height: (pr.maxY * px).rounded(.up) - y0)
-            let doc = self.session.pagesDocument, cancel = Cancel()
+            let doc = self.session.pagesDocument, cancel = Cancel(), dark = self.host.darkPages
             DispatchQueue.global(qos: .userInitiated).async {
-                let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index)
+                let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index, darkPages: dark)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let image else { return }
+                        guard let image, d.view.superview != nil else { return }
                         d.under.contents = image.image
                         d.under.backgroundColor = image.solid
                         d.under.frame = CGRect(x: x0 / px, y: y0 / px, width: pixels.width / px, height: pixels.height / px)
@@ -598,7 +615,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         guard let r = d.wanted else { return }
         d.wanted = nil
         d.setting = true
-        let a = d.annotation, c = (a.style.red, a.style.green, a.style.blue), size = CGFloat(a.style.width)
+        let a = d.annotation, c = host.editorInk((a.style.red, a.style.green, a.style.blue)), size = CGFloat(a.style.width)
         let scale = zoom(d.page) * host.traitCollection.displayScale
         queue.async {
             let s = TextBoxSet.make(text: a.text, rect: r, size: size, color: c, scale: scale)

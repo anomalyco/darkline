@@ -6,7 +6,7 @@
 use crate::app::{Opened, RENDER_BUDGET};
 use crate::session::{self, Session};
 use crate::tab::{Fit, Restore};
-use reader_core::PageRenderer;
+use reader_core::{PageRenderer, PageTheme};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -161,7 +161,7 @@ pub fn start(session_on: bool) {
         // In a split, the first page renders for its pane.
         let guess = viewport_guess(sidebar);
         let viewport = split.as_ref().filter(|sp| sp.tabs[sp.focus.min(1)] == active).map_or(guess, |sp| crate::split::guess(guess, sp));
-        open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess())), renderer.clone(), tx.clone());
+        open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess(), crate::tab::default_page_theme())), renderer.clone(), tx.clone());
     }
     let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
     let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
@@ -169,16 +169,18 @@ pub fn start(session_on: bool) {
     let _ = BOOT.set(Boot { renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
 }
 
+type Prerender = (Fit, Option<Restore>, [f32; 2], f32, PageTheme);
+
 /// Open a document on a worker: send it as soon as it parses (queuing its first view's renders
 /// when `prerender` says how it will be shown), then its outline.
-pub fn open(id: u64, path: PathBuf, prerender: Option<(Fit, Option<Restore>, [f32; 2], f32)>, renderer: Arc<PageRenderer>, tx: Sender<Opened>) {
+pub fn open(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<PageRenderer>, tx: Sender<Opened>) {
     crate::background::spawn("open", move || {
         reader_core::memtag::set(reader_core::memtag::Tag::Open);
         open_now(id, path, prerender, renderer, tx)
     }).expect("spawn open");
 }
 
-pub fn open_now(id: u64, path: PathBuf, prerender: Option<(Fit, Option<Restore>, [f32; 2], f32)>, renderer: Arc<PageRenderer>, tx: Sender<Opened>) {
+pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<PageRenderer>, tx: Sender<Opened>) {
     let t0 = Instant::now();
     crate::launch::mark("doc.open.begin");
     let result = crate::files::open_document(&path, crate::edit::document::password(&path).as_deref());
@@ -189,7 +191,7 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<(Fit, Option<Restore>,
         Err(e) => tracing::warn!("can't open {}: {e}", path.display()),
     }
     let doc = result.as_ref().ok().cloned();
-    if let (Some(doc), Some((fit, restore, viewport, scale))) = (&doc, prerender) {
+    if let (Some(doc), Some((fit, restore, viewport, scale, theme))) = (&doc, prerender) {
         // A long document is laid out with provisional sizes (exact for the restored page);
         // the UI does the same, and both re-lay out when the exact sizes arrive below.
         let anchor: Vec<usize> = restore.map(|r| r.page).into_iter().collect();
@@ -205,7 +207,7 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<(Fit, Option<Restore>,
         let (layout, scroll) = crate::tab::initial_view(sizes, fit, restore, arrange, viewport, scale);
         // CPU tiles for the first frame, with the GPU on too: it draws the pages once its
         // pipelines are in and their scenes recorded (src/gpu.rs).
-        renderer.want(crate::tiles::plan(doc, &layout, scroll, viewport, scale).jobs);
+        renderer.want(crate::tiles::plan_themed(doc, &layout, scroll, viewport, scale, theme, &|_| false).jobs);
         crate::launch::mark("doc.prerender.queued");
     }
     let _ = tx.send(Opened::Doc { tab: id, result: result.map_err(|e| e.to_string()), ms });

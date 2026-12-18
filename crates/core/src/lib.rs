@@ -81,7 +81,7 @@ pub use ocr::{OcrLine, OcrPage, OcrRegion, OcrWord, Recognizer};
 pub use outline::{LinkTarget, OutlineItem, PageLink};
 pub use pages::parse_page_range;
 pub use presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};
-pub use render::{Bitmap, CancelToken, RenderRequest};
+pub use render::{Bitmap, CancelToken, PageTheme, RenderRequest};
 pub use patterns::Pattern;
 pub use search::{Query, SearchHit, SearchOptions, TextMatch, pages_from, pages_outward};
 pub use selection::{Granularity, Selection, TextPos};

@@ -238,6 +238,8 @@
     <string name="password_wrong">لم تفتحه كلمة السر هذه. حاول مرة أخرى.</string>
     <string name="open">فتح</string>
     <string name="language">اللغة</string>
+    <string name="dark_pages">صفحات داكنة</string>
+    <string name="dark_pages_about">استخدم نصًا فاتحًا على ورق داكن دون تغيير الملف.</string>
     <string name="dim_pages">تعتيم الصفحات</string>
     <string name="matches">النتائج</string>
     <string name="show_matches">عرض كل النتائج</string>

@@ -145,13 +145,22 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         }
     }
 
+    func pageColoursChanged() {
+        placeLeaving()
+        if let box, let field, entry?.run != nil { recolour(box, field) }
+    }
+
+    private func recolour(_ box: UIView, _ field: UITextField) {
+        box.backgroundColor = host.darkPages ? Palette.darkPaper : Palette.paper
+        field.textColor = host.darkPages ? Palette.darkInk : .black
+        field.tintColor = host.darkPages ? Palette.darkPageAccent : Palette.accent
+    }
+
     private func show(_ e: TextEditEntry) {
         let box = UIView()
-        box.backgroundColor = Palette.paper
         let f = UITextField()
         f.text = e.text
-        f.textColor = .black
-        f.tintColor = Palette.accent
+        recolour(box, f)
         f.borderStyle = .none
         f.returnKeyType = .done
         f.autocorrectionType = .no

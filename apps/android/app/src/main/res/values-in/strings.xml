@@ -183,6 +183,8 @@
     <string name="password_wrong">Kata sandi itu tidak dapat membukanya. Coba lagi.</string>
     <string name="open">Buka</string>
     <string name="language">Bahasa</string>
+    <string name="dark_pages">Halaman gelap</string>
+    <string name="dark_pages_about">Tampilkan teks terang pada kertas gelap tanpa mengubah berkas.</string>
     <string name="dim_pages">Redupkan halaman</string>
     <string name="matches">Hasil</string>
     <string name="show_matches">Tampilkan semua hasil</string>

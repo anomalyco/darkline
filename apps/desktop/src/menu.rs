@@ -74,13 +74,14 @@ pub fn refresh() {
     }
 }
 
-/// What the menu bar shows that changes with the window: which items can run now, and the
+/// What the menu bar shows that changes with the window: enabled items, checked items and the
 /// recent files.
 fn shown(s: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     for c in commands::all().iter().filter(|c| c.is_placed() && c.is_command()) {
         c.is_enabled(s).hash(&mut h);
     }
+    s.dark_pages().hash(&mut h);
     s.recent.hash(&mut h);
     h.finish() | 1
 }
@@ -148,6 +149,7 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
             (None, false) => MenuItem::separator().menu(c.menu()),
         };
         let m = equivalent(m, c).enabled(on(c));
+        let m = if c.id() == "dark-pages" { m.checked(s.is_some_and(App::dark_pages)) } else { m };
         match c.after() {
             Some(a) => m.after(a),
             None => m,
@@ -200,6 +202,9 @@ pub fn popup(s: &App) -> Vec<Row> {
         // AppKit's own item, which the table can't retitle: there the strip's Undo its changes does.
         let title = (c.id() == "undo").then(crate::agents::undo_title_now).flatten().unwrap_or_else(|| c.title().to_string());
         let item = Item::new(i.to_string(), title).shortcut_of(c.id());
+        if c.id() == "dark-pages" {
+            return item.checked(s.dark_pages());
+        }
         match c.tool {
             Some((_, icon)) => item.icon(icon),
             None => item,

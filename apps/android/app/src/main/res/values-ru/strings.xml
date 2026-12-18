@@ -216,6 +216,8 @@
     <string name="password_wrong">Этот пароль не подошёл. Попробуйте ещё раз.</string>
     <string name="open">Открыть</string>
     <string name="language">Язык</string>
+    <string name="dark_pages">Тёмные страницы</string>
+    <string name="dark_pages_about">Показывать светлый текст на тёмной бумаге, не изменяя файл.</string>
     <string name="dim_pages">Затемнить страницы</string>
     <string name="matches">Совпадения</string>
     <string name="show_matches">Показать все совпадения</string>

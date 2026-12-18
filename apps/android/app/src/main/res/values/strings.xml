@@ -354,6 +354,10 @@
     <string name="open">Open</string>
     <!-- Both apps, the Settings row that opens the system's setting for the app's own language (Android 13 and up). -->
     <string name="language">Language</string>
+    <!-- Both apps, page colours in the reader menu and appearance settings. -->
+    <string name="dark_pages">Dark pages</string>
+    <!-- Both apps, explanation under the dark pages switch in Settings. -->
+    <string name="dark_pages_about">Use light text on dark paper without changing the file.</string>
     <!-- Both apps, the reader's More menu, a switch: darkens the pages (and what's around them) without changing their colours. -->
     <string name="dim_pages">Dim pages</string>
     <!-- Both apps, the list of a search's matches, each with the words around it: its title, and on iOS the search bar's button that opens it. -->

@@ -3,7 +3,7 @@
 
 use crate::view::{View, VisKey};
 use reader_core::{PageRenderer, TILE, Tile, TileKey, TileKind};
-pub use reader_view_core::tiles::{Plan, meets, plan, plan_with, preview_key, preview_scale, solid_color};
+pub use reader_view_core::tiles::{Plan, meets, plan, plan_themed, plan_with, preview_key, preview_scale, solid_color};
 use rune::{Color, Pixels};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -88,7 +88,7 @@ pub fn show_landed(
         let px = Pixels::new();
         if pad {
             let (w, h) = (t.bitmap.width as usize, t.bitmap.height as usize);
-            let mut buf = vec![255u8; TILE as usize * TILE as usize * 4];
+            let mut buf = k.theme.paper().repeat(TILE as usize * TILE as usize);
             for y in 0..h {
                 buf[y * TILE as usize * 4..y * TILE as usize * 4 + w * 4].copy_from_slice(&t.bitmap.data[y * w * 4..(y + 1) * w * 4]);
             }

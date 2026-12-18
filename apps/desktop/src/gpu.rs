@@ -1,7 +1,7 @@
 //! GPU page drawing, dogfooded directly from `reader-rune-view::gpu`.
 
 use crate::app::App;
-use reader_core::Document;
+use reader_core::{Document, PageTheme};
 pub use reader_rune_view::gpu::{GpuConfig, GpuHeadlessMode, GpuHost, PageCompositor as Compositor, Scenes, effect, enabled, scene_scale, settle};
 use rune::Waker;
 use std::ops::Range;
@@ -35,6 +35,10 @@ impl GpuHost for App {
             let y = t.view.scroll[1];
             t.doc.as_ref().map(|d| (d.clone(), t.view.layout.range(y, y + self.viewport[1])))
         })
+    }
+
+    fn gpu_page_theme(&self) -> PageTheme {
+        self.tab().map_or(PageTheme::Original, |t| t.view.page_theme)
     }
 
     fn gpu_on_settled(&self, doc: &Document, pages: Range<usize>) {

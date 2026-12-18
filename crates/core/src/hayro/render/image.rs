@@ -479,7 +479,7 @@ impl Renderer<'_> {
 
                         match paint {
                             Paint::Color(c) => {
-                                let color = c.to_rgba().to_rgba8();
+                                let color = self.theme.ink(c.to_rgba().to_rgba8(), false);
                                 let alpha = color[3];
 
                                 let blend_mode = self.ctx.blend_mode();
@@ -609,7 +609,11 @@ impl Renderer<'_> {
             }
             hayro_interpret::Image::Raster(r) => {
                 r.with_rgba(
-                    |image, alpha| {
+                    |mut image, alpha| {
+                        if self.theme == crate::PageTheme::Night {
+                            let area = props.transform.determinant().abs() * local.width() * local.height();
+                            super::night::adapt(&mut image, alpha.as_ref(), area / self.page_area);
+                        }
                         let (sx, sy) = image.scale_factors();
                         transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
                         self.ctx.set_transform(transform);

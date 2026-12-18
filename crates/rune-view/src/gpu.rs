@@ -4,6 +4,7 @@
 //! When `feature = "gpu"` is off (for example on `wasm32`) or when a host does not attach a GPU
 //! compositor, pages render automatically via CPU tiles with no GPU overhead.
 
+use reader_core::PageTheme;
 use rune::render::EffectSite;
 use rune::wgpu;
 use std::ops::Range;
@@ -96,6 +97,11 @@ pub trait GpuHost {
         None
     }
 
+    /// Page colours of the primary view, including while its new scenes are pending.
+    fn gpu_page_theme(&self) -> PageTheme {
+        PageTheme::Original
+    }
+
     /// Called once visible pages settle onto the GPU so the host can release CPU tiles/lists.
     fn gpu_on_settled(&self, _doc: &reader_core::Document, _pages: Range<usize>) {}
 
@@ -121,6 +127,7 @@ pub(crate) trait GpuHostAccess<S> {
     fn has_documents(&self, s: &S) -> bool;
     fn document(&self, s: &S, doc_id: u64) -> Option<reader_core::Document>;
     fn settle_target(&self, s: &S) -> Option<(reader_core::Document, Range<usize>)>;
+    fn page_theme(&self, s: &S) -> PageTheme;
     fn on_settled(&self, s: &S, doc: &reader_core::Document, pages: Range<usize>);
     fn headless_mode(&self, s: &S) -> GpuHeadlessMode;
     fn active_zoom_scale(&self, s: &S) -> Option<(f32, f32)>;
@@ -137,6 +144,7 @@ impl<S: GpuHost> GpuHostAccess<S> for DirectHost {
     fn has_documents(&self, s: &S) -> bool { s.gpu_has_documents() }
     fn document(&self, s: &S, doc_id: u64) -> Option<reader_core::Document> { s.gpu_document(doc_id) }
     fn settle_target(&self, s: &S) -> Option<(reader_core::Document, Range<usize>)> { s.gpu_settle_target() }
+    fn page_theme(&self, s: &S) -> PageTheme { s.gpu_page_theme() }
     fn on_settled(&self, s: &S, doc: &reader_core::Document, pages: Range<usize>) { s.gpu_on_settled(doc, pages); }
     fn headless_mode(&self, s: &S) -> GpuHeadlessMode { s.gpu_headless_mode() }
     fn active_zoom_scale(&self, s: &S) -> Option<(f32, f32)> { s.gpu_active_zoom_scale() }
@@ -153,6 +161,7 @@ impl<S, F: Fn(&S) -> &crate::PdfView> GpuHostAccess<S> for PdfViewHost<'_, F> {
     fn has_documents(&self, s: &S) -> bool { (self.0)(s).document().is_some() }
     fn document(&self, s: &S, doc_id: u64) -> Option<reader_core::Document> { (self.0)(s).document().filter(|d| d.id() == doc_id).cloned() }
     fn settle_target(&self, s: &S) -> Option<(reader_core::Document, Range<usize>)> { (self.0)(s).gpu_settle_target() }
+    fn page_theme(&self, s: &S) -> PageTheme { (self.0)(s).page_theme() }
     fn on_settled(&self, s: &S, doc: &reader_core::Document, pages: Range<usize>) { (self.0)(s).gpu_on_settled(doc, pages); }
     fn headless_mode(&self, _s: &S) -> GpuHeadlessMode { GpuHeadlessMode::Window }
     fn active_zoom_scale(&self, s: &S) -> Option<(f32, f32)> { let p = (self.0)(s); Some((p.zoom(), p.display_scale())) }
@@ -160,6 +169,32 @@ impl<S, F: Fn(&S) -> &crate::PdfView> GpuHostAccess<S> for PdfViewHost<'_, F> {
 }
 
 pub use imp::*;
+
+impl Scenes {
+    pub fn want(&self, doc: &reader_core::Document, pages: impl IntoIterator<Item = usize>, scale: f32) {
+        self.want_themed(doc, pages, scale, PageTheme::Original);
+    }
+
+    pub fn want_more(&self, doc: &reader_core::Document, pages: impl IntoIterator<Item = usize>, scale: f32) {
+        self.want_more_themed(doc, pages, scale, PageTheme::Original);
+    }
+
+    pub fn draws(&self, doc: u64, page: usize) -> bool {
+        self.draws_themed(doc, page, PageTheme::Original)
+    }
+
+    pub fn has(&self, doc: u64, page: usize) -> bool {
+        self.has_themed(doc, page, PageTheme::Original)
+    }
+
+    pub fn current(&self, doc: &reader_core::Document, page: usize) -> Option<bool> {
+        self.current_themed(doc, page, PageTheme::Original)
+    }
+}
+
+pub fn effect(doc: u64, page: usize) -> rune::El {
+    effect_themed(doc, page, PageTheme::Original)
+}
 
 #[cfg(feature = "gpu")]
 mod gate;
@@ -170,7 +205,7 @@ mod imp {
     use reader_core::display::ListOptions;
     use reader_core::display::vello_cpu::kurbo::Affine;
     use reader_core::display::vello_cpu::peniko::Color;
-    use reader_core::{CancelToken, Document, PixelRect, RenderRequest, TileKey};
+    use reader_core::{CancelToken, Document, PageTheme, PixelRect, RenderRequest, TileKey};
     use reader_render_gpu::{Clip, Gpu, PageScene, Placement, Presenter, Renderer, target_texture, wgpu};
     use rune::{El, Waker};
     use std::collections::{HashMap, HashSet};
@@ -296,21 +331,30 @@ mod imp {
         stale: bool,
     }
 
+    // Layers and scale may reuse an older picture while recording. A change of paper
+    // cannot: two views can be reading the same page in different colours at once.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    struct SceneKey {
+        doc: u64,
+        page: usize,
+        theme: PageTheme,
+    }
+
     struct Job {
         doc: Document,
-        page: usize,
+        key: SceneKey,
         scale: f32,
         layers: u64,
     }
 
     #[derive(Default)]
     struct State {
-        map: HashMap<(u64, usize), Entry>,
+        map: HashMap<SceneKey, Entry>,
         queue: Vec<Job>,
-        building: HashSet<(u64, usize, u32)>,
+        building: HashSet<(SceneKey, u32)>,
         tick: u64,
         waker: Option<Waker>,
-        failed: HashSet<u64>,
+        failed: HashSet<(u64, PageTheme)>,
     }
 
     /// Page scenes for the GPU, built on background threads.
@@ -379,9 +423,9 @@ mod imp {
             matches!(self.ready.load(Ordering::Acquire), RACING | READY | UNDECIDED)
         }
 
-        fn has_all(&self, doc: u64, pages: std::ops::Range<usize>) -> bool {
+        fn has_all(&self, doc: u64, mut pages: std::ops::Range<usize>, theme: PageTheme) -> bool {
             let st = self.shared.0.lock().unwrap();
-            st.failed.contains(&doc) || pages.into_iter().all(|p| st.map.get(&(doc, p)).is_some_and(|e| e.cpu_only || e.scene.is_some()))
+            st.failed.contains(&(doc, theme)) || pages.all(|page| st.map.get(&SceneKey { doc, page, theme }).is_some_and(|e| e.cpu_only || e.scene.is_some()))
         }
 
         fn set_ready(&self, state: u8) {
@@ -409,15 +453,15 @@ mod imp {
             self.landed.swap(false, Ordering::AcqRel)
         }
 
-        pub fn want(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32) {
-            self.want_in(doc, pages, scale, true);
+        pub fn want_themed(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32, theme: PageTheme) {
+            self.want_in(doc, pages, scale, theme, true);
         }
 
-        pub fn want_more(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32) {
-            self.want_in(doc, pages, scale, false);
+        pub fn want_more_themed(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32, theme: PageTheme) {
+            self.want_in(doc, pages, scale, theme, false);
         }
 
-        fn want_in(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32, fresh: bool) {
+        fn want_in(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32, theme: PageTheme, fresh: bool) {
             if FAILED.load(Ordering::Relaxed) {
                 self.clear();
                 return;
@@ -437,8 +481,9 @@ mod imp {
                 if planned >= KEEP {
                     break;
                 }
-                let building = st.building.contains(&(id, page, scale.to_bits()));
-                let e = st.map.entry((id, page)).or_default();
+                let key = SceneKey { doc: id, page, theme };
+                let building = st.building.contains(&(key, scale.to_bits()));
+                let e = st.map.entry(key).or_default();
                 if e.tick == tick {
                     continue;
                 }
@@ -451,7 +496,7 @@ mod imp {
                     continue;
                 }
                 e.wanted = scale;
-                queue.push(Job { doc: doc.clone(), page, scale, layers });
+                queue.push(Job { doc: doc.clone(), key, scale, layers });
             }
             if fresh {
                 st.queue = queue;
@@ -459,7 +504,7 @@ mod imp {
                 st.queue.extend(queue);
             }
             if st.map.len() > KEEP {
-                let mut ticks: Vec<((u64, usize), u64)> = st.map.iter().map(|(k, e)| (*k, e.tick)).collect();
+                let mut ticks: Vec<(SceneKey, u64)> = st.map.iter().map(|(k, e)| (*k, e.tick)).collect();
                 ticks.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
                 for (k, _) in ticks.into_iter().skip(KEEP) {
                     st.map.remove(&k);
@@ -474,27 +519,30 @@ mod imp {
         pub fn replace_doc(&self, old: u64, new: u64, pairs: &[(usize, usize)], redrawn: &HashSet<usize>) {
             let (lock, cv) = &*self.shared;
             let mut st = lock.lock().unwrap();
-            let olds: HashMap<usize, Entry> = st.map.iter().filter(|((d, _), _)| *d == old).map(|((_, p), e)| (*p, e.clone())).collect();
-            for &(p, j) in pairs {
-                if let Some(e) = olds.get(&p) {
-                    st.map.insert((new, j), e.clone());
+            let olds: HashMap<_, _> = st.map.iter().filter(|(k, _)| k.doc == old).map(|(k, e)| ((k.page, k.theme), e.clone())).collect();
+            for theme in [PageTheme::Original, PageTheme::Night] {
+                for &(p, page) in pairs {
+                    if let Some(e) = olds.get(&(p, theme)) {
+                        st.map.insert(SceneKey { doc: new, page, theme }, e.clone());
+                    }
                 }
-            }
-            for &j in redrawn {
-                match olds.get(&j) {
-                    Some(e) if e.cpu_only => {
-                        st.map.entry((new, j)).or_insert(Entry { scene: None, ..e.clone() });
+                for &page in redrawn {
+                    let key = SceneKey { doc: new, page, theme };
+                    match olds.get(&(page, theme)) {
+                        Some(e) if e.cpu_only => {
+                            st.map.entry(key).or_insert(Entry { scene: None, ..e.clone() });
+                        }
+                        Some(e) if e.scene.is_some() => {
+                            st.map.entry(key).or_insert(Entry { stale: true, ..e.clone() });
+                        }
+                        _ => {}
                     }
-                    Some(e) if e.scene.is_some() => {
-                        st.map.entry((new, j)).or_insert(Entry { stale: true, ..e.clone() });
-                    }
-                    _ => {}
+                }
+                if st.failed.remove(&(old, theme)) {
+                    st.failed.insert((new, theme));
                 }
             }
             st.queue.retain(|j| j.doc.id() != old);
-            if st.failed.remove(&old) {
-                st.failed.insert(new);
-            }
             drop(st);
             cv.notify_all();
         }
@@ -502,7 +550,8 @@ mod imp {
         pub fn forget(&self, doc: u64) {
             let (lock, cv) = &*self.shared;
             let mut st = lock.lock().unwrap();
-            st.map.retain(|(d, _), _| *d != doc);
+            st.map.retain(|k, _| k.doc != doc);
+            st.failed.retain(|(d, _)| *d != doc);
             st.queue.retain(|j| j.doc.id() != doc);
             drop(st);
             cv.notify_all();
@@ -511,8 +560,8 @@ mod imp {
         pub fn invalidate_doc_layers(&self, doc: u64) {
             let (lock, cv) = &*self.shared;
             let mut st = lock.lock().unwrap();
-            for ((d, _), e) in st.map.iter_mut() {
-                if *d == doc && e.scene.is_some() {
+            for (k, e) in st.map.iter_mut() {
+                if k.doc == doc && e.scene.is_some() {
                     e.stale = true;
                 }
             }
@@ -522,31 +571,40 @@ mod imp {
         }
 
         pub fn get(&self, doc: u64, page: usize) -> Option<Arc<PageScene>> {
+            self.get_themed(doc, page, PageTheme::Original)
+        }
+
+        pub fn get_themed(&self, doc: u64, page: usize, theme: PageTheme) -> Option<Arc<PageScene>> {
             if FAILED.load(Ordering::Relaxed) || self.ready.load(Ordering::Acquire) == CPU_FOR_NOW {
                 return None;
             }
             let st = self.shared.0.lock().unwrap();
-            if st.failed.contains(&doc) {
+            if st.failed.contains(&(doc, theme)) {
                 return None;
             }
-            st.map.get(&(doc, page)).and_then(|e| e.scene.clone())
+            st.map.get(&SceneKey { doc, page, theme }).and_then(|e| e.scene.clone())
         }
 
-        pub fn draws(&self, doc: u64, page: usize) -> bool {
+        pub fn draws_themed(&self, doc: u64, page: usize, theme: PageTheme) -> bool {
             if FAILED.load(Ordering::Relaxed) || matches!(self.ready.load(Ordering::Acquire), CPU_FOR_NOW | RACING) {
                 return false;
             }
             let st = self.shared.0.lock().unwrap();
-            !st.failed.contains(&doc) && !st.map.get(&(doc, page)).is_some_and(|e| e.cpu_only)
+            !st.failed.contains(&(doc, theme)) && !st.map.get(&SceneKey { doc, page, theme }).is_some_and(|e| e.cpu_only)
         }
 
         pub fn fail(&self, docs: &[u64], why: &str) {
+            self.fail_docs(docs.iter().map(|&doc| (doc, PageTheme::Original)), why);
+        }
+
+        fn fail_docs(&self, docs: impl ExactSizeIterator<Item = (u64, PageTheme)>, why: &str) {
+            let count = docs.len();
             let waker = {
                 let mut st = self.shared.0.lock().unwrap();
-                st.failed.extend(docs.iter().copied());
+                st.failed.extend(docs);
                 st.waker.clone()
             };
-            tracing::warn!("GPU pages failed ({why}); drawing {} document(s) with the CPU", docs.len());
+            tracing::warn!("GPU pages failed ({why}); drawing {count} document(s) with the CPU");
             self.landed.store(true, Ordering::Release);
             if let Some(w) = waker {
                 w();
@@ -554,34 +612,39 @@ mod imp {
         }
 
         pub fn fail_pages(&self, pages: &[(u64, usize)], why: &str) {
+            self.fail_keys(pages.iter().map(|&(doc, page)| SceneKey { doc, page, theme: PageTheme::Original }), why);
+        }
+
+        fn fail_keys(&self, pages: impl ExactSizeIterator<Item = SceneKey>, why: &str) {
+            let count = pages.len();
             let waker = {
                 let mut st = self.shared.0.lock().unwrap();
-                for &p in pages {
+                for p in pages {
                     let e = st.map.entry(p).or_default();
                     (e.cpu_only, e.scene) = (true, None);
                 }
                 st.waker.clone()
             };
-            tracing::warn!("GPU pages failed ({why}); drawing {} page(s) with the CPU", pages.len());
+            tracing::warn!("GPU pages failed ({why}); drawing {count} page(s) with the CPU");
             self.landed.store(true, Ordering::Release);
             if let Some(w) = waker {
                 w();
             }
         }
 
-        pub fn has(&self, doc: u64, page: usize) -> bool {
-            self.get(doc, page).is_some()
+        pub fn has_themed(&self, doc: u64, page: usize, theme: PageTheme) -> bool {
+            self.get_themed(doc, page, theme).is_some()
         }
 
-        pub fn current(&self, doc: &Document, page: usize) -> Option<bool> {
+        pub fn current_themed(&self, doc: &Document, page: usize, theme: PageTheme) -> Option<bool> {
             if FAILED.load(Ordering::Relaxed) || self.ready.load(Ordering::Acquire) == CPU_FOR_NOW {
                 return None;
             }
             let st = self.shared.0.lock().unwrap();
-            if st.failed.contains(&doc.id()) {
+            if st.failed.contains(&(doc.id(), theme)) {
                 return None;
             }
-            match st.map.get(&(doc.id(), page)) {
+            match st.map.get(&SceneKey { doc: doc.id(), page, theme }) {
                 Some(e) if e.cpu_only => None,
                 Some(e) => Some(!e.stale && e.scene.is_some() && e.layers == doc.layer_generation()),
                 None => Some(false),
@@ -615,7 +678,7 @@ mod imp {
                 loop {
                     if !st.queue.is_empty() {
                         let job = st.queue.remove(0);
-                        st.building.insert((job.doc.id(), job.page, job.scale.to_bits()));
+                        st.building.insert((job.key, job.scale.to_bits()));
                         break job;
                     }
                     drop(st);
@@ -627,18 +690,17 @@ mod imp {
                     st = cv.wait(st).unwrap();
                 }
             };
-            let id = job.doc.id();
-            let key = (id, job.page, job.scale.to_bits());
+            let key = (job.key, job.scale.to_bits());
             let t = rune::time::now();
-            let size = job.doc.page_size(job.page).map(|s| (s.w, s.h)).unwrap_or((1.0, 1.0));
-            let list = job.doc.display_list(job.page, job.scale, ListOptions { no_zoom: false, ..ListOptions::default() });
-            let scene = list.as_ref().map(|l| Arc::new(PageScene::from_list(l, job.page, size)));
+            let size = job.doc.page_size(job.key.page).map(|s| (s.w, s.h)).unwrap_or((1.0, 1.0));
+            let list = job.doc.display_list(job.key.page, job.scale, ListOptions { theme: job.key.theme, no_zoom: false, ..ListOptions::default() });
+            let scene = list.as_ref().map(|l| Arc::new(PageScene::from_list(l, job.key.page, size)));
             drop(list);
-            job.doc.forget_lists(job.page..job.page + 1, true);
+            job.doc.forget_lists(job.key.page..job.key.page + 1, true);
             if trace {
                 eprintln!(
                     "trace: gpu: page {} scene at {} in {:.1} ms{}",
-                    job.page + 1,
+                    job.key.page + 1,
                     job.scale,
                     t.elapsed().as_secs_f64() * 1e3,
                     if scene.is_none() { " (no display list: CPU tiles)" } else { "" }
@@ -647,7 +709,7 @@ mod imp {
             let waker = {
                 let mut st = lock.lock().unwrap();
                 st.building.remove(&key);
-                if let Some(e) = st.map.get_mut(&(id, job.page))
+                if let Some(e) = st.map.get_mut(&job.key)
                     && job.layers >= e.layers
                 {
                     match scene {
@@ -668,18 +730,22 @@ mod imp {
     }
 
     /// The effect slot a page's GPU drawing goes in; size it to the page.
-    pub fn effect(doc: u64, page: usize) -> El {
-        rune::effect(MARK | page as u32).effect_data([doc as f32, page as f32, 0.0, 0.0])
+    pub fn effect_themed(doc: u64, page: usize, theme: PageTheme) -> El {
+        rune::effect(MARK | page as u32).effect_data([doc as f32, page as f32, if theme == PageTheme::Night { 1.0 } else { 0.0 }, 0.0])
     }
+
+    type Site = (u32, [f32; 4], Arc<PageScene>, SceneKey);
+    // A freed scene's address can be reused when switching paper.
+    type Drawn = ((usize, PageTheme), [f32; 4], [f32; 4]);
 
     struct Engine {
         gpu: Gpu,
         renderer: Renderer,
         presenter: Presenter,
         target: Option<(wgpu::Texture, wgpu::TextureView)>,
-        /// What the target shows: `(scene_ptr, device_rect, clip_rect)` per page slot.
+        /// What the target shows: `((scene_ptr, theme), device_rect, clip_rect)` per page slot.
         /// Including `clip_rect` ensures sub-rect widget moves or resizes re-render cleanly.
-        drawn: Vec<(usize, [f32; 4], [f32; 4])>,
+        drawn: Vec<Drawn>,
         unchecked: bool,
         stalls: u32,
         busy: bool,
@@ -687,7 +753,7 @@ mod imp {
 
     type Check = (std::time::Duration, f64, std::sync::mpsc::Receiver<Option<(std::time::Duration, f64)>>);
 
-    fn moved_only(drawn: &[(usize, [f32; 4], [f32; 4])], now: &[(usize, [f32; 4], [f32; 4])], (w, h): (u32, u32)) -> Option<[f32; 2]> {
+    fn moved_only(drawn: &[Drawn], now: &[Drawn], (w, h): (u32, u32)) -> Option<[f32; 2]> {
         let (first_then, first_now) = (drawn.first()?.1, now.first()?.1);
         let d = [first_now[0] - first_then[0], first_now[1] - first_then[1]];
         if drawn.len() != now.len() {
@@ -722,15 +788,14 @@ mod imp {
         Some(d)
     }
 
-    fn reference<S, H: GpuHostAccess<S>>(host: &S, access: &H, sites: &[(u32, [f32; 4], Arc<PageScene>, u64)], w: u32, h: u32) -> std::sync::mpsc::Receiver<Option<(std::time::Duration, f64)>> {
-        let jobs: Vec<(Document, usize, f32, PixelRect)> = sites
+    fn reference<S, H: GpuHostAccess<S>>(host: &S, access: &H, sites: &[Site], w: u32, h: u32) -> std::sync::mpsc::Receiver<Option<(std::time::Duration, f64)>> {
+        let jobs: Vec<(Document, SceneKey, f32, PixelRect)> = sites
             .iter()
-            .filter_map(|(_, r, s, doc)| {
-                let d = access.document(host, *doc)?;
-                let page = s.page();
-                let scale = r[2] / d.page_size(page).ok()?.w;
+            .filter_map(|(_, r, _, key)| {
+                let d = access.document(host, key.doc)?;
+                let scale = r[2] / d.page_size(key.page).ok()?.w;
                 let (x0, y0, x1, y1) = (r[0].max(0.0), r[1].max(0.0), (r[0] + r[2]).min(w as f32), (r[1] + r[3]).min(h as f32));
-                (x1 > x0 && y1 > y0).then(|| (d, page, scale, PixelRect::new((x0 - r[0]) as u32, (y0 - r[1]) as u32, (x1 - x0).ceil() as u32, (y1 - y0).ceil() as u32)))
+                (x1 > x0 && y1 > y0).then(|| (d, *key, scale, PixelRect::new((x0 - r[0]) as u32, (y0 - r[1]) as u32, (x1 - x0).ceil() as u32, (y1 - y0).ceil() as u32)))
             })
             .collect();
         let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(2)).unwrap_or(4).clamp(2, 8) as u16;
@@ -740,16 +805,17 @@ mod imp {
             let c0 = gate::Clock::now();
             let t = rune::time::now();
             let ok = !jobs.is_empty()
-                && jobs.iter().all(|(d, page, scale, region)| {
-                    let mut req = RenderRequest::page(*page, *scale).region(*region);
+                && jobs.iter().all(|(d, key, scale, region)| {
+                    let mut req = RenderRequest::page(key.page, *scale).region(*region);
+                    req.theme = key.theme;
                     req.threads = threads;
                     req.no_zoom = false;
                     d.render(&req, &CancelToken::new()).is_ok()
                 });
             let took = t.elapsed();
             let others = c0.and_then(|c| Some(gate::Clock::now()?.since(&c).1));
-            for (d, page, ..) in &jobs {
-                d.forget_lists(*page..*page + 1, false);
+            for (d, key, ..) in &jobs {
+                d.forget_lists(key.page..key.page + 1, false);
             }
             let _ = tx.send(others.filter(|_| ok).map(|o| (took, o)));
             if let Some(w) = waker {
@@ -760,15 +826,13 @@ mod imp {
     }
 
     impl Engine {
-        fn failed(&mut self, scenes: Option<&Scenes>, sites: &[(u32, [f32; 4], Arc<PageScene>, u64)], why: &str) {
+        fn failed(&mut self, scenes: Option<&Scenes>, sites: &[Site], why: &str) {
             self.stalls += 1;
             let Some(scenes) = scenes else { return };
             if self.stalls == 1 {
-                let pages: Vec<(u64, usize)> = sites.iter().map(|s| (s.3, s.2.page())).collect();
-                scenes.fail_pages(&pages, why);
+                scenes.fail_keys(sites.iter().map(|s| s.3), why);
             } else {
-                let docs: Vec<u64> = sites.iter().map(|s| s.3).collect();
-                scenes.fail(&docs, why);
+                scenes.fail_docs(sites.iter().map(|s| (s.3.doc, s.3.theme)), why);
             }
         }
     }
@@ -1008,7 +1072,7 @@ mod imp {
                 && let Some(s) = host.scenes(&f.rt.state)
             {
                 let target = host.settle_target(&f.rt.state);
-                if target.as_ref().is_none_or(|(doc, pages)| s.has_all(doc.id(), pages.clone())) {
+                if target.as_ref().is_none_or(|(doc, pages)| s.has_all(doc.id(), pages.clone(), host.page_theme(&f.rt.state))) {
                     if trace {
                         eprintln!("trace: {:>7.1} ms gpu: pages on screen have their scenes; the GPU draws them", trace_ms());
                     }
@@ -1023,7 +1087,7 @@ mod imp {
                 draw_ui(f, overlays);
                 return;
             };
-            let mut sites: Vec<(u32, [f32; 4], Arc<PageScene>, u64)> = Vec::new();
+            let mut sites: Vec<Site> = Vec::new();
             if let Some(scenes) = host.scenes(&f.rt.state) {
                 for (i, inst) in f.rt.instances.iter().enumerate() {
                     if inst.params[1] != rune::render::KIND_EFFECT {
@@ -1033,8 +1097,9 @@ mod imp {
                     if mark & 0xFFFF_0000 != MARK {
                         continue;
                     }
-                    if let Some(scene) = scenes.get(inst.uv[0] as u64, inst.uv[1] as usize) {
-                        sites.push((i as u32, inst.rect, scene, inst.uv[0] as u64));
+                    let key = SceneKey { doc: inst.uv[0] as u64, page: inst.uv[1] as usize, theme: PageTheme::from_dark(inst.uv[2] != 0.0) };
+                    if let Some(scene) = scenes.get_themed(key.doc, key.page, key.theme) {
+                        sites.push((i as u32, inst.rect, scene, key));
                     }
                 }
             }
@@ -1063,9 +1128,9 @@ mod imp {
                 eng.unchecked = false;
                 again = !ok;
             }
-            let drawn: Vec<(usize, [f32; 4], [f32; 4])> = sites
+            let drawn: Vec<Drawn> = sites
                 .iter()
-                .map(|(idx, r, s, _)| (Arc::as_ptr(s) as usize, *r, f.rt.instances[*idx as usize].clip))
+                .map(|(idx, r, s, key)| ((Arc::as_ptr(s) as usize, key.theme), *r, f.rt.instances[*idx as usize].clip))
                 .collect();
             let view = &eng.target.as_ref().unwrap().1;
             if self.clock.is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_millis(500)) {
@@ -1092,8 +1157,9 @@ mod imp {
                         if let Some((zoom, scale)) = host.active_zoom_scale(&f.rt.state) {
                             let rs = zoom * scale;
                             let scale_q = TileKey::quantize(rs);
-                            if sites.iter().all(|s| s.2.scale() == scene_scale(rs)) {
-                                host.on_sharp(&mut f.rt.state, sites[0].3, scale_q, zoom, sites.len());
+                            let theme = host.page_theme(&f.rt.state);
+                            if sites.iter().all(|s| s.3.theme == theme && s.2.scale() == scene_scale(rs)) {
+                                host.on_sharp(&mut f.rt.state, sites[0].3.doc, scale_q, zoom, sites.len());
                             }
                         }
                     }
@@ -1285,7 +1351,7 @@ mod imp {
 #[cfg(not(feature = "gpu"))]
 mod imp {
     use super::{GpuConfig, GpuHost, Overlays, draw_ui};
-    use reader_core::Document;
+    use reader_core::{Document, PageTheme};
     use rune::{El, Waker};
 
     pub const MARK: u32 = 0x7000_0000;
@@ -1311,21 +1377,21 @@ mod imp {
         pub fn take_landed(&self) -> bool {
             false
         }
-        pub fn want(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32) {}
-        pub fn want_more(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32) {}
+        pub fn want_themed(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32, _theme: PageTheme) {}
+        pub fn want_more_themed(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32, _theme: PageTheme) {}
         pub fn forget(&self, _doc: u64) {}
         pub fn invalidate_doc_layers(&self, _doc: u64) {}
         pub fn replace_doc(&self, _old: u64, _new: u64, _pairs: &[(usize, usize)], _redrawn: &std::collections::HashSet<usize>) {}
-        pub fn draws(&self, _doc: u64, _page: usize) -> bool {
+        pub fn draws_themed(&self, _doc: u64, _page: usize, _theme: PageTheme) -> bool {
             false
         }
-        pub fn has(&self, _doc: u64, _page: usize) -> bool {
+        pub fn has_themed(&self, _doc: u64, _page: usize, _theme: PageTheme) -> bool {
             false
         }
         pub fn active(&self) -> bool {
             false
         }
-        pub fn current(&self, _doc: &Document, _page: usize) -> Option<bool> {
+        pub fn current_themed(&self, _doc: &Document, _page: usize, _theme: PageTheme) -> Option<bool> {
             None
         }
         pub fn wait_idle(&self, _timeout: std::time::Duration) {}
@@ -1358,7 +1424,7 @@ mod imp {
 
     pub fn settle() {}
 
-    pub fn effect(_doc: u64, _page: usize) -> El {
+    pub fn effect_themed(_doc: u64, _page: usize, _theme: PageTheme) -> El {
         rune::el()
     }
 }

@@ -54,6 +54,22 @@ impl<H: Host> Ui<'_, H> {
                 .child(text(label.to_owned()).font(self.k.ty.ui).color(text_ink).truncate().min_w(0.).grow(1.)),
         )
     }
+    fn dark_pages_switch(&self, on: bool, action: fn(&mut MobileView, bool)) -> El {
+        let mut k = self.k.clone();
+        k.c.knob_on = k.c.submit_fg;
+        k.c.text_faint = k.c.text_base;
+        k.ty.small = k.ty.ui;
+        rune_kit::Switch::new(on)
+            .label(t::mobile_dark_pages())
+            .control_size(rune_kit::ControlSize::Regular)
+            .track_on_color(k.c.bg_icon_button_contrast)
+            .on_toggle(move |host: &mut H| action(host.mobile(), !on))
+            .build(&k)
+            .w_full()
+            .h(48.)
+            .px(8.)
+            .justify_between()
+    }
     fn menu_rule(&self) -> El {
         el().w_full().py(8.).child(el().h(1.).w_full().fill(self.k.c.border_base))
     }
@@ -370,6 +386,13 @@ impl<H: Host> Ui<'_, H> {
                 }
                 items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
                 items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
+                if !s.reading {
+                    let toggle = self.dark_pages_switch(s.dark_pages(), |s, dark| {
+                        s.set_dark_pages(dark);
+                        s.show(None);
+                    });
+                    items.push(toggle.key("mobile-dark-pages"));
+                }
                 rule(&mut items);
                 items.push(self.menu_row(t::pages(), &bars::PAGES, |s| s.show(Some(Pages))));
                 items.push(self.menu_row(t::mobile_contents(), &ic::BULLET_LIST, |s| s.show(Some(Outline))));
@@ -401,6 +424,8 @@ impl<H: Host> Ui<'_, H> {
                         .child(choice(t::mobile_appearance_light(), s.appearance == Appearance::Light, Appearance::Light))
                         .child(choice(t::mobile_appearance_dark(), s.appearance == Appearance::Dark, Appearance::Dark)),
                 );
+                items.push(self.dark_pages_switch(s.dark_pages_default(), MobileView::set_dark_pages_default).key("mobile-dark-pages-default"));
+                items.push(text(t::mobile_dark_pages_about()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(8.).pb(8.));
                 items.push(link(t::web_privacy(), Privacy));
                 items.push(
                     self.item(&t::whats_new_in(reader_view_core::releases::current().version), |s| {
@@ -614,6 +639,7 @@ impl<H: Host> Ui<'_, H> {
         let mut grid = col().w_full().gap(8.);
         let n = s.layout.len();
         let cell = grid_cell(width);
+        let paper_color = reader_view_core::tiles::solid_color(Some(s.page_theme().paper()));
         let rows = n.saturating_sub(s.grid).min(6).div_ceil(3).max(1) as f32;
         let available = s.viewport[1] - s.insets[0] - s.insets[2] - 96. - if n > 6 { 48. } else { 0. };
         let thumb = grid_thumb_h(cell).min((available / rows - 36.).floor().max(48.));
@@ -623,7 +649,7 @@ impl<H: Host> Ui<'_, H> {
             for i in start..(start + 3).min(n) {
                 let size = s.layout.sizes[i];
                 let scale = ((cell - 8.) / size.w.max(1.)).min(thumb / size.h.max(1.)).max(0.001);
-                let mut paper = el().size(size.w * scale, size.h * scale).fill(Color::WHITE);
+                let mut paper = el().size(size.w * scale, size.h * scale).fill(paper_color);
                 if let Some((_, px)) = s.thumbs.iter().find(|(p, _)| *p == i) {
                     paper = paper.pixels(px);
                 }
@@ -676,7 +702,8 @@ impl MobileView {
         let target = (cell - 8.).max(grid_thumb_h(cell)).max(1.);
         let dpi = if self.scale.is_finite() { self.scale.max(1.) } else { 1. };
         let pixels = (target * dpi).max(256.);
-        let req = reader_core::RenderRequest::page(i, pixels / size.w.max(size.h).max(1.));
+        let mut req = reader_core::RenderRequest::page(i, pixels / size.w.max(size.h).max(1.));
+        req.theme = self.page_theme();
         let px = rune::Pixels::new();
         if let Ok(b) = doc.render(&req, &reader_core::CancelToken::new()) {
             px.set(b.width, b.height, b.data);

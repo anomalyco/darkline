@@ -183,6 +183,8 @@
     <string name="password_wrong">密码不正确，请重试。</string>
     <string name="open">打开</string>
     <string name="language">语言</string>
+    <string name="dark_pages">深色页面</string>
+    <string name="dark_pages_about">在深色纸张上显示浅色文字，不更改文件。</string>
     <string name="dim_pages">调暗页面</string>
     <string name="matches">匹配项</string>
     <string name="show_matches">显示所有匹配项</string>

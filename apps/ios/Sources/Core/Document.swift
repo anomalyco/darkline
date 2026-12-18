@@ -17,13 +17,13 @@ protocol PdfDocument: AnyObject, Sendable {
     var title: String? { get }
     /// How the file asks to be laid out side by side (its `/PageLayout` and `/Direction`).
     var layoutHints: LayoutHints { get }
-    /// The part `rect` (pixels) of page `page` drawn at `scale` pixels a point, on white, with its
+    /// The part `rect` (pixels) of page `page` drawn at `scale` pixels a point, with its
     /// annotations or (a form field's box under its text typed in place) without; nil when
     /// cancelled or failed.
-    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, annotations: Bool) -> RenderedImage?
+    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, annotations: Bool, darkPages: Bool) -> RenderedImage?
     /// As `render` with annotations, the one at place `hiding` of the page's `/Annots` left out:
     /// the page under a text box typed in place.
-    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, hiding: Int) -> RenderedImage?
+    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, hiding: Int, darkPages: Bool) -> RenderedImage?
     func outline() -> [OutlineItem]
     func links(page: Int) -> [PageLink]
     func text(page: Int) -> PageText
@@ -257,8 +257,8 @@ extension PdfDocument {
     func pagePresentation(page: Int) -> PagePresentation? { nil }
     func resolveRemoteDest(page: Int, top: CGFloat?, destName: String?) -> (page: Int, top: CGFloat?)? { nil }
 
-    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel) -> RenderedImage? {
-        render(page: page, scale: scale, rect: rect, cancel: cancel, annotations: true)
+    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, darkPages: Bool = false) -> RenderedImage? {
+        render(page: page, scale: scale, rect: rect, cancel: cancel, annotations: true, darkPages: darkPages)
     }
 }
 

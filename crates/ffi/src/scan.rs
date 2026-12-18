@@ -10,8 +10,8 @@
 //! `exif` degrees). A session is safe to use from several threads; processing doesn't hold it, so
 //! the review's calls answer while a page is made.
 
-use crate::{Fail, Format, ReaderCancel, ReaderEdit, ReaderEditState, ReaderStatus, ReaderString, bad, blit, buffer, call, format, get, out, text_arg, token};
-use reader_core::{Document, PixelRect, RenderRequest};
+use crate::{Fail, ReaderCancel, ReaderEdit, ReaderEditState, ReaderStatus, ReaderString, bad, blit, buffer, call, format, get, out, text_arg, token};
+use reader_core::{Document, PageTheme, PixelRect, RenderRequest};
 use reader_ops::edit::{LayerWord, Op, SaveOptions, ScanPage};
 use reader_scan::process::{ColourChoice, Options, Photo, Processed, detect_thumb_over_text, fill_margin_mask, flatten, flatten_rgb_to, glare_stats, merge_glare, merge_lowlight, process};
 use std::collections::VecDeque;
@@ -868,7 +868,7 @@ pub unsafe extern "C" fn reader_scan_preview(
         let (w, h) = (((size.w * scale).floor() as u32).clamp(1, max_width), ((size.h * scale).floor() as u32).clamp(1, max_height));
         let px = unsafe { buffer(pixels, stride, capacity, w, h) }?;
         let bm = d.render(&RenderRequest::page(0, scale).region(PixelRect::new(0, 0, w, h)), &reader_core::CancelToken::new())?;
-        blit(&bm, w, h, px, stride, if matches!(fmt, Format::Rgba) { Format::Rgba } else { fmt });
+        blit(&bm, w, h, px, stride, fmt, PageTheme::Original);
         unsafe { out(width, w) }?;
         unsafe { out(height, h) }
     })

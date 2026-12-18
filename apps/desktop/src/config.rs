@@ -40,6 +40,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("version", Kind::Integer),
     ("language", Kind::Text),
     ("theme-color", Kind::Text),
+    ("dark-pages", Kind::Switch),
     ("show-notes", Kind::Switch),
     ("scripts", Kind::Switch),
     ("media", Kind::Switch),

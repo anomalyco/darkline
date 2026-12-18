@@ -27,7 +27,7 @@ impl Renderer<'_> {
 
         let paint: PaintType = match paint.clone() {
             Paint::Color(c) => {
-                let c = c.to_rgba().to_rgba8();
+                let c = self.theme.paint(c.to_rgba().to_rgba8(), false, self.ctx.blend_mode().mix == peniko::Mix::Screen);
                 AlphaColor::from_rgba8(c[0], c[1], c[2], c[3]).into()
             }
             Paint::Pattern(p) => {
@@ -55,7 +55,7 @@ impl Renderer<'_> {
                         const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
 
                         clip_path = s.shading.clip_path.clone();
-                        if let Some((pixmap, transform)) = mesh_texture(&s, bbox) {
+                        if let Some((pixmap, transform)) = mesh_texture(&s, bbox, self.theme) {
                             paint_transform = path_transform.inverse() * transform;
                             PaintType::Image(Image {
                                 image: ImageSource::Pixmap(Arc::new(pixmap)),
@@ -80,9 +80,7 @@ impl Renderer<'_> {
                                 .iter()
                                 .map(|stop| ColorStop {
                                     offset: stop.offset,
-                                    color: DynamicColor::from_alpha_color(AlphaColor::<Srgb>::new(
-                                        stop.color,
-                                    )),
+                                    color: DynamicColor::from_alpha_color(self.theme.shade(stop.color)),
                                 })
                                 .collect::<Vec<_>>();
 
@@ -113,7 +111,7 @@ impl Renderer<'_> {
                             let (width, height, transform) =
                                 encoded.sample_texture(bbox, 1.0, |sample| {
                                     let pixel =
-                                        AlphaColor::<Srgb>::new(sample).premultiply().to_rgba8();
+                                        self.theme.shade(sample).premultiply().to_rgba8();
                                     may_have_transparency |= pixel.a != 255;
                                     image.push(pixel);
                                 });
@@ -176,7 +174,7 @@ const PATCH_STEP_PX: f64 = 3.0;
 /// screen needs, and pixels are written as triangles are rasterised. hayro's `encode` keeps every
 /// triangle of the mesh and a hash-map entry per device pixel it covers, whatever is drawn: a
 /// transit map's mesh took 1.1 GB at a quarter scale. `None` for other shadings.
-fn mesh_texture(s: &ShadingPattern, bbox: Rect) -> Option<(Pixmap, Affine)> {
+fn mesh_texture(s: &ShadingPattern, bbox: Rect, theme: crate::PageTheme) -> Option<(Pixmap, Affine)> {
     let function = match s.shading.shading_type.as_ref() {
         ShadingType::TriangleMesh { function, .. } | ShadingType::CoonsPatchMesh { function, .. } | ShadingType::TensorProductPatchMesh { function, .. } => function,
         _ => return None,
@@ -190,7 +188,7 @@ fn mesh_texture(s: &ShadingPattern, bbox: Rect) -> Option<(Pixmap, Affine)> {
         if let Some(tf) = &s.transfer_function {
             k = tf.apply(&HayroColor::new(k)).components();
         }
-        AlphaColor::<Srgb>::new(k).premultiply().to_rgba8()
+        theme.shade(k).premultiply().to_rgba8()
     };
     let background = finish(s.shading.background.as_ref().map_or(HayroColor::TRANSPARENT, |b| space.to_rgba(b, 1.0)));
     let mut px = vec![background; w as usize * h as usize];

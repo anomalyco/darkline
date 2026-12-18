@@ -47,7 +47,7 @@ impl Renderer<'_> {
         };
         self.ctx.push_layer(
             None,
-            Some(convert_blend_mode(blend_mode)),
+            Some(convert_blend_mode(blend_mode, self.theme)),
             Some(opacity),
             // TODO: Deduplicate
             mask.map(|m| {
@@ -77,6 +77,7 @@ fn draw_soft_mask(
 ) -> Mask {
     let mut ctx = vello_cpu::RenderContext::new_with(width, height, derive_settings(&settings));
     ctx.set_aliasing_threshold(global.aliasing_threshold);
+    // Mask colours encode coverage, not visible ink. Keep this child in original colours.
     let mut renderer = Renderer::new(&mut ctx, global);
 
     let bg_color = mask.background_color().to_rgba();

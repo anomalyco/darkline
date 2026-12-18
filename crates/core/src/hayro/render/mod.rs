@@ -45,6 +45,7 @@ mod glyph_cache;
 pub use glyph_cache::set_glyph_budget;
 mod image;
 mod mask;
+mod night;
 mod paint;
 mod path;
 mod tiling;
@@ -154,6 +155,8 @@ impl GlobalState {
 }
 
 pub(crate) struct Renderer<'a> {
+    theme: crate::PageTheme,
+    page_area: f64,
     global: &'a GlobalState,
     pub(crate) ctx: &'a mut dyn Canvas,
     pub(crate) inside_pattern: bool,
@@ -165,6 +168,8 @@ impl<'r> Renderer<'r> {
     pub(crate) fn new(ctx: &'r mut dyn Canvas, global: &'r GlobalState) -> Self {
         Self {
             global,
+            theme: crate::PageTheme::Original,
+            page_area: f64::INFINITY,
             ctx,
             inside_pattern: false,
             soft_mask_cache: FxHashMap::default(),
@@ -188,14 +193,14 @@ impl<'r> Renderer<'r> {
         self.ctx.set_transform(props.transform);
         self.apply_soft_mask(props.soft_mask.as_ref());
         self.ctx
-            .set_blend_mode(convert_blend_mode(props.blend_mode));
+            .set_blend_mode(convert_blend_mode(props.blend_mode, self.theme));
     }
 
     fn apply_image_props(&mut self, props: &ImageDrawProps<'_>) {
         self.ctx.set_transform(props.transform);
         self.apply_soft_mask(props.soft_mask.as_ref());
         self.ctx
-            .set_blend_mode(convert_blend_mode(props.blend_mode));
+            .set_blend_mode(convert_blend_mode(props.blend_mode, self.theme));
     }
 }
 
@@ -312,6 +317,7 @@ impl<'a> RenderCache<'a> {
 /// Settings for rendering a page.
 #[derive(Clone, Copy)]
 pub struct RenderSettings {
+    pub theme: crate::PageTheme,
     /// Whether all images should forcibly be rendered with bilinear interpolation.
     pub force_image_interpolation: bool,
     /// The aliasing threshold for fills and strokes.
@@ -328,6 +334,7 @@ pub struct RenderSettings {
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
+            theme: crate::PageTheme::Original,
             force_image_interpolation: false,
             aliasing_threshold: None,
             hinting: true,
@@ -368,6 +375,8 @@ pub(crate) fn render_into<'a>(
         let mapped_crop_box = transform
             .transform_rect_bbox(crop_box)
             .inflate(1.0 / 256.0, 1.0 / 256.0);
+        device.theme = render_settings.theme;
+        device.page_area = mapped_crop_box.width() * mapped_crop_box.height();
         let clip_crop_box = !axis_aligned || !mapped_crop_box.contains_rect(target);
 
         if clip_crop_box {
@@ -397,7 +406,7 @@ fn convert_fill_rule(fill_rule: FillRule) -> Fill {
     }
 }
 
-fn convert_blend_mode(blend_mode: BlendMode) -> peniko::BlendMode {
+fn convert_blend_mode(blend_mode: BlendMode, theme: crate::PageTheme) -> peniko::BlendMode {
     let mix = match blend_mode {
         BlendMode::Normal => Mix::Normal,
         BlendMode::Multiply => Mix::Multiply,
@@ -417,5 +426,17 @@ fn convert_blend_mode(blend_mode: BlendMode) -> peniko::BlendMode {
         BlendMode::Luminosity => Mix::Luminosity,
     };
 
+    // Multiply highlights can only darken the paper. Use the dual blend on light ink.
+    let mix = if theme == crate::PageTheme::Night {
+        match mix {
+            Mix::Multiply => Mix::Screen,
+            Mix::Screen => Mix::Multiply,
+            Mix::Darken => Mix::Lighten,
+            Mix::Lighten => Mix::Darken,
+            other => other,
+        }
+    } else {
+        mix
+    };
     peniko::BlendMode::new(mix, Compose::SrcOver)
 }

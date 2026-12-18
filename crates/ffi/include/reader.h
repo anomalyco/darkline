@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 51
+#define READER_ABI_VERSION 52
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -64,15 +64,15 @@
 #define READER_RENDER_NO_ANNOTATIONS 1
 
 /**
- * Opaque RGBX instead of premultiplied RGBA: the same bytes over a page (drawn on white, every
- * pixel's alpha is 255), and white, not transparent, past the page's edge. Android's
+ * Opaque RGBX instead of premultiplied RGBA: the same bytes over a page (every pixel's
+ * alpha is 255), and paper, not transparent, past the page's edge. Android's
  * `ARGB_8888` `Bitmap` with `setHasAlpha(false)`. A render flag.
  */
 #define READER_RENDER_RGBX 2
 
 /**
  * Opaque BGRX: blue, green, red, 255 in memory (32-bit little-endian, the alpha skipped: iOS's
- * `noneSkipFirst | byteOrder32Little`, Core Animation's native format), white past the page's
+ * `noneSkipFirst | byteOrder32Little`, Core Animation's native format), paper past the page's
  * edge. A render flag; not with READER_RENDER_RGBX.
  */
 #define READER_RENDER_BGRX 4
@@ -88,6 +88,11 @@
  * markers (`reader_document_note_markers`). A render flag.
  */
 #define READER_RENDER_NO_NOTES 8
+
+/**
+ * Draw light text on dark paper for reading. A view-only render flag.
+ */
+#define READER_RENDER_DARK_PAGES 16
 
 /**
  * Every pixel of the tile is the same (blank paper, a margin): its colour is the first pixel's,
@@ -2704,8 +2709,8 @@ void reader_cancel_free(struct ReaderCancel *cancel);
  * Render the `width` × `height` tile at `x, y` of page `page`'s pixel grid at `scale` (pixels
  * per point) into `pixels`: RGBA, 8 bits a channel, premultiplied alpha (or READER_RENDER_RGBX
  * or BGRX, opaque), rows `stride` bytes apart (any; a multiple of 64 suits the platforms'
- * graphics best), `capacity` bytes in all. The page is drawn on opaque white; what of the tile
- * lies past the page's edge is cleared to transparent (white, opaque formats). The padding at
+ * graphics best), `capacity` bytes in all. The paper is opaque white unless READER_RENDER_DARK_PAGES
+ * is set. Past the page's edge is transparent (paper for opaque formats). The padding at
  * the end of each row may be written. `cancel` may be null; `flags` are READER_RENDER_*;
  * `rendered` (may be null) gets READER_RENDERED_* flags (SOLID: show the first pixel's colour).
  * Tiles of one document render in parallel from several threads.

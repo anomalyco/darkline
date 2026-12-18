@@ -365,7 +365,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         });
         m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) }).separator();
     }
-    // Show notes, checked while markers show (the menu bar can't check an item); before it the
+    if let Some(e) = crate::commands::by_id("dark-pages").filter(|e| e.is_enabled(s)) {
+        m = m.item(item(e).icon(&ic::APPEARANCE).checked(s.dark_pages())).separator();
+    }
+    // Show notes, checked while markers show; before it the
     // notes' list, when a narrow toolbar has no room for its button.
     if s.tab().is_some_and(|t| t.doc.is_some()) {
         if crate::chrome::narrow_frame(s) {

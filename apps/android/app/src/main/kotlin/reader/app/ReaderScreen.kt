@@ -172,6 +172,7 @@ import reader.app.ui.Menu
 import reader.app.ui.MenuCaption
 import reader.app.ui.MenuDivider
 import reader.app.ui.MenuRow
+import reader.app.ui.MonoAccentDark
 import reader.app.ui.mainButtonColors
 import reader.app.ui.rememberOpenSheet
 import reader.engine.Annot
@@ -317,6 +318,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // Resources that follow a configuration change (the app's language among them).
     val resources = LocalResources.current
     val search by model.search.collectAsStateWithLifecycle()
+    val darkPages by model.darkPages.collectAsStateWithLifecycle()
     val dim by model.dim.collectAsStateWithLifecycle()
     val showNotes by model.showNotes.collectAsStateWithLifecycle()
     val openNote by model.openNote.collectAsStateWithLifecycle()
@@ -431,6 +433,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // Back in front: Settings may have switched active-content options on or off.
     LifecycleResumeEffect(scripts, playback, model) {
         scripts.refresh()
+        model.refreshDarkPages()
         val appPrefs = Prefs.prefs(context, Prefs.APP)
         playback.updateEnabled(appPrefs.getBoolean(Prefs.MEDIA, true))
         model.updateModels3DEnabled(appPrefs.getBoolean(Prefs.MODELS_3D, true))
@@ -551,7 +554,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     var fieldBar by remember { mutableIntStateOf(0) }
     var pill by remember { mutableIntStateOf(0) }
     val ime = WindowInsets.ime.getBottom(density)
-    val accent = t.accent.toArgb()
+    val pageAccent = if (darkPages) AppThemeColor.current(context)?.accentDark ?: MonoAccentDark else t.accent
+    val accent = pageAccent.toArgb()
+    val selection = if (darkPages) pageAccent.copy(alpha = 0.35f) else t.selection
+    val pageHit = if (darkPages) t.hit.copy(alpha = 0.22f) else t.hit
+    val currentHit = if (darkPages) t.currentHit.copy(alpha = 0.42f) else t.currentHit
 
     // Edit text at a page point: its paragraph typed in place, or its line so ([oneLine], or where
     // its block can't be a paragraph's edit, the bar saying why).
@@ -1343,7 +1350,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.padTop = top
                         v.padBottom = bottom + dockRoom
                         v.edgeTop = if (chrome || searching) top else if (notices > 0) statusTop + notices else 0
-                        v.setColors(t.surround.toArgb(), t.border.toArgb(), t.hit.toArgb(), t.currentHit.toArgb(), t.selection.toArgb())
+                        v.setColors(t.surround.toArgb(), t.border.toArgb(), pageHit.toArgb(), currentHit.toArgb(), selection.toArgb())
                         v.setHits(search.hits, search.current)
                         v.dim = if (dim) DIM_AMOUNT else 0f
                         v.fitPage = fitPage
@@ -1358,7 +1365,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.toolColor = SWATCHES[colour].color.toArgb()
                         v.toolWidth = if (mode == ON_TEXT_BOX) 1f else LINE
                         v.textBoxSize = boxSize
-                        v.frameColor = t.accent.toArgb()
+                        v.frameColor = accent
                         v.dangerColor = t.danger.toArgb()
                         v.selectedAnnot = annot
                         v.selectedStampName = annot?.takeIf { it.turnable }?.let { frame.context.getString(R.string.stamps_named, it.text.orEmpty().replace(" · ", ", ")) }
@@ -1372,9 +1379,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.fieldError = filling?.takeIf { it.turn == 0 }?.let { scripts.error(it.name) }
                         v.errorBackground = t.bgBase.toArgb()
                         if (v.errorIcon == null) v.errorIcon = ContextCompat.getDrawable(frame.context, R.drawable.ic_r_error)?.mutate()
-                        v.setFieldColor(t.accent.toArgb())
+                        v.setFieldColor(accent)
                         // Read here, a state AndroidView's update observes: a new colour tints them at once.
-                        v.handleTint = t.accent.toArgb()
+                        v.handleTint = accent
                         v.focusedField = focus
                         // Notes' markers in the theme's colour (its contrast fill), on or off, the open one kept.
                         v.noteFill = t.contrast.toArgb()
@@ -1574,7 +1581,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     MenuDivider()
                                     // Names what it switches to.
                                     MenuRow(if (fitPage) R.drawable.ic_m_fit_width else R.drawable.ic_m_fit_page, stringResource(if (fitPage) R.string.fit_width else R.string.fit_page), onClick = act { model.setFitPage(!fitPage) })
-                                    MenuRow(R.drawable.ic_m_dim, stringResource(R.string.dim_pages), checked = dim, onClick = act { model.setDim(!dim) })
+                                    MenuRow(R.drawable.ic_m_dim, stringResource(R.string.dark_pages), checked = darkPages, onClick = act { model.setDarkPages(!darkPages) })
+                                    if (!darkPages) MenuRow(R.drawable.ic_r_light_mode, stringResource(R.string.dim_pages), checked = dim, onClick = act { model.setDim(!dim) })
                                     // Notes' markers on the pages (highlights stay: they're the page's marks).
                                     MenuRow(R.drawable.ic_r_note, stringResource(R.string.show_notes), checked = showNotes, onClick = act { model.setShowNotes(!showNotes) })
                                 }
@@ -2311,7 +2319,7 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
         snapshotFlow { grid.layoutInfo.visibleItemsInfo.map { it.index } }.collect { shown ->
             if (shown.isEmpty()) return@collect
             val ahead = (shown.last() + 1..minOf(pages.doc.pageCount - 1, shown.last() + 9))
-            pages.wantExtra((shown + ahead).map { TileKey(it, 0, -1, -1) })
+            pages.wantExtra((shown + ahead).map { TileKey(it, 0, -1, -1, pages.darkPages) })
         }
     }
     // A long press (or a screen reader's): Select mode with this page picked, or this page picked too.
@@ -2435,8 +2443,10 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    // Read the preview and its paper together when a preview lands or the theme changes.
+                    val bmp = landed.let { pages.preview(i) }
                     Box(
-                        Modifier.fillMaxWidth().aspectRatio(size.width / size.height).background(Color.White)
+                        Modifier.fillMaxWidth().aspectRatio(size.width / size.height).background(Color(pages.paperColor))
                             .border(if (here || picked) 2.dp else 1.dp, if (picked) t.accent else if (here) t.active else t.border)
                             .drawWithContent {
                                 drawContent()
@@ -2448,8 +2458,6 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
                                 }
                             },
                     ) {
-                        // Read again whenever a preview lands: one shown may be from before an edit (stale), its new one on its way.
-                        val bmp = landed.let { pages.preview(i) }
                         bmp?.let { b -> Image(remember(b) { b.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
                         // Selecting: each page's check, filled in the accent when it's picked.
                         if (picks.on) {
