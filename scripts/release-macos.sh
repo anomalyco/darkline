@@ -35,7 +35,9 @@ zip="$out/$NAME-$v-macos-universal.zip"
 dmg="$out/$NAME-$v-macos-universal.dmg"
 rm -f "$zip" "$dmg" "$out/$CLI-$v-darwin-arm64.tar.gz" "$out/$CLI-$v-darwin-x64.tar.gz" "$out/install.sh" "$out/SHA256SUMS"
 
-cargo build --locked --profile "$PROFILE" -p reader-cli --target aarch64-apple-darwin --target x86_64-apple-darwin
+# Build each target sequentially so two fat-LTO links never peak RAM together on CI runners.
+cargo build --locked --profile "$PROFILE" -p reader-cli --target aarch64-apple-darwin
+cargo build --locked --profile "$PROFILE" -p reader-cli --target x86_64-apple-darwin
 app=$(scripts/bundle-macos.sh --universal)
 
 IDENTITY=${READER_CODESIGN_IDENTITY:--}

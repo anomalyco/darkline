@@ -17,7 +17,9 @@ case "${1:-}" in
     BIN="$TARGET/$PROFILE/reader-desktop"
     ;;
   --universal)
-    cargo build --locked --profile "$PROFILE" -p reader-desktop --target aarch64-apple-darwin --target x86_64-apple-darwin
+    # Build each target sequentially so two fat-LTO links never peak RAM together and thrash swap on CI runners.
+    cargo build --locked --profile "$PROFILE" -p reader-desktop --target aarch64-apple-darwin
+    cargo build --locked --profile "$PROFILE" -p reader-desktop --target x86_64-apple-darwin
     OUT="target/universal/$PROFILE"
     BIN="$OUT/reader-desktop"
     mkdir -p "$OUT"
