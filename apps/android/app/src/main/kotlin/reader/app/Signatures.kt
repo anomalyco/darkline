@@ -100,8 +100,8 @@ class Signature(val id: String, val kind: Int, val strokes: List<FloatArray>, va
         /** The pen's width, in points on the page and dp on the pad (the desktop's). */
         const val STROKE = 2.5f
 
-        /** The inks: the theme's darkest ink and blue (the desktop's: signatures sit on paper). */
-        val INKS = intArrayOf(0xFF1E2121.toInt(), 0xFF00254D.toInt())
+        /** The inks: the theme's light scales (the desktop's: signatures sit on paper), black at step 12 and blue at step 11. */
+        val INKS = intArrayOf(0xFF1E2121.toInt(), 0xFF0069DB.toInt())
         val INK_NAMES = intArrayOf(R.string.colour_black, R.string.colour_blue)
     }
 }

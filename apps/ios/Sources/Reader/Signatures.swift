@@ -18,11 +18,11 @@ struct SavedSignature: Codable, Identifiable, Sendable {
     var aspect: Double = 3
 }
 
-/// The signatures' inks, the desktop's (the theme's light scales, step 12, the darkest, as a
-/// pen's): black and navy.
+/// The signatures' inks, the desktop's (the theme's light scales: signatures sit on paper):
+/// black at step 12 (`#1e2121`) and blue at step 11 (`#0069db`, as markup's pen uses).
 enum SignatureInk {
     static let colours = [UIColor(red: 0x1e / 255.0, green: 0x21 / 255.0, blue: 0x21 / 255.0, alpha: 1),
-                          UIColor(red: 0, green: 0x25 / 255.0, blue: 0x4d / 255.0, alpha: 1)]
+                          UIColor(red: 0, green: 0x69 / 255.0, blue: 0xdb / 255.0, alpha: 1)]
     static var names: [String] { [Palette.Markup.black.name, Palette.Markup.blue.name] }
     /// A drawn line's width, in the pad's points (the desktop's).
     static let width: CGFloat = 2.5

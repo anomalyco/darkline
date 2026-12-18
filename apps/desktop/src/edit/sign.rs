@@ -78,9 +78,11 @@ pub fn sync_font(_s: &mut App) -> bool {
 }
 pub static SIGN: Icon = Icon { name: "markup-sign", view: 16.0, body: r#"<path d="M2.5 10C3.5 6.5 5 4 6 5C7 6 4.8 10.5 6.2 10.5C7.5 10.5 8 7.5 9 8C10 8.5 9.6 10 10.6 10C11.5 10 12.3 8.8 13.5 8.8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 13H13.5" stroke="currentColor" stroke-linecap="round"/>"# };
 
-/// The inks: the theme's light scales (signatures sit on paper), step 12, the darkest, as a pen's.
-/// Each ink's name (in the current language when asked) and its theme scale.
-const INKS: [(Msg, &str); 2] = [(msg::COLOUR_BLACK, "ink"), (msg::COLOUR_BLUE, "blue")];
+/// The inks: the theme's light scales (signatures sit on paper), black at step 12 (the darkest,
+/// since ink's 11 is a mid grey) and blue at step 11 (`#0069db`, as markup's pen uses — step 12
+/// is `#00254d`, which reads as black at a signature's stroke width).
+/// Each ink's name (in the current language when asked), its theme scale, and its step.
+const INKS: [(Msg, &str, u8); 2] = [(msg::COLOUR_BLACK, "ink", 12), (msg::COLOUR_BLUE, "blue", 11)];
 /// The drawing pad, in points, and where its line is.
 const PAD: [f32; 2] = [448.0, 160.0];
 const BASELINE: f32 = 124.0;
@@ -104,10 +106,10 @@ pub struct Saved {
 #[derive(Default)]
 pub struct Create {
     /// 0 draw, 1 type, 2 image.
-    mode: usize,
-    strokes: Vec<Vec<[f32; 2]>>,
+    pub mode: usize,
+    pub strokes: Vec<Vec<[f32; 2]>>,
     image: Option<Signature>,
-    ink: usize,
+    pub ink: usize,
     preview: Option<Thumb>,
     error: Option<String>,
 }
@@ -140,12 +142,20 @@ pub struct State {
     grab: Option<Grab>,
 }
 
-fn ink_color(i: usize) -> Color {
-    rune_theme_opencode::scale(INKS[i % INKS.len()].1, false, 12)
+pub fn ink_color(i: usize) -> Color {
+    let (_, scale, step) = INKS[i % INKS.len()];
+    rune_theme_opencode::scale(scale, false, step)
 }
 
+/// Ink `i` as sRGB 0..1 for PDF DeviceRGB (`RG` / `rg`), matching the live pad's strokes.
+pub fn ink_rgb(i: usize) -> [f32; 3] {
+    rgb(ink_color(i))
+}
+
+/// Linear Rune colour encoded back to sRGB 0..1 for PDF DeviceRGB (`RG` / `rg`); writing linear
+/// components raw darkens mid/dark inks toward black when rendered in PDFs and thumbnails.
 fn rgb(c: Color) -> [f32; 3] {
-    [c.r, c.g, c.b]
+    [c.r, c.g, c.b].map(rune::color::srgb_encode)
 }
 
 fn thumb(sig: &Signature, height: f32, scale: f32) -> Option<Thumb> {
@@ -620,6 +630,9 @@ fn inks(c: &Create, k: &Kit) -> El {
             .label(INKS[i].0.text())
             .help(INKS[i].0.text())
             .checked(on)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
             .padding(2.0)
             .radius(12.0)
             .border(2.0, ring)
@@ -690,4 +703,70 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         menu(s, k, layer);
     }
     create_dialog(s, k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn darkest_and_bluest(rgba: &[u8]) -> ([u8; 3], [u8; 3]) {
+        let mut darkest = [255u8; 3];
+        let mut bluest = [0u8; 3];
+        let mut best_luma = u32::MAX;
+        let mut best_blue = i32::MIN;
+        for px in rgba.as_chunks::<4>().0 {
+            if px[0] > 235 && px[1] > 235 && px[2] > 235 {
+                continue;
+            }
+            let luma = u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2]);
+            if luma < best_luma {
+                best_luma = luma;
+                darkest = [px[0], px[1], px[2]];
+            }
+            let delta = i32::from(px[2]) - i32::from(px[0]);
+            if delta > best_blue {
+                best_blue = delta;
+                bluest = [px[0], px[1], px[2]];
+            }
+        }
+        (darkest, bluest)
+    }
+
+    #[test]
+    fn signature_draw_and_type_preserve_selected_srgb_ink_color() {
+        let black = ink_rgb(0);
+        let blue = ink_rgb(1);
+        // Black is #1e2121; blue is #0069db (unmistakably blue, never near-black or linear-darkened).
+        assert!((black[0] - 0x1e as f32 / 255.0).abs() < 0.02, "black={black:?}");
+        assert!((black[2] - 0x21 as f32 / 255.0).abs() < 0.02, "black={black:?}");
+        assert!(blue[0] < 0.05 && (blue[1] - 0x69 as f32 / 255.0).abs() < 0.02 && (blue[2] - 0xdb as f32 / 255.0).abs() < 0.02, "blue={blue:?}");
+
+        let strokes = vec![vec![[20.0, 40.0], [120.0, 20.0], [220.0, 60.0]]];
+        let typed = TextEdit::new("Ada");
+
+        // Drawn blue signature: sRGB colour propagates into PDF appearance and rendered pixels.
+        let draw_blue = Create { mode: 0, strokes: strokes.clone(), ink: 1, ..Default::default() };
+        let sig_draw_blue = current(&draw_blue, &typed).expect("drawn blue signature");
+        assert_eq!(sig_draw_blue.color, blue);
+        let (_, _, rgba) = engine::render(&sig_draw_blue, 72).expect("render drawn blue");
+        let (_, bluest) = darkest_and_bluest(&rgba);
+        assert!(bluest[2] >= 180 && bluest[0] <= 40 && i32::from(bluest[2]) - i32::from(bluest[0]) >= 150, "expected blue rendered pixels, got {bluest:?}");
+
+        // Drawn black signature stays neutral dark.
+        let draw_black = Create { mode: 0, strokes, ink: 0, ..Default::default() };
+        let sig_draw_black = current(&draw_black, &typed).expect("drawn black signature");
+        assert_eq!(sig_draw_black.color, black);
+        let (_, _, rgba_k) = engine::render(&sig_draw_black, 72).expect("render drawn black");
+        let (darkest, _) = darkest_and_bluest(&rgba_k);
+        assert!(darkest[0] <= 60 && (i32::from(darkest[2]) - i32::from(darkest[0])).abs() <= 15, "expected neutral black rendered pixels, got {darkest:?}");
+
+        // Typed blue signature also renders blue when font is available.
+        let type_blue = Create { mode: 1, ink: 1, ..Default::default() };
+        if let Some(sig_type_blue) = current(&type_blue, &typed) {
+            assert_eq!(sig_type_blue.color, blue);
+            let (_, _, rgba_t) = engine::render(&sig_type_blue, 72).expect("render typed blue");
+            let (_, bluest_t) = darkest_and_bluest(&rgba_t);
+            assert!(bluest_t[2] >= 180 && bluest_t[0] <= 40, "expected blue typed pixels, got {bluest_t:?}");
+        }
+    }
 }

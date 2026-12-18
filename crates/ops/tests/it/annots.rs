@@ -99,3 +99,55 @@ fn a_filled_rectangle_moved_stays_filled() {
     assert!(red(pixel(&d, [90, 290])), "moved, it came back hollow");
     assert!(white(pixel(&d, [90, 110])), "it's still drawn where it was");
 }
+
+#[test]
+fn placed_drawn_signature_preserves_selected_ink_colour() {
+    let mut d = open(&doc());
+    let blue_rgb = [0.0, 0x69 as f32 / 255.0, 0xdb as f32 / 255.0];
+    let black_rgb = [0x1e as f32 / 255.0, 0x21 as f32 / 255.0, 0x21 as f32 / 255.0];
+    let strokes = vec![vec![[10.0, 20.0], [110.0, 20.0]]];
+
+    let sig_blue = reader_ops::edit::sign::drawn(&strokes, 4.0, blue_rgb).unwrap();
+    let (id1, date1) = annots::stamp();
+    d.apply(Op::AddSignature { page: 0, rect: [40.0, 260.0, 240.0, 310.0], sig: sig_blue, id: id1, date: date1 }).unwrap();
+
+    let sig_black = reader_ops::edit::sign::drawn(&strokes, 4.0, black_rgb).unwrap();
+    let (id2, date2) = annots::stamp();
+    d.apply(Op::AddSignature { page: 0, rect: [40.0, 320.0, 240.0, 370.0], sig: sig_black, id: id2, date: date2 }).unwrap();
+
+    let saved = Document::from_bytes(d.to_bytes(&SaveOptions::default()).unwrap(), None).unwrap();
+    let b = saved.render(&RenderRequest::page(0, 2.0), &CancelToken::new()).unwrap();
+
+    let scan_band = |y0: u32, y1: u32| {
+        let mut bluest = [0u8; 3];
+        let mut best_delta = i32::MIN;
+        let mut darkest = [255u8; 3];
+        let mut best_luma = u32::MAX;
+        for y in (y0 * 2)..(y1 * 2) {
+            for x in (40 * 2)..(240 * 2) {
+                let i = ((y * b.width + x) * 4) as usize;
+                let px = [b.data[i], b.data[i + 1], b.data[i + 2]];
+                if px[0] > 235 && px[1] > 235 && px[2] > 235 {
+                    continue;
+                }
+                let delta = i32::from(px[2]) - i32::from(px[0]);
+                if delta > best_delta {
+                    best_delta = delta;
+                    bluest = px;
+                }
+                let luma = u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2]);
+                if luma < best_luma {
+                    best_luma = luma;
+                    darkest = px;
+                }
+            }
+        }
+        (darkest, bluest)
+    };
+
+    let (_, blue_px) = scan_band(260, 310);
+    assert!(blue_px[2] >= 180 && blue_px[0] <= 40 && i32::from(blue_px[2]) - i32::from(blue_px[0]) >= 150, "placed blue signature rendered as {blue_px:?}");
+
+    let (black_px, _) = scan_band(320, 370);
+    assert!(black_px[0] <= 60 && (i32::from(black_px[2]) - i32::from(black_px[0])).abs() <= 15, "placed black signature rendered as {black_px:?}");
+}
