@@ -101,8 +101,19 @@ self.addEventListener("fetch", (event) => {
   if (!BY_URL.has(key)) return;
   event.respondWith(
     (async () => {
-      const hit = await (await caches.open(CACHE)).match(key);
-      return hit ?? fetch(request);
+      try {
+        const hit = await (await caches.open(CACHE)).match(key);
+        if (hit) return hit;
+      } catch {
+        // CacheStorage error (corrupt store, storage pressure): fall through to network.
+      }
+      // A build's cache is written whole at install; a miss means the browser evicted part or all
+      // of it. Drop the remainder in parallel with the network fetch so this load does not mix
+      // stale cached files from this build with live files from a newer one.
+      const net = fetch(request);
+      net.catch(() => {});
+      await caches.delete(CACHE).catch(() => {});
+      return net;
     })(),
   );
 });

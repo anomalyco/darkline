@@ -102,6 +102,12 @@ const BUGS: Record<string, { why: string; from: string; to: string }> = {
     from: 'addEventListener("runepresent", present, { once: true });',
     to: "// the page never hears about the first frame",
   },
+  // Without retrying a transient 504 on app_bg.wasm, a single cold-colo gateway timeout fails the load.
+  "no-wasm-504-retry": {
+    why: "boot.js does not retry transient 502/503/504 responses on app_bg.wasm",
+    from: "  if (response.status === 502 || response.status === 503 || response.status === 504) {",
+    to: "  if (false && (response.status === 502 || response.status === 503 || response.status === 504)) {",
+  },
 };
 
 function bootFor(bug: string | null): string {
@@ -191,7 +197,7 @@ const page = browser<void, never, Snap>({
 });
 
 /** One thing the stand-in service does with the download the page asked it for, or a wait. */
-type Act = { cdn: { call: string; part: "head" | "typed" | "chunk" | "end" | "cut" | "missing" } } | { env: { kind: "advance"; ms: number } };
+type Act = { cdn: { call: string; part: "head" | "typed" | "chunk" | "end" | "cut" | "missing" | "gateway" } } | { env: { kind: "advance"; ms: number } };
 
 interface State {
   /** The chunks sent so far, and whether the response has started, ended or broken. */
@@ -199,6 +205,7 @@ interface State {
   started: boolean;
   ended: boolean;
   broken: boolean;
+  retriedGateway: boolean;
   /** Where the icon was when the page first drew it, and the line's last definite width. */
   icon: string | null;
   width: number | null;
@@ -212,16 +219,17 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
   hosts: { page },
   services: ["cdn"],
   links: { page: ["cdn"] },
-  state: () => ({ sent: 0, started: false, ended: false, broken: false, icon: null, width: null }),
+  state: () => ({ sent: 0, started: false, ended: false, broken: false, retriedGateway: false, icon: null, width: null }),
   choices(w): Choice<Act>[] {
     const out: Choice<Act>[] = [];
     for (const call of w.calls) {
       if (call.service !== "cdn") continue;
-      const cdn = (part: "head" | "typed" | "chunk" | "end" | "cut" | "missing") => ({ cdn: { call: call.id, part } });
+      const cdn = (part: "head" | "typed" | "chunk" | "end" | "cut" | "missing" | "gateway") => ({ cdn: { call: call.id, part } });
       if (!w.state.started) {
         out.push(choice(cdn("head"), 4));
         out.push(choice(cdn("typed"), 4));
         out.push(choice(cdn("missing"), 1));
+        if (!w.state.retriedGateway) out.push(choice(cdn("gateway"), 2));
       } else if (w.state.sent < CHUNKS) {
         out.push(choice(cdn("chunk"), 8));
       } else if (!w.state.ended) {
@@ -271,6 +279,10 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
         w.state.broken = true;
         w.state.ended = true;
         w.services.cdn.reply(call, { kind: "cut" });
+        return;
+      case "gateway":
+        w.state.retriedGateway = true;
+        w.services.cdn.reply(call, { status: 504, text: "gateway timeout" });
         return;
       case "missing":
         w.state.started = true;

@@ -29,6 +29,9 @@ const stampedPath = document.querySelector('meta[name="wasm-path"]')?.content;
 const wasmUrl =
   globalThis.__webAppWasmUrl ??
   new URL(stampedPath && !stampedPath.startsWith("%") ? stampedPath : "app_bg.wasm", import.meta.url).href;
+const appUrl = new URL("./app.js", import.meta.url).href;
+const pageUrl = globalThis.__webAppPageUrl ?? new URL("./", import.meta.url).href;
+const pageVersion = document.querySelector('meta[name="build-version"]')?.content ?? "";
 // What the build says app_bg.wasm weighs: the number of bytes the body yields, whether or not the
 // server compressed it on the way.
 const stamped = Number(document.querySelector('meta[name="wasm-bytes"]')?.content) || 0;
@@ -199,6 +202,12 @@ function failed(what, todo, detail) {
   console.error(detail);
 }
 
+function skewReloadKey() {
+  const base = globalThis.document?.baseURI || globalThis.location?.href;
+  const scope = base ? new URL("./", base).pathname : "/";
+  return `reader-app:${scope}:skew-reload`;
+}
+
 /** Rune's first frame is on screen: the screen fades out and goes, leaving the page to the app. */
 function present() {
   if (phase === "done") return;
@@ -206,6 +215,9 @@ function present() {
   clearTimeout(showing);
   clearTimeout(slowly);
   if (frame !== 0) cancelAnimationFrame(frame);
+  try {
+    sessionStorage.removeItem(skewReloadKey());
+  } catch {}
   screen.classList.add("gone");
   setTimeout(() => screen.remove(), FADE_MS + 50);
 }
@@ -250,27 +262,93 @@ function counted(response) {
   return new Response(response.body, { headers: { "content-type": "application/wasm" } });
 }
 
+/** The build-version currently served at pageUrl, or null if unreachable or unstamped. */
+async function liveVersion() {
+  if (!pageVersion || pageVersion.startsWith("%")) return null;
+  try {
+    const response = await fetch(pageUrl, { cache: "no-store" });
+    if (!response.ok) return null;
+    const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+    const next = doc.querySelector('meta[name="build-version"]')?.content ?? "";
+    return next && !next.startsWith("%") ? next : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reloads once when a newer deploy replaced this build's snippet hashes mid-load. Guarded in
+ *  sessionStorage so a stale proxy or broken deploy can never reload in a loop. */
+function reloadOnceForSkew(nextVersion) {
+  if (!nextVersion || nextVersion === pageVersion) return false;
+  try {
+    const key = skewReloadKey();
+    const stamp = `${pageVersion}->${nextVersion}`;
+    if (sessionStorage.getItem(key) === stamp) return false;
+    sessionStorage.setItem(key, stamp);
+  } catch {
+    return false;
+  }
+  if (typeof globalThis.__webAppReload === "function") globalThis.__webAppReload(nextVersion);
+  else location.reload();
+  return true;
+}
+
+/** Fetches app_bg.wasm, retrying once on transient gateway errors (502/503/504). */
+async function fetchWasm() {
+  const response = await fetch(wasmUrl);
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    response.body?.cancel?.().catch(() => {});
+    return fetch(wasmUrl);
+  }
+  return response;
+}
+
+/** Loads app.js, recovering from deploy skew (snippet paths changed between deploys) with a single
+ *  guarded reload, or from a transient fetch/edge-propagation blip with one cache-busted retry. */
+async function loadApp(first) {
+  try {
+    return await first;
+  } catch (error) {
+    if (navigator.onLine === false) throw error;
+    const live = await liveVersion();
+    if (live && live !== pageVersion) {
+      if (reloadOnceForSkew(live)) return new Promise(() => {});
+      throw error;
+    }
+    const retry = new URL(appUrl);
+    retry.searchParams.set("retry", "1");
+    return await import(retry.href);
+  }
+}
+
 // app.js is fetched beside the wasm, not after it. It is awaited below, once the download is in
 // hand; the catch only says so now, so that a page whose files are all missing reports the
 // download rather than an unhandled rejection on the way.
-const app = import("./app.js");
+const app = import(appUrl);
 app.catch(() => {});
 try {
-  const response = await fetch(wasmUrl);
+  const response = await fetchWasm();
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
   total = lengthOf(response);
   soon();
-  const init = (await app).default;
+  const init = (await loadApp(app)).default;
   await init({ module_or_path: counted(response) });
 } catch (error) {
-  const detail = String(error?.stack ?? error);
-  if (phase === "download") {
-    failed("The app could not be downloaded.", "Check your connection and reload the page.", detail);
-  } else {
-    failed(
-      "The app could not start.",
-      "Reload the page. It needs a browser with WebAssembly: Chrome, Edge, Firefox, or Safari 15 or newer.",
-      detail,
-    );
+  let reloading = false;
+  if (error instanceof WebAssembly.LinkError && navigator.onLine !== false) {
+    const live = await liveVersion();
+    if (live && live !== pageVersion) reloading = reloadOnceForSkew(live);
+  }
+  if (!reloading) {
+    const detail = String(error?.stack ?? error);
+    if (phase === "download") {
+      failed("The app could not be downloaded.", "Check your connection and reload the page.", detail);
+    } else {
+      failed(
+        "The app could not start.",
+        "Reload the page. It needs a browser with WebAssembly: Chrome, Edge, Firefox, or Safari 15 or newer.",
+        detail,
+      );
+    }
   }
 }

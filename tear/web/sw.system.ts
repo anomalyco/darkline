@@ -57,6 +57,20 @@ const BUGS: Record<string, { why: string; from: string; to: string }> = {
     from: "      const cache = await caches.open(CACHE);\n",
     to: "      const cache = await caches.open(CACHE);\n      self.skipWaiting();\n",
   },
+  // Leaving the rest of an evicted cache behind makes the load serve new HTML from the network
+  // and stale app.js from cache, mixing two builds.
+  "keeps-partial-cache": {
+    why: "a cache miss leaves stale entries from the partially evicted build in CacheStorage",
+    from: "      await caches.delete(CACHE).catch(() => {});",
+    to: "      // stale partial cache left behind",
+  },
+  // Without catching CacheStorage errors, a corrupt store rejects respondWith instead of falling
+  // back to the network.
+  "uncaught-cache-error": {
+    why: "caches.open rejection breaks respondWith instead of falling back to fetch",
+    from: "      try {\n        const hit = await (await caches.open(CACHE)).match(key);\n        if (hit) return hit;\n      } catch {",
+    to: "      const hit = await (await caches.open(CACHE)).match(key);\n      if (hit) return hit;\n      try {\n      } catch {",
+  },
 };
 
 /** The worker for `build`, stamped as scripts/web.sh stamps it, with `bug` planted. */
@@ -86,6 +100,7 @@ function harness(bug: string | null): string {
   return `<!doctype html><meta charset="utf-8"><script>
 const SOURCES = ${JSON.stringify(sources).replace(/</g, "\\u003c")};
 const PATHS = ${JSON.stringify(PATHS)};
+const versionOf = (build) => "0.0.0+build" + build;
 const h = { workers: [], active: null, loads: [], caches: {} };
 // The load a worker's fetch belongs to, when one is being served: any fetch it makes then, whether
 // its handler answers with it or not, means the load went to the network.
@@ -95,9 +110,14 @@ const netFetch = (input, init) => {
   return fetch(input, init);
 };
 const store = new Map();
+let failNextOpen = false;
 const keyOf = (request) => String(request.url ?? request);
 const caches = {
   async open(name) {
+    if (failNextOpen) {
+      failNextOpen = false;
+      throw new DOMException("storage I/O error", "UnknownError");
+    }
     if (!store.has(name)) store.set(name, new Map());
     const entries = store.get(name);
     return {
@@ -184,25 +204,45 @@ h.updateNow = (id) => {
   w.on.message({ data: { type: "SKIP_WAITING" }, ports: [] });
   activate(w);
 };
-// The app loaded through the worker in charge: the page, app.js (asked for with a query, as a
-// cache-busting page might) and app_bg.wasm.
-h.load = () => {
+// The app loaded through the worker in charge: the page first, then app.js (with a query, as a
+// cache-busting retry might) and app_bg.wasm — matching a browser's navigation -> module order.
+// Fault modes exercise partial cache eviction ("evict") and CacheStorage I/O errors ("cacheError").
+h.load = (fault = null) => {
   const w = h.workers[h.active];
-  const load = { by: w.id, build: w.build, got: null, network: false };
+  const load = { by: w.id, build: w.build, got: null, network: false, fault, failed: false };
   h.loads.push(load);
   loading = load;
   const done = () => { if (loading === load) loading = null; };
-  const asks = [
-    { url: scope, method: "GET", mode: "navigate", toString() { return this.url; } },
-    new Request(scope + "app.js?v=1"),
-    new Request(scope + "app_bg.wasm"),
-  ];
-  Promise.all(asks.map((request) => {
+  if (fault === "evict") {
+    for (const [name, entries] of store) {
+      if (name.endsWith(versionOf(w.build))) entries.delete(scope);
+    }
+  } else if (fault === "cacheError") {
+    failNextOpen = true;
+  }
+  const ask = (request) => {
     let answer = null;
     w.on.fetch({ request, respondWith: (p) => { answer = p; } });
     if (answer === null) load.network = true;
-    return (answer ?? netFetch(String(request.url))).then((r) => r.text());
-  })).then((texts) => { load.got = texts; done(); }, () => { load.got = []; load.network = true; done(); });
+    return (answer ?? netFetch(String(request.url))).then((r) => {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.text();
+    });
+  };
+  const pageReq = { url: scope, method: "GET", mode: "navigate", toString() { return this.url; } };
+  const restReqs = [new Request(scope + "app.js?v=1"), new Request(scope + "app_bg.wasm")];
+  (async () => {
+    const first = await ask(pageReq);
+    const rest = await Promise.all(restReqs.map(ask));
+    load.got = [first, ...rest];
+    h.caches = await seeCaches();
+    done();
+  })().catch(async () => {
+    load.got = [];
+    load.failed = true;
+    h.caches = await seeCaches();
+    done();
+  });
 };
 h.view = () => ({
   workers: h.workers.map(({ id, build, state, told, early, first }) => ({ id, build, state, told, early, first })),
@@ -220,11 +260,11 @@ for (const bug of Object.keys(BUGS)) files[bug + ".html"] = harness(bug);
 interface Snap {
   workers: { id: number; build: Build; state: string; told: boolean; early: boolean; first: boolean }[];
   active: number | null;
-  loads: { by: number; build: Build; got: string[] | null; network: boolean }[];
+  loads: { by: number; build: Build; got: string[] | null; network: boolean; fault: "evict" | "cacheError" | null; failed: boolean }[];
   caches: Record<string, string[]>;
 }
 
-type Do = { kind: "install"; arg: Build } | { kind: "updateNow"; arg: number } | { kind: "load"; arg: null };
+type Do = { kind: "install"; arg: Build } | { kind: "updateNow"; arg: number } | { kind: "load"; arg: null | "evict" | "cacheError" };
 
 const page = browser<void, Do, Snap>({
   files,
@@ -243,6 +283,10 @@ type Act = { site: { call: string; part: "file" | "fail" | "cut" } } | { env: { 
 interface State {
   /** The build the site serves now. */
   deployed: Build;
+  /** Whether the currently active worker's cache was dropped by a fault-injection load. */
+  cacheDropped: boolean;
+  /** Per-load metadata, indexed to match snap.loads. */
+  loadMeta: { cacheWasDropped: boolean; deployFlippedInFlight: boolean }[];
 }
 
 export default test<Act, State, { page: typeof page }, ["site"]>({
@@ -253,7 +297,7 @@ export default test<Act, State, { page: typeof page }, ["site"]>({
   hosts: { page },
   services: ["site"],
   links: { page: ["site"] },
-  state: () => ({ deployed: 1 }),
+  state: () => ({ deployed: 1, cacheDropped: false, loadMeta: [] }),
   choices(w): Choice<Act>[] {
     const out: Choice<Act>[] = [];
     for (const call of w.calls) {
@@ -278,16 +322,40 @@ export default test<Act, State, { page: typeof page }, ["site"]>({
       out.push(choice({ page: { kind: "install" as const, arg: w.state.deployed } }, 4));
     }
     if (!busy && waiting !== undefined && active !== null) out.push(choice({ page: { kind: "updateNow" as const, arg: waiting.id } }, 3));
-    if (active !== null && snap.loads.every((l) => l.got !== null)) out.push(choice({ page: { kind: "load" as const, arg: null } }, 3));
+    if (active !== null && snap.loads.every((l) => l.got !== null)) {
+      if (!w.state.cacheDropped) {
+        out.push(choice({ page: { kind: "load" as const, arg: null } }, 3));
+        out.push(choice({ page: { kind: "load" as const, arg: "evict" as const } }, 2));
+        out.push(choice({ page: { kind: "load" as const, arg: "cacheError" as const } }, 2));
+      } else {
+        out.push(choice({ page: { kind: "load" as const, arg: null } }, 2));
+      }
+    }
     return out;
   },
   act(w, action) {
     if ("env" in action) {
+      if (action.env.deploy !== undefined && action.env.deploy !== w.state.deployed) {
+        const snap = w.snapshots.page;
+        if (snap !== undefined) {
+          for (let i = 0; i < snap.loads.length; i++) {
+            if (snap.loads[i].got === null && w.state.loadMeta[i]) {
+              w.state.loadMeta[i].deployFlippedInFlight = true;
+            }
+          }
+        }
+      }
       w.state.deployed = action.env.deploy ?? w.state.deployed;
       w.env.advance(action.env.ms);
       return;
     }
     if ("page" in action) {
+      if (action.page.kind === "load") {
+        if (action.page.arg !== null) w.state.cacheDropped = true;
+        w.state.loadMeta.push({ cacheWasDropped: w.state.cacheDropped, deployFlippedInFlight: false });
+      } else if (action.page.kind === "updateNow") {
+        w.state.cacheDropped = false;
+      }
       w.hosts.page.send(action.page);
       return;
     }
@@ -314,13 +382,28 @@ export default test<Act, State, { page: typeof page }, ["site"]>({
   check(w) {
     const snap = w.snapshots.page;
     if (snap === undefined) return;
-    for (const load of snap.loads) {
+    for (let i = 0; i < snap.loads.length; i++) {
+      const load = snap.loads[i];
       if (load.got === null) continue;
-      // What the build in charge kept is all a load needs: no network, and so no newer files.
-      assert(!load.network, "loads-without-the-network");
-      const builds = new Set(load.got.map(buildIn));
-      assert(builds.size === 1, "one-build-per-load");
-      assert(builds.has(load.build), "serves-the-build-in-charge");
+      const meta = w.state.loadMeta[i];
+      if (!meta?.cacheWasDropped) {
+        // What the build in charge kept is all a load needs: no network, and so no newer files.
+        assert(!load.network, "loads-without-the-network");
+        const builds = new Set(load.got.map(buildIn));
+        assert(builds.size === 1, "one-build-per-load");
+        assert(builds.has(load.build), "serves-the-build-in-charge");
+      } else if (load.got.length > 0) {
+        // After partial cache eviction or a CacheStorage error, the load falls back cleanly to the
+        // network and never mixes stale cached files with live files from a newer build.
+        if (!meta.deployFlippedInFlight) {
+          const builds = new Set(load.got.map(buildIn));
+          assert(builds.size === 1, "one-build-per-load");
+        }
+      } else if (load.fault === "cacheError" && load.failed && !load.network) {
+        // When caches.open rejects, sw.js must catch it and fall through to fetch(request)
+        // rather than rejecting respondWith without ever trying the network.
+        assert(false, "falls-back-on-cache-error");
+      }
     }
     for (const [name, texts] of Object.entries(snap.caches)) {
       const build = buildIn(name);

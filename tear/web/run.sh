@@ -15,4 +15,4 @@
 set -eu
 cd "$(dirname "$0")"
 [ -d node_modules ] && [ ! bun.lock -nt node_modules ] || bun install --frozen-lockfile
-exec ./node_modules/.bin/tear test boot.system.ts sw.system.ts ocr.system.ts "$@"
+exec ./node_modules/.bin/tear test boot.system.ts boot-skew.system.ts sw.system.ts ocr.system.ts "$@"
