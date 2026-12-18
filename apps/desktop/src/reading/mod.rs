@@ -22,6 +22,7 @@ use reader_core::{CancelToken, Document, RenderRequest};
 use reader_export::{Block, Flow, FlowBlock, Pass};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use rune::time::Instant;
 use std::time::Duration;
@@ -290,6 +291,9 @@ fn spot_at(s: &App, down: f32) -> Option<Spot> {
 /// Read ahead (DESIGN.md: on hover and keyboard focus, in a queue that never delays a press):
 /// the measures and the window where the page view is, so the switch finds them flowed.
 pub fn prefetch(s: &mut App) {
+    if !style(s).sans {
+        ensure_serif_fonts();
+    }
     let Some(spot) = place(s) else { return };
     let Some(tab) = s.tab_mut() else { return };
     let Some(doc) = tab.doc.clone() else { return };
@@ -327,6 +331,9 @@ fn at(s: &mut App, Spot { page, top }: Spot) {
     let Some(doc) = tab.doc.clone() else { return };
     if s.style.is_none() {
         s.style = Some(Style::load());
+    }
+    if !style(s).sans {
+        ensure_serif_fonts();
     }
     // Find and goto run on the page; the column has its own find (the same bar).
     s.goto_open = false;
@@ -783,7 +790,46 @@ pub fn smaller(s: &mut App) {
 }
 
 pub fn set_sans(s: &mut App, sans: bool) {
+    if !sans {
+        ensure_serif_fonts();
+    }
     set_style(s, |st| st.sans = sans);
+}
+
+static SERIF_REGISTERED: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+static SERIF_GEN: AtomicU8 = AtomicU8::new(0);
+
+/// Registers any available faces of `reader_ops`'s bundled serif family (`Caladea`: Regular,
+/// Bold, Italic, BoldItalic) with Rune's font collection so reading mode's Serif setting renders
+/// a real serif face in the browser (where Rune only embeds Inter and IBM Plex Mono) and on
+/// desktops that lack every system serif in `view::SERIF`.
+pub fn sync_serif_fonts() -> bool {
+    let mut added = false;
+    for (i, face) in reader_ops::edit::text::bundled_serif_faces().into_iter().enumerate() {
+        let Some(bytes) = face else { continue };
+        if SERIF_REGISTERED[i].load(Ordering::Acquire) {
+            continue;
+        }
+        if !rune::text::add_font(bytes).is_empty() {
+            SERIF_REGISTERED[i].store(true, Ordering::Release);
+            SERIF_GEN.fetch_add(1, Ordering::AcqRel);
+            added = true;
+        }
+    }
+    added
+}
+
+/// Ensures the bundled serif fallback faces are registered (native) or being fetched (browser).
+pub fn ensure_serif_fonts() {
+    sync_serif_fonts();
+    #[cfg(target_arch = "wasm32")]
+    if SERIF_REGISTERED.iter().any(|r| !r.load(Ordering::Acquire)) {
+        crate::edit::text_fonts::fetch_serif();
+    }
+}
+
+pub fn serif_gen() -> u8 {
+    SERIF_GEN.load(Ordering::Acquire)
 }
 
 pub fn set_theme(s: &mut App, theme: Theme) {
@@ -888,4 +934,53 @@ pub fn matches(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
         s + text[s..].chars().next().map_or(0, char::len_utf8)
     };
     lower.match_indices(&q).map(|(a, m)| back[a]..end_of(a + m.len() - 1)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serif_and_sans_resolve_distinct_families_without_system_fonts() {
+        let serif_style = Style { step: 0, size: size_of(0), sans: false, theme: Theme::Auto };
+        let sans_style = Style { sans: true, ..serif_style };
+        let serif_body = view::body(&serif_style);
+        let sans_body = view::body(&sans_style);
+        assert_ne!(serif_body.family, sans_body.family);
+
+        // 1. Isolated text system with OS system fonts disabled (mirrors the browser build and
+        //    minimal desktops): without bundled serif faces, SERIF falls back to Inter; once
+        //    reader_ops' bundled Caladea faces are registered, SERIF resolves to Caladea across
+        //    all four weights/styles while Sans stays Inter.
+        let mut isolated = rune::text::TextSystem::with_config(rune::text::FontConfig::new().system_fonts(false));
+        assert_eq!(isolated.resolved_family(serif_body.family).as_deref(), Some("Inter"));
+        let faces = reader_ops::edit::text::bundled_serif_faces();
+        assert!(faces.iter().all(Option::is_some), "all four Caladea faces available on native");
+        for bytes in faces.into_iter().flatten() {
+            assert_eq!(isolated.add_font_bytes(bytes), vec!["Caladea"]);
+        }
+        assert_eq!(isolated.resolved_family(serif_body.family).as_deref(), Some("Caladea"));
+        assert_eq!(isolated.resolved_family(sans_body.family).as_deref(), Some("Inter"));
+
+        let sample = "Reading mode serif test.";
+        for (weight, italic) in [(400.0, false), (650.0, false), (400.0, true), (650.0, true)] {
+            let mut st = serif_body;
+            st.weight = weight;
+            st.italic = italic;
+            let layout = isolated.layout_rich(sample, &[], st, 1.0, None);
+            let shaped = rune::text::resolved_family_of(&rune::text::TextLayout::Single(layout));
+            assert_eq!(shaped.as_deref(), Some("Caladea"), "weight={weight} italic={italic}");
+        }
+
+        // 2. Process-wide registration used by live windows: ensure_serif_fonts() registers all
+        //    four faces into Rune so a real TextSystem resolves distinct serif vs sans families.
+        ensure_serif_fonts();
+        assert_eq!(serif_gen(), 4);
+        let mut live = rune::text::TextSystem::default();
+        live.follow_full_faces();
+        let live_serif = live.resolved_family(serif_body.family).expect("live serif resolves");
+        let live_sans = live.resolved_family(sans_body.family).expect("live sans resolves");
+        assert_ne!(live_serif, live_sans, "serif ({live_serif}) must differ from sans ({live_sans})");
+        assert_eq!(live_sans, "Inter");
+    }
 }

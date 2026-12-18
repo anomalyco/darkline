@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
 pub use super::chain::add_bundled;
-pub use super::chain::{BUNDLED_FILES, Fallback, Kind as FallbackKind, bundled_ready};
+pub use super::chain::{BUNDLED_FILES, Fallback, Kind as FallbackKind, SERIF_FILES, bundled_ready, bundled_serif_faces};
 pub use super::faces::{Search, generation as fonts_generation, ready as fonts_ready, set_font_cache_dir};
 
 /// Build what edits on `page` look fonts up in, ahead (on a worker, as the app does when Edit

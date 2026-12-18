@@ -1792,6 +1792,269 @@ impl Host for TabSwitchHost {
     }
 }
 
+// ---- Reading mode Serif / Sans font resolution and switching -----------------------------------
+
+const HOST_READING_FONTS: &str = "desktop-ui-reading-fonts";
+const BUG_READING_FONTS: &str = "reading-fonts-no-serif-fallback";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ReadingFontAction {
+    EnterRead,
+    ExitRead,
+    TogglePopover,
+    SetFace { sans: bool },
+    Resize { bigger: bool },
+    SetTheme { theme: u8 },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ReadingFontSnap {
+    reading: bool,
+    aa_open: bool,
+    sans: bool,
+    step: i8,
+    theme: u8,
+    serif_gen: u8,
+    resolved_body: String,
+    resolved_sans: String,
+    resolved_no_sys_body: String,
+    resolved_no_sys_sans: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ReadingFontModel {
+    reading: bool,
+    aa_open: bool,
+    sans: bool,
+    step: i8,
+    theme: u8,
+    steps: usize,
+}
+
+pub struct ReadingFonts;
+
+fn reading_font_snap(rt: &mut Rt, skip_bundled_serif: bool) -> Result<ReadingFontSnap, String> {
+    let s = &rt.state;
+    let st = reader_desktop::reading::style(s);
+    let body_style = reader_desktop::reading::view::body(&st);
+    let sans_style = reader_desktop::reading::view::body(&reader_desktop::reading::Style { sans: true, ..st });
+
+    let mut live_ts = reader_desktop::rune::text::TextSystem::default();
+    live_ts.follow_full_faces();
+    let resolved_body = live_ts.resolved_family(body_style.family).ok_or("live body family unresolved")?;
+    let resolved_sans = live_ts.resolved_family(sans_style.family).ok_or("live sans family unresolved")?;
+
+    let mut no_sys_ts = reader_desktop::rune::text::TextSystem::with_config(
+        reader_desktop::rune::text::FontConfig::new().system_fonts(false),
+    );
+    if !skip_bundled_serif && reader_desktop::reading::serif_gen() > 0 {
+        for bytes in reader_ops::edit::text::bundled_serif_faces().into_iter().flatten() {
+            no_sys_ts.add_font_bytes(bytes);
+        }
+    }
+    let resolved_no_sys_body = no_sys_ts.resolved_family(body_style.family).ok_or("no-sys body family unresolved")?;
+    let resolved_no_sys_sans = no_sys_ts.resolved_family(sans_style.family).ok_or("no-sys sans family unresolved")?;
+
+    Ok(ReadingFontSnap {
+        reading: reader_desktop::reading::active(s),
+        aa_open: s.aa_open,
+        sans: st.sans,
+        step: st.step,
+        theme: reader_desktop::reading::Theme::ALL.iter().position(|t| *t == st.theme).unwrap_or(0) as u8,
+        serif_gen: if skip_bundled_serif { 0 } else { reader_desktop::reading::serif_gen() },
+        resolved_body,
+        resolved_sans,
+        resolved_no_sys_body,
+        resolved_no_sys_sans,
+    })
+}
+
+fn apply_reading_font(rt: &mut Rt, action: &ReadingFontAction, skip_bundled_serif: bool) -> Result<ReadingFontSnap, String> {
+    match action {
+        ReadingFontAction::EnterRead => {
+            if !reader_desktop::reading::active(&rt.state) {
+                reader_desktop::reading::toggle(&mut rt.state);
+            }
+            settle(rt);
+        }
+        ReadingFontAction::ExitRead => {
+            if reader_desktop::reading::active(&rt.state) {
+                reader_desktop::reading::toggle(&mut rt.state);
+            }
+            rt.state.aa_open = false;
+            settle(rt);
+        }
+        ReadingFontAction::TogglePopover => {
+            rt.state.aa_open = !rt.state.aa_open;
+            settle(rt);
+        }
+        ReadingFontAction::SetFace { sans } => {
+            reader_desktop::reading::set_sans(&mut rt.state, *sans);
+            settle(rt);
+        }
+        ReadingFontAction::Resize { bigger } => {
+            if *bigger {
+                reader_desktop::reading::bigger(&mut rt.state);
+            } else {
+                reader_desktop::reading::smaller(&mut rt.state);
+            }
+            settle(rt);
+        }
+        ReadingFontAction::SetTheme { theme } => {
+            let t = reader_desktop::reading::Theme::ALL[(*theme as usize).min(3)];
+            reader_desktop::reading::set_theme(&mut rt.state, t);
+            settle(rt);
+        }
+    }
+    reading_font_snap(rt, skip_bundled_serif)
+}
+
+pub struct ReadingFontsHost;
+
+impl Host for ReadingFontsHost {
+    type App = Desktop;
+    type Action = ReadingFontAction;
+    type Reply = ReadingFontSnap;
+    type Snap = ReadingFontSnap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<Desktop, Failure> {
+        let dir = common::trial_dir(ctx, HOST_READING_FONTS)?;
+        write_fixtures(&dir)?;
+        let desktop = Desktop::start(dir.clone())?;
+        let path = dir.join(name(MULTI));
+        desktop.run(move |rt| {
+            // Reset process-wide reading prefs between trials so every trial starts from defaults.
+            reader_desktop::reading::set_sans(&mut rt.state, false);
+            reader_desktop::reading::set_theme(&mut rt.state, reader_desktop::reading::Theme::Auto);
+            while reader_desktop::reading::style(&rt.state).step > 0 {
+                reader_desktop::reading::smaller(&mut rt.state);
+            }
+            while reader_desktop::reading::style(&rt.state).step < 0 {
+                reader_desktop::reading::bigger(&mut rt.state);
+            }
+            rt.state.open_path(path);
+            settle(rt);
+            Ok(snap(rt))
+        }).map_err(|e| Failure::assert(HOST_READING_FONTS, e))?;
+        Ok(desktop)
+    }
+
+    fn act(&self, app: &mut Desktop, action: ReadingFontAction, ctx: &HostCtx) -> Result<ReadingFontSnap, Failure> {
+        let skip = ctx.bug.as_deref() == Some(BUG_READING_FONTS);
+        app.run(move |rt| {
+            apply_reading_font(rt, &action, skip)?;
+            Ok(snap(rt))
+        }).map_err(|e| Failure::assert(HOST_READING_FONTS, e))?;
+        let (tx, rx) = channel();
+        app.tx.send(Cmd::Run(Box::new(move |rt| {
+            let _ = tx.send(reading_font_snap(rt, skip));
+            Ok(snap(rt))
+        }), channel().0)).map_err(|_| Failure::assert(HOST_READING_FONTS, "thread gone"))?;
+        rx.recv().map_err(|_| Failure::assert(HOST_READING_FONTS, "reply dropped"))?
+            .map_err(|e| Failure::assert(HOST_READING_FONTS, e))
+    }
+
+    fn observe(&self, app: &Desktop, ctx: &HostCtx) -> Option<ReadingFontSnap> {
+        let skip = ctx.bug.as_deref() == Some(BUG_READING_FONTS);
+        let (tx, rx) = channel();
+        app.tx.send(Cmd::Run(Box::new(move |rt| {
+            let _ = tx.send(reading_font_snap(rt, skip));
+            Ok(snap(rt))
+        }), channel().0)).ok()?;
+        rx.recv().ok()?.ok()
+    }
+}
+
+impl Test for ReadingFonts {
+    type State = ReadingFontModel;
+    type Action = ReadingFontAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: HOST_READING_FONTS.into(),
+            description: Some("Reading mode toggles cleanly between distinct Serif and Sans faces, including without OS system fonts (browser build)".into()),
+            max_steps: Some(16),
+            bug: Some(BUG_READING_FONTS.into()),
+            ..Default::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST_READING_FONTS, ReadingFontsHost)
+    }
+
+    fn state(&self) -> ReadingFontModel {
+        ReadingFontModel::default()
+    }
+
+    fn choices(&self, w: &World<'_, ReadingFontModel>) -> Vec<Choice<ReadingFontAction>> {
+        use ReadingFontAction::*;
+        let m = &*w.state;
+        if !m.reading {
+            return vec![Choice::exact(EnterRead)];
+        }
+        let mut c = vec![
+            Choice::exact(SetFace { sans: false }).weight(6),
+            Choice::exact(SetFace { sans: true }).weight(6),
+            Choice::exact(TogglePopover).weight(3),
+            Choice::exact(Resize { bigger: true }).weight(2),
+            Choice::exact(Resize { bigger: false }).weight(2),
+            Choice::exact(ExitRead).weight(2),
+        ];
+        for theme in 0..4u8 {
+            c.push(Choice::exact(SetTheme { theme }).weight(1));
+        }
+        c
+    }
+
+    fn act(&self, w: &mut World<'_, ReadingFontModel>, action: ReadingFontAction) -> Result<(), Failure> {
+        let m = &mut *w.state;
+        m.steps += 1;
+        match &action {
+            ReadingFontAction::EnterRead => m.reading = true,
+            ReadingFontAction::ExitRead => {
+                m.reading = false;
+                m.aa_open = false;
+            }
+            ReadingFontAction::TogglePopover => m.aa_open = !m.aa_open,
+            ReadingFontAction::SetFace { sans } => m.sans = *sans,
+            ReadingFontAction::Resize { bigger } => {
+                let d = if *bigger { 1 } else { -1 };
+                m.step = (m.step + d).clamp(*reader_desktop::reading::STEPS.start(), *reader_desktop::reading::STEPS.end());
+            }
+            ReadingFontAction::SetTheme { theme } => m.theme = *theme,
+        }
+        w.send(HOST_READING_FONTS, action);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, ReadingFontModel>, _sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let s: ReadingFontSnap = serde_json::from_value(reply).map_err(|e| fail("reading-fonts/reply", e))?;
+        let m = &*w.state;
+        if s.reading != m.reading || s.aa_open != m.aa_open || s.sans != m.sans || s.step != m.step || s.theme != m.theme {
+            return Err(fail("reading-fonts/state", format!("model={m:?} got={s:?}")));
+        }
+        if s.reading {
+            if s.sans {
+                if s.resolved_body != "Inter" || s.resolved_no_sys_body != "Inter" {
+                    return Err(fail("reading-fonts/sans", format!("Sans must resolve to Inter, got live={} no_sys={}", s.resolved_body, s.resolved_no_sys_body)));
+                }
+            } else {
+                if s.serif_gen < 4 {
+                    return Err(fail("reading-fonts/serif-register", format!("expected 4 bundled serif faces registered, got {}", s.serif_gen)));
+                }
+                if s.resolved_body == s.resolved_sans {
+                    return Err(fail("reading-fonts/live-distinct", format!("Serif collapsed into Sans ({})", s.resolved_body)));
+                }
+                if s.resolved_no_sys_body != "Caladea" || s.resolved_no_sys_body == s.resolved_no_sys_sans {
+                    return Err(fail("reading-fonts/no-sys-serif", format!("Without system fonts, Serif must resolve to Caladea (got {}, sans={})", s.resolved_no_sys_body, s.resolved_no_sys_sans)));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(TabSwitch)]
+    vec![Box::new(DesktopUi), Box::new(TabSwitch), Box::new(ReadingFonts)]
 }

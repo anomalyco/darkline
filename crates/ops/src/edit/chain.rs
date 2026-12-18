@@ -76,6 +76,7 @@ const FAMILIES: [&str; 5] = ["Liberation Sans", "Liberation Serif", "Liberation 
 const SANS: usize = 0;
 const SERIF: usize = 1;
 const MONO: usize = 2;
+const CALADEA: usize = 4;
 
 macro_rules! faces {
     ($($f:literal),*) => {
@@ -154,6 +155,37 @@ fn bundled(family: usize, bold: bool, italic: bool) -> Option<Data> {
         Arc::new(out)
     });
     Some(data.clone())
+}
+
+/// The bundled book serif family's files in `crates/ops/fonts` (`Caladea`: Regular, Bold, Italic,
+/// BoldItalic). Reused by reading mode so Serif works in the browser and on desktops lacking any
+/// of the system serif faces, without carrying a second copy of a serif font.
+pub const SERIF_FILES: [&str; 4] = BUNDLED_FILES[CALADEA];
+
+/// Inflates one bundled face if its compressed bytes are present (without waiting for all twenty
+/// edit faces, so reading mode can register each serif face as soon as it arrives in the browser).
+fn bundled_one(family: usize, style: usize) -> Option<Data> {
+    #[cfg(target_arch = "wasm32")]
+    let packed = ARRIVED[family][style].get().map(Vec::as_slice)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let packed = PACKED[family][style];
+    let data = OPEN[family][style].get_or_init(|| {
+        let mut out = Vec::new();
+        // Our own bytes: inflating them can't fail.
+        let _ = flate2::read::ZlibDecoder::new(packed).read_to_end(&mut out);
+        Arc::new(out)
+    });
+    Some(data.clone())
+}
+
+/// Inflated TTF bytes for each style of the bundled serif family (`Caladea`: Regular, Bold,
+/// Italic, BoldItalic) currently available: all four at once on native, and each face as soon as
+/// `add_bundled` delivers it in the browser.
+pub fn bundled_serif_faces() -> [Option<Arc<[u8]>>; 4] {
+    std::array::from_fn(|style| {
+        let data = bundled_one(CALADEA, style)?;
+        Some(Arc::from((*data).as_ref()))
+    })
 }
 
 /// The chain's own bold sans (Liberation Sans Bold), for words drawn where the system has no font

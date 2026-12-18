@@ -1,15 +1,14 @@
-//! The browser build's fallback fonts for editing page text (reader-ops' bundled faces:
-//! Liberation, Carlito and Caladea), fetched from beside the page, where scripts/web.sh puts them
-//! (`fonts/`), rather than carried in app_bg.wasm: they were 1.56 MB of it that no compression
-//! shrinks, 17.7% of its download. They're asked for once the first page is up and again when
-//! Edit text starts if they haven't all come; the service worker keeps them with the build, so
-//! they're there offline. The first round waits for the browser to be idle, so it doesn't run
-//! before the first frame is on screen (DESIGN.md: slow work starts after it). Until all of them
-//! are in, the open text says nothing about characters its font lacks (`engine::fonts_ready`),
-//! and redraws when they arrive.
+//! The browser build's fallback fonts for editing page text and reading mode's serif face
+//! (reader-ops' bundled faces: Liberation, Carlito and Caladea), fetched from beside the page,
+//! where scripts/web.sh puts them (`fonts/`), rather than carried in app_bg.wasm: they were
+//! 1.56 MB of it that no compression shrinks, 17.7% of its download. The full set is asked for
+//! once the first page is up (on browser idle, so nothing runs before the first frame —
+//! DESIGN.md) and again when Edit text starts if any failed; reading mode asks for the four
+//! Caladea serif faces immediately without waiting for idle. The service worker keeps them with
+//! the build, so they're there offline.
 
 use reader_ops::edit::text as engine;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "export function idle() {
@@ -26,34 +25,60 @@ extern "C" {
     async fn fetch_font(url: &str) -> Result<JsValue, JsValue>;
 }
 
-/// Whether a round of fetches is under way, and how many of its files are still to come.
-static FETCHING: AtomicBool = AtomicBool::new(false);
-static LEFT: AtomicUsize = AtomicUsize::new(0);
+const TOTAL: usize = 20;
+/// Per-file in-flight or completed guard across `fetch()` and `fetch_serif()`, in
+/// `BUNDLED_FILES` flattened order. Cleared on error so a later attempt retries only what failed.
+static CLAIMED: [AtomicBool; TOTAL] = [const { AtomicBool::new(false) }; TOTAL];
+/// Whether an idle `fetch()` is already waiting to start.
+static IDLE_QUEUED: AtomicBool = AtomicBool::new(false);
 
-/// Fetch the faces the chain hasn't got, unless they're on their way.
-pub fn fetch() {
-    if engine::bundled_ready() || FETCHING.swap(true, Ordering::AcqRel) {
+fn file_index(file: &str) -> Option<usize> {
+    engine::BUNDLED_FILES.iter().flatten().position(|&f| f == file)
+}
+
+fn spawn_one(file: &'static str) {
+    let Some(idx) = file_index(file) else { return };
+    if CLAIMED[idx].swap(true, Ordering::AcqRel) {
         return;
     }
-    let files: Vec<&'static str> = engine::BUNDLED_FILES.iter().flatten().copied().collect();
-    LEFT.store(files.len(), Ordering::Release);
+    let is_serif = engine::SERIF_FILES.contains(&file);
     wasm_bindgen_futures::spawn_local(async move {
-        idle().await;
-        for file in files {
-            wasm_bindgen_futures::spawn_local(async move {
-                match fetch_font(&format!("fonts/{file}")).await {
-                    Ok(bytes) => {
-                        if engine::add_bundled(file, js_sys::Uint8Array::new(&bytes).to_vec()) {
-                            crate::boot::wake();
-                        }
-                    }
-                    Err(e) => tracing::warn!("can't fetch the edit font {file}: {e:?}"),
+        match fetch_font(&format!("fonts/{file}")).await {
+            Ok(bytes) => {
+                let mut wake = engine::add_bundled(file, js_sys::Uint8Array::new(&bytes).to_vec());
+                if is_serif {
+                    wake |= crate::reading::sync_serif_fonts();
                 }
-                // The last to finish lets a later Edit text ask again for any that failed.
-                if LEFT.fetch_sub(1, Ordering::AcqRel) == 1 {
-                    FETCHING.store(false, Ordering::Release);
+                if wake {
+                    crate::boot::wake();
                 }
-            });
+            }
+            Err(e) => {
+                CLAIMED[idx].store(false, Ordering::Release);
+                tracing::warn!("can't fetch the font {file}: {e:?}");
+            }
         }
     });
+}
+
+/// Fetch all twenty bundled faces the chain hasn't got, starting once the browser is idle.
+pub fn fetch() {
+    if engine::bundled_ready() || IDLE_QUEUED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        idle().await;
+        IDLE_QUEUED.store(false, Ordering::Release);
+        for &file in engine::BUNDLED_FILES.iter().flatten() {
+            spawn_one(file);
+        }
+    });
+}
+
+/// Fetch reading mode's four Caladea serif faces immediately (no idle wait), reusing any already
+/// fetched or in flight from `fetch()`.
+pub fn fetch_serif() {
+    for file in engine::SERIF_FILES {
+        spawn_one(file);
+    }
 }

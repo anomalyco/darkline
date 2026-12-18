@@ -61,10 +61,12 @@ pub fn ink(st: &Style, app_dark: bool) -> Ink {
     i
 }
 
-/// Serif, as the iOS and Android readers set it (Charter, then the platform's own book faces).
-const SERIF: Family = Family::Named("Charter, Iowan Old Style, Palatino Linotype, Georgia, Noto Serif, DejaVu Serif, Liberation Serif");
+/// Serif, as the iOS and Android readers set it (Charter, then the platform's own book faces,
+/// ending in Caladea from `reader_ops`'s bundled fonts so serif renders in the browser and on
+/// desktops without any of the system faces above).
+pub const SERIF: Family = Family::Named("Charter, Iowan Old Style, Palatino Linotype, Georgia, Noto Serif, DejaVu Serif, Liberation Serif, Caladea");
 
-fn body(st: &Style) -> TextStyle {
+pub fn body(st: &Style) -> TextStyle {
     let mut f = TextStyle::new(st.size, 400.0);
     f.family = if st.sans { Family::Sans } else { SERIF };
     f.line_height = (st.size * 1.55).round();
@@ -85,6 +87,9 @@ fn measure(st: &Style) -> f32 {
 /// The column, in the pane where the pages were.
 pub fn column(app: &App, k: &Kit, dark: bool) -> El {
     let st = super::style(app);
+    if !st.sans {
+        super::ensure_serif_fonts();
+    }
     let i = ink(&st, dark);
     let Some(tab) = app.tab() else { return el() };
     let r = &tab.reading;
@@ -161,7 +166,7 @@ pub fn column(app: &App, k: &Kit, dark: bool) -> El {
                 block(s, &tab.reading, row, &st, &i, crate::chrome::kit(i.dark)).key(row.key.clone())
             },
         )
-        .virtual_rows_version((r.lo, r.hi, r.doc, st.size.to_bits(), st.sans, r.regions.len(), r.flipped.len(), tab.search.query.clone(), r.landed.as_ref().map(|l| l.0.clone()), tab.search.current))
+        .virtual_rows_version((r.lo, r.hi, r.doc, (st.size.to_bits(), st.sans, st.theme as u8, dark, super::serif_gen()), r.regions.len(), r.flipped.len(), tab.search.query.clone(), r.landed.as_ref().map(|l| l.0.clone()), tab.search.current))
         .on_visible_rows(|s: &mut App, v| {
             let before = super::current_page(s);
             let Some(tab) = s.tab_mut() else { return false };
