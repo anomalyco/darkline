@@ -31,7 +31,7 @@ pub struct Entry {
     pub strokes: Vec<Vec<[f32; 2]>>,
     instance: Option<Instance>,
     storage: Storage,
-    document: Option<u64>,
+    document: Option<DocumentKey>,
 }
 
 impl Entry {
@@ -69,7 +69,7 @@ impl Entry {
         self.enabled = false;
     }
 
-    fn submit(&mut self, action: &str, doc: Option<u64>, snapshot: Option<Snapshot>) -> Result<(), Fault> {
+    fn submit(&mut self, action: &str, doc: Option<DocumentKey>, snapshot: Option<Snapshot>) -> Result<(), Fault> {
         if self.instance.is_none() {
             let mut instance = Instance::start(self.package.clone(), &self.package.manifest.capabilities)?;
             if !self.storage.is_empty() {
@@ -162,8 +162,17 @@ pub fn remove(s: &mut App, i: usize) {
     }
 }
 
-fn current(s: &App) -> Option<u64> {
-    s.tab()?.doc.as_ref().map(reader_core::Document::id)
+// An edit replaces the preview document, not the open document. Use the underlying
+// document plus the tab so a reload revokes pending results but undo and redo do not.
+type DocumentKey = (u64, u64);
+
+fn current(s: &App) -> Option<DocumentKey> {
+    let tab = s.tab()?;
+    let doc = tab.doc.as_ref()?;
+    Some((
+        tab.id,
+        tab.edit.editor.as_ref().map_or_else(|| doc.id(), |ed| ed.base.id()),
+    ))
 }
 
 // Take a bounded excerpt from the page already in hand at pointer-up, never initiate extraction
@@ -334,7 +343,7 @@ impl State {
         }
     }
 
-    fn receive(&mut self, doc: Option<u64>) -> bool {
+    fn receive(&mut self, doc: Option<DocumentKey>) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
             if entry.instance.is_some() && entry.document != doc {
@@ -377,8 +386,9 @@ impl State {
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = import::poll(s);
     let doc = current(s);
+    let preview = s.tab().and_then(|t| t.doc.as_ref()).map(reader_core::Document::id);
     let state = &mut s.plugins;
-    if state.selection.as_ref().is_some_and(|(id, _, _)| Some(*id) != doc) {
+    if state.selection.as_ref().is_some_and(|(id, _, _)| Some(*id) != preview) {
         state.selection = None;
     }
     if !state.started && !s.headless && s.settings.open {

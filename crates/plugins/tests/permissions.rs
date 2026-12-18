@@ -57,5 +57,5 @@ fn a_signature_is_a_host_generated_png_only_after_a_granted_stroke() {
     assert!(texture.png.starts_with(b"\x89PNG\r\n\x1a\n"));
     let pixels = texture.rgba.as_chunks::<4>().0;
     assert!(pixels.iter().any(|p| p[3] == 255));
-    assert!(pixels.iter().any(|p| *p == [0; 4]));
+    assert!(pixels.contains(&[0; 4]));
 }

@@ -238,18 +238,18 @@ fn actions(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
         return None;
     }
     let contributes = &entry.package.manifest.contributes;
-    let groups: [(&str, &[String]); 4] = [
+    let groups: [(&str, &[String]); 3] = [
         ("command", contributes.commands.as_slice()),
         ("tool", contributes.tools.as_slice()),
-        ("panel", contributes.panels.as_slice()),
         ("export", contributes.export_actions.as_slice()),
     ];
     let mut buttons = Vec::new();
     for (kind, ids) in groups {
         for (n, id) in ids.iter().enumerate() {
             let action = id.clone();
+            let title = if kind == "command" && ids.len() == 1 { t::plugins_run().into() } else { id.clone() };
             buttons.push(
-                Button::new(id.clone())
+                Button::new(title)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Regular)
                     .help(t::plugins_run())

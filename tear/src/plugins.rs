@@ -5,8 +5,8 @@
 //! placement of a plugin signature through reader-ops' EditDoc and its undo, reload and close
 //! while a worker is in flight, and the app's scoped storage across runs.
 //!
-//! --plant-bug (plugins-disable-retains-enabled) makes disable leave the entry enabled, a real
-//! violation of the host contract; every check must catch it and shrink the sequence.
+//! --plant-bug (plugins-retain-authority) grants an omitted permission and skips revocation on
+//! disable. Both the API and the app must detect the retained authority.
 
 use crate::common;
 use reader_desktop::app::App;
@@ -25,7 +25,7 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, T
 
 const APP_HOST: &str = "plugins-app";
 const API_HOST: &str = "plugins-api";
-const BUG: &str = "plugins-disable-retains-enabled";
+const BUG: &str = "plugins-retain-authority";
 const WINDOW: (f32, f32) = (1180.0, 860.0);
 const FRAME: f64 = 1.0 / 60.0;
 const MAX_STEPS: usize = 12;
@@ -203,6 +203,7 @@ enum Action {
     Undo,
     BusyReload { idx: u8 },
     BusyDisable { idx: u8 },
+    CloseBusy,
     LeaveBusy { idx: u8 },
     InstallInvalid,
     Api { kind: ApiKind },
@@ -484,7 +485,7 @@ fn full_caps(package: &Package) -> Vec<Capability> {
     package.manifest.capabilities.clone()
 }
 
-fn api_scenario(kind: ApiKind) -> Result<ApiReport, Failure> {
+fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
     let mut report = ApiReport::default();
     match kind {
         ApiKind::Flow => {
@@ -518,7 +519,9 @@ fn api_scenario(kind: ApiKind) -> Result<ApiReport, Failure> {
         ApiKind::DenyMissingGrant => {
             let package = probe_package();
             let mut caps = full_caps(&package);
-            caps.pop();
+            if !bug {
+                caps.pop();
+            }
             match start_instance(&package, &caps)? {
                 Ok(_) => {}
                 Err(fault) => report.start_fault = Some(fault),
@@ -733,11 +736,11 @@ impl Host for ApiHost {
         Ok(())
     }
 
-    fn act(&self, _app: &mut (), action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
+    fn act(&self, _app: &mut (), action: Action, ctx: &HostCtx) -> Result<Reply, Failure> {
         let Action::Api { kind } = action else {
             return Err(Failure::assert("api-host", "an app action reached the API host"));
         };
-        Ok(Reply::Api(api_scenario(kind)?))
+        Ok(Reply::Api(api_scenario(kind, ctx.bug.as_deref() == Some(BUG))?))
     }
 }
 
@@ -765,7 +768,7 @@ impl AppRunner {
         let (ready, built) = channel();
         let join = std::thread::Builder::new()
             .name("plugins-app".into())
-            .spawn(move || owner(dir, pdf, rx, ready))
+            .spawn(move || owner(pdf, rx, ready))
             .map_err(|e| Failure::assert("plugins-app/thread", e.to_string()))?;
         built
             .recv()
@@ -807,8 +810,7 @@ impl Drop for AppRunner {
     }
 }
 
-fn owner(dir: PathBuf, pdf: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), String>>) {
-    let _ = dir;
+fn owner(pdf: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), String>>) {
     reader_desktop::init_headless_process();
     let built: Result<Rt, String> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Rt, String> {
         let app = reader_desktop::build_headless_app(WINDOW);
@@ -841,16 +843,6 @@ fn owner(dir: PathBuf, pdf: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(),
                 let _ = out.send(snapshot(&rt));
             }
             Cmd::Close(out) => {
-                // Closing a clean document must revoke an in-flight worker before another
-                // document could observe its reply.
-                if !rt.state.plugins.entries.iter().any(|e| e.busy()) && !rt.state.tabs.is_empty() {
-                    hp::enable(&mut rt.state, LIQUID);
-                    gesture(&mut rt, LIQUID, 5);
-                }
-                if !rt.state.tabs.is_empty() {
-                    rt.state.close_tab(0);
-                    rt.frame(FRAME);
-                }
                 drop(rt);
                 let _ = out.send(());
                 return;
@@ -996,12 +988,8 @@ fn apply_action(rt: &mut Rt, action: &Action, bug: bool) -> Result<Reply, String
         }
         Action::Disable { idx } => {
             let i = usize::from(*idx);
-            let was = rt.state.plugins.entries.get(i).is_some_and(|e| e.enabled);
-            hp::disable(&mut rt.state, i);
-            if bug && was {
-                if let Some(entry) = rt.state.plugins.entries.get_mut(i) {
-                    entry.enabled = true;
-                }
+            if !bug {
+                hp::disable(&mut rt.state, i);
             }
             Ok(Reply::Ack)
         }
@@ -1086,15 +1074,36 @@ fn apply_action(rt: &mut Rt, action: &Action, bug: bool) -> Result<Reply, String
         }
         Action::BusyDisable { idx } => {
             let i = usize::from(*idx);
-            let was = rt.state.plugins.entries.get(i).is_some_and(|e| e.enabled);
             gesture(rt, i, 1);
-            hp::disable(&mut rt.state, i);
-            if bug && was {
-                if let Some(entry) = rt.state.plugins.entries.get_mut(i) {
-                    entry.enabled = true;
-                }
+            if !bug {
+                hp::disable(&mut rt.state, i);
             }
             settle_plugins(rt)?;
+            Ok(Reply::Ack)
+        }
+        Action::CloseBusy => {
+            let path = rt.state.tab().ok_or("missing tab")?.path.clone();
+            gesture(rt, LIQUID, 5);
+            rt.state.close_tab(0);
+            rt.invalidate();
+            rt.frame(FRAME);
+            if rt.state.tab().is_some()
+                || rt
+                    .state
+                    .plugins
+                    .entries
+                    .iter()
+                    .any(|e| e.busy() || e.pixels.is_some() || e.frame.is_some())
+            {
+                return Err("a plugin outlived the closed document".into());
+            }
+            rt.state.open_path(path);
+            wait_document(rt)?;
+            for i in 0..rt.state.plugins.entries.len() {
+                if rt.state.plugins.entries[i].enabled {
+                    hp::reload(&mut rt.state, i);
+                }
+            }
             Ok(Reply::Ack)
         }
         Action::LeaveBusy { idx } => {
@@ -1593,6 +1602,9 @@ impl Test for Plugins {
                 }
             }
         }
+        if !s.can_undo && s.entries[LIQUID].enabled {
+            out.push(Choice::exact(Action::CloseBusy).weight(5));
+        }
         if s.placements > 0 {
             out.push(Choice::exact(Action::Undo).weight(6));
         }
@@ -1708,6 +1720,13 @@ impl Test for Plugins {
             }
             Action::BusyDisable { idx } => {
                 s.disable_entry(usize::from(*idx));
+            }
+            Action::CloseBusy => {
+                for i in 0..s.entries.len() {
+                    if s.entries[i].enabled {
+                        s.open_entry(i);
+                    }
+                }
             }
             Action::LeaveBusy { idx } => {
                 let idx = usize::from(*idx);

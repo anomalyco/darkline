@@ -336,6 +336,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             }
         })
         .on_quit(|s: &mut App, _tx: &mut Tx| {
+            s.plugins.entries.clear();
             s.save_session(true);
             recovery::flush(s);
             updater::on_quit(s.updates.restarting);
@@ -469,6 +470,7 @@ pub fn run() {
             }
         })
         .on_quit(|s: &mut App, _tx: &mut rune::Tx| {
+            s.plugins.entries.clear();
             s.save_session(true);
             recovery::flush(s);
             for t in s.tabs.iter().filter(|t| t.edit.untitled) {

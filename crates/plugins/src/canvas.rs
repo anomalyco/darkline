@@ -91,32 +91,21 @@ struct Field {
     height: f32,
 }
 
-#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-struct GpuState {
-    wanted: bool,
-    failed: bool,
-    device: Option<crate::gpu::Gpu>,
-}
-
 pub struct Renderer {
     coeff: [f32; 4],
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-    gpu: GpuState,
+    gpu: Option<crate::gpu::Offscreen>,
 }
 
 impl Renderer {
-    /// Validate the shader now; initialise the GPU only when the first draw actually happens.
+    /// Validate the shader now; warm up an isolated GPU asynchronously when granted.
     pub fn new(source: &str, gpu: bool) -> Result<Self, Fault> {
         let coeff = crate::shader::validate(source)?;
         let _ = gpu;
         Ok(Self {
             coeff,
             #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
-            gpu: GpuState {
-                wanted: gpu,
-                failed: false,
-                device: None,
-            },
+            gpu: gpu.then(crate::gpu::Offscreen::start).flatten(),
         })
     }
 
@@ -204,28 +193,10 @@ impl Renderer {
 
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     fn gpu_shade(&mut self, packed: &[u32], color_gloss: [f32; 4]) -> Option<Vec<u8>> {
-        let coeff = self.coeff;
-        let state = &mut self.gpu;
-        if !state.wanted || state.failed {
-            return None;
-        }
-        if state.device.is_none() {
-            state.device = crate::gpu::Gpu::new();
-            if state.device.is_none() {
-                state.failed = true;
-                return None;
-            }
-        }
-        let result = state
-            .device
-            .as_mut()
-            .and_then(|gpu| gpu.shade(packed, color_gloss, coeff));
-        match result {
-            Some(rgba) if rgba.len() == WIDTH * HEIGHT * 4 => Some(rgba),
-            _ => {
-                // A failed device stays failed; the CPU path covers every later frame.
-                state.failed = true;
-                state.device = None;
+        match self.gpu.as_ref()?.shade(packed, color_gloss, self.coeff) {
+            Ok(result) => result,
+            Err(()) => {
+                self.gpu = None;
                 None
             }
         }

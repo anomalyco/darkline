@@ -17,9 +17,10 @@ const HEIGHT: u32 = 320;
 const PIXELS: usize = (WIDTH * HEIGHT) as usize;
 const BYTES: u64 = (PIXELS * 4) as u64;
 const WORKGROUP: u32 = 8;
-const WAIT_TIMEOUT: Duration = Duration::from_millis(1500);
-const WAIT_SLICE: Duration = Duration::from_millis(100);
-const INIT_TIMEOUT: Duration = Duration::from_millis(3000);
+// Leave room for a CPU retry inside the 250 ms transport deadline.
+const WAIT_TIMEOUT: Duration = Duration::from_millis(40);
+const WAIT_SLICE: Duration = Duration::from_millis(4);
+const INIT_TIMEOUT: Duration = Duration::from_millis(20);
 
 const KERNEL: &str = include_str!("shade.wgsl");
 
@@ -304,5 +305,91 @@ fn block_on<F: Future>(future: F) -> Option<F::Output> {
                 std::thread::park_timeout(left.min(Duration::from_millis(10)));
             }
         }
+    }
+}
+
+// Device creation can spend hundreds of milliseconds inside the driver, before a future
+// even becomes pollable. Keep that work (and device teardown) off the reducer worker too.
+// A GPU serves only its own plugin. Count retiring devices until their threads actually exit.
+type Drivers = Vec<std::thread::JoinHandle<()>>;
+static DRIVERS: std::sync::Mutex<Option<Drivers>> = std::sync::Mutex::new(Some(Vec::new()));
+
+/// At process exit only, after unloading instances: close admission and hand off the last
+/// driver threads to the application's GPU shutdown barrier. Vulkan can crash if its exit
+/// handlers run while another thread is still destroying a device. No plugin drop waits.
+pub fn retire_gpu_workers() -> Vec<std::thread::JoinHandle<()>> {
+    DRIVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default()
+}
+
+struct Dispatch {
+    packed: Vec<u32>,
+    color_gloss: [f32; 4],
+    coeff: [f32; 4],
+}
+
+pub(super) struct Offscreen {
+    ready: Arc<AtomicBool>,
+    send: crossbeam_channel::Sender<Dispatch>,
+    receive: crossbeam_channel::Receiver<Vec<u8>>,
+}
+
+impl Offscreen {
+    pub fn start() -> Option<Self> {
+        rune_gpu::wgsl_hooks::get()?;
+        if std::env::var_os("READER_GPU").as_deref() == Some(std::ffi::OsStr::new("0")) {
+            return None;
+        }
+        // Registration only runs on a reducer thread. Contention chooses the CPU path.
+        let mut registry = DRIVERS.try_lock().ok()?;
+        let workers = registry.as_mut()?;
+        if workers.len() == 2 {
+            let retired = workers.iter().position(std::thread::JoinHandle::is_finished)?;
+            let _ = workers.swap_remove(retired).join();
+        }
+        let (send, jobs) = crossbeam_channel::bounded::<Dispatch>(1);
+        let (results, receive) = crossbeam_channel::bounded(1);
+        let ready = Arc::new(AtomicBool::new(false));
+        let started = ready.clone();
+        let driver = std::thread::Builder::new()
+            .name("plugin-offscreen".into())
+            .stack_size(4 << 20)
+            .spawn(move || {
+                let Some(mut gpu) = Gpu::new() else { return };
+                started.store(true, Ordering::Release);
+                while let Ok(job) = jobs.recv() {
+                    let Some(rgba) = gpu.shade(&job.packed, job.color_gloss, job.coeff) else {
+                        break;
+                    };
+                    if results.try_send(rgba).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        workers.push(driver);
+        Some(Self { ready, send, receive })
+    }
+
+    // None: warming up. Err: retire the endpoint so a late reply cannot ever be used for
+    // another frame. This short wait occurs only on the plugin's own background thread.
+    pub fn shade(&self, packed: &[u32], color_gloss: [f32; 4], coeff: [f32; 4]) -> Result<Option<Vec<u8>>, ()> {
+        if !self.ready.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        self.send
+            .try_send(Dispatch {
+                packed: packed.to_vec(),
+                color_gloss,
+                coeff,
+            })
+            .map_err(|_| ())?;
+        self.receive
+            .recv_timeout(Duration::from_millis(12))
+            .map(Some)
+            .map_err(|_| ())
     }
 }
