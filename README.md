@@ -17,3 +17,7 @@ scripts/fetch-corpus.sh   # optional: test PDFs into corpus/
 target/release/reader-desktop file.pdf other.pdf   # the app; READER_GPU=0 draws with CPU tiles
 target/release/darkline info file.pdf --json      # the CLI; darkline --help lists every command
 ```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
