@@ -2500,3 +2500,218 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = “{ $name }”의 양식 필드를 평탄화하시겠습니까?
 flatten-title-markup = “{ $name }”의 마크업을 평탄화하시겠습니까?
 embed-empty-all = 이 PDF에는 포함된 이미지가 없습니다.
+
+## P1 벡터/객체 수준 PDF 도구: 용지 배열, 여백, 크기 분석, 워터마크, 머리글/바닥글, 색 공간, 회색조, PDF/A, 선형화
+
+# 파일 메뉴: 보관용 PDF/A-2b 사본을 내보냅니다.
+save-as-pdfa = PDF/A로 저장…
+# 편집 메뉴: 여러 페이지를 한 용지에 배열하거나 중철 소책자를 만듭니다.
+arrange-on-sheets = 용지에 배열…
+# 편집 메뉴: 워터마크나 스탬프를 검사하고 제거합니다.
+remove-watermarks = 워터마크 제거…
+# 편집 메뉴 및 페이지 메뉴: 6칸으로 구성된 머리글과 바닥글을 추가합니다.
+header-footer = 머리글 및 바닥글 추가…
+# 편집 메뉴: 페이지를 실제 벡터 및 이미지 회색조로 변환합니다.
+convert-to-greyscale = 회색조로 변환…
+# 명령 팔레트: 용지에 배열을 소책자 모드로 엽니다.
+make-booklet-cmd = 소책자 만들기…
+# 명령 팔레트: 페이지 크기를 여백 모드로 엽니다.
+add-margins-cmd = 여백 추가…
+# 명령 팔레트: 파일 크기 구성을 표시한 상태로 파일 크기 줄이기를 엽니다.
+show-size-breakdown = 파일 크기 구성 표시
+# 명령 팔레트: 빠른 웹 보기가 선택된 상태로 파일 크기 줄이기를 엽니다.
+save-fast-web-view-copy = 빠른 웹 보기 사본 저장…
+# 명령 팔레트: 속성 -> 페이지의 색 공간 위치로 스크롤해 엽니다.
+show-colour-spaces = 색 공간 표시
+# 명령 팔레트: 속성 -> 페이지의 주석 개수 위치로 스크롤해 엽니다.
+show-annotation-counts = 주석 수 표시
+
+# 명령 팔레트 검색 키워드(제목으로 표시되지 않음, 쉼표로 구분한 동의어).
+kw-arrange = n-up, 2-up, 4-up, 용지당 페이지 수, 임포지션, 소책자, 중철
+kw-margins = 페이지 확장, 도련, 페이지 상자
+kw-greyscale = 회색조, 그레이스케일, 흑백, 단색
+kw-fast-web = 선형화, linearize, linearise, 웹에 최적화
+kw-pdfa = 보관, 보관용, PDF/A-2b, 장기 보존
+kw-watermarks = 워터마크 삭제, 스탬프, 배경 텍스트
+kw-header-footer = 머리글, 바닥글, 날짜, 페이지 번호
+kw-size = 분석, 큰 이유, 사용 공간
+
+# 용지에 배열(N-up 및 소책자) 대화 상자.
+impose-title = 용지에 배열
+impose-mode = 레이아웃
+impose-mode-nup = 용지당 페이지 수
+impose-mode-booklet = 소책자
+impose-per-sheet = 용지당 페이지 수
+impose-binding = 제본
+impose-binding-left = 왼쪽 가장자리
+impose-binding-right = 오른쪽 가장자리
+impose-sheet = 용지
+impose-orientation = 방향
+impose-orient-portrait = 세로
+impose-orient-landscape = 가로
+impose-booklet-orient-note = 가로 방향 용지에 두 페이지를 나란히 놓습니다.
+impose-order = 순서
+impose-order-row-ltr = 가로로 먼저, 그다음 아래로
+impose-order-col-ltr = 세로로 먼저, 그다음 옆으로
+impose-order-row-rtl = 오른쪽에서 왼쪽으로, 그다음 아래로
+impose-booklet-padding = 페이지 { $pages }개에는 용지 { $sheets }장이 필요하며, 빈 페이지 { $blanks }개가 끝에 추가됩니다.
+impose-gutter = 페이지 간격
+impose-margin = 여백
+impose-auto-rotate = 페이지를 회전해 맞추기
+impose-pages = 페이지
+impose-scope-all = 모든 페이지
+impose-scope-selected = 선택한 페이지 ({ $count })
+impose-scope-range = 페이지…
+impose-sheet-of = 전체 { $total }장 중 { $current }장
+impose-prev-sheet = 이전 용지
+impose-next-sheet = 다음 용지
+impose-foot-nup = 페이지 { $pages }개를 용지 { $sheets }장({ $paper }, { $orient })에 배열합니다. 실행 취소로 되돌릴 수 있습니다.
+impose-foot-booklet = 페이지 { $pages }개를 용지 { $sheets }장에 양면 인쇄합니다. 짧은 가장자리를 따라 뒤집으세요.
+impose-btn-nup = 페이지 배열
+impose-btn-booklet = 소책자 만들기
+impose-err-number = 0 이상의 숫자를 입력하세요.
+impose-err-tight = 여백이 너무 커서 페이지가 들어가지 않습니다. 여백을 줄이세요.
+impose-done-nup = 페이지 { $pages }개를 용지 { $sheets }장에 배열했습니다
+impose-done-booklet = 용지 { $sheets }장으로 소책자를 만들었습니다
+impose-failed = 페이지를 배열할 수 없습니다
+
+# 페이지 크기 대화 상자: 여백 추가 모드.
+size-mode-paper = 용지 크기
+size-mode-margins = 여백
+margin-top = 위
+margin-bottom = 아래
+margin-left = 왼쪽
+margin-right = 오른쪽
+margin-link = 네 변 모두 같게
+margin-content = 내용
+margin-keep = 제자리에 유지
+margin-centre = 페이지 가운데 정렬
+margin-foot-same = 페이지 { $count }개에 { $from }페이지부터 { $to }페이지까지 적용됩니다.
+margin-foot-mixed = 페이지 { $count }개에 여백을 추가합니다.
+margin-btn = 여백 추가
+margin-err-number = 각 변에 0 이상의 숫자를 입력하세요.
+margin-err-too-large = 페이지는 5,080 × 5,080 mm보다 클 수 없습니다.
+margin-err-zero = 한 변 이상에 여백을 입력하세요.
+margin-done = 페이지 { $count }개에 여백을 추가했습니다
+
+# 파일 크기 줄이기: 크기 구성 및 빠른 웹 보기.
+size-heading = 이 파일의 구성
+size-readout = { $category }: { $size }, 파일의 { $share }%
+size-bar-now = 현재
+size-bar-copy = 사본
+size-col-category = 분류
+size-col-size = 크기
+size-col-share = 비율
+size-col-copy = 사본
+size-cat-images = 이미지
+size-cat-fonts = 글꼴
+size-cat-content = 콘텐츠 스트림
+size-cat-metadata = 메타데이터 및 XMP
+size-cat-attachments = 첨부 파일
+size-cat-annots = 주석 및 양식
+size-cat-structure = 구조
+size-none = 없음
+size-bytes-tip = { $bytes }바이트
+size-superseded = 이전 저장 { $updates }회에서 남은 { $size }가 포함되어 있으며, 모든 단계에서 제거됩니다.
+size-reading = 파일을 읽는 중…
+size-failed = 이 파일의 내용을 읽을 수 없습니다.
+reduce-linearize = 빠른 웹 보기
+reduce-linearize-help = 나머지 파일이 도착하기 전에 첫 페이지를 먼저 표시합니다.
+
+# 워터마크 제거 대화 상자.
+wm-title = 워터마크 제거
+wm-select-all = 전체 선택
+wm-selected-count = 전체 { $total }개 중 { $selected }개
+wm-kind-annotation = 워터마크 주석
+wm-kind-marked = 마크된 워터마크
+wm-kind-layer = 워터마크 레이어
+wm-kind-stamp = 스탬프 주석
+wm-kind-artwork = 반복된 아트워크
+wm-places = 위치 { $count }곳
+wm-scanning = 워터마크를 찾는 중 · { $total }페이지 중 { $current }페이지
+wm-empty-title = 워터마크를 찾지 못했습니다
+wm-empty-about = { $pages }페이지 전체에서 워터마크 주석과 스탬프 주석, 마크된 워터마크, 워터마크 레이어, 희미하게 반복된 아트워크를 찾아보았습니다.
+wm-empty-add = 워터마크 추가…
+wm-scan-failed = 워터마크를 찾을 수 없습니다
+wm-foot = 페이지 { $pages }개에서 워터마크 { $count }개를 제거합니다. 실행 취소로 되돌릴 수 있습니다.
+wm-foot-none = 제거할 워터마크를 선택하세요.
+wm-btn = 워터마크 { $count }개 제거
+wm-done = 워터마크 { $count }개를 제거했습니다
+wm-failed = 워터마크를 제거할 수 없습니다
+
+# 머리글 및 바닥글 추가(스탬프 대화 상자의 6칸 모드).
+hf-title = 머리글 및 바닥글 추가
+hf-about = 각 페이지의 위와 아래에 들어갈 문구입니다.
+hf-position = 위치
+hf-words-at = { $slot } 문구
+hf-chip-date = 날짜
+hf-chip-page = 페이지
+hf-chip-pages = 페이지 수
+hf-chip-title = 제목
+hf-chip-filename = 파일 이름
+hf-chip-tip = { $token } 삽입: { $example }
+hf-font = 글꼴
+hf-font-sans = 산세리프
+hf-font-serif = 세리프
+hf-font-mono = 고정폭
+hf-font-other = 다른 글꼴…
+hf-size = 크기
+hf-date-style = 날짜 형식
+hf-from-edge = 가장자리에서
+hf-skip-first = 첫 페이지 제외
+hf-err-unknown-macro = “{ $token }”은(는) 채울 수 없습니다. 아래 버튼 중 하나를 사용하세요.
+hf-err-empty = 한 곳 이상에 문구를 입력하세요.
+hf-foot = 페이지 { $count }개에 적용됩니다.
+hf-btn = 머리글 및 바닥글 추가
+hf-done = 페이지 { $count }개에 머리글 및 바닥글을 추가했습니다
+
+# 속성 -> 페이지 탭: 색 공간 및 주석 개수.
+props-tab-pages = 페이지
+props-colour-label = 색상
+props-annots-label = 주석
+props-colour-heading = 이 문서의 색상
+props-colour-convert = 회색조로 변환…
+props-colour-col-space = 색 공간
+props-colour-col-pages = 페이지
+props-colour-col-used = 사용 대상
+props-colour-output-intent = 출력 의도
+props-colour-none = 없음
+props-colour-images = 이미지 ({ $count })
+props-colour-text-drawings = 텍스트, 그림
+props-annots-heading = 이 문서의 주석
+props-annots-col-type = 유형
+props-annots-col-count = 개수
+props-annots-empty = 주석 없음
+
+# PDF/A로 저장 대화 상자.
+pdfa-title = PDF/A로 저장
+pdfa-about = “{ $name }”의 보관용 사본입니다.
+pdfa-standard = 표준
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = 글꼴 { $count }개가 포함되어 있습니다
+pdfa-fonts-none = 포함할 글꼴이 없습니다
+pdfa-fonts-missing = 글꼴 { $count }개가 포함되어 있지 않거나 이 컴퓨터에 없습니다. “{ $font }” 글꼴을 설치한 다음 다시 확인하세요.
+pdfa-check-again = 다시 확인
+pdfa-colour = sRGB 출력 의도 추가
+pdfa-colour-kept = 기존 출력 의도 유지
+pdfa-transparency = 투명도 유지됨(PDF/A-2에서 허용)
+pdfa-scripts-remove = 스크립트 { $count }개 제거
+pdfa-scripts-none = 스크립트 없음
+pdfa-attachments-remove = PDF/A가 아닌 첨부 파일 { $count }개 제거
+pdfa-attachments-none = 제거할 첨부 파일 없음
+pdfa-password = 사본에 암호 없음
+pdfa-metadata = XMP 기록됨
+pdfa-signed-warn = 디지털 서명은 보관용 사본에서 더 이상 유효하지 않게 됩니다.
+pdfa-btn = PDF/A 사본 저장…
+pdfa-saved = “{ $name }” 저장됨
+pdfa-failed = PDF/A 사본을 저장할 수 없습니다
+
+# 회색조로 변환 대화 상자.
+grey-title = 회색조로 변환
+grey-include-markup = 마크업 및 양식 필드도 포함
+grey-summary = 페이지 { $pages }개에서 이미지 { $images }개와 색 공간 { $spaces }개를 변경합니다. 텍스트는 선택 가능한 텍스트로 유지됩니다.
+grey-btn = 회색조로 변환
+grey-done = 페이지 { $count }개를 회색조로 변환했습니다
+grey-failed = 회색조로 변환할 수 없습니다
+
+grey-already = 이 페이지들은 이미 회색조입니다.

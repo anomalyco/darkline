@@ -4317,3 +4317,275 @@ flatten-title-forms = Flatten form fields in “{ $name }”?
 flatten-title-markup = Flatten markup in “{ $name }”?
 # Export embedded images: when All pages is selected and the PDF contains zero embedded images.
 embed-empty-all = This PDF has no embedded images.
+
+## P1 vector/object-level PDF tools: impose, margins, size analyzer, watermarks, header/footer, colour spaces, greyscale, PDF/A, linearization
+
+# File menu: export an archival PDF/A-2b copy.
+save-as-pdfa = Save as PDF/A…
+# Edit menu: arrange multiple pages per sheet or make a saddle-stitch booklet.
+arrange-on-sheets = Arrange on sheets…
+# Edit menu: inspect and remove watermarks or stamps.
+remove-watermarks = Remove watermarks…
+# Edit menu and Pages menu: add 6-slot running headers and footers.
+header-footer = Add header and footer…
+# Edit menu: convert pages to true vector and image greyscale.
+convert-to-greyscale = Convert to greyscale…
+# Command palette: open Arrange on sheets in Booklet mode.
+make-booklet-cmd = Make a booklet…
+# Command palette: open Page size in Margins mode.
+add-margins-cmd = Add margins…
+# Command palette: open Reduce file size showing the breakdown.
+show-size-breakdown = Show file size breakdown
+# Command palette: open Reduce file size with Fast web view checked.
+save-fast-web-view-copy = Save a fast web view copy…
+# Command palette: open Properties -> Pages scrolled to colour spaces.
+show-colour-spaces = Show colour spaces
+# Command palette: open Properties -> Pages scrolled to annotation counts.
+show-annotation-counts = Show annotation counts
+
+# Command palette search keywords (not shown as titles; comma-separated synonyms).
+kw-arrange = n-up, 2-up, 4-up, pages per sheet, imposition, booklet, saddle stitch
+kw-margins = expand page, bleed, page box
+kw-greyscale = grayscale, black and white, monochrome
+kw-fast-web = linearize, linearise, optimize for web
+kw-pdfa = archive, archival, PDF/A-2b, long-term
+kw-watermarks = delete watermark, stamp, background text
+kw-header-footer = running head, footer, date, page number
+kw-size = analyze, why so large, space used
+
+# Arrange on sheets (N-up and booklet) dialog.
+impose-title = Arrange on sheets
+impose-mode = Layout
+impose-mode-nup = Pages per sheet
+impose-mode-booklet = Booklet
+impose-per-sheet = Pages per sheet
+impose-binding = Binding
+impose-binding-left = Left edge
+impose-binding-right = Right edge
+impose-sheet = Sheet
+impose-orientation = Orientation
+impose-orient-portrait = Portrait
+impose-orient-landscape = Landscape
+impose-booklet-orient-note = Landscape sheets, two pages side by side.
+impose-order = Order
+impose-order-row-ltr = Across, then down
+impose-order-col-ltr = Down, then across
+impose-order-row-rtl = Right to left, then down
+impose-booklet-padding = { $blanks ->
+    [one] Sheets: { $sheets } · Pages: { $pages }. 1 blank page goes at the end.
+   *[other] Sheets: { $sheets } · Pages: { $pages }. { $blanks } blank pages go at the end.
+}
+impose-gutter = Gutter
+impose-margin = Margin
+impose-auto-rotate = Turn pages to fit
+impose-pages = Pages
+impose-scope-all = All pages
+impose-scope-selected = { $count ->
+    [one] Selected page ({ $count })
+   *[other] Selected pages ({ $count })
+}
+impose-scope-range = Pages…
+impose-sheet-of = Sheet { $current } of { $total }
+impose-prev-sheet = Previous sheet
+impose-next-sheet = Next sheet
+impose-foot-nup = { $sheets ->
+    [one] { $pages } pages on 1 sheet ({ $paper }, { $orient }). Undo puts them back.
+   *[other] { $pages } pages on { $sheets } sheets ({ $paper }, { $orient }). Undo puts them back.
+}
+impose-foot-booklet = { $sheets ->
+    [one] { $pages } pages on 1 sheet, printed on both sides. Flip on the short edge.
+   *[other] { $pages } pages on { $sheets } sheets, printed on both sides. Flip on the short edge.
+}
+impose-btn-nup = Arrange pages
+impose-btn-booklet = Make booklet
+impose-err-number = Type a number, 0 or more.
+impose-err-tight = Margins leave no room for the pages. Make them smaller.
+impose-done-nup = Arranged { $pages } pages on { $sheets } sheets
+impose-done-booklet = Made a booklet on { $sheets } sheets
+impose-failed = Couldn’t arrange the pages
+
+# Page size dialog: Add margins mode.
+size-mode-paper = Paper size
+size-mode-margins = Margins
+margin-top = Top
+margin-bottom = Bottom
+margin-left = Left
+margin-right = Right
+margin-link = Same on all sides
+margin-content = Content
+margin-keep = Keep in place
+margin-centre = Centre on page
+margin-foot-same = { $count ->
+    [one] 1 page goes from { $from } to { $to }.
+   *[other] { $count } pages go from { $from } to { $to }.
+}
+margin-foot-mixed = Adds margins to { $count } pages.
+margin-btn = Add margins
+margin-err-number = Type a number for each side, 0 or more.
+margin-err-too-large = Pages can’t be larger than 5,080 × 5,080 mm.
+margin-err-zero = Type a margin for at least one side.
+margin-done = { $count ->
+    [one] Added margins to { $count } page
+   *[other] Added margins to { $count } pages
+}
+
+# Reduce file size: Size breakdown & Fast web view.
+size-heading = What’s in this file
+size-readout = { $category }: { $size }, { $share }% of the file
+size-bar-now = Now
+size-bar-copy = Copy
+size-col-category = Category
+size-col-size = Size
+size-col-share = Share
+size-col-copy = Copy
+size-cat-images = Images
+size-cat-fonts = Fonts
+size-cat-content = Content streams
+size-cat-metadata = Metadata & XMP
+size-cat-attachments = Attachments
+size-cat-annots = Annotations & forms
+size-cat-structure = Structure
+size-none = None
+size-bytes-tip = { $bytes } bytes
+size-superseded = Includes { $size } from { $updates } earlier saves, which every level removes.
+size-reading = Reading the file…
+size-failed = Couldn’t read what’s in this file.
+reduce-linearize = Fast web view
+reduce-linearize-help = The first page shows before the rest of the file arrives.
+
+# Remove watermarks dialog.
+wm-title = Remove watermarks
+wm-select-all = Select all
+wm-selected-count = { $selected } of { $total }
+wm-kind-annotation = Watermark annotation
+wm-kind-marked = Marked watermark
+wm-kind-layer = Watermark layer
+wm-kind-stamp = Stamp annotation
+wm-kind-artwork = Repeated artwork
+wm-places = { $count ->
+    [one] { $count } place
+   *[other] { $count } places
+}
+wm-scanning = Looking for watermarks · page { $current } of { $total }
+wm-empty-title = No watermarks found
+wm-empty-about = Looked on all { $pages } pages for watermark and stamp annotations, marked watermarks, watermark layers and repeated faint artwork.
+wm-empty-add = Add watermark…
+wm-scan-failed = Couldn’t look for watermarks
+wm-foot = { $count ->
+    [one] Removes { $count } watermark from { $pages } pages. Undo puts it back.
+   *[other] Removes { $count } watermarks from { $pages } pages. Undo puts them back.
+}
+wm-foot-none = Check the watermarks to remove.
+wm-btn = { $count ->
+    [one] Remove { $count } watermark
+   *[other] Remove { $count } watermarks
+}
+wm-done = { $count ->
+    [one] Removed { $count } watermark
+   *[other] Removed { $count } watermarks
+}
+wm-failed = Couldn’t remove the watermarks
+
+# Add header and footer (6-slot mode in Stamps dialog).
+hf-title = Add header and footer
+hf-about = Words at the top and bottom of each page.
+hf-position = Position
+hf-words-at = Words at { $slot }
+hf-chip-date = Date
+hf-chip-page = Page
+hf-chip-pages = Pages
+hf-chip-title = Title
+hf-chip-filename = File name
+hf-chip-tip = Inserts { $token }: { $example }
+hf-font = Font
+hf-font-sans = Sans
+hf-font-serif = Serif
+hf-font-mono = Mono
+hf-font-other = Other font…
+hf-size = Size
+hf-date-style = Date style
+hf-from-edge = From edge
+hf-skip-first = Leave out the first page
+hf-err-unknown-macro = “{ $token }” can’t be filled in. Use one of the buttons below.
+hf-err-empty = Type words in at least one place.
+hf-foot = { $count ->
+    [one] On { $count } page.
+   *[other] On { $count } pages.
+}
+hf-btn = Add header and footer
+hf-done = { $count ->
+    [one] Added header and footer to { $count } page
+   *[other] Added header and footer to { $count } pages
+}
+
+# Properties -> Pages tab: Colour spaces & Annotation counts.
+props-tab-pages = Pages
+props-colour-label = Colour
+props-annots-label = Annotations
+props-colour-heading = Colour in this document
+props-colour-convert = Convert to greyscale…
+props-colour-col-space = Colour space
+props-colour-col-pages = Pages
+props-colour-col-used = Used for
+props-colour-output-intent = Output intent
+props-colour-none = None
+props-colour-images = { $count ->
+    [one] Images ({ $count })
+   *[other] Images ({ $count })
+}
+props-colour-text-drawings = text, drawings
+props-annots-heading = Annotations in this document
+props-annots-col-type = Type
+props-annots-col-count = Count
+props-annots-empty = No annotations
+
+# Save as PDF/A dialog.
+pdfa-title = Save as PDF/A
+pdfa-about = An archival copy of “{ $name }”.
+pdfa-standard = Standard
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = { $count ->
+    [one] { $count } font is embedded
+   *[other] All { $count } fonts are embedded
+}
+pdfa-fonts-none = No fonts to embed
+pdfa-fonts-missing = { $count ->
+    [one] “{ $font }” isn’t embedded or on this computer. Install it, then check again.
+   *[other] { $count } fonts aren’t embedded or on this computer ({ $font }). Install them, then check again.
+}
+pdfa-check-again = Check again
+pdfa-colour = Adds an sRGB output intent
+pdfa-colour-kept = Keeps existing output intent
+pdfa-transparency = Transparency is kept (allowed in PDF/A-2)
+pdfa-scripts-remove = { $count ->
+    [one] 1 script gets removed
+   *[other] { $count } scripts get removed
+}
+pdfa-scripts-none = No scripts
+pdfa-attachments-remove = { $count ->
+    [one] 1 non-PDF/A attachment gets removed
+   *[other] { $count } non-PDF/A attachments get removed
+}
+pdfa-attachments-none = No attachments to remove
+pdfa-password = The copy has no password
+pdfa-metadata = XMP gets written
+pdfa-signed-warn = Digital signatures won’t remain valid in the archival copy.
+pdfa-btn = Save PDF/A copy…
+pdfa-saved = Saved “{ $name }”
+pdfa-failed = Couldn’t save the PDF/A copy
+
+# Convert to greyscale dialog.
+grey-title = Convert to greyscale
+grey-include-markup = Markup and form fields too
+grey-summary = { $pages ->
+    [one] 1 page · Images: { $images } · Colour spaces: { $spaces }. Text stays selectable text.
+   *[other] { $pages } pages · Images: { $images } · Colour spaces: { $spaces }. Text stays selectable text.
+}
+grey-btn = Convert to greyscale
+grey-done = { $count ->
+    [one] Converted { $count } page to greyscale
+   *[other] Converted { $count } pages to greyscale
+}
+grey-failed = Couldn’t convert to greyscale
+# Convert to greyscale: shown when selected pages already contain no colour.
+grey-already = These pages are already greyscale.

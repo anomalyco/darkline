@@ -505,7 +505,7 @@ pub unsafe extern "C" fn reader_edit_add_stamp(edit: *mut ReaderEdit, pages: *co
             ps.sort_unstable();
             ps.dedup();
             let items = stamp_labels(t, &ps, s.doc.page_count(), &s.file_stem());
-            let spec = StampSpec { font: StampFont::HelveticaBold, size: st.width as f64, color: st.color.map(|c| c.clamp(0.0, 1.0) as f64), opacity: st.opacity.clamp(0.0, 1.0) as f64, rotate, anchor, margin: 28.0, offset: (0.0, 0.0), under: false, face: None, origin: None, invisible: false, letter_spacing: 0.0, ocg: None };
+            let spec = StampSpec { font: StampFont::HelveticaBold, size: st.width as f64, color: st.color.map(|c| c.clamp(0.0, 1.0) as f64), opacity: st.opacity.clamp(0.0, 1.0) as f64, rotate, anchor, margin: 28.0, offset: (0.0, 0.0), under: false, face: None, origin: None, invisible: false, letter_spacing: 0.0, ocg: None, artifact_subtype: None };
             s.apply(vec![Op::Stamp { items, spec }])
         })
     })

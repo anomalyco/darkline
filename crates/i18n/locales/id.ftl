@@ -2491,3 +2491,243 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = Ratakan kolom formulir di “{ $name }”?
 flatten-title-markup = Ratakan markup di “{ $name }”?
 embed-empty-all = PDF ini tidak memiliki gambar tersemat.
+
+## P1 vector/object-level PDF tools: impose, margins, size analyzer, watermarks, header/footer, colour spaces, greyscale, PDF/A, linearization
+
+# File menu: export an archival PDF/A-2b copy.
+save-as-pdfa = Simpan sebagai PDF/A…
+# Edit menu: arrange multiple pages per sheet or make a saddle-stitch booklet.
+arrange-on-sheets = Susun di lembar…
+# Edit menu: inspect and remove watermarks or stamps.
+remove-watermarks = Hapus tanda air…
+# Edit menu and Pages menu: add 6-slot running headers and footers.
+header-footer = Tambahkan kepala dan kaki halaman…
+# Edit menu: convert pages to true vector and image greyscale.
+convert-to-greyscale = Konversi ke abu-abu…
+# Command palette: open Arrange on sheets in Booklet mode.
+make-booklet-cmd = Buat buklet…
+# Command palette: open Page size in Margins mode.
+add-margins-cmd = Tambahkan margin…
+# Command palette: open Reduce file size showing the breakdown.
+show-size-breakdown = Tampilkan rincian ukuran file
+# Command palette: open Reduce file size with Fast web view checked.
+save-fast-web-view-copy = Simpan salinan tampilan web cepat…
+# Command palette: open Properties -> Pages scrolled to colour spaces.
+show-colour-spaces = Tampilkan ruang warna
+# Command palette: open Properties -> Pages scrolled to annotation counts.
+show-annotation-counts = Tampilkan jumlah anotasi
+
+# Command palette search keywords (not shown as titles; comma-separated synonyms).
+kw-arrange = n-up, 2-up, 4-up, halaman per lembar, imposisi, buklet, jahitan pelana
+kw-margins = perbesar halaman, bleed, kotak halaman
+kw-greyscale = skala abu-abu, grayscale, hitam putih, monokrom
+kw-fast-web = linearisasi, linearize, optimalkan untuk web
+kw-pdfa = arsip, pengarsipan, PDF/A-2b, jangka panjang
+kw-watermarks = hapus tanda air, stempel, teks latar belakang
+kw-header-footer = tajuk berjalan, kaki halaman, tanggal, nomor halaman
+kw-size = analisis, kenapa begitu besar, ruang terpakai
+
+# Arrange on sheets (N-up and booklet) dialog.
+impose-title = Susun di lembar
+impose-mode = Tata letak
+impose-mode-nup = Halaman per lembar
+impose-mode-booklet = Buklet
+impose-per-sheet = Halaman per lembar
+impose-binding = Penjilidan
+impose-binding-left = Tepi kiri
+impose-binding-right = Tepi kanan
+impose-sheet = Lembar
+impose-orientation = Orientasi
+impose-orient-portrait = Potret
+impose-orient-landscape = Lanskap
+impose-booklet-orient-note = Lembar lanskap, dua halaman bersebelahan.
+impose-order = Urutan
+impose-order-row-ltr = Mendatar, lalu ke bawah
+impose-order-col-ltr = Ke bawah, lalu mendatar
+impose-order-row-rtl = Kanan ke kiri, lalu ke bawah
+impose-booklet-padding = { $pages } halaman, { $sheets } lembar. { $blanks } halaman kosong di bagian akhir.
+impose-gutter = Celah
+impose-margin = Margin
+impose-auto-rotate = Putar halaman agar pas
+impose-pages = Halaman
+impose-scope-all = Semua halaman
+impose-scope-selected = { $count ->
+   *[other] Halaman dipilih ({ $count })
+}
+impose-scope-range = Halaman…
+impose-sheet-of = Lembar { $current } dari { $total }
+impose-prev-sheet = Lembar sebelumnya
+impose-next-sheet = Lembar berikutnya
+impose-foot-nup = { $pages } halaman pada { $sheets } lembar ({ $paper }, { $orient }). Urungkan akan mengembalikannya.
+impose-foot-booklet = { $pages } halaman pada { $sheets } lembar, dicetak di kedua sisi. Balik pada tepi pendek.
+impose-btn-nup = Susun halaman
+impose-btn-booklet = Buat buklet
+impose-err-number = Ketik angka, 0 atau lebih.
+impose-err-tight = Margin tidak menyisakan ruang untuk halaman. Perkecil marginnya.
+impose-done-nup = { $pages } halaman disusun pada { $sheets } lembar
+impose-done-booklet = Buklet dibuat pada { $sheets } lembar
+impose-failed = Tidak dapat menyusun halaman
+
+# Page size dialog: Add margins mode.
+size-mode-paper = Ukuran kertas
+size-mode-margins = Margin
+margin-top = Atas
+margin-bottom = Bawah
+margin-left = Kiri
+margin-right = Kanan
+margin-link = Sama di semua sisi
+margin-content = Konten
+margin-keep = Tetap di tempat
+margin-centre = Tengahkan di halaman
+margin-foot-same = { $count } halaman mulai dari { $from } hingga { $to }.
+margin-foot-mixed = Menambahkan margin pada { $count } halaman.
+margin-btn = Tambahkan margin
+margin-err-number = Ketik angka untuk setiap sisi, 0 atau lebih.
+margin-err-too-large = Halaman tidak boleh lebih besar dari 5.080 × 5.080 mm.
+margin-err-zero = Ketik margin untuk setidaknya satu sisi.
+margin-done = { $count ->
+   *[other] Menambahkan margin pada { $count } halaman
+}
+
+# Reduce file size: Size breakdown & Fast web view.
+size-heading = Isi file ini
+size-readout = { $category }: { $size }, { $share }% dari file
+size-bar-now = Sekarang
+size-bar-copy = Salinan
+size-col-category = Kategori
+size-col-size = Ukuran
+size-col-share = Porsi
+size-col-copy = Salinan
+size-cat-images = Gambar
+size-cat-fonts = Font
+size-cat-content = Aliran konten
+size-cat-metadata = Metadata & XMP
+size-cat-attachments = Lampiran
+size-cat-annots = Anotasi & formulir
+size-cat-structure = Struktur
+size-none = Tidak ada
+size-bytes-tip = { $bytes } byte
+size-superseded = Termasuk { $size } dari { $updates } penyimpanan sebelumnya, yang dihapus di setiap tingkat.
+size-reading = Membaca isi file…
+size-failed = Tidak dapat membaca isi file ini.
+reduce-linearize = Tampilan web cepat
+reduce-linearize-help = Halaman pertama tampil sebelum sisa file tiba.
+
+# Remove watermarks dialog.
+wm-title = Hapus tanda air
+wm-select-all = Pilih semua
+wm-selected-count = { $selected } dari { $total }
+wm-kind-annotation = Anotasi tanda air
+wm-kind-marked = Tanda air bertanda
+wm-kind-layer = Lapisan tanda air
+wm-kind-stamp = Anotasi stempel
+wm-kind-artwork = Gambar berulang
+wm-places = { $count ->
+   *[other] { $count } tempat
+}
+wm-scanning = Mencari tanda air · halaman { $current } dari { $total }
+wm-empty-title = Tidak ada tanda air yang ditemukan
+wm-empty-about = Mencari di semua { $pages } halaman untuk anotasi tanda air dan stempel, tanda air bertanda, lapisan tanda air, dan gambar samar yang berulang.
+wm-empty-add = Tambahkan tanda air…
+wm-scan-failed = Tidak dapat mencari tanda air
+wm-foot = { $count ->
+   *[other] Menghapus { $count } tanda air dari { $pages } halaman. Urungkan akan mengembalikannya.
+}
+wm-foot-none = Centang tanda air yang akan dihapus.
+wm-btn = { $count ->
+   *[other] Hapus { $count } tanda air
+}
+wm-done = { $count ->
+   *[other] { $count } tanda air dihapus
+}
+wm-failed = Tidak dapat menghapus tanda air
+
+# Add header and footer (6-slot mode in Stamps dialog).
+hf-title = Tambahkan kepala dan kaki halaman
+hf-about = Kata-kata di bagian atas dan bawah setiap halaman.
+hf-position = Posisi
+hf-words-at = Teks di { $slot }
+hf-chip-date = Tanggal
+hf-chip-page = Halaman
+hf-chip-pages = Halaman
+hf-chip-title = Judul
+hf-chip-filename = Nama file
+hf-chip-tip = Menyisipkan { $token }: { $example }
+hf-font = Font
+hf-font-sans = Sans
+hf-font-serif = Serif
+hf-font-mono = Mono
+hf-font-other = Font lain…
+hf-size = Ukuran
+hf-date-style = Gaya tanggal
+hf-from-edge = Dari tepi
+hf-skip-first = Lewati halaman pertama
+hf-err-unknown-macro = “{ $token }” tidak dapat diisi. Gunakan salah satu tombol di bawah.
+hf-err-empty = Ketik teks di setidaknya satu tempat.
+hf-foot = { $count ->
+   *[other] Pada { $count } halaman.
+}
+hf-btn = Tambahkan kepala dan kaki halaman
+hf-done = { $count ->
+   *[other] Kepala dan kaki halaman ditambahkan ke { $count } halaman
+}
+
+# Properties -> Pages tab: Colour spaces & Annotation counts.
+props-tab-pages = Halaman
+props-colour-label = Warna
+props-annots-label = Anotasi
+props-colour-heading = Warna dalam dokumen ini
+props-colour-convert = Konversi ke abu-abu…
+props-colour-col-space = Ruang warna
+props-colour-col-pages = Halaman
+props-colour-col-used = Digunakan untuk
+props-colour-output-intent = Tujuan keluaran
+props-colour-none = Tidak ada
+props-colour-images = { $count ->
+   *[other] Gambar ({ $count })
+}
+props-colour-text-drawings = teks, grafik
+props-annots-heading = Anotasi dalam dokumen ini
+props-annots-col-type = Jenis
+props-annots-col-count = Jumlah
+props-annots-empty = Tidak ada anotasi
+
+# Save as PDF/A dialog.
+pdfa-title = Simpan sebagai PDF/A
+pdfa-about = Salinan arsip dari “{ $name }”.
+pdfa-standard = Standar
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = { $count ->
+   *[other] { $count } font tersemat
+}
+pdfa-fonts-none = Tidak ada font untuk disematkan
+pdfa-fonts-missing = Ada { $count } font yang tidak tertanam atau tidak ada di komputer ini, termasuk “{ $font }”. Pasang, lalu periksa lagi.
+pdfa-check-again = Periksa lagi
+pdfa-colour = Menambahkan tujuan keluaran sRGB
+pdfa-colour-kept = Mempertahankan tujuan keluaran yang ada
+pdfa-transparency = Transparansi dipertahankan (diizinkan di PDF/A-2)
+pdfa-scripts-remove = { $count ->
+   *[other] { $count } skrip akan dihapus
+}
+pdfa-scripts-none = Tidak ada skrip
+pdfa-attachments-remove = { $count ->
+   *[other] { $count } lampiran non-PDF/A akan dihapus
+}
+pdfa-attachments-none = Tidak ada lampiran untuk dihapus
+pdfa-password = Salinan tidak memiliki kata sandi
+pdfa-metadata = XMP akan ditulis
+pdfa-signed-warn = Tanda tangan digital tidak akan tetap valid di salinan arsip.
+pdfa-btn = Simpan salinan PDF/A…
+pdfa-saved = “{ $name }” disimpan
+pdfa-failed = Tidak dapat menyimpan salinan PDF/A
+
+# Convert to greyscale dialog.
+grey-title = Konversi ke abu-abu
+grey-include-markup = Markup dan kolom formulir juga
+grey-summary = Mengubah { $images } gambar dan { $spaces } ruang warna di { $pages } halaman. Teks tetap menjadi teks yang dapat dipilih.
+grey-btn = Konversi ke abu-abu
+grey-done = { $count ->
+   *[other] { $count } halaman dikonversi ke abu-abu
+}
+grey-failed = Tidak dapat mengonversi ke abu-abu
+grey-already = Halaman-halaman ini sudah berwarna abu-abu.

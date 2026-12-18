@@ -2698,3 +2698,274 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = Appiattire i campi modulo in “{ $name }”?
 flatten-title-markup = Appiattire le annotazioni in “{ $name }”?
 embed-empty-all = Questo PDF non contiene immagini incorporate.
+
+## P1 vector/object-level PDF tools: impose, margins, size analyzer, watermarks, header/footer, colour spaces, greyscale, PDF/A, linearization
+
+# File menu: export an archival PDF/A-2b copy.
+save-as-pdfa = Salva come PDF/A…
+# Edit menu: arrange multiple pages per sheet or make a saddle-stitch booklet.
+arrange-on-sheets = Disponi su fogli…
+# Edit menu: inspect and remove watermarks or stamps.
+remove-watermarks = Rimuovi filigrane…
+# Edit menu and Pages menu: add 6-slot running headers and footers.
+header-footer = Aggiungi intestazione e piè di pagina…
+# Edit menu: convert pages to true vector and image greyscale.
+convert-to-greyscale = Converti in scala di grigi…
+# Command palette: open Arrange on sheets in Booklet mode.
+make-booklet-cmd = Crea un fascicolo…
+# Command palette: open Page size in Margins mode.
+add-margins-cmd = Aggiungi margini…
+# Command palette: open Reduce file size showing the breakdown.
+show-size-breakdown = Mostra la ripartizione della dimensione file
+# Command palette: open Reduce file size with Fast web view checked.
+save-fast-web-view-copy = Salva una copia per visualizzazione web rapida…
+# Command palette: open Properties -> Pages scrolled to colour spaces.
+show-colour-spaces = Mostra spazi colore
+# Command palette: open Properties -> Pages scrolled to annotation counts.
+show-annotation-counts = Mostra conteggio annotazioni
+
+# Command palette search keywords (not shown as titles; comma-separated synonyms).
+kw-arrange = n-up, 2-up, 4-up, pagine per foglio, imposizione, fascicolo, punto metallico
+kw-margins = espandi pagina, abbondanza, riquadro pagina
+kw-greyscale = scala di grigi, bianco e nero, monocromatico
+kw-fast-web = linearizza, linearizzare, ottimizza per il web
+kw-pdfa = archivio, archiviazione, PDF/A-2b, lungo termine
+kw-watermarks = elimina filigrana, timbro, testo di sfondo
+kw-header-footer = intestazione corrente, piè di pagina, data, numero di pagina
+kw-size = analizza, perché così grande, spazio occupato
+
+# Arrange on sheets (N-up and booklet) dialog.
+impose-title = Disponi su fogli
+impose-mode = Disposizione
+impose-mode-nup = Pagine per foglio
+impose-mode-booklet = Fascicolo
+impose-per-sheet = Pagine per foglio
+impose-binding = Rilegatura
+impose-binding-left = Bordo sinistro
+impose-binding-right = Bordo destro
+impose-sheet = Foglio
+impose-orientation = Orientamento
+impose-orient-portrait = Verticale
+impose-orient-landscape = Orizzontale
+impose-booklet-orient-note = Fogli orizzontali, due pagine affiancate.
+impose-order = Ordine
+impose-order-row-ltr = Da sinistra a destra, poi in basso
+impose-order-col-ltr = Dall’alto in basso, poi verso destra
+impose-order-row-rtl = Da destra a sinistra, poi in basso
+impose-booklet-padding = { $blanks ->
+    [one] { $pages } pagine richiedono { $sheets } fogli. { $blanks } pagina vuota va alla fine.
+   *[other] { $pages } pagine richiedono { $sheets } fogli. { $blanks } pagine vuote vanno alla fine.
+}
+impose-gutter = Margine di rilegatura
+impose-margin = Margine
+impose-auto-rotate = Ruota le pagine per adattarle
+impose-pages = Pagine
+impose-scope-all = Tutte le pagine
+impose-scope-selected = { $count ->
+    [one] Pagina selezionata ({ $count })
+   *[other] Pagine selezionate ({ $count })
+}
+impose-scope-range = Pagine…
+impose-sheet-of = Foglio { $current } di { $total }
+impose-prev-sheet = Foglio precedente
+impose-next-sheet = Foglio successivo
+impose-foot-nup = { $sheets ->
+    [one] { $pages } pagine su { $sheets } foglio ({ $paper }, { $orient }). Annulla le rimette al loro posto.
+   *[other] { $pages } pagine su { $sheets } fogli ({ $paper }, { $orient }). Annulla le rimette al loro posto.
+}
+impose-foot-booklet = { $sheets ->
+    [one] { $pages } pagine su { $sheets } foglio, stampate su entrambi i lati. Capovolgi sul lato corto.
+   *[other] { $pages } pagine su { $sheets } fogli, stampate su entrambi i lati. Capovolgi sul lato corto.
+}
+impose-btn-nup = Disponi pagine
+impose-btn-booklet = Crea fascicolo
+impose-err-number = Digita un numero, 0 o più.
+impose-err-tight = I margini non lasciano spazio per le pagine. Riducili.
+impose-done-nup = Disposte { $pages } pagine su { $sheets } fogli
+impose-done-booklet = Creato un fascicolo su { $sheets } fogli
+impose-failed = Impossibile disporre le pagine
+
+# Page size dialog: Add margins mode.
+size-mode-paper = Formato carta
+size-mode-margins = Margini
+margin-top = Alto
+margin-bottom = Basso
+margin-left = Sinistra
+margin-right = Destra
+margin-link = Uguale su tutti i lati
+margin-content = Contenuto
+margin-keep = Mantieni al suo posto
+margin-centre = Centra nella pagina
+margin-foot-same = { $count ->
+    [one] { $count } pagina va da { $from } a { $to }.
+   *[other] { $count } pagine vanno da { $from } a { $to }.
+}
+margin-foot-mixed = Aggiunge margini a { $count } pagine.
+margin-btn = Aggiungi margini
+margin-err-number = Digita un numero per ogni lato, 0 o più.
+margin-err-too-large = Le pagine non possono superare 5.080 × 5.080 mm.
+margin-err-zero = Digita un margine per almeno un lato.
+margin-done = { $count ->
+    [one] Aggiunti margini a { $count } pagina
+   *[other] Aggiunti margini a { $count } pagine
+}
+
+# Reduce file size: Size breakdown & Fast web view.
+size-heading = Cosa contiene questo file
+size-readout = { $category }: { $size }, { $share }% del file
+size-bar-now = Ora
+size-bar-copy = Copia
+size-col-category = Categoria
+size-col-size = Dimensione
+size-col-share = Quota
+size-col-copy = Copia
+size-cat-images = Immagini
+size-cat-fonts = Font
+size-cat-content = Flussi di contenuto
+size-cat-metadata = Metadati e XMP
+size-cat-attachments = Allegati
+size-cat-annots = Annotazioni e moduli
+size-cat-structure = Struttura
+size-none = Nessuna
+size-bytes-tip = { $bytes } byte
+size-superseded = Include { $size } da { $updates } salvataggi precedenti, che ogni livello rimuove.
+size-reading = Lettura del file…
+size-failed = Impossibile leggere il contenuto di questo file.
+reduce-linearize = Visualizzazione web rapida
+reduce-linearize-help = La prima pagina appare prima che arrivi il resto del file.
+
+# Remove watermarks dialog.
+wm-title = Rimuovi filigrane
+wm-select-all = Seleziona tutti
+wm-selected-count = { $selected } di { $total }
+wm-kind-annotation = Annotazione filigrana
+wm-kind-marked = Filigrana contrassegnata
+wm-kind-layer = Livello filigrana
+wm-kind-stamp = Annotazione timbro
+wm-kind-artwork = Grafica ripetuta
+wm-places = { $count ->
+    [one] { $count } posizione
+   *[other] { $count } posizioni
+}
+wm-scanning = Ricerca filigrane · pagina { $current } di { $total }
+wm-empty-title = Nessuna filigrana trovata
+wm-empty-about = Cercato in tutte le { $pages } pagine annotazioni di filigrana e timbro, filigrane contrassegnate, livelli di filigrana e grafica tenue ripetuta.
+wm-empty-add = Aggiungi filigrana…
+wm-scan-failed = Impossibile cercare le filigrane
+wm-foot = { $count ->
+    [one] Rimuove { $count } filigrana da { $pages } pagine. Annulla la ripristina.
+   *[other] Rimuove { $count } filigrane da { $pages } pagine. Annulla le ripristina.
+}
+wm-foot-none = Seleziona le filigrane da rimuovere.
+wm-btn = { $count ->
+    [one] Rimuovi { $count } filigrana
+   *[other] Rimuovi { $count } filigrane
+}
+wm-done = { $count ->
+    [one] Rimossa { $count } filigrana
+   *[other] Rimosse { $count } filigrane
+}
+wm-failed = Impossibile rimuovere le filigrane
+
+# Add header and footer (6-slot mode in Stamps dialog).
+hf-title = Aggiungi intestazione e piè di pagina
+hf-about = Parole in cima e in fondo a ogni pagina.
+hf-position = Posizione
+hf-words-at = Parole in { $slot }
+hf-chip-date = Data
+hf-chip-page = Pagina
+hf-chip-pages = Pagine
+hf-chip-title = Titolo
+hf-chip-filename = Nome file
+hf-chip-tip = Inserisce { $token }: { $example }
+hf-font = Font
+hf-font-sans = Sans
+hf-font-serif = Serif
+hf-font-mono = Mono
+hf-font-other = Altro font…
+hf-size = Dimensione
+hf-date-style = Stile data
+hf-from-edge = Dal bordo
+hf-skip-first = Escludi la prima pagina
+hf-err-unknown-macro = “{ $token }” non può essere compilato. Usa uno dei pulsanti qui sotto.
+hf-err-empty = Digita del testo in almeno una posizione.
+hf-foot = { $count ->
+    [one] Su { $count } pagina.
+   *[other] Su { $count } pagine.
+}
+hf-btn = Aggiungi intestazione e piè di pagina
+hf-done = { $count ->
+    [one] Aggiunta intestazione e piè di pagina a { $count } pagina
+   *[other] Aggiunta intestazione e piè di pagina a { $count } pagine
+}
+
+# Properties -> Pages tab: Colour spaces & Annotation counts.
+props-tab-pages = Pagine
+props-colour-label = Colore
+props-annots-label = Annotazioni
+props-colour-heading = Colore in questo documento
+props-colour-convert = Converti in scala di grigi…
+props-colour-col-space = Spazio colore
+props-colour-col-pages = Pagine
+props-colour-col-used = Usato per
+props-colour-output-intent = Intento di output
+props-colour-none = Nessuno
+props-colour-images = { $count ->
+    [one] Immagini ({ $count })
+   *[other] Immagini ({ $count })
+}
+props-colour-text-drawings = testo, disegni
+props-annots-heading = Annotazioni in questo documento
+props-annots-col-type = Tipo
+props-annots-col-count = Conteggio
+props-annots-empty = Nessuna annotazione
+
+# Save as PDF/A dialog.
+pdfa-title = Salva come PDF/A
+pdfa-about = Una copia archiviabile di “{ $name }”.
+pdfa-standard = Standard
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = { $count ->
+    [one] { $count } font è incorporato
+   *[other] Tutti i { $count } font sono incorporati
+}
+pdfa-fonts-none = Nessun font da incorporare
+pdfa-fonts-missing = { $count ->
+    [one] “{ $font }” non è incorporato né presente su questo computer. Installalo e controlla di nuovo.
+   *[other] { $count } font non sono incorporati né presenti su questo computer ({ $font }). Installali e controlla di nuovo.
+}
+pdfa-check-again = Controlla di nuovo
+pdfa-colour = Aggiunge un intento di output sRGB
+pdfa-colour-kept = Mantiene l’intento di output esistente
+pdfa-transparency = La trasparenza viene mantenuta (consentita in PDF/A-2)
+pdfa-scripts-remove = { $count ->
+    [one] Viene rimosso 1 script
+   *[other] Vengono rimossi { $count } script
+}
+pdfa-scripts-none = Nessuno script
+pdfa-attachments-remove = { $count ->
+    [one] Viene rimosso 1 allegato non PDF/A
+   *[other] Vengono rimossi { $count } allegati non PDF/A
+}
+pdfa-attachments-none = Nessun allegato da rimuovere
+pdfa-password = La copia non ha password
+pdfa-metadata = XMP viene scritto
+pdfa-signed-warn = Le firme digitali non resteranno valide nella copia archiviabile.
+pdfa-btn = Salva copia PDF/A…
+pdfa-saved = Salvata “{ $name }”
+pdfa-failed = Impossibile salvare la copia PDF/A
+
+# Convert to greyscale dialog.
+grey-title = Converti in scala di grigi
+grey-include-markup = Anche annotazioni e campi modulo
+grey-summary = { $pages ->
+    [one] Modifica { $images } immagini e { $spaces } spazi colore su { $pages } pagina. Il testo resta testo selezionabile.
+   *[other] Modifica { $images } immagini e { $spaces } spazi colore su { $pages } pagine. Il testo resta testo selezionabile.
+}
+grey-btn = Converti in scala di grigi
+grey-done = { $count ->
+    [one] Convertita { $count } pagina in scala di grigi
+   *[other] Convertite { $count } pagine in scala di grigi
+}
+grey-failed = Impossibile convertire in scala di grigi
+grey-already = Queste pagine sono già in scala di grigi.

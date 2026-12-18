@@ -884,6 +884,9 @@ pub struct CompressArgs {
     /// Write the result even when it is larger than the input.
     #[arg(long)]
     pub force: bool,
+    /// Write the result as a linearized PDF for fast web view.
+    #[arg(long)]
+    pub linearize: bool,
 }
 
 /// What `compress` changed.
@@ -936,7 +939,7 @@ fn reduced(f: edit::compress::Failed) -> Fail {
 /// checked to open with every page and kept encrypted as the input is; one that isn't smaller is
 /// thrown away and the input written unchanged, unless --force. With `fit` (bytes), the finest
 /// copy that fits it (`compress::reduce_to_target`), by the same rule.
-fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u8)>, fit: Option<u64>, force: bool) -> Result<(), Fail> {
+fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u8)>, fit: Option<u64>, force: bool, linearize: bool) -> Result<(), Fail> {
     let files = expand(&e.files)?;
     let many = files.len() > 1;
     let mut fails = crate::out::Failures::default();
@@ -969,11 +972,11 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
             let (made, bytes) = if e.write.dry_run || out == "-" {
                 let (bytes, made) = match fit {
                     Some(max) => {
-                        let (bytes, t) = edit::compress::reduce_to_target_bytes(&doc, max, &cancel).map_err(reduced)?;
+                        let (bytes, t) = edit::compress::reduce_to_target_bytes_with_options(&doc, max, linearize, &cancel).map_err(reduced)?;
                         targeted = Some(t);
                         (bytes, t.reduced)
                     }
-                    None => edit::compress::reduce_to_bytes(&doc, level, &cancel).map_err(reduced)?,
+                    None => edit::compress::reduce_to_bytes_with_options(&doc, level, linearize, &cancel).map_err(reduced)?,
                 };
                 (made, Some(bytes))
             } else {
@@ -981,11 +984,11 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
                 // planted there ahead, and a copy that isn't kept never reaches the target.
                 let tmp = reader_ops::pdf::durable::temp_beside(Path::new(&out), "compress");
                 let made = match fit {
-                    Some(max) => edit::compress::reduce_to_target(&doc, max, &tmp, &cancel).map(|t| {
+                    Some(max) => edit::compress::reduce_to_target_with_options(&doc, max, linearize, &tmp, &cancel).map(|t| {
                         targeted = Some(t);
                         t.reduced
                     }),
-                    None => edit::compress::reduce(&doc, level, &tmp, &cancel),
+                    None => edit::compress::reduce_with_options(&doc, level, linearize, &tmp, &cancel),
                 }
                 .map_err(|err| {
                     let _ = std::fs::remove_file(&tmp);
@@ -1067,17 +1070,20 @@ fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u
 
 pub fn compress(a: &CompressArgs, g: &Global) -> Result<(), Fail> {
     let target = a.target.as_deref().map(|t| edit::compress::parse_target_size(t).map_err(|e| Fail::usage(format!("--target: {e}")))).transpose()?;
-    compress_run("compress", &a.files, g, a.images.then_some((a.max_dpi, a.quality)), target, a.force)
+    compress_run("compress", &a.files, g, a.images.then_some((a.max_dpi, a.quality)), target, a.force, a.linearize)
 }
 
 #[derive(Args, Debug)]
 pub struct OptimizeArgs {
     #[command(flatten)]
     pub files: EditFiles,
+    /// Write the result as a linearized PDF for fast web view.
+    #[arg(long)]
+    pub linearize: bool,
 }
 
 pub fn optimize(a: &OptimizeArgs, g: &Global) -> Result<(), Fail> {
-    compress_run("optimize", &a.files, g, None, None, false)
+    compress_run("optimize", &a.files, g, None, None, false, a.linearize)
 }
 
 // ---- decrypt / encrypt ----

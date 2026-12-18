@@ -2867,3 +2867,351 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = تسطيح حقول النموذج في «{ $name }»؟
 flatten-title-markup = تسطيح العلامات في «{ $name }»؟
 embed-empty-all = لا يحتوي ملف PDF هذا على صور مضمّنة.
+
+
+## أدوات PDF المتقدمة على مستوى العناصر: الترتيب، الهوامش، محلل الحجم، العلامات المائية، رأس وتذييل الصفحة، فضاءات الألوان، التدرج الرمادي، PDF/A، والتسلسل الخطي
+
+# قائمة الملف: تصدير نسخة أرشيفية PDF/A-2b.
+save-as-pdfa = حفظ باسم PDF/A…
+# قائمة التحرير: ترتيب عدة صفحات على ورقة واحدة أو إنشاء كتيّب ذي خياطة سرجية.
+arrange-on-sheets = ترتيب على أوراق…
+# قائمة التحرير: فحص العلامات المائية أو الأختام وإزالتها.
+remove-watermarks = إزالة العلامات المائية…
+# قائمتا التحرير والصفحات: إضافة رؤوس وتذييلات جارية من 6 خانات.
+header-footer = إضافة رأس وتذييل…
+# قائمة التحرير: تحويل الصفحات إلى متجه حقيقي والصور إلى تدرج رمادي.
+convert-to-greyscale = التحويل إلى التدرج الرمادي…
+# لوحة الأوامر: فتح «ترتيب على أوراق» في وضع الكتيّب.
+make-booklet-cmd = إنشاء كتيّب…
+# لوحة الأوامر: فتح «حجم الصفحة» في وضع الهوامش.
+add-margins-cmd = إضافة هوامش…
+# لوحة الأوامر: فتح «تقليل حجم الملف» مع عرض التفصيل.
+show-size-breakdown = إظهار تفصيل حجم الملف
+# لوحة الأوامر: فتح «تقليل حجم الملف» مع تحديد «عرض سريع على الويب».
+save-fast-web-view-copy = حفظ نسخة عرض سريع على الويب…
+# لوحة الأوامر: فتح الخصائص ← الصفحات والانتقال إلى فضاءات الألوان.
+show-colour-spaces = إظهار فضاءات الألوان
+# لوحة الأوامر: فتح الخصائص ← الصفحات والانتقال إلى عدد التعليقات التوضيحية.
+show-annotation-counts = إظهار عدد التعليقات التوضيحية
+
+# كلمات البحث في لوحة الأوامر (لا تظهر كعناوين؛ مرادفات مفصولة بفواصل).
+kw-arrange = عدة صفحات لكل ورقة, صفحتان لكل ورقة, 4 صفحات لكل ورقة, صفحات لكل ورقة, ترتيب الصفحات, كتيّب, خياطة سرجية
+kw-margins = توسيع الصفحة, نزف, صندوق الصفحة
+kw-greyscale = تدرج رمادي, أبيض وأسود, أحادي اللون
+kw-fast-web = تسلسل خطي, تحسين للويب
+kw-pdfa = أرشيف, أرشيفي, PDF/A-2b, طويل الأمد
+kw-watermarks = حذف علامة مائية, ختم, نص خلفي
+kw-header-footer = رأس جارٍ, تذييل, تاريخ, رقم الصفحة
+kw-size = تحليل, لماذا كبير جدًا, المساحة المستخدمة
+
+# نافذة «ترتيب على أوراق» (N-up والكتيّب).
+impose-title = ترتيب على أوراق
+impose-mode = التخطيط
+impose-mode-nup = صفحات لكل ورقة
+impose-mode-booklet = كتيّب
+impose-per-sheet = صفحات لكل ورقة
+impose-binding = التجليد
+impose-binding-left = الحافة اليسرى
+impose-binding-right = الحافة اليمنى
+impose-sheet = الورقة
+impose-orientation = الاتجاه
+impose-orient-portrait = عمودي
+impose-orient-landscape = أفقي
+impose-booklet-orient-note = أوراق أفقية، صفحتان جنبًا إلى جنب.
+impose-order = الترتيب
+impose-order-row-ltr = عبرًا ثم نزولًا
+impose-order-col-ltr = نزولًا ثم عبرًا
+impose-order-row-rtl = من اليمين إلى اليسار ثم نزولًا
+impose-booklet-padding = { $blanks ->
+    [zero] { $pages } من الصفحات تحتاج إلى { $sheets } من الأوراق. لا صفحات فارغة في النهاية؛ العدد { $blanks }.
+    [one] { $pages } من الصفحات تحتاج إلى { $sheets } من الأوراق. صفحة فارغة واحدة في النهاية؛ العدد { $blanks }.
+    [two] { $pages } من الصفحات تحتاج إلى { $sheets } من الأوراق. صفحتان فارغتان في النهاية؛ العدد { $blanks }.
+    [few] { $pages } من الصفحات تحتاج إلى { $sheets } من الأوراق. { $blanks } صفحات فارغة في النهاية.
+    [many] { $pages } من الصفحات تحتاج إلى { $sheets } من الأوراق. { $blanks } صفحة فارغة في النهاية.
+   *[other] { $pages } من الصفحات تحتاج إلى { $sheets } من الأوراق. { $blanks } صفحة فارغة في النهاية.
+}
+impose-gutter = المسافة بين الصفحات
+impose-margin = الهامش
+impose-auto-rotate = تدوير الصفحات للملاءمة
+impose-pages = الصفحات
+impose-scope-all = كل الصفحات
+impose-scope-selected = { $count ->
+    [zero] لا صفحات محددة ({ $count })
+    [one] صفحة واحدة ({ $count })
+    [two] صفحتان محددتان ({ $count })
+    [few] { $count } صفحات محددة
+    [many] { $count } صفحة محددة
+   *[other] { $count } صفحة محددة
+}
+impose-scope-range = صفحات…
+impose-sheet-of = الورقة { $current } من { $total }
+impose-prev-sheet = الورقة السابقة
+impose-next-sheet = الورقة التالية
+impose-foot-nup = { $sheets ->
+    [zero] { $pages } من الصفحات على { $sheets } من الأوراق ({ $paper }، { $orient }). التراجع يعيدها كما كانت.
+    [one] { $pages } من الصفحات على ورقة واحدة ({ $paper }، { $orient }). التراجع يعيدها كما كانت.
+    [two] { $pages } من الصفحات على ورقتين ({ $paper }، { $orient }). التراجع يعيدها كما كانت.
+    [few] { $pages } من الصفحات على { $sheets } من الأوراق ({ $paper }، { $orient }). التراجع يعيدها كما كانت.
+    [many] { $pages } من الصفحات على { $sheets } من الأوراق ({ $paper }، { $orient }). التراجع يعيدها كما كانت.
+   *[other] { $pages } من الصفحات على { $sheets } من الأوراق ({ $paper }، { $orient }). التراجع يعيدها كما كانت.
+}
+impose-foot-booklet = { $sheets ->
+    [zero] { $pages } من الصفحات على { $sheets } من الأوراق، تُطبع على الوجهين. اقلب على الحافة القصيرة.
+    [one] { $pages } من الصفحات على ورقة واحدة، تُطبع على الوجهين. اقلب على الحافة القصيرة.
+    [two] { $pages } من الصفحات على ورقتين، تُطبع على الوجهين. اقلب على الحافة القصيرة.
+    [few] { $pages } من الصفحات على { $sheets } من الأوراق، تُطبع على الوجهين. اقلب على الحافة القصيرة.
+    [many] { $pages } من الصفحات على { $sheets } من الأوراق، تُطبع على الوجهين. اقلب على الحافة القصيرة.
+   *[other] { $pages } من الصفحات على { $sheets } من الأوراق، تُطبع على الوجهين. اقلب على الحافة القصيرة.
+}
+impose-btn-nup = ترتيب الصفحات
+impose-btn-booklet = إنشاء كتيّب
+impose-err-number = اكتب عددًا، 0 أو أكثر.
+impose-err-tight = الهوامش لا تترك مساحة للصفحات. صغّرها.
+impose-done-nup = تم ترتيب { $pages } من الصفحات على { $sheets } من الأوراق
+impose-done-booklet = تم إنشاء كتيّب على { $sheets } من الأوراق
+impose-failed = تعذّر ترتيب الصفحات
+
+# نافذة «حجم الصفحة»: وضع إضافة الهوامش.
+size-mode-paper = حجم الورق
+size-mode-margins = الهوامش
+margin-top = أعلى
+margin-bottom = أسفل
+margin-left = يسار
+margin-right = يمين
+margin-link = نفسه على جميع الجوانب
+margin-content = المحتوى
+margin-keep = الإبقاء في المكان
+margin-centre = التوسيط في الصفحة
+margin-foot-same = { $count ->
+    [zero] تمتد { $count } صفحة من { $from } إلى { $to }.
+    [one] تمتد صفحة واحدة من { $from } إلى { $to }.
+    [two] تمتد صفحتان من { $from } إلى { $to }.
+    [few] تمتد { $count } صفحات من { $from } إلى { $to }.
+    [many] تمتد { $count } صفحة من { $from } إلى { $to }.
+   *[other] تمتد { $count } صفحة من { $from } إلى { $to }.
+}
+margin-foot-mixed = يضيف هوامش إلى { $count } صفحة.
+margin-btn = إضافة هوامش
+margin-err-number = اكتب عددًا لكل جانب، 0 أو أكثر.
+margin-err-too-large = لا يمكن أن تكون الصفحات أكبر من 5,080 × 5,080 mm.
+margin-err-zero = اكتب هامشًا لجانب واحد على الأقل.
+margin-done = { $count ->
+    [zero] لم تُضف هوامش إلى أي صفحة
+    [one] تمت إضافة هوامش إلى صفحة واحدة
+    [two] تمت إضافة هوامش إلى صفحتين
+    [few] تمت إضافة هوامش إلى { $count } صفحات
+    [many] تمت إضافة هوامش إلى { $count } صفحة
+   *[other] تمت إضافة هوامش إلى { $count } صفحة
+}
+
+# تقليل حجم الملف: تفصيل الحجم والعرض السريع على الويب.
+size-heading = ما يحتوي عليه هذا الملف
+size-readout = { $category }: { $size }، { $share }% من الملف
+size-bar-now = الآن
+size-bar-copy = نسخة
+size-col-category = الفئة
+size-col-size = الحجم
+size-col-share = النسبة
+size-col-copy = نسخة
+size-cat-images = الصور
+size-cat-fonts = الخطوط
+size-cat-content = تدفقات المحتوى
+size-cat-metadata = البيانات الوصفية وXMP
+size-cat-attachments = المرفقات
+size-cat-annots = التعليقات التوضيحية والنماذج
+size-cat-structure = البنية
+size-none = لا شيء
+size-bytes-tip = { $bytes } بايت
+size-superseded = يتضمن { $size } من { $updates } عملية حفظ سابقة، يزيلها كل مستوى.
+size-reading = جارٍ قراءة الملف…
+size-failed = تعذّرت قراءة ما يحتوي عليه هذا الملف.
+reduce-linearize = عرض سريع على الويب
+reduce-linearize-help = تظهر الصفحة الأولى قبل وصول بقية الملف.
+
+# نافذة «إزالة العلامات المائية».
+wm-title = إزالة العلامات المائية
+wm-select-all = تحديد الكل
+wm-selected-count = { $selected } من { $total }
+wm-kind-annotation = تعليق توضيحي لعلامة مائية
+wm-kind-marked = علامة مائية موسومة
+wm-kind-layer = طبقة علامة مائية
+wm-kind-stamp = تعليق توضيحي لختم
+wm-kind-artwork = رسم متكرر
+wm-places = { $count ->
+    [zero] لا أماكن
+    [one] مكان واحد
+    [two] مكانان
+    [few] { $count } أماكن
+    [many] { $count } مكانًا
+   *[other] { $count } مكان
+}
+wm-scanning = البحث عن العلامات المائية · الصفحة { $current } من { $total }
+wm-empty-title = لم يُعثر على علامات مائية
+wm-empty-about = فُحصت جميع الصفحات ({ $pages }) بحثًا عن تعليقات العلامات المائية والأختام، والعلامات المائية الموسومة، وطبقات العلامات المائية، والرسومات الباهتة المتكررة.
+wm-empty-add = إضافة علامة مائية…
+wm-scan-failed = تعذّر البحث عن العلامات المائية
+wm-foot = { $count ->
+    [zero] يزيل { $count } علامة مائية من { $pages } صفحة. التراجع يعيدها.
+    [one] يزيل علامة مائية واحدة من { $pages } صفحة. التراجع يعيدها.
+    [two] يزيل علامتين مائيتين من { $pages } صفحة. التراجع يعيدها.
+    [few] يزيل { $count } علامات مائية من { $pages } صفحة. التراجع يعيدها.
+    [many] يزيل { $count } علامة مائية من { $pages } صفحة. التراجع يعيدها.
+   *[other] يزيل { $count } علامة مائية من { $pages } صفحة. التراجع يعيدها.
+}
+wm-foot-none = حدّد العلامات المائية المراد إزالتها.
+wm-btn = { $count ->
+    [zero] إزالة { $count } علامة مائية
+    [one] إزالة علامة مائية واحدة
+    [two] إزالة علامتين مائيتين
+    [few] إزالة { $count } علامات مائية
+    [many] إزالة { $count } علامة مائية
+   *[other] إزالة { $count } علامة مائية
+}
+wm-done = { $count ->
+    [zero] لم تُزل أي علامة مائية
+    [one] تمت إزالة علامة مائية واحدة
+    [two] تمت إزالة علامتين مائيتين
+    [few] تمت إزالة { $count } علامات مائية
+    [many] تمت إزالة { $count } علامة مائية
+   *[other] تمت إزالة { $count } علامة مائية
+}
+wm-failed = تعذّرت إزالة العلامات المائية
+
+# إضافة رأس وتذييل (وضع 6 خانات في نافذة الأختام).
+hf-title = إضافة رأس وتذييل
+hf-about = كلمات في أعلى كل صفحة وأسفلها.
+hf-position = الموضع
+hf-words-at = الكلمات عند { $slot }
+hf-chip-date = التاريخ
+hf-chip-page = الصفحة
+hf-chip-pages = الصفحات
+hf-chip-title = العنوان
+hf-chip-filename = اسم الملف
+hf-chip-tip = يُدرج { $token }: { $example }
+hf-font = الخط
+hf-font-sans = بلا زوائد
+hf-font-serif = بزوائد
+hf-font-mono = أحادي المسافة
+hf-font-other = خط آخر…
+hf-size = الحجم
+hf-date-style = نمط التاريخ
+hf-from-edge = من الحافة
+hf-skip-first = استبعاد الصفحة الأولى
+hf-err-unknown-macro = لا يمكن تعبئة “{ $token }”. استخدم أحد الأزرار أدناه.
+hf-err-empty = اكتب كلمات في موضع واحد على الأقل.
+hf-foot = { $count ->
+    [zero] على { $count } صفحة.
+    [one] على صفحة واحدة.
+    [two] على صفحتين.
+    [few] على { $count } صفحات.
+    [many] على { $count } صفحة.
+   *[other] على { $count } صفحة.
+}
+hf-btn = إضافة رأس وتذييل
+hf-done = { $count ->
+    [zero] لم تُضف رأس وتذييل إلى أي صفحة
+    [one] تمت إضافة رأس وتذييل إلى صفحة واحدة
+    [two] تمت إضافة رأس وتذييل إلى صفحتين
+    [few] تمت إضافة رأس وتذييل إلى { $count } صفحات
+    [many] تمت إضافة رأس وتذييل إلى { $count } صفحة
+   *[other] تمت إضافة رأس وتذييل إلى { $count } صفحة
+}
+
+# الخصائص ← علامة تبويب الصفحات: فضاءات الألوان وعدد التعليقات التوضيحية.
+props-tab-pages = الصفحات
+props-colour-label = اللون
+props-annots-label = التعليقات التوضيحية
+props-colour-heading = الألوان في هذا المستند
+props-colour-convert = التحويل إلى التدرج الرمادي…
+props-colour-col-space = فضاء اللون
+props-colour-col-pages = الصفحات
+props-colour-col-used = يُستخدم لـ
+props-colour-output-intent = نيّة الإخراج
+props-colour-none = لا شيء
+props-colour-images = { $count ->
+    [zero] الصور ({ $count })
+    [one] الصور ({ $count })
+    [two] الصور ({ $count })
+    [few] الصور ({ $count })
+    [many] الصور ({ $count })
+   *[other] الصور ({ $count })
+}
+props-colour-text-drawings = نص، رسومات
+props-annots-heading = التعليقات التوضيحية في هذا المستند
+props-annots-col-type = النوع
+props-annots-col-count = العدد
+props-annots-empty = لا توجد تعليقات توضيحية
+
+# نافذة «حفظ باسم PDF/A».
+pdfa-title = حفظ باسم PDF/A
+pdfa-about = نسخة أرشيفية من “{ $name }”.
+pdfa-standard = المعيار
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = { $count ->
+    [zero] جميع الخطوط مضمّنة ({ $count })
+    [one] الخط مضمّن ({ $count })
+    [two] جميع الخطوط مضمّنة ({ $count })
+    [few] جميع الخطوط مضمّنة ({ $count })
+    [many] جميع الخطوط مضمّنة ({ $count })
+   *[other] جميع الخطوط مضمّنة ({ $count })
+}
+pdfa-fonts-none = لا خطوط لتضمينها
+pdfa-fonts-missing = { $count ->
+    [zero] لا خطوط غير مضمّنة أو غير موجودة على هذا الكمبيوتر ({ $font }). ثبّتها، ثم تحقق مرة أخرى.
+    [one] “{ $font }” غير مضمّن أو غير موجود على هذا الكمبيوتر. ثبّته، ثم تحقق مرة أخرى.
+    [two] خطان غير مضمّنين أو غير موجودين على هذا الكمبيوتر ({ $font }). ثبّتهما، ثم تحقق مرة أخرى.
+    [few] { $count } خطوط غير مضمّنة أو غير موجودة على هذا الكمبيوتر ({ $font }). ثبّتها، ثم تحقق مرة أخرى.
+    [many] { $count } خطًا غير مضمّن أو غير موجود على هذا الكمبيوتر ({ $font }). ثبّته، ثم تحقق مرة أخرى.
+   *[other] { $count } خط غير مضمّن أو غير موجود على هذا الكمبيوتر ({ $font }). ثبّته، ثم تحقق مرة أخرى.
+}
+pdfa-check-again = التحقق مرة أخرى
+pdfa-colour = يضيف نيّة إخراج sRGB
+pdfa-colour-kept = يُبقي نيّة الإخراج الحالية
+pdfa-transparency = تُحفظ الشفافية (مسموح بها في PDF/A-2)
+pdfa-scripts-remove = { $count ->
+    [zero] لا نصوص برمجية ستُزال
+    [one] سيُزال نص برمجي واحد
+    [two] سيُزال نصان برمجيان
+    [few] ستُزال { $count } نصوص برمجية
+    [many] ستُزال { $count } نصًا برمجيًا
+   *[other] ستُزال { $count } نص برمجي
+}
+pdfa-scripts-none = لا توجد نصوص برمجية
+pdfa-attachments-remove = { $count ->
+    [zero] لا مرفقات ستُزال
+    [one] سيُزال مرفق واحد غير متوافق مع PDF/A
+    [two] سيُزال مرفقان غير متوافقين مع PDF/A
+    [few] ستُزال { $count } مرفقات غير متوافقة مع PDF/A
+    [many] ستُزال { $count } مرفقًا غير متوافق مع PDF/A
+   *[other] ستُزال { $count } مرفق غير متوافق مع PDF/A
+}
+pdfa-attachments-none = لا مرفقات لإزالتها
+pdfa-password = لا تحتوي النسخة على كلمة سر
+pdfa-metadata = ستُكتب بيانات XMP
+pdfa-signed-warn = لن تظل التوقيعات الرقمية صالحة في النسخة الأرشيفية.
+pdfa-btn = حفظ نسخة PDF/A…
+pdfa-saved = حُفظت “{ $name }”
+pdfa-failed = تعذّر حفظ نسخة PDF/A
+
+# نافذة «التحويل إلى التدرج الرمادي».
+grey-title = التحويل إلى التدرج الرمادي
+grey-include-markup = العلامات وحقول النماذج أيضًا
+grey-summary = { $pages ->
+    [zero] يغيّر { $images } من الصور و{ $spaces } من فضاءات الألوان على { $pages } صفحة. يبقى النص نصًا قابلًا للتحديد.
+    [one] يغيّر { $images } من الصور و{ $spaces } من فضاءات الألوان على صفحة واحدة. يبقى النص نصًا قابلًا للتحديد.
+    [two] يغيّر { $images } من الصور و{ $spaces } من فضاءات الألوان على صفحتين. يبقى النص نصًا قابلًا للتحديد.
+    [few] يغيّر { $images } من الصور و{ $spaces } من فضاءات الألوان على { $pages } صفحات. يبقى النص نصًا قابلًا للتحديد.
+    [many] يغيّر { $images } من الصور و{ $spaces } من فضاءات الألوان على { $pages } صفحة. يبقى النص نصًا قابلًا للتحديد.
+   *[other] يغيّر { $images } من الصور و{ $spaces } من فضاءات الألوان على { $pages } صفحة. يبقى النص نصًا قابلًا للتحديد.
+}
+grey-btn = التحويل إلى التدرج الرمادي
+grey-done = { $count ->
+    [zero] لم تُحوَّل أي صفحة إلى التدرج الرمادي
+    [one] حُوّلت صفحة واحدة إلى التدرج الرمادي
+    [two] حُوّلت صفحتان إلى التدرج الرمادي
+    [few] حُوّلت { $count } صفحات إلى التدرج الرمادي
+    [many] حُوّلت { $count } صفحة إلى التدرج الرمادي
+   *[other] حُوّلت { $count } صفحة إلى التدرج الرمادي
+}
+grey-failed = تعذّر التحويل إلى التدرج الرمادي
+grey-already = هذه الصفحات رمادية بالفعل.

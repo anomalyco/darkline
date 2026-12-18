@@ -148,7 +148,13 @@ impl From<Failed> for Error {
 /// check: `Failed::Cancelled`, nothing left at `to`. The write itself can't be interrupted
 /// (`EditDoc::save` has no cancel; mostly I/O, seconds at most for a big file).
 pub fn reduce(doc: &EditDoc, level: Level, to: &Path, cancel: &CancelToken) -> std::result::Result<Reduced, Failed> {
-    let (copy, images, o) = prepare(doc, level, cancel)?;
+    reduce_with_options(doc, level, false, to, cancel)
+}
+
+/// `reduce` with optional Fast Web View linearization.
+pub fn reduce_with_options(doc: &EditDoc, level: Level, linearize: bool, to: &Path, cancel: &CancelToken) -> std::result::Result<Reduced, Failed> {
+    let (copy, images, mut o) = prepare(doc, level, cancel)?;
+    o.linearize = linearize;
     let r = copy.save(to, false, &o).map_err(Failed::Write)?;
     let checked = cancelled(cancel).and_then(|_| check(doc, Document::open_with_password(to, doc.source(0).password())));
     if checked.is_err() {
@@ -159,7 +165,13 @@ pub fn reduce(doc: &EditDoc, level: Level, to: &Path, cancel: &CancelToken) -> s
 
 /// `reduce` into memory, for a build with no files (the browser's); `cancel` as there.
 pub fn reduce_to_bytes(doc: &EditDoc, level: Level, cancel: &CancelToken) -> std::result::Result<(Vec<u8>, Reduced), Failed> {
-    let (copy, images, o) = prepare(doc, level, cancel)?;
+    reduce_to_bytes_with_options(doc, level, false, cancel)
+}
+
+/// `reduce_to_bytes` with optional Fast Web View linearization.
+pub fn reduce_to_bytes_with_options(doc: &EditDoc, level: Level, linearize: bool, cancel: &CancelToken) -> std::result::Result<(Vec<u8>, Reduced), Failed> {
+    let (copy, images, mut o) = prepare(doc, level, cancel)?;
+    o.linearize = linearize;
     let mut out = Vec::new();
     copy.save_to(&mut out, &o).map_err(Failed::Write)?;
     cancelled(cancel)?;
@@ -193,9 +205,14 @@ pub struct Targeted {
 ///
 /// `cancel` as `reduce`'s, and between copies: `Failed::Cancelled`, nothing left at `to` or beside it.
 pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &CancelToken) -> std::result::Result<Targeted, Failed> {
+    reduce_to_target_with_options(doc, max_bytes, false, to, cancel)
+}
+
+/// `reduce_to_target` with optional Fast Web View linearization.
+pub fn reduce_to_target_with_options(doc: &EditDoc, max_bytes: u64, linearize: bool, to: &Path, cancel: &CancelToken) -> std::result::Result<Targeted, Failed> {
     let (kept, t) = search(max_bytes, cancel, |level| {
         let trial = Trial(Some(crate::pdf::durable::temp_beside(to, "target")));
-        let r = reduce(doc, level, trial.path(), cancel)?;
+        let r = reduce_with_options(doc, level, linearize, trial.path(), cancel)?;
         Ok((trial, r))
     })?;
     cancelled(cancel)?;
@@ -205,7 +222,12 @@ pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &Cance
 
 /// `reduce_to_target` into memory, for a build with no files (the browser's); `cancel` as there.
 pub fn reduce_to_target_bytes(doc: &EditDoc, max_bytes: u64, cancel: &CancelToken) -> std::result::Result<(Vec<u8>, Targeted), Failed> {
-    search(max_bytes, cancel, |level| reduce_to_bytes(doc, level, cancel))
+    reduce_to_target_bytes_with_options(doc, max_bytes, false, cancel)
+}
+
+/// `reduce_to_target_bytes` with optional Fast Web View linearization.
+pub fn reduce_to_target_bytes_with_options(doc: &EditDoc, max_bytes: u64, linearize: bool, cancel: &CancelToken) -> std::result::Result<(Vec<u8>, Targeted), Failed> {
+    search(max_bytes, cancel, |level| reduce_to_bytes_with_options(doc, level, linearize, cancel))
 }
 
 /// The search behind `reduce_to_target`: `make` makes a copy at a level, and a copy that loses is

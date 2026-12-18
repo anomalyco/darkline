@@ -8,12 +8,15 @@ pub mod crop;
 pub mod document;
 pub mod flatten;
 pub mod forms;
+pub mod greyscale;
 pub mod image_pages;
+pub mod impose;
 pub mod interleave;
 pub mod markup;
 pub mod notes;
 pub mod page_commands;
 pub mod pages;
+pub mod pdfa;
 pub mod picture;
 pub mod redact;
 pub mod replace;
@@ -25,6 +28,7 @@ pub mod text_box;
 pub mod text_edit;
 #[cfg(target_arch = "wasm32")]
 pub mod text_fonts;
+pub mod watermarks;
 
 use reader_i18n::t;
 use crate::app::App;
@@ -177,6 +181,10 @@ pub struct Edit {
     pub fl: flatten::State,
     /// Split PDF, merge PDFs and related page operations.
     pub sm: split_merge::State,
+    /// Watermarks.
+    pub wm: watermarks::State,
+    /// PDF/A conversion.
+    pub pa: pdfa::State,
     /// The keyboard is on the page sidebar's thumbnails (Select All selects pages there).
     pub pages_focused: bool,
 }
@@ -184,7 +192,7 @@ pub struct Edit {
 /// Work finished off the main thread (a compressed copy, a stamp's preview, the fonts a text edit
 /// can use). True when the view changed.
 pub fn poll(s: &mut App) -> bool {
-    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s) | crop::poll(s) | flatten::poll(s) | split_merge::poll(s)
+    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s) | crop::poll(s) | flatten::poll(s) | split_merge::poll(s) | impose::poll(s) | watermarks::poll(s) | pdfa::poll(s) | greyscale::poll(s)
 }
 
 /// The document dialogs, over everything else.
@@ -192,7 +200,7 @@ pub fn poll(s: &mut App) -> bool {
 /// new signature or stamp, the page size.
 pub fn dialog_open(s: &App) -> bool {
     let e = &s.edit;
-    e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open
+    e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open()
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -201,6 +209,10 @@ pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
     document::layers(s, k, layer);
     flatten::layers(s, k, layer);
     split_merge::layers(s, k, layer);
+    impose::layers(s, k, layer);
+    watermarks::layers(s, k, layer);
+    pdfa::layers(s, k, layer);
+    greyscale::layers(s, k, layer);
 }
 
 // ---- The sidebar ----

@@ -139,6 +139,20 @@ pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &reade
     Ok(t)
 }
 
+/// `compress::reduce_with_options` in memory: the copy reduced (optionally linearized), checked, and kept under `to`.
+pub fn reduce_with_options(doc: &EditDoc, level: Level, linearize: bool, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Reduced, Failed> {
+    let (out, r) = reader_ops::edit::compress::reduce_to_bytes_with_options(doc, level, linearize, cancel)?;
+    with(|h| h.files.insert(to.to_path_buf(), Arc::new(out)));
+    Ok(r)
+}
+
+/// `compress::reduce_to_target_with_options` in memory: the copy that fits (optionally linearized), checked, and kept under `to`.
+pub fn reduce_to_target_with_options(doc: &EditDoc, max_bytes: u64, linearize: bool, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Targeted, Failed> {
+    let (out, t) = reader_ops::edit::compress::reduce_to_target_bytes_with_options(doc, max_bytes, linearize, cancel)?;
+    with(|h| h.files.insert(to.to_path_buf(), Arc::new(out)));
+    Ok(t)
+}
+
 /// A name beside `path` for a save that's checked before it replaces it.
 pub fn temp_beside(path: &Path, tag: &str) -> PathBuf {
     let p = PathBuf::from(format!("{}.{tag}", path.display()));

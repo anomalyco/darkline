@@ -2698,3 +2698,275 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = Achatar campos de formulário em “{ $name }”?
 flatten-title-markup = Achatar marcações em “{ $name }”?
 embed-empty-all = Este PDF não tem imagens incorporadas.
+
+## P1 vector/object-level PDF tools: impose, margins, size analyzer, watermarks, header/footer, colour spaces, greyscale, PDF/A, linearization
+
+# File menu: export an archival PDF/A-2b copy.
+save-as-pdfa = Salvar como PDF/A…
+# Edit menu: arrange multiple pages per sheet or make a saddle-stitch booklet.
+arrange-on-sheets = Organizar em folhas…
+# Edit menu: inspect and remove watermarks or stamps.
+remove-watermarks = Remover marcas d'água…
+# Edit menu and Pages menu: add 6-slot running headers and footers.
+header-footer = Adicionar cabeçalho e rodapé…
+# Edit menu: convert pages to true vector and image greyscale.
+convert-to-greyscale = Converter para tons de cinza…
+# Command palette: open Arrange on sheets in Booklet mode.
+make-booklet-cmd = Criar um livreto…
+# Command palette: open Page size in Margins mode.
+add-margins-cmd = Adicionar margens…
+# Command palette: open Reduce file size showing the breakdown.
+show-size-breakdown = Mostrar detalhamento do tamanho do arquivo
+# Command palette: open Reduce file size with Fast web view checked.
+save-fast-web-view-copy = Salvar cópia de visualização rápida na web…
+# Command palette: open Properties -> Pages scrolled to colour spaces.
+show-colour-spaces = Mostrar espaços de cor
+# Command palette: open Properties -> Pages scrolled to annotation counts.
+show-annotation-counts = Mostrar contagem de anotações
+
+# Command palette search keywords (not shown as titles; comma-separated synonyms).
+kw-arrange = n-up, 2-up, 4-up, páginas por folha, imposição, livreto, grampo central
+kw-margins = expandir página, sangria, caixa da página
+kw-greyscale = tons de cinza, escala de cinza, preto e branco, monocromático
+kw-fast-web = linearizar, otimizar para web, visualização rápida
+kw-pdfa = arquivar, arquivamento, PDF/A-2b, longo prazo
+kw-watermarks = apagar marca d'água, carimbo, texto de fundo
+kw-header-footer = cabeçalho corrido, rodapé, data, número de página
+kw-size = analisar, por que tão grande, espaço usado
+
+# Arrange on sheets (N-up and booklet) dialog.
+impose-title = Organizar em folhas
+impose-mode = Layout
+impose-mode-nup = Páginas por folha
+impose-mode-booklet = Livreto
+impose-per-sheet = Páginas por folha
+impose-binding = Encadernação
+impose-binding-left = Borda esquerda
+impose-binding-right = Borda direita
+impose-sheet = Folha
+impose-orientation = Orientação
+impose-orient-portrait = Retrato
+impose-orient-landscape = Paisagem
+impose-booklet-orient-note = Folhas em paisagem, duas páginas lado a lado.
+impose-order = Ordem
+impose-order-row-ltr = Da esquerda para a direita, depois para baixo
+impose-order-col-ltr = De cima para baixo, depois para a direita
+impose-order-row-rtl = Da direita para a esquerda, depois para baixo
+impose-booklet-padding = { $blanks ->
+    [one] { $pages } páginas precisam de { $sheets } folhas. { $blanks } página em branco fica no final.
+   *[other] { $pages } páginas precisam de { $sheets } folhas. { $blanks } páginas em branco ficam no final.
+}
+impose-gutter = Calha
+impose-margin = Margem
+impose-auto-rotate = Girar páginas para caber
+impose-pages = Páginas
+impose-scope-all = Todas as páginas
+impose-scope-selected = { $count ->
+    [one] Página selecionada ({ $count })
+   *[other] Páginas selecionadas ({ $count })
+}
+impose-scope-range = Páginas…
+impose-sheet-of = Folha { $current } de { $total }
+impose-prev-sheet = Folha anterior
+impose-next-sheet = Próxima folha
+impose-foot-nup = { $sheets ->
+    [one] { $pages } páginas em 1 folha ({ $paper }, { $orient }). Desfazer restaura as páginas.
+   *[other] { $pages } páginas em { $sheets } folhas ({ $paper }, { $orient }). Desfazer restaura as páginas.
+}
+impose-foot-booklet = { $sheets ->
+    [one] { $pages } páginas em 1 folha, impressas frente e verso. Vire na borda curta.
+   *[other] { $pages } páginas em { $sheets } folhas, impressas frente e verso. Vire na borda curta.
+}
+impose-btn-nup = Organizar páginas
+impose-btn-booklet = Criar livreto
+impose-err-number = Digite um número, 0 ou mais.
+impose-err-tight = As margens não deixam espaço para as páginas. Diminua as margens.
+impose-done-nup = { $pages } páginas organizadas em { $sheets } folhas
+impose-done-booklet = Livreto criado em { $sheets } folhas
+impose-failed = Não foi possível organizar as páginas
+
+# Page size dialog: Add margins mode.
+size-mode-paper = Tamanho do papel
+size-mode-margins = Margens
+margin-top = Superior
+margin-bottom = Inferior
+margin-left = Esquerda
+margin-right = Direita
+margin-link = Igual em todos os lados
+margin-content = Conteúdo
+margin-keep = Manter no lugar
+margin-centre = Centralizar na página
+margin-foot-same = { $count ->
+    [one] 1 página vai de { $from } a { $to }.
+   *[other] { $count } páginas vão de { $from } a { $to }.
+}
+margin-foot-mixed = Adiciona margens a { $count } páginas.
+margin-btn = Adicionar margens
+margin-err-number = Digite um número para cada lado, 0 ou mais.
+margin-err-too-large = As páginas não podem ser maiores que 5.080 × 5.080 mm.
+margin-err-zero = Digite uma margem para pelo menos um lado.
+margin-done = { $count ->
+    [one] Margens adicionadas a { $count } página
+   *[other] Margens adicionadas a { $count } páginas
+}
+
+# Reduce file size: Size breakdown & Fast web view.
+size-heading = O que há neste arquivo
+size-readout = { $category }: { $size }, { $share }% do arquivo
+size-bar-now = Agora
+size-bar-copy = Cópia
+size-col-category = Categoria
+size-col-size = Tamanho
+size-col-share = Parcela
+size-col-copy = Cópia
+size-cat-images = Imagens
+size-cat-fonts = Fontes
+size-cat-content = Fluxos de conteúdo
+size-cat-metadata = Metadados e XMP
+size-cat-attachments = Anexos
+size-cat-annots = Anotações e formulários
+size-cat-structure = Estrutura
+size-none = Nenhum
+size-bytes-tip = { $bytes } bytes
+size-superseded = Inclui { $size } de { $updates } salvamentos anteriores, que todos os níveis removem.
+size-reading = Lendo o arquivo…
+size-failed = Não foi possível ler o conteúdo deste arquivo.
+reduce-linearize = Visualização rápida na web
+reduce-linearize-help = A primeira página aparece antes de o restante do arquivo chegar.
+
+# Remove watermarks dialog.
+wm-title = Remover marcas d'água
+wm-select-all = Selecionar tudo
+wm-selected-count = { $selected } de { $total }
+wm-kind-annotation = Anotação de marca d'água
+wm-kind-marked = Marca d'água marcada
+wm-kind-layer = Camada de marca d'água
+wm-kind-stamp = Anotação de carimbo
+wm-kind-artwork = Arte repetida
+wm-places = { $count ->
+    [one] { $count } local
+   *[other] { $count } locais
+}
+wm-scanning = Procurando marcas d'água · página { $current } de { $total }
+wm-empty-title = Nenhuma marca d'água encontrada
+wm-empty-about = Procurou em todas as { $pages } páginas por anotações de marca d'água e de carimbo, marcas d'água marcadas, camadas de marca d'água e artes repetidas tênues.
+wm-empty-add = Adicionar marca d'água…
+wm-scan-failed = Não foi possível procurar marcas d'água
+wm-foot = { $count ->
+    [one] Remove { $count } marca d'água de { $pages } páginas. Desfazer restaura a marca d'água.
+   *[other] Remove { $count } marcas d'água de { $pages } páginas. Desfazer restaura as marcas d'água.
+}
+wm-foot-none = Marque as marcas d'água a remover.
+wm-btn = { $count ->
+    [one] Remover { $count } marca d'água
+   *[other] Remover { $count } marcas d'água
+}
+wm-done = { $count ->
+    [one] { $count } marca d'água removida
+   *[other] { $count } marcas d'água removidas
+}
+wm-failed = Não foi possível remover as marcas d'água
+
+# Add header and footer (6-slot mode in Stamps dialog).
+hf-title = Adicionar cabeçalho e rodapé
+hf-about = Palavras no topo e na base de cada página.
+hf-position = Posição
+hf-words-at = Palavras em { $slot }
+hf-chip-date = Data
+hf-chip-page = Página
+hf-chip-pages = Páginas
+hf-chip-title = Título
+hf-chip-filename = Nome do arquivo
+hf-chip-tip = Insere { $token }: { $example }
+hf-font = Fonte
+hf-font-sans = Sem serifa
+hf-font-serif = Com serifa
+hf-font-mono = Monoespaçada
+hf-font-other = Outra fonte…
+hf-size = Tamanho
+hf-date-style = Estilo da data
+hf-from-edge = Distância da borda
+hf-skip-first = Omitir a primeira página
+hf-err-unknown-macro = “{ $token }” não pode ser preenchido. Use um dos botões abaixo.
+hf-err-empty = Digite palavras em pelo menos um local.
+hf-foot = { $count ->
+    [one] Em { $count } página.
+   *[other] Em { $count } páginas.
+}
+hf-btn = Adicionar cabeçalho e rodapé
+hf-done = { $count ->
+    [one] Cabeçalho e rodapé adicionados a { $count } página
+   *[other] Cabeçalho e rodapé adicionados a { $count } páginas
+}
+
+# Properties -> Pages tab: Colour spaces & Annotation counts.
+props-tab-pages = Páginas
+props-colour-label = Cor
+props-annots-label = Anotações
+props-colour-heading = Cor neste documento
+props-colour-convert = Converter para tons de cinza…
+props-colour-col-space = Espaço de cor
+props-colour-col-pages = Páginas
+props-colour-col-used = Usado para
+props-colour-output-intent = Intenção de saída
+props-colour-none = Nenhum
+props-colour-images = { $count ->
+    [one] Imagens ({ $count })
+   *[other] Imagens ({ $count })
+}
+props-colour-text-drawings = texto, desenhos
+props-annots-heading = Anotações neste documento
+props-annots-col-type = Tipo
+props-annots-col-count = Contagem
+props-annots-empty = Nenhuma anotação
+
+# Save as PDF/A dialog.
+pdfa-title = Salvar como PDF/A
+pdfa-about = Uma cópia para arquivamento de “{ $name }”.
+pdfa-standard = Padrão
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = { $count ->
+    [one] { $count } fonte incorporada
+   *[other] Todas as { $count } fontes incorporadas
+}
+pdfa-fonts-none = Nenhuma fonte para incorporar
+pdfa-fonts-missing = { $count ->
+    [one] “{ $font }” não está incorporada nem instalada neste computador. Instale-a e verifique novamente.
+   *[other] { $count } fontes ({ $font }) não estão incorporadas nem instaladas neste computador. Instale-as e verifique novamente.
+}
+pdfa-check-again = Verificar novamente
+pdfa-colour = Adiciona uma intenção de saída sRGB
+pdfa-colour-kept = Mantém a intenção de saída existente
+pdfa-transparency = A transparência é mantida (permitida no PDF/A-2)
+pdfa-scripts-remove = { $count ->
+    [one] 1 script será removido
+   *[other] { $count } scripts serão removidos
+}
+pdfa-scripts-none = Nenhum script
+pdfa-attachments-remove = { $count ->
+    [one] 1 anexo não compatível com PDF/A será removido
+   *[other] { $count } anexos não compatíveis com PDF/A serão removidos
+}
+pdfa-attachments-none = Nenhum anexo para remover
+pdfa-password = A cópia não tem senha
+pdfa-metadata = XMP será gravado
+pdfa-signed-warn = As assinaturas digitais não permanecerão válidas na cópia para arquivamento.
+pdfa-btn = Salvar cópia em PDF/A…
+pdfa-saved = Salvo “{ $name }”
+pdfa-failed = Não foi possível salvar a cópia em PDF/A
+
+# Convert to greyscale dialog.
+grey-title = Converter para tons de cinza
+grey-include-markup = Marcações e campos de formulário também
+grey-summary = { $pages ->
+    [one] Altera { $images } imagens e { $spaces } espaços de cor em 1 página. O texto continua selecionável.
+   *[other] Altera { $images } imagens e { $spaces } espaços de cor em { $pages } páginas. O texto continua selecionável.
+}
+grey-btn = Converter para tons de cinza
+grey-done = { $count ->
+    [one] { $count } página convertida para tons de cinza
+   *[other] { $count } páginas convertidas para tons de cinza
+}
+grey-failed = Não foi possível converter para tons de cinza
+# Convert to greyscale: shown when selected pages already contain no colour.
+grey-already = Estas páginas já estão em tons de cinza.

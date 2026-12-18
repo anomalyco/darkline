@@ -67,6 +67,16 @@ pub fn reduce_to_target(doc: &EditDoc, max_bytes: u64, to: &Path, cancel: &reade
     reader_ops::edit::compress::reduce_to_target(doc, max_bytes, to, cancel)
 }
 
+/// `compress::reduce_with_options`: `doc` reduced at `level` (optionally linearized), written to `to` and checked.
+pub fn reduce_with_options(doc: &EditDoc, level: Level, linearize: bool, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Reduced, Failed> {
+    reader_ops::edit::compress::reduce_with_options(doc, level, linearize, to, cancel)
+}
+
+/// `compress::reduce_to_target_with_options`: `doc` reduced as finely as fits in `max_bytes` (optionally linearized), written to `to` and checked.
+pub fn reduce_to_target_with_options(doc: &EditDoc, max_bytes: u64, linearize: bool, to: &Path, cancel: &reader_core::CancelToken) -> std::result::Result<Targeted, Failed> {
+    reader_ops::edit::compress::reduce_to_target_with_options(doc, max_bytes, linearize, to, cancel)
+}
+
 pub fn temp_beside(path: &Path, tag: &str) -> PathBuf {
     reader_ops::pdf::durable::temp_beside(path, tag)
 }

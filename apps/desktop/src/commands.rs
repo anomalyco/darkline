@@ -102,6 +102,8 @@ pub struct Command {
     enabled: Option<fn(&App) -> bool>,
     /// What the build must do for it to be there at all.
     needs: Option<Needs>,
+    /// Extra words the palette matches it by, besides its name: synonyms and forms.
+    keywords: Option<Msg>,
 }
 
 fn item(menu: &'static str, title: Msg, keys: Keys, action: fn(&mut App, &mut Tx)) -> Command {
@@ -131,6 +133,7 @@ fn plain(menu: &'static str, title: Msg, action: fn(&mut App, &mut Tx)) -> Comma
         tool: None,
         enabled: None,
         needs: None,
+        keywords: None,
     }
 }
 
@@ -252,6 +255,10 @@ impl Command {
     fn id_(self, id: &'static str) -> Self {
         Self { id, ..self }
     }
+    fn keywords_(mut self, k: Msg) -> Self {
+        self.keywords = Some(k);
+        self
+    }
     fn instead(self, ids: &'static [&'static str]) -> Self {
         Self { instead_of: ids, ..self }
     }
@@ -294,6 +301,9 @@ impl Command {
     }
     pub fn id(&self) -> &'static str {
         self.id
+    }
+    pub fn keywords(&self) -> Option<&'static str> {
+        self.keywords.map(Msg::text)
     }
     pub fn layer(&self) -> Layer {
         self.layer
@@ -644,12 +654,13 @@ fn table() -> Vec<Command> {
         // In All commands while Drive is connected: forgets its kept sign-in.
         plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
         item("File", msg::SAVE_AS, same("mod+shift+s"), save_as).doc(),
+        plain("File", msg::SAVE_AS_PDFA, crate::edit::pdfa::open).id_("save-as-pdfa").keywords_(msg::KW_PDFA).when(has_document).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
         // The browser's text recognition, which waits to be asked (src/ocr_web.rs).
         plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).doc().needs(Needs::WebOcr),
         plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).doc().needs(Needs::WebOcr),
         separator("File"),
-        plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).tool("reduce", &crate::tools::REDUCE),
+        plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE),
         plain("File", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).tool("encrypt", &ic::LOCK),
         separator("File"),
         // Preview's Inspector; Alt+Enter as Explorer's and GNOME's Properties.
@@ -703,6 +714,7 @@ fn table() -> Vec<Command> {
         plain("Edit", msg::SPLIT_PDF, crate::edit::split_merge::open_split).after_standard().id_("split").tool("split", &crate::tools::SPLIT_PAGES).when(|s| s.tab().is_some_and(|t| t.view.layout.len() >= 2)).doc(),
         plain("Edit", msg::CROP, crate::edit::crop::open).after_standard().tool("crop", &crate::edit::crop::ICON),
         plain("Edit", msg::PAGE_SIZE, crate::edit::crop::open_size).after_standard().doc(),
+        plain("Edit", msg::ARRANGE_ON_SHEETS, |s, tx| crate::edit::impose::open(s, crate::edit::impose::Mode::NUp, tx)).after_standard().id_("arrange-on-sheets").keywords_(msg::KW_ARRANGE).when(has_document).doc(),
         separator("Edit").after_standard(),
         // Edit ▸ Mark up: every markup tool a command, with a shortcut (off macOS no Ctrl+Alt, see
         // keymap.rs; Linux keeps Ctrl+Shift+U for typing a character by its code).
@@ -717,9 +729,12 @@ fn table() -> Vec<Command> {
         item("Edit", msg::SIGN, per("ctrl+cmd+k", "ctrl+shift+k", "ctrl+shift+k"), |s, _| crate::edit::sign::start(s)).after_standard().tool("sign", &crate::edit::sign::SIGN),
         item("Edit", msg::STAMPS, per("ctrl+cmd+j", "ctrl+shift+j", "ctrl+shift+j"), |s, _| crate::edit::stamping::start(s)).after_standard().tool("stamps", &crate::edit::stamping::ICON),
         plain("Edit", msg::STAMP, |s, tx| crate::edit::document::pick(s, "stamp", tx)).after_standard().tool("stamp", &crate::tools::STAMP),
+        plain("Edit", msg::REMOVE_WATERMARKS, crate::edit::watermarks::open).after_standard().id_("remove-watermarks").keywords_(msg::KW_WATERMARKS).when(has_document).doc(),
+        plain("Edit", msg::HEADER_FOOTER, |s, tx| crate::edit::document::pick(s, "header-footer", tx)).after_standard().tool("header-footer", &crate::tools::HEADER_FOOTER).keywords_(msg::KW_HEADER_FOOTER).when(has_document).doc(),
         plain("Edit", msg::NUMBER_PAGES, |s, tx| crate::edit::document::pick(s, "number", tx)).after_standard().tool("number", &crate::tools::NUMBER),
         plain("Edit", msg::ADD_IMAGE, crate::edit::picture::add_dialog).after_standard().tool("image", &ic::PHOTO),
         plain("Edit", msg::FLATTEN_FORMS_AND_MARKUP, crate::edit::flatten::open).after_standard().id_("flatten-forms-and-markup").tool("flatten", &crate::tools::FLATTEN).when(crate::edit::flatten::can_flatten).doc(),
+        plain("Edit", msg::CONVERT_TO_GREYSCALE, crate::edit::greyscale::open).after_standard().id_("convert-to-greyscale").keywords_(msg::KW_GREYSCALE).when(has_document).doc(),
         // Command palette only: properties, permissions and crop shortcuts.
         plain("", msg::REMOVE_METADATA_CMD, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Info, true, tx)).id_("remove-metadata").listed().when(has_document).doc(),
         plain("", msg::RESTRICT_PERMISSIONS_CMD, crate::edit::document::open_encrypt_restrict).id_("restrict-permissions").listed().when(has_document).doc(),
@@ -727,7 +742,13 @@ fn table() -> Vec<Command> {
         plain("", msg::SHOW_SECURITY, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Security, false, tx)).id_("show-security").listed().when(has_document).doc(),
         plain("", msg::SHOW_FONTS, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Fonts, false, tx)).id_("show-fonts").listed().when(has_document).doc(),
         plain("", msg::SHOW_ATTACHMENTS, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Attachments, false, tx)).id_("show-attachments").listed().when(has_document).doc(),
-        plain("", msg::SHOW_PAGE_BOXES, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::PageBoxes, false, tx)).id_("show-page-boxes").listed().when(has_document).doc(),
+        plain("", msg::SHOW_PAGE_BOXES, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Pages, false, tx)).id_("show-page-boxes").listed().when(has_document).doc(),
+        plain("", msg::MAKE_BOOKLET_CMD, |s, tx| crate::edit::impose::open(s, crate::edit::impose::Mode::Booklet, tx)).id_("make-booklet").keywords_(msg::KW_ARRANGE).listed().when(has_document).doc(),
+        plain("", msg::ADD_MARGINS_CMD, crate::edit::crop::open_margins).id_("add-margins").keywords_(msg::KW_MARGINS).listed().when(has_document).doc(),
+        plain("", msg::SHOW_SIZE_BREAKDOWN, |s, tx| crate::edit::document::open_reduce(s, 0, false, tx)).id_("show-size-breakdown").keywords_(msg::KW_SIZE).listed().when(has_document).doc(),
+        plain("", msg::SAVE_FAST_WEB_VIEW_COPY, |s, tx| crate::edit::document::open_reduce(s, 0, true, tx)).id_("save-fast-web-view-copy").keywords_(msg::KW_FAST_WEB).listed().when(has_document).doc(),
+        plain("", msg::SHOW_COLOUR_SPACES, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Colour, tx)).id_("show-colour-spaces").listed().when(has_document).doc(),
+        plain("", msg::SHOW_ANNOTATION_COUNTS, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Annotations, tx)).id_("show-annotation-counts").listed().when(has_document).doc(),
         separator("Edit").after_standard(),
         item("Edit", msg::FIND_MENU, same("mod+f"), open_search).after_standard().doc(),
         // Off macOS Ctrl+H is Reading mode's (below); Ctrl+Shift+F, free, instead.

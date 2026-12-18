@@ -110,6 +110,7 @@ impl Look {
             invisible: false,
             letter_spacing: 0.0,
             ocg: None,
+            artifact_subtype: None,
         })
     }
 }

@@ -23,7 +23,7 @@ fn checked(size: [f64; 2]) -> Result<[f64; 2]> {
 }
 
 /// A new page object (under `parent` when given), `size` points, with nothing on it.
-fn blank_page(d: &mut EditDoc, size: [f64; 2], parent: Option<Ref>) -> Ref {
+pub(crate) fn blank_page(d: &mut EditDoc, size: [f64; 2], parent: Option<Ref>) -> Ref {
     let mut page = Dict::new();
     page.set("Type", Obj::name(b"Page"));
     if let Some(parent) = parent {

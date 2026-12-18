@@ -81,6 +81,7 @@ pub static ALL: &[PageCommand] = &[
     PageCommand { id: "split", scope: Scope::Document, icon: &crate::tools::SPLIT_PAGES, title: |_| t::split_pdf().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(super::split_merge::open_split) },
     PageCommand { id: "crop", scope: Scope::Document, icon: &super::crop::ICON, title: |_| t::crop().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(super::crop::open) },
     PageCommand { id: "stamp", scope: Scope::Document, icon: &crate::tools::STAMP, title: |_| t::stamp().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(|s, tx| super::stamps::open(s, super::stamps::Kind::Stamp, tx)) },
+    PageCommand { id: "header-footer", scope: Scope::Document, icon: &crate::tools::HEADER_FOOTER, title: |_| t::header_footer().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(|s, tx| super::stamps::open(s, super::stamps::Kind::HeaderFooter, tx)) },
     PageCommand { id: "number", scope: Scope::Document, icon: &crate::tools::NUMBER, title: |_| t::number_pages().into(), bar: None, applies: always, group: 5, danger: false, run: Run::Now(|s, tx| super::stamps::open(s, super::stamps::Kind::Number, tx)) },
 ];
 

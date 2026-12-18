@@ -5,6 +5,7 @@
 //! pages' resource dictionaries, not their content.
 
 mod annots;
+mod color;
 mod files;
 mod forms;
 mod images;
@@ -12,6 +13,7 @@ mod labels;
 pub mod media;
 mod models;
 mod resources;
+mod sizes;
 
 pub use annots::{Action, Annotation, Dest, Link, OutlineEntry, ViewName};
 #[allow(unused_imports)]
@@ -21,7 +23,9 @@ pub use media::{MAX_MEDIA, MediaClip, MediaItem, MediaReport, MoviePlay, PlayPar
 pub use forms::{Field, Form, Widget};
 pub use images::{ExtractMode, ImageInfo, ImagePlacement, PageImageHit, PageImages, PixelData, hit_in};
 pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
+pub use color::{AnnotTypeCount, ColorInventory, ColorSpaceEntry};
 pub use resources::{FontInfo, Layer, LayerConfig, LayerOrderNode};
+pub use sizes::{SizeBreakdown, SizeCategory};
 
 use crate::util::{Bytes, bad_pdf, decode_text, pdf_date};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString};

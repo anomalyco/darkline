@@ -32,23 +32,46 @@ pub enum PropsTab {
     Security,
     Fonts,
     Attachments,
-    PageBoxes,
+    Pages,
 }
 
 impl PropsTab {
+    /// Old name of the Pages tab (page geometry, colour spaces and annotations), kept for callers
+    /// still asking for it by the boxes-only name.
+    #[allow(non_upper_case_globals)]
+    pub const PageBoxes: PropsTab = PropsTab::Pages;
+    pub const PAGE_BOXES: PropsTab = PropsTab::Pages;
+
     fn from_index(i: usize) -> PropsTab {
         match i {
             0 => PropsTab::Info,
             1 => PropsTab::Security,
             2 => PropsTab::Fonts,
             3 => PropsTab::Attachments,
-            _ => PropsTab::PageBoxes,
+            _ => PropsTab::Pages,
         }
     }
 
     fn index(self) -> usize {
         self as usize
     }
+}
+
+/// Where the Pages tab opens scrolled to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropsSection {
+    Top,
+    Colour,
+    Annotations,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Load {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed,
 }
 
 struct Hint {
@@ -75,6 +98,8 @@ impl Drop for Compressed {
 }
 
 type StatsRx = Option<Receiver<(u64, Option<(usize, usize)>)>>;
+type SizeRx = Option<Receiver<(u64, Result<Option<reader_ops::inspect::SizeBreakdown>, String>)>>;
+type PropsRx = Option<Receiver<(u64, Option<reader_ops::inspect::ColorInventory>, Vec<reader_ops::inspect::AnnotTypeCount>)>>;
 
 #[derive(Default)]
 pub struct State {
@@ -82,6 +107,8 @@ pub struct State {
     /// Reduce File Size: 0 lossless, 1 images to 150 dpi, 2 images to 72 dpi, 3 (`TARGET`) the
     /// finest copy under `target` bytes.
     pub level: usize,
+    /// Reduce File Size: save the copy with Fast web view (linearized).
+    pub linearize: bool,
     pub target: u64,
     /// Target size's field for a size other than the presets, and whether what's in it isn't one.
     pub other: TextEdit,
@@ -118,6 +145,24 @@ pub struct State {
     stats_cancel: Option<reader_core::CancelToken>,
     stats_rx: StatsRx,
     word_stats: Option<(usize, usize)>,
+    /// Reduce File Size: what the file holds now and what the reduced copy holds.
+    size_now: Option<reader_ops::inspect::SizeBreakdown>,
+    size_copy: Option<reader_ops::inspect::SizeBreakdown>,
+    size_state: Load,
+    size_copy_state: Load,
+    size_highlight: Option<usize>,
+    size_job: u64,
+    size_cancel: Option<reader_core::CancelToken>,
+    size_rx: SizeRx,
+    size_copy_job: u64,
+    size_copy_cancel: Option<reader_core::CancelToken>,
+    size_copy_rx: SizeRx,
+    /// Properties: colour spaces and annotation counts, read on a worker.
+    props_job: u64,
+    props_cancel: Option<reader_core::CancelToken>,
+    props_rx: PropsRx,
+    color_inventory: Option<reader_ops::inspect::ColorInventory>,
+    annotation_counts: Vec<reader_ops::inspect::AnnotTypeCount>,
     boxes_page: usize,
     boxes_edit: TextEdit,
     boxes_unit: usize,
@@ -221,6 +266,7 @@ pub fn pick(s: &mut App, id: &str, tx: &mut Tx) {
     match id {
         "stamp" => super::stamps::open(s, super::stamps::Kind::Stamp, tx),
         "number" => super::stamps::open(s, super::stamps::Kind::Number, tx),
+        "header-footer" => crate::edit::stamps::open(s, crate::edit::stamps::Kind::HeaderFooter, tx),
         "properties" => open(s, Which::Properties, tx),
         "reduce" => open(s, Which::Reduce, tx),
         "encrypt" => open(s, Which::Encrypt, tx),
@@ -241,25 +287,59 @@ fn begin(s: &mut App, which: Which) -> bool {
 }
 
 pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
+    if which == Which::Reduce {
+        let level = s.edit.dc.level;
+        let linearize = reduce_default_linearize(s);
+        open_reduce(s, level, linearize, tx);
+        return;
+    }
     if !begin(s, which) {
         return;
     }
     match which {
-        Which::Reduce => {
-            let st = &mut s.edit.dc;
-            if st.target == 0 {
-                st.target = PRESETS[1];
-            }
-            (st.other, st.other_bad) = (TextEdit::new(""), false);
-            s.edit.dc.signed = s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|e| e.doc.signatures() > 0);
-            start_compress(s);
-        }
+        Which::Reduce => {}
         Which::Encrypt => {
             reset_encrypt(s, false);
             tx.focus_when_shown("doc-pw", false);
         }
-        Which::Properties => setup_properties(s, PropsTab::Info, false, tx),
+        Which::Properties => setup_properties(s, PropsTab::Info, false, PropsSection::Top, tx),
     }
+}
+
+fn reduce_default_linearize(s: &App) -> bool {
+    if let Some(summary) = s.edit.dc.summary.as_ref() {
+        return summary.linearized;
+    }
+    load_inspector(s).map(|insp| insp.summary().linearized).unwrap_or(false)
+}
+
+/// Open Reduce File Size at `level`, with Fast web view from `linearize`.
+pub fn open_reduce(s: &mut App, level: usize, linearize: bool, tx: &mut Tx) {
+    let _ = tx;
+    if !begin(s, Which::Reduce) {
+        return;
+    }
+    open_reduce_ready(s, level, linearize);
+}
+
+fn open_reduce_ready(s: &mut App, level: usize, linearize: bool) {
+    let signed = s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|e| e.doc.signatures() > 0);
+    {
+        let st = &mut s.edit.dc;
+        st.level = level.min(TARGET);
+        st.linearize = linearize;
+        if st.target == 0 {
+            st.target = PRESETS[1];
+        }
+        (st.other, st.other_bad) = (TextEdit::new(""), false);
+        st.signed = signed;
+        st.size_now = None;
+        st.size_state = Load::Loading;
+        st.size_highlight = None;
+        clear_size_copy(st);
+    }
+    start_size_breakdown(s);
+    start_compress(s);
 }
 
 /// Open Properties on `tab`. With `strip_checked`, Remove all metadata starts checked and the
@@ -268,7 +348,15 @@ pub fn open_properties_tab(s: &mut App, tab: PropsTab, strip_checked: bool, tx: 
     if !begin(s, Which::Properties) {
         return;
     }
-    setup_properties(s, tab, strip_checked, tx);
+    setup_properties(s, tab, strip_checked, PropsSection::Top, tx);
+}
+
+/// Open Properties on `tab`, scrolled to the named section of the Pages tab.
+pub fn open_properties_section(s: &mut App, tab: PropsTab, section: PropsSection, tx: &mut Tx) {
+    if !begin(s, Which::Properties) {
+        return;
+    }
+    setup_properties(s, tab, false, section, tx);
 }
 
 /// Open Encrypt in Restrictions only mode: an owner password and granular permissions, with no
@@ -319,6 +407,22 @@ fn close(s: &mut App) {
     st.rx = None;
     st.stats_rx = None;
     st.result = None;
+    st.size_job += 1;
+    if let Some(c) = st.size_cancel.take() {
+        c.cancel();
+    }
+    st.size_rx = None;
+    st.size_now = None;
+    st.size_state = Load::Idle;
+    clear_size_copy(st);
+    st.props_job += 1;
+    if let Some(c) = st.props_cancel.take() {
+        c.cancel();
+    }
+    st.props_rx = None;
+    st.color_inventory = None;
+    st.annotation_counts.clear();
+    st.linearize = false;
     st.pw = TextEdit::new("");
     st.pw2 = TextEdit::new("");
     st.owner_pw = TextEdit::new("");
@@ -396,7 +500,7 @@ fn apply_other(s: &mut App) {
 }
 
 fn start_compress(s: &mut App) {
-    let (level, target) = (s.edit.dc.level, s.edit.dc.target);
+    let (level, target, linearize) = (s.edit.dc.level, s.edit.dc.target, s.edit.dc.linearize);
     let Some(tab) = s.tab() else { return };
     let path = tab.path.clone();
     let Some(ed) = super::editor(s) else { return };
@@ -404,6 +508,7 @@ fn start_compress(s: &mut App) {
     let st = &mut s.edit.dc;
     st.job += 1;
     st.result = None;
+    clear_size_copy(st);
     let job = st.job;
     let cancel = reader_core::CancelToken::new();
     if let Some(old) = st.cancel.replace(cancel.clone()) {
@@ -413,22 +518,98 @@ fn start_compress(s: &mut App) {
     st.rx = Some(rx);
     crate::background::spawn("compress", move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Edit);
-            let r = compress(doc, &path, level, target, job, &cancel);
+            let r = compress(doc, &path, level, target, linearize, job, &cancel);
             let _ = tx.send((job, r));
             crate::boot::wake();
         })
         .expect("spawn compress");
 }
 
+fn clear_size_copy(st: &mut State) {
+    st.size_copy = None;
+    st.size_copy_state = Load::Idle;
+    st.size_copy_job += 1;
+    if let Some(old) = st.size_copy_cancel.take() {
+        old.cancel();
+    }
+    st.size_copy_rx = None;
+}
+
+/// Open an inspector for reading one document's contents, shared with the preview's parsed PDF
+/// when it has one.
+fn inspector_from(doc: Option<&reader_core::Document>, path: &Path, pw: Option<&str>) -> Result<reader_ops::inspect::Inspector, String> {
+    if let Some(pdf) = doc.and_then(|d| d.engine_pdf()) {
+        return Ok(reader_ops::inspect::Inspector::from_engine(pdf));
+    }
+    let bytes = crate::files::bytes(path).map_err(|e| e.to_string())?;
+    reader_ops::inspect::Inspector::open(Arc::new(bytes), pw).map_err(|e| e.to_string())
+}
+
+fn start_size_breakdown(s: &mut App) {
+    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return };
+    let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
+    let pw = password(&path);
+    let st = &mut s.edit.dc;
+    st.size_now = None;
+    st.size_state = Load::Loading;
+    st.size_job += 1;
+    let job = st.size_job;
+    let cancel = reader_core::CancelToken::new();
+    if let Some(old) = st.size_cancel.replace(cancel.clone()) {
+        old.cancel();
+    }
+    let (tx, rx) = channel();
+    st.size_rx = Some(rx);
+    crate::background::spawn("size-breakdown", move || {
+            reader_core::memtag::set(reader_core::memtag::Tag::Text);
+            let r = match inspector_from(Some(&doc), &path, pw.as_deref()) {
+                Ok(insp) => insp.size_breakdown(&cancel).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send((job, r));
+            crate::boot::wake();
+        })
+        .expect("spawn size breakdown");
+}
+
+fn start_size_breakdown_copy(s: &mut App, temp: PathBuf) {
+    let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
+    let pw = password(&path);
+    let st = &mut s.edit.dc;
+    st.size_copy = None;
+    st.size_copy_state = Load::Loading;
+    st.size_copy_job += 1;
+    let job = st.size_copy_job;
+    let cancel = reader_core::CancelToken::new();
+    if let Some(old) = st.size_copy_cancel.replace(cancel.clone()) {
+        old.cancel();
+    }
+    let (tx, rx) = channel();
+    st.size_copy_rx = Some(rx);
+    crate::background::spawn("size-breakdown-copy", move || {
+            reader_core::memtag::set(reader_core::memtag::Tag::Text);
+            let r = match crate::files::bytes(&temp)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| reader_ops::inspect::Inspector::open(Arc::new(bytes), pw.as_deref()).map_err(|e| e.to_string()))
+            {
+                Ok(insp) => insp.size_breakdown(&cancel).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send((job, r));
+            crate::boot::wake();
+        })
+        .expect("spawn size breakdown copy");
+}
+
 /// Write `doc` reduced to a file beside `path`, checked to open with every page: at `level`, or
 /// for `TARGET` the finest copy under `target` bytes.
-fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, job: u64, cancel: &reader_core::CancelToken) -> Result<Compressed, String> {
+fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, linearize: bool, job: u64, cancel: &reader_core::CancelToken) -> Result<Compressed, String> {
     use edit::compress::Failed;
     // A random name beside the file (the save renames over it): nothing can be planted there ahead.
     let temp = crate::files::temp_beside(path, &format!("compress{job}"));
     let made = match level {
-        TARGET => crate::files::reduce_to_target(&doc, target, &temp, cancel).map(|t| (t.reduced, Some((t.target_bytes, t.met)))),
-        _ => crate::files::reduce(&doc, edit::compress::Level::ALL[level], &temp, cancel).map(|r| (r, None)),
+        TARGET => crate::files::reduce_to_target_with_options(&doc, target, linearize, &temp, cancel).map(|t| (t.reduced, Some((t.target_bytes, t.met)))),
+        _ => crate::files::reduce_with_options(&doc, edit::compress::Level::ALL[level], linearize, &temp, cancel).map(|r| (r, None)),
     };
     match made {
         Ok((reduced, fit)) => Ok(Compressed { temp, reduced, fit }),
@@ -440,38 +621,105 @@ fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, job: u64, canc
     }
 }
 
-/// Results from the compress and text-stats workers, and expired hints. True when the dialog
-/// changed.
+/// Results from the compress, breakdown, text-stats and properties workers, and expired hints.
+/// True when the dialog changed.
 pub fn poll(s: &mut App) -> bool {
-    let st = &mut s.edit.dc;
     let mut changed = false;
-    if let Some(rx) = &st.rx {
-        while let Ok((job, r)) = rx.try_recv() {
-            // A stale copy is dropped, and so removed, here.
-            if job == st.job && st.open == Some(Which::Reduce) {
-                st.result = Some(r);
-                changed = true;
-            }
-        }
-    }
-    let mut stats_done = false;
-    if let Some(rx) = &st.stats_rx {
-        while let Ok((job, r)) = rx.try_recv() {
-            if job == st.stats_job && st.open == Some(Which::Properties) {
-                st.word_stats = r;
-                stats_done = true;
-                changed = true;
-            }
-        }
-    }
-    if stats_done {
-        st.stats_rx = None;
-    }
-    if let Some(hint) = &st.hint
-        && Instant::now() >= hint.at + HINT_SHOWN
+    let mut copy_ready: Option<PathBuf> = None;
+    let mut copy_clear = false;
     {
-        st.hint = None;
-        changed = true;
+        let st = &mut s.edit.dc;
+        if let Some(rx) = &st.rx {
+            while let Ok((job, r)) = rx.try_recv() {
+                // A stale copy is dropped, and so removed, here.
+                if job == st.job && st.open == Some(Which::Reduce) {
+                    match &r {
+                        Ok(c) => copy_ready = Some(c.temp.clone()),
+                        Err(_) => copy_clear = true,
+                    }
+                    st.result = Some(r);
+                    changed = true;
+                }
+            }
+        }
+        let mut size_done = false;
+        if let Some(rx) = &st.size_rx {
+            while let Ok((job, r)) = rx.try_recv() {
+                if job == st.size_job && st.open == Some(Which::Reduce) {
+                    size_done = true;
+                    match r {
+                        Ok(Some(b)) => {
+                            st.size_now = Some(b);
+                            st.size_state = Load::Ready;
+                        }
+                        _ => st.size_state = Load::Failed,
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if size_done {
+            st.size_rx = None;
+        }
+        let mut copy_done = false;
+        if let Some(rx) = &st.size_copy_rx {
+            while let Ok((job, r)) = rx.try_recv() {
+                if job == st.size_copy_job && st.open == Some(Which::Reduce) {
+                    copy_done = true;
+                    match r {
+                        Ok(Some(b)) => {
+                            st.size_copy = Some(b);
+                            st.size_copy_state = Load::Ready;
+                        }
+                        _ => st.size_copy_state = Load::Failed,
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if copy_done {
+            st.size_copy_rx = None;
+        }
+        let mut stats_done = false;
+        if let Some(rx) = &st.stats_rx {
+            while let Ok((job, r)) = rx.try_recv() {
+                if job == st.stats_job && st.open == Some(Which::Properties) {
+                    st.word_stats = r;
+                    stats_done = true;
+                    changed = true;
+                }
+            }
+        }
+        if stats_done {
+            st.stats_rx = None;
+        }
+        let mut props_done = false;
+        if let Some(rx) = &st.props_rx {
+            while let Ok((job, color, annots)) = rx.try_recv() {
+                if job == st.props_job && st.open == Some(Which::Properties) {
+                    st.color_inventory = color;
+                    st.annotation_counts = annots;
+                    props_done = true;
+                    changed = true;
+                }
+            }
+        }
+        if props_done {
+            st.props_rx = None;
+        }
+        if let Some(hint) = &st.hint
+            && Instant::now() >= hint.at + HINT_SHOWN
+        {
+            st.hint = None;
+            changed = true;
+        }
+    }
+    if s.edit.dc.open == Some(Which::Reduce) {
+        if let Some(temp) = copy_ready {
+            start_size_breakdown_copy(s, temp);
+        } else if copy_clear {
+            clear_size_copy(&mut s.edit.dc);
+        }
     }
     changed
 }
@@ -521,10 +769,217 @@ pub fn size_text(n: u64) -> String {
     }
 }
 
+fn reduce_body_h(s: &App) -> f32 {
+    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
+    (win_h - 216.0).clamp(320.0, 436.0)
+}
+
+fn size_category_name(cat: usize) -> &'static str {
+    match cat {
+        0 => t::size_cat_images(),
+        1 => t::size_cat_fonts(),
+        2 => t::size_cat_content(),
+        3 => t::size_cat_metadata(),
+        4 => t::size_cat_attachments(),
+        5 => t::size_cat_annots(),
+        _ => t::size_cat_structure(),
+    }
+}
+
+fn size_neutral_color(k: &Kit) -> rune::Color {
+    k.metrics.checkbox.as_ref().and_then(|c| c.unchecked_border).unwrap_or(k.c.icon_base)
+}
+
+fn largest_size_category(b: &reader_ops::inspect::SizeBreakdown) -> Option<usize> {
+    let mut best = 0usize;
+    let mut best_val = 0u64;
+    let mut found = false;
+    for (i, &v) in b.by_category.iter().enumerate() {
+        if !found || v > best_val {
+            best = i;
+            best_val = v;
+            found = true;
+        }
+    }
+    found.then_some(best)
+}
+
+fn size_bar_row(prefix: &str, label: &str, data: Option<&reader_ops::inspect::SizeBreakdown>, highlight: usize, max_total: u64, neutral: rune::Color, k: &Kit) -> El {
+    let scale = max_total.max(1) as f64;
+    let bar_total = data.map_or(0u64, |b| b.by_category.iter().copied().fold(0u64, |a, v| a.saturating_add(v)));
+    let frac = (bar_total as f64 / scale).clamp(0.0, 1.0) as f32;
+    let mut inner = row().h(10.0).gap(2.0).w_frac(frac).clip_rounded(3.0);
+    if let Some(b) = data
+        && bar_total > 0
+    {
+        let mut segments: Vec<(usize, u64)> = b
+            .by_category
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, bytes)| bytes > 0)
+            .collect();
+        segments.sort_by(|&(a, ba), &(b, bb)| bb.cmp(&ba).then(a.cmp(&b)));
+        for (cat, bytes) in segments {
+            let weight = (bytes as f64 / bar_total as f64 * 100.0) as f32;
+            let fill = if cat == highlight { k.c.bg_accent } else { neutral };
+            let key = format!("{prefix}-seg-{cat}");
+            let tip = t::size_bytes_tip(bytes);
+            let cat_label = size_category_name(cat);
+            let seg = el()
+                .key(key)
+                .h(10.0)
+                .grow(weight.max(0.0001))
+                .min_w(0.0)
+                .fill(fill)
+                .help(tip)
+                .label(cat_label.to_string())
+                .on_hover_change(move |s: &mut App, over: bool, _tx: &mut Tx| {
+                    if over {
+                        s.edit.dc.size_highlight = Some(cat);
+                    }
+                })
+                .on_press(move |s: &mut App| s.edit.dc.size_highlight = Some(cat));
+            inner = inner.child(seg);
+        }
+    }
+    let track = row()
+        .h(10.0)
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .radius(3.0)
+        .clip_rounded(3.0)
+        .fill(k.c.layer_02)
+        .child(inner);
+    row()
+        .key(format!("{prefix}-row"))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text(label.to_string()).font(k.ty.small).color(k.c.text_muted).w(36.0))
+        .child(track)
+}
+
+fn size_breakdown_section(st: &State, k: &Kit) -> El {
+    let c = &k.c;
+    let mut section = col().w_full().gap(4.0).key("size-breakdown").pt(2.0);
+    let total_text = st.size_now.as_ref().map(|b| size_text(b.total_bytes)).unwrap_or_default();
+    section = section.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(text(t::size_heading()).font(k.ty.small_medium).color(c.text_base).grow(1.0))
+            .child(text(total_text).font(k.ty.small.features(crate::chrome::TNUM)).color(c.text_muted)),
+    );
+    let highlight = st.size_highlight.or_else(|| st.size_now.as_ref().and_then(largest_size_category)).unwrap_or(0);
+    let (readout, readout_color) = match st.size_state {
+        Load::Loading | Load::Idle => (t::size_reading().to_string(), c.text_muted),
+        Load::Failed => (t::size_failed().to_string(), c.danger.fg),
+        Load::Ready => match &st.size_now {
+            Some(b) => {
+                let bytes = b.by_category.get(highlight).copied().unwrap_or(0);
+                let share = b.shares_percent().get(highlight).copied().unwrap_or(0);
+                (t::size_readout(size_category_name(highlight), size_text(bytes), share), c.text_base)
+            }
+            None => (t::size_failed().to_string(), c.danger.fg),
+        },
+    };
+    section = section.child(
+        text(readout)
+            .font(k.ty.ui.features(crate::chrome::TNUM))
+            .color(readout_color)
+            .wrap()
+            .w_full()
+            .key("size-readout"),
+    );
+    let neutral = size_neutral_color(k);
+    let max_total = st
+        .size_now
+        .as_ref()
+        .map_or(0, |b| b.total_bytes)
+        .max(st.size_copy.as_ref().map_or(0, |b| b.total_bytes))
+        .max(1);
+    section = section.child(
+        col()
+            .w_full()
+            .gap(3.0)
+            .key("size-bars")
+            .child(size_bar_row("size-bar-now", t::size_bar_now(), st.size_now.as_ref(), highlight, max_total, neutral, k))
+            .child(size_bar_row("size-bar-copy", t::size_bar_copy(), st.size_copy.as_ref(), highlight, max_total, neutral, k)),
+    );
+    let now_bytes = st.size_now.as_ref().map_or([0u64; 7], |b| b.by_category);
+    let shares = st.size_now.as_ref().map_or([0u8; 7], |b| b.shares_percent());
+    let mut order: Vec<usize> = (0..7).collect();
+    order.sort_by(|&a, &b| now_bytes[b].cmp(&now_bytes[a]).then(a.cmp(&b)));
+    let num = k.ty.small.features(crate::chrome::TNUM);
+    let mut table = col().w_full().gap(2.0).key("size-table");
+    table = table.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(text(t::size_col_category()).font(k.ty.small).color(c.text_muted).grow(1.0))
+            .child(text(t::size_col_size()).font(k.ty.small).color(c.text_muted).w(70.0).align(rune::Align::End))
+            .child(text(t::size_col_share()).font(k.ty.small).color(c.text_muted).w(44.0).align(rune::Align::End))
+            .child(text(t::size_col_copy()).font(k.ty.small).color(c.text_muted).w(70.0).align(rune::Align::End)),
+    );
+    for cat in order {
+        let bytes = now_bytes[cat];
+        let share = shares[cat];
+        let copy_bytes = st.size_copy.as_ref().map(|b| b.by_category[cat]);
+        let size_txt = if bytes == 0 { t::size_none().to_string() } else { size_text(bytes) };
+        let copy_txt = match copy_bytes {
+            None => String::new(),
+            Some(0) => t::size_none().to_string(),
+            Some(n) => size_text(n),
+        };
+        let selected = highlight == cat;
+        let cat_name = size_category_name(cat);
+        let tip = t::size_bytes_tip(bytes);
+        let row_el = row()
+            .key(format!("size-row-{cat}"))
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .radius(4.0)
+            .px(4.0)
+            .py(2.0)
+            .fill(if selected { rune::Color { a: 0.08, ..c.bg_accent } } else { rune::Color::TRANSPARENT })
+            .help(tip)
+            .on_hover_change(move |s: &mut App, over: bool, _tx: &mut Tx| {
+                if over {
+                    s.edit.dc.size_highlight = Some(cat);
+                }
+            })
+            .on_press(move |s: &mut App| s.edit.dc.size_highlight = Some(cat))
+            .child(text(cat_name.to_string()).font(k.ty.small).color(if selected { c.text_base } else { c.text_muted }).grow(1.0).min_w(0.0))
+            .child(text(size_txt).font(num).color(if bytes == 0 { c.text_muted } else { c.text_base }).w(70.0).align(rune::Align::End))
+            .child(text(format!("{share}%")).font(num).color(c.text_muted).w(44.0).align(rune::Align::End))
+            .child(text(copy_txt).font(num).color(c.text_muted).w(70.0).align(rune::Align::End));
+        table = table.child(row_el);
+    }
+    section = section.child(table);
+    if let Some(b) = &st.size_now
+        && b.incremental_updates > 0
+        && b.superseded_bytes.saturating_mul(20) >= b.total_bytes
+    {
+        section = section.child(
+            text(t::size_superseded(size_text(b.superseded_bytes), b.incremental_updates as u64))
+                .font(k.ty.small)
+                .color(c.text_muted)
+                .wrap()
+                .w_full()
+                .key("size-superseded"),
+        );
+    }
+    section
+}
+
 fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let st = &s.edit.dc;
     let what = [t::reduce_lossless_about(), t::reduce_balanced_about(), t::reduce_smallest_about(), t::reduce_target_about()][st.level];
-    let pick = SegmentedControl::new(&levels(), Some(st.level)).width(Some(448.0)).label(t::reduce_compression()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
+    let pick = SegmentedControl::new(&levels(), Some(st.level)).width(None).label(t::reduce_compression()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
         if s.edit.dc.level != i {
             s.edit.dc.level = i;
             start_compress(s);
@@ -546,26 +1001,65 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
             (t::reduce_smaller(size_text(r.before), size_text(r.after), format_args!("{:.0}", r.percent_smaller())), true)
         }
     };
-    let mut body = col().w_full().px(16.0).gap(10.0).child(pick.build(k).key("compress-level")).child(text(what).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
+    let mut inner = col()
+        .w_full()
+        .gap(8.0)
+        .child(pick.build(k).key("compress-level"))
+        .child(text(what).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
+    // Fixed 50 pt slot: switching to and from Target size never moves the outcome or the bottom.
+    let mut slot = row().w_full().h(50.0).items_center();
     if st.level == TARGET {
-        body = body.child(target_row(st, k));
-        if st.other_bad {
-            body = body.child(crate::chrome::inline_error("reduce-other-error", t::reduce_target_invalid().into(), k).w_full());
-        }
+        slot = slot.child(target_row(st, k));
     }
-    body = body.child(text(outcome).font(k.ty.ui_medium.features(crate::chrome::TNUM)).color(if ready { k.c.text_base } else { k.c.text_muted }).wrap().w_full().key("compress-size"));
+    inner = inner.child(slot);
+    if st.level == TARGET && st.other_bad {
+        inner = inner.child(crate::chrome::inline_error("reduce-other-error", t::reduce_target_invalid().into(), k).w_full());
+    }
+    inner = inner.child(
+        text(outcome)
+            .font(k.ty.ui_medium.features(crate::chrome::TNUM))
+            .color(if ready { k.c.text_base } else { k.c.text_muted })
+            .wrap()
+            .w_full()
+            .key("compress-size"),
+    );
+    let linearize = Checkbox::new(st.linearize)
+        .label(t::reduce_linearize())
+        .on_toggle(|s: &mut App| {
+            s.edit.dc.linearize = !s.edit.dc.linearize;
+            start_compress(s);
+        })
+        .build(k)
+        .key("reduce-linearize");
+    inner = inner.child(
+        col()
+            .w_full()
+            .gap(2.0)
+            .child(linearize)
+            .child(text(t::reduce_linearize_help()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().pl(24.0)),
+    );
     // A signed file's copy keeps no signature (it's a rewrite): said where the outcome is, not as
     // another dialog, since Save copy leaves the signed file as it is.
     if st.signed {
-        body = body.child(text(t::reduce_signed()).font(k.ty.small).color(k.c.warning.fg).wrap().w_full().key("reduce-signed"));
+        inner = inner.child(text(t::reduce_signed()).font(k.ty.small).color(k.c.warning.fg).wrap().w_full().key("reduce-signed"));
     }
     if s.tab().is_some_and(|t| t.edit.dirty()) {
-        body = body.child(text(t::reduce_unsaved_kept()).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
+        inner = inner.child(text(t::reduce_unsaved_kept()).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
     }
+    inner = inner.child(size_breakdown_section(st, k));
+    let scroll = col()
+        .key("reduce-scroll")
+        .w_full()
+        .h(reduce_body_h(s))
+        .scroll(ScrollSpec::default())
+        .scroll_edge_fade(16.0)
+        .child(inner);
+    let body = col().w_full().px(16.0).gap(8.0).child(scroll);
     // Working out the size: busy. No smaller copy to save: no button.
     let working = st.result.is_none();
+    let cancel_label = if working || ready { t::cancel() } else { t::close() };
     let actions = actions(k)
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
+        .child(Button::new(cancel_label).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
         .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, ButtonVariant::Submit, k).on_press(save_copy).build(k).key("reduce-ok")));
     d.child(body).child(actions)
 }
@@ -947,7 +1441,7 @@ fn ellipsize_middle(text: &str, max_chars: usize) -> String {
     format!("{start}…{end}")
 }
 
-fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, tx: &mut Tx) {
+fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, section: PropsSection, tx: &mut Tx) {
     let Some(ed) = super::editor(s) else { return };
     let m = edit::get_metadata(&ed.doc, false);
     let v = [m.title.clone(), m.author.clone(), m.subject.clone(), m.keywords.clone()].map(Option::unwrap_or_default);
@@ -972,7 +1466,15 @@ fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, tx: &mut Tx
     }
     refresh_properties(s);
     start_text_stats(s);
+    start_props_analysis(s);
     tx.focus_when_shown(if tab == PropsTab::Info { "doc-title" } else { "props-tabs" }, false);
+    if tab == PropsTab::Pages {
+        match section {
+            PropsSection::Top => {}
+            PropsSection::Colour => tx.scroll_key_to("props-colour", 0.0),
+            PropsSection::Annotations => tx.scroll_key_to("props-annots", 0.0),
+        }
+    }
 }
 
 fn load_inspector(s: &App) -> Option<reader_ops::inspect::Inspector> {
@@ -1060,6 +1562,37 @@ fn start_text_stats(s: &mut App) {
         crate::boot::wake();
     })
     .expect("spawn document text stats");
+}
+
+fn start_props_analysis(s: &mut App) {
+    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return };
+    let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
+    let pw = password(&path);
+    let st = &mut s.edit.dc;
+    st.color_inventory = None;
+    st.annotation_counts.clear();
+    st.props_job += 1;
+    let job = st.props_job;
+    let cancel = reader_core::CancelToken::new();
+    if let Some(old) = st.props_cancel.replace(cancel.clone()) {
+        old.cancel();
+    }
+    let (tx, rx) = channel();
+    st.props_rx = Some(rx);
+    crate::background::spawn("properties-analysis", move || {
+        reader_core::memtag::set(reader_core::memtag::Tag::Text);
+        let (color, annots) = match inspector_from(Some(&doc), &path, pw.as_deref()) {
+            Ok(insp) => {
+                let color = insp.color_inventory(&cancel).ok().flatten();
+                let annots = if cancel.is_cancelled() { Vec::new() } else { insp.annotation_counts() };
+                (color, annots)
+            }
+            Err(_) => (None, Vec::new()),
+        };
+        let _ = tx.send((job, color, annots));
+        crate::boot::wake();
+    })
+    .expect("spawn properties analysis");
 }
 
 fn fields_dirty(st: &State) -> bool {
@@ -1156,7 +1689,7 @@ fn fact_row(k: &Kit, label: &str, value: &str, faint: bool) -> El {
         .child(
             text(value.to_string())
                 .font(k.ty.small.features(crate::chrome::TNUM))
-                .color(if faint { k.c.text_faint } else { k.c.text_base })
+                .color(if faint { k.c.text_muted } else { k.c.text_base })
                 .wrap()
                 .grow(1.0)
                 .min_w(0.0),
@@ -1265,7 +1798,7 @@ fn info_tab(s: &App, k: &Kit) -> El {
 
 fn props_body_h(s: &App) -> f32 {
     let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    (win_h - 300.0).clamp(240.0, 380.0)
+    (win_h - 240.0).clamp(240.0, 430.0)
 }
 
 fn security_tab(s: &App, k: &Kit) -> El {
@@ -1692,6 +2225,122 @@ fn size_groups(facts: &[(reader_core::Size, reader_ops::inspect::PageFacts)]) ->
     out
 }
 
+fn open_greyscale_from_props(s: &mut App, tx: &mut Tx) {
+    close(s);
+    crate::edit::greyscale::open(s, tx);
+}
+
+fn props_colour_section(st: &State, k: &Kit) -> El {
+    let c = &k.c;
+    let mut section = col().key("props-colour").w_full().gap(6.0).pt(8.0);
+    let mut heading = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text(t::props_colour_heading()).font(k.ty.small_medium).color(c.text_base).grow(1.0));
+    if st.color_inventory.as_ref().is_some_and(|i| i.has_non_gray) {
+        heading = heading.child(
+            Button::new(t::props_colour_convert())
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(open_greyscale_from_props)
+                .build(k)
+                .key("props-colour-convert"),
+        );
+    }
+    section = section.child(heading);
+    match &st.color_inventory {
+        None => {
+            section = section.child(text(t::props_colour_none()).font(k.ty.small).color(c.text_muted).key("props-colour-none"));
+        }
+        Some(inv) => {
+            let num = k.ty.small.features(crate::chrome::TNUM);
+            let mut table = col().w_full().gap(4.0).key("props-colour-table");
+            table = table.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(text(t::props_colour_col_space()).font(k.ty.small).color(c.text_muted).grow(1.0))
+                    .child(text(t::props_colour_col_pages()).font(k.ty.small).color(c.text_muted).w(64.0).align(rune::Align::End))
+                    .child(text(t::props_colour_col_used()).font(k.ty.small).color(c.text_muted).w(150.0).align(rune::Align::End)),
+            );
+            for (i, e) in inv.entries.iter().enumerate() {
+                let mut space = col()
+                    .gap(1.0)
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .child(text(e.family.clone()).font(k.ty.small).color(c.text_base));
+                if let Some(detail) = e.detail.as_deref().filter(|d| !d.is_empty()) {
+                    space = space.child(text(detail.to_string()).font(k.ty.small).color(c.text_muted));
+                }
+                let mut used: Vec<String> = Vec::new();
+                if e.image_count > 0 {
+                    used.push(t::props_colour_images(e.image_count as u64));
+                }
+                if e.used_for_text_or_vector {
+                    used.push(t::props_colour_text_drawings().to_string());
+                }
+                let used_text = if used.is_empty() { t::props_colour_none().to_string() } else { used.join(", ") };
+                table = table.child(
+                    row()
+                        .key(format!("props-colour-row-{i}"))
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(space)
+                        .child(text(page_ranges(&e.pages)).font(num).color(c.text_muted).w(64.0).align(rune::Align::End))
+                        .child(text(used_text).font(k.ty.small).color(c.text_muted).w(150.0).align(rune::Align::End)),
+                );
+            }
+            section = section.child(table);
+            let (intent, faint) = match inv.output_intent.as_deref().filter(|v| !v.trim().is_empty()) {
+                Some(v) => (v.to_string(), false),
+                None => (t::props_colour_none().to_string(), true),
+            };
+            section = section.child(fact_row(k, t::props_colour_output_intent(), &intent, faint));
+        }
+    }
+    section
+}
+
+fn props_annots_section(st: &State, k: &Kit) -> El {
+    let c = &k.c;
+    let mut section = col()
+        .key("props-annots")
+        .w_full()
+        .gap(6.0)
+        .pt(8.0)
+        .child(text(t::props_annots_heading()).font(k.ty.small_medium).color(c.text_base));
+    if st.annotation_counts.is_empty() {
+        section = section.child(text(t::props_annots_empty()).font(k.ty.small).color(c.text_muted).key("props-annots-empty"));
+    } else {
+        let num = k.ty.small.features(crate::chrome::TNUM);
+        let mut table = col().w_full().gap(4.0).key("props-annots-table");
+        table = table.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(text(t::props_annots_col_type()).font(k.ty.small).color(c.text_muted).grow(1.0))
+                .child(text(t::props_annots_col_count()).font(k.ty.small).color(c.text_muted).w(56.0).align(rune::Align::End))
+                .child(text(t::props_colour_col_pages()).font(k.ty.small).color(c.text_muted).w(120.0).align(rune::Align::End)),
+        );
+        for (i, a) in st.annotation_counts.iter().enumerate() {
+            table = table.child(
+                row()
+                    .key(format!("props-annots-row-{i}"))
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(a.subtype.clone()).font(k.ty.small).color(c.text_base).grow(1.0).min_w(0.0))
+                    .child(text(count_text(a.count as u64)).font(num).color(c.text_base).w(56.0).align(rune::Align::End))
+                    .child(text(page_ranges(&a.pages)).font(num).color(c.text_muted).w(120.0).align(rune::Align::End)),
+            );
+        }
+        section = section.child(table);
+    }
+    section
+}
+
 fn boxes_tab(s: &App, k: &Kit) -> El {
     let st = &s.edit.dc;
     let c = &k.c;
@@ -1749,7 +2398,7 @@ fn boxes_tab(s: &App, k: &Kit) -> El {
         .child(next)
         .child(el().grow(1.0))
         .child(units);
-    let mut body = col().w_full().gap(10.0).child(header);
+    let mut body = col().w_full().gap(6.0).child(header);
     if let Some((size, f)) = st.page_facts.get(page) {
         let unit = st.boxes_unit.min(2);
         let (w, h) = (size.w as f64, size.h as f64);
@@ -1758,11 +2407,23 @@ fn boxes_tab(s: &App, k: &Kit) -> El {
             Some(p) => format!("{} × {} {} ({p})", unit_value(w, unit), unit_value(h, unit), UNITS[unit]),
             None => format!("{} × {} {}", unit_value(w, unit), unit_value(h, unit), UNITS[unit]),
         };
+        let colour_summary = st
+            .color_inventory
+            .as_ref()
+            .and_then(|inv| inv.per_page_summary.get(page))
+            .filter(|v| !v.is_empty())
+            .map(|v| v.join(", "));
+        let has_colour = colour_summary.is_some();
+        let colour_text = colour_summary.unwrap_or_else(|| t::props_colour_none().to_string());
+        let page_annots = f.annotations;
+        let annot_text = if page_annots == 0 { t::props_colour_none().to_string() } else { count_text(page_annots as u64) };
         let mut facts = col().w_full().gap(4.0).key("boxes-facts");
         facts = facts
             .child(fact_row(k, t::boxes_size(), &size_line, false))
             .child(fact_row(k, t::boxes_orientation(), orient, false))
-            .child(fact_row(k, t::boxes_rotation(), &format!("{}°", f.rotation), false));
+            .child(fact_row(k, t::boxes_rotation(), &format!("{}°", f.rotation), false))
+            .child(fact_row(k, t::props_colour_label(), &colour_text, !has_colour))
+            .child(fact_row(k, t::props_annots_label(), &annot_text, page_annots == 0));
         body = body.child(facts);
         let mut table = col().w_full().gap(4.0).key("boxes-table");
         for (label, b) in [
@@ -1780,7 +2441,7 @@ fn boxes_tab(s: &App, k: &Kit) -> El {
         }
         body = body.child(table);
     }
-    body = body.child(text(t::boxes_sizes_heading()).font(k.ty.small_medium).color(c.text_base).pt(12.0));
+    body = body.child(text(t::boxes_sizes_heading()).font(k.ty.small_medium).color(c.text_base).pt(8.0));
     let mut sizes = col().w_full().gap(2.0).key("boxes-sizes");
     for (start, end, sz, orient) in size_groups(&st.page_facts) {
         let desc = match paper_name(sz.w as f64, sz.h as f64) {
@@ -1801,7 +2462,8 @@ fn boxes_tab(s: &App, k: &Kit) -> El {
                 .key(format!("boxes-size-{start}")),
         );
     }
-    body.child(sizes)
+    body = body.child(sizes);
+    body.child(props_colour_section(st, k)).child(props_annots_section(st, k))
 }
 
 fn properties_actions(s: &App, k: &Kit) -> El {
@@ -1852,7 +2514,7 @@ fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         t::props_tab_security(),
         t::props_tab_fonts(),
         t::props_tab_attachments(),
-        t::props_tab_boxes(),
+        t::props_tab_pages(),
     ];
     let tabs = SegmentedControl::new(&labels, Some(st.props_tab.index()))
         .width(None)
@@ -1869,7 +2531,7 @@ fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         PropsTab::Security => security_tab(s, k),
         PropsTab::Fonts => fonts_tab(s, k),
         PropsTab::Attachments => attachments_tab(s, k),
-        PropsTab::PageBoxes => boxes_tab(s, k),
+        PropsTab::Pages => boxes_tab(s, k),
     };
     let body = col()
         .w_full()
@@ -2086,7 +2748,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let d = |title: String, desc: &str| base(title).description(desc.to_string());
     let d = match which {
         // Wider for the four choices and Target size's sizes beside its field.
-        Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name)).width(480.0)),
+        Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name)).width(520.0)),
         Which::Encrypt => {
             let title = if encrypted(s) { t::password().to_string() } else { t::encrypt_title(&name) };
             encrypt_dialog(s, k, base(title).width(520.0))

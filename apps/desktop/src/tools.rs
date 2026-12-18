@@ -52,6 +52,8 @@ pub static SNAPSHOT: Icon = Icon { name: "snapshot", view: 16.0, body: r#"<path 
 pub static PAPERCLIP: Icon = Icon { name: "paperclip", view: 16.0, body: r#"<path d="M11.5 4V10.5A3.5 3.5 0 0 1 4.5 10.5V3.5A2.5 2.5 0 0 1 9.5 3.5V10A1.5 1.5 0 0 1 6.5 10V4.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"# };
 /// An open padlock, for "Not protected" on the Security tab (the theme has only the closed one).
 pub static LOCK_OPEN: Icon = Icon { name: "lock-open", view: 16.0, body: r#"<path d="M3.5 7.5H12.5V13.5H3.5V7.5ZM8 10V11M5.5 7.5V4.5C5.5 3.4 6.4 2.5 7.5 2.5C8.6 2.5 9.5 3.4 9.5 4.5V5.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+/// A page with rules at its head and foot, for Header and footer.
+pub static HEADER_FOOTER: Icon = Icon { name: "header-footer", view: 16.0, body: r#"<path d="M3.5 2.5H12.5V13.5H3.5V2.5ZM5.5 5H10.5M5.5 11H10.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
 
 /// The toolbar as the settings file has it (`[toolbar]`): its own tools, and their words.
 pub fn load(s: &mut App) {

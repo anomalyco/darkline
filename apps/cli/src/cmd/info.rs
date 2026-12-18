@@ -2,8 +2,8 @@ use crate::Global;
 use crate::input::{Common, Input};
 use crate::out::{Fail, line, par_map, print_json, r2, schema};
 use clap::Args;
-use reader_core::{OutlineItem, PageKind};
-use reader_ops::inspect::Summary;
+use reader_core::{CancelToken, OutlineItem, PageKind};
+use reader_ops::inspect::{AnnotTypeCount, ColorInventory, SizeBreakdown, Summary};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -17,6 +17,12 @@ pub struct InfoArgs {
     /// Skip the structure summary (fonts, images, annotations, fields, attachments, layers, security).
     #[arg(long)]
     pub no_structure: bool,
+    /// Include the size breakdown by category (images, fonts, content streams...).
+    #[arg(long)]
+    pub sizes: bool,
+    /// Include the colour space inventory and annotation type counts.
+    #[arg(long)]
+    pub colors: bool,
 }
 
 /// What a page is made of.
@@ -123,6 +129,15 @@ pub struct Info {
     /// Structure: counts of fonts, images, annotations, form fields, attachments and layers; security; linearization.
     #[serde(skip_serializing_if = "Option::is_none")]
     structure: Option<Summary>,
+    /// Bytes used by each kind of object (with --sizes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size_breakdown: Option<SizeBreakdown>,
+    /// Colour spaces, image colour and output intent (with --colors).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color_inventory: Option<ColorInventory>,
+    /// Annotation counts by subtype (with --colors).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    annotation_counts: Option<Vec<AnnotTypeCount>>,
     pages: Vec<Page>,
 }
 
@@ -133,7 +148,13 @@ pub fn run(a: &InfoArgs, g: &Global) -> Result<(), Fail> {
 fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     let doc = input.doc()?;
     let pages = a.common.pages(input)?;
-    let insp = if a.no_structure { None } else { input.inspector().ok() };
+    let insp = if a.sizes || a.colors {
+        Some(input.inspector()?)
+    } else if a.no_structure {
+        None
+    } else {
+        input.inspector().ok()
+    };
     let rows = par_map(&pages, g.threads, |&p| -> Result<Page, Fail> {
         let s = doc.page_size(p)?;
         let facts = insp.and_then(|i| i.page_facts(p).ok());
@@ -164,6 +185,19 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     })
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
+    let cancel = CancelToken::new();
+    let size_breakdown = if a.sizes {
+        insp.map(|i| i.size_breakdown(&cancel)).transpose().map_err(Fail::from)?.flatten()
+    } else {
+        None
+    };
+    let (color_inventory, annotation_counts) = if a.colors {
+        let cinv = insp.map(|i| i.color_inventory(&cancel)).transpose().map_err(Fail::from)?.flatten();
+        let counts = insp.map(|i| i.annotation_counts());
+        (cinv, counts)
+    } else {
+        (None, None)
+    };
     let m = doc.info();
     // After the pages were read: repairs found reading them count too.
     let repairs = doc.repairs();
@@ -188,6 +222,9 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
         repaired: !repairs.is_empty(),
         repairs: reader_ops::edit::repair::fixes(&repairs),
         structure: insp.map(|i| i.summary()),
+        size_breakdown,
+        color_inventory,
+        annotation_counts,
         pages: rows,
     };
     if g.json {
@@ -245,6 +282,32 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
             };
             line(format!("{:<10} {what}", "open:"))?;
         }
+    }
+    if let Some(s) = &info.size_breakdown {
+        let names = ["images", "fonts", "content streams", "metadata", "attachments", "annotations/forms", "structure"];
+        let shares = s.shares_percent();
+        line(format!("sizes:     {} bytes total", s.total_bytes))?;
+        for (i, name) in names.iter().enumerate() {
+            if s.by_category[i] > 0 {
+                line(format!("  {:<18} {:>10} bytes ({}%)", name, s.by_category[i], shares[i]))?;
+            }
+        }
+        if s.superseded_bytes > 0 || s.incremental_updates > 0 {
+            line(format!("  superseded: {} bytes in {} incremental update(s)", s.superseded_bytes, s.incremental_updates))?;
+        }
+    }
+    if let Some(c) = &info.color_inventory {
+        line(format!("colours:   {} image(s), {} non-grey{}", c.total_images, c.non_gray_images, c.output_intent.as_ref().map(|o| format!(", output intent {o}")).unwrap_or_default()))?;
+        for e in &c.entries {
+            let pages: Vec<String> = e.pages.iter().map(|p| p.to_string()).collect();
+            line(format!("  {}{} pages {} images {}", e.family, e.detail.as_ref().map(|d| format!(" ({d})")).unwrap_or_default(), pages.join(","), e.image_count))?;
+        }
+    }
+    if let Some(counts) = &info.annotation_counts
+        && !counts.is_empty()
+    {
+        let parts: Vec<String> = counts.iter().map(|c| format!("{} {}", c.count, c.subtype)).collect();
+        line(format!("markup:    {}", parts.join(", ")))?;
     }
     for p in &info.pages {
         let kind = p.kind.map(|k| format!("{k:?}")).unwrap_or_default();

@@ -2500,3 +2500,217 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = 要拼合“{ $name }”中的表单字段吗？
 flatten-title-markup = 要拼合“{ $name }”中的标记吗？
 embed-empty-all = 此 PDF 中没有嵌入的图像。
+
+## P1 矢量/对象级 PDF 工具：拼版、页边距、文件大小分析器、水印、页眉和页脚、色彩空间、灰度、PDF/A、线性化
+
+# 文件菜单：导出一份归档用的 PDF/A-2b 副本。
+save-as-pdfa = 另存为 PDF/A…
+# 编辑菜单：将多页排列到一张纸上，或制作骑马订小册子。
+arrange-on-sheets = 多页拼版…
+# 编辑菜单：检查并移除水印或图章。
+remove-watermarks = 移除水印…
+# 编辑菜单和页面菜单：添加 6 个位置的页眉和页脚。
+header-footer = 添加页眉和页脚…
+# 编辑菜单：将页面转换为真正的矢量图形，并将图像转换为灰度。
+convert-to-greyscale = 转换为灰度…
+# 命令面板：以“小册子”模式打开“多页拼版”。
+make-booklet-cmd = 制作小册子…
+# 命令面板：以“页边距”模式打开“页面大小”。
+add-margins-cmd = 添加页边距…
+# 命令面板：打开“减小文件大小”，显示大小明细。
+show-size-breakdown = 显示文件大小明细
+# 命令面板：打开“减小文件大小”，并勾选“快速 Web 视图”。
+save-fast-web-view-copy = 保存快速 Web 视图副本…
+# 命令面板：打开“属性”->“页面”，滚动到色彩空间。
+show-colour-spaces = 显示色彩空间
+# 命令面板：打开“属性”->“页面”，滚动到注释数量。
+show-annotation-counts = 显示注释数量
+
+# 命令面板搜索关键字（不显示为标题；逗号分隔的同义词）。
+kw-arrange = n-up, 2-up, 4-up, 每张页数, 拼版, 小册子, 骑马订
+kw-margins = 扩展页面, 出血, 页面框
+kw-greyscale = 灰阶, 黑白, 单色
+kw-fast-web = 线性化, 快速 Web, 针对 Web 优化
+kw-pdfa = 归档, 存档, PDF/A-2b, 长期保存
+kw-watermarks = 删除水印, 图章, 背景文字
+kw-header-footer = 页眉, 页脚, 日期, 页码
+kw-size = 分析, 为什么这么大, 占用空间
+
+# “多页拼版”（N-up 和小册子）对话框。
+impose-title = 多页拼版
+impose-mode = 布局
+impose-mode-nup = 每张页数
+impose-mode-booklet = 小册子
+impose-per-sheet = 每张页数
+impose-binding = 装订
+impose-binding-left = 左边缘
+impose-binding-right = 右边缘
+impose-sheet = 纸张
+impose-orientation = 方向
+impose-orient-portrait = 纵向
+impose-orient-landscape = 横向
+impose-booklet-orient-note = 横向纸张，两页并排。
+impose-order = 顺序
+impose-order-row-ltr = 先从左到右，再从上到下
+impose-order-col-ltr = 先从上到下，再从左到右
+impose-order-row-rtl = 先从右到左，再从上到下
+impose-booklet-padding = 共 { $pages } 页，需要 { $sheets } 张纸，末尾留 { $blanks } 个空白页。
+impose-gutter = 装订线
+impose-margin = 页边距
+impose-auto-rotate = 旋转页面以适合
+impose-pages = 页面
+impose-scope-all = 所有页面
+impose-scope-selected = 所选页面（{ $count }）
+impose-scope-range = 页面…
+impose-sheet-of = 第 { $current } 张，共 { $total } 张
+impose-prev-sheet = 上一张
+impose-next-sheet = 下一张
+impose-foot-nup = 将 { $pages } 页排到 { $sheets } 张纸（{ $paper }，{ $orient }）。撤销即可恢复原状。
+impose-foot-booklet = 将 { $pages } 页排到 { $sheets } 张纸上，双面打印。请沿短边翻转。
+impose-btn-nup = 排列页面
+impose-btn-booklet = 制作小册子
+impose-err-number = 请输入 0 或更大的数字。
+impose-err-tight = 页边距没有为页面留出空间。请调小页边距。
+impose-done-nup = 已将 { $pages } 页排列到 { $sheets } 张纸上
+impose-done-booklet = 已在 { $sheets } 张纸上制作小册子
+impose-failed = 无法排列页面
+
+# 页面大小对话框：添加页边距模式。
+size-mode-paper = 纸张大小
+size-mode-margins = 页边距
+margin-top = 上
+margin-bottom = 下
+margin-left = 左
+margin-right = 右
+margin-link = 四边相同
+margin-content = 内容
+margin-keep = 保持原位
+margin-centre = 在页面居中
+margin-foot-same = 共 { $count } 页，从 { $from } 到 { $to }。
+margin-foot-mixed = 为 { $count } 页添加页边距。
+margin-btn = 添加页边距
+margin-err-number = 请为每边输入 0 或更大的数字。
+margin-err-too-large = 页面不能大于 5,080 × 5,080 mm。
+margin-err-zero = 请至少为一边输入页边距。
+margin-done = 已为 { $count } 页添加页边距
+
+# 减小文件大小：大小明细和快速 Web 视图。
+size-heading = 此文件包含的内容
+size-readout = { $category }：{ $size }，占文件的 { $share }%
+size-bar-now = 当前
+size-bar-copy = 副本
+size-col-category = 类别
+size-col-size = 大小
+size-col-share = 占比
+size-col-copy = 副本
+size-cat-images = 图像
+size-cat-fonts = 字体
+size-cat-content = 内容流
+size-cat-metadata = 元数据与 XMP
+size-cat-attachments = 附件
+size-cat-annots = 注释与表单
+size-cat-structure = 结构
+size-none = 无
+size-bytes-tip = { $bytes } 字节
+size-superseded = 包含此前 { $updates } 次保存产生的 { $size }，所有压缩级别都会将其移除。
+size-reading = 正在读取文件…
+size-failed = 无法读取此文件的内容。
+reduce-linearize = 快速 Web 视图
+reduce-linearize-help = 首页会在文件其余部分到达前显示。
+
+# 移除水印对话框。
+wm-title = 移除水印
+wm-select-all = 全选
+wm-selected-count = 已选 { $selected } / { $total }
+wm-kind-annotation = 水印注释
+wm-kind-marked = 标记水印
+wm-kind-layer = 水印图层
+wm-kind-stamp = 图章注释
+wm-kind-artwork = 重复的图稿
+wm-places = { $count } 处
+wm-scanning = 正在查找水印 · 第 { $current } 页，共 { $total } 页
+wm-empty-title = 未找到水印
+wm-empty-about = 已检查全部 { $pages } 页，查找水印和图章注释、标记水印、水印图层及重复出现的浅淡图稿。
+wm-empty-add = 添加水印…
+wm-scan-failed = 无法查找水印
+wm-foot = 将从 { $pages } 页中移除 { $count } 个水印。撤销即可恢复。
+wm-foot-none = 请勾选要移除的水印。
+wm-btn = 移除 { $count } 个水印
+wm-done = 已移除 { $count } 个水印
+wm-failed = 无法移除水印
+
+# 添加页眉和页脚（“图章”对话框中的 6 个位置模式）。
+hf-title = 添加页眉和页脚
+hf-about = 每页顶部和底部的文字。
+hf-position = 位置
+hf-words-at = { $slot }处的文字
+hf-chip-date = 日期
+hf-chip-page = 页码
+hf-chip-pages = 总页数
+hf-chip-title = 标题
+hf-chip-filename = 文件名
+hf-chip-tip = 插入 { $token }：{ $example }
+hf-font = 字体
+hf-font-sans = 无衬线
+hf-font-serif = 衬线
+hf-font-mono = 等宽
+hf-font-other = 其他字体…
+hf-size = 大小
+hf-date-style = 日期样式
+hf-from-edge = 距边缘
+hf-skip-first = 跳过第一页
+hf-err-unknown-macro = 无法填充“{ $token }”。请使用下方按钮之一。
+hf-err-empty = 请至少在一处输入文字。
+hf-foot = 应用于 { $count } 页。
+hf-btn = 添加页眉和页脚
+hf-done = 已为 { $count } 页添加页眉和页脚
+
+# 属性 -> 页面标签页：色彩空间和注释数量。
+props-tab-pages = 页面
+props-colour-label = 色彩
+props-annots-label = 注释
+props-colour-heading = 此文稿中的色彩
+props-colour-convert = 转换为灰度…
+props-colour-col-space = 色彩空间
+props-colour-col-pages = 页面
+props-colour-col-used = 用途
+props-colour-output-intent = 输出意图
+props-colour-none = 无
+props-colour-images = 图像（{ $count }）
+props-colour-text-drawings = 文本、绘图
+props-annots-heading = 此文稿中的注释
+props-annots-col-type = 类型
+props-annots-col-count = 数量
+props-annots-empty = 没有注释
+
+# 另存为 PDF/A 对话框。
+pdfa-title = 另存为 PDF/A
+pdfa-about = “{ $name }”的归档副本。
+pdfa-standard = 标准
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = 全部 { $count } 种字体均已嵌入
+pdfa-fonts-none = 没有需要嵌入的字体
+pdfa-fonts-missing = 有 { $count } 种字体未嵌入或未安装在本机上，如“{ $font }”。请安装后重新检查。
+pdfa-check-again = 重新检查
+pdfa-colour = 添加 sRGB 输出意图
+pdfa-colour-kept = 保留现有的输出意图
+pdfa-transparency = 保留透明度（PDF/A-2 允许）
+pdfa-scripts-remove = 将移除 { $count } 个脚本
+pdfa-scripts-none = 没有脚本
+pdfa-attachments-remove = 将移除 { $count } 个非 PDF/A 附件
+pdfa-attachments-none = 没有需要移除的附件
+pdfa-password = 副本没有密码
+pdfa-metadata = 将写入 XMP
+pdfa-signed-warn = 数字签名在归档副本中将不再有效。
+pdfa-btn = 保存 PDF/A 副本…
+pdfa-saved = 已保存“{ $name }”
+pdfa-failed = 无法保存 PDF/A 副本
+
+# 转换为灰度对话框。
+grey-title = 转换为灰度
+grey-include-markup = 同时包括标记和表单字段
+grey-summary = 将更改 { $pages } 页中的 { $images } 张图像和 { $spaces } 个色彩空间。文本仍可选择。
+grey-btn = 转换为灰度
+grey-done = 已将 { $count } 页转换为灰度
+grey-failed = 无法转换为灰度
+grey-already = 这些页面已经是灰度了。

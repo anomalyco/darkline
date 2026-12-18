@@ -118,6 +118,10 @@ pub struct SaveOptions {
     /// earlier update, which the file's bytes after the document as opened are. `None`: the file
     /// must hold the document as opened, nothing more.
     pub saved_file: Option<(u64, i128)>,
+    /// Write a linearized file (Fast Web View, ISO 32000-2 Annex F).
+    pub linearize: bool,
+    /// Write PDF/A: header 1.7 or later, uncompressed document metadata, no encryption.
+    pub pdfa: bool,
 }
 
 /// How a save went.
@@ -800,6 +804,12 @@ impl EditDoc {
 
     /// Decide incremental or rewrite, and why.
     fn decide(&self, o: &SaveOptions) -> (bool, String) {
+        if o.linearize {
+            return (false, "linearized".into());
+        }
+        if o.pdfa {
+            return (false, "pdfa".into());
+        }
         let base = self.sources.first();
         if !self.st.removes_data.is_empty() {
             return (false, format!("{}: an incremental update would leave the removed data in the file", self.st.removes_data.join(", ")));
@@ -1195,6 +1205,12 @@ impl EditDoc {
     /// Every reachable object, renumbered from 1 and streamed in breadth-first order.
     fn write_full(&self, w: impl Write, o: &SaveOptions, report: &mut SaveReport) -> Result<u64> {
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, e.to_string());
+        if o.pdfa && o.encrypt.is_some() {
+            return Err(Error::new(ErrorKind::Unsupported, "PDF/A cannot be encrypted"));
+        }
+        if o.linearize {
+            return self.write_linearized(w, o, report);
+        }
         // The page list changed: a save-time overlay holds the new catalog and page tree.
         // A new page list, or a damaged page tree: a save-time overlay with a fresh catalog and tree.
         // A catalog the edits made (images to PDF, a print job) is written as it is: such an edit
@@ -1218,6 +1234,9 @@ impl EditDoc {
         };
         let crypt = o.encrypt.as_ref().map(Encryptor::new).transpose()?;
         let mut version = self.sources.iter().map(|s| s.version()).max().unwrap_or_else(|| "1.7".into());
+        if o.pdfa && version.as_str() < "1.7" {
+            version = "1.7".into();
+        }
         if let Some(c) = &crypt
             && version.as_str() < c.min_version()
         {
@@ -1237,7 +1256,7 @@ impl EditDoc {
         // it is, so a tool that reads a file's metadata without parsing the PDF still finds it, and
         // none is touched where a filter would break the file (metadata_must_stay_plain).
         let doc_xmp = fetch(root).as_ref().and_then(|o| o.as_dict()).and_then(|d| d.get(b"Metadata")).and_then(|m| m.as_ref());
-        let compress_metadata = !metadata_must_stay_plain(self, o, doc_xmp, &fetch);
+        let compress_metadata = !o.pdfa && !metadata_must_stay_plain(self, o, doc_xmp, &fetch);
         let mut wr = PdfWriter::new(w, 0);
         wr.object_streams = packing;
         wr.level = o.compress.as_ref().map_or(6, |c| c.level.clamp(1, 9));
@@ -1347,6 +1366,410 @@ impl EditDoc {
         Ok(end)
     }
 
+    /// Fast Web View linearization (ISO 32000-2 Annex F): a two-pass writer over one buffer.
+    /// Object 1 is the linearization dictionary, followed by the first-page xref and trailer,
+    /// the first-page objects (catalog, page 1 and what page 1 reaches), the primary hint stream,
+    /// the remaining objects, and the main xref and trailer. Ten-digit placeholders are patched in
+    /// place after everything is laid out, so no byte shifts can occur.
+    fn write_linearized(&self, mut w: impl Write, o: &SaveOptions, report: &mut SaveReport) -> Result<u64> {
+        let io = |e: std::io::Error| Error::new(ErrorKind::Io, e.to_string());
+        if o.pdfa && o.encrypt.is_some() {
+            return Err(Error::new(ErrorKind::Unsupported, "PDF/A cannot be encrypted"));
+        }
+        let plan = if self.st.root.is_none() && (self.st.pages.is_some() || self.sources.len() > 1 || !self.page_tree_sound()) { Some(crate::edit::assemble::plan(self)?) } else { None };
+        if let Some(p) = &plan {
+            report.warnings = p.warnings.clone();
+        }
+        let none_objs: HashMap<Ref, Obj> = HashMap::new();
+        let none_refs: HashSet<Ref> = HashSet::new();
+        let (extra, drop, pages, clamp, root, info) = match &plan {
+            Some(p) => (&p.objs, &p.drop, &p.pages, p.clamp, p.root, p.info),
+            None => (&none_objs, &none_refs, &none_refs, None, self.root().ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "no catalog"))?, self.info_ref()),
+        };
+        let fetch = |r: Ref| -> Option<Obj> { extra.get(&r).cloned().or_else(|| self.get(r)) };
+        let base = self.sources.first();
+        let id0: Vec<u8> = match base.and_then(|b| b.trailer.id.as_ref()).and_then(|i| i.first().cloned()) {
+            Some(id) => id,
+            None => random_id()?,
+        };
+        let id1 = random_id()?;
+        let crypt = o.encrypt.as_ref().map(Encryptor::new).transpose()?;
+        let mut version = self.sources.iter().map(|s| s.version()).max().unwrap_or_else(|| "1.7".into());
+        if o.pdfa && version.as_str() < "1.7" {
+            version = "1.7".into();
+        }
+        if let Some(c) = &crypt
+            && version.as_str() < c.min_version()
+        {
+            version = c.min_version().into();
+        }
+        let dupes = match &o.compress {
+            Some(c) if c.dedupe => self.find_duplicates(root, info, &fetch, drop),
+            _ => HashMap::new(),
+        };
+        report.duplicates_merged = o.compress.as_ref().map(|_| dupes.len());
+        let doc_xmp = fetch(root).as_ref().and_then(|o| o.as_dict()).and_then(|d| d.get(b"Metadata")).and_then(|m| m.as_ref());
+        let compress_metadata = !o.pdfa && !metadata_must_stay_plain(self, o, doc_xmp, &fetch);
+
+        // Canonical targets after dropped/clamped references and stream deduplication.
+        let canon = |r: Ref| -> Option<Ref> {
+            let r = if drop.contains(&r) {
+                if !pages.contains(&r) {
+                    return None;
+                }
+                clamp?
+            } else {
+                *dupes.get(&r).unwrap_or(&r)
+            };
+            Some(r)
+        };
+
+        let doc_pages = self.pages();
+        let page_count = doc_pages.len();
+        if page_count == 0 {
+            return Err(Error::new(ErrorKind::InvalidPdf, "cannot linearize a document with no pages"));
+        }
+        let page1_ref = doc_pages[0];
+        let page1 = canon(page1_ref).unwrap_or(page1_ref);
+        let root_c = canon(root).unwrap_or(root);
+        let doc_page_set: HashSet<Ref> = doc_pages.iter().filter_map(|&p| canon(p)).collect();
+
+        // First-page objects: catalog, page 1, and what page 1 reaches without the page tree or
+        // its sibling pages. Catalog is first so object numbers 2.. and page 1's group are
+        // contiguous.
+        let mut first_refs: Vec<Ref> = Vec::new();
+        let mut first_seen: HashSet<Ref> = HashSet::new();
+        if first_seen.insert(root_c) {
+            first_refs.push(root_c);
+        }
+        if first_seen.insert(page1) {
+            first_refs.push(page1);
+        }
+        let mut first_queue: VecDeque<Ref> = VecDeque::from([page1]);
+        while let Some(r) = first_queue.pop_front() {
+            let Some(obj) = fetch(r) else { continue };
+            let is_page = doc_page_set.contains(&r) || obj.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page"));
+            let mut refs = Vec::new();
+            lin_refs(&obj, is_page, &mut refs);
+            for raw in refs {
+                let Some(c) = canon(raw) else { continue };
+                if first_seen.contains(&c) {
+                    continue;
+                }
+                if c != page1 && doc_page_set.contains(&c) {
+                    continue;
+                }
+                if let Some(co) = fetch(c)
+                    && co.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Pages"))
+                {
+                    continue;
+                }
+                first_seen.insert(c);
+                first_refs.push(c);
+                first_queue.push_back(c);
+            }
+        }
+
+        let mut num_map: HashMap<Ref, u32> = HashMap::new();
+        let mut next = 2u32;
+        for &r in &first_refs {
+            num_map.insert(r, next);
+            next += 1;
+        }
+        let page1_num = *num_map.get(&page1).ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "page 1 is not in the first page section"))?;
+        let hint_num = next;
+        next += 1;
+
+        // Remaining reachable objects, numbered after the hint stream object.
+        let info_c = info.and_then(canon);
+        let mut queue: VecDeque<Ref> = VecDeque::new();
+        for &r in &first_refs {
+            queue.push_back(r);
+        }
+        let mut expanded: HashSet<Ref> = HashSet::new();
+        let mut main_refs: Vec<(u32, Ref)> = Vec::new();
+        let mut pending_info = info_c;
+        loop {
+            while let Some(r) = queue.pop_front() {
+                if !expanded.insert(r) {
+                    continue;
+                }
+                if let std::collections::hash_map::Entry::Vacant(e) = num_map.entry(r) {
+                    let n = next;
+                    next += 1;
+                    e.insert(n);
+                    main_refs.push((n, r));
+                }
+                let Some(obj) = fetch(r) else { continue };
+                let mut refs = Vec::new();
+                lin_refs(&obj, false, &mut refs);
+                for raw in refs {
+                    if let Some(c) = canon(raw)
+                        && !expanded.contains(&c)
+                    {
+                        queue.push_back(c);
+                    }
+                }
+            }
+            // Info goes after the document's other remaining objects, just before Encrypt.
+            match pending_info.take() {
+                Some(i) if !expanded.contains(&i) => queue.push_back(i),
+                _ => break,
+            }
+        }
+        let mut encrypt_num: Option<u32> = None;
+        if crypt.is_some() {
+            encrypt_num = Some(next);
+            next += 1;
+        }
+        let size = next;
+        let root_num = *num_map.get(&root_c).expect("root");
+        let info_num = info_c.and_then(|i| num_map.get(&i).copied());
+        let page_nums: Vec<u32> = doc_pages.iter().filter_map(|&p| canon(p).and_then(|c| num_map.get(&c).copied())).collect();
+        if page_nums.len() != page_count {
+            return Err(Error::new(ErrorKind::InvalidPdf, "a page is not in the linearized file"));
+        }
+
+        // Hint table sizes are fixed by the fixed-width fields below, independent of the offset
+        // values patched into the tables later.
+        let page1_objects = first_refs.len().saturating_sub(1);
+        let max_delta_objects = page1_objects.saturating_sub(1);
+        let bits_objects = if max_delta_objects == 0 {
+            1u32
+        } else {
+            let b = 64 - max_delta_objects.leading_zeros();
+            if b > 32 {
+                return Err(Error::new(ErrorKind::Unsupported, "too many first-page objects to linearize"));
+            }
+            b
+        };
+        let align_bytes = |bits: u64| bits.div_ceil(8);
+        let n = page_count as u64;
+        let item1_bytes = align_bytes(n * bits_objects as u64);
+        let item2_bytes = align_bytes(n * 32);
+        let item3_bytes = align_bytes(n);
+        let item6_bytes = align_bytes(n);
+        let item7_bytes = align_bytes(n);
+        let page_table_len = 36 + item1_bytes + item2_bytes + item3_bytes + item6_bytes + item7_bytes;
+        let shared_offset = page_table_len;
+        if shared_offset > u32::MAX as u64 {
+            return Err(Error::new(ErrorKind::Unsupported, "the hint table is too large to linearize"));
+        }
+        let shared_table_len = 24 + 4 * page1_objects as u64 + align_bytes(page1_objects as u64);
+        let hint_data_len = shared_offset + shared_table_len;
+        let hint_prefix = format!("{hint_num} 0 obj\n<< /Length {hint_data_len} /S {shared_offset} >>\nstream\n");
+        let hint_suffix = b"\nendstream\nendobj\n";
+        let hint_len = hint_prefix.len() as u64 + hint_data_len + hint_suffix.len() as u64;
+
+        let mut buf: Vec<u8> = Vec::with_capacity((hint_len + 1024) as usize);
+        buf.extend_from_slice(format!("%PDF-{version}\n%\u{e2}\u{e3}\u{cf}\u{d3}\n").as_bytes());
+        let mut offsets = vec![0u64; size as usize];
+        offsets[1] = buf.len() as u64;
+        buf.extend_from_slice(b"1 0 obj\n<< /Linearized 1 /L ");
+        let pos_len = push_dec10(&mut buf);
+        buf.extend_from_slice(b" /H [ ");
+        let pos_hint_off = push_dec10(&mut buf);
+        buf.push(b' ');
+        let pos_hint_len = push_dec10(&mut buf);
+        buf.extend_from_slice(format!(" ] /O {page1_num} /E ").as_bytes());
+        let pos_end = push_dec10(&mut buf);
+        buf.extend_from_slice(format!(" /N {page_count} /T ").as_bytes());
+        let pos_main = push_dec10(&mut buf);
+        buf.extend_from_slice(b" >>\nendobj\n");
+
+        let first_xref_off = buf.len() as u64;
+        buf.extend_from_slice(format!("xref\n0 {}\n", hint_num + 1).as_bytes());
+        buf.extend_from_slice(b"0000000000 65535 f\r\n");
+        let mut first_xref_pos = vec![0usize; (hint_num + 1) as usize];
+        for num in 1..=hint_num {
+            first_xref_pos[num as usize] = buf.len();
+            buf.extend_from_slice(b"0000000000 00000 n\r\n");
+        }
+        buf.extend_from_slice(format!("trailer\n<< /Size {size} /Root {root_num} 0 R").as_bytes());
+        if let Some(n) = info_num {
+            buf.extend_from_slice(format!(" /Info {n} 0 R").as_bytes());
+        }
+        if let Some(en) = encrypt_num {
+            buf.extend_from_slice(format!(" /Encrypt {en} 0 R").as_bytes());
+        }
+        buf.extend_from_slice(format!(" /ID [<{}><{}>] /Prev ", hex_id(&id0), hex_id(&id1)).as_bytes());
+        let pos_prev = push_dec10(&mut buf);
+        buf.extend_from_slice(b" >>\nstartxref\n0\n%%EOF\n");
+
+        let recompressed = std::sync::atomic::AtomicUsize::new(0);
+        let mut lmap = LinRefMap { nums: &num_map, drop, pages, clamp, dupes: &dupes };
+        for (i, &r) in first_refs.iter().enumerate() {
+            let num = 2 + i as u32;
+            offsets[num as usize] = buf.len() as u64;
+            emit_lin_object(self, &mut buf, num, r, &fetch, &mut lmap, crypt.as_ref(), o, compress_metadata, doc_xmp, &recompressed)?;
+        }
+        let end_page1 = buf.len() as u64;
+        let hint_off = buf.len() as u64;
+        offsets[hint_num as usize] = hint_off;
+        let hint_end = buf.len() + hint_len as usize;
+        buf.resize(hint_end, 0);
+
+        for &(num, r) in &main_refs {
+            offsets[num as usize] = buf.len() as u64;
+            emit_lin_object(self, &mut buf, num, r, &fetch, &mut lmap, crypt.as_ref(), o, compress_metadata, doc_xmp, &recompressed)?;
+        }
+        if let (Some(c), Some(en)) = (crypt.as_ref(), encrypt_num) {
+            offsets[en as usize] = buf.len() as u64;
+            let mut b = Vec::new();
+            write_obj(&mut b, &Obj::Dict(c.dict().clone()), &mut super::obj::Identity);
+            buf.extend_from_slice(format!("{en} 0 obj\n").as_bytes());
+            buf.extend_from_slice(&b);
+            buf.extend_from_slice(b"\nendobj\n");
+        }
+        let main_xref = buf.len() as u64;
+        let main_start = hint_num + 1;
+        let main_count = size.saturating_sub(main_start);
+        if main_count == 0 {
+            buf.extend_from_slice(b"xref\n0 1\n0000000000 65535 f\r\n");
+        } else {
+            buf.extend_from_slice(format!("xref\n{main_start} {main_count}\n").as_bytes());
+            for num in main_start..size {
+                let off = offsets[num as usize];
+                if off > 9_999_999_999 {
+                    return Err(Error::new(ErrorKind::Unsupported, "the file is too large for a classic cross-reference table"));
+                }
+                buf.extend_from_slice(format!("{off:010} 00000 n\r\n").as_bytes());
+            }
+        }
+        buf.extend_from_slice(format!("trailer\n<< /Size {size} /Root {root_num} 0 R").as_bytes());
+        if let Some(n) = info_num {
+            buf.extend_from_slice(format!(" /Info {n} 0 R").as_bytes());
+        }
+        if let Some(en) = encrypt_num {
+            buf.extend_from_slice(format!(" /Encrypt {en} 0 R").as_bytes());
+        }
+        buf.extend_from_slice(format!(" /ID [<{}><{}>] >>\nstartxref\n{first_xref_off}\n%%EOF\n", hex_id(&id0), hex_id(&id1)).as_bytes());
+
+        // Fill in the reserved hint stream now that every offset and length is known.
+        let page1_off = offsets[page1_num as usize];
+        let mut page_lengths: Vec<u64> = Vec::with_capacity(page_count);
+        page_lengths.push(end_page1.saturating_sub(page1_off).max(1));
+        for i in 1..page_count {
+            let start = offsets[page_nums[i] as usize];
+            let end = if i + 1 < page_count { offsets[page_nums[i + 1] as usize] } else { main_xref };
+            page_lengths.push(end.saturating_sub(start).max(1));
+        }
+        let min_page_length = page_lengths.iter().copied().min().unwrap_or(1).max(1);
+        let mut shared_lengths: Vec<u64> = Vec::with_capacity(page1_objects);
+        for j in 1..first_refs.len() {
+            let num = 2 + j as u32;
+            let start = offsets[num as usize];
+            let end = if j + 1 < first_refs.len() { offsets[(num + 1) as usize] } else { end_page1 };
+            shared_lengths.push(end.saturating_sub(start).max(1));
+        }
+        let min_shared_length = shared_lengths.iter().copied().min().unwrap_or(1).max(1);
+        let first_shared_obj = main_refs.first().map(|&(num, _)| num).unwrap_or(page1_num);
+        let first_main_off = main_refs.first().map(|&(num, _)| offsets[num as usize]).unwrap_or(page1_off);
+        let first_shared_offset = lin_virtual(first_main_off, hint_off, hint_len);
+        let first_page_offset = lin_virtual(page1_off, hint_off, hint_len);
+
+        // Page offset hint table (Annex F.4, Table F.3/F.4), bit-packed most significant bit
+        // first with byte alignment after each column.
+        let mut pb = BitWriter::new();
+        pb.push_bits(1, 32);
+        pb.push_bits(first_page_offset, 32);
+        pb.push_bits(bits_objects as u64, 16);
+        pb.push_bits(min_page_length, 32);
+        pb.push_bits(32, 16);
+        pb.push_bits(0, 32);
+        pb.push_bits(1, 16);
+        pb.push_bits(0, 32);
+        pb.push_bits(1, 16);
+        pb.push_bits(1, 16);
+        pb.push_bits(1, 16);
+        pb.push_bits(1, 16);
+        pb.push_bits(2, 16);
+        for i in 0..page_count {
+            let count = if i == 0 { page1_objects as u64 } else { 1 };
+            pb.push_bits(count - 1, bits_objects);
+        }
+        pb.align();
+        for &len in &page_lengths {
+            if len - min_page_length > u32::MAX as u64 {
+                return Err(Error::new(ErrorKind::Unsupported, "a page is too large to linearize"));
+            }
+            pb.push_bits(len - min_page_length, 32);
+        }
+        pb.align();
+        for _ in 0..page_count {
+            pb.push_bits(0, 1);
+        }
+        pb.align();
+        pb.align();
+        pb.align();
+        for _ in 0..page_count {
+            pb.push_bits(0, 1);
+        }
+        pb.align();
+        for _ in 0..page_count {
+            pb.push_bits(0, 1);
+        }
+        pb.align();
+        let page_bytes = pb.into_bytes();
+
+        // Shared object hint table (Table F.5/F.6): first-page objects, each its own group, no
+        // signatures and one object per group.
+        let mut sb = BitWriter::new();
+        sb.push_bits(first_shared_obj as u64, 32);
+        sb.push_bits(first_shared_offset, 32);
+        sb.push_bits(page1_objects as u64, 32);
+        sb.push_bits(page1_objects as u64, 32);
+        sb.push_bits(0, 16);
+        sb.push_bits(min_shared_length, 32);
+        sb.push_bits(32, 16);
+        for &len in &shared_lengths {
+            if len - min_shared_length > u32::MAX as u64 {
+                return Err(Error::new(ErrorKind::Unsupported, "a first-page object is too large to linearize"));
+            }
+            sb.push_bits(len - min_shared_length, 32);
+        }
+        sb.align();
+        for _ in 0..page1_objects {
+            sb.push_bits(0, 1);
+        }
+        sb.align();
+        sb.align();
+        let shared_bytes = sb.into_bytes();
+
+        if page_bytes.len() as u64 != shared_offset || shared_bytes.len() as u64 != shared_table_len || page_bytes.len() + shared_bytes.len() != hint_data_len as usize {
+            return Err(Error::new(ErrorKind::Io, "linearization hint table size mismatch"));
+        }
+        let mut hint_obj = Vec::with_capacity(hint_len as usize);
+        hint_obj.extend_from_slice(hint_prefix.as_bytes());
+        hint_obj.extend_from_slice(&page_bytes);
+        hint_obj.extend_from_slice(&shared_bytes);
+        hint_obj.extend_from_slice(hint_suffix);
+        if hint_obj.len() as u64 != hint_len {
+            return Err(Error::new(ErrorKind::Io, "linearization hint stream size mismatch"));
+        }
+        buf[hint_off as usize..hint_off as usize + hint_len as usize].copy_from_slice(&hint_obj);
+
+        let file_len = buf.len() as u64;
+        patch_dec10(&mut buf, pos_len, file_len)?;
+        patch_dec10(&mut buf, pos_hint_off, hint_off)?;
+        patch_dec10(&mut buf, pos_hint_len, hint_len)?;
+        patch_dec10(&mut buf, pos_end, end_page1)?;
+        patch_dec10(&mut buf, pos_main, main_xref)?;
+        patch_dec10(&mut buf, pos_prev, main_xref)?;
+        for num in 1..=hint_num {
+            patch_dec10(&mut buf, first_xref_pos[num as usize], offsets[num as usize])?;
+        }
+        if buf.len() as u64 != file_len {
+            return Err(Error::new(ErrorKind::Io, "linearization size changed while patching"));
+        }
+        report.objects = first_refs.len() + main_refs.len();
+        report.streams_recompressed = o.compress.as_ref().map(|_| recompressed.load(std::sync::atomic::Ordering::Relaxed));
+        report.ref_map = num_map.iter().map(|(&r, &n)| (r, (n, 0))).collect();
+        w.write_all(&buf).map_err(io)?;
+        w.flush().map_err(io)?;
+        Ok(file_len)
+    }
+
     /// Streams with the same dictionary and data, reachable from `root`: duplicate -> first.
     fn find_duplicates(&self, root: Ref, info: Option<Ref>, fetch: &(dyn Fn(Ref) -> Option<Obj> + Sync), drop: &HashSet<Ref>) -> HashMap<Ref, Ref> {
         let mut seen = HashSet::new();
@@ -1449,6 +1872,184 @@ impl EditDoc {
         let mut v = Vec::new();
         self.save_to(&mut v, o)?;
         Ok(v)
+    }
+}
+
+/// Reject an object when a dropped reference has no clamp target; otherwise resolve through the
+/// dropped set and stream deduplication to the object number assigned by the linearized writer.
+struct LinRefMap<'a> {
+    nums: &'a HashMap<Ref, u32>,
+    drop: &'a HashSet<Ref>,
+    pages: &'a HashSet<Ref>,
+    clamp: Option<Ref>,
+    dupes: &'a HashMap<Ref, Ref>,
+}
+
+impl RefMap for LinRefMap<'_> {
+    fn map(&mut self, r: Ref) -> Option<(u32, u16)> {
+        let r = if self.drop.contains(&r) {
+            if !self.pages.contains(&r) {
+                return None;
+            }
+            self.clamp?
+        } else {
+            *self.dupes.get(&r).unwrap_or(&r)
+        };
+        self.nums.get(&r).map(|&n| (n, 0))
+    }
+}
+
+fn lin_refs(o: &Obj, skip_parent: bool, out: &mut Vec<Ref>) {
+    match o {
+        Obj::Ref(r) => out.push(*r),
+        Obj::Array(a) => a.iter().for_each(|x| lin_refs(x, false, out)),
+        Obj::Dict(d) => lin_dict_refs(d, skip_parent, out),
+        Obj::Stream(s) => lin_dict_refs(&s.dict, skip_parent, out),
+        _ => {}
+    }
+}
+
+fn lin_dict_refs(d: &Dict, skip_parent: bool, out: &mut Vec<Ref>) {
+    for (k, v) in &d.0 {
+        if skip_parent && k.as_slice() == b"Parent" {
+            continue;
+        }
+        lin_refs(v, false, out);
+    }
+}
+
+/// Serialise one reachable object of a linearized file into the output buffer.
+#[allow(clippy::too_many_arguments)]
+fn emit_lin_object(
+    doc: &EditDoc,
+    buf: &mut Vec<u8>,
+    num: u32,
+    r: Ref,
+    fetch: &dyn Fn(Ref) -> Option<Obj>,
+    lmap: &mut LinRefMap,
+    crypt: Option<&Encryptor>,
+    o: &SaveOptions,
+    compress_metadata: bool,
+    doc_xmp: Option<Ref>,
+    recompressed: &std::sync::atomic::AtomicUsize,
+) -> Result<()> {
+    let Some(obj) = fetch(r) else {
+        buf.extend_from_slice(format!("{num} 0 obj\nnull\nendobj\n").as_bytes());
+        return Ok(());
+    };
+    match obj {
+        Obj::Stream(s) => {
+            let s = *s;
+            let mut d = s.dict;
+            strip_crypt_filter(&mut d);
+            let data = doc.stream_buf(s.data.clone()).unwrap_or(StreamBuf::Borrowed(&[]));
+            let prepared: Prepared = if let Some(c) = &o.compress
+                && c.recompress
+                && let Some(packed) = recompress(&mut d, data.as_slice(), c.level, compress_metadata && Some(r) != doc_xmp, fetch)
+            {
+                recompressed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if !d.has(b"Filter") {
+                    d.set("Filter", Obj::name(b"FlateDecode"));
+                }
+                encrypt_prepared(Prepared::Stream(d, StreamBuf::Owned(packed), None), crypt, o, doc)
+            } else {
+                let src = if let Data::Source { src, .. } = s.data { Some(src) } else { None };
+                encrypt_prepared(Prepared::Stream(d, data, src), crypt, o, doc)
+            };
+            let Prepared::Stream(d, data, src) = prepared else { unreachable!() };
+            let slice = data.as_slice();
+            let mut em = Enc { inner: &mut *lmap, crypt };
+            let dict = stream_dict_bytes(&d, &mut em, slice.len());
+            buf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+            buf.extend_from_slice(&dict);
+            buf.extend_from_slice(b"\nstream\n");
+            buf.extend_from_slice(slice);
+            buf.extend_from_slice(b"\nendstream\nendobj\n");
+            if let (Some(src), Some(b)) = (src, data.borrowed()) {
+                doc.sources[src as usize].release(b);
+            }
+            Ok(())
+        }
+        other => {
+            let mut b = Vec::with_capacity(64);
+            let mut em = Enc { inner: &mut *lmap, crypt };
+            write_obj(&mut b, &other, &mut em);
+            buf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+            buf.extend_from_slice(&b);
+            buf.extend_from_slice(b"\nendobj\n");
+            Ok(())
+        }
+    }
+}
+
+/// A most-significant-bit-first bit writer for the Annex F hint tables.
+struct BitWriter {
+    buf: Vec<u8>,
+    cur: u8,
+    used: u8,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        BitWriter { buf: Vec::new(), cur: 0, used: 0 }
+    }
+
+    fn push_bits(&mut self, value: u64, bits: u32) {
+        for i in (0..bits).rev() {
+            let bit = ((value >> i) & 1) as u8;
+            self.cur = (self.cur << 1) | bit;
+            self.used += 1;
+            if self.used == 8 {
+                self.buf.push(self.cur);
+                self.cur = 0;
+                self.used = 0;
+            }
+        }
+    }
+
+    fn align(&mut self) {
+        if self.used != 0 {
+            self.cur <<= 8 - self.used;
+            self.buf.push(self.cur);
+            self.cur = 0;
+            self.used = 0;
+        }
+    }
+
+    fn into_bytes(mut self) -> Vec<u8> {
+        self.align();
+        self.buf
+    }
+}
+
+fn push_dec10(buf: &mut Vec<u8>) -> usize {
+    let pos = buf.len();
+    buf.extend_from_slice(b"0000000000");
+    pos
+}
+
+fn patch_dec10(buf: &mut [u8], pos: usize, value: u64) -> Result<()> {
+    if value > 9_999_999_999 || pos + 10 > buf.len() {
+        return Err(Error::new(ErrorKind::Unsupported, "a linearized offset does not fit in ten digits"));
+    }
+    let s = format!("{value:010}");
+    buf[pos..pos + 10].copy_from_slice(s.as_bytes());
+    Ok(())
+}
+
+fn hex_id(id: &[u8]) -> String {
+    let mut s = String::with_capacity(id.len() * 2);
+    for b in id {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn lin_virtual(off: u64, hint_off: u64, hint_len: u64) -> u64 {
+    if off >= hint_off + hint_len {
+        off.saturating_sub(hint_len)
+    } else {
+        off
     }
 }
 

@@ -115,6 +115,82 @@ pub fn resize(d: &mut EditDoc, pages: &[usize], size: [f64; 2], fit: Fit) -> Res
     Ok(())
 }
 
+/// Expand page boxes by `add = [top, right, bottom, left]` in page points (0 or more).
+/// Preserves crisp vectors, selectable text, and annotations; never rasterizes.
+pub fn expand_pages(d: &mut EditDoc, pages: &[usize], add: [f64; 4], centre: bool) -> Result<()> {
+    if !add.iter().all(|v| v.is_finite() && *v >= 0.0) {
+        return Err(invalid("expanded margins must be finite and 0 or more"));
+    }
+    let [top, right, bottom, left] = add;
+    for (i, &p) in pages.iter().enumerate() {
+        d.relax(i);
+        let pr = d.page(p)?;
+        let g = PageGeom::of(d, pr);
+        let mut pd = d.get_dict(pr).ok_or_else(|| invalid("page object missing"))?;
+        let unit = d.dget(&pd, b"UserUnit").and_then(|u| u.as_f64()).filter(|u| *u > 0.0).unwrap_or(1.0);
+        let v = g.visible();
+        let (w0, h0) = (v[2] - v[0], v[3] - v[1]);
+        let (dw, dh) = g.size();
+        let new_dw = dw + (left + right) / unit;
+        let new_dh = dh + (top + bottom) / unit;
+        if !(new_dw * unit <= 14_400.0 && new_dh * unit <= 14_400.0) {
+            return Err(invalid("a page size must be at most 14,400 points (200 inches)"));
+        }
+        let (new_uw, new_uh) = if g.rotate % 180 == 90 { (new_dh, new_dw) } else { (new_dw, new_dh) };
+        // Where the old page sits in the expanded page, in displayed coordinates (origin
+        // bottom-left, y up), then mapped through the page's rotation back into user space.
+        let (dx_disp, dy_disp) = if centre {
+            ((new_dw - dw) / 2.0, (new_dh - dh) / 2.0)
+        } else {
+            (left / unit, bottom / unit)
+        };
+        let offset_down = (dx_disp, (new_dh - dh) - dy_disp);
+        let new_g = PageGeom { media: [0.0, 0.0, new_uw, new_uh], crop: [0.0, 0.0, new_uw, new_uh], rotate: g.rotate };
+        let m = new_g.to_page().inverse() * Affine::translate(offset_down) * g.to_page();
+        let c = m.as_coeffs();
+        let t = Affine::translate((c[4], c[5]));
+        let head = format!(
+            "q 1 0 0 1 {} {} cm {} {} {} {} re W n\n",
+            real_s(c[4]),
+            real_s(c[5]),
+            real_s(v[0]),
+            real_s(v[1]),
+            real_s(w0),
+            real_s(h0)
+        );
+        let mut contents = vec![Obj::Ref(new_stream(d, head.as_bytes()))];
+        match pd.get(b"Contents").cloned() {
+            Some(r @ Obj::Ref(_)) => match d.resolve(&r) {
+                Obj::Array(a) => contents.extend(a),
+                _ => contents.push(r),
+            },
+            Some(Obj::Array(a)) => contents.extend(a),
+            _ => {}
+        }
+        contents.push(Obj::Ref(new_stream(d, b"\nQ\n")));
+        pd.set("Contents", Obj::Array(contents));
+        pd.set("MediaBox", rect_obj([0.0, 0.0, new_uw, new_uh]));
+        for k in [b"CropBox".as_slice(), b"BleedBox", b"TrimBox", b"ArtBox", b"Thumb"] {
+            pd.remove(k);
+        }
+        // Inherited boxes would otherwise come back from the parent.
+        if d.key(pr, b"Parent").and_then(|par| par.as_ref()).and_then(|par| d.inherited(par, b"CropBox")).is_some() {
+            pd.set("CropBox", rect_obj([0.0, 0.0, new_uw, new_uh]));
+        }
+        if !pd.has(b"Resources")
+            && let Some(r) = d.inherited(pr, b"Resources")
+        {
+            pd.set("Resources", r);
+        }
+        let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        d.set(pr, Obj::Dict(pd));
+        for a in annots {
+            move_annot(d, &a, &t);
+        }
+    }
+    Ok(())
+}
+
 fn real_s(v: f64) -> String {
     let mut b = Vec::new();
     crate::pdf::obj::write_real(&mut b, v);

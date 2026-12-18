@@ -124,9 +124,23 @@ pub enum Command {
     Crop(cmd::edit::CropArgs),
     /// Put pages on other paper (a4, letter, WxH): content scaled to fit, or kept at its size and centred.
     Resize(cmd::edit::ResizeArgs),
+    /// Impose pages N-up on new sheets (2, 4, 6, 9 or 16 a side), keeping vectors and text.
+    Nup(cmd::p1::NupArgs),
+    /// Impose pages as a saddle-stitch booklet, two pages a side in booklet order.
+    Booklet(cmd::p1::BookletArgs),
+    /// Expand page boxes by margins, adding blank space around the content.
+    Margins(cmd::p1::MarginsArgs),
+    /// Find structured watermarks and stamps, or remove them by id or all at once.
+    Watermarks(cmd::p1::WatermarksArgs),
+    /// Write headers and footers on pages, with {page}, {pages}, {date} and {title} macros.
+    HeaderFooter(cmd::p1::HeaderFooterArgs),
+    /// Convert pages to greyscale, optionally keeping markup in colour.
+    Greyscale(cmd::p1::GreyscaleArgs),
+    /// Check PDF/A-2b preflight, or write a PDF/A-2b archival copy.
+    Pdfa(cmd::p1::PdfaArgs),
     /// Make the file smaller: recompress streams and images, drop duplicates and unused objects; reports savings.
     Compress(cmd::edit::CompressArgs),
-    /// Compress losslessly, as compress does without --images (fast web view, linearizing, isn't written yet).
+    /// Compress losslessly, as compress does without --images; --linearize writes a fast web view.
     Optimize(cmd::edit::OptimizeArgs),
     /// Remove encryption (needs the password).
     Decrypt(cmd::edit::DecryptArgs),
@@ -227,6 +241,13 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Rotate(a) => cmd::edit::rotate(a, g),
         Command::Crop(a) => cmd::edit::crop(a, g),
         Command::Resize(a) => cmd::edit::resize(a, g),
+        Command::Nup(a) => cmd::p1::nup(a, g),
+        Command::Booklet(a) => cmd::p1::booklet(a, g),
+        Command::Margins(a) => cmd::p1::margins(a, g),
+        Command::Watermarks(a) => cmd::p1::watermarks(a, g),
+        Command::HeaderFooter(a) => cmd::p1::header_footer(a, g),
+        Command::Greyscale(a) => cmd::p1::greyscale(a, g),
+        Command::Pdfa(a) => cmd::p1::pdfa(a, g),
         Command::Compress(a) => cmd::edit::compress(a, g),
         Command::Optimize(a) => cmd::edit::optimize(a, g),
         Command::Decrypt(a) => cmd::edit::decrypt(a, g),

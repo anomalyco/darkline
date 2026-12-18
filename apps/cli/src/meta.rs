@@ -60,6 +60,13 @@ pub const META: &[CmdMeta] = &[
     m("rotate", "transform", true, false, &["write"]),
     m("crop", "transform", true, false, &["write"]),
     m("resize", "transform", true, false, &["write"]),
+    m("nup", "transform", true, false, &["write"]),
+    m("booklet", "transform", true, false, &["write"]),
+    m("margins", "transform", true, false, &["write"]),
+    m("watermarks", "transform", true, false, &["watermarks", "write"]),
+    m("header-footer", "transform", true, false, &["write"]),
+    m("greyscale", "transform", true, false, &["write"]),
+    m("pdfa", "transform", true, false, &["pdfa", "write"]),
     m("compress", "transform", true, false, &["write"]),
     m("optimize", "transform", true, false, &["write"]),
     m("decrypt", "transform", true, false, &["write"]),
@@ -161,6 +168,8 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
         "diff" => schema_for!(cmd::diff::ChangesDoc),
         "textdiff" => schema_for!(cmd::diff::TextdiffDoc),
         "metadata" => schema_for!(cmd::edit::MetadataDoc),
+        "watermarks" => schema_for!(cmd::p1::WatermarkDoc),
+        "pdfa" => schema_for!(cmd::p1::PdfaDoc),
         "bookmarks" => schema_for!(cmd::outline::BookmarksDoc),
         "scan-event" => schema_for!(cmd::scan::ScanEvent),
         "scan-devices" => schema_for!(cmd::scan::DevicesDoc),
@@ -172,7 +181,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "repair", "metadata", "bookmarks", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
+    "textdiff", "write", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
 ];
 
 /// `reader.error/1`, on stderr.

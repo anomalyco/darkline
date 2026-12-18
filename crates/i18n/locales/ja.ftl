@@ -2500,3 +2500,216 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = 「{ $name }」のフォームフィールドをフラット化しますか？
 flatten-title-markup = 「{ $name }」のマークアップをフラット化しますか？
 embed-empty-all = このPDFには埋め込み画像がありません。
+## P1 vector/object-level PDF tools: impose, margins, size analyzer, watermarks, header/footer, colour spaces, greyscale, PDF/A, linearization
+
+# File menu: export an archival PDF/A-2b copy.
+save-as-pdfa = PDF/Aとして保存…
+# Edit menu: arrange multiple pages per sheet or make a saddle-stitch booklet.
+arrange-on-sheets = シートに配置…
+# Edit menu: inspect and remove watermarks or stamps.
+remove-watermarks = ウォーターマークを削除…
+# Edit menu and Pages menu: add 6-slot running headers and footers.
+header-footer = ヘッダーとフッターを追加…
+# Edit menu: convert pages to true vector and image greyscale.
+convert-to-greyscale = グレースケールに変換…
+# Command palette: open Arrange on sheets in Booklet mode.
+make-booklet-cmd = ブックレットを作成…
+# Command palette: open Page size in Margins mode.
+add-margins-cmd = 余白を追加…
+# Command palette: open Reduce file size showing the breakdown.
+show-size-breakdown = ファイルサイズの内訳を表示
+# Command palette: open Reduce file size with Fast web view checked.
+save-fast-web-view-copy = 高速 Web 表示のコピーを保存…
+# Command palette: open Properties -> Pages scrolled to colour spaces.
+show-colour-spaces = 色空間を表示
+# Command palette: open Properties -> Pages scrolled to annotation counts.
+show-annotation-counts = 注釈の件数を表示
+
+# Command palette search keywords (not shown as titles; comma-separated synonyms).
+kw-arrange = n-up、2-up、4-up、1枚あたりのページ数、面付け、ブックレット、中綴じ
+kw-margins = ページを広げる、塗り足し、ページボックス
+kw-greyscale = グレースケール、白黒、モノクロ
+kw-fast-web = リニアライズ、線形化、Web向けに最適化
+kw-pdfa = アーカイブ、長期保存、PDF/A-2b
+kw-watermarks = ウォーターマークを削除、スタンプ、背景の文字
+kw-header-footer = 柱、フッター、日付、ページ番号
+kw-size = 分析、大きい理由、使用容量
+
+# Arrange on sheets (N-up and booklet) dialog.
+impose-title = シートに配置
+impose-mode = レイアウト
+impose-mode-nup = 1枚あたりのページ数
+impose-mode-booklet = ブックレット
+impose-per-sheet = 1枚あたりのページ数
+impose-binding = とじ
+impose-binding-left = 左端
+impose-binding-right = 右端
+impose-sheet = シート
+impose-orientation = 向き
+impose-orient-portrait = 縦向き
+impose-orient-landscape = 横向き
+impose-booklet-orient-note = 横向きのシートに、2ページを左右に並べます。
+impose-order = 並べ方
+impose-order-row-ltr = 横に並べてから下へ
+impose-order-col-ltr = 下に並べてから横へ
+impose-order-row-rtl = 右から左へ、次に下へ
+impose-booklet-padding = { $pages }ページ、{ $sheets }枚のシート。{ $blanks }枚の白紙ページが末尾に入ります。
+impose-gutter = とじしろ
+impose-margin = 余白
+impose-auto-rotate = ページを回転して収める
+impose-pages = ページ
+impose-scope-all = すべてのページ
+impose-scope-selected = 選択したページ（{ $count }）
+impose-scope-range = ページ…
+impose-sheet-of = シート { $current }／{ $total }
+impose-prev-sheet = 前のシート
+impose-next-sheet = 次のシート
+impose-foot-nup = { $pages }ページを{ $sheets }枚のシートに配置します（{ $paper }、{ $orient }）。取り消すと元に戻ります。
+impose-foot-booklet = { $pages }ページを{ $sheets }枚のシートに両面で配置します。短辺を基準に裏返してください。
+impose-btn-nup = ページを配置
+impose-btn-booklet = ブックレットを作成
+impose-err-number = 0以上の数値を入力してください。
+impose-err-tight = 余白が狭すぎてページを収められません。余白を小さくしてください。
+impose-done-nup = { $pages }ページを{ $sheets }枚のシートに配置しました
+impose-done-booklet = { $sheets }枚のシートでブックレットを作成しました
+impose-failed = ページを配置できませんでした
+
+# Page size dialog: Add margins mode.
+size-mode-paper = 用紙サイズ
+size-mode-margins = 余白
+margin-top = 上
+margin-bottom = 下
+margin-left = 左
+margin-right = 右
+margin-link = 四辺を同じ値にする
+margin-content = 内容
+margin-keep = その場に保つ
+margin-centre = ページの中央に配置
+margin-foot-same = { $count }ページが{ $from }から{ $to }に移動します。
+margin-foot-mixed = { $count }ページに余白を追加します。
+margin-btn = 余白を追加
+margin-err-number = 各辺に0以上の数値を入力してください。
+margin-err-too-large = ページは5,080 × 5,080 mmより大きくできません。
+margin-err-zero = 少なくとも1つの辺に余白を入力してください。
+margin-done = { $count }ページに余白を追加しました
+
+# Reduce file size: Size breakdown & Fast web view.
+size-heading = このファイルに含まれるもの
+size-readout = { $category }：{ $size }、ファイル全体の{ $share }%
+size-bar-now = 現在
+size-bar-copy = コピー
+size-col-category = 項目
+size-col-size = サイズ
+size-col-share = 割合
+size-col-copy = コピー
+size-cat-images = 画像
+size-cat-fonts = フォント
+size-cat-content = コンテンツストリーム
+size-cat-metadata = メタデータとXMP
+size-cat-attachments = 添付ファイル
+size-cat-annots = 注釈とフォーム
+size-cat-structure = 構造
+size-none = なし
+size-bytes-tip = { $bytes }バイト
+size-superseded = { $updates }回分の以前の保存による{ $size }が含まれていますが、どのレベルでも削除されます。
+size-reading = ファイルを読み込んでいます…
+size-failed = このファイルの中身を読み取れませんでした。
+reduce-linearize = 高速 Web 表示
+reduce-linearize-help = ファイルの残りが届く前に最初のページが表示されます。
+
+# Remove watermarks dialog.
+wm-title = ウォーターマークを削除
+wm-select-all = すべて選択
+wm-selected-count = { $total }件中{ $selected }件
+wm-kind-annotation = ウォーターマーク注釈
+wm-kind-marked = マークされたウォーターマーク
+wm-kind-layer = ウォーターマークレイヤー
+wm-kind-stamp = スタンプ注釈
+wm-kind-artwork = 繰り返し現れる図柄
+wm-places = { $count }か所
+wm-scanning = ウォーターマークを検索中 · { $total }ページ中{ $current }ページ
+wm-empty-title = ウォーターマークは見つかりませんでした
+wm-empty-about = 全{ $pages }ページで、ウォーターマーク注釈とスタンプ注釈、マークされたウォーターマーク、ウォーターマークレイヤー、繰り返し現れる薄い図柄を探しました。
+wm-empty-add = ウォーターマークを追加…
+wm-scan-failed = ウォーターマークを検索できませんでした
+wm-foot = { $count }件のウォーターマークを{ $pages }ページから削除します。取り消すと元に戻ります。
+wm-foot-none = 削除するウォーターマークにチェックを入れてください。
+wm-btn = { $count }件のウォーターマークを削除
+wm-done = { $count }件のウォーターマークを削除しました
+wm-failed = ウォーターマークを削除できませんでした
+
+# Add header and footer (6-slot mode in Stamps dialog).
+hf-title = ヘッダーとフッターを追加
+hf-about = 各ページの上端と下端に文字を入れます。
+hf-position = 位置
+hf-words-at = { $slot }の文字
+hf-chip-date = 日付
+hf-chip-page = ページ
+hf-chip-pages = ページ数
+hf-chip-title = タイトル
+hf-chip-filename = ファイル名
+hf-chip-tip = { $token }を挿入します：{ $example }
+hf-font = フォント
+hf-font-sans = サンセリフ
+hf-font-serif = セリフ
+hf-font-mono = 等幅
+hf-font-other = その他のフォント…
+hf-size = サイズ
+hf-date-style = 日付の形式
+hf-from-edge = 端からの距離
+hf-skip-first = 1ページ目を除く
+hf-err-unknown-macro = 「{ $token }」は入力できません。下のボタンのいずれかを使用してください。
+hf-err-empty = 少なくとも1か所に文字を入力してください。
+hf-foot = { $count }ページに追加します。
+hf-btn = ヘッダーとフッターを追加
+hf-done = { $count }ページにヘッダーとフッターを追加しました
+
+# Properties -> Pages tab: Colour spaces & Annotation counts.
+props-tab-pages = ページ
+props-colour-label = 色
+props-annots-label = 注釈
+props-colour-heading = この書類の色
+props-colour-convert = グレースケールに変換…
+props-colour-col-space = 色空間
+props-colour-col-pages = ページ
+props-colour-col-used = 用途
+props-colour-output-intent = 出力インテント
+props-colour-none = なし
+props-colour-images = 画像（{ $count }）
+props-colour-text-drawings = テキスト、図形
+props-annots-heading = この書類の注釈
+props-annots-col-type = 種類
+props-annots-col-count = 件数
+props-annots-empty = 注釈はありません
+
+# Save as PDF/A dialog.
+pdfa-title = PDF/Aとして保存
+pdfa-about = 「{ $name }」のアーカイブ用コピーです。
+pdfa-standard = 規格
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = { $count }個のフォントがすべて埋め込まれています
+pdfa-fonts-none = 埋め込むフォントはありません
+pdfa-fonts-missing = { $count }個のフォントが埋め込まれていないか、このコンピュータにありません（{ $font }）。インストールしてから再度確認してください。
+pdfa-check-again = 再確認
+pdfa-colour = sRGBの出力インテントを追加します
+pdfa-colour-kept = 既存の出力インテントを維持します
+pdfa-transparency = 透明部分は維持されます（PDF/A-2で許可）
+pdfa-scripts-remove = { $count }件のスクリプトを削除します
+pdfa-scripts-none = スクリプトはありません
+pdfa-attachments-remove = PDF/A以外の添付ファイルを{ $count }件削除します
+pdfa-attachments-none = 削除する添付ファイルはありません
+pdfa-password = コピーにはパスワードが設定されません
+pdfa-metadata = XMPが書き込まれます
+pdfa-signed-warn = 電子署名はアーカイブ用コピーでは有効なまま残りません。
+pdfa-btn = PDF/Aコピーを保存…
+pdfa-saved = 「{ $name }」を保存しました
+pdfa-failed = PDF/Aコピーを保存できませんでした
+
+# Convert to greyscale dialog.
+grey-title = グレースケールに変換
+grey-include-markup = マークアップとフォームフィールドも含む
+grey-summary = { $pages }ページの{ $images }個の画像と{ $spaces }個の色空間を変更します。テキストは選択可能なテキストのままです。
+grey-btn = グレースケールに変換
+grey-done = { $count }ページをグレースケールに変換しました
+grey-failed = グレースケールに変換できませんでした
+grey-already = これらのページはすでにグレースケールです。

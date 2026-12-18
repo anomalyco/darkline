@@ -153,6 +153,9 @@ pub struct StampSpec {
     /// An optional content group (layer) the stamp belongs to.
     #[serde(default)]
     pub ocg: Option<Ref>,
+    /// Marked-content artifact subtype (`Watermark`, `Header`, `Footer`).
+    #[serde(default)]
+    pub artifact_subtype: Option<String>,
 }
 
 /// A character's code in WinAnsi (what the standard Type 1 fonts take), where it has one.
@@ -259,9 +262,109 @@ pub(crate) fn add_content(d: &mut EditDoc, pd: &mut Dict, content: &[u8], under:
 }
 
 /// A stamp's text on each of `pages` (0-based) of a `count`-page document: `{page}` (the page's
+/// number), `{pages}` (the count), `{file}`/`{filename}`, `{title}` and `{date}` filled in.
+pub fn stamp_labels_ex(text: &str, pages: &[usize], count: usize, file: &str, title: &str, date: &str) -> Vec<(usize, String)> {
+    let title = if title.is_empty() { file } else { title };
+    pages
+        .iter()
+        .map(|&p| {
+            (
+                p,
+                text.replace("{page}", &(p + 1).to_string())
+                    .replace("{pages}", &count.to_string())
+                    .replace("{file}", file)
+                    .replace("{filename}", file)
+                    .replace("{title}", title)
+                    .replace("{date}", date),
+            )
+        })
+        .collect()
+}
+
+/// A stamp's text on each of `pages` (0-based) of a `count`-page document: `{page}` (the page's
 /// number), `{pages}` (the count) and `{file}` filled in.
 pub fn stamp_labels(text: &str, pages: &[usize], count: usize, file: &str) -> Vec<(usize, String)> {
-    pages.iter().map(|&p| (p, text.replace("{page}", &(p + 1).to_string()).replace("{pages}", &count.to_string()).replace("{file}", file))).collect()
+    stamp_labels_ex(text, pages, count, file, "", "")
+}
+
+/// The first `{...}` token that no stamp macro expands, with its braces.
+pub fn unknown_macro(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let Some(rel) = bytes[i + 1..].iter().position(|&b| b == b'}') else { break };
+            let end = i + 1 + rel;
+            let name = &text[i + 1..end];
+            if !matches!(name, "date" | "page" | "pages" | "title" | "filename" | "file" | "n") {
+                return Some(text[i..=end].to_string());
+            }
+            i = end + 1;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HeaderFooterSlot {
+    pub anchor: Anchor,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HeaderFooterSpec {
+    pub slots: Vec<HeaderFooterSlot>,
+    pub spec: StampSpec,
+    pub date: String,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub skip_first: bool,
+    #[serde(default)]
+    pub pages: Option<Vec<usize>>,
+}
+
+/// Add each header/footer slot to its pages, marked as a pagination artifact. Returns the number
+/// of stamps placed.
+pub fn header_footer(d: &mut EditDoc, hf: &HeaderFooterSpec) -> Result<usize> {
+    let count = d.page_count();
+    let targets: Vec<usize> = match &hf.pages {
+        Some(pages) => pages.iter().copied().filter(|&p| !(hf.skip_first && p == 0)).collect(),
+        None => (0..count).filter(|&p| !(hf.skip_first && p == 0)).collect(),
+    };
+    let mut placed = 0;
+    for slot in &hf.slots {
+        if slot.text.is_empty() {
+            continue;
+        }
+        let items = stamp_labels_ex(&slot.text, &targets, count, &hf.file, &hf.title, &hf.date);
+        if items.is_empty() {
+            continue;
+        }
+        let mut spec = hf.spec.clone();
+        spec.anchor = slot.anchor;
+        spec.artifact_subtype = Some(
+            match slot.anchor {
+                Anchor::TopLeft | Anchor::Top | Anchor::TopRight => "Header",
+                _ => "Footer",
+            }
+            .to_string(),
+        );
+        spec.face = Some(hf.spec.face.clone().unwrap_or(
+            super::fonts::FontSpec::Standard(match hf.spec.font {
+                StampFont::Helvetica => super::fonts::StandardFont::Helvetica,
+                StampFont::HelveticaBold => super::fonts::StandardFont::HelveticaBold,
+                StampFont::Courier => super::fonts::StandardFont::Courier,
+                StampFont::CourierBold => super::fonts::StandardFont::CourierBold,
+            }),
+        ));
+        placed += stamp(d, &items, &spec)?.len();
+    }
+    Ok(placed)
 }
 
 /// Page numbers, or Bates numbers (a prefix and a zero-padded number).
@@ -290,6 +393,54 @@ pub fn number_labels(n: &Numbering, pages: &[usize], count: usize) -> Vec<(usize
         .collect()
 }
 
+/// The marked-content operators an artifact subtype wraps a stamp's content in.
+fn artifact_markers(sub: Option<&str>) -> Option<(String, &'static str)> {
+    let sub = sub?;
+    let open = if sub == "Watermark" {
+        "/Artifact << /Subtype /Watermark >> BDC\n".to_string()
+    } else {
+        format!("/Artifact << /Type /Pagination /Subtype /{sub} >> BDC\n")
+    };
+    Some((open, "EMC\n"))
+}
+
+/// Wrap the stream `super::fonts::draw_line` just appended (or prepended, `under`) in the page's
+/// marked-content artifact operators, keeping the closing `Q` of the page's own content outside
+/// the mark.
+fn wrap_artifact_stream(d: &mut EditDoc, id: Ref, under: bool, open: &str, close: &str) {
+    let Some(mut pd) = d.get_dict(id) else { return };
+    let Some(Obj::Array(mut list)) = pd.get(b"Contents").cloned() else { return };
+    let idx = if under { 0 } else { list.len().saturating_sub(1) };
+    let Some(Obj::Ref(r)) = list.get(idx).cloned() else { return };
+    let stored = match d.resolve(&Obj::Ref(r)) {
+        Obj::Stream(s) => match &s.data {
+            Data::Bytes(b) => b.to_vec(),
+            Data::Shared { bytes, off, len } => bytes.as_ref().as_ref().get(*off..off + len).unwrap_or_default().to_vec(),
+            Data::Source { .. } => return,
+        },
+        _ => return,
+    };
+    let mut decoded = Vec::new();
+    if std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&stored[..]), &mut decoded).is_err() {
+        return;
+    }
+    // `add_content` prefixes the closing `Q` of the original content to the appended stream.
+    let (lead, body): (&[u8], &[u8]) = if !under && decoded.starts_with(b"\nQ\n") {
+        (&decoded[..3], &decoded[3..])
+    } else {
+        (&[], &decoded[..])
+    };
+    let mut wrapped = Vec::with_capacity(lead.len() + open.len() + body.len() + close.len());
+    wrapped.extend_from_slice(lead);
+    wrapped.extend_from_slice(open.as_bytes());
+    wrapped.extend_from_slice(body);
+    wrapped.extend_from_slice(close.as_bytes());
+    let new = new_stream(d, &wrapped);
+    list[idx] = Obj::Ref(new);
+    pd.set("Contents", Obj::Array(list));
+    d.set(id, Obj::Dict(pd));
+}
+
 /// Stamp `items` (0-based page, text) with `spec`. Returns each stamp's page-space box.
 pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Result<Vec<[f64; 4]>> {
     if !(spec.size > 0.0 && spec.size < 2000.0) {
@@ -313,6 +464,7 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
         gs.set("CA", Obj::Real(spec.opacity.clamp(0.0, 1.0)));
         d.add(Obj::Dict(gs))
     });
+    let artifact = artifact_markers(spec.artifact_subtype.as_deref());
     let mut boxes = Vec::new();
     for (i, (p, text)) in items.iter().enumerate() {
         d.relax(i);
@@ -369,6 +521,9 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
                     ocg: spec.ocg,
                 };
                 super::fonts::draw_line(d, id, face, text, size, &place)?;
+                if let Some((open, close)) = &artifact {
+                    wrap_artifact_stream(d, id, spec.under, open, close);
+                }
             }
             (None, Some(bytes)) => {
                 let mut pd = d.get_dict(id).ok_or_else(|| invalid("page object missing"))?;
@@ -391,8 +546,12 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
                 let [r, gg, b] = spec.color;
                 let user = g.to_page().inverse() * local * Affine::new([size, 0.0, 0.0, -size, 0.0, 0.0]);
                 let c = user.as_coeffs();
+                let (a_open, a_close) = match &artifact {
+                    Some((open, close)) => (open.as_str(), *close),
+                    None => ("", ""),
+                };
                 let content = format!(
-                    "q {layer}{gs}{} {} {} rg BT /{fname} 1 Tf {tc}{tr}{} {} {} {} {} {} Tm {} Tj{tr_end} ET {layer_end}Q\n",
+                    "{a_open}q {layer}{gs}{} {} {} rg BT /{fname} 1 Tf {tc}{tr}{} {} {} {} {} {} Tm {} Tj{tr_end} ET {layer_end}Q\n{a_close}",
                     fmt(r), fmt(gg), fmt(b), fmt(c[0]), fmt(c[1]), fmt(c[2]), fmt(c[3]), fmt(c[4]), fmt(c[5]), pdf_string(bytes)
                 );
                 add_content(d, &mut pd, content.as_bytes(), spec.under);

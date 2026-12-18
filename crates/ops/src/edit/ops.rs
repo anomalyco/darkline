@@ -196,6 +196,16 @@ pub enum Op {
     FlattenForm { pages: Option<Vec<usize>> },
     /// Bake form widgets and/or non-link annotations into page content (all pages when `pages` is None).
     Flatten { forms: bool, annotations: bool, pages: Option<Vec<usize>> },
+    /// True vector Form XObject N-up or saddle-stitch booklet imposition.
+    Impose { spec: super::impose::ImposeSpec },
+    /// Expand page boxes by [top, right, bottom, left] points, keeping text/vectors intact.
+    ExpandPages { pages: Vec<usize>, add: [f64; 4], centre: bool },
+    /// Remove selected structured watermarks/stamps by deterministic id.
+    RemoveWatermarks { ids: Vec<String> },
+    /// Add 6-slot running headers and footers with Unicode fallback.
+    HeaderFooter { spec: super::stamp::HeaderFooterSpec },
+    /// Convert pages (vectors, text colors, images, optional markup) to true greyscale.
+    Greyscale { pages: Option<Vec<usize>>, include_markup: bool },
     /// Replace the outline (bookmarks) with this tree (see [`super::outline`]).
     SetOutline { items: Vec<super::outline::Entry> },
     /// Add a layer (an optional content group), shown or hidden, locked or not.
@@ -259,6 +269,9 @@ impl Op {
             Op::SetCalculationOrder { fields } if fields.is_empty() => Some("removing the calculation order"),
             Op::FlattenForm { .. } => Some("flattening form fields"),
             Op::Flatten { .. } => Some("flattening forms and annotations"),
+            Op::Impose { .. } => Some("imposing pages onto sheets"),
+            Op::RemoveWatermarks { .. } => Some("removing watermarks"),
+            Op::Greyscale { .. } => Some("converting pages to greyscale"),
             Op::DeleteLayer { .. } => Some("removing layers"),
             Op::RemoveAttachment { .. } => Some("removing attachments"),
             Op::DeleteDests { .. } => Some("removing destinations"),
@@ -341,6 +354,11 @@ impl Op {
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::Flatten { forms, annotations, pages } => super::form_author::flatten_doc(d, *forms, *annotations, pages.as_deref()).map(|(f, a)| OpResult::Count(f + a)),
+            Op::Impose { spec } => super::impose::impose(d, spec).map(OpResult::Count),
+            Op::ExpandPages { pages, add, centre } => super::crop::expand_pages(d, pages, *add, *centre).map(|_| OpResult::None),
+            Op::RemoveWatermarks { ids } => super::watermarks::remove_watermarks(d, ids).map(OpResult::Count),
+            Op::HeaderFooter { spec } => super::stamp::header_footer(d, spec).map(OpResult::Count),
+            Op::Greyscale { pages, include_markup } => super::greyscale::convert_to_greyscale(d, pages.as_deref(), *include_markup).map(|(_, p)| OpResult::Count(p)),
             Op::SetOutline { items } => super::outline::set(d, items).map(|_| OpResult::None),
             Op::AddLayer { spec } => super::layers::add_layer(d, spec).map(|_| OpResult::None),
             Op::EditLayer { layer, patch } => super::layers::edit_layer(d, layer, patch).map(|_| OpResult::None),

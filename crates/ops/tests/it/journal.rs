@@ -78,7 +78,7 @@ fn open(path: &Path) -> EditDoc {
 }
 
 fn spec() -> StampSpec {
-    StampSpec { font: StampFont::Helvetica, size: 12.0, color: [1.0, 0.0, 0.0], opacity: 1.0, rotate: 0.0, anchor: Anchor::Bottom, margin: 18.0, offset: (0.0, 0.0), under: false, face: None, origin: None, invisible: false, letter_spacing: 0.0, ocg: None }
+    StampSpec { font: StampFont::Helvetica, size: 12.0, color: [1.0, 0.0, 0.0], opacity: 1.0, rotate: 0.0, anchor: Anchor::Bottom, margin: 18.0, offset: (0.0, 0.0), under: false, face: None, origin: None, invisible: false, letter_spacing: 0.0, ocg: None, artifact_subtype: None }
 }
 
 /// A session with many kinds of edit, over `path` and `other` (pages inserted from it) and a

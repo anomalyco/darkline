@@ -65,7 +65,7 @@ pub fn natural_size(name: &str, bytes: &[u8], src_page: usize) -> Result<Option<
 }
 
 /// A Form XObject of `bbox` (its own space) around `content`, with `resources`.
-fn form(d: &mut EditDoc, bbox: [f64; 4], content: &[u8], resources: Dict) -> Ref {
+pub(crate) fn form(d: &mut EditDoc, bbox: [f64; 4], content: &[u8], resources: Dict) -> Ref {
     let mut dict = Dict::new();
     dict.set("Type", Obj::name(b"XObject"));
     dict.set("Subtype", Obj::name(b"Form"));
@@ -78,7 +78,7 @@ fn form(d: &mut EditDoc, bbox: [f64; 4], content: &[u8], resources: Dict) -> Ref
 
 /// Draw `form` (whose content fills `bbox` in its own space) into page-space `rect`, turned,
 /// faded, beneath or in a layer.
-fn draw_form(d: &mut EditDoc, page: usize, form: Ref, bbox: [f64; 4], rect: [f64; 4], opts: &PlaceOpts) -> Result<()> {
+pub(crate) fn draw_form(d: &mut EditDoc, page: usize, form: Ref, bbox: [f64; 4], rect: [f64; 4], opts: &PlaceOpts) -> Result<()> {
     if !(rect[2] > rect[0] && rect[3] > rect[1]) {
         return Err(invalid("artwork needs some size"));
     }

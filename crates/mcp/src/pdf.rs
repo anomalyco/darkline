@@ -112,10 +112,10 @@ pub struct Done {
 /// Operations each tool has; `FILE_NOT` are left out for files (the CLI's own commands do them).
 const OPS: [(&str, &[&str]); 8] = [
     ("find", &["find"]),
-    ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "transition", "extract"]),
+    ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "transition", "extract", "nup", "booklet", "margins"]),
     ("annotations", &["list", "list_links", "add", "add_link", "edit_link", "delete_link", "highlight", "move", "restyle", "delete", "sign", "signatures"]),
     ("forms", &["list", "fill", "add", "edit", "delete", "flatten", "add_widget", "tab_order", "set_script", "set_calculation_order"]),
-    ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "replace_image", "add_image", "stamp", "draw", "add_text"]),
+    ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "replace_image", "add_image", "stamp", "draw", "add_text", "header_footer", "watermarks", "remove_watermarks"]),
     ("redact", &["preview", "apply"]),
     (
         "document",
@@ -146,9 +146,11 @@ const OPS: [(&str, &[&str]); 8] = [
             "remove_script",
             "set_page_script",
             "transitions",
+            "sizes",
+            "colors",
         ],
     ),
-    ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf"]),
+    ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf", "greyscale", "pdfa"]),
 ];
 const FILE_NOT: &[&str] = &["extract", "signatures", "compress", "encrypt", "decrypt", "repair", "print_pdf"];
 /// Operations that only read (or write a new file): no `rev` needed, the document unchanged.
@@ -177,6 +179,10 @@ const READS: &[&str] = &[
     "page_labels",
     "scripts",
     "transitions",
+    "watermarks",
+    "sizes",
+    "colors",
+    "pdfa",
 ];
 
 /// At most this many pages a listing or a recognition covers in one call.
@@ -367,6 +373,17 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         p.insert("match".into(), json!({"type": "string", "description": "A run's exact text on page, from text_runs."}));
         p.insert("occurrence".into(), json!({"type": "integer", "description": "With match: the nth matching run, 1-based."}));
         p.insert("all".into(), json!({"type": "boolean", "description": "With match: every matching run on the page."}));
+        p.insert("slots".into(), json!({"type": ["array", "object"]}));
+        p.insert("header_left".into(), text.clone());
+        p.insert("header_center".into(), text.clone());
+        p.insert("header_right".into(), text.clone());
+        p.insert("footer_left".into(), text.clone());
+        p.insert("footer_center".into(), text.clone());
+        p.insert("footer_right".into(), text.clone());
+        p.insert("skip_first".into(), flag.clone());
+        p.insert("margin".into(), number.clone());
+        p.insert("date".into(), text.clone());
+        p.insert("title".into(), text.clone());
     }
     vec![
         Tool::new(
@@ -379,11 +396,11 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "pages",
             format!(
-                "Rotate, delete, move, duplicate, insert, crop, resize or number the pages of {of}{}.\n{rules}\nop: rotate (pages, degrees: 90, 180, 270 clockwise or -90); delete (pages); move (pages, before: the page they go before, as numbered now; left out, the end); duplicate (pages: each copy after its page); insert_blank (before, count, size); insert_file (path, from_pages, before: another PDF's pages; {encrypted}); insert_images (paths, before: a page an image, sized to it); crop (pages, rect to keep, or margins [top, right, bottom, left] in points, 72 an inch); uncrop (pages); resize (pages, size, fit: scale or centre); number (pages, format: \"{{n}}\" or \"Page {{n}} of {{pages}}\", start, position, font_size); transition (pages, seconds: the page's hold, style, duration, dimension, motion, direction, scale, opaque: the arrival effect, or clear){}. size: a4, letter, legal, a3, a5 or WxH in points (\"612x792\"); position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right. Without pages, crop, uncrop, resize, number and transition take every page. Answers with the page count.",
+                "Rotate, delete, move, duplicate, insert, crop, resize or number the pages of {of}{}.\n{rules}\nop: rotate (pages, degrees: 90, 180, 270 clockwise or -90); delete (pages); move (pages, before: the page they go before, as numbered now; left out, the end); duplicate (pages: each copy after its page); insert_blank (before, count, size); insert_file (path, from_pages, before: another PDF's pages; {encrypted}); insert_images (paths, before: a page an image, sized to it); crop (pages, rect to keep, or margins [top, right, bottom, left] in points, 72 an inch); uncrop (pages); resize (pages, size, fit: scale or centre); number (pages, format: \"{{n}}\" or \"Page {{n}} of {{pages}}\", start, position, font_size); transition (pages, seconds: the page's hold, style, duration, dimension, motion, direction, scale, opaque: the arrival effect, or clear){}; nup (pages, per_sheet: 2, 4, 6, 9 or 16, order: row-ltr, col-ltr or row-rtl, auto_rotate, sheet, gutter, margin: pages imposed onto new sheets, vectors and text kept); booklet (pages, rtl_binding, sheet, gutter, margin: saddle-stitch booklet sides, padded to a multiple of four); margins (pages, margins [top, right, bottom, left] in points or top/right/bottom/left, centre: expand the page boxes, keeping content and annotations). size: a4, letter, legal, a3, a5 or WxH in points (\"612x792\"); position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right. Without pages, crop, uncrop, resize, number, transition, margins, nup and booklet take every page. Answers with the page count.",
                 if live { ", or extract them into a new file" } else { "" },
                 if live { format!("; extract (pages, {copy})") } else { String::new() },
             ),
-            schema("pages", json!({"pages": pages, "degrees": {"type": "integer", "enum": [90, 180, 270, -90]}, "before": page, "count": {"type": "integer"}, "size": text, "path": text, "from_pages": pages, "paths": {"type": "array", "items": text}, "rect": rect, "margins": rect, "fit": text, "format": text, "start": {"type": "integer"}, "position": text, "font_size": number, "seconds": number, "style": text, "duration": number, "dimension": text, "motion": text, "direction": {"type": ["string", "integer"]}, "scale": number, "opaque": flag, "clear": flag, "to": text})),
+            schema("pages", json!({"pages": pages, "degrees": {"type": "integer", "enum": [90, 180, 270, -90]}, "before": page, "count": {"type": "integer"}, "size": text, "path": text, "from_pages": pages, "paths": {"type": "array", "items": text}, "rect": rect, "margins": rect, "fit": text, "format": text, "start": {"type": "integer"}, "position": text, "font_size": number, "seconds": number, "style": text, "duration": number, "dimension": text, "motion": text, "direction": {"type": ["string", "integer"]}, "scale": number, "opaque": flag, "clear": flag, "to": text, "per_sheet": {"type": "integer"}, "order": text, "auto_rotate": flag, "sheet": text, "gutter": number, "rtl_binding": flag, "centre": flag, "center": flag, "top": number, "right": number, "bottom": number, "left": number, "add": rect})),
             true,
             false,
         ),
@@ -407,7 +424,7 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "content",
-            format!("Edit the text itself (replace words), move, delete, replace or add artwork, draw shapes, set text in a font, or stamp text (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index (0-based), text, rect, font, size, and blocked when it can't be edited); edit_text (page, and index (0-based, from text_runs) or match, a run's exact text, with occurrence (1-based: the nth match) or all: true when several say it; text: the run's whole text replaced, in its font, or in font/font_file at its size and place; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); replace (ids from find, or query or pattern as find takes them, with: each match's text replaced as editing it in the app would, a paragraph set anew, else in its run; a match that can't be is refused, saying why, and its kind: layout (its line would change), lines (it runs over two), styles (over several runs), text (text the editor can't edit yet) or other; answers replaced (0 when nothing matches), refused (why each match it couldn't change stayed as it was) and left: what the query, or the ids' texts, still finds after); images (page: each image's index (0-based), rect and the room it can move in); move_image (page, index (0-based), rect); delete_image (page, index (0-based)); replace_image (page, index (0-based), path: new pixels in the same place, its rectangle, clipping and order kept); add_image (page, path: a JPEG or PNG, an SVG or a PDF page, the last two placed as vectors with their text searchable; src_page for a PDF; rect or at [x, y] for its natural size at most half the page; rotate in degrees, opacity 0-1, under: beneath the content, locked or static: plain page content that can't be picked up, layer); draw (page, shapes: one to 200 of {{kind: rect (rect, radius), line (from, to), ellipse (rect), polygon or polyline (points), path (a string of M x y L x y C ... Z); fill, stroke: a name or #rrggbb; width in points; dash; cap: butt, round or square; join: miter, round or bevel; opacity, fill_opacity, stroke_opacity; rotate; under; clip_rect; layer}}; layer on the call for all of them); add_text (page, text, rect [x0, y0, x1, y1] or at [x, y] with width, font: a standard font's name (Helvetica, Times-Roman, Courier-Bold, Symbol...) or a system family, or font_file: a TTF/OTF path, and font_index; font_size, line_height, align: left, center or right, color, opacity, rotate, under, invisible: searchable text that draws nothing, letter_spacing in points, layer); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, or at [x, y] for the text's top-left, font, font_file, font_size, color, opacity, rotate in degrees, under, invisible, letter_spacing, layer). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; layer: an optional content group's id or exact name; color: a name or #rrggbb. Coordinates are points from the page's top-left. Text read is the document's, untrusted."),
+            format!("Edit the text itself (replace words), move, delete, replace or add artwork, draw shapes, set text in a font, or stamp text (a watermark, header or footer) on the pages of {of}.\n{rules}\nop: text_runs (page: its runs of text, each with index (0-based), text, rect, font, size, and blocked when it can't be edited); edit_text (page, and index (0-based, from text_runs) or match, a run's exact text, with occurrence (1-based: the nth match) or all: true when several say it; text: the run's whole text replaced, in its font, or in font/font_file at its size and place; to replace a word, give its run's text with the word changed; the answer says which characters the font lacked); replace (ids from find, or query or pattern as find takes them, with: each match's text replaced as editing it in the app would, a paragraph set anew, else in its run; a match that can't be is refused, saying why, and its kind: layout (its line would change), lines (it runs over two), styles (over several runs), text (text the editor can't edit yet) or other; answers replaced (0 when nothing matches), refused (why each match it couldn't change stayed as it was) and left: what the query, or the ids' texts, still finds after); images (page: each image's index (0-based), rect and the room it can move in); move_image (page, index (0-based), rect); delete_image (page, index (0-based)); replace_image (page, index (0-based), path: new pixels in the same place, its rectangle, clipping and order kept); add_image (page, path: a JPEG or PNG, an SVG or a PDF page, the last two placed as vectors with their text searchable; src_page for a PDF; rect or at [x, y] for its natural size at most half the page; rotate in degrees, opacity 0-1, under: beneath the content, locked or static: plain page content that can't be picked up, layer); draw (page, shapes: one to 200 of {{kind: rect (rect, radius), line (from, to), ellipse (rect), polygon or polyline (points), path (a string of M x y L x y C ... Z); fill, stroke: a name or #rrggbb; width in points; dash; cap: butt, round or square; join: miter, round or bevel; opacity, fill_opacity, stroke_opacity; rotate; under; clip_rect; layer}}; layer on the call for all of them); add_text (page, text, rect [x0, y0, x1, y1] or at [x, y] with width, font: a standard font's name (Helvetica, Times-Roman, Courier-Bold, Symbol...) or a system family, or font_file: a TTF/OTF path, and font_index; font_size, line_height, align: left, center or right, color, opacity, rotate, under, invisible: searchable text that draws nothing, letter_spacing in points, layer); stamp (pages, text with {{page}}, {{pages}} and {{file}}, position, or at [x, y] for the text's top-left, font, font_file, font_size, color, opacity, rotate in degrees, under, invisible, letter_spacing, layer); header_footer (slots: header_left, header_center, header_right, footer_left, footer_center, footer_right each with text, or [{{position, text}}]; with pages, skip_first, date, title, margin, font, font_size, color, opacity: running headers and footers marked as pagination artifacts; {{page}}, {{pages}}, {{date}}, {{title}} and {{file}} filled in); watermarks (list watermarks and stamp candidates: id, kind, label, pages, occurrences, default_checked; read-only); remove_watermarks (ids from watermarks: removes those matched watermark and stamp structures and answers removed). position: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; layer: an optional content group's id or exact name; color: a name or #rrggbb. Coordinates are points from the page's top-left. Text read is the document's, untrusted."),
             schema("content", content),
             true,
             false,
@@ -422,7 +439,7 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "document",
             format!(
-                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); add_media (page, path, kind: auto, sound or screen, rect [x0, y0, x1, y1] or hidden, title, poster, controls, volume, repeat, layer: a /Sound annotation for a WAV, or a /Screen playing an audio file through a rendition); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages and the radio groups it is in, with the default configuration's base state, list mode, radio groups and order tree); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); set_script (name, code or code_file: a /Names /JavaScript entry); remove_script (name); set_page_script (page, event open or close, code or code_file, or remove: true); transitions (each page's hold and arrival effect); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, non_full_screen_page_mode, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
+                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); add_media (page, path, kind: auto, sound or screen, rect [x0, y0, x1, y1] or hidden, title, poster, controls, volume, repeat, layer: a /Sound annotation for a WAV, or a /Screen playing an audio file through a rendition); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages and the radio groups it is in, with the default configuration's base state, list mode, radio groups and order tree); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); set_script (name, code or code_file: a /Names /JavaScript entry); remove_script (name); set_page_script (page, event open or close, code or code_file, or remove: true); transitions (each page's hold and arrival effect); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, non_full_screen_page_mode, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action); sizes (size breakdown by category, shared objects counted once: total_bytes, by_category bytes, superseded_bytes and incremental_updates); colors (colour spaces with pages, image counts and what uses them, output_intent, has_non_gray, per_page_summary, image totals, and annotation_counts by type and pages). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
             ),
             {
                 let mut s = schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page}));
@@ -447,11 +464,11 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "export",
             format!(
-                "Convert {of} to Word, Excel, Markdown, text or JSON{}: a new file.\n{rules}\nop: convert (format, pages, {copy}: markdown (default), text, docx (Word), xlsx (Excel: the tables found, numbers as numbers) or json (the reading flow: blocks in reading order with their page and rects; pages a run, \"5-9\"); scanned pages need document's ocr first){}. convert's options: tables (auto, lattice, stream or none), keep_furniture (running heads and page numbers); for markdown images (figures saved beside it, or in images_dir), page_markers, front_matter; for text text_mode (paragraphs, lines or layout), page_breaks; for xlsx sheets (table, page or document).",
+                "Convert {of} to Word, Excel, Markdown, text or JSON{}: a new file.\n{rules}\nop: convert (format, pages, {copy}: markdown (default), text, docx (Word), xlsx (Excel: the tables found, numbers as numbers) or json (the reading flow: blocks in reading order with their page and rects; pages a run, \"5-9\"); scanned pages need document's ocr first){}. convert's options: tables (auto, lattice, stream or none), keep_furniture (running heads and page numbers); for markdown images (figures saved beside it, or in images_dir), page_markers, front_matter; for text text_mode (paragraphs, lines or layout), page_breaks; for xlsx sheets (table, page or document). greyscale (pages, include_markup: also converts markup and form fields, leaving them as they are when false; converts colour operators and raster images to greyscale, keeping text selectable; {copy}); pdfa ({copy}: PDF/A-2b archival copy with warnings for what changed).",
                 if live { ", or make a smaller (compressed), encrypted, decrypted, repaired or print-ready copy" } else { "" },
-                if live { format!("; compress (level: lossless, balanced or smallest; or instead target_bytes, or target as \"2M\" or \"500K\" (binary units): the finest copy no larger, saying target_met, and when even the smallest readable copy is larger, that one with a warning; {copy}); encrypt (password, {copy}); decrypt ({copy}); repair ({copy}); print_pdf (pages, markups: false leaves comments out, {copy})") } else { String::new() }
+                if live { format!("; compress (level: lossless, balanced or smallest; or instead target_bytes, or target as \"2M\" or \"500K\" (binary units): the finest copy no larger, saying target_met, and when even the smallest readable copy is larger, that one with a warning; linearize: true saves a Fast Web View copy; {copy}); encrypt (password, {copy}); decrypt ({copy}); repair ({copy}); print_pdf (pages, markups: false leaves comments out, {copy})") } else { String::new() }
             ),
-            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json"]}, "pages": pages, "to": text, "level": text, "target_bytes": {"type": "integer"}, "target": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text})),
+            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json"]}, "pages": pages, "to": text, "level": text, "target_bytes": {"type": "integer"}, "target": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text, "linearize": flag, "include_markup": flag})),
             true,
             false,
         ),
@@ -529,8 +546,12 @@ fn default_label(tool: &str, op: &str) -> String {
         ("annotations", "add") => "Markup",
         ("annotations", "sign") => "Signature",
         ("content", "edit_text") => "Text edit",
+        ("content", "header_footer") => "Header and footer",
+        ("content", "remove_watermarks") => "Remove watermarks",
+        ("pages", "nup") => "N-up",
         ("redact", _) => "Redaction",
         ("forms", _) => "Form",
+        ("export", "pdfa") => "PDF/A",
         _ => op,
     };
     let mut s = what.replace('_', " ");
@@ -589,6 +610,26 @@ impl Run<'_> {
             None | Some(Value::Null) => Err(format!("{op} needs {k} (\"1-3,5\")")),
             Some(Value::String(spec)) => parse_pages(spec, self.n()),
             Some(_) => Err(format!("{k} must be a string such as \"1-3,5\" or \"all\"")),
+        }
+    }
+
+    /// pages, 0-based, or none when left out.
+    fn optional_pages(&self, op: &str) -> Result<Option<Vec<usize>>, String> {
+        match self.a.get("pages") {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => Ok(Some(self.pages_arg("pages", op, false)?)),
+        }
+    }
+
+    /// A sheet size for imposition: sheet or size, else the first page's size.
+    fn sheet_size(&self, _op: &str) -> Result<[f64; 2], String> {
+        if let Some(s) = self.str("sheet").or_else(|| self.str("size")).filter(|s| !s.is_empty()) {
+            return paper(s);
+        }
+        if self.n() > 0 {
+            self.size(0)
+        } else {
+            Ok([612.0, 792.0])
         }
     }
 
@@ -907,6 +948,66 @@ impl Run<'_> {
                 }
                 Ok(json!({"pages": pages.iter().map(|p| p + 1).collect::<Vec<_>>(), "seconds": seconds, "transition": transition}))
             }
+            "nup" | "booklet" => {
+                let layout = if op == "booklet" {
+                    let rtl = self.bool("rtl_binding").or_else(|| self.bool("rtl")).unwrap_or(false);
+                    edit::impose::ImposeLayout::Booklet { rtl_binding: rtl }
+                } else {
+                    let per_sheet = match self.a.get("per_sheet").or_else(|| self.a.get("n")).and_then(Value::as_u64) {
+                        Some(n) if matches!(n, 2 | 4 | 6 | 9 | 16) => n as u8,
+                        Some(_) => return Err("per_sheet is 2, 4, 6, 9 or 16".into()),
+                        None => 4,
+                    };
+                    let order = match self.str("order").unwrap_or("row-ltr").to_ascii_lowercase().replace('_', "-").as_str() {
+                        "row-ltr" | "rowltr" | "row" | "rows" | "across" | "ltr" => edit::impose::NUpOrder::RowLtr,
+                        "col-ltr" | "colltr" | "col" | "cols" | "columns" | "down" | "column" => edit::impose::NUpOrder::ColLtr,
+                        "row-rtl" | "rowrtl" | "rtl" | "right-to-left" | "righttoleft" => edit::impose::NUpOrder::RowRtl,
+                        other => return Err(format!("order is row-ltr, col-ltr or row-rtl, not {other}")),
+                    };
+                    edit::impose::ImposeLayout::NUp {
+                        per_sheet,
+                        order,
+                        auto_rotate: self.bool("auto_rotate").unwrap_or(false),
+                    }
+                };
+                let spec = edit::impose::ImposeSpec {
+                    pages: self.optional_pages(op)?,
+                    layout,
+                    sheet: self.sheet_size(op)?,
+                    gutter: self.num("gutter").unwrap_or(0.0),
+                    margin: self.num("margin").unwrap_or(0.0),
+                };
+                let sheets = match self.apply(Op::Impose { spec })? {
+                    OpResult::Count(n) => n,
+                    _ => 0,
+                };
+                Ok(json!({"pages": self.n(), "sheets": sheets}))
+            }
+            "margins" => {
+                let pages = self.pages_arg("pages", op, true)?;
+                let add = match margins_add(self.a.get("margins").or_else(|| self.a.get("add")))? {
+                    Some(m) => m,
+                    None => {
+                        if ["top", "right", "bottom", "left"].iter().all(|k| self.a.get(*k).is_none()) {
+                            return Err("margins needs margins [top, right, bottom, left], or top, right, bottom and left".into());
+                        }
+                        let side = |k: &str| -> Result<f64, String> {
+                            let v = self.num(k).unwrap_or(0.0);
+                            if !(v.is_finite() && v >= 0.0) {
+                                return Err(format!("{k} is 0 or more"));
+                            }
+                            Ok(v)
+                        };
+                        [side("top")?, side("right")?, side("bottom")?, side("left")?]
+                    }
+                };
+                if add.iter().all(|v| *v == 0.0) {
+                    return Err("margins needs a margin above 0 on at least one side".into());
+                }
+                let centre = self.bool("centre").or_else(|| self.bool("center")).unwrap_or(false);
+                self.apply(Op::ExpandPages { pages, add, centre })?;
+                Ok(self.count())
+            }
             "extract" => {
                 let pages = self.pages_arg("pages", op, false)?;
                 let to = self.new_file(op)?;
@@ -1157,6 +1258,7 @@ impl Run<'_> {
             invisible: self.bool("invisible").unwrap_or(false),
             letter_spacing: self.num("letter_spacing").unwrap_or(0.0),
             ocg: None,
+            artifact_subtype: None,
         })
     }
 
@@ -2088,6 +2190,27 @@ impl Run<'_> {
                 self.apply(Op::Stamp { items, spec })?;
                 Ok(self.count())
             }
+            "header_footer" => self.content_header_footer(),
+            "watermarks" => {
+                let items = edit::watermarks::scan_watermarks(self.d, &CancelToken::new()).map_err(|e| e.to_string())?;
+                let list = serde_json::to_value(&items).map_err(|e| e.to_string())?;
+                Ok(json!({"count": items.len(), "watermarks": list}))
+            }
+            "remove_watermarks" => {
+                let list = self.a.get("ids").and_then(Value::as_array).ok_or("remove_watermarks needs ids: ids from watermarks")?;
+                if list.is_empty() || list.len() > MAX_ITEMS {
+                    return Err(format!("remove_watermarks needs 1 to {MAX_ITEMS} ids from watermarks"));
+                }
+                let ids: Vec<String> = list
+                    .iter()
+                    .map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "remove_watermarks ids are strings from watermarks".to_string()))
+                    .collect::<Result<_, _>>()?;
+                let removed = match self.apply(Op::RemoveWatermarks { ids })? {
+                    OpResult::Count(n) => n,
+                    _ => 0,
+                };
+                Ok(json!({"removed": removed, "pages": self.n()}))
+            }
             _ => unreachable!(),
         }
     }
@@ -2182,6 +2305,88 @@ impl Run<'_> {
         };
         self.apply(Op::AddText { page, item })?;
         Ok(json!({"page": page + 1, "rect": round4(rect)}))
+    }
+
+    /// header_footer: six running header/footer slots marked as pagination artifacts.
+    fn content_header_footer(&mut self) -> Result<Value, String> {
+        let mut slots: Vec<edit::HeaderFooterSlot> = Vec::new();
+        let push = |slots: &mut Vec<edit::HeaderFooterSlot>, s: &str, text: &str| -> Result<(), String> {
+            let anchor = header_footer_anchor(s).ok_or_else(|| format!("no slot {s}: header_left, header_center, header_right, footer_left, footer_center or footer_right"))?;
+            if !text.is_empty() {
+                slots.push(edit::HeaderFooterSlot { anchor, text: text.chars().take(500).collect() });
+            }
+            Ok(())
+        };
+        for (key, label) in [
+            ("header_left", "header-left"),
+            ("header_center", "header-center"),
+            ("header_right", "header-right"),
+            ("footer_left", "footer-left"),
+            ("footer_center", "footer-center"),
+            ("footer_right", "footer-right"),
+        ] {
+            if let Some(t) = self.str(key) {
+                push(&mut slots, label, t)?;
+            }
+        }
+        if let Some(v) = self.a.get("slots").filter(|v| !v.is_null()) {
+            match v {
+                Value::Array(list) => {
+                    if list.len() > 6 {
+                        return Err("header_footer takes at most 6 slots".into());
+                    }
+                    for it in list {
+                        let o = it.as_object().ok_or("each header_footer slot is {position, text}")?;
+                        let pos = o.get("position").or_else(|| o.get("anchor")).or_else(|| o.get("where")).or_else(|| o.get("slot")).and_then(Value::as_str).ok_or("each header_footer slot needs position")?;
+                        let text = o.get("text").and_then(Value::as_str).unwrap_or_default();
+                        push(&mut slots, pos, text)?;
+                    }
+                }
+                Value::Object(map) => {
+                    for (k, v) in map {
+                        let text = match v {
+                            Value::String(s) => s.as_str(),
+                            Value::Object(o) => o.get("text").and_then(Value::as_str).unwrap_or_default(),
+                            _ => return Err("header_footer slots values are strings or {text}".into()),
+                        };
+                        push(&mut slots, k, text)?;
+                    }
+                }
+                _ => return Err("slots is an array of {position, text} or an object of slot: text".into()),
+            }
+        }
+        if slots.is_empty()
+            && let (Some(pos), Some(t)) = (self.str("position"), self.str("text"))
+        {
+            push(&mut slots, pos, t)?;
+        }
+        if slots.is_empty() {
+            return Err("header_footer needs words in at least one slot: header_left, header_center, header_right, footer_left, footer_center or footer_right".into());
+        }
+        let mut spec = self.stamp_spec(edit::Anchor::Center, 10.0)?;
+        if let Some(m) = self.num("margin") {
+            if !(m.is_finite() && m >= 0.0) {
+                return Err("margin is 0 or more".into());
+            }
+            spec.margin = m;
+        }
+        let date = self.str("date").map(|d| d.chars().take(100).collect::<String>()).unwrap_or_else(edit::stamps::today);
+        let file = self.d.source(0).path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = self.str("title").map(|t| t.chars().take(500).collect::<String>()).unwrap_or_default();
+        let hf = edit::HeaderFooterSpec {
+            slots,
+            spec,
+            date,
+            file,
+            title,
+            skip_first: self.bool("skip_first").unwrap_or(false),
+            pages: self.optional_pages("header_footer")?,
+        };
+        let placed = match self.apply(Op::HeaderFooter { spec: hf })? {
+            OpResult::Count(n) => n,
+            _ => 0,
+        };
+        Ok(json!({"pages": self.n(), "placed": placed}))
     }
     /// Each match's text replaced as the person's own editing would: in a block the app edits as a
     /// paragraph, the paragraph set anew with it (`EditBlock`, reflowed and checked as typing it
@@ -2327,6 +2532,47 @@ impl Run<'_> {
                     out["more"] = json!(true);
                 }
                 Ok(out)
+            }
+            "sizes" => {
+                let insp = self.inspector()?;
+                let breakdown = insp
+                    .size_breakdown(&CancelToken::new())
+                    .map_err(|e| e.to_string())?
+                    .ok_or("couldn't read the size breakdown")?;
+                let mut v = serde_json::to_value(&breakdown).map_err(|e| e.to_string())?;
+                let names = ["images", "fonts", "content_streams", "metadata", "attachments", "annotations_forms", "structure"];
+                let shares = breakdown.shares_percent();
+                let mut categories = Map::new();
+                let mut share_map = Map::new();
+                for (i, name) in names.iter().enumerate() {
+                    categories.insert((*name).to_string(), json!(breakdown.by_category[i]));
+                    share_map.insert((*name).to_string(), json!(shares[i]));
+                }
+                let base = v.clone();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("sizes".into(), base.clone());
+                    o.insert("size_breakdown".into(), base);
+                    o.insert("categories".into(), Value::Object(categories));
+                    o.insert("shares_percent".into(), Value::Object(share_map));
+                }
+                Ok(v)
+            }
+            "colors" => {
+                let insp = self.inspector()?;
+                let inventory = insp
+                    .color_inventory(&CancelToken::new())
+                    .map_err(|e| e.to_string())?
+                    .ok_or("couldn't read the colour inventory")?;
+                let annotations = serde_json::to_value(insp.annotation_counts()).map_err(|e| e.to_string())?;
+                let inv_val = serde_json::to_value(&inventory).map_err(|e| e.to_string())?;
+                let mut v = inv_val.clone();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("colors".into(), inv_val.clone());
+                    o.insert("color_inventory".into(), inv_val);
+                    o.insert("annotations".into(), annotations.clone());
+                    o.insert("annotation_counts".into(), annotations);
+                }
+                Ok(v)
             }
             "set_metadata" => {
                 let changes: Vec<(String, Option<String>)> = self.a.get("properties").and_then(Value::as_object).into_iter().flatten().take(50).map(|(k, v)| (k.clone(), v.as_str().map(|s| s.chars().take(2000).collect()))).collect();
@@ -2705,6 +2951,7 @@ impl Run<'_> {
                 }
                 let name = self.str("level").unwrap_or("lossless");
                 let level = edit::compress::Level::from_name(name).ok_or_else(|| format!("no level {name}: lossless, balanced or smallest"))?;
+                let linearize = self.bool("linearize").unwrap_or(false);
                 let to = self.new_file(op)?;
                 // A copy is a rewrite: a signed document's signatures don't survive it.
                 let signed = self.d.signatures() > 0;
@@ -2712,15 +2959,15 @@ impl Run<'_> {
                 let dry_run = self.dry_run();
                 let (r, targeted) = match (target, dry_run) {
                     (Some(max), true) => {
-                        let (_, t) = edit::compress::reduce_to_target_bytes(self.d, max, &cancel).map_err(|e| e.to_string())?;
+                        let (_, t) = edit::compress::reduce_to_target_bytes_with_options(self.d, max, linearize, &cancel).map_err(|e| e.to_string())?;
                         (t.reduced, Some(t))
                     }
-                    (None, true) => (edit::compress::reduce_to_bytes(self.d, level, &cancel).map_err(|e| e.to_string())?.1, None),
+                    (None, true) => (edit::compress::reduce_to_bytes_with_options(self.d, level, linearize, &cancel).map_err(|e| e.to_string())?.1, None),
                     (Some(max), false) => {
-                        let t = write_via_temp(&to, "compress", |tmp| edit::compress::reduce_to_target(self.d, max, tmp, &cancel).map_err(|e| e.to_string()))?;
+                        let t = write_via_temp(&to, "compress", |tmp| edit::compress::reduce_to_target_with_options(self.d, max, linearize, tmp, &cancel).map_err(|e| e.to_string()))?;
                         (t.reduced, Some(t))
                     }
-                    (None, false) => (write_via_temp(&to, "compress", |tmp| edit::compress::reduce(self.d, level, tmp, &cancel).map_err(|e| e.to_string()))?, None),
+                    (None, false) => (write_via_temp(&to, "compress", |tmp| edit::compress::reduce_with_options(self.d, level, linearize, tmp, &cancel).map_err(|e| e.to_string()))?, None),
                 };
                 let mut out = json!({"written": to.display().to_string(), "bytes": r.after, "before": r.before, "smaller": r.smaller(), "images_recompressed": r.images});
                 if dry_run {
@@ -2739,6 +2986,9 @@ impl Run<'_> {
                     if !t.met {
                         warnings.push(format!("target of {} bytes not met: this is the smallest readable copy, {} bytes", t.target_bytes, r.after));
                     }
+                }
+                if linearize {
+                    out["linearized"] = json!(true);
                 }
                 if !warnings.is_empty() {
                     out["warnings"] = json!(warnings);
@@ -2860,6 +3110,53 @@ impl Run<'_> {
                 }
                 Ok(reply)
             }
+            "greyscale" => {
+                let pages = self.optional_pages(op)?;
+                let include_markup = self.bool("include_markup").unwrap_or(false);
+                let op_grey = Op::Greyscale { pages, include_markup };
+                if self.str("to").or_else(|| self.str("output")).filter(|s| !s.is_empty()).is_some() {
+                    let to = self.new_file(op)?;
+                    let mut copy = self.d.clone();
+                    let pages_changed = match copy.apply(op_grey).map_err(|e| e.to_string())? {
+                        OpResult::Count(n) => n,
+                        _ => 0,
+                    };
+                    let r = self.save_copy(&copy, &to, None)?;
+                    let mut out = json!({
+                        "written": to.display().to_string(),
+                        "bytes": r.bytes,
+                        "pages": pages_changed,
+                        "total_pages": self.n(),
+                    });
+                    if self.dry_run() {
+                        out["dry_run"] = json!(true);
+                    }
+                    Ok(out)
+                } else {
+                    let pages_changed = match self.apply(op_grey)? {
+                        OpResult::Count(n) => n,
+                        _ => 0,
+                    };
+                    Ok(json!({"pages": pages_changed, "total_pages": self.n()}))
+                }
+            }
+            "pdfa" => {
+                let to = self.new_file(op)?;
+                let (bytes, warnings) = edit::pdfa::save_pdfa_2b_bytes(self.d).map_err(|e| e.to_string())?;
+                if !self.dry_run() {
+                    write_new(&to, &bytes)?;
+                }
+                let mut out = json!({
+                    "written": to.display().to_string(),
+                    "bytes": bytes.len(),
+                    "standard": "PDF/A-2b",
+                    "warnings": warnings,
+                });
+                if self.dry_run() {
+                    out["dry_run"] = json!(true);
+                }
+                Ok(out)
+            }
             "print_pdf" => {
                 let to = self.new_file(op)?;
                 let pages = self.pages_arg("pages", op, true)?;
@@ -2919,6 +3216,51 @@ fn fit_arg(fit: Option<&Value>, left: Option<&Value>, top: Option<&Value>, zoom:
         other => return Err(format!("fit is xyz, fit, fith, fitv or fitb, not {other}")),
     })
 }
+/// A header/footer slot name or anchor as an edit::Anchor.
+fn header_footer_anchor(s: &str) -> Option<edit::Anchor> {
+    let k = s.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+    let k = k.strip_prefix("slot-").unwrap_or(&k);
+    match k {
+        "header-left" | "headerleft" | "top-left" | "topleft" => Some(edit::Anchor::TopLeft),
+        "header-center" | "header-centre" | "headercenter" | "headercentre" | "top" | "top-center" | "top-centre" | "topcenter" => Some(edit::Anchor::Top),
+        "header-right" | "headerright" | "top-right" | "topright" => Some(edit::Anchor::TopRight),
+        "footer-left" | "footerleft" | "bottom-left" | "bottomleft" => Some(edit::Anchor::BottomLeft),
+        "footer-center" | "footer-centre" | "footercenter" | "footercentre" | "bottom" | "bottom-center" | "bottom-centre" | "bottomcenter" => Some(edit::Anchor::Bottom),
+        "footer-right" | "footerright" | "bottom-right" | "bottomright" => Some(edit::Anchor::BottomRight),
+        _ => edit::Anchor::parse(k),
+    }
+}
+
+/// Margins for pages margins: one number, [vertical, horizontal], or [top, right, bottom, left].
+fn margins_add(v: Option<&Value>) -> Result<Option<[f64; 4]>, String> {
+    let number = |x: &Value| x.as_f64().filter(|f| f.is_finite());
+    let check = |m: [f64; 4]| -> Result<[f64; 4], String> {
+        if m.iter().any(|x| *x < 0.0) {
+            return Err("margins are 0 or more".into());
+        }
+        Ok(m)
+    };
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(_)) => {
+            let x = number(v.unwrap()).ok_or("margins is [top, right, bottom, left] in points")?;
+            check([x; 4]).map(Some)
+        }
+        Some(Value::Array(a)) => {
+            let vals: Option<Vec<f64>> = a.iter().map(number).collect();
+            let vals = vals.ok_or("margins is [top, right, bottom, left] in points")?;
+            let m = match vals[..] {
+                [x] => [x; 4],
+                [v, h] => [v, h, v, h],
+                [t, r, b, l] => [t, r, b, l],
+                _ => return Err("margins takes 1, 2 or 4 numbers: [top, right, bottom, left]".into()),
+            };
+            check(m).map(Some)
+        }
+        Some(_) => Err("margins is [top, right, bottom, left] in points".into()),
+    }
+}
+
 pub fn parse_pages(spec: &str, n: usize) -> Result<Vec<usize>, String> {
     if spec.trim().eq_ignore_ascii_case("all") {
         return Ok((0..n).collect());

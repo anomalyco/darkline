@@ -2499,3 +2499,217 @@ snapshot-dpi-288 = 288 dpi
 flatten-title-forms = 要在「{ $name }」中平面化表單欄位嗎？
 flatten-title-markup = 要在「{ $name }」中平面化標示嗎？
 embed-empty-all = 此 PDF 沒有內嵌影像。
+
+## P1 vector/object-level PDF tools: impose, margins, size analyzer, watermarks, header/footer, colour spaces, greyscale, PDF/A, linearization
+
+# File menu: export an archival PDF/A-2b copy.
+save-as-pdfa = 儲存為 PDF/A…
+# Edit menu: arrange multiple pages per sheet or make a saddle-stitch booklet.
+arrange-on-sheets = 多頁排列…
+# Edit menu: inspect and remove watermarks or stamps.
+remove-watermarks = 移除浮水印…
+# Edit menu and Pages menu: add 6-slot running headers and footers.
+header-footer = 加入頁首與頁尾…
+# Edit menu: convert pages to true vector and image greyscale.
+convert-to-greyscale = 轉換為灰階…
+# Command palette: open Arrange on sheets in Booklet mode.
+make-booklet-cmd = 製作小冊子…
+# Command palette: open Page size in Margins mode.
+add-margins-cmd = 加入邊界…
+# Command palette: open Reduce file size showing the breakdown.
+show-size-breakdown = 顯示檔案大小明細
+# Command palette: open Reduce file size with Fast web view checked.
+save-fast-web-view-copy = 儲存快速網頁檢視副本…
+# Command palette: open Properties -> Pages scrolled to colour spaces.
+show-colour-spaces = 顯示色彩空間
+# Command palette: open Properties -> Pages scrolled to annotation counts.
+show-annotation-counts = 顯示註解數量
+
+# Command palette search keywords (not shown as titles; comma-separated synonyms).
+kw-arrange = n-up, 2-up, 4-up, 每張紙頁數, 拼版, 小冊子, 騎馬釘
+kw-margins = 擴展頁面, 出血, 頁面方框
+kw-greyscale = 灰階, 黑白, 單色
+kw-fast-web = 線性化, 網頁最佳化
+kw-pdfa = 封存, 典藏, PDF/A-2b, 長期保存
+kw-watermarks = 刪除浮水印, 印章, 背景文字
+kw-header-footer = 頁眉, 頁尾, 日期, 頁碼
+kw-size = 分析, 為什麼這麼大, 佔用空間
+
+# Arrange on sheets (N-up and booklet) dialog.
+impose-title = 多頁排列
+impose-mode = 版面
+impose-mode-nup = 每張紙頁數
+impose-mode-booklet = 小冊子
+impose-per-sheet = 每張紙頁數
+impose-binding = 裝訂
+impose-binding-left = 左側
+impose-binding-right = 右側
+impose-sheet = 紙張
+impose-orientation = 方向
+impose-orient-portrait = 直向
+impose-orient-landscape = 橫向
+impose-booklet-orient-note = 橫向紙張，兩頁並排。
+impose-order = 順序
+impose-order-row-ltr = 由左至右，再從上到下
+impose-order-col-ltr = 由上到下，再由左至右
+impose-order-row-rtl = 由右至左，再從上到下
+impose-booklet-padding = { $pages } 頁需要 { $sheets } 張紙，最後加上 { $blanks } 張空白頁。
+impose-gutter = 頁間距
+impose-margin = 邊界
+impose-auto-rotate = 自動旋轉頁面以配合
+impose-pages = 頁面
+impose-scope-all = 所有頁面
+impose-scope-selected = 已選的 { $count } 頁
+impose-scope-range = 頁面…
+impose-sheet-of = 第 { $current } 張，共 { $total } 張
+impose-prev-sheet = 上一張
+impose-next-sheet = 下一張
+impose-foot-nup = { $pages } 頁排在 { $sheets } 張紙上（{ $paper }，{ $orient }）。還原可將頁面放回原位。
+impose-foot-booklet = { $pages } 頁，共 { $sheets } 張紙，雙面列印。請沿短邊翻轉。
+impose-btn-nup = 排列頁面
+impose-btn-booklet = 製作小冊子
+impose-err-number = 請輸入 0 或以上的數字。
+impose-err-tight = 邊界使頁面沒有空間。請將邊界調小。
+impose-done-nup = 已將 { $pages } 頁排列在 { $sheets } 張紙上
+impose-done-booklet = 已用 { $sheets } 張紙製作小冊子
+impose-failed = 無法排列頁面
+
+# Page size dialog: Add margins mode.
+size-mode-paper = 紙張大小
+size-mode-margins = 邊界
+margin-top = 上
+margin-bottom = 下
+margin-left = 左
+margin-right = 右
+margin-link = 四邊相同
+margin-content = 內容
+margin-keep = 維持原位
+margin-centre = 在頁面中置中
+margin-foot-same = 共 { $count } 頁，從第 { $from } 頁到第 { $to } 頁。
+margin-foot-mixed = 為 { $count } 頁加入邊界。
+margin-btn = 加入邊界
+margin-err-number = 請在每一邊輸入 0 或以上的數字。
+margin-err-too-large = 頁面不能大於 5,080 × 5,080 mm。
+margin-err-zero = 請至少在其中一邊輸入邊界。
+margin-done = 已為 { $count } 頁加入邊界
+
+# Reduce file size: Size breakdown & Fast web view.
+size-heading = 此檔案包含的內容
+size-readout = { $category }：{ $size }，佔檔案的 { $share }%
+size-bar-now = 目前
+size-bar-copy = 副本
+size-col-category = 類別
+size-col-size = 大小
+size-col-share = 佔比
+size-col-copy = 副本
+size-cat-images = 影像
+size-cat-fonts = 字型
+size-cat-content = 內容串流
+size-cat-metadata = 中繼資料與 XMP
+size-cat-attachments = 附件
+size-cat-annots = 註解與表單
+size-cat-structure = 結構
+size-none = 無
+size-bytes-tip = { $bytes } 位元組
+size-superseded = 包含先前 { $updates } 次儲存留下的 { $size }，每個等級都會將其移除。
+size-reading = 正在讀取檔案…
+size-failed = 無法讀取此檔案的內容。
+reduce-linearize = 快速網頁檢視
+reduce-linearize-help = 第一頁會在檔案其餘部分到達前先顯示。
+
+# Remove watermarks dialog.
+wm-title = 移除浮水印
+wm-select-all = 全選
+wm-selected-count = 已選 { $selected } 個，共 { $total } 個
+wm-kind-annotation = 浮水印註解
+wm-kind-marked = 已標記的浮水印
+wm-kind-layer = 浮水印圖層
+wm-kind-stamp = 印章註解
+wm-kind-artwork = 重複的圖稿
+wm-places = { $count } 處
+wm-scanning = 正在尋找浮水印 · 第 { $current } 頁，共 { $total } 頁
+wm-empty-title = 找不到浮水印
+wm-empty-about = 已檢查全部 { $pages } 頁，尋找浮水印與印章註解、已標記的浮水印、浮水印圖層及重複的淡色圖稿。
+wm-empty-add = 加入浮水印…
+wm-scan-failed = 無法尋找浮水印
+wm-foot = 從 { $pages } 頁移除 { $count } 個浮水印。還原可將其放回。
+wm-foot-none = 請勾選要移除的浮水印。
+wm-btn = 移除 { $count } 個浮水印
+wm-done = 已移除 { $count } 個浮水印
+wm-failed = 無法移除浮水印
+
+# Add header and footer (6-slot mode in Stamps dialog).
+hf-title = 加入頁首與頁尾
+hf-about = 每頁頂端與底端的文字。
+hf-position = 位置
+hf-words-at = { $slot } 的文字
+hf-chip-date = 日期
+hf-chip-page = 頁碼
+hf-chip-pages = 總頁數
+hf-chip-title = 標題
+hf-chip-filename = 檔案名稱
+hf-chip-tip = 插入 { $token }：{ $example }
+hf-font = 字型
+hf-font-sans = 無襯線
+hf-font-serif = 襯線
+hf-font-mono = 等寬
+hf-font-other = 其他字型…
+hf-size = 大小
+hf-date-style = 日期格式
+hf-from-edge = 距邊緣
+hf-skip-first = 略過第一頁
+hf-err-unknown-macro = 無法填入「{ $token }」。請使用下方其中一個按鈕。
+hf-err-empty = 請至少在一個位置輸入文字。
+hf-foot = 套用於 { $count } 頁。
+hf-btn = 加入頁首與頁尾
+hf-done = 已為 { $count } 頁加入頁首與頁尾
+
+# Properties -> Pages tab: Colour spaces & Annotation counts.
+props-tab-pages = 頁面
+props-colour-label = 色彩
+props-annots-label = 註解
+props-colour-heading = 此文件中的色彩
+props-colour-convert = 轉換為灰階…
+props-colour-col-space = 色彩空間
+props-colour-col-pages = 頁面
+props-colour-col-used = 用於
+props-colour-output-intent = 輸出意圖
+props-colour-none = 無
+props-colour-images = 影像（{ $count }）
+props-colour-text-drawings = 文字、繪圖
+props-annots-heading = 此文件中的註解
+props-annots-col-type = 類型
+props-annots-col-count = 數量
+props-annots-empty = 沒有註解
+
+# Save as PDF/A dialog.
+pdfa-title = 儲存為 PDF/A
+pdfa-about = 「{ $name }」的長期保存副本。
+pdfa-standard = 標準
+pdfa-standard-value = PDF/A-2b
+pdfa-fonts-ok = 全部 { $count } 個字型皆已內嵌
+pdfa-fonts-none = 沒有需要內嵌的字型
+pdfa-fonts-missing = 有 { $count } 個字型（包括「{ $font }」）未內嵌或不在這部電腦上。請安裝後再重新檢查。
+pdfa-check-again = 重新檢查
+pdfa-colour = 加入 sRGB 輸出意圖
+pdfa-colour-kept = 保留現有的輸出意圖
+pdfa-transparency = 保留透明度（PDF/A-2 允許）
+pdfa-scripts-remove = 會移除 { $count } 個腳本
+pdfa-scripts-none = 沒有腳本
+pdfa-attachments-remove = 會移除 { $count } 個非 PDF/A 附件
+pdfa-attachments-none = 沒有需要移除的附件
+pdfa-password = 副本沒有密碼
+pdfa-metadata = 將寫入 XMP
+pdfa-signed-warn = 數位簽章在長期保存副本中將不再有效。
+pdfa-btn = 儲存 PDF/A 副本…
+pdfa-saved = 已儲存「{ $name }」
+pdfa-failed = 無法儲存 PDF/A 副本
+
+# Convert to greyscale dialog.
+grey-title = 轉換為灰階
+grey-include-markup = 一併包含標示與表單欄位
+grey-summary = 會變更 { $pages } 頁上的 { $images } 張影像與 { $spaces } 個色彩空間。文字仍可選取。
+grey-btn = 轉換為灰階
+grey-done = 已將 { $count } 頁轉換為灰階
+grey-failed = 無法轉換為灰階
+grey-already = 這些頁面已經是灰階。
