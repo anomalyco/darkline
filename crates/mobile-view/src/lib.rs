@@ -54,6 +54,8 @@ pub enum Sheet {
     Input,
     Close,
     Privacy,
+    Note,
+    ConfirmRedaction,
 }
 pub enum Request {
     Open,
@@ -366,7 +368,11 @@ impl MobileView {
         self.show(None);
         self.reading = false;
         if self.selection.is_some() {
-            if matches!(t, Tool::Highlight | Tool::Underline | Tool::Strikeout | Tool::Redact) {
+            if t == Tool::Redact {
+                self.show(Some(Sheet::ConfirmRedaction));
+                return;
+            }
+            if matches!(t, Tool::Highlight | Tool::Underline | Tool::Strikeout) {
                 if let Err(e) = self.mark(t) {
                     self.report(e);
                 }
@@ -404,6 +410,22 @@ impl MobileView {
                 }
             }
             None => {
+                if let Some(note) = self.doc.as_ref().and_then(|doc| {
+                    doc.annots(page)
+                        .iter()
+                        .rev()
+                        .find(|a| {
+                            a.note()
+                                && a.reply_to.is_none()
+                                && ((p.x - a.rect[0]) * self.zoom() - 10.).abs() <= 24.
+                                && ((p.y - a.rect[1]) * self.zoom() - 10.).abs() <= 24.
+                        })
+                        .cloned()
+                }) {
+                    self.input = rune::TextEdit::new(note.contents.unwrap_or_default());
+                    self.show(Some(Sheet::Note));
+                    return;
+                }
                 if !self.activate_field(page, p) && !self.activate_link(page, p) {
                     self.chrome = !self.chrome;
                 }

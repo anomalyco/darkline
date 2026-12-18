@@ -28,6 +28,8 @@ enum Action {
     Sheet(u8),
     Edit,
     Form,
+    Redact,
+    Note,
     Save(bool),
     Find,
 }
@@ -74,6 +76,8 @@ impl Test for Suite {
             Rotate(2),
             Edit,
             Form,
+            Redact,
+            Note,
             Save(false),
             Save(true),
             Find,
@@ -161,7 +165,9 @@ fn type_value(rt: &mut Window, words: &str) -> Result<(), String> {
     rt.frame(FRAME);
     rt.paste(words);
     paint(rt);
-    click(rt, "Done")
+    rt.try_click_by_role_in("mobile-sheet", "button", "Done").map_err(|e| e.to_string())?;
+    paint(rt);
+    Ok(())
 }
 
 fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), String> {
@@ -211,6 +217,46 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             if rt.state.scroll()[1] <= released {
                 return Err("pan had no momentum".into());
             }
+        }
+        Redact | Note => {
+            rt.set_viewport(PHONE, 1.);
+            paint(rt);
+            open(rt, 0)?;
+            let redact = matches!(action, Redact);
+            let (x, y) = if redact { (65., 184.) } else { (245., 310.) };
+            rt.state.select_tool(if redact { reader_mobile_view::Tool::Redact } else { reader_mobile_view::Tool::Note });
+            paint(rt);
+            rt.touch(8, Started, x, y, time);
+            rt.touch(8, Ended, x, y, time + 0.06);
+            paint(rt);
+            if redact {
+                if rt.state.dirty() {
+                    return Err("redaction ran before confirmation".into());
+                }
+                click(rt, "Apply redactions")?;
+            } else {
+                type_value(rt, "A note")?;
+            }
+            let bytes = rt.state.save_bytes()?;
+            let reopened = reader_core::Document::from_bytes(bytes, None).map_err(|e| e.to_string())?;
+            if redact {
+                let words = reopened.text_page(0).map_err(|e| e.to_string())?.text();
+                if words.contains("Sample") || !words.contains("text") {
+                    return Err("redaction did not isolate the marked word".into());
+                }
+            } else {
+                if !reopened.annots(0).iter().any(|a| a.note() && a.contents.as_deref() == Some("A note")) {
+                    return Err("saved note missing".into());
+                }
+                rt.touch(8, Started, x + 5., y + 5., time + 0.6);
+                rt.touch(8, Ended, x + 5., y + 5., time + 0.66);
+                paint(rt);
+                if rt.state.sheet() != Some(reader_mobile_view::Sheet::Note) {
+                    return Err("note could not be opened".into());
+                }
+                rt.state.back();
+            }
+            rt.state.undo();
         }
         Form => {
             rt.set_viewport(PHONE, 1.);
@@ -309,8 +355,8 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             rt.frame(FRAME);
             // At fit width, the first sheet starts at (8,12); at 2x it has the full 12pt gutter on both axes.
             let scroll = rt.state.scroll();
-            let focal = Point::new((scroll[0]+195.-12.)/rt.state.zoom(),(scroll[1]+330.-12.)/rt.state.zoom());
-            if (focal.x-(195.-8.)/z).abs()>2. || (focal.y-(330.-12.)/z).abs()>2. {
+            let focal = Point::new((scroll[0] + 195. - 12.) / rt.state.zoom(), (scroll[1] + 330. - 12.) / rt.state.zoom());
+            if (focal.x - (195. - 8.) / z).abs() > 2. || (focal.y - (330. - 12.) / z).abs() > 2. {
                 return Err(format!("pinch moved the focal point: {scroll:?}"));
             }
             if (rt.state.zoom() / z - 2.).abs() > 0.03 {

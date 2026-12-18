@@ -77,6 +77,8 @@ impl<H: Host> Ui<'_, H> {
             Layers => t::layers(),
             Export => t::export(),
             Ocr => t::ocr_web_find(),
+            Note => t::mobile_note(),
+            ConfirmRedaction => t::redact_apply(),
             Input => s.field.as_deref().unwrap_or_else(|| s.tool.map_or("Edit", tool_name)),
             Close => "Save changes before closing?",
             Privacy => "Privacy",
@@ -232,6 +234,22 @@ impl<H: Host> Ui<'_, H> {
                     s.show(None);
                 }));
             }
+            Note => items.push(info(&s.input.text)),
+            ConfirmRedaction => {
+                items.push(info(t::redact_about()));
+                items.push(info("Matching text in document properties, bookmarks and annotations is removed too."));
+                items.push(
+                    self.button(t::redact_apply(), |s| match s.mark(Tool::Redact) {
+                        Ok(()) => {
+                            s.tool = None;
+                            s.show(None);
+                            s.error = None;
+                        }
+                        Err(e) => s.report(e),
+                    })
+                    .child(text(t::redact_apply()).font(k.ty.ui_medium).color(k.c.danger.fg)),
+                );
+            }
             Input => {
                 items.push(row().w_full().child(self.field(title)));
                 items.push(self.primary(t::done(), |s| {
@@ -277,6 +295,7 @@ impl<H: Host> Ui<'_, H> {
         }
         let height = match sheet {
             Pages => 430.,
+            Note | ConfirmRedaction => 370.,
             Read => 290.,
             _ => 84. + items.len() as f32 * 52. + if matches!(sheet, Privacy | Ocr) { 90. } else { 0. },
         };

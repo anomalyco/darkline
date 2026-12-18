@@ -188,6 +188,17 @@ impl<H: Host> Ui<'_, H> {
             for (_, r) in selected.iter().filter(|(p, _)| *p == i) {
                 page = page.child(highlight(*r, self.k.c.bg_accent.alpha(0.3)));
             }
+            // The shared tiles omit /NoZoom annotations. Keep their markers readable at fit width.
+            for note in doc.annots(i).iter().filter(|a| a.note() && a.reply_to.is_none()) {
+                page = page.child(
+                    el().absolute(note.rect[0] * z, note.rect[1] * z)
+                        .size(20., 20.)
+                        .radius(4.)
+                        .center()
+                        .fill(rune_theme_opencode::scale("amber", false, 9))
+                        .child(icon(&ic::COMMENT, 16.).color(Color::BLACK)),
+                );
+            }
             if i == s.target.0 && s.stroke.len() > 1 {
                 let points = s.stroke.iter().map(|p| [p.x * z, p.y * z]).collect::<Vec<_>>();
                 let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", false, 11) } else { Color::BLACK };

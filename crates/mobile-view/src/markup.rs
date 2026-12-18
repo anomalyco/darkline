@@ -27,13 +27,26 @@ impl MobileView {
 
         if t == Tool::Redact {
             let areas = group_rects(rects);
-            return self.apply(Op::Redact {
-                areas,
-                images: Vec::new(),
-                fill: Some([0.0, 0.0, 0.0]),
-                terms: vec![self.selected_text()],
-                remove_hidden: true,
-            });
+            // Verify a candidate before publishing it. A failed verification must not leave
+            // an unsafe version in either the visible document or its redo history.
+            use reader_i18n::t;
+            use reader_ops::edit::redact;
+            let base = self.base.clone().ok_or_else(|| t::redact_not_applied().to_string())?;
+            let mut candidate = self.editor()?.clone();
+            let doc = self.doc.as_ref().ok_or_else(|| t::redact_not_applied().to_string())?;
+            let terms = redact::text_under(doc, &areas).map_err(t::redact_not_applied_because)?;
+            let images = redact::images_under(&candidate, &areas).map_err(t::redact_not_applied_because)?;
+            candidate
+                .apply(Op::Redact { areas: areas.clone(), images, fill: Some([0.; 3]), terms, remove_hidden: true })
+                .map_err(t::redact_not_applied_because)?;
+            let preview = candidate.overlay().and_then(|overlay| base.with_overlay(overlay)).map_err(t::redact_unchecked)?;
+            let (remaining, _) = redact::leftover(&preview, &areas).map_err(t::redact_unchecked)?;
+            if remaining != 0 {
+                return Err(t::redact_not_applied().into());
+            }
+            self.edit = Some(candidate);
+            self.refresh(preview);
+            return Ok(());
         }
 
         for (page, boxes) in group_rects(rects) {
