@@ -17,7 +17,7 @@ impl<H: Host> Ui<'_, H> {
         let [top, right, bottom, left] = s.insets;
         let width = (w - left - right).clamp(1., 640.);
         let x = left + (w - left - right - width) / 2.;
-        let height = (h - top - bottom - 12.).clamp(1., 600.);
+        let height = (h - top - bottom - 12.).clamp(1., 520.);
         let release = releases::current();
         let version = release.version;
         let pill = format!("v{version}");
@@ -109,16 +109,17 @@ impl<H: Host> Ui<'_, H> {
     pub(super) fn whats_new_toast(&self, root: El) -> El {
         let s = self.s;
         let k = self.k;
-        let [w, h] = s.viewport;
+        let w = s.viewport[0];
         let width = (w - 32.).clamp(1., 560.);
         let release = releases::current();
         let version = release.version;
-        let lift = if s.error.is_some() || s.progress.is_some() { 64. } else { 0. };
+        let bottom = if s.error.is_some() || s.progress.is_some() { 166. } else if s.doc.is_some() { 102. } else { 24. };
         let toast = row()
             .key("whats-new-toast")
-            .absolute((w - width) / 2., (h - 158. - s.insets[2] - lift).max(0.))
+            .pin(Some((w - width) / 2.), None, None, Some(s.insets[2] + bottom))
             .w(width)
-            .min_h(56.).center_y()
+            .min_h(56.)
+            .center_y()
             .padding(4.)
             .radius(28.)
             .fill(k.c.bg_base)

@@ -89,12 +89,10 @@ fn header(k: &Kit, release: &Release<'_>, close_button: El) -> El {
         .child(close_button)
 }
 
-/// One release note section: its heading preceded by an accent dot, then its bullets with smaller
-/// accent dots aligned to the first line. On a slightly raised surface so the group reads as one.
 fn section(k: &Kit, index: usize, section: &Section<'_>) -> El {
     let c = &k.c;
     let accent = c.bg_accent;
-    let title_font = TextStyle { size: 13.0, weight: 650.0, tracking: -0.013 * 13.0, ..k.ty.ui_medium }.lh(18.0);
+    let title_font = TextStyle { size: 14.0, weight: 650.0, tracking: -0.18, ..k.ty.ui_medium }.lh(18.0);
     col()
         .key(format!("whats-new-section-{index}"))
         .w_full()
@@ -102,14 +100,7 @@ fn section(k: &Kit, index: usize, section: &Section<'_>) -> El {
         .padding(14.0)
         .radius(10.0)
         .fill(c.layer_02)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(accent).shrink())
-                .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap().grow(1.0).shrink().min_w(0.0)),
-        )
+        .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap().w_full())
         .children(section.bullets.iter().enumerate().map(|(i, bullet)| {
             row()
                 .key(format!("whats-new-bullet-{index}-{i}"))
@@ -122,7 +113,6 @@ fn section(k: &Kit, index: usize, section: &Section<'_>) -> El {
         }))
 }
 
-/// The notes, scrolling inside the fixed card when a translation runs long.
 fn body(k: &Kit, release: &Release<'_>) -> El {
     let sections = release.sections.iter().enumerate().map(|(i, item)| section(k, i, item));
     col()
@@ -153,7 +143,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .key("whats-new-dialog")
         .role("dialog")
         .label(t::whats_new_in(release.version))
-        .w_full().max_w(490.0).h_full().max_h(510.0)
+        .w_full().max_w(490.0).h_full().max_h(450.0)
         .radius(14.0)
         .clip_rounded(14.0)
         .fill(c.layer_01)
