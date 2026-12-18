@@ -322,6 +322,8 @@ pub struct OutlineGlyph {
     hidden: bool,
     font: OutlineFont,
     char_code: u32,
+    /// Patched: the glyph turned in vertical text (`Type0Font::turn`).
+    turn: Option<kurbo::Affine>,
 }
 
 impl OutlineGlyph {
@@ -329,6 +331,8 @@ impl OutlineGlyph {
     pub fn outline(&self) -> BezPath {
         if self.hidden {
             BezPath::new()
+        } else if let Some(turn) = self.turn {
+            turn * self.program.outline(self.id)
         } else {
             self.program.outline(self.id)
         }
@@ -338,6 +342,10 @@ impl OutlineGlyph {
     pub fn hinted_outline(&self, ppem: f32, cache: &HintingCache) -> Option<BezPath> {
         if self.hidden {
             return Some(BezPath::new());
+        }
+        // A turned glyph's hints are for the other axis: it's drawn unhinted.
+        if self.turn.is_some() {
+            return None;
         }
 
         self.program.hinted_outline(self.id, ppem, cache)
@@ -349,6 +357,7 @@ impl OutlineGlyph {
         GlyphIdentifier {
             program: self.program.clone(),
             glyph: (!self.hidden).then_some(self.id),
+            turn: self.turn.map(|t| t.as_coeffs().map(f64::to_bits)),
         }
     }
 
@@ -387,6 +396,7 @@ impl OutlineGlyph {
             id,
             program: font.program(),
             hidden: id == GlyphId::NOTDEF && font.hides_notdef(),
+            turn: font.turn(id, char_code),
             font,
             char_code,
         }
@@ -398,6 +408,8 @@ impl OutlineGlyph {
 pub struct GlyphIdentifier {
     program: FontProgram,
     glyph: Option<GlyphId>,
+    /// Patched: a turned glyph's outline is another one (`OutlineGlyph::turn`).
+    turn: Option<[u64; 6]>,
 }
 
 impl GlyphIdentifier {
@@ -860,10 +872,11 @@ mod cid_tests {
     use std::sync::Arc;
 
     /// A PDF whose object 1 is a non-embedded Adobe-Japan1 font encoded with a CMap named `name`
-    /// (in the file: two-byte codes, of which only U+3092 has a CID).
+    /// (in the file: two-byte codes, of which only U+3092 has a CID; vertical for a `-V` name).
     fn japan1(name: &str) -> Vec<u8> {
+        let wmode = u8::from(name.ends_with("-V"));
         let cmap = format!(
-            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> def /CMapName /{name} def /CMapType 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <3092> <3092> 923 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end"
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> def /CMapName /{name} def /CMapType 1 def /WMode {wmode} def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <3092> <3092> 923 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end"
         );
         let objs = [
             "<< /Type /Font /Subtype /Type0 /BaseFont /KozMinPr6N-Regular /Encoding 4 0 R /DescendantFonts [2 0 R] >>".to_string(),
@@ -928,5 +941,102 @@ mod cid_tests {
                 assert_eq!(text(0x3092), Some(hayro_cmap::BfString::Char('を')));
             }
         }
+    }
+    /// Big-endian fields, each in as many bytes as `widths` says.
+    fn fields(out: &mut Vec<u8>, values: &[i32], widths: &[usize]) {
+        for (v, w) in values.iter().zip(widths) {
+            out.extend_from_slice(&v.to_be_bytes()[4 - w..]);
+        }
+    }
+
+    /// A substitute TrueType font of four glyphs: ー (U+30FC) a bar across, 〜 (U+301C) a bar
+    /// across too, and a bar down that its GSUB `vert` feature puts in place of 〜's.
+    fn substitute() -> Vec<u8> {
+        let bar = |x0: i32, y0: i32, x1: i32, y1: i32| {
+            let mut g = Vec::new();
+            fields(&mut g, &[1, x0, y0, x1, y1, 3, 0], &[2; 7]);
+            g.extend_from_slice(&[1; 4]);
+            fields(&mut g, &[x0, x1 - x0, 0, x0 - x1, y0, 0, y1 - y0, 0], &[2; 8]);
+            g
+        };
+        let across = bar(100, 330, 900, 430);
+        let down = bar(450, -20, 550, 780);
+        let glyf = [across.clone(), across, down].concat();
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
+        let mut head = Vec::new();
+        fields(
+            &mut head,
+            &[0x10000, 0x10000, 0, 0x5F0F_3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+            &[4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        );
+        tables.push((b"head", head));
+        let mut hhea = Vec::new();
+        fields(
+            &mut hhea,
+            &[0x10000, 880, -120, 0, 1000, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4],
+            &[4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        );
+        tables.push((b"hhea", hhea));
+        let mut maxp = Vec::new();
+        fields(&mut maxp, &[0x10000, 4], &[4, 2]);
+        maxp.resize(32, 0);
+        tables.push((b"maxp", maxp));
+        tables.push((b"hmtx", [0x03, 0xE8, 0, 0].repeat(4)));
+        let mut loca = Vec::new();
+        fields(&mut loca, &[0, 0, 17, 34, 51], &[2; 5]);
+        tables.push((b"loca", loca));
+        tables.push((b"glyf", glyf));
+        let mut cmap = Vec::new();
+        fields(&mut cmap, &[0, 1, 3, 10, 12, 12, 0, 40, 0, 2], &[2, 2, 2, 2, 4, 2, 2, 4, 4, 4]);
+        fields(&mut cmap, &[0x301C, 0x301C, 2, 0x30FC, 0x30FC, 1], &[4; 6]);
+        tables.push((b"cmap", cmap));
+        // One feature, `vert`, of one lookup: a single substitution (format 2), glyph 2 by 3.
+        let mut gsub = Vec::new();
+        fields(&mut gsub, &[1, 0, 10, 12, 26, 0, 1], &[2; 7]);
+        gsub.extend_from_slice(b"vert");
+        fields(&mut gsub, &[8, 0, 1, 0, 1, 4, 1, 0, 1, 8, 2, 8, 1, 3, 1, 1, 2], &[2; 17]);
+        tables.push((b"GSUB", gsub));
+        tables.sort_by_key(|t| *t.0);
+        let mut out = Vec::new();
+        fields(&mut out, &[0x10000, tables.len() as i32, 0, 0, 0], &[4, 2, 2, 2, 2]);
+        let mut offset = 12 + 16 * tables.len();
+        for (tag, data) in &tables {
+            out.extend_from_slice(*tag);
+            fields(&mut out, &[0, offset as i32, data.len() as i32], &[4; 3]);
+            offset += data.len().next_multiple_of(4);
+        }
+        for (_, data) in &tables {
+            out.extend_from_slice(data);
+            out.resize(out.len().next_multiple_of(4), 0);
+        }
+        out
+    }
+
+    #[test]
+    fn a_vertical_cmaps_substitute_draws_vertical_forms() {
+        let bytes: crate::FontData = Arc::new(substitute());
+        let fonts: FontResolverFn = Arc::new(move |q| match q {
+            FontQuery::Standard(s) => s.try_get_font_data(),
+            FontQuery::Fallback(_) => Some((bytes.clone(), 0)),
+        });
+        let cmaps: CMapResolverFn = Arc::new(|_| None);
+        // The glyph and its outline's box (width, height).
+        let drawn = |name: &str, code: u32| {
+            let pdf = Pdf::new(japan1(name)).unwrap();
+            let dict: Dict<'_> = pdf.xref().get(ObjectIdentifier::new(1, 0)).unwrap();
+            let font = FontCache::new().font(&dict, &fonts, &cmaps).unwrap();
+            let glyph = font.map_code(code);
+            let crate::FontGlyph::Outline(g) = font.glyph(glyph, code) else {
+                panic!("an outline font")
+            };
+            let b = kurbo::Shape::bounding_box(&g.outline());
+            (glyph.to_u32(), b.width().round(), b.height().round())
+        };
+        // Across in horizontal writing.
+        assert_eq!(drawn("UniJIS-UTF16-H", 0x30FC), (1, 800.0, 100.0));
+        assert_eq!(drawn("UniJIS-UTF16-H", 0x301C), (2, 800.0, 100.0));
+        // Down a column: 〜 by its `vert` glyph, ー (which has none) turned.
+        assert_eq!(drawn("UniJIS-UTF16-V", 0x301C), (3, 100.0, 800.0));
+        assert_eq!(drawn("UniJIS-UTF16-V", 0x30FC), (1, 100.0, 800.0));
     }
 }

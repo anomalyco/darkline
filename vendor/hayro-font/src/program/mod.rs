@@ -20,6 +20,8 @@ use std::sync::Arc;
 mod pen;
 
 use pen::OutlinePath;
+use rustc_hash::FxHashMap;
+use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
 
 #[derive(Clone)]
 pub(crate) struct FontProgram(Arc<Inner>);
@@ -121,6 +123,48 @@ impl FontProgram {
             .charmap()
             .map_unicode(c)
             .map(GlyphId::from_skrifa)
+    }
+
+    /// Patched: the characters the font's Unicode `cmap` maps, with their glyphs, for reading
+    /// an embedded font's text back without a ToUnicode map.
+    pub(crate) fn unicode_mappings(&self) -> impl Iterator<Item = (char, GlyphId)> + '_ {
+        self.font()
+            .charmap()
+            .unicodes()
+            .filter_map(|(c, glyph)| Some((char::from_u32(c)?, GlyphId::from_skrifa(glyph))))
+    }
+
+    /// Patched: the glyphs the font's GSUB `vert` and `vrt2` features put in place of others in
+    /// vertical writing (their single substitutions: what a CJK font's vertical forms are), for
+    /// a substitute set in a vertical CMap. At most 65536 of them.
+    pub(crate) fn vertical_substitutes(&self) -> FxHashMap<GlyphId, GlyphId> {
+        let mut out = FxHashMap::default();
+        let Some(gsub) = self.sfnt().and_then(|font| font.tables().gsub().ok()) else {
+            return out;
+        };
+        let (Ok(features), Ok(lookups)) = (gsub.feature_list(), gsub.lookup_list()) else {
+            return out;
+        };
+        let lookups = lookups.lookups();
+        for tag in [Tag::new(b"vert"), Tag::new(b"vrt2")] {
+            for record in features.feature_records().iter().filter(|r| r.feature_tag() == tag) {
+                let Ok(feature) = record.feature(features.offset_data()) else {
+                    continue;
+                };
+                for index in feature.lookup_list_indices() {
+                    let Ok(lookup) = lookups.get(usize::from(index.get())) else {
+                        continue;
+                    };
+                    let Ok(SubstitutionSubtables::Single(subtables)) = lookup.subtables() else {
+                        continue;
+                    };
+                    for subtable in subtables.iter().flatten() {
+                        single_substitutes(&subtable, &mut out);
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn cmap_subtables(&self) -> Vec<CmapSubtable<'_>> {
@@ -319,6 +363,35 @@ struct TableData {
 impl AsRef<[u8]> for TableData {
     fn as_ref(&self) -> &[u8] {
         &self.font.as_ref().as_ref()[self.range.clone()]
+    }
+}
+
+/// A single substitution's pairs, the first a glyph is given kept (`vert` before `vrt2`).
+/// Formats 1 and 2: the 24-bit ones are for fonts past 65535 glyphs, which no CJK font is.
+fn single_substitutes(subtable: &SingleSubst<'_>, out: &mut FxHashMap<GlyphId, GlyphId>) {
+    const MAX: usize = 1 << 16;
+    let mut put = |from: u32, to: u32| {
+        if out.len() < MAX {
+            out.entry(GlyphId::new(from)).or_insert(GlyphId::new(to));
+        }
+    };
+    match subtable {
+        SingleSubst::Format1(t) => {
+            let Ok(coverage) = t.coverage() else { return };
+            let delta = i32::from(t.delta_glyph_id());
+            for glyph in coverage.iter().take(MAX) {
+                let glyph = glyph.to_u32();
+                // The delta is added modulo 65536.
+                put(glyph, (glyph as i32 + delta).rem_euclid(1 << 16) as u32);
+            }
+        }
+        SingleSubst::Format2(t) => {
+            let Ok(coverage) = t.coverage() else { return };
+            for (glyph, to) in coverage.iter().zip(t.substitute_glyph_ids()).take(MAX) {
+                put(glyph.to_u32(), to.get().to_u32());
+            }
+        }
+        _ => {}
     }
 }
 

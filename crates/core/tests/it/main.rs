@@ -1,9 +1,11 @@
 //! reader-core's integration tests: the OCR cache's security guards (H-5), a file truncated
 //! underneath (L-5), the OCR text layer, pages read in any order or in parallel being the same
 //! pages (a real bug, 4bbddbaa), the static look of media annotations, remote `/GoToR` security
-//! guards, and hostile-file / allocation / decode limits.
+//! guards, hostile-file / allocation / decode limits, and CJK text and JPX opacity bugs from
+//! pdf.js's test files.
 
 mod actions;
+mod cjk_and_jpx;
 mod gotor_security;
 mod limits;
 mod media;

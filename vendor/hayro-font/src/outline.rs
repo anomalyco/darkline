@@ -50,6 +50,14 @@ impl OutlineFont {
         }
     }
 
+    /// Patched: how a glyph is turned in vertical text (`Type0Font::turn`).
+    pub(crate) fn turn(&self, glyph: crate::GlyphId, char_code: u32) -> Option<kurbo::Affine> {
+        match self {
+            Self::Type0(t) => t.turn(glyph, char_code),
+            Self::Type1(_) | Self::TrueType(_) => None,
+        }
+    }
+
     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
         match self {
             Self::Type1(t) => t.char_code_to_unicode(char_code),
