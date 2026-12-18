@@ -248,6 +248,16 @@ pub struct Snap {
     pub form_error: Option<String>,
     pub popup: bool,
     pub ui: Option<Ui>,
+    pub burger_menu: Option<BurgerMenuSnap>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BurgerMenuSnap {
+    pub top_keys: Vec<String>,
+    pub after_file_keys: Vec<String>,
+    pub save_clickable: bool,
+    pub save_as_clickable: bool,
+    pub edit_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -403,6 +413,7 @@ fn snap(rt: &Runtime<App>) -> Snap {
         form_error: s.tab().and_then(|t| t.js.error.as_ref()).map(|e| format!("{}: {}", e.field, e.words)),
         popup: s.popup.is_some() || s.own_menu.is_some() || s.custom.menu.is_some() || s.layout_open,
         ui: None,
+        burger_menu: None,
     }
 }
 
@@ -583,6 +594,7 @@ pub enum Action {
     ScriptOk,
     ScriptCancel,
     Ui,
+    BurgerMenu,
     Escape,
 }
 
@@ -873,6 +885,52 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
         }
         Action::Ui => {
             rt.frame(FRAME);
+        }
+        Action::BurgerMenu => {
+            let cmd_key = |id: &str| {
+                reader_desktop::commands::all()
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| c.is_command() && c.id() == id)
+                    .map(|(i, _)| format!("own-menu-{i}"))
+            };
+            let save_key = cmd_key("save").ok_or("no save command")?;
+            let save_as_key = cmd_key("save-as").ok_or("no save-as command")?;
+            rt.try_click("app-menu").map_err(|e| e.to_string())?;
+            settle(rt);
+            let mut top_keys = Vec::new();
+            collect_keys(&rt.accessibility_json(), &mut top_keys);
+            top_keys.retain(|k| k.starts_with("own-menu-"));
+            let save_clickable = rt.find(&save_key).is_some();
+            let save_as_clickable = rt.find(&save_as_key).is_some();
+            let mut after_file_keys = Vec::new();
+            if !cfg!(target_os = "macos") && rt.find("own-menu-File").is_some() {
+                reader_desktop::own_menu::show_sub(&mut rt.state, "File");
+                settle(rt);
+                collect_keys(&rt.accessibility_json(), &mut after_file_keys);
+                after_file_keys.retain(|k| k.starts_with("own-menu-"));
+                // Re-open clean top-level menu before clicking Save directly.
+                rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+                settle(rt);
+                rt.try_click("app-menu").map_err(|e| e.to_string())?;
+                settle(rt);
+            }
+            let dirty = rt.state.tab().is_some_and(|t| t.edit.dirty());
+            if !dirty && save_clickable {
+                rt.try_click(&save_key).map_err(|e| e.to_string())?;
+            } else {
+                rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            }
+            settle(rt);
+            let mut out = snap(rt);
+            out.burger_menu = Some(BurgerMenuSnap {
+                top_keys,
+                after_file_keys,
+                save_clickable,
+                save_as_clickable,
+                edit_error: rt.state.edit.error.clone(),
+            });
+            return Ok(out);
         }
         Action::Escape => {
             rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
@@ -1302,7 +1360,7 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             None => m.lock_expect = Some(false),
         },
         Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
-        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui => {}
+        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu => {}
     }
     // The Layers panel is only for a document with layers: the app gives it up for Pages when
     // another tab is in view (layers::poll).
@@ -1476,6 +1534,59 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
             return Err(fail("ui/layers", format!("the first layer row is missing: find [{}]", unfold(&ui.find))));
         }
     }
+    if let (Action::BurgerMenu, Some(bm)) = (a, &s.burger_menu) {
+        let cmd_key = |id: &str| {
+            reader_desktop::commands::all()
+                .iter()
+                .enumerate()
+                .find(|(_, c)| c.is_command() && c.id() == id)
+                .map(|(i, _)| format!("own-menu-{i}"))
+                .unwrap_or_default()
+        };
+        let open_key = cmd_key("open");
+        let save_key = cmd_key("save");
+        let save_as_key = cmd_key("save-as");
+        let close_tab_key = cmd_key("close-tab");
+        if s.popup {
+            return Err(fail("burger-menu/close", "burger menu stayed open after pick/escape"));
+        }
+        if let Some(err) = &bm.edit_error {
+            return Err(fail("burger-menu/save", format!("save from burger menu failed: {err}")));
+        }
+        let has_doc = !m.tabs.is_empty();
+        let top_save = bm.top_keys.iter().filter(|k| **k == save_key).count();
+        let top_save_as = bm.top_keys.iter().filter(|k| **k == save_as_key).count();
+        if has_doc {
+            if top_save != 1 || top_save_as != 1 || !bm.save_clickable || !bm.save_as_clickable {
+                return Err(fail("burger-menu/top", format!("expected Save ({save_key}) and Save as ({save_as_key}) once and clickable at top level: top [{}]", unfold(&bm.top_keys))));
+            }
+            let pos = |k: &str| bm.top_keys.iter().position(|x| x == k);
+            let (Some(p_open), Some(p_save), Some(p_save_as)) = (pos(&open_key), pos(&save_key), pos(&save_as_key)) else {
+                return Err(fail("burger-menu/order", format!("missing open/save/save-as in top [{}]", unfold(&bm.top_keys))));
+            };
+            if !(p_open < p_save && p_save < p_save_as) {
+                return Err(fail("burger-menu/order", format!("expected Open < Save < Save as, got top [{}]", unfold(&bm.top_keys))));
+            }
+            if !cfg!(target_os = "macos") {
+                let Some(p_file) = pos("own-menu-File") else {
+                    return Err(fail("burger-menu/file", format!("File submenu missing from top [{}]", unfold(&bm.top_keys))));
+                };
+                if p_save_as >= p_file {
+                    return Err(fail("burger-menu/order", format!("Save actions must appear above File submenu: top [{}]", unfold(&bm.top_keys))));
+                }
+                if !bm.after_file_keys.iter().any(|k| k == &close_tab_key) {
+                    return Err(fail("burger-menu/file", format!("Close tab ({close_tab_key}) missing from File submenu: [{}]", unfold(&bm.after_file_keys))));
+                }
+                let file_save = bm.after_file_keys.iter().filter(|k| **k == save_key).count();
+                let file_save_as = bm.after_file_keys.iter().filter(|k| **k == save_as_key).count();
+                if file_save != 1 || file_save_as != 1 {
+                    return Err(fail("burger-menu/dup", format!("Save/Save as duplicated inside File submenu: [{}]", unfold(&bm.after_file_keys))));
+                }
+            }
+        } else if top_save != 0 || top_save_as != 0 {
+            return Err(fail("burger-menu/empty", format!("Save actions shown with no document open: top [{}]", unfold(&bm.top_keys))));
+        }
+    }
     m.page_expect = None;
     m.zoom_dir = 0;
     m.fit_expect = None;
@@ -1583,6 +1694,7 @@ impl Test for DesktopUi {
         c.push(Choice::exact(Panel { panel: 1 }).weight(3));
         c.push(Choice::exact(Notes).weight(3));
         c.push(Choice::exact(Ui).weight(5));
+        c.push(Choice::exact(BurgerMenu).weight(4));
         if active == Some(LAYERS) {
             c.push(Choice::exact(Panel { panel: 2 }).weight(5));
             if m.last.tabs.get(m.active).is_some_and(|t| t.per_row == 1) {

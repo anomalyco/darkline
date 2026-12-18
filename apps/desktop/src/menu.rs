@@ -1,11 +1,11 @@
 //! The window's commands as menus: the native menu bar on macOS, and on every OS the ≡ menu at
 //! the titlebar's start (`chrome::tab_bar`), as OpenCode does. Both are built from the commands'
-//! table (`commands::all`), those with a menu. ≡ is the app's: an update, opening files and the
-//! app-wide items (macOS's app menu), and off macOS, where Rune has no menu bar, File, Edit, View,
-//! Bookmarks and Window, and Quit; the toolbar's ⋯ is the document's (`tools::more`). Menu-bar
-//! items are `keys_first`, so the keymap (`keymap::dispatch`) hears their keys first and an item
-//! runs only when it's picked. On macOS Rune adds the standard Edit and Window items; the pop-up
-//! carries its own Edit basics and Quit.
+//! table (`commands::all`), those with a menu. ≡ is the app's: an update, opening and saving
+//! files and the app-wide items (macOS's app menu), and off macOS, where Rune has no menu bar,
+//! File, Edit, View, Bookmarks and Window, and Quit; the toolbar's ⋯ is the document's
+//! (`tools::more`). Menu-bar items are `keys_first`, so the keymap (`keymap::dispatch`) hears
+//! their keys first and an item runs only when it's picked. On macOS Rune adds the standard Edit
+//! and Window items; the pop-up carries its own Edit basics and Quit.
 
 use crate::app::App;
 use crate::commands::{self, Command};
@@ -36,11 +36,14 @@ pub fn menu_name(id: &str) -> &'static str {
 /// The menus in the order the pop-up shows them (off macOS).
 const MENUS: [&str; 5] = ["File", "Edit", "View", "Bookmarks", "Window"];
 
-/// The ≡ menu's own commands by id, group by group, with their icons: opening files above the
-/// menus, the app's own below them (macOS's app menu, and View ▸ All commands). The menus leave
-/// these out, and Quit (Exit on Windows) comes last, off macOS.
-const TOP: [&[(&str, Option<&rune::Icon>)]; 2] = [
+/// The ≡ menu's own commands by id, group by group, with their icons: opening and saving files
+/// above the menus, the app's own below them (macOS's app menu, and View ▸ All commands). The
+/// menus leave these out, and Quit (Exit on Windows) comes last, off macOS.
+const TOP: [&[(&str, Option<&rune::Icon>)]; 3] = [
     &[("open", Some(&ic::FOLDER)), ("open-recent", Some(&ic::FILE_DOCUMENT)), ("new-from-scanner", Some(&crate::tools::SCANNER))],
+    // Saving at the top, not in File (owner): Save, the browser's Save as (Drive)… and Save as…;
+    // on a Google Drive file's tab Save (Drive), Save as (Drive)… and Download… (`icon_now`).
+    &[("save", Some(&ic::DOWNLOAD)), ("save-as-drive", Some(&ic::CLOUD_UPLOAD)), ("save-as", None)],
     // The kit's keyboard: the theme's KEYBOARD is an arrow up, which reads as Shift.
     &[("all-commands", Some(&ic::MAGNIFYING_GLASS_MENU)), ("settings", Some(&ic::SETTINGS_GEAR)), ("keyboard-shortcuts", Some(&glyphs::KEYBOARD)), ("check-for-updates", None), ("about", Some(&ic::INFO))],
 ];
@@ -187,9 +190,9 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
     out
 }
 
-/// The ≡ menu: the update, opening files, off macOS the menus (one submenu each), the app's own
-/// items, then off macOS Quit. An item's id is its place in `commands::all`, for `pick`; what
-/// can't run now is left out (a submenu with nothing in it too), not greyed.
+/// The ≡ menu: the update, opening and saving files, off macOS the menus (one submenu each), the
+/// app's own items, then off macOS Quit. An item's id is its place in `commands::all`, for
+/// `pick`; what can't run now is left out (a submenu with nothing in it too), not greyed.
 pub fn popup(s: &App) -> Vec<Row> {
     let all = commands::all();
     let item_of = |i: usize, c: &Command| {
@@ -210,7 +213,7 @@ pub fn popup(s: &App) -> Vec<Row> {
         None => Rows::new(),
     };
     for (n, group) in TOP.iter().enumerate() {
-        if n == 1 && !cfg!(target_os = "macos") {
+        if n == TOP.len() - 1 && !cfg!(target_os = "macos") {
             rows = menus(s, rows, &item_of).group();
         }
         for (id, icon) in group.iter() {
@@ -219,7 +222,7 @@ pub fn popup(s: &App) -> Vec<Row> {
                 continue;
             }
             let item = if *id == "open-recent" { recent(s, c) } else { item_of(i, c) };
-            rows = rows.item(match icon {
+            rows = rows.item(match icon_now(id).or(*icon) {
                 Some(icon) => item.icon(icon),
                 None => item,
             });
@@ -232,6 +235,20 @@ pub fn popup(s: &App) -> Vec<Row> {
         rows = rows.item(item_of(i, c));
     }
     rows.done()
+}
+
+/// On a Google Drive file's tab in the browser, Save goes to Drive and Save as downloads
+/// (`drive::menu_title`): their icons say so.
+fn icon_now(_id: &str) -> Option<&'static rune::Icon> {
+    #[cfg(target_arch = "wasm32")]
+    if crate::drive::menu_title(reader_i18n::msg::SAVE).is_some() {
+        return match _id {
+            "save" => Some(&ic::CLOUD_UPLOAD),
+            "save-as" => Some(&ic::DOWNLOAD),
+            _ => None,
+        };
+    }
+    None
 }
 
 /// Open recent ▸, the files closed last with their folders.
