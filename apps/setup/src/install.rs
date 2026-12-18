@@ -96,8 +96,25 @@ pub fn main() -> i32 {
 }
 
 /// `%LOCALAPPDATA%\Programs\<Name>`: per user, where Windows puts programs installed for one user.
+/// Falls back to Win32 `FOLDERID_LocalAppData` (creating it if missing) and
+/// `%USERPROFILE%\AppData\Local` when `LOCALAPPDATA` is unset or empty.
 pub fn default_root() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join(NAME))
+    resolve_local_app_data(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        || crate::register::known_folder(&windows::Win32::UI::Shell::FOLDERID_LocalAppData, true),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+    )
+    .map(|d| d.join("Programs").join(NAME))
+}
+
+fn resolve_local_app_data(local_appdata: Option<PathBuf>, known: impl FnOnce() -> Option<PathBuf>, userprofile: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(dir) = local_appdata.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir);
+    }
+    if let Some(dir) = known().filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir);
+    }
+    userprofile.filter(|p| !p.as_os_str().is_empty()).map(|p| p.join("AppData").join("Local"))
 }
 
 /// A step the window shows: what's happening, and how far along the whole install is.
@@ -281,7 +298,7 @@ pub fn remove_later(root: &Path) {
 /// (`!R!`), whose result cmd doesn't parse again: `%VAR%`, `&` or `!` in a folder's name stay
 /// its name. And cmd.exe is System32's, not one beside this program.
 fn removal(root: &Path) -> Command {
-    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("System32");
+    let system = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("System32");
     let mut c = Command::new(system.join("cmd.exe"));
     c.args(["/d", "/v:on", "/c"]).raw_arg(r#"ping -n 3 127.0.0.1 >nul & rmdir /s /q "!READER_SETUP_REMOVE!""#).env("READER_SETUP_REMOVE", root);
     c
@@ -365,7 +382,11 @@ fn check(exe: &Path) {
 /// module through the shim engine).
 pub fn launch(root: &Path) {
     let exe = root.join(app_exe());
-    let home = std::env::var_os("USERPROFILE").map_or_else(|| root.to_path_buf(), PathBuf::from);
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::register::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile, false))
+        .unwrap_or_else(|| root.to_path_buf());
     match Command::new(&exe).current_dir(home).env_remove("__COMPAT_LAYER").creation_flags(DETACHED_PROCESS).spawn() {
         Ok(child) => log(&format!("started {} (pid {})", exe.display(), child.id())),
         Err(e) => log(&format!("couldn't start {}: {e}", exe.display())),
@@ -385,5 +406,30 @@ mod tests {
         let c = removal(root);
         assert!(c.get_args().all(|a| !a.to_string_lossy().contains("%USERNAME%")), "{:?}", c.get_args().collect::<Vec<_>>());
         assert!(c.get_envs().any(|(_, v)| v == Some(root.as_os_str())));
+    }
+
+    #[test]
+    fn local_app_data_falls_back_when_env_is_missing_or_empty() {
+        let env_dir = PathBuf::from(r"C:\Users\alice\AppData\Local");
+        let known_dir = PathBuf::from(r"D:\Profiles\alice\AppData\Local");
+        let profile = PathBuf::from(r"C:\Users\alice");
+
+        // LOCALAPPDATA wins when set and non-empty without invoking the Win32 fallback.
+        assert_eq!(
+            resolve_local_app_data(Some(env_dir.clone()), || panic!("known folder should not be called"), Some(profile.clone())),
+            Some(env_dir)
+        );
+
+        // Missing or empty LOCALAPPDATA falls back to FOLDERID_LocalAppData.
+        assert_eq!(resolve_local_app_data(None, || Some(known_dir.clone()), Some(profile.clone())), Some(known_dir.clone()));
+        assert_eq!(resolve_local_app_data(Some(PathBuf::new()), || Some(known_dir.clone()), Some(profile.clone())), Some(known_dir));
+
+        // When both LOCALAPPDATA and known folder fail, falls back to USERPROFILE\AppData\Local.
+        assert_eq!(resolve_local_app_data(None, || None, Some(profile.clone())), Some(profile.join("AppData").join("Local")));
+        assert_eq!(resolve_local_app_data(Some(PathBuf::new()), || Some(PathBuf::new()), Some(profile.clone())), Some(profile.join("AppData").join("Local")));
+
+        // Nothing available returns None.
+        assert_eq!(resolve_local_app_data(None, || None, None), None);
+        assert_eq!(resolve_local_app_data(Some(PathBuf::new()), || None, Some(PathBuf::new())), None);
     }
 }
