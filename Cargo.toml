@@ -31,15 +31,17 @@ debug = 0
 # drawing budgets and cancellation stop a render by unwinding out of the interpreter mid-page.
 [profile.dist]
 inherits = "release"
-codegen-units = 1
-lto = "fat"
+codegen-units = 16
+lto = "thin"
 incremental = false
 
 # The mobile apps' library (crates/ffi; scripts/build-ios-xcframework.sh,
-# scripts/build-android-libs.sh): as dist, stripped. No panic crosses the C interface
-# (catch_unwind at every call), so panics unwind here too.
+# scripts/build-android-libs.sh): fat LTO and stripped for smallest mobile bundles. No panic
+# crosses the C interface (catch_unwind at every call), so panics unwind here too.
 [profile.mobile]
 inherits = "dist"
+codegen-units = 1
+lto = "fat"
 strip = true
 
 # The mobile library for development (the scripts' --dev; Gradle's debug builds): thin LTO and
