@@ -39,7 +39,7 @@ pub struct McpArgs {
 }
 
 /// `optimize` is `compress` without --images until it linearizes.
-const SKIP: &[&str] = &["batch", "mcp", "help", "optimize"];
+const SKIP: &[&str] = &["batch", "mcp", "help", "optimize", "sign"];
 /// Commands the document tools (`reader_mcp::pdf`) do as operations, with the app's: served
 /// as those tools here, not as commands of their own (one name for each, in the tools the app has).
 const AS_DOCUMENT_TOOLS: &[&str] = &[

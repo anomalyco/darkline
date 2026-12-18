@@ -1,5 +1,4 @@
-//! Signatures for filling and signing (not certificate signatures, which sign a `/Sig` field
-//! and come later; nothing here is in their way): drawn strokes, typed text as glyph outlines,
+//! Visual signatures for stamps and certificate fields: drawn strokes, typed text as glyph outlines,
 //! or an imported image with its paper taken out, placed on a page as a `/Stamp` annotation
 //! whose appearance is the signature, which every reader shows and prints. Moving or resizing
 //! one is a change of its `/Rect` (readers fit the appearance to it), for any stamp.
@@ -342,7 +341,7 @@ pub(crate) fn content(sig: &Signature) -> Result<(String, Option<Obj>)> {
 
 /// The appearance stream: the signature in its box, turned against the page's rotation so it
 /// stands upright as the page is shown.
-fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
+pub(super) fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
     let (body, image) = content(sig)?;
     let (w, h) = (sig.size[0] as f64, sig.size[1] as f64);
     let mut f = Dict::new();

@@ -222,7 +222,7 @@ pub struct Edit {
 /// Work finished off the main thread (a compressed copy, a stamp's preview, the fonts a text edit
 /// can use). True when the view changed.
 pub fn poll(s: &mut App) -> bool {
-    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s) | crop::poll(s) | flatten::poll(s) | split_merge::poll(s) | impose::poll(s) | watermarks::poll(s) | pdfa::poll(s) | greyscale::poll(s) | accessibility::poll(s)
+    sign::poll(s) | document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s) | crop::poll(s) | flatten::poll(s) | split_merge::poll(s) | impose::poll(s) | watermarks::poll(s) | pdfa::poll(s) | greyscale::poll(s) | accessibility::poll(s)
 }
 
 /// The document dialogs, over everything else.
@@ -230,7 +230,7 @@ pub fn poll(s: &mut App) -> bool {
 /// new signature or stamp, the page size.
 pub fn dialog_open(s: &App) -> bool {
     let e = &s.edit;
-    e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
+    e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {

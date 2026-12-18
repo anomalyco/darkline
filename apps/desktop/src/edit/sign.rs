@@ -4,6 +4,9 @@
 //! moved by dragging it and resized by its corners, keeping its shape; ⌫ removes it. Each is one
 //! edit, undone like the others. Sign is in the toolbar, with its ▾ listing the signatures.
 
+#[cfg(feature = "fs")]
+pub(crate) mod certificate;
+
 use reader_i18n::{Msg, msg, t};
 use super::markup::Tool;
 use crate::app::App;
@@ -129,6 +132,8 @@ struct Grab {
 
 #[derive(Default)]
 pub struct State {
+    #[cfg(feature = "fs")]
+    cert: certificate::State,
     /// The saved signatures, read on first use.
     library: Option<Vec<Saved>>,
     /// Store generation when `library` was last loaded (refreshes when browser IndexedDB arrives).
@@ -345,6 +350,12 @@ fn choose_image(_s: &mut App, tx: &mut Tx) {
 // ---- Placing, moving, resizing ----
 
 fn start_placing(s: &mut App, i: usize) {
+    #[cfg(feature = "fs")]
+    if s.edit.sg.cert.active() {
+        s.edit.sg.cert.artwork = i + 1;
+        s.edit.sg.cert.placed = None;
+        return;
+    }
     s.edit.sg.menu_open = false;
     s.edit.sg.placing = Some(i);
     s.edit.mk.picked = None;
@@ -360,8 +371,18 @@ fn place(s: &mut App, page: usize, pt: [f64; 2]) {
     if w > MAX_W {
         (w, h) = (MAX_W, MAX_W / aspect);
     }
+    #[cfg(feature = "fs")]
+    if s.edit.sg.cert.placing {
+        let scale = (size.w as f64 / w).min(size.h as f64 / h).min(1.0);
+        (w, h) = (w * scale, h * scale);
+    }
     let x = (pt[0] - w / 2.0).clamp(0.0, (size.w as f64 - w).max(0.0));
     let y = (pt[1] - h / 2.0).clamp(0.0, (size.h as f64 - h).max(0.0));
+    #[cfg(feature = "fs")]
+    if s.edit.sg.cert.placing {
+        certificate::placed(s, page, [x, y, x + w, y + h]);
+        return;
+    }
     let (id, date) = annots::stamp();
     if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddSignature { page, rect: [x, y, x + w, y + h], sig, id, date }) {
         s.edit.mk.tool = Tool::Select;
@@ -522,6 +543,8 @@ pub fn placing(s: &App) -> bool {
 
 /// Another tool armed: nothing waits to be placed.
 pub fn reset(s: &mut App) {
+    #[cfg(feature = "fs")]
+    if s.edit.sg.cert.placing { certificate::close(s); }
     let sg = &mut s.edit.sg;
     (sg.placing, sg.menu_open, sg.grab) = (None, false, None);
 }
@@ -531,7 +554,8 @@ pub fn reset(s: &mut App) {
 /// Sign (the toolbar, Edit ▸ Sign…): the newest signature kept, to put down with a click (again:
 /// put away), or New Signature with none kept yet. Sign's ▾ lists them all.
 pub fn start(s: &mut App) {
-    if s.edit.sg.placing.take().is_some() {
+    if s.edit.sg.placing.is_some() {
+        reset(s);
         return;
     }
     super::markup::set_tool(s, Tool::Select);
@@ -547,9 +571,12 @@ pub fn start(s: &mut App) {
 fn open_menu(s: &mut App) {
     if s.edit.sg.menu_open {
         s.edit.sg.menu_open = false;
-    } else if library(s).is_empty() {
-        open_create(s);
     } else {
+        reset(s);
+        if library(s).is_empty() && !cfg!(feature = "fs") {
+            open_create(s);
+            return;
+        }
         s.edit.sg.menu_open = true;
     }
 }
@@ -590,6 +617,10 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
         list = list.child(row().w_full().gap(4.0).center_y().child(pick).child(delete));
     }
     list = list.child(el().h(2.0)).child(Button::new(t::sign_create()).variant(ButtonVariant::Ghost).on_press(open_create).build(k).key("sign-new"));
+    #[cfg(feature = "fs")]
+    {
+        list = list.child(Button::new(t::cert_command()).variant(ButtonVariant::Ghost).on_press(certificate::open).build(k).key("sign-certificate"));
+    }
     let _ = popover(s, k, crate::tools::joined_pill(s, k, "sign")).padding(8.0).child(list).build(k, layer);
 }
 
@@ -697,12 +728,27 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+pub(super) fn dialog_open(s: &App) -> bool {
+    #[cfg(feature = "fs")]
+    if s.edit.sg.cert.active() && !s.edit.sg.cert.placing { return true; }
+    s.edit.sg.create.is_some()
+}
+
+pub(super) fn poll(_s: &mut App) -> bool {
+    #[cfg(feature = "fs")]
+    return certificate::poll(_s);
+    #[cfg(not(feature = "fs"))]
+    false
+}
+
 /// The signatures' menu and the New Signature dialog, in the window's layer.
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if s.edit.sg.menu_open {
         menu(s, k, layer);
     }
     create_dialog(s, k, layer);
+    #[cfg(feature = "fs")]
+    certificate::dialog(s, k, layer);
 }
 
 #[cfg(test)]
