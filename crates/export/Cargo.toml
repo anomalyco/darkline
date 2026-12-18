@@ -11,12 +11,6 @@ description = "PDF to plain text, Markdown, Word and Excel: a deterministic pipe
 test = false
 doctest = false
 
-# The xlsx guard (tests/excel): an export native, then its sheet read back from the zip.
-[[test]]
-name = "excel"
-path = "tests/excel/main.rs"
-required-features = ["xlsx"]
-
 [features]
 default = ["threads"]
 # Pages read on all cores (reader-core's threads).

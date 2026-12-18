@@ -13,9 +13,19 @@ license = "MIT OR Apache-2.0"
 [profile.release]
 codegen-units = 16
 
-# OCR inference is unusably slow unoptimised.
+# Line tables keep file:line panic backtraces for workspace crates without full DWARF/PDB type
+# info, while dependencies omit debuginfo: slashes dev target/ size and link time.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+# OCR inference is unusably slow unoptimised. Package-specific overrides replace package."*"
+# rather than merging with it, so debug = 0 is repeated here.
 [profile.dev.package.rten]
 opt-level = 3
+debug = 0
 
 # What ships (scripts/bundle-macos.sh): one codegen unit, fat LTO. Panics still unwind:
 # drawing budgets and cancellation stop a render by unwinding out of the interpreter mid-page.

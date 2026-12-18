@@ -19,3 +19,4 @@ mod reduce;
 mod repair;
 mod scripts;
 mod text;
+mod zeroize;

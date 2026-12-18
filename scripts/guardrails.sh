@@ -185,4 +185,105 @@ notes=$(perl -CSD -e '
     die "$file: each release needs sections with bullets\n" unless $bullets;
   }' "$name" 2>&1) || fail "release notes" "$notes"
 
+# 14. One integration test binary per crate (workspace and tear/, excluding vendor/): every Cargo
+# integration test target links the crate graph again, multiplying link time and target/ size.
+# New integration tests belong as modules under tests/it/main.rs (or tear/tests/pbt/main.rs).
+test_sprawl=$(perl -e '
+  use File::Find;
+  sub norm {
+    my ($p) = @_;
+    $p =~ s{\\}{/}g;
+    $p =~ s{/+}{/}g;
+    1 while $p =~ s{(?:^|/)\./}{/};
+    $p =~ s{^/}{};
+    $p =~ s{^\./}{};
+    return $p;
+  }
+  my @manifests;
+  find({
+    wanted => sub {
+      if (-d $_ && $_ ne "." && (/^\./ || /^(?:vendor|target(?:[-_].*)?|node_modules)$/)) {
+        $File::Find::prune = 1;
+        return;
+      }
+      push @manifests, $File::Find::name if $_ eq "Cargo.toml";
+    },
+  }, ".");
+  for my $m (sort @manifests) {
+    (my $dir = $m) =~ s{/Cargo\.toml$}{};
+    $dir =~ s{^\./}{};
+    my $tdir = $dir eq "." ? "tests" : "$dir/tests";
+    my $autotests = 1;
+    my @explicit_tests;
+    if (open my $h, "<", $m) {
+      my $section = "";
+      my $cur;
+      my $in_inline_test;
+      my $inline_buf = "";
+      my $flush_inline = sub {
+        while ($inline_buf =~ /\{([^}]*)\}/g) {
+          my $body = $1;
+          my %t;
+          $t{name} = defined $1 ? $1 : $2 if $body =~ /\bname\s*=\s*(?:"([^"]+)"|\x27([^\x27]+)\x27)/;
+          $t{path} = defined $1 ? $1 : $2 if $body =~ /\bpath\s*=\s*(?:"([^"]+)"|\x27([^\x27]+)\x27)/;
+          push @explicit_tests, \%t;
+        }
+        $in_inline_test = 0;
+        $inline_buf = "";
+      };
+      while (<$h>) {
+        s/^((?:[^"\x27#]|"[^"]*"|\x27[^\x27]*\x27)*)#.*/$1/;
+        if ($in_inline_test) {
+          $inline_buf .= " " . $_;
+          $flush_inline->() if $inline_buf =~ /\]/;
+          next;
+        }
+        if (/^\s*\[\[\s*test\s*\]\]\s*$/) {
+          $section = "test";
+          $cur = {};
+          push @explicit_tests, $cur;
+        } elsif (/^\s*\[\[\s*([^\[\]]+?)\s*\]\]\s*$/) {
+          $section = $1;
+          undef $cur;
+        } elsif (/^\s*\[\s*([^\[\]]+?)\s*\]\s*$/) {
+          $section = $1;
+          undef $cur;
+        } elsif ($section eq "" && /^\s*test\s*=\s*\[(.*)$/) {
+          $in_inline_test = 1;
+          $inline_buf = $1;
+          $flush_inline->() if $inline_buf =~ /\]/;
+        } elsif ($section eq "package" && /^\s*autotests\s*=\s*false\b/) {
+          $autotests = 0;
+        } elsif ($cur && /^\s*(name|path)\s*=\s*(?:"([^"]+)"|\x27([^\x27]+)\x27)/) {
+          $cur->{$1} = defined $2 ? $2 : $3;
+        }
+      }
+    }
+    my %bins;
+    if ($autotests && -d $tdir) {
+      for my $f (sort glob("$tdir/*.rs"), sort glob("$tdir/*/main.rs")) {
+        $bins{norm($f)} = 1;
+      }
+    }
+    for my $t (@explicit_tests) {
+      if (defined $t->{path}) {
+        my $p = $dir eq "." ? $t->{path} : "$dir/$t->{path}";
+        $bins{norm($p)} = 1;
+      } elsif (defined $t->{name}) {
+        my $p1 = norm("$tdir/$t->{name}.rs");
+        my $p2 = norm("$tdir/$t->{name}/main.rs");
+        my $p = -f $p1 ? $p1 : (-f $p2 ? $p2 : "$m:[[test]] name=$t->{name}");
+        $bins{$p} = 1;
+      } else {
+        $bins{"$m:[[test]]#" . scalar(keys %bins)} = 1;
+      }
+    }
+    my @list = sort keys %bins;
+    if (@list > 1) {
+      print "$dir: " . scalar(@list) . " integration test binaries (" . join(", ", @list) . ")\n";
+    }
+  }
+')
+[ -z "$test_sprawl" ] || fail "more than one integration test binary in a crate (fold into tests/it/main.rs or tear/tests/pbt/main.rs)" "$test_sprawl"
+
 [ "$fails" -eq 0 ] && echo "guardrails: ok" || { echo "guardrails: $fails failed"; exit 1; }

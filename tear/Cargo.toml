@@ -11,6 +11,32 @@ description = "tear tests of the shared core: sequences of real calls, checked s
 # workspace builds (CI, the gate) don't fetch.
 [workspace]
 
+# Line tables keep file:line panic backtraces for tear/ and every first-party reader-* crate
+# without full DWARF/PDB type info, while third-party dependencies omit debuginfo. Because tear/
+# is its own workspace, path dependencies from ../crates and ../apps would otherwise match "*"
+# (dropping line tables and thrashing a shared CARGO_TARGET_DIR); rten also matches root Cargo.toml.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package]
+"*" = { debug = 0 }
+rten = { opt-level = 3, debug = 0 }
+reader-3d = { debug = "line-tables-only" }
+reader-core = { debug = "line-tables-only" }
+reader-desktop = { debug = "line-tables-only" }
+reader-export = { debug = "line-tables-only" }
+reader-ffi = { debug = "line-tables-only" }
+reader-i18n = { debug = "line-tables-only" }
+reader-js = { debug = "line-tables-only" }
+reader-log = { debug = "line-tables-only" }
+reader-mcp = { debug = "line-tables-only" }
+reader-mobile-view = { debug = "line-tables-only" }
+reader-ocr = { debug = "line-tables-only" }
+reader-ops = { debug = "line-tables-only" }
+reader-render-3d = { debug = "line-tables-only" }
+reader-scan = { debug = "line-tables-only" }
+reader-view-core = { debug = "line-tables-only" }
+
 [dependencies]
 reader-mobile-view = { path = "../crates/mobile-view" }
 reader-core = { path = "../crates/core" }

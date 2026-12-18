@@ -81,7 +81,6 @@ fn bug<T>(r: &Result<T>) -> bool {
 /// What the fuzz targets do with a file: open it, read what opening reads, and render and read
 /// the text of its first two pages (whole at 0.5x and a tile at 1x), with no engine bug on the way.
 fn exercise(bytes: Vec<u8>) {
-    hayro_interpret::hayro_syntax::set_max_decoded_len(LIMIT);
     let doc = Document::from_bytes(bytes, None);
     assert!(!bug(&doc), "opening: {:?}", doc.err());
     let Ok(doc) = doc else { return };
@@ -95,10 +94,14 @@ fn exercise(bytes: Vec<u8>) {
     }
 }
 
-/// Runs `f`, failing if it takes more than `secs` (its thread is left behind).
+/// Runs `f` under this suite's thread-local decoded-length cap (`LIMIT`), failing if it takes
+/// more than `secs` (its thread is left behind). Thread-local scoping keeps the process-wide
+/// default (1 GiB) untouched for sibling integration tests (e.g. `media::IN_MEMORY_CAP`).
 fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(f()));
+    std::thread::spawn(move || {
+        tx.send(hayro_interpret::hayro_syntax::with_max_decoded_len(LIMIT, f))
+    });
     match rx.recv_timeout(Duration::from_secs(secs)) {
         Ok(v) => v,
         Err(RecvTimeoutError::Timeout) => panic!("still running after {secs} s"),
@@ -169,7 +172,6 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
 }
 
 fn open(bytes: Vec<u8>) -> Document {
-    hayro_interpret::hayro_syntax::set_max_decoded_len(LIMIT);
     Document::from_bytes(bytes, None).unwrap()
 }
 
@@ -302,7 +304,6 @@ fn predictor_huge_columns() {
         let pdf = Pdf::new(std::sync::Arc::new(file)).unwrap();
         let most = within(5, move || {
             peak(|| {
-                hayro_interpret::hayro_syntax::set_max_decoded_len(LIMIT);
                 let s = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(3, 0)).unwrap();
                 assert!(s.decoded_data().is_err(), "over-limit predictor row should fail: {dict}");
             })
@@ -490,7 +491,6 @@ fn fuzz_14_jbig2_patterns_wider_than_128() {
 /// `data` decoded as an image stream with `dict`'s entries (`/Length` added), `width` x `height`
 /// as its dictionary would say, with `components` (none for the decoder's own).
 fn decode_image(dict: &str, data: &[u8], width: u32, height: u32, components: Option<u8>) -> Option<Vec<u8>> {
-    hayro_interpret::hayro_syntax::set_max_decoded_len(LIMIT);
     let file = with_xref(vec![b"<</Type /Catalog /Pages 2 0 R>>".to_vec(), b"<</Type /Pages /Kids [] /Count 0>>".to_vec(), stream(dict, data)]);
     let pdf = Pdf::new(std::sync::Arc::new(file)).unwrap();
     let params = ImageDecodeParams { width, height, num_components: components, ..Default::default() };
@@ -671,7 +671,6 @@ fn opening_a_file_with_a_broken_xref_stream() {
         bytes.extend_from_slice(b"\nendobj\n");
     }
     bytes.extend_from_slice(format!("startxref\n{xref}\n%%EOF\n").as_bytes());
-    hayro_interpret::hayro_syntax::set_max_decoded_len(LIMIT);
     assert!(Document::from_bytes(bytes, None).is_err());
 }
 
@@ -800,10 +799,12 @@ fn hostile_files_fail_cleanly() {
         ("type0_sampled_function_amplification", type0_sampled_function_amplification),
         ("packed_image_huge_dims", packed_image_huge_dims),
     ];
-    for (name, case) in cases {
-        eprintln!("case: {name}");
-        case();
-    }
+    hayro_interpret::hayro_syntax::with_max_decoded_len(LIMIT, || {
+        for (name, case) in cases {
+            eprintln!("case: {name}");
+            case();
+        }
+    });
 }
 
 /// H-3 (security review): a whole-page render is capped (2^28 pixels, sides to 65532); a page past it draws at the largest scale that fits, and one past the drawing budget in images draws them less sharp.
@@ -814,10 +815,12 @@ fn renders_are_capped() {
         ("a_page_too_large_for_one_render_draws_at_the_scale_that_fits", a_page_too_large_for_one_render_draws_at_the_scale_that_fits),
         ("images_past_the_drawing_budget_are_drawn", images_past_the_drawing_budget_are_drawn),
     ];
-    for (name, case) in cases {
-        eprintln!("case: {name}");
-        case();
-    }
+    hayro_interpret::hayro_syntax::with_max_decoded_len(LIMIT, || {
+        for (name, case) in cases {
+            eprintln!("case: {name}");
+            case();
+        }
+    });
 }
 
 /// H-1, M-7 (security review): images and masks past the decode limit are decoded within it (mask row buffers, a mask reduced to a pixel), and drawn less sharp rather than left out (JPEG 2000, fax, JPEG).
@@ -833,8 +836,10 @@ fn decode_limits_hold_and_still_draw() {
         ("a_progressive_jpegs_coefficients_are_within_the_limit", a_progressive_jpegs_coefficients_are_within_the_limit),
         ("a_jpeg_past_the_limit_is_drawn_less_sharp", a_jpeg_past_the_limit_is_drawn_less_sharp),
     ];
-    for (name, case) in cases {
-        eprintln!("case: {name}");
-        case();
-    }
+    hayro_interpret::hayro_syntax::with_max_decoded_len(LIMIT, || {
+        for (name, case) in cases {
+            eprintln!("case: {name}");
+            case();
+        }
+    });
 }
