@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SITE_URL="${SITE_URL:-https://anoma.ly/darkline}"
 SITE_URL="${SITE_URL%/}"
+RELEASE_CHANNEL="${RELEASE_CHANNEL:-$([ "$SITE_URL" = "https://anoma.ly/darkline" ] && echo stable || echo dev)}"
 OUT="dist/darkline"
 APP="${WEB_APP_DIR:-}"
 for a in "$@"; do
@@ -36,7 +37,7 @@ cp -R brand js models audio "$OUT/"
 app=(-e '/<!--app-->/d' -e '/<!--\/app-->/d')
 [ -n "$APP" ] || app=(-e '/<!--app-->/,/<!--\/app-->/d')
 render() {
-  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" "$1" > "$2"
+  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" -e "s|%RELEASE_CHANNEL%|$RELEASE_CHANNEL|g" "$1" > "$2"
 }
 
 render index.html "$OUT/index.html"
@@ -48,7 +49,7 @@ render site.webmanifest "$OUT/site.webmanifest"
 
 # The sizes of the downloads the page offers first, and the dev build they're from, as the release
 # service has them now. Best effort: when it can't be reached, the page leaves them out.
-release=https://anoma.ly/release/darkline/desktop/dev
+release=https://anoma.ly/release/darkline/desktop/$RELEASE_CHANNEL
 fill=()
 for target in $(grep -o '%SIZE:[a-z0-9-]*%' index.html || true | sed 's/%SIZE:\(.*\)%/\1/' | sort -u); do
   bytes=$(curl -fsIL --max-time 10 "$release/$target" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }') || bytes=
