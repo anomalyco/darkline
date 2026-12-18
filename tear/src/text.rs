@@ -28,9 +28,20 @@ const LINES: [&[Line]; 2] = [
 /// Times-Roman's widths for codes 32 to 126 (its AFM's).
 const TIMES_ASCII: &str = "250 333 408 500 500 833 778 180 333 333 500 564 250 333 250 278 500 500 500 500 500 500 500 500 500 500 278 278 564 564 564 444 921 722 667 667 722 611 556 722 722 333 389 722 611 889 722 722 556 722 667 556 611 722 722 944 722 722 611 333 278 333 469 500 333 444 500 444 500 444 333 500 500 278 278 500 278 778 500 500 500 500 333 389 278 500 500 722 500 500 444 480 200 480 541";
 
-/// What a run may be set to: WinAnsi text the standard fonts have, escapes a string needs, and
-/// emptied.
-const TYPED: [&str; 8] = ["the dog", "cat", "", "Caf\u{e9} cr\u{e8}me", "(a) b\\c", "x  y", "THE CAT SAT ON IT", "mat cat"];
+/// What a run may be set to: WinAnsi text the standard fonts have, escapes a string needs,
+/// mixed Latin + Cyrillic (layout-switcher replacement), pure Cyrillic, and emptied.
+const TYPED: [&str; 10] = [
+    "the dog",
+    "cat",
+    "",
+    "Caf\u{e9} cr\u{e8}me",
+    "(a) b\\c",
+    "x  y",
+    "THE CAT SAT ON IT",
+    "mat cat",
+    "the \u{0448}\u{0442}\u{0432}\u{044b} \u{0444}\u{0442}\u{043d} sat",
+    "\u{041f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} \u{043c}\u{0438}\u{0440}",
+];
 /// The third page: a paragraph in Helvetica 12 (baselines 14 apart from 700 down, ragged right)
 /// and a line in Times close below it, which a paragraph growing pushes down and closing up pulls
 /// up (once a shorter paragraph leaves it more than a line and a half away, it stays put).
@@ -38,11 +49,12 @@ const PARA: [&str; 4] = ["When the cat sat on the mat, the dog", "lay by the doo
 const BELOW: &str = "Signed below";
 /// What the paragraph may be set to: shorter (closing up offered), longer, long enough to push
 /// the line below down, and with what a string escapes.
-const PARAS: [&str; 4] = [
+const PARAS: [&str; 5] = [
     "When the cat sat on the mat, the dog sat at the door.",
     "When the cat sat on the mat, the dog lay by the door and watched the rain fall on the garden all day long until night came. Then the cat went in and the dog followed it.",
     "When the cat sat on the mat, the dog lay by the door and watched the rain fall on the garden all day long until night came. Then the cat went in and the dog followed it, and the house was quiet again until the morning, when the rain stopped and the sun came out over the wet garden.",
     "Caf\u{e9} (open) all day: the cat \\ the dog sat on the mat by the door, waiting for the rain to end.",
+    "When the cat sat on the mat, the dog\nlay by the door and watched the rain\nfall on the garden all day long until\nnight came.",
 ];
 const LEADING: f32 = 14.0;
 const QUERIES: [&str; 6] = ["cat", "the", "dog", "a", "Cat", "at"];
@@ -258,13 +270,19 @@ fn edit_state(e: *const ReaderEdit) -> Result<ReaderEditState, Failure> {
 
 /// What the lines should read as: blank ones left out, each as a reader compares it.
 fn expected(pages: &[Vec<String>]) -> Vec<Vec<String>> {
-    shaped(pages.iter().map(|p| p.iter().map(|l| norm(l)).filter(|l| !l.is_empty()).collect()).collect())
+    shaped(pages.iter().map(|p| p.iter().flat_map(|l| l.split('\n')).map(norm).filter(|l| !l.is_empty()).collect()).collect(), pages)
 }
 
-/// The paragraph's page as one line: where its lines break is the edit's to say.
-fn shaped(mut pages: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    for p in pages.iter_mut().skip(LINES.len()) {
-        *p = vec![p.join(" ")];
+/// The paragraph's page as one line (and any bottom line split with Return as one joined block):
+/// where their lines break is the edit's to say; every unsplit line stays strictly one run.
+fn shaped(mut pages: Vec<Vec<String>>, state_pages: &[Vec<String>]) -> Vec<Vec<String>> {
+    for (pi, p) in pages.iter_mut().enumerate() {
+        if pi >= LINES.len() {
+            *p = vec![p.join(" ")];
+        } else if state_pages[pi].last().is_some_and(|l| l.contains('\n')) && p.len() >= 2 {
+            let tail = p.split_off(p.len() - 2).join(" ");
+            p.push(tail);
+        }
     }
     pages
 }
@@ -322,15 +340,17 @@ fn untouched(was: &[Vec<String>], now: &[Vec<String>], para: bool, before: &Runs
         }
         let (mut i, mut j) = (0, 0);
         for (a, b) in w.iter().zip(n) {
-            let (sa, sb) = (!norm(a).is_empty(), !norm(b).is_empty());
-            if a == b
-                && sa
-                && let (Some(x), Some(y)) = (before[p].get(i), after[p].get(j))
-            {
-                expect_eq!("other-runs-untouched", (p, y), (p, x));
+            let ca = a.split('\n').filter(|l| !norm(l).is_empty()).count();
+            let cb = b.split('\n').filter(|l| !norm(l).is_empty()).count();
+            if a == b {
+                for k in 0..ca {
+                    if let (Some(x), Some(y)) = (before[p].get(i + k), after[p].get(j + k)) {
+                        expect_eq!("other-runs-untouched", (p, y), (p, x));
+                    }
+                }
             }
-            i += sa as usize;
-            j += sb as usize;
+            i += ca;
+            j += cb;
         }
     }
     Ok(())
@@ -443,8 +463,10 @@ fn set_paragraph(app: &mut Session, text: &str, runs: &Runs) -> Result<Para, Fai
         (found, whys) = paragraphs(app.edit, page, Some([r[0], r[1]]))?;
     }
     let Some(lines) = found.first() else {
-        // Down to a line (a replace emptied words), it's no paragraph: edited as a run.
-        return Ok(if runs[page].len() > 2 { Para::NotFound(format!("{whys:?} {:?}", runs[page])) } else { Para::OneLine });
+        // Down to a line (a replace emptied words), or broken by hand after an explicit Return:
+        // no longer a flowing paragraph (edited a line at a time).
+        let hand_broken = whys.iter().any(|(_, w)| w.contains("broken by hand"));
+        return Ok(if runs[page].len() > 2 && !hand_broken { Para::NotFound(format!("{whys:?} {:?}", runs[page])) } else { Para::OneLine });
     };
     // Reading mode may tell the paragraph as two blocks: the edit sets the first one's.
     let from = norm(&block_text(app.edit, page, lines)?);
@@ -626,12 +648,17 @@ impl Test for TextTest {
         let mut c = Vec::new();
         for (p, lines) in s.pages.iter().enumerate().take(LINES.len()) {
             for (l, now) in lines.iter().enumerate() {
-                // An emptied run is gone from the page: nothing left to tap.
-                if norm(now).is_empty() {
+                // An emptied run is gone from the page; a line already split with Return becomes a
+                // two-line block whose line break Replace may reflow (Undo restores the single line).
+                if norm(now).is_empty() || now.contains('\n') {
                     continue;
                 }
                 for t in TYPED {
                     c.push(Choice::exact(Action::SetText { page: p, line: l, text: (*t).into() }));
+                }
+                // On the bottom line (plenty of blank space below), also test Enter creating a new line.
+                if l + 1 == lines.len() {
+                    c.push(Choice::exact(Action::SetText { page: p, line: l, text: "first line\nsecond line".into() }));
                 }
             }
         }
@@ -714,7 +741,10 @@ impl Test for TextTest {
                     return Err(Failure::assert("run-on-its-line", format!("page {page} line {line}: no run there")));
                 }
                 expect_eq!("check-refuses-nothing", refused, 0);
-                s.pages[page][line] = text;
+                s.pages[page][line] = match s.pages[page][line].split_once('\n') {
+                    Some((_, rest)) if !text.contains('\n') => format!("{text}\n{rest}"),
+                    _ => text,
+                };
             }
             (Call::Replace { .. }, Reply::Replaced { status, why, n, mut kinds, refused, fit }) => {
                 let (mut next, mut want) = (step.next.clone(), step.want);
@@ -784,12 +814,12 @@ impl Test for TextTest {
                 return Ok(());
             }
             (Call::SaveAs { .. }, Reply::Saved(read)) => {
-                expect_eq!("saved-copy-reads-back", shaped(read), expected(&s.pages));
+                expect_eq!("saved-copy-reads-back", shaped(read, &s.pages), expected(&s.pages));
                 saved(s);
                 return Ok(());
             }
             (Call::Save, Reply::Saved(read)) => {
-                expect_eq!("saved-in-place-reads-back", shaped(read), expected(&s.pages));
+                expect_eq!("saved-in-place-reads-back", shaped(read, &s.pages), expected(&s.pages));
                 saved(s);
                 return Ok(());
             }
@@ -807,9 +837,14 @@ impl Test for TextTest {
         let s = &*w.state;
         let now = shown_of(w)?;
         let want = expected(&s.pages);
-        let runs = now.runs.into_iter().map(|p| p.into_iter().map(|r| norm(&r.0)).filter(|t| !t.is_empty()).collect()).collect();
-        expect_eq!("runs-read-as-typed", shaped(runs), want);
-        expect_eq!("document-text", shaped(now.text), want);
+        let runs: Vec<Vec<String>> = now.runs.into_iter().map(|p| p.into_iter().map(|r| norm(&r.0)).filter(|t| !t.is_empty()).collect()).collect();
+        // Verify that every unsplit line stays strictly one run and every split bottom line has 2 runs.
+        for pi in 0..LINES.len() {
+            let want_runs: usize = s.pages[pi].iter().map(|l| l.split('\n').filter(|x| !norm(x).is_empty()).count()).sum();
+            expect_eq!("run-count-matches-lines", runs[pi].len(), want_runs);
+        }
+        expect_eq!("runs-read-as-typed", shaped(runs, &s.pages), want);
+        expect_eq!("document-text", shaped(now.text, &s.pages), want);
         expect_eq!("page-count", now.pages, s.pages.len());
         expect_eq!("can-undo", now.can_undo, !s.undo.is_empty());
         expect_eq!("can-redo", now.can_redo, !s.redo.is_empty());

@@ -296,3 +296,128 @@ fn an_ocr_text_layer_keeps_arabic_words_their_spaces_and_their_order() {
     assert!(text.contains("東京都"), "{text:?}");
     assert!(doc.ocr_regions(0).unwrap().is_empty());
 }
+
+#[test]
+fn editing_latin_text_to_cyrillic_keeps_the_line_as_one_unbroken_run() {
+    let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    let content = concat!(
+        "BT
+",
+        "/F1 11 Tf 1 0 0 1 64 680 Tm (Search finds any word in the document.) Tj
+",
+        "/F1 11 Tf 1 0 0 1 64 652 Tm (Page 2 has a small form to fill in and sign.) Tj
+",
+        "ET
+",
+    );
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", content.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+    ]);
+    let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(bytes)), None, 0).unwrap()));
+    assert_eq!(text::runs(&d, 0).unwrap().len(), 2);
+
+    // Swap a multi-word middle span to Russian Cyrillic (as a keyboard layout switcher does).
+    let mixed = "Search f\u{0448}\u{0442}\u{0432}\u{044b} \u{0444}\u{0442}\u{043d} \u{0446}\u{0449}\u{043a}\u{0432} \u{0448}\u{0442} \u{0435}\u{0440}\u{0443} document.";
+    let res = d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: mixed.into(), font: None }).unwrap();
+    let reader_ops::edit::OpResult::Text(setting) = res else { panic!("expected OpResult::Text") };
+    assert!(setting.fallbacks.iter().all(|f| !f.chars.contains(&' ')), "spaces must not be reported as missing glyphs: {:?}", setting.fallbacks);
+
+    // The edited line stays ONE unbroken run (never cut into per-word or per-font pieces).
+    let runs = text::runs(&d, 0).unwrap();
+    assert_eq!(runs.len(), 2, "expected 2 runs on the page, got {runs:?}");
+    assert_eq!(runs[0].text, mixed);
+    assert_eq!(runs[0].font, "Helvetica");
+    assert_eq!(runs[1].text, "Page 2 has a small form to fill in and sign.");
+
+    // Re-editing the mixed Latin+Cyrillic run (both preview and commit) still edits the whole line.
+    let updated = "Search f\u{043f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} \u{043c}\u{0438}\u{0440} document.";
+    let pv = text::Editing::run(&d, 0, 0, 1.0).unwrap().preview(updated, text::Search::Full).unwrap();
+    assert_eq!(pv.carets.len(), updated.chars().count() + 1);
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: updated.into(), font: None }).unwrap();
+    let runs = text::runs(&d, 0).unwrap();
+    assert_eq!(runs.len(), 2, "re-editing mixed line must keep 1 run: {runs:?}");
+    assert_eq!(runs[0].text, updated);
+
+    // Save and reopen: extracted text is intact and the line is still one unbroken run.
+    let saved = d.to_bytes(&reader_ops::pdf::SaveOptions::default()).unwrap();
+    let view = reader_core::Document::from_bytes(saved.clone(), None).unwrap();
+    assert!(view.text_page(0).unwrap().text().contains(updated));
+    let reopened = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(saved)), None, 0).unwrap()));
+    let runs = text::runs(&reopened, 0).unwrap();
+    assert_eq!(runs.len(), 2, "reopened mixed line must stay 1 run: {runs:?}");
+    assert_eq!(runs[0].text, updated);
+
+    // Swapping back to pure Latin heals cleanly and undo/redo restores each step.
+    let original = "Search finds any word in the document.";
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: original.into(), font: None }).unwrap();
+    assert_eq!(text::runs(&d, 0).unwrap()[0].text, original);
+    d.undo().unwrap();
+    assert_eq!(text::runs(&d, 0).unwrap()[0].text, updated);
+    d.undo().unwrap();
+    assert_eq!(text::runs(&d, 0).unwrap()[0].text, mixed);
+    d.undo().unwrap();
+    assert_eq!(text::runs(&d, 0).unwrap()[0].text, original);
+}
+
+#[test]
+fn pressing_return_during_text_edit_creates_a_new_line_in_runs_and_paragraphs() {
+    let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    // 1. Single-line run split with Return (using relative Td for the line below to verify tlm is restored).
+    let content = "BT /F1 11 Tf 64 680 Td (Search finds any word in the document.) Tj 0 -32 Td (Page 2 has a small form.) Tj ET";
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", content.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+    ]);
+    let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(bytes)), None, 0).unwrap()));
+    let below_before = text::runs(&d, 0).unwrap()[1].rect;
+
+    // Live preview on a trailing newline places the caret on the new baseline below.
+    let mut editing = text::Editing::run(&d, 0, 0, 1.0).unwrap();
+    let pv = editing.preview("Search finds\n", text::Search::Full).unwrap();
+    assert_eq!(pv.carets.len(), "Search finds\n".chars().count() + 1);
+    assert!(*pv.baselines.last().unwrap() > pv.baselines[0] + 10.0, "caret after Enter must move to the next line: {:?}", pv.baselines);
+
+    // Committing a multiline edit creates two lines (including Cyrillic) without moving text below.
+    let split = "Search finds any word\n\u{0432} \u{0434}\u{043e}\u{043a}\u{0443}\u{043c}\u{0435}\u{043d}\u{0442}\u{0435}.";
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: split.into(), font: None }).unwrap();
+    let runs = text::runs(&d, 0).unwrap();
+    assert_eq!(runs.len(), 3, "expected 2 split lines + 1 untouched line below: {runs:?}");
+    assert_eq!(runs[0].text, "Search finds any word");
+    assert_eq!(runs[1].text, "\u{0432} \u{0434}\u{043e}\u{043a}\u{0443}\u{043c}\u{0435}\u{043d}\u{0442}\u{0435}.");
+    assert!(runs[1].rect[1] > runs[0].rect[1] + 10.0, "second line must sit below first: {:?} vs {:?}", runs[0].rect, runs[1].rect);
+    assert_eq!(runs[2].text, "Page 2 has a small form.");
+    assert!((runs[2].rect[1] - below_before[1]).abs() < 0.05, "line below must stay put: {:?} vs {:?}", runs[2].rect, below_before);
+
+    // Undo restores the original single run.
+    d.undo().unwrap();
+    assert_eq!(text::runs(&d, 0).unwrap().len(), 2);
+
+    // 2. Paragraph edit with an explicit Return creates a real hard line break.
+    let para = ["When the cat sat on the mat, the dog", "lay by the door and watched the rain", "fall on the garden all day long until", "night came."];
+    let pcontent: String = para.iter().enumerate().map(|(k, t)| format!("BT /F1 12 Tf 72 {} Td ({t}) Tj ET\n", 700 - 14 * k)).collect();
+    let pbytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", pcontent.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+    ]);
+    let mut pd = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(pbytes)), None, 0).unwrap()));
+    let lines: Vec<[f64; 4]> = text::runs(&pd, 0).unwrap().into_iter().map(|r| r.rect).collect();
+    let broken = "When the cat sat\non the mat, the dog lay by the door and watched the rain fall on the garden all day long until night came.";
+    let mut pe = text::Editing::block(&pd, 0, &lines, 1.0).unwrap();
+    let ppv = pe.preview("When the cat sat\n", text::Search::Full).unwrap();
+    assert_eq!(ppv.carets.len(), "When the cat sat\n".chars().count() + 1);
+    assert!(*ppv.baselines.last().unwrap() > ppv.baselines[0] + 10.0, "paragraph caret after Enter must move down: {:?}", ppv.baselines);
+    text::edit_block(&mut pd, 0, &lines, broken, text::Grow::Push).unwrap();
+    let pruns = text::runs(&pd, 0).unwrap();
+    assert_eq!(pruns[0].text, "When the cat sat", "hard line break must end the first line at Return: {pruns:?}");
+    assert!(pruns[1].text.starts_with("on the mat,"), "second line must start after Return: {pruns:?}");
+}

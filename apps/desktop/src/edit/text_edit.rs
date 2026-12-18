@@ -346,7 +346,7 @@ fn lacking(o: &Open, run: &Run, cov: &Coverage, doc: Option<&reader_ops::pdf::Ed
     {
         o.seen.borrow_mut().clear();
     }
-    let new: String = t.chars().filter(|c| !cov.chars.contains(c) && !o.seen.borrow().contains_key(c)).collect();
+    let new: String = t.chars().filter(|c| !matches!(c, '\n' | '\r') && !cov.chars.contains(c) && !o.seen.borrow().contains_key(c)).collect();
     if let (false, Some(d)) = (new.is_empty(), doc)
         && let Ok(c) = engine::coverage_for(d, o.page, run.index, &new, engine::Search::Indexed)
     {
@@ -363,7 +363,7 @@ fn lacking(o: &Open, run: &Run, cov: &Coverage, doc: Option<&reader_ops::pdf::Ed
     let (mut sub, mut font, mut none) = (Vec::new(), None, Vec::new());
     let seen = o.seen.borrow();
     for c in t.chars() {
-        if pending || cov.chars.contains(&c) || sub.contains(&c) || none.contains(&c) {
+        if pending || matches!(c, '\n' | '\r') || cov.chars.contains(&c) || sub.contains(&c) || none.contains(&c) {
             continue;
         }
         match seen.get(&c) {
@@ -564,7 +564,10 @@ fn prepare(doc: &reader_ops::pdf::EditDoc, page: usize, trace: bool) {
 /// A press or drag on what's open: the caret, or a selection, where the glyphs are.
 fn drag(s: &mut App, d: &Drag, origin: [f32; 2], z: f32) {
     let Some(dr) = s.edit.te.drawn.borrow().as_ref().map(|c| c.1.clone()) else { return };
-    let size = s.edit.te.open.as_ref().and_then(Open::para).map_or(0.0, |p| p.size);
+    let size = s.edit.te.open.as_ref().map_or(0.0, |o| match &o.what {
+        What::Para(p) => p.size,
+        What::Line { run, .. } => run.size,
+    });
     let (x, y) = (((origin[0] + d.x) / z) as f64, ((origin[1] + d.y) / z) as f64);
     let at = caret_at(&dr.preview, x, y, size);
     let t = &mut s.edit.te.text;
@@ -573,12 +576,22 @@ fn drag(s: &mut App, d: &Drag, origin: [f32; 2], z: f32) {
     t.set_selection(anchor, byte);
 }
 
-/// The caret to the line above (§dir§ -1) or below (1) in the open paragraph, nearest where it is
-/// along the line (§extend§: the selection with it): true when it moved, a line's own keys else.
+/// The caret to the line above (`dir` -1) or below (1) in what's open (when it has more than one
+/// line), nearest where it is along the line (`extend`: the selection with it): true when it moved,
+/// a single line's own keys else.
 fn line_step(s: &mut App, dir: i32, extend: bool) -> bool {
-    let Some(size) = s.edit.te.open.as_ref().and_then(Open::para).map(|p| p.size) else { return false };
+    let Some(size) = s.edit.te.open.as_ref().map(|o| match &o.what {
+        What::Para(p) => p.size,
+        What::Line { run, .. } => run.size,
+    }) else {
+        return false;
+    };
     let Some(dr) = s.edit.te.drawn.borrow().as_ref().map(|c| c.1.clone()) else { return false };
     let p = &dr.preview;
+    let multi = s.edit.te.open.as_ref().is_some_and(|o| o.para().is_some()) || s.edit.te.text.text.contains('\n');
+    if !multi {
+        return false;
+    }
     let t = &mut s.edit.te.text;
     let at = t.text[..t.focus.min(t.text.len())].chars().count();
     let (Some(&x), Some(&b)) = (p.carets.get(at), p.baselines.get(at)) else { return false };
@@ -863,9 +876,11 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     let index = |byte: usize| t.text[..byte.min(t.text.len())].chars().count();
     let x_at = |i: usize| p.carets.get(i).copied().unwrap_or(p.rect[2]) as f32 * z - bx0;
     let rect = o.rect();
-    // Each line's top and foot: a paragraph's from its baselines and size, a line's its box.
-    let span = |i: usize| match (&o.what, p.baselines.get(i)) {
-        (What::Para(_), Some(b)) => ((b - 0.85 * size) as f32 * z - by0, (b + 0.25 * size) as f32 * z - by0),
+    // Each line's top and foot: from its baseline and size when multiline (a paragraph, or a line
+    // broken with Return), else the single line's box.
+    let multi = matches!(o.what, What::Para(_)) || t.text.contains('\n');
+    let span = |i: usize| match (multi, p.baselines.get(i)) {
+        (true, Some(b)) => ((b - 0.85 * size) as f32 * z - by0, (b + 0.25 * size) as f32 * z - by0),
         _ => (rect[1] as f32 * z - by0, rect[3] as f32 * z - by0),
     };
     let (a, b) = (index(t.anchor.min(t.focus)), index(t.anchor.max(t.focus)));
@@ -876,8 +891,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             let next_line = c == b || p.baselines.get(c + 1).zip(p.baselines.get(from)).is_some_and(|(x, y)| (x - y).abs() > 0.01);
             if next_line {
                 let (top, foot) = span(from);
-                let (x0, x1) = (x_at(from), x_at((c + 1).min(b)).max(x_at(from) + 1.0));
-                let x1 = if c < b { x1.max(x_at(c) + 2.0) } else { x1 };
+                let x0 = x_at(from);
+                let x1 = if c < b { x_at(c).max(x0 + 1.0) + 2.0 } else { x_at(b).max(x0 + 1.0) };
                 shape = shape.fill(vec![[x0, top], [x1, top], [x1, foot], [x0, foot]], paper.selection());
                 from = c + 1;
             }
@@ -902,20 +917,20 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             .preserve_focus_on_press(true)
             .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| drag(s, d, origin, z)),
     );
-    // Takes the keys; its own text isn't seen.
+    // Takes the keys (Return inserts a new line; Cmd/Ctrl+Return or clicking elsewhere commits);
+    // its own text isn't seen.
     let input = text_input(&s.edit.te.text, style)
         .key("text-edit")
         .label(t::stamp_text())
-        .single_line()
         .absolute(bx0, by0)
         .w(bw)
-        .h(bh.min(size as f32 * z * 1.4 + 4.0))
+        .h(bh)
         .px(2.0)
         .color(clear)
         .caret(clear, clear)
         .on_edit(|s: &mut App| &mut s.edit.te.text)
         .text_geometry(geometry(p, &t.text, size, z, origin))
-        // (Up and Down go to the line above or below in a paragraph, where it's drawn.)
+        // (Up and Down go to the line above or below when multiline, where it's drawn.)
         .on_input_key(|s: &mut App, ev: &rune::KeyEvent, _tx: &mut Tx| {
             if ev.mods.cmd || ev.mods.alt || ev.mods.ctrl || s.edit.te.text.preedit().is_some() {
                 return false;
@@ -926,7 +941,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 _ => false,
             }
         })
-        // Return and Esc close it, focus going with it (`keymap.rs`'s TextEdit layer).
+        .on_submit(|s: &mut App, _tx: &mut Tx| s.edit.te.text.insert("\n"))
+        // Cmd/Ctrl+Return and Esc close it, focus going with it (`keymap.rs`'s TextEdit layer).
         .on_focus_change(|s: &mut App, on, _tx: &mut Tx| {
             if !on {
                 commit(s);
@@ -998,6 +1014,15 @@ fn geometry(p: &Preview, text: &str, size: f64, z: f32, origin: [f32; 2]) -> Vec
         let rect = [carets[0], (b - 0.85 * size) as f32 * z - origin[1], carets[carets.len() - 1] - carets[0], (1.1 * size) as f32 * z];
         out.push(rune::TextGeometryLine { range: chars[start]..chars[i], rect, carets });
         start = i;
+    }
+    if n > 0 && (p.baselines[n] - p.baselines[n - 1]).abs() >= 0.01 {
+        let x = p.carets[n] as f32 * z - origin[0];
+        let b = p.baselines[n];
+        out.push(rune::TextGeometryLine {
+            range: chars[n]..chars[n],
+            rect: [x, (b - 0.85 * size) as f32 * z - origin[1], 0.0, (1.1 * size) as f32 * z],
+            carets: vec![x],
+        });
     }
     out
 }

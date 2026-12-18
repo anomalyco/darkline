@@ -66,6 +66,10 @@ struct Seg {
     hyphen: Option<(Vec<Styled>, f64)>,
     spaces: usize,
     space_style: usize,
+    /// Byte offset where trailing spaces start in the text.
+    space_at: usize,
+    /// True when this segment ends with an explicit line break (`'\n'`).
+    hard_break: bool,
     end: usize,
     /// Where each character it draws is in the text (a soft hyphen's where its hyphen is drawn).
     bytes: Vec<usize>,
@@ -203,6 +207,8 @@ struct Line {
     text: String,
     /// Where each character of its text is in the new text.
     bytes: Vec<usize>,
+    /// True when this line ended at an explicit `'\n'`.
+    hard_break: bool,
     set: bool,
     segs: Vec<(usize, Set, Vec<Piece>)>,
 }
@@ -311,7 +317,7 @@ fn line_pieces(shows: &[Show], runs: &[usize]) -> Vec<(Piece, f64, usize)> {
             && p.x - prev > 0.15 * shows[i].page_size
         {
             let run = last.2;
-            out.push((Piece { ch: " ".into(), kind: Kind::Gap(0.0), pre: 0.0, x: prev }, p.x, run));
+            out.push((Piece { ch: " ".into(), kind: Kind::Gap(0.0), pre: 0.0, x: prev, kept_font: None }, p.x, run));
         }
         end = Some(e);
         out.push((p, e, i));
@@ -440,7 +446,7 @@ impl Prep {
                 }
             };
             let mut word: Vec<(Piece, f64, usize)> = Vec::new();
-            for (p, end, run) in line_pieces(&shows, &l.runs).into_iter().chain([(Piece { ch: " ".into(), kind: Kind::Gap(0.0), pre: 0.0, x: 0.0 }, 0.0, 0)]) {
+            for (p, end, run) in line_pieces(&shows, &l.runs).into_iter().chain([(Piece { ch: " ".into(), kind: Kind::Gap(0.0), pre: 0.0, x: 0.0, kept_font: None }, 0.0, 0)]) {
                 if p.ch.trim().is_empty() || matches!(p.kind, Kind::Gap(_)) {
                     if word.len() > 1 && word.last().is_some_and(|h| h.0.ch == "-") {
                         pooled("-".into(), measured(&word[word.len() - 1..]));
@@ -871,7 +877,7 @@ impl Prep {
             .map(|k| {
                 let mine: String = text.char_indices().filter(|(i, _)| by[*i] == k).map(|(_, c)| c).collect();
                 let s = &self.styles[k];
-                let mut src = Sources::new(d, page, cache, s.dict.clone(), s.gap, &faces[k], text, &mine, search);
+                let mut src = Sources::new(d, page, cache, s.dict.clone(), s.gap, 0.0, &faces[k], text, &mine, search);
                 if k > 0 {
                     src.tag = format!("S{k}");
                 }
@@ -936,7 +942,7 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
                     0.0
                 }
             };
-            glyphs.push((st, s, Piece { ch: ch.to_string(), kind, pre, x: 0.0 }));
+            glyphs.push((st, s, Piece { ch: ch.to_string(), kind, pre, x: 0.0, kept_font: None }));
         }
         // The chain's glyphs, shaped together.
         for run in chain.split(|c: char| c.is_whitespace()).filter(|r| !r.is_empty()) {
@@ -979,8 +985,11 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
     let mut from = 0;
     for (at, _) in unicode_linebreak::linebreaks(text) {
         let piece = &text[from..at];
-        let body = piece.trim_end_matches(' ');
-        let spaces = piece.len() - body.len();
+        let hard_break = piece.ends_with('\n');
+        let piece_no_nl = piece.strip_suffix('\n').unwrap_or(piece);
+        let body = piece_no_nl.trim_end_matches(' ');
+        let spaces = piece_no_nl.len() - body.len();
+        let space_at = from + body.len();
         let soft = body.ends_with(SOFT);
         let drawn: String = body.chars().filter(|&c| c != SOFT).collect();
         let mut glyphs = Vec::new();
@@ -1011,7 +1020,7 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
                 i += len;
             }
         }
-        let last_style = by[(at - spaces).saturating_sub(1).max(from)];
+        let last_style = by.get(space_at.saturating_sub(1).max(from)).or_else(|| by.last()).copied().unwrap_or(0);
         let hyphen = if soft {
             let mut g = Vec::new();
             match set(sources, &mut g, "-", last_style) {
@@ -1032,11 +1041,16 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
             },
             _ => 0.0,
         };
-        let space_style = if spaces > 0 { by[at - spaces] } else { last_style };
-        let bytes = (from..at - spaces).filter(|&i| text.is_char_boundary(i) && !text[i..].starts_with(SOFT)).collect();
-        let soft = soft.then(|| at - spaces - SOFT.len_utf8());
-        segs.push(Seg { glyphs, width, count, hyphen, spaces, space_style, end: at, bytes, soft, text: drawn, hang });
+        let space_style = if spaces > 0 { by[space_at] } else { last_style };
+        let bytes = (from..space_at).filter(|&i| text.is_char_boundary(i) && !text[i..].starts_with(SOFT)).collect();
+        let soft = soft.then(|| space_at - SOFT.len_utf8());
+        segs.push(Seg { glyphs, width, count, hyphen, spaces, space_style, space_at, hard_break, end: at, bytes, soft, text: drawn, hang });
         from = at;
+    }
+    // A trailing explicit newline starts an empty line below (so preview shows the caret there).
+    if text.ends_with('\n') {
+        let style = by.last().copied().unwrap_or(0);
+        segs.push(Seg { glyphs: Vec::new(), width: 0.0, count: 0, hyphen: None, spaces: 0, space_style: style, space_at: text.len(), hard_break: false, end: text.len(), bytes: Vec::new(), soft: None, text: String::new(), hang: 0.0 });
     }
     if !impossible.is_empty() {
         return Err(unsettable(&mut impossible));
@@ -1120,7 +1134,7 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
         let k = new.len();
         let (left, width) = room(k);
         let mut j = i + 1;
-        while j < segs.len() && fits(&(i..j + 1), k, width) {
+        while j < segs.len() && !segs[j - 1].hard_break && fits(&(i..j + 1), k, width) {
             j += 1;
         }
         // Where this line broke, if the text still breaks there: kept while it fits, and (a
@@ -1129,10 +1143,11 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
         let start = if i == 0 { 0 } else { segs[i - 1].end };
         if let Some(o) = breaks.iter().find(|&&x| x > start).and_then(|&x| segs.iter().position(|s| s.end == x)).map(|o| o + 1)
             && o > i
+            && !segs[i..o - 1].iter().any(|s| s.hard_break)
             && fits(&(i..o), k, width)
         {
             let r = i..o;
-            let keep = if o == segs.len() {
+            let keep = if o == segs.len() || segs[o - 1].hard_break {
                 true
             } else if fill == Fill::Chars {
                 tc_for(&r, k, width) <= tc_hi + 0.02 * size
@@ -1146,8 +1161,9 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
             }
         }
         let r = i..j;
-        let last = j == segs.len();
-        let spread = justified && (gaps(&r) > 0 || fill == Fill::Chars) && (!last || !ends_short);
+        let hard = segs[r.end - 1].hard_break;
+        let last = j == segs.len() || hard;
+        let spread = justified && (gaps(&r) > 0 || fill == Fill::Chars) && (!last || (!hard && !ends_short));
         // The line's spacing: natural, or spread to the margin the producer's way.
         let (tc, tw) = own(k);
         let (tc, tw, space) = match fill {
@@ -1187,7 +1203,7 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
         s
     };
     let last_new = new.len() - 1;
-    let same = |k: usize| !p.anew && p.fit == 1.0 && k < n && k < new.len() && drawn(&new[k].0) == old[k].text && (k == last_new) == (k == n - 1) && (new[k].1 - old[k].left).abs() <= 0.01;
+    let same = |k: usize| !p.anew && p.fit == 1.0 && k < n && k < new.len() && !(justified && segs[new[k].0.end - 1].hard_break && k < n - 1) && drawn(&new[k].0) == old[k].text && (k == last_new) == (k == n - 1) && (new[k].1 - old[k].left).abs() <= 0.01;
     // Set from the first line that isn't the old one to the last; up to where the rest are.
     let total = n.max(new.len());
     let first = (0..total).find(|&k| !same(k)).unwrap_or(total);
@@ -1210,7 +1226,7 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
         // line's spacing wants (a TJ adjustment after the space glyph, or the word space itself).
         let mut grouped: Vec<(usize, Set, Vec<Piece>)> = Vec::new();
         if set {
-            grow([*x, baseline - ascent, x + width, baseline - descent]);
+            grow([*x, baseline - ascent, x + width.max(1.0), baseline - descent]);
             let mut pieces: Vec<Styled> = Vec::new();
             for (q, seg) in segs[r.clone()].iter().enumerate() {
                 pieces.extend(seg.glyphs.iter().cloned());
@@ -1222,13 +1238,13 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
                     let st = seg.space_style;
                     match &space_codes[st] {
                         Some(code) => {
-                            pieces.push((st, Set::Own, Piece { ch: " ".into(), kind: Kind::Code(code.clone()), pre: 0.0, x: 0.0 }));
+                            pieces.push((st, Set::Own, Piece { ch: " ".into(), kind: Kind::Code(code.clone()), pre: 0.0, x: 0.0, kept_font: None }));
                             let extra = space - space_in(st, *tc, *tw).unwrap_or(0.0);
                             if extra.abs() > 1e-6 {
-                                pieces.push((st, Set::Own, Piece { ch: String::new(), kind: Kind::Gap(-extra * 1000.0 / (size * th)), pre: 0.0, x: 0.0 }));
+                                pieces.push((st, Set::Own, Piece { ch: String::new(), kind: Kind::Gap(-extra * 1000.0 / (size * th)), pre: 0.0, x: 0.0, kept_font: None }));
                             }
                         }
-                        None => pieces.push((st, Set::Own, Piece { ch: " ".into(), kind: Kind::Gap(-space * 1000.0 / (size * th)), pre: 0.0, x: 0.0 })),
+                        None => pieces.push((st, Set::Own, Piece { ch: " ".into(), kind: Kind::Gap(-space * 1000.0 / (size * th)), pre: 0.0, x: 0.0, kept_font: None })),
                     }
                 }
             }
@@ -1243,25 +1259,33 @@ fn lay(p: &Prep, d: &EditDoc, faces: &[Face], sources: &mut [Sources], text: &st
         for (q, seg) in segs[r.clone()].iter().enumerate() {
             bytes.extend(&seg.bytes);
             if r.start + q + 1 < r.end && seg.spaces > 0 {
-                bytes.push(seg.end - seg.spaces);
+                bytes.push(seg.space_at);
             }
         }
         bytes.extend(segs[r.end - 1].hyphen.as_ref().and(segs[r.end - 1].soft));
-        lines.push(Line { k, baseline, x: *x, tc: *tc, tw: *tw, text: drawn(r), bytes, set, segs: grouped });
+        let hard_break = segs[r.end - 1].hard_break;
+        lines.push(Line { k, baseline, x: *x, tc: *tc, tw: *tw, text: drawn(r), bytes, hard_break, set, segs: grouped });
     }
     let gone = (first..stop).filter(|&k| k >= new.len() && k < n).collect();
     let below = new.len().saturating_sub(n) as f64 * p.leading;
     Ok((Lay { lines, gone, area }, below))
 }
 
-/// Text as a paragraph edit sets it: line breaks and tabs as spaces, spaces in a row as one,
-/// trimmed; none is refused.
-fn normalized(text: &str) -> Result<String> {
-    let text = spaced(&text.replace(['\n', '\r', '\t'], " ")).trim().to_string();
-    if text.is_empty() {
+/// Text as a paragraph edit sets it: tabs as spaces, spaces in a row as one per line, explicit
+/// line breaks (`'\n'`) kept; empty throughout is refused. When `keep_trailing_empty` is false
+/// (on commit), stray blank lines at the end are dropped.
+fn normalized(text: &str, keep_trailing_empty: bool) -> Result<String> {
+    let unix = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', " ");
+    let mut lines: Vec<String> = unix.split('\n').map(|l| spaced(l).trim().to_string()).collect();
+    if !keep_trailing_empty {
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+    }
+    if lines.iter().all(String::is_empty) {
         return Err(invalid("A paragraph can't be emptied this way: delete its text instead."));
     }
-    Ok(text)
+    Ok(lines.join("\n"))
 }
 
 /// The refusal of a paragraph that would grow into what's below it.
@@ -1410,7 +1434,7 @@ fn said(s: &Show) -> (String, [i64; 4]) {
 /// [`edit_block`] unchecked.
 fn edit_block_with(d: &mut EditDoc, page: usize, lines: &[[f64; 4]], text: &str, search: Search, grow: Grow) -> Result<Done> {
     let b = gate(d, page, lines)?;
-    let text = normalized(text)?;
+    let text = normalized(text, false)?;
     if let Grow::Fit(f) = grow
         && !(MIN_FIT - 1e-9..=1.0).contains(&f)
     {
@@ -1553,6 +1577,26 @@ fn emit(p: &Prep, w: &Walk, faces: &[Face], sources: &mut [Sources], lay: &Lay) 
         let k = l.k;
         let ai = if k < n { p.old[k].runs[0] } else { p.after() };
         let at = &p.shows[ai];
+        if l.segs.is_empty() {
+            if k < n {
+                let mut keep = Vec::new();
+                match w.ops[at.op].operator.as_str() {
+                    "'" => keep.push(Operation::new("T*", vec![])),
+                    "\"" => {
+                        keep.push(Operation::new("Tw", vec![w.ops[at.op].operands.first().cloned().unwrap_or(Obj::Int(0))]));
+                        keep.push(Operation::new("Tc", vec![w.ops[at.op].operands.get(1).cloned().unwrap_or(Obj::Int(0))]));
+                        keep.push(Operation::new("T*", vec![]));
+                    }
+                    _ => {}
+                }
+                edits.push((at.op..at.op + 1, keep));
+                for &ri in &p.old[k].runs[1..] {
+                    let op = p.shows[ri].op;
+                    edits.push((op..op + 1, Vec::new()));
+                }
+            }
+            continue;
+        }
         let mut ops = Vec::new();
         // Moved from where the operator would draw it: there and back, by its line's matrix.
         let origin = at.line * Point::ZERO;
@@ -1644,7 +1688,7 @@ fn char_xs(p: &Prep, faces: &[Face], sources: &mut [Sources], l: &Line) -> Resul
     let hinting = hayro_font::HintingCache::new();
     let (mut glyphs, mut at) = (Vec::new(), Vec::new());
     for (st, segs) in by_style(&l.segs) {
-        let to = place(&pen, &segs, &faces[st], &mut sources[st], 0.0, &hinting, &mut glyphs, &mut at)?;
+        let to = place(&pen, &segs, &faces[st], &[], &mut sources[st], 0.0, &hinting, &mut glyphs, &mut at)?;
         (pen.x, pen.y) = (to.x, to.y);
     }
     if at.len() != l.text.chars().count() {
@@ -1843,7 +1887,7 @@ fn push_edits(w: &Walk, p: &Prep, moved: &[usize], dy: f64) -> Result<Vec<(Range
 /// `scale`, in the fonts the session `loaded` (its styles'): the glyphs of the lines it sets anew
 /// (each in its colour), and carets throughout.
 pub(super) fn preview<'a>(p: &mut Prep, d: &'a EditDoc, page: usize, text: &str, scale: f64, search: Search, loaded: &super::editing::Loaded<'a>) -> Result<Preview> {
-    let set_text = normalized(text)?;
+    let set_text = normalized(text, true)?;
     let (cache, faces, hinting) = (&loaded.cache, &loaded.faces, &loaded.hinting);
     let by = p.styles_of(&set_text);
     let mut sources = p.sources_for(d, page, cache, faces, &set_text, &by, search);
@@ -1866,7 +1910,7 @@ pub(super) fn preview<'a>(p: &mut Prep, d: &'a EditDoc, page: usize, text: &str,
             for (st, segs) in by_style(&l.segs) {
                 let mut at = Vec::new();
                 let before = glyphs.len();
-                let to = place(&pen, &segs, &faces[st], &mut sources[st], scale, hinting, &mut glyphs, &mut at)?;
+                let to = place(&pen, &segs, &faces[st], &[], &mut sources[st], scale, hinting, &mut glyphs, &mut at)?;
                 (pen.x, pen.y) = (to.x, to.y);
                 colors.resize(glyphs.len().max(before), p.shows[p.styles[st].show].color);
                 drawn.extend(at.into_iter().map(|(c, p)| (c, p.x, p.y)));
@@ -1879,6 +1923,9 @@ pub(super) fn preview<'a>(p: &mut Prep, d: &'a EditDoc, page: usize, text: &str,
                 drawn.extend(piece.ch.chars().enumerate().map(|(i, c)| (c, piece.x + (to - piece.x) * i as f64 / k as f64, l.baseline)));
                 end = (to, l.baseline);
             }
+        }
+        if l.hard_break {
+            drawn.push(('\n', end.0, end.1));
         }
     }
     let (carets, baselines) = carets(text, &drawn, end);
@@ -1925,7 +1972,7 @@ pub(super) fn warmed_up<'a>(p: &mut Prep, d: &'a EditDoc, page: usize, scale: f6
 /// (page space): all of it where it fits as it is, else half a point smaller at a time, at most a
 /// tenth; none where that's not enough.
 pub(super) fn fit<'a>(p: &Prep, d: &'a EditDoc, page: usize, text: &str, search: Search, loaded: &super::editing::Loaded<'a>) -> Result<Option<(f64, f64)>> {
-    let text = &normalized(text)?;
+    let text = &normalized(text, false)?;
     let size = p.slot().page_size;
     let mut k = 0.0;
     while (size - 0.5 * k) / size >= MIN_FIT - 1e-9 {

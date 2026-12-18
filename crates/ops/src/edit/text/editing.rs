@@ -51,7 +51,7 @@ impl Editing {
     pub fn run(d: &EditDoc, page: usize, index: usize, scale: f64) -> Result<Editing> {
         let cache = FontCache::new();
         let mut faces = HashMap::new();
-        let w = walk(d, page, &cache, &mut faces)?;
+        let w = walk_runs(d, page, &cache, &mut faces)?;
         let s = w.shows.get(index).ok_or_else(|| invalid("there's no such text on the page"))?;
         if let Some(b) = &s.blocked {
             return Err(invalid(b.clone()));
@@ -61,7 +61,12 @@ impl Editing {
         }
         let entry = w.fonts.get(&s.font).cloned().unwrap_or(Obj::Null);
         let dict = d.resolve(&entry).as_dict().cloned();
-        let fonts = Fonts::new(d.clone(), |d| Loaded::new(d, std::slice::from_ref(&entry)));
+        let mut entries = Vec::with_capacity(1 + s.extra_fonts.len());
+        entries.push(entry);
+        for ef in &s.extra_fonts {
+            entries.push(w.fonts.get(ef).cloned().unwrap_or(Obj::Null));
+        }
+        let fonts = Fonts::new(d.clone(), |d| Loaded::new(d, &entries));
         Ok(Editing { page, scale, what: What::Run { show: Box::new(s.clone()), dict }, fonts })
     }
 
@@ -139,24 +144,38 @@ impl Editing {
             What::Run { show, dict } => {
                 let s: &Show = show;
                 let f = &l.faces[0];
-                let kept = ends(s, text);
-                let mut sources = Sources::new(d, page, &l.cache, dict.clone(), word_gap(s), f, text, &text[kept.1..kept.3], search);
-                let segs = run_segs(d, f, &mut sources, s, text, kept)?;
+                let extra = &l.faces[1..];
+                let (lines, kept, lack) = split_run_lines(s, text);
+                let raw_lines: Vec<&str> = text.split('\n').collect();
+                let mut sources = Sources::new(d, page, &l.cache, dict.clone(), word_gap(s), s.tw, f, text, &lack, search);
                 let origin = s.origin;
-                let pen = Pen::of(s, origin.x, origin.y);
-                let (mut glyphs, mut at) = (Vec::new(), Vec::new());
-                let end = place(&pen, &segs, f, &mut sources, scale, &l.hinting, &mut glyphs, &mut at)?;
-                let drawn: Vec<(char, f64, f64)> = at.into_iter().map(|(c, p)| (c, p.x, p.y)).collect();
-                let (carets, baselines) = carets(text, &drawn, (end.x, end.y));
+                let step = run_line_step(s);
                 let em = s.page_size;
-                // Its box (page space): from the line's start to its end, an ascent above the
-                // baseline and a descent below it, along the line's own up (a page turned a quarter
-                // turn puts that to the right).
-                let (ux, uy) = (pen.dir.1, -pen.dir.0);
-                let corner = |p: Point, up: f64| Point::new(p.x + ux * up, p.y + uy * up);
-                let pts = [corner(origin, f.info.ascent * em), corner(end, f.info.ascent * em), corner(origin, f.info.descent * em), corner(end, f.info.descent * em)];
-                let rect = pts.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |r, p| [r[0].min(p.x), r[1].min(p.y), r[2].max(p.x), r[3].max(p.y)]);
-                Ok(Preview { glyphs, colors: Vec::new(), carets, baselines, rect, color: s.color, setting: sources.setting, overflow: false })
+                let (mut glyphs, mut all_carets, mut all_baselines) = (Vec::new(), Vec::new(), Vec::new());
+                let mut rect = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                for ((k, &raw_line), (&line, kept_k)) in raw_lines.iter().enumerate().zip(lines.iter().zip(kept)) {
+                    let segs = run_segs(d, f, &mut sources, s, line, kept_k)?;
+                    let line_origin = Point::new(origin.x + k as f64 * step.0, origin.y + k as f64 * step.1);
+                    let pen = Pen::of(s, line_origin.x, line_origin.y);
+                    let mut at = Vec::new();
+                    let end = place(&pen, &segs, f, extra, &mut sources, scale, &l.hinting, &mut glyphs, &mut at)?;
+                    let drawn: Vec<(char, f64, f64)> = at.into_iter().map(|(c, p)| (c, p.x, p.y)).collect();
+                    let (mut lc, mut lb) = carets(line, &drawn, (end.x, end.y));
+                    if raw_line.ends_with('\r') {
+                        lc.push(end.x);
+                        lb.push(end.y);
+                    }
+                    all_carets.extend(lc);
+                    all_baselines.extend(lb);
+                    // Its box (page space): from each line's start to its end, an ascent above the
+                    // baseline and a descent below it, along the line's own up (a page turned a
+                    // quarter turn puts that to the right).
+                    let (ux, uy) = (pen.dir.1, -pen.dir.0);
+                    let corner = |p: Point, up: f64| Point::new(p.x + ux * up, p.y + uy * up);
+                    let pts = [corner(line_origin, f.info.ascent * em), corner(end, f.info.ascent * em), corner(line_origin, f.info.descent * em), corner(end, f.info.descent * em)];
+                    rect = pts.iter().fold(rect, |r, p| [r[0].min(p.x), r[1].min(p.y), r[2].max(p.x), r[3].max(p.y)]);
+                }
+                Ok(Preview { glyphs, colors: Vec::new(), carets: all_carets, baselines: all_baselines, rect, color: s.color, setting: sources.setting, overflow: false })
             }
         })
     }

@@ -939,11 +939,11 @@ fn table() -> Vec<Command> {
         key(Find, msg::PREVIOUS_MATCH, same("shift+enter"), |s, _| s.next_hit(false)).id_("find-bar-previous"),
         key(GoTo, msg::OPEN_THE_PAGE, same("enter"), |s, _| goto_typed(s)).id_("go-to-typed-page"),
         key(OutlineFilter, msg::FIRST_MATCH, same("enter"), |s, _| crate::outline::filter_jump(s)).id_("outline-filter-jump"),
-        key(TextEdit, msg::FINISH_EDITING, same("enter"), |s, tx| {
+        key(TextEdit, msg::FINISH_EDITING, same("mod+enter"), |s, tx| {
             crate::edit::text_edit::commit(s);
             tx.blur();
         })
-        // In a text box Return is a new line.
+        // Return inserts a new line; Cmd/Ctrl+Return (or clicking elsewhere) finishes editing.
         .when(|s| s.edit.te.open.is_some()),
         // Tab and ⇧Tab while a field is being filled (elsewhere Tab moves through the window's
         // controls); from the palette, a document's fields to fill. Their ids from before "form"

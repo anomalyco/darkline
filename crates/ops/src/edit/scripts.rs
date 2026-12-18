@@ -213,13 +213,15 @@ fn shape(face: &Face, s: &str, rtl: bool) -> Vec<Glyph> {
 /// What a line of a PDF appearance shows: codes of the standard font, and glyphs of a fallback
 /// face (their ids the subset's), with its width in thousandths of an em.
 /// A glyph [`Setter::shaped`] gives: its face (its place among the setter's), its id in that face's
-/// program, and its advance and offset (thousandths of an em).
+/// program, its advance and offset (thousandths of an em), and the cluster text it stands for
+/// (empty on a cluster's later glyphs).
 pub(crate) struct Shaped {
     pub face: usize,
     pub gid: u16,
     pub adv: f64,
     pub dx: f64,
     pub dy: f64,
+    pub text: String,
 }
 
 pub(crate) struct Line {
@@ -386,7 +388,7 @@ impl<'a> Setter<'a> {
         for p in lay(text, &self.faces.list, &|c| picks.get(&c).copied().flatten().flatten()) {
             if let Piece::Set(f, glyphs) = p {
                 let k = 1000.0 / self.faces.list[f].upem;
-                out.extend(glyphs.into_iter().map(|g| Shaped { face: f, gid: g.gid, adv: g.adv * k, dx: g.dx * k, dy: g.dy * k }));
+                out.extend(glyphs.into_iter().map(|g| Shaped { face: f, gid: g.gid, adv: g.adv * k, dx: g.dx * k, dy: g.dy * k, text: g.text }));
             }
         }
         Ok(out)

@@ -1773,4 +1773,53 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Pressing Return while editing text inserts a new line instead of closing; Mod+Return commits
+    /// both lines into the document.
+    #[cfg(feature = "fs")]
+    #[test]
+    fn edit_text_return_inserts_newline_and_mod_return_commits() {
+        crate::init_headless_process();
+        let dir = test_dir("edit-text-return");
+        let path = dir.join("line.pdf");
+        let stream = "BT /F1 11 Tf 1 0 0 1 64 680 Tm (Search finds any word in the document.) Tj ET";
+        let pdf = format!(
+            "%PDF-1.7\n             1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n             4 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n             5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n             trailer\n<< /Root 1 0 R >>\n%%EOF\n",
+            stream.len()
+        );
+        std::fs::write(&path, pdf.as_bytes()).unwrap();
+
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| {
+            s.tabs.clear();
+            s.open_path(path.clone());
+            markup::set_tool(s, markup::Tool::Text);
+            let run = reader_ops::edit::text::runs(&s.tabs[0].edit.editor.as_ref().unwrap().doc, 0).unwrap().remove(0);
+            let pt = [(run.rect[0] + run.rect[2]) / 2.0, (run.rect[1] + run.rect[3]) / 2.0];
+            text_edit::press(s, 0, pt, false);
+            let split = "Search finds ".len();
+            s.edit.te.text.set_selection(split, split);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.update(|_, tx| tx.focus("text-edit", false));
+        rt.frame(1.0 / 60.0);
+
+        // Plain Enter must insert a newline and keep editing open.
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.edit.te.open.is_some(), "pressing Enter must not close Edit text");
+        assert_eq!(rt.state.edit.te.text.text, "Search finds \nany word in the document.");
+
+        // Mod+Enter commits both lines and closes Edit text.
+        let mods = if cfg!(target_os = "macos") { rune::Mods { cmd: true, ..rune::Mods::default() } } else { rune::Mods { ctrl: true, ..rune::Mods::default() } };
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.edit.te.open.is_none(), "Mod+Enter must finish Edit text");
+        let runs = reader_ops::edit::text::runs(&rt.state.tabs[0].edit.editor.as_ref().unwrap().doc, 0).unwrap();
+        assert_eq!(runs.len(), 2, "committed Enter edit must create 2 lines: {runs:?}");
+        assert_eq!(runs[0].text.trim(), "Search finds");
+        assert_eq!(runs[1].text.trim(), "any word in the document.");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
