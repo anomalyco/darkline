@@ -310,6 +310,36 @@ fn agent_surface() {
     }
     let all = json(&["schema", "--all"]);
     assert!(all["reader.info/1"].is_object() && all["reader.error/1"].is_object());
+    let plugin_schema = &all["reader.plugin/1"];
+    assert!(plugin_schema.is_object());
+    assert!(plugin_schema["properties"]["output"].is_object());
+    assert!(plugin_schema["properties"]["api_version"].is_object());
+    assert!(plugin_schema["properties"]["contributes"]["properties"]["selection_actions"].is_object());
+    assert!(plugin_schema["properties"]["contributes"]["properties"]["signature_styles"].is_object());
+    // Plugin: TOML manifest details in snake_case, text output, and the new capability code.
+    let event = serde_json::json!({
+        "action": "export-summary",
+        "document": {"pages": 3, "page": 1, "width": 612.0, "height": 792.0, "title": "Fixture", "selection": ""}
+    })
+    .to_string();
+    let plugin = json(&[
+        "plugin",
+        "inspector",
+        "--event",
+        &event,
+        "--grant",
+        "document.read",
+        "--grant",
+        "ui.surface",
+        "--grant",
+        "output.text",
+    ]);
+    assert_eq!(plugin["schema"], "reader.plugin/1");
+    assert_eq!(plugin["api_version"], 1);
+    assert_eq!(plugin["entry"], "main.js");
+    assert!(plugin["capabilities"].as_array().unwrap().iter().any(|c| c == "output.text"));
+    assert!(plugin["contributes"]["export_actions"].as_array().unwrap().iter().any(|a| a == "export-summary"));
+    assert!(plugin["output"].as_str().unwrap().contains("3 pages"));
     // Batch: in order, ids kept, a bad job doesn't stop the rest.
     // Written with serde_json, which escapes the path (a Windows path's backslashes aren't JSON).
     let jobs = [

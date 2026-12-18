@@ -739,6 +739,12 @@ mod imp {
     /// handlers.
     pub fn settle() {
         let builds = std::mem::take(&mut *BUILDS.lock().unwrap_or_else(|e| e.into_inner()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let builds = {
+            let mut all = builds;
+            all.extend(reader_plugins::retire_gpu_workers());
+            all
+        };
         let t = rune::time::now();
         let n = builds.len();
         for b in builds {

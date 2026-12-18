@@ -5,6 +5,7 @@
 //! edit, undone like the others. Sign is in the toolbar, with its ▾ listing the signatures.
 
 use reader_i18n::{Msg, msg, t};
+use reader_plugins::Capability;
 use super::markup::Tool;
 use crate::app::App;
 use reader_ops::edit::annots;
@@ -60,21 +61,20 @@ fn load_font() {
 /// The browser: the face arrived after the dialog opened; draw the typed preview now.
 #[cfg(target_arch = "wasm32")]
 pub fn sync_font(s: &mut App) -> bool {
-    if !FONT_READY.swap(false, std::sync::atomic::Ordering::AcqRel) {
-        return false;
-    }
-    if s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 1 && c.preview.is_none())
+    let mut changed = sync_plugins(s);
+    if FONT_READY.swap(false, std::sync::atomic::Ordering::AcqRel)
+        && s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 1 && c.preview.is_none())
         && !s.edit.sg.text.text.trim().is_empty()
     {
         refresh(s);
-        return true;
+        changed = true;
     }
-    false
+    changed
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn sync_font(_s: &mut App) -> bool {
-    false
+pub fn sync_font(s: &mut App) -> bool {
+    sync_plugins(s)
 }
 pub use reader_view_core::icons::SIGN;
 
@@ -110,6 +110,8 @@ pub struct Create {
     pub strokes: Vec<Vec<[f32; 2]>>,
     image: Option<Signature>,
     pub ink: usize,
+    /// Selected plugin signature style id on the Draw tab, or none for the standard pad.
+    pub style: Option<String>,
     preview: Option<Thumb>,
     error: Option<String>,
 }
@@ -208,9 +210,46 @@ fn library(s: &mut App) -> &mut Vec<Saved> {
     s.edit.sg.library.get_or_insert_with(Vec::new)
 }
 
+/// Keep a finished signature in the app's store, add it to the library with its ready thumbnail,
+/// close the dialog and get it ready to place.
+fn keep(s: &mut App, sig: Signature, ready: Option<Thumb>) {
+    let id = format!("{:016x}", rune::time::system_now().duration_since(rune::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
+    if let Err(e) = crate::store::signature_save(s.dirs.as_ref(), &id, &sig) {
+        set_error(s, t::sign_cant_keep(e));
+        return;
+    }
+    let lib = library(s);
+    let saved = Saved { id: id.clone(), sig, thumb: ready };
+    let pos = if let Some(pos) = lib.iter().position(|sv| sv.id == id) {
+        lib[pos] = saved;
+        pos
+    } else {
+        lib.push(saved);
+        lib.len() - 1
+    };
+    close_create(s);
+    start_placing(s, pos);
+}
+
 /// Keep the dialog's signature: its description and (for an image) its pixels, in the app's
 /// signature store (a private folder on desktop, IndexedDB in the browser).
 fn save(s: &mut App) {
+    let Some((mode, style)) = s.edit.sg.create.as_ref().map(|c| (c.mode, c.style.clone())) else { return };
+    if mode == 0 && let Some(id) = style {
+        if style_index(s, &id).is_some() {
+            save_plugin(s, &id);
+            return;
+        }
+        let fault = plugin_index(s, &id).is_some_and(|i| s.plugins.entries[i].fault.is_some());
+        if let Some(c) = s.edit.sg.create.as_mut() {
+            c.style = None;
+        }
+        clear_plugin(s, &id);
+        if fault {
+            set_error(s, t::plugins_fault().into());
+            return;
+        }
+    }
     // Nothing to save yet: say what's missing, under the pad, rather than grey the button.
     if let Some(c) = s.edit.sg.create.as_ref()
         && !ready(c, &s.edit.sg.text)
@@ -228,23 +267,57 @@ fn save(s: &mut App) {
         set_error(s, t::sign_no_folder().into());
         return;
     }
-    let id = format!("{:016x}", rune::time::system_now().duration_since(rune::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
-    if let Err(e) = crate::store::signature_save(s.dirs.as_ref(), &id, &sig) {
-        set_error(s, t::sign_cant_keep(e));
+    let scale = s.scale.max(1.0);
+    let ready = thumb(&sig, 36.0, scale);
+    keep(s, sig, ready);
+}
+
+/// Explicit Save for a plugin style: the plugin's own finished signature only, with its ready
+/// preview pixels as the library thumbnail (no PNG decode or re-render on the UI thread).
+fn save_plugin(s: &mut App, id: &str) {
+    let Some(i) = style_index(s, id) else {
+        let fault = plugin_index(s, id).is_some_and(|i| s.plugins.entries[i].fault.is_some());
+        if let Some(c) = s.edit.sg.create.as_mut() {
+            c.style = None;
+        }
+        clear_plugin(s, id);
+        set_error(s, if fault { t::plugins_fault() } else { t::sign_need_drawing() }.into());
+        return;
+    };
+    if s.plugins.entries[i].strokes.is_empty() {
+        set_error(s, t::sign_need_drawing().into());
         return;
     }
-    let scale = s.scale.max(1.0);
-    let lib = library(s);
-    if let Some(pos) = lib.iter().position(|sv| sv.id == id) {
-        lib[pos] = Saved { thumb: thumb(&sig, 36.0, scale), id, sig };
-        s.edit.sg.create = None;
-        start_placing(s, pos);
-    } else {
-        lib.push(Saved { thumb: thumb(&sig, 36.0, scale), id, sig });
-        let n = lib.len() - 1;
-        s.edit.sg.create = None;
-        start_placing(s, n);
+    if s.plugins.entries[i].busy() {
+        set_error(s, t::plugins_busy().into());
+        return;
     }
+    let Some(sig) = crate::plugins::signature(s, i) else {
+        set_error(s, t::plugins_fault().into());
+        return;
+    };
+    if s.dirs.is_none() && cfg!(feature = "fs") {
+        set_error(s, t::sign_no_folder().into());
+        return;
+    }
+    let ready = plugin_thumb(&s.plugins.entries[i]);
+    keep(s, sig, ready);
+}
+
+// Match the worker's crop exactly. Reusing the full pad here would squash tall signatures
+// into the cropped stamp's aspect ratio. No PNG decode or bounds scan on the UI thread.
+fn plugin_thumb(entry: &crate::plugins::Entry) -> Option<Thumb> {
+    let texture = entry.frame.as_ref()?.texture.as_ref()?;
+    let [x, y, w, h] = texture.ink_rect()?;
+    entry.pixels.as_ref()?.with_rgba(|width, height, bytes| {
+        if (width, height) != (texture.width, texture.height) { return None; }
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for row in y..y + h {
+            let offset = ((row * width + x) * 4) as usize;
+            rgba.extend_from_slice(bytes.get(offset..offset + w as usize * 4)?);
+        }
+        Some((Pixels::from_rgba(w, h, rgba), w as f32 / 2., h as f32 / 2.))
+    })?
 }
 
 fn remove(s: &mut App, i: usize) {
@@ -286,6 +359,97 @@ fn set_error(s: &mut App, e: String) {
     }
 }
 
+/// Enabled, healthy plugins whose declared style can actually return a signature.
+fn style_ready(entry: &crate::plugins::Entry) -> bool {
+    let manifest = &entry.package.manifest;
+    entry.enabled
+        && entry.fault.is_none()
+        && !manifest.contributes.signature_styles.is_empty()
+        && manifest.has(Capability::DocumentEdit)
+        && manifest.has(Capability::CanvasShader)
+}
+
+fn style_entries(s: &App) -> Vec<(usize, String, String)> {
+    s.plugins
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| style_ready(e))
+        .map(|(i, e)| (i, e.package.manifest.id.clone(), e.package.manifest.name.clone()))
+        .collect()
+}
+
+fn style_index(s: &App, id: &str) -> Option<usize> {
+    s.plugins.entries.iter().position(|e| e.package.manifest.id == id && style_ready(e))
+}
+
+fn plugin_index(s: &App, id: &str) -> Option<usize> {
+    s.plugins.entries.iter().position(|e| e.package.manifest.id == id)
+}
+
+fn active_style<'a>(s: &'a App, c: &Create) -> Option<(usize, &'a crate::plugins::Entry)> {
+    let i = style_index(s, c.style.as_deref()?)?;
+    Some((i, s.plugins.entries.get(i)?))
+}
+
+fn clear_plugin(s: &mut App, id: &str) {
+    if let Some(i) = plugin_index(s, id) {
+        crate::plugins::clear(s, i);
+    }
+}
+
+fn select_style(s: &mut App, next: Option<String>) {
+    let Some(c) = s.edit.sg.create.as_ref() else { return };
+    if c.style == next {
+        return;
+    }
+    let old = c.style.clone();
+    if let Some(c) = s.edit.sg.create.as_mut() {
+        c.style = None;
+        c.error = None;
+    }
+    if let Some(id) = old {
+        clear_plugin(s, &id);
+    }
+    let Some(id) = next else { return };
+    if style_index(s, &id).is_some() {
+        clear_plugin(s, &id);
+        if style_index(s, &id).is_some() {
+            if let Some(c) = s.edit.sg.create.as_mut() {
+                c.style = Some(id);
+            }
+            return;
+        }
+    }
+    if plugin_index(s, &id).is_some_and(|i| s.plugins.entries[i].fault.is_some()) {
+        set_error(s, t::plugins_fault().into());
+    }
+}
+
+/// Drop a dialog's plugin style when its plugin is disabled, removed or faults while it is open.
+fn sync_plugins(s: &mut App) -> bool {
+    let Some(id) = s.edit.sg.create.as_ref().and_then(|c| c.style.clone()) else { return false };
+    if style_index(s, &id).is_some() {
+        return false;
+    }
+    let fault = plugin_index(s, &id).is_some_and(|i| s.plugins.entries[i].fault.is_some());
+    if let Some(c) = s.edit.sg.create.as_mut() {
+        c.style = None;
+        if fault && c.mode == 0 {
+            c.error = Some(t::plugins_fault().into());
+        }
+    }
+    clear_plugin(s, &id);
+    true
+}
+
+fn close_create(s: &mut App) {
+    let id = s.edit.sg.create.take().and_then(|c| c.style);
+    if let Some(id) = id {
+        clear_plugin(s, &id);
+    }
+}
+
 /// The typed or imported signature, drawn as it will look.
 fn refresh(s: &mut App) {
     let scale = s.scale.max(1.0);
@@ -299,6 +463,11 @@ fn refresh(s: &mut App) {
 fn open_create(s: &mut App) {
     #[cfg(target_arch = "wasm32")]
     load_font();
+    if let Some(old) = s.edit.sg.create.take()
+        && let Some(id) = old.style
+    {
+        clear_plugin(s, &id);
+    }
     s.edit.sg.menu_open = false;
     s.edit.sg.placing = None;
     s.edit.sg.create = Some(Create::default());
@@ -317,6 +486,16 @@ fn draw(s: &mut App, d: &Drag) {
                 st.push(p);
             }
         }
+        Phase::Up => {}
+    }
+}
+
+fn draw_plugin(s: &mut App, id: &str, d: &Drag) {
+    let Some(i) = style_index(s, id) else { return };
+    let p = [d.x.clamp(0.0, PAD[0]) / PAD[0], d.y.clamp(0.0, PAD[1]) / PAD[1]];
+    match d.phase {
+        Phase::Down => crate::plugins::draw(s, i, p, true),
+        Phase::Move => crate::plugins::draw(s, i, p, false),
         Phase::Up => {}
     }
 }
@@ -593,10 +772,33 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let _ = popover(s, k).padding(8.0).child(list).build(k, layer);
 }
 
-fn pad(c: &Create, k: &Kit) -> El {
+fn pad(s: &App, c: &Create, k: &Kit) -> El {
     let paper = crate::chrome::kit(false);
     let mut p = paper_box("sign-pad", k).size(PAD[0], PAD[1]);
     if c.mode == 0 {
+        if let Some((_, entry)) = active_style(s, c) {
+            p = if let Some(px) = &entry.pixels {
+                p.child(el().key("sign-plugin-preview").absolute(0.0, 0.0).size(PAD[0], PAD[1]).pixels(px))
+            } else if !entry.strokes.is_empty() {
+                // While the plugin's frame is still rendering, the normalized strokes in hand show
+                // at the pad's 448 x 160 measure instead of leaving the pad blank.
+                let color = ink_color(0);
+                let mut shape = Drawn::new();
+                for st in &entry.strokes {
+                    let pts: Vec<[f32; 2]> = st.iter().map(|q| [q[0] * PAD[0], q[1] * PAD[1]]).collect();
+                    shape = match pts.as_slice() {
+                        [] => shape,
+                        [only] => shape.line(*only, *only, STROKE, LineCap::Round, color),
+                        _ => shape.stroke(pts, STROKE, color),
+                    };
+                }
+                p.child(canvas(shape).absolute(0.0, 0.0).size(PAD[0], PAD[1]))
+            } else {
+                p.child(el().absolute(0.0, 0.0).size(PAD[0], PAD[1]).center().child(text(t::sign_here()).font(k.ty.small).color(paper.c.text_faint)))
+            };
+            let id = entry.package.manifest.id.clone();
+            return p.label(t::sign_pad()).cursor(Cursor::Crosshair).on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| draw_plugin(s, &id, d));
+        }
         p = p.child(el().absolute(24.0, BASELINE).size(PAD[0] - 48.0, 1.0).fill(paper.c.border_base));
         let color = ink_color(c.ink);
         let mut shape = Drawn::new();
@@ -658,23 +860,66 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
     });
     let mut body = col().w_full().px(16.0).gap(12.0).child(modes.build(k).key("sign-mode"));
+    if c.mode == 0 {
+        let styles = style_entries(s);
+        if !styles.is_empty() {
+            let active = active_style(s, c).and_then(|(i, _)| styles.iter().position(|(j, _, _)| *j == i)).map_or(0, |n| n + 1);
+            let mut labels = vec![t::plugins_standard().to_string()];
+            labels.extend(styles.iter().map(|(_, _, name)| name.clone()));
+            let ids: Vec<String> = styles.iter().map(|(_, id, _)| id.clone()).collect();
+            let picker = SegmentedControl::new(&labels, Some(active)).width(Some(PAD[0])).label(t::plugins_style()).on_pick(move |s: &mut App, option: usize, _tx: &mut Tx| {
+                if option == 0 {
+                    select_style(s, None);
+                } else if let Some(id) = ids.get(option - 1) {
+                    select_style(s, Some(id.clone()));
+                }
+            });
+            body = body.child(col().w_full().gap(4.0).child(text(t::plugins_style()).font(k.ty.small).color(k.c.text_muted)).child(picker.build(k).key("sign-style")));
+        }
+    }
     if c.mode == 1 {
         let input = TextInput::new(&s.edit.sg.text).label(t::sign_name()).placeholder(t::sign_your_name()).width(None).on_edit(|s: &mut App| &mut s.edit.sg.text).on_change(|s: &mut App, _tx: &mut Tx| refresh(s)).on_submit(|s: &mut App, _tx: &mut Tx| save(s));
         body = body.child(input.build(k).key("sign-text"));
     }
-    body = body.child(pad(c, k));
-    let mut tools = row().w_full().center_y().justify_between();
-    tools = if c.mode == 2 { tools.child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted)) } else { tools.child(inks(c, k)) };
-    tools = match c.mode {
-        0 if !c.strokes.is_empty() => tools.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
-            if let Some(c) = s.edit.sg.create.as_mut() {
-                c.strokes.clear();
-            }
-        }).build(k).key("sign-clear")),
-        2 => tools.child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image")),
-        _ => tools,
-    };
-    body = body.child(tools);
+    body = body.child(pad(s, c, k));
+    let plugin = if c.mode == 0 { active_style(s, c) } else { None };
+    if let Some((idx, entry)) = plugin
+        && entry.frame.as_ref().is_some_and(|f| !f.controls.is_empty())
+    {
+        body = body.child(crate::plugins::controls(s, idx, k));
+    }
+    if c.mode == 2 {
+        let tools = row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted))
+            .child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image"));
+        body = body.child(tools);
+    } else if let Some((_, entry)) = plugin {
+        if !entry.strokes.is_empty() || entry.pixels.is_some() {
+            let id = entry.package.manifest.id.clone();
+            let clear = Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(move |s: &mut App| {
+                if let Some(i) = style_index(s, &id) {
+                    crate::plugins::clear(s, i);
+                }
+                if let Some(c) = s.edit.sg.create.as_mut() {
+                    c.error = None;
+                }
+            }).build(k).key("sign-clear");
+            body = body.child(row().w_full().center_y().justify_end().child(clear));
+        }
+    } else {
+        let mut tools = row().w_full().center_y().justify_between().child(inks(c, k));
+        if !c.strokes.is_empty() {
+            tools = tools.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
+                if let Some(c) = s.edit.sg.create.as_mut() {
+                    c.strokes.clear();
+                }
+            }).build(k).key("sign-clear"));
+        }
+        body = body.child(tools);
+    }
     if let Some(e) = &c.error {
         body = body.child(crate::chrome::inline_error("sign-error", e.clone(), k).w_full());
     }
@@ -684,14 +929,14 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .gap(8.0)
         .center_y()
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.sg.create = None).build(k).key("sign-cancel"))
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| close_create(s)).build(k).key("sign-cancel"))
         .child(Button::new(t::sign_save()).variant(ButtonVariant::Submit).on_press(save).build(k).key("sign-save"));
     Dialog::new("signature", t::sign_new_title()).close_button(false)
         .description(t::sign_new_about())
         .width(PAD[0] + 32.0)
         .fit()
         .open(true)
-        .on_close(|s: &mut App| s.edit.sg.create = None)
+        .on_close(|s: &mut App| close_create(s))
         .child(body)
         .child(foot)
         .build(k, layer);

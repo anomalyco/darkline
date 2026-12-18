@@ -14,6 +14,7 @@ pub mod models;
 pub mod inspect;
 pub mod ocr;
 pub mod outline;
+pub mod plugin;
 pub mod print;
 pub mod redact;
 pub mod repair;

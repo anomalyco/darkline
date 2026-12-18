@@ -318,6 +318,7 @@ fn panel_name(p: Panel) -> String {
         Panel::Outline => "outline",
         Panel::Changes => "changes",
         Panel::Layers => "layers",
+        Panel::Plugins => "plugins",
     }
     .to_string()
 }

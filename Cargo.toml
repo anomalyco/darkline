@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/view-core", "crates/mobile-view", "crates/export", "crates/i18n", "crates/js", "crates/log", "crates/mcp", "crates/ocr", "crates/ocr-wasm", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
+members = ["crates/core", "crates/view-core", "crates/mobile-view", "crates/export", "crates/i18n", "crates/js", "crates/plugins", "crates/plugins-wasm", "crates/log", "crates/mcp", "crates/ocr", "crates/ocr-wasm", "crates/ops", "crates/pdf3d", "crates/render-3d", "crates/render-gpu", "crates/scan", "crates/ffi", "apps/cli", "apps/desktop", "apps/setup"]
 exclude = ["vendor", "tear"]
 
 [workspace.package]
@@ -58,6 +58,14 @@ strip = true
 [profile.ocr-wasm]
 inherits = "release"
 opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+
+# A separate Web Worker module. Its linear memory and traps are local to one plugin.
+[profile.plugins-wasm]
+inherits = "release"
+opt-level = "s"
 codegen-units = 1
 lto = "fat"
 panic = "abort"
