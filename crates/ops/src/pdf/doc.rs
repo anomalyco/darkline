@@ -769,7 +769,7 @@ impl EditDoc {
                     Some(ft) => ft == b"Sig",
                     None => parent_sig,
                 };
-                if sig && d.has(b"V") {
+                if sig && !matches!(d.get(b"V"), None | Some(Obj::Null)) {
                     n += 1;
                     if let Some(Obj::Ref(v)) = d.get(b"V") {
                         values.insert(*v);
@@ -782,6 +782,7 @@ impl EditDoc {
         }
         if let Some(Obj::Dict(perms)) = self.dget(&cat, b"Perms")
             && let Some(mdp) = perms.get(b"DocMDP")
+            && !matches!(mdp, Obj::Null)
             && !matches!(mdp, Obj::Ref(r) if values.contains(r))
         {
             n += 1;

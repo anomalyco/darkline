@@ -763,7 +763,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.relayout();
         changed = true;
     }
-    changed |= crate::edit::poll(s);
+    changed |= crate::edit::poll(s, tx);
     changed |= crate::export::poll(s);
     changed |= crate::image_export::poll(s);
     changed |= crate::snapshot::poll(s);
@@ -950,6 +950,16 @@ impl App {
         self.next_id += 1;
         self.tabs.push(Tab::new(id, path));
         id
+    }
+
+    #[cfg(feature = "fs")]
+    pub(crate) fn open_in_background(&mut self, path: PathBuf) {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if !self.tabs.iter().any(|t| t.path == path) {
+            let id = self.add_tab(path.clone());
+            self.start_open(id, path);
+            self.mark_dirty();
+        }
     }
 
     /// Open a file in a new tab (or switch to it if it is open).

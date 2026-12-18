@@ -58,6 +58,8 @@ pub enum Command {
     Annotations(cmd::inspect::AnnotationsArgs),
     /// Form fields: name, type, value, options, flags, and where each widget sits (use `form` to add, fill, edit, delete or flatten).
     Forms(cmd::inspect::FormsArgs),
+    /// Verify each PDF signature and report later revisions separately. Exit 1 if verification fails or is unsupported.
+    Signatures(cmd::signatures::SignaturesArgs),
     /// Author, fill, edit, delete and flatten form fields (use `forms` to inspect and list them).
     Form(cmd::form::FormArgs),
     /// The JavaScript a document carries, read statically: never run.
@@ -113,7 +115,7 @@ pub enum Command {
     Diff(cmd::diff::DiffArgs),
     /// Text diff of two PDFs, page by page.
     Textdiff(cmd::diff::TextdiffArgs),
-    /// Sign an incremental copy with a certificate, or list the available identities.
+    /// Sign an incremental copy of an unencrypted PDF with a certificate, or list the available identities.
     Sign(cmd::sign::SignArgs),
     // Transform
     /// Split into several PDFs: every N pages, at given pages, or by ranges.
@@ -216,6 +218,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Links(a) => cmd::inspect::links(a, g),
         Command::Annotations(a) => cmd::inspect::annotations(a, g),
         Command::Sign(a) => cmd::sign::run(a, g),
+        Command::Signatures(a) => cmd::signatures::run(a, g),
         Command::Forms(a) => cmd::inspect::forms(a, g),
         Command::Form(a) => cmd::form::form(a, g),
         Command::Scripts(a) => cmd::script::run(a, g),

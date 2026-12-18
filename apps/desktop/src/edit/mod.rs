@@ -172,6 +172,8 @@ pub struct Edit {
     pub drop_row: Option<usize>,
     /// The unsaved-changes question is open.
     pub closing: Option<Closing>,
+    /// The signed copy must finish before closing its tab or ending the process.
+    after_signing: Option<Closing>,
     /// Tabs the user chose "Don't Save" on during the current multi-tab window close or quit;
     /// cleared if a later tab cancels the close so those tabs stay dirty with their journals intact.
     pub(crate) discarding: Vec<u64>,
@@ -221,8 +223,35 @@ pub struct Edit {
 
 /// Work finished off the main thread (a compressed copy, a stamp's preview, the fonts a text edit
 /// can use). True when the view changed.
-pub fn poll(s: &mut App) -> bool {
-    sign::poll(s) | document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s) | crop::poll(s) | flatten::poll(s) | split_merge::poll(s) | impose::poll(s) | watermarks::poll(s) | pdfa::poll(s) | greyscale::poll(s) | accessibility::poll(s)
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let signing = sign::poll(s);
+    let sign_changed = signing != sign::Poll::Idle;
+    if sign_changed && !sign::saving(s) && let Some(closing) = s.edit.after_signing.take() {
+        // Keep the document and the error on screen after a failed save.
+        if signing == sign::Poll::SaveFailed {
+            s.edit.discarding.clear();
+            if closing == Closing::Quit {
+                crate::updater::view::quit_cancelled(s);
+                tx.cancel_quit();
+            }
+        } else {
+            go_on(s, closing, tx);
+        }
+    }
+    sign_changed
+        | document::poll(s)
+        | stamps::poll(s)
+        | bookmarks::poll(s)
+        | text_edit::poll(s)
+        | replace::poll(s)
+        | crop::poll(s)
+        | flatten::poll(s)
+        | split_merge::poll(s)
+        | impose::poll(s)
+        | watermarks::poll(s)
+        | pdfa::poll(s)
+        | greyscale::poll(s)
+        | accessibility::poll(s)
 }
 
 /// The document dialogs, over everything else.
@@ -703,7 +732,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
     let ocr_pairs: Vec<(usize, usize)> = ckeys.iter().enumerate().filter_map(|(j, k)| cfirst.get(k).map(|&p| (p, j))).collect();
     ed.ckeys = ckeys;
     ed.keys = keys;
-    tab.edit.fields = edit::forms::fields(&ed.doc);
+    tab.edit.fields = forms::fields(&ed.doc);
     let old = tab.doc.replace(doc.clone());
     // Another document: its annotations may have moved, so the 3D viewport and the page's model
     // cache are for a file that is no longer on screen.
@@ -1050,11 +1079,10 @@ enum Unsaved {
     Failed(String),
 }
 
-/// Whether any active inline editor (form field, text edit, text box, or note) holds typed text
-/// that has not been committed to the document yet.
+/// Whether an inline edit or a signature in progress must hold off an automatic restart.
 #[cfg(any(test, feature = "updates"))]
 pub(crate) fn has_uncommitted(s: &App) -> bool {
-    forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || markup::has_uncommitted(s)
+    sign::dialog_open(s) || forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || markup::has_uncommitted(s)
 }
 
 /// What's being typed into a form field, a text edit, a text box or a note, taken into the
@@ -1429,22 +1457,38 @@ fn finish_discards(s: &mut App) {
     }
 }
 
-/// Closing tab `i` with unsaved changes asks first: true when it asked (or blocked on an
-/// uncommitted edit that refused to commit).
+/// Repeated requests while waiting for a provider need only one continuation. A
+/// window close includes its tabs, and a quit includes the window.
+fn defer_for_signing(s: &mut App, request: Closing) -> bool {
+    if !sign::saving(s) {
+        return false;
+    }
+    s.edit.after_signing = Some(match (s.edit.after_signing, request) {
+        (Some(Closing::Quit), _) | (_, Closing::Quit) => Closing::Quit,
+        (Some(Closing::Window), _) | (_, Closing::Window) => Closing::Window,
+        (_, tab) => tab,
+    });
+    true
+}
+
+/// Closing tab `i` with unsaved changes asks first. True if blocked or deferred.
 pub fn ask_before_closing(s: &mut App, i: usize) -> bool {
     if i == s.active && !commit_typing(s) {
         return true;
     }
-    match s.tabs.get(i) {
-        Some(t) if t.edit.dirty() => {
-            s.edit.closing = Some(Closing::Tab(t.id));
-            if i != s.active {
-                s.activate(i);
-            }
-            true
-        }
-        _ => false,
+    let Some(tab) = s.tabs.get(i) else { return false };
+    let closing = Closing::Tab(tab.id);
+    let dirty = tab.edit.dirty();
+    if defer_for_signing(s, closing) {
+        return true;
     }
+    if dirty {
+        s.edit.closing = Some(closing);
+        if i != s.active {
+            s.activate(i);
+        }
+    }
+    dirty
 }
 
 /// The window's close button: commit active typing, then ask when any tab has unsaved changes.
@@ -1452,7 +1496,7 @@ pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
     if s.edit.closing.is_none() {
         s.edit.discarding.clear();
     }
-    if !commit_typing(s) {
+    if !commit_typing(s) || defer_for_signing(s, Closing::Window) {
         return rune::CloseResponse::Defer;
     }
     match next_unsaved(s) {
@@ -1476,6 +1520,9 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
     }
     if !commit_typing(s) {
         crate::updater::view::quit_cancelled(s);
+        return rune::QuitResponse::Defer;
+    }
+    if defer_for_signing(s, Closing::Quit) {
         return rune::QuitResponse::Defer;
     }
     match next_unsaved(s) {
@@ -1555,6 +1602,9 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
 /// Closing or quitting goes on after the tab it asked about is saved or let go: the next edited
 /// tab is asked about, or the tab, the window or the app closes.
 pub fn go_on(s: &mut App, closing: Closing, tx: &mut Tx) {
+    if defer_for_signing(s, closing) {
+        return;
+    }
     match closing {
         Closing::Tab(id) => {
             s.close_tab_id(id);

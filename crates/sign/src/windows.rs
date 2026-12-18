@@ -25,29 +25,48 @@ impl Drop for Context {
     }
 }
 
+impl Context {
+    fn encoded(&self) -> &[u8] {
+        // SAFETY: the store allocated the DER buffer and self holds a live reference.
+        unsafe { std::slice::from_raw_parts((*self.0).pbCertEncoded, (*self.0).cbCertEncoded as usize) }
+    }
+
+    fn has_provider(&self) -> bool {
+        let mut size = 0;
+        // SAFETY: querying the property's size needs no output buffer or key access.
+        unsafe { CertGetCertificateContextProperty(self.0, CERT_KEY_PROV_INFO_PROP_ID, null_mut(), &mut size) != 0 }
+    }
+}
+
+fn personal_store() -> Result<HCERTSTORE> {
+    // SAFETY: the store name is nul-terminated. The caller closes the returned store.
+    let store = unsafe { CertOpenSystemStoreW(0, w!("MY")) };
+    if store.is_null() {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(store)
+}
+
 pub(super) fn open() -> Result<Vec<Identity>> {
     let mut ids = vec![];
+    let store = personal_store()?;
     // SAFETY: enumeration frees the preceding cursor, including on the last call. Each
     // returned identity keeps its own reference alive after the store closes.
     unsafe {
-        let store = CertOpenSystemStoreW(0, w!("MY"));
-        if store.is_null() {
-            return Err(io::Error::last_os_error().into());
-        }
         let mut cursor = null_mut();
         loop {
             cursor = CertEnumCertificatesInStore(store, cursor);
             if cursor.is_null() {
                 break;
             }
-            let mut size = 0;
-            if CertGetCertificateContextProperty(cursor, CERT_KEY_PROV_INFO_PROP_ID, null_mut(), &mut size) == 0 {
+            let owned = CertDuplicateCertificateContext(cursor);
+            if owned.is_null() {
                 continue;
             }
+            let context = Context(owned);
             let der = std::slice::from_raw_parts((*cursor).pbCertEncoded, (*cursor).cbCertEncoded as usize);
-            let owned = CertDuplicateCertificateContext(cursor);
-            if !owned.is_null()
-                && let Ok(mut id) = Identity::new(der, Context(owned))
+            if context.has_provider()
+                && let Ok(mut id) = Identity::new(der, context)
             {
                 add_issuers(cursor, &mut id);
                 ids.push(id);
@@ -80,6 +99,27 @@ fn add_issuers(cert: *const CERT_CONTEXT, id: &mut Identity) {
 }
 
 impl Key for Context {
+    fn refresh(&self) -> Result<Option<Box<dyn Key>>> {
+        // A duplicate of the old context still sees its cached properties. Find the
+        // certificate in a newly opened store before checking policy and acquiring a key.
+        let store = personal_store()?;
+        // SAFETY: CERT_FIND_EXISTING takes a live certificate context. The returned
+        // reference survives closing the store without CERT_CLOSE_STORE_FORCE_FLAG.
+        let found = unsafe {
+            let found = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, self.0.cast(), null());
+            CertCloseStore(store, 0);
+            found
+        };
+        if found.is_null() {
+            return Err("the selected certificate is no longer in the Personal store".into());
+        }
+        let fresh = Context(found);
+        if fresh.encoded() != self.encoded() || !fresh.has_provider() {
+            return Err("the selected signing identity has changed".into());
+        }
+        Ok(Some(Box::new(fresh)))
+    }
+
     fn store_usage(&self) -> Result<Option<ExtendedKeyUsage>> {
         // Windows stores an administrator's additional restrictions as DER. An absent
         // property leaves the certificate's own EKU in force. An empty list denies all.
@@ -104,11 +144,11 @@ impl Key for Context {
 
     fn sign(&self, algorithm: Algorithm, digest: &[u8], _: Option<&str>) -> Result<Vec<u8>> {
         let (mut key, mut spec, mut free) = (0, 0, 0);
+        let flags = CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG | CRYPT_ACQUIRE_COMPARE_KEY_FLAG;
         // SAFETY: the certificate lives through the operation. The provider determines
         // ownership of the handle and whether it is an NCRYPT_KEY_HANDLE or HCRYPTPROV.
         unsafe {
-            if CryptAcquireCertificatePrivateKey(self.0, CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG, null(), &mut key, &mut spec, &mut free) == 0
-            {
+            if CryptAcquireCertificatePrivateKey(self.0, flags, null(), &mut key, &mut spec, &mut free) == 0 {
                 return Err(io::Error::last_os_error().into());
             }
             let result = if spec == CERT_NCRYPT_KEY_SPEC {

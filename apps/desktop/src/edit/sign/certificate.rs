@@ -5,7 +5,9 @@ use crate::app::App;
 use reader_i18n::t;
 use reader_ops::edit::certificate::{self, Identity, Options, Placement, Source, TimestampServer};
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, TextInput,
+};
 use rune_theme_opencode::icons as ic;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -17,21 +19,31 @@ use zeroize::{Zeroize, Zeroizing};
 #[derive(Default)]
 pub(super) struct State {
     tab: Option<u64>,
+    revision: u64,
+    target: Option<String>,
     source: usize,
     file: Option<PathBuf>,
     secret: TextEdit,
+    tokens: Vec<certificate::Token>,
+    token: usize,
     choices: Vec<Choice>,
     identity: usize,
     fields: Vec<String>,
     field: usize,
     pub(super) artwork: usize,
+    pub(super) show_details: bool,
+    reason: TextEdit,
+    location: TextEdit,
     pub(super) placing: bool,
     pub(super) placed: Option<(usize, [f64; 4])>,
     url: TextEdit,
+    timestamp: bool,
+    custom: bool,
     root: Option<PathBuf>,
     menu: Option<&'static str>,
     error: Option<String>,
     missing_pin: bool,
+    bad_password: bool,
     invalid_url: bool,
     job: Option<Receiver<Result<Outcome, String>>>,
 }
@@ -45,7 +57,9 @@ struct Choice {
 }
 
 enum Outcome {
+    Tokens(Vec<certificate::Token>),
     Loaded(Vec<Choice>, Vec<String>),
+    NoIdentities,
     Signed(PathBuf),
 }
 
@@ -54,13 +68,21 @@ impl State {
         self.tab.is_some()
     }
 
+    pub(super) fn visible(&self, s: &App) -> bool {
+        !self.placing && s.tab().is_some_and(|t| self.tab == Some(t.id))
+    }
+
     fn clear_secret(&mut self) {
         self.secret.text.zeroize();
         self.secret = TextEdit::default();
     }
 
     fn needs_position(&self) -> bool {
-        self.field == 0 && self.artwork > 0 && self.placed.is_none()
+        self.field == 0 && (self.show_details || self.artwork > 0) && self.placed.is_none()
+    }
+
+    pub(super) fn saving(&self) -> bool {
+        self.job.is_some() && !self.choices.is_empty()
     }
 
     fn work(&mut self, job: impl FnOnce() -> Result<Outcome, String> + Send + 'static) {
@@ -68,6 +90,7 @@ impl State {
         self.job = Some(rx);
         self.menu = None;
         self.error = None;
+        self.bad_password = false;
         if let Err(e) = crate::background::spawn("sign", move || {
             let _ = tx.send(job());
             crate::boot::wake();
@@ -79,6 +102,14 @@ impl State {
 }
 
 pub(crate) fn open(s: &mut App) {
+    begin(s, None);
+}
+
+pub(crate) fn open_field(s: &mut App, name: String) {
+    begin(s, Some(name));
+}
+
+fn begin(s: &mut App, target: Option<String>) {
     if s.edit.sg.cert.active() || !super::super::commit_typing(s) {
         return;
     }
@@ -87,15 +118,19 @@ pub(crate) fn open(s: &mut App) {
         return;
     }
     library(s);
-    s.edit.sg.cert.tab = s.tab().map(|t| t.id);
+    if let Some(tab) = s.tab() {
+        s.edit.sg.cert =
+            State { tab: Some(tab.id), revision: tab.edit.rev(), show_details: target.is_some(), target, ..Default::default() };
+    }
 }
 
 pub(super) fn close(s: &mut App) {
     let st = &mut s.edit.sg.cert;
-    if st.job.is_some() && !st.choices.is_empty() {
+    if st.saving() {
         return;
     }
     st.clear_secret();
+    s.edit.sg.create = None;
     *st = State::default();
 }
 
@@ -105,38 +140,63 @@ pub(super) fn placed(s: &mut App, page: usize, rect: [f64; 4]) {
     st.placed = Some((page, rect));
 }
 
-pub(super) fn poll(s: &mut App) -> bool {
+pub(super) fn poll(s: &mut App) -> super::Poll {
     let tab = s.tab().map(|t| t.id);
     let st = &mut s.edit.sg.cert;
-    if st.active() && st.tab != tab && st.job.is_none() {
+    if st.active() && st.tab != tab && !st.saving() {
         if st.placing {
             s.edit.sg.placing = None;
         }
         close(s);
-        return true;
+        return super::Poll::Changed;
     }
-    let Some(job) = &st.job else { return false };
+    let Some(job) = &st.job else { return super::Poll::Idle };
     let result = match job.try_recv() {
         Ok(result) => result,
-        Err(mpsc::TryRecvError::Empty) => return false,
+        Err(mpsc::TryRecvError::Empty) => return super::Poll::Idle,
         Err(e) => Err(e.to_string()),
     };
     st.job = None;
     match result {
+        Ok(Outcome::Tokens(tokens)) => {
+            st.tokens = tokens;
+            st.token = 0;
+        }
         Ok(Outcome::Loaded(choices, fields)) => {
+            if let Some(name) = &st.target {
+                let Some(i) = fields.iter().position(|f| f == name) else {
+                    st.error = Some(t::cert_changed().to_string());
+                    return super::Poll::Changed;
+                };
+                st.field = i + 1;
+            }
             st.choices = choices;
             st.fields = fields;
             st.clear_secret();
         }
+        Ok(Outcome::NoIdentities) => st.error = Some(t::cert_no_eligible().to_string()),
         Ok(Outcome::Signed(path)) => {
+            let foreground = st.tab == tab;
             close(s);
-            s.open_path(path);
+            if foreground {
+                s.open_path(path);
+            } else {
+                s.open_in_background(path);
+            }
+        }
+        Err(e) if !st.choices.is_empty() => {
+            // Saving is an action failure. Keep it visible even if the user
+            // switched tabs while the signing provider was waiting for a PIN.
+            s.edit.error = Some(t::cert_failure(e));
+            close(s);
+            return super::Poll::SaveFailed;
         }
         Err(e) => {
-            st.error = Some(if st.source == 0 && st.choices.is_empty() { t::cert_open_failed().to_owned() } else { t::cert_failure(e) });
+            st.bad_password = st.source == 0 && st.choices.is_empty();
+            st.error = Some(if st.bad_password { t::cert_open_failed().to_owned() } else { t::cert_failure(e) });
         }
     }
-    true
+    super::Poll::Changed
 }
 
 fn selected_file(k: &Kit, path: &Path, pick: fn(&mut App, &mut Tx)) -> El {
@@ -178,6 +238,7 @@ fn pick_file(s: &mut App, tx: &mut Tx) {
         {
             st.file = Some(path);
             st.error = None;
+            st.bad_password = false;
             st.clear_secret();
             if kind == 0 {
                 tx.focus_when_shown("cert-secret", false);
@@ -186,14 +247,37 @@ fn pick_file(s: &mut App, tx: &mut Tx) {
     });
 }
 
+fn find_tokens(s: &mut App) {
+    let st = &mut s.edit.sg.cert;
+    let Some(module) = st.file.clone() else { return };
+    if st.source == 1 && st.job.is_none() {
+        st.work(move || match certificate::tokens(&module) {
+            Ok(tokens) if tokens.is_empty() => Ok(Outcome::NoIdentities),
+            Ok(tokens) => Ok(Outcome::Tokens(tokens)),
+            Err(e) => Err(e.to_string()),
+        });
+    }
+}
+
 fn load(s: &mut App, tx: &mut Tx) {
-    let Some(doc) = s.tab().and_then(|t| t.edit.editor.as_ref()).map(|ed| ed.doc.clone()) else { return };
+    let Some(doc) = s.tab().and_then(|t| t.edit.editor.as_ref()).map(|ed| ed.doc.clone()) else {
+        return;
+    };
     let st = &mut s.edit.sg.cert;
     if st.job.is_some() {
         return;
     }
     let source = match (st.source, st.file.clone()) {
         (0, Some(path)) => Source::Pkcs12(path),
+        (1, Some(module)) if !st.tokens.is_empty() => {
+            let token = &st.tokens[st.token];
+            if token.needs_pin && st.secret.text.is_empty() {
+                st.missing_pin = true;
+                tx.focus_when_shown("cert-secret", false);
+                return;
+            }
+            Source::Pkcs11Login { module, token: token.name.clone() }
+        }
         (1, Some(path)) => Source::Pkcs11(path),
         #[cfg(any(windows, target_os = "macos"))]
         (2, _) => Source::System,
@@ -202,7 +286,11 @@ fn load(s: &mut App, tx: &mut Tx) {
     let pw = Zeroizing::new(st.secret.text.clone());
     st.clear_secret();
     st.work(move || {
-        let ids = source.identities(&pw).map_err(|e| e.to_string())?;
+        let ids = match source.identities(&pw) {
+            Ok(ids) => ids,
+            Err(e) if e.is::<certificate::NoIdentities>() => return Ok(Outcome::NoIdentities),
+            Err(e) => return Err(e.to_string()),
+        };
         let choices = ids
             .into_iter()
             .map(|id| {
@@ -226,6 +314,7 @@ fn load(s: &mut App, tx: &mut Tx) {
 fn back(s: &mut App) {
     let st = &mut s.edit.sg.cert;
     st.clear_secret();
+    st.tokens.clear();
     st.choices.clear();
     st.missing_pin = false;
     st.invalid_url = false;
@@ -238,17 +327,25 @@ fn back(s: &mut App) {
 fn save(s: &mut App, tx: &mut Tx) {
     let Some(tab) = s.tab() else { return };
     let id = tab.id;
+    let revision = tab.edit.rev();
     let st = &s.edit.sg.cert;
     if st.tab != Some(id) || st.job.is_some() {
         return;
     }
+    if st.revision != revision {
+        s.edit.sg.cert.error = Some(t::cert_changed().to_string());
+        return;
+    }
     if st.needs_position() {
-        s.edit.sg.placing = Some(st.artwork - 1);
+        crate::reading::leave(s);
+        crate::arrange::leave_grid(s);
+        super::super::crop::close(s);
+        crate::snapshot::close(s);
+        s.edit.sg.placing = s.edit.sg.cert.artwork.checked_sub(1);
         s.edit.sg.cert.placing = true;
         return;
     }
-    let url = st.url.text.trim();
-    if !url.is_empty() && !TimestampServer::valid_url(url) {
+    if st.timestamp && st.custom && !TimestampServer::valid_url(st.url.text.trim()) {
         s.edit.sg.cert.invalid_url = true;
         tx.focus_when_shown("cert-url", false);
         return;
@@ -263,7 +360,13 @@ fn save(s: &mut App, tx: &mut Tx) {
         .filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s, path, _| {
         let Some(tab) = s.tab().filter(|t| t.id == id) else { return };
-        let Some(doc) = tab.edit.editor.as_ref().map(|ed| ed.doc.clone()) else { return };
+        if tab.edit.rev() != revision {
+            s.edit.sg.cert.error = Some(t::cert_changed().to_string());
+            return;
+        }
+        let Some(doc) = tab.edit.editor.as_ref().map(|ed| ed.doc.clone()) else {
+            return;
+        };
         let sg = &mut s.edit.sg;
         let st = &mut sg.cert;
         if st.tab != Some(id) || st.job.is_some() {
@@ -281,14 +384,24 @@ fn save(s: &mut App, tx: &mut Tx) {
         };
         let pin = Zeroizing::new(st.secret.text.clone());
         st.clear_secret();
-        let url = st.url.text.trim().to_owned();
-        let root = st.root.clone();
+        let url = st.timestamp.then(|| if st.custom { st.url.text.trim() } else { TimestampServer::DIGICERT_URL }.to_owned());
+        let root = if st.custom { st.root.clone() } else { None };
+        let (reason, location, show_details) = (st.reason.text.clone(), st.location.text.clone(), st.show_details);
         st.work(move || {
-            let timestamp =
-                (!url.is_empty()).then(|| TimestampServer::new(&url, root.as_deref())).transpose().map_err(|e| e.to_string())?;
+            let timestamp = url.map(|url| TimestampServer::new(&url, root.as_deref())).transpose().map_err(|e| e.to_string())?;
             let identity = key.lock().map_err(|e| e.to_string())?;
             let pin = (!pin.is_empty()).then_some(pin.as_str());
-            let options = Options { identity: &identity, pin, timestamp: timestamp.as_ref(), placement, appearance: sig.as_ref() };
+            let options = Options {
+                identity: &identity,
+                pin,
+                timestamp: timestamp.as_ref(),
+                placement,
+                appearance: sig.as_ref(),
+                reason: &reason,
+                location: &location,
+                contact: "",
+                show_details,
+            };
             certificate::sign_copy(doc, &path, options).map_err(|e| e.to_string())?;
             Ok(Outcome::Signed(path))
         });
@@ -298,13 +411,14 @@ fn save(s: &mut App, tx: &mut Tx) {
 fn secret(st: &State, k: &Kit, label: &'static str, submit: fn(&mut App, &mut Tx)) -> El {
     let input = TextInput::new(&st.secret)
         .secure()
-        .invalid(st.missing_pin || (st.source == 0 && st.error.is_some() && st.choices.is_empty()))
+        .invalid(st.missing_pin || st.bad_password)
         .label(label)
         .width(None)
         .on_edit(|s: &mut App| &mut s.edit.sg.cert.secret)
         .on_change(|s: &mut App, _: &mut Tx| {
             s.edit.sg.cert.error = None;
             s.edit.sg.cert.missing_pin = false;
+            s.edit.sg.cert.bad_password = false;
         })
         .on_submit(submit);
     Field::new().label(label).control(input.build(k).key("cert-secret")).build(k).key("cert-credentials")
@@ -312,6 +426,29 @@ fn secret(st: &State, k: &Kit, label: &'static str, submit: fn(&mut App, &mut Tx
 
 fn hint(words: impl Into<String>, k: &Kit) -> El {
     text(words.into()).font(k.ty.small).color(k.c.text_muted).wrap().w_full()
+}
+
+fn unlock(st: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let picker =
+        Picker { key: "cert-token", label: t::cert_card(), values: st.tokens.iter().map(|t| t.name.clone()).collect(), index: st.token };
+    let mut body = col()
+        .key("cert-token-body")
+        .w_full()
+        .gap(12.0)
+        .child(picker.build(st, k, layer, |s, i| {
+            let st = &mut s.edit.sg.cert;
+            st.token = i;
+            st.missing_pin = false;
+            st.clear_secret();
+        }))
+        .child(hint(t::cert_token_hint(), k));
+    if st.tokens[st.token].needs_pin {
+        body = body.child(secret(st, k, t::cert_pin(), load));
+        if st.missing_pin {
+            body = body.child(crate::chrome::inline_error("cert-pin-error", t::cert_pin_needed().to_owned(), k).w_full());
+        }
+    }
+    body
 }
 
 fn source(st: &State, k: &Kit) -> El {
@@ -330,6 +467,7 @@ fn source(st: &State, k: &Kit) -> El {
                 st.source = i;
                 st.error = None;
                 st.file = None;
+                st.bad_password = false;
                 st.clear_secret();
             }
         });
@@ -341,6 +479,9 @@ fn source(st: &State, k: &Kit) -> El {
         body = body.child(selected_file(k, path, pick_file).w_full().key("cert-file"));
         if st.source == 0 {
             body = body.child(secret(st, k, t::password(), load));
+        } else if st.source == 1 {
+            body = body
+                .child(Button::new(t::cert_private()).variant(ButtonVariant::Outline).on_press(find_tokens).build(k).key("cert-private"));
         }
     }
     body
@@ -356,11 +497,14 @@ struct Picker {
 impl Picker {
     fn build(self, st: &State, k: &Kit, layer: &mut Vec<El>, choose: fn(&mut App, usize)) -> El {
         let Self { key, label, values, index } = self;
-        let select = Select::new(key, &values)
+        // A PDF can name a field exactly like one of our menu actions.
+        let count = values.len();
+        let options = values.into_iter().enumerate().map(|(i, label)| SelectOption::new(i.to_string(), label));
+        let select = Select::options(key, options)
             .appearance(SelectAppearance::Field)
             .width(448.0)
             .label(label)
-            .current(values.get(index).map(String::as_str))
+            .current(Some(&index.to_string()))
             .open(st.menu == Some(key))
             .on_toggle(move |s: &mut App| {
                 let st = &mut s.edit.sg.cert;
@@ -374,7 +518,9 @@ impl Picker {
             .on_choose(move |s: &mut App, v: &str, _: &mut Tx| {
                 s.edit.sg.cert.menu = None;
                 s.edit.sg.cert.error = None;
-                if let Some(i) = values.iter().position(|x| x == v) {
+                if let Ok(i) = v.parse::<usize>()
+                    && i < count
+                {
                     choose(s, i);
                 }
             });
@@ -402,7 +548,7 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             body = body.child(crate::chrome::inline_error("cert-pin-error", t::cert_pin_needed().to_owned(), k).w_full());
         }
     }
-    if !st.fields.is_empty() {
+    if st.target.is_none() && !st.fields.is_empty() {
         let values = std::iter::once(t::cert_new().to_owned()).chain(st.fields.iter().cloned()).collect();
         let picker = Picker { key: "cert-field", label: t::cert_field(), values, index: st.field };
         body = body.child(picker.build(st, k, layer, |s, i| {
@@ -411,10 +557,10 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         }));
     }
     let saved = s.edit.sg.library.as_deref().unwrap_or_default();
-    let mut values = vec![t::cert_hidden().to_owned()];
+    let mut values = vec![t::cert_no_art().to_owned()];
     values.extend((1..=saved.len()).map(t::sign_signature_n));
     values.push(t::sign_create().to_owned());
-    let picker = Picker { key: "cert-art", label: t::mobile_appearance(), values, index: st.artwork };
+    let picker = Picker { key: "cert-art", label: t::cert_artwork(), values, index: st.artwork };
     body = body.child(picker.build(st, k, layer, |s, i| {
         if i > library(s).len() {
             open_create(s);
@@ -423,25 +569,85 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             s.edit.sg.cert.placed = None;
         }
     }));
-    if let Some(thumb) = st.artwork.checked_sub(1).and_then(|i| saved.get(i)).and_then(|s| s.thumb.as_ref()) {
+    let mut preview = row().key("cert-appearance-preview").w_full().center_y().gap(8.0);
+    let thumbnail = st.artwork.checked_sub(1).and_then(|i| saved.get(i)).and_then(|s| s.thumb.as_ref());
+    if let Some(thumb) = thumbnail {
         let [w, h] = fit(thumb, [200.0, 36.0]);
-        let mut preview = row().key("cert-appearance-preview").w_full().center_y().gap(8.0).child(
+        preview = preview.child(
             paper_box("cert-preview", k).size(216.0, 48.0).center().child(el().size(w, h).pixels(&thumb.0).label(t::stamp_preview())),
         );
-        if let Some((page, _)) = st.placed {
-            preview = preview.child(text(t::page_n(page + 1)).font(k.ty.small).color(k.c.text_muted)).child(
-                Button::new(t::sign_place())
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut App| s.edit.sg.cert.placed = None)
-                    .build(k)
-                    .key("cert-move"),
-            );
-        }
+    }
+    if let Some((page, _)) = st.placed {
+        preview = preview.child(text(t::page_n(page + 1)).font(k.ty.small).color(k.c.text_muted)).child(
+            Button::new(t::sign_place())
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut App| s.edit.sg.cert.placed = None)
+                .build(k)
+                .key("cert-move"),
+        );
+    }
+    if thumbnail.is_some() || st.placed.is_some() {
         body = body.child(preview);
+    }
+    body = body.child(
+        Checkbox::new(st.show_details)
+            .label(t::cert_details())
+            .on_toggle(|s: &mut App| {
+                let st = &mut s.edit.sg.cert;
+                st.show_details = !st.show_details;
+                st.placed = None;
+            })
+            .build(k)
+            .key("cert-details"),
+    );
+    let mut metadata = row().key("cert-metadata").w_full().gap(12.0);
+    for (tag, label, value) in [("cert-reason", t::cert_reason(), &st.reason), ("cert-location", t::cert_location(), &st.location)] {
+        let input = TextInput::new(value).label(label).width(None).on_edit(move |s: &mut App| {
+            let st = &mut s.edit.sg.cert;
+            if tag == "cert-reason" { &mut st.reason } else { &mut st.location }
+        });
+        metadata = metadata.child(Field::new().label(label).control(input.build(k).key(tag)).build(k).key(format!("{tag}-row")).w(218.0));
+    }
+    body = body.child(metadata);
+    body = body.child(
+        Checkbox::new(st.timestamp)
+            .label(t::cert_add_time())
+            .on_toggle(|s: &mut App| {
+                let st = &mut s.edit.sg.cert;
+                st.timestamp = !st.timestamp;
+                st.invalid_url = false;
+                st.error = None;
+            })
+            .build(k)
+            .key("cert-add-time"),
+    );
+    if !st.timestamp {
+        return body;
+    }
+    let picker = Picker {
+        key: "cert-server",
+        label: t::cert_server(),
+        values: vec!["DigiCert".into(), t::cert_custom().into()],
+        index: usize::from(st.custom),
+    };
+    body = body.child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .key("cert-service")
+            .child(picker.build(st, k, layer, |s, i| {
+                let st = &mut s.edit.sg.cert;
+                st.custom = i == 1;
+                st.invalid_url = false;
+            }))
+            .child(hint(t::cert_time_privacy(), k)),
+    );
+    if !st.custom {
+        return body;
     }
     let input = TextInput::new(&st.url)
         .invalid(st.invalid_url)
-        .label(t::cert_time())
+        .label(t::cert_url())
         .width(None)
         .on_edit(|s: &mut App| &mut s.edit.sg.cert.url)
         .on_change(|s: &mut App, _: &mut Tx| {
@@ -449,7 +655,7 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             s.edit.sg.cert.invalid_url = false;
             s.edit.sg.cert.root = None;
         });
-    body = body.child(Field::new().label(t::cert_time()).control(input.build(k).key("cert-url")).build(k).key("cert-timestamp"));
+    body = body.child(Field::new().label(t::cert_url()).control(input.build(k).key("cert-url")).build(k).key("cert-timestamp"));
     if st.invalid_url {
         body = body.child(crate::chrome::inline_error("cert-url-error", t::cert_bad_url().to_owned(), k).w_full());
     } else if !st.url.text.trim().is_empty() {
@@ -474,18 +680,27 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 
 pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let st = &s.edit.sg.cert;
-    let Some(tab) = s.tab().filter(|t| st.tab == Some(t.id)) else { return };
+    let Some(tab) = s.tab().filter(|t| st.tab == Some(t.id)) else {
+        return;
+    };
     if st.placing || s.edit.sg.create.is_some() {
         return;
     }
     let ready = !st.choices.is_empty();
     let busy = st.job.is_some();
-    let mut body = if ready { details(s, k, layer) } else { source(st, k) };
+    let unlocking = !st.tokens.is_empty();
+    let mut body = if ready {
+        details(s, k, layer)
+    } else if unlocking {
+        unlock(st, k, layer)
+    } else {
+        source(st, k)
+    };
     if let Some(e) = &st.error {
         body = body.child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full());
     }
     let mut actions = row().w_full().gap(8.0).center_y();
-    if ready && !busy {
+    if (ready || unlocking) && !busy {
         actions = actions.child(Button::new(t::back()).variant(ButtonVariant::Ghost).on_press(back).build(k).key("cert-back"));
     }
     actions = actions.child(el().grow(1.0));
@@ -494,12 +709,17 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let (label, act): (_, fn(&mut App, &mut Tx)) = if ready {
         (if st.needs_position() { t::sign_place() } else { t::cert_save() }, save)
+    } else if unlocking {
+        (t::password_unlock(), load)
     } else {
         (if st.source != 2 && st.file.is_none() { t::stamps_choose_file() } else { t::scan_continue() }, load)
     };
     actions = actions.child(crate::chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(act).build(k).key("cert-ok"));
     Dialog::new("certificate", t::cert_title())
-        .description(t::cert_about(&tab.title))
+        .description(match &st.target {
+            Some(name) => t::cert_about_field(name, &tab.title),
+            None => t::cert_about(&tab.title),
+        })
         .width(480.0)
         .fit()
         .open(true)

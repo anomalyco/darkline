@@ -10,9 +10,12 @@ description = "Detached CMS signatures with file, system and token identities"
 doctest = false
 
 [features]
-timestamp = ["dep:ureq", "dep:rustls-webpki", "dep:rustls-pki-types", "dep:webpki-roots", "dep:getrandom", "dep:sha1"]
+timestamp = ["dep:ureq", "dep:rustls-webpki", "dep:rustls-pki-types", "dep:webpki-roots", "dep:getrandom", "dep:sha1", "dep:serde", "dep:schemars", "dep:time"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+schemars = { version = "1", optional = true }
+time = { version = "0.3", features = ["parsing"], optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 rustls-webpki = { version = "0.103", features = ["aws-lc-rs"], optional = true }
 rustls-pki-types = { version = "1", optional = true }
@@ -23,6 +26,8 @@ cms = "0.3.0-rc.2"
 der = { version = "0.8", features = ["derive"] }
 x509-cert = "0.3"
 p12-keystore = "0.4.3"
+pem-rfc7468 = { version = "1", features = ["alloc"] }
+pkcs8 = { version = "0.11", features = ["encryption"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 p256 = "0.14"
 p384 = "0.14"

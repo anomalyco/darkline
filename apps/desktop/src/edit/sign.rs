@@ -363,16 +363,18 @@ fn start_placing(s: &mut App, i: usize) {
 
 /// Put the signature being placed on page `page`, centred on `pt`, and pick it.
 fn place(s: &mut App, page: usize, pt: [f64; 2]) {
-    let Some(i) = s.edit.sg.placing.take() else { return };
-    let Some(sig) = s.edit.sg.library.as_ref().and_then(|l| l.get(i)).map(|x| x.sig.clone()) else { return };
+    let artwork = s.edit.sg.placing.take().and_then(|i| s.edit.sg.library.as_ref()?.get(i)).map(|x| x.sig.clone());
     let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else { return };
-    let aspect = sig.size[0] as f64 / sig.size[1].max(1e-3) as f64;
+    let aspect = artwork.as_ref().map_or(1.0, |sig| sig.size[0] as f64 / sig.size[1].max(1e-3) as f64);
     let (mut w, mut h) = (HEIGHT * aspect, HEIGHT);
     if w > MAX_W {
         (w, h) = (MAX_W, MAX_W / aspect);
     }
     #[cfg(feature = "fs")]
     if s.edit.sg.cert.placing {
+        if s.edit.sg.cert.show_details {
+            (w, h) = (if artwork.is_some() { 264.0 } else { 160.0 }, 60.0);
+        }
         let scale = (size.w as f64 / w).min(size.h as f64 / h).min(1.0);
         (w, h) = (w * scale, h * scale);
     }
@@ -383,6 +385,7 @@ fn place(s: &mut App, page: usize, pt: [f64; 2]) {
         certificate::placed(s, page, [x, y, x + w, y + h]);
         return;
     }
+    let Some(sig) = artwork else { return };
     let (id, date) = annots::stamp();
     if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddSignature { page, rect: [x, y, x + w, y + h], sig, id, date }) {
         s.edit.mk.tool = Tool::Select;
@@ -465,7 +468,7 @@ pub(super) fn frame(mut e: El, r: [f64; 4], z: f32, k: &Kit) -> El {
 pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &Drag) -> bool {
     match d.phase {
         Phase::Down => {
-            if s.edit.sg.placing.is_some() {
+            if placing(s) {
                 place(s, page, pt);
                 return true;
             }
@@ -528,7 +531,7 @@ pub fn frames(subtype: &str) -> bool {
 }
 
 pub fn cursor(s: &App) -> Option<Cursor> {
-    s.edit.sg.placing.map(|_| Cursor::Crosshair)
+    placing(s).then_some(Cursor::Crosshair)
 }
 
 /// The signatures' menu is open (its Esc is the menu's).
@@ -538,7 +541,26 @@ pub fn menu_open(s: &App) -> bool {
 
 /// A signature waits to be placed (Esc lets go of it: `reset`).
 pub fn placing(s: &App) -> bool {
+    #[cfg(feature = "fs")]
+    if s.edit.sg.cert.placing { return true; }
     s.edit.sg.placing.is_some()
+}
+
+pub(super) fn saving(_s: &App) -> bool {
+    #[cfg(feature = "fs")]
+    return _s.edit.sg.cert.saving();
+    #[cfg(not(feature = "fs"))]
+    false
+}
+
+pub fn place_middle(s: &mut App) {
+    if !placing(s) {
+        return super::stamping::place_middle(s);
+    }
+    let Some(tab) = s.tab() else { return };
+    let v = &tab.view;
+    let (page, p) = v.layout.to_page(reader_core::Point::new(v.scroll[0] + s.viewport[0] / 2.0, v.scroll[1] + s.viewport[1] / 2.0));
+    place(s, page, [p.x as f64, p.y as f64]);
 }
 
 /// Another tool armed: nothing waits to be placed.
@@ -554,7 +576,7 @@ pub fn reset(s: &mut App) {
 /// Sign (the toolbar, Edit ▸ Sign…): the newest signature kept, to put down with a click (again:
 /// put away), or New Signature with none kept yet. Sign's ▾ lists them all.
 pub fn start(s: &mut App) {
-    if s.edit.sg.placing.is_some() {
+    if placing(s) {
         reset(s);
         return;
     }
@@ -595,8 +617,7 @@ pub fn arrow(s: &App, k: &Kit, joined: bool) -> El {
 /// What a click on the page does now, while a signature waits to be placed (the pill over the
 /// pages).
 pub fn hint(s: &App) -> Option<String> {
-    s.edit.sg.placing?;
-    Some(t::sign_click_where().to_string())
+    placing(s).then(|| t::sign_click_where().to_string())
 }
 
 fn paper_box(key: &str, k: &Kit) -> El {
@@ -730,15 +751,23 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
 
 pub(super) fn dialog_open(s: &App) -> bool {
     #[cfg(feature = "fs")]
-    if s.edit.sg.cert.active() && !s.edit.sg.cert.placing { return true; }
+    if s.edit.sg.cert.visible(s) { return true; }
     s.edit.sg.create.is_some()
 }
 
-pub(super) fn poll(_s: &mut App) -> bool {
+#[derive(PartialEq)]
+pub(super) enum Poll {
+    Idle,
+    #[cfg(feature = "fs")]
+    Changed,
+    SaveFailed,
+}
+
+pub(super) fn poll(_s: &mut App) -> Poll {
     #[cfg(feature = "fs")]
     return certificate::poll(_s);
     #[cfg(not(feature = "fs"))]
-    false
+    Poll::Idle
 }
 
 /// The signatures' menu and the New Signature dialog, in the window's layer.

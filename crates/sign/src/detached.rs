@@ -11,7 +11,7 @@ use x509_cert::{
     spki::AlgorithmIdentifierOwned,
 };
 
-const DATA: Oid = Oid::new_unwrap("1.2.840.113549.1.7.1");
+pub(super) const DATA: Oid = Oid::new_unwrap("1.2.840.113549.1.7.1");
 pub(super) const SIGNED_DATA: Oid = Oid::new_unwrap("1.2.840.113549.1.7.2");
 pub(super) const CONTENT_TYPE: Oid = Oid::new_unwrap("1.2.840.113549.1.9.3");
 pub(super) const MESSAGE_DIGEST: Oid = Oid::new_unwrap("1.2.840.113549.1.9.4");

@@ -7,31 +7,50 @@ use cms::{
     signed_data::{SignedData, SignerIdentifier, SignerInfo},
 };
 use der::{
-    Any, Decode, Encode, Sequence, Tag, Tagged,
-    asn1::{OctetString, Uint},
+    Any, AnyRef, Decode, Encode, Sequence, Tag, Tagged,
+    asn1::{GeneralizedTime, Int, OctetString, Uint},
 };
-use rustls_pki_types::{CertificateDer, UnixTime, pem::PemObject};
+use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime, pem::PemObject};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::{path::Path, time::Duration};
-use x509_cert::{attr::Attributes, ext::pkix::ExtendedKeyUsage, spki::AlgorithmIdentifierOwned};
+use x509_cert::{
+    attr::Attributes,
+    ext::{
+        Extensions,
+        pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName, name::GeneralName},
+    },
+    spki::AlgorithmIdentifierOwned,
+};
 
 const SHA256: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.2.1");
 const SHA384: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.2.2");
 const SHA512: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.2.3");
 const TST_INFO: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.1.4");
 const TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
-const SIGNING_CERT: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.12");
+pub(crate) const SIGNING_CERT: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.12");
+
+// The TLS bundle omits DigiCert Trusted Root G4. Pin the self-signed certificate
+// for timestamping only, independent of any cross-certificate in the response.
+// SHA-256 from DigiCert's root directory: 552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988.
+static DIGICERT_G4: CertificateDer<'static> = CertificateDer::from_slice(include_bytes!("../digicert-trusted-root-g4.der"));
 
 pub struct TimestampServer {
     uri: ureq::http::Uri,
-    root: Option<CertificateDer<'static>>,
+    pub(crate) root: Option<CertificateDer<'static>>,
 }
 
 impl TimestampServer {
+    // The service accepts HTTP. The signed imprint and fresh nonce authenticate its reply.
+    pub const DIGICERT_URL: &str = "http://timestamp.digicert.com";
+
     // Resolve configuration before asking a hardware device to authorize a signature.
     pub fn new(url: &str, root: Option<&Path>) -> Result<Self> {
         let uri = Self::parse(url).ok_or("use an HTTP or HTTPS timestamp URL without credentials")?;
-        let root = root.map(CertificateDer::from_pem_file).transpose()?;
+        let root = match root {
+            Some(path) => Some(CertificateDer::from_pem_file(path)?),
+            None if uri.host().is_some_and(|host| host.eq_ignore_ascii_case("timestamp.digicert.com")) => Some(DIGICERT_G4.clone()),
+            None => None,
+        };
         if let Some(der) = &root {
             webpki::anchor_from_trusted_cert(der)?;
         }
@@ -101,36 +120,76 @@ impl Timestamp for TimestampServer {
             return Err("the server rejected the timestamp request".into());
         }
         let token = response.token.ok_or("missing timestamp token")?;
-        self.verify(&token, &query)?;
+        verify(&token, Expected::Request(&query), self.root.as_ref())?;
         Ok(token)
     }
 }
 
-fn require(attrs: &Attributes, oid: Oid) -> Result<&Any> {
-    let mut iter = attrs.iter().filter(|a| a.oid == oid);
-    let a = iter.next().ok_or("missing signed timestamp attribute")?;
-    if iter.next().is_some() || a.values.len() != 1 {
-        return Err("ambiguous timestamp attribute".into());
+pub(crate) fn signed_data(token: &ContentInfo) -> Result<SignedData> {
+    if token.content_type != SIGNED_DATA {
+        return Err("expected CMS signed data".into());
     }
-    Ok(a.values.get(0).ok_or("missing timestamp attribute value")?)
+    let data = token.content.decode_as::<SignedData>()?;
+    // The DER decoder sorts SETs. Reject a changed SignerInfos encoding so that the
+    // verified attributes match the bytes in the PDF, regardless of certificate order.
+    let fields = token.content.decode_as::<Vec<AnyRef<'_>>>()?;
+    if fields.last().copied() != Some(Any::encode_from(&data.signer_infos)?.to_ref()) {
+        return Err("noncanonical CMS signer information".into());
+    }
+    for signer in data.signer_infos.0.iter() {
+        if !data.digest_algorithms.iter().any(|alg| alg.oid == signer.digest_alg.oid) {
+            return Err("missing CMS digest algorithm".into());
+        }
+    }
+    Ok(data)
 }
 
-fn hash(oid: Oid, data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn require(attrs: &Attributes, oid: Oid) -> Result<&Any> {
+    let mut iter = attrs.iter().filter(|a| a.oid == oid);
+    let a = iter.next().ok_or("missing CMS attribute")?;
+    if iter.next().is_some() || a.values.len() != 1 {
+        return Err("ambiguous CMS attribute".into());
+    }
+    Ok(a.values.get(0).ok_or("missing CMS attribute value")?)
+}
+
+pub(crate) fn hash(oid: Oid, data: &[u8]) -> Result<Vec<u8>> {
+    hash_parts(oid, &[data])
+}
+
+pub(crate) fn hash_parts(oid: Oid, parts: &[&[u8]]) -> Result<Vec<u8>> {
+    fn digest<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
+        let mut hash = D::new();
+        for part in parts {
+            hash.update(part);
+        }
+        hash.finalize().to_vec()
+    }
     Ok(match oid {
-        SHA256 => Sha256::digest(data).to_vec(),
-        SHA384 => Sha384::digest(data).to_vec(),
-        SHA512 => Sha512::digest(data).to_vec(),
-        _ => return Err("unsupported timestamp hash".into()),
+        SHA256 => digest::<Sha256>(parts),
+        SHA384 => digest::<Sha384>(parts),
+        SHA512 => digest::<Sha512>(parts),
+        _ => return Err("unsupported digest algorithm".into()),
     })
 }
 
-// The first ESSCertID identifies the signer. Further entries may describe its chain.
-fn binding(attrs: &Attributes, cert: &[u8]) -> Result<()> {
+pub(crate) fn binding(attrs: &Attributes, cert: &[u8]) -> Result<()> {
+    // RFC 5035 allows both versions in one signature. Both must identify this signer.
     let v2 = attrs.iter().any(|a| a.oid == SIGNING_CERT_V2);
-    let attr = require(attrs, if v2 { SIGNING_CERT_V2 } else { SIGNING_CERT })?;
+    if v2 {
+        check_binding(require(attrs, SIGNING_CERT_V2)?, cert, true)?;
+    }
+    if !v2 || attrs.iter().any(|a| a.oid == SIGNING_CERT) {
+        check_binding(require(attrs, SIGNING_CERT)?, cert, false)?;
+    }
+    Ok(())
+}
+
+// The first ESSCertID identifies the signer. Further entries may describe its chain.
+fn check_binding(attr: &Any, cert: &[u8], v2: bool) -> Result<()> {
     let outer: Vec<Any> = attr.decode_as()?;
-    let certs: Vec<Any> = outer.first().ok_or("missing timestamp certificate list")?.decode_as()?;
-    let id: Vec<Any> = certs.first().ok_or("missing timestamp certificate ID")?.decode_as()?;
+    let certs: Vec<Any> = outer.first().ok_or("missing signing certificate list")?.decode_as()?;
+    let id: Vec<Any> = certs.first().ok_or("missing signing certificate ID")?.decode_as()?;
     let (digest, index) = if !v2 {
         // RFC 3161's original ESSCertID always uses SHA-1, only as a certificate identifier.
         (sha1::Sha1::digest(cert).to_vec(), 0)
@@ -139,99 +198,188 @@ fn binding(attrs: &Attributes, cert: &[u8]) -> Result<()> {
     } else {
         (hash(SHA256, cert)?, 0)
     };
-    if id.get(index).ok_or("missing timestamp certificate hash")?.decode_as::<OctetString>()?.as_bytes() != digest {
-        return Err("timestamp certificate ID mismatch".into());
+    if id.get(index).ok_or("missing signing certificate hash")?.decode_as::<OctetString>()?.as_bytes() != digest {
+        return Err("signing certificate ID mismatch".into());
     }
     Ok(())
 }
 
-fn check_info(bytes: &[u8], query: &Request) -> Result<()> {
-    // genTime may contain fractional seconds. Freshness comes from the unpredictable
-    // nonce, as RFC 3161 §2.2 permits. Accuracy and ordering precede the optional nonce.
-    let fields = Vec::<Any>::from_der(bytes)?;
-    let [version, policy, imprint, serial, time, tail @ ..] = fields.as_slice() else {
-        return Err("incomplete TSTInfo".into());
-    };
-    let imprint = imprint.decode_as::<Imprint>()?;
-    if version.decode_as::<u8>()? != 1
-        || policy.tag() != Tag::ObjectIdentifier
-        || serial.tag() != Tag::Integer
-        || time.tag() != Tag::GeneralizedTime
-        || imprint.algorithm.oid != SHA256
-        || imprint.hash != query.imprint.hash
-    {
-        return Err("timestamp does not cover this signature".into());
-    }
-    let mut tail = tail;
-    for tag in [Tag::Sequence, Tag::Boolean] {
-        if tail.first().is_some_and(|v| v.tag() == tag) {
-            tail = &tail[1..];
-        }
-    }
-    if tail.first().ok_or("missing nonce")?.decode_as::<Uint>()? != query.nonce {
-        return Err("timestamp nonce mismatch".into());
-    }
-    Ok(())
+#[derive(Sequence)]
+struct Accuracy {
+    seconds: Option<Uint>,
+    #[asn1(context_specific = "0", tag_mode = "IMPLICIT", optional = "true")]
+    millis: Option<u16>,
+    #[asn1(context_specific = "1", tag_mode = "IMPLICIT", optional = "true")]
+    micros: Option<u16>,
 }
 
-impl TimestampServer {
-    fn verify(&self, token: &ContentInfo, query: &Request) -> Result<()> {
-        let data = token.content.decode_as::<SignedData>()?;
-        let content = &data.encap_content_info;
-        if token.content_type != SIGNED_DATA || content.econtent_type != TST_INFO || data.signer_infos.0.len() != 1 {
-            return Err("expected a single timestamp signer".into());
+#[derive(Sequence)]
+struct TstInfo {
+    version: u8,
+    policy: Oid,
+    imprint: Imprint,
+    serial: Int,
+    time: Any,
+    accuracy: Option<Accuracy>,
+    #[asn1(default = "Default::default")]
+    ordering: bool,
+    nonce: Option<Uint>,
+    #[asn1(context_specific = "0", tag_mode = "EXPLICIT", optional = "true")]
+    tsa: Option<GeneralName>,
+    #[asn1(context_specific = "1", tag_mode = "IMPLICIT", constructed = "true", optional = "true")]
+    extensions: Option<Extensions>,
+}
+
+fn generation_time(time: &Any) -> Result<UnixTime> {
+    // RFC 3161 permits fractions. Validate their DER form separately, then let
+    // GeneralizedTime check the calendar at the whole-second precision used by webpki.
+    let (date, suffix) = time.value().split_at_checked(14).ok_or("invalid timestamp date")?;
+    match suffix {
+        [b'Z'] => {}
+        [b'.', digits @ .., b'Z'] if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) && !digits.ends_with(b"0") => {}
+        _ => return Err("invalid timestamp date".into()),
+    }
+    let mut seconds = [b'Z'; 15];
+    seconds[..14].copy_from_slice(date);
+    let date = AnyRef::new(time.tag(), &seconds)?.decode_as::<GeneralizedTime>()?;
+    Ok(UnixTime::since_unix_epoch(date.to_unix_duration()))
+}
+
+enum Expected<'a> {
+    Request(&'a Request),
+    Signature(&'a [u8]),
+}
+
+impl TstInfo {
+    fn check(&self, expected: &Expected<'_>) -> Result<UnixTime> {
+        if self.version != 1 || self.extensions.iter().flatten().any(|e| e.critical) {
+            return Err("unsupported timestamp version or critical extension".into());
         }
-        let info = content.econtent.as_ref().ok_or("missing TSTInfo")?.decode_as::<OctetString>()?;
-        check_info(info.as_bytes(), query)?;
-        let signer = data.signer_infos.0.get(0).ok_or("missing timestamp signer")?;
-        let attrs = signer.signed_attrs.as_ref().ok_or("unsigned timestamp attributes")?;
-        if require(attrs, CONTENT_TYPE)?.decode_as::<Oid>()? != TST_INFO
-            || require(attrs, MESSAGE_DIGEST)?.decode_as::<OctetString>()?.as_bytes() != hash(signer.digest_alg.oid, info.as_bytes())?
+        if let Some(a) = &self.accuracy
+            && [a.millis, a.micros].into_iter().flatten().any(|n| !(1..=999).contains(&n))
         {
-            return Err("timestamp content mismatch".into());
+            return Err("invalid timestamp accuracy".into());
         }
-        let mut leaf = None;
-        let mut chain = vec![];
-        for choice in data.certificates.ok_or("missing timestamp certificates")?.0.iter() {
-            let CertificateChoices::Certificate(cert) = choice else { continue };
-            let tbs = cert.tbs_certificate();
-            let der = CertificateDer::from(cert.to_der()?);
-            let matches = match &signer.sid {
-                SignerIdentifier::IssuerAndSerialNumber(id) => tbs.issuer() == &id.issuer && tbs.serial_number() == &id.serial_number,
-                SignerIdentifier::SubjectKeyIdentifier(_) => SignerIdentifier::from(cert) == signer.sid,
-            };
-            if !matches {
-                chain.push(der);
-                continue;
+        let matches = match expected {
+            Expected::Request(query) => {
+                if self.nonce.as_ref() != Some(&query.nonce) {
+                    return Err("timestamp nonce mismatch".into());
+                }
+                self.imprint.algorithm.oid == query.imprint.algorithm.oid && self.imprint.hash == query.imprint.hash
             }
-            let Some((true, usage)) = tbs.get_extension::<ExtendedKeyUsage>()? else {
-                return Err("timestamping must be a critical extended key usage".into());
-            };
-            if usage.0 != [TIME_STAMPING] || leaf.is_some() {
-                return Err("expected a dedicated timestamp certificate".into());
-            }
-            binding(attrs, der.as_ref())?;
-            leaf = Some(der);
+            Expected::Signature(signature) => self.imprint.hash.as_bytes() == hash(self.imprint.algorithm.oid, signature)?,
+        };
+        if !matches {
+            return Err("timestamp does not cover this signature".into());
         }
-        let leaf = leaf.ok_or("timestamp signing certificate not found")?;
-        let cert = webpki::EndEntityCert::try_from(&leaf)?;
-        let roots =
-            if let Some(root) = &self.root { &[webpki::anchor_from_trusted_cert(root)?][..] } else { webpki_roots::TLS_SERVER_ROOTS };
-        cert.verify_for_usage(
-            webpki::ALL_VERIFICATION_ALGS,
-            roots,
-            &chain,
-            UnixTime::now(),
-            webpki::KeyUsage::required_if_present(TIME_STAMPING.as_bytes()),
-            None,
-            None,
-        )
-        .map_err(|e| format!("untrusted timestamp certificate ({e}), check the timestamp authority root"))?;
-        verify_signature(&cert, signer, &attrs.to_der()?)
+        generation_time(&self.time)
     }
 }
 
-fn verify_signature(cert: &webpki::EndEntityCert<'_>, signer: &SignerInfo, attrs: &[u8]) -> Result<()> {
+/// An embedded signature timestamp covers the raw signature octets, not the PDF byte ranges.
+pub(crate) fn verify_signature_timestamp(token: &ContentInfo, signature: &[u8], root: Option<&CertificateDer<'_>>) -> Result<UnixTime> {
+    verify(token, Expected::Signature(signature), root)
+}
+
+fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&CertificateDer<'_>>) -> Result<UnixTime> {
+    let data = signed_data(token)?;
+    let content = &data.encap_content_info;
+    if content.econtent_type != TST_INFO || data.signer_infos.0.len() != 1 {
+        return Err("expected a single timestamp signer".into());
+    }
+    let info = content.econtent.as_ref().ok_or("missing TSTInfo")?.decode_as::<OctetString>()?;
+    let tst = TstInfo::from_der(info.as_bytes())?;
+    let issued = tst.check(&expected)?;
+    let signer = data.signer_infos.0.get(0).ok_or("missing timestamp signer")?;
+    let attrs = signer.signed_attrs.as_ref().ok_or("unsigned timestamp attributes")?;
+    if require(attrs, CONTENT_TYPE)?.decode_as::<Oid>()? != TST_INFO
+        || require(attrs, MESSAGE_DIGEST)?.decode_as::<OctetString>()?.as_bytes() != hash(signer.digest_alg.oid, info.as_bytes())?
+    {
+        return Err("timestamp content mismatch".into());
+    }
+    let mut leaf = None;
+    let mut chain = vec![];
+    for choice in data.certificates.ok_or("missing timestamp certificates")?.0.iter() {
+        let CertificateChoices::Certificate(cert) = choice else { continue };
+        let tbs = cert.tbs_certificate();
+        let matches = match &signer.sid {
+            SignerIdentifier::IssuerAndSerialNumber(id) => tbs.issuer() == &id.issuer && tbs.serial_number() == &id.serial_number,
+            SignerIdentifier::SubjectKeyIdentifier(_) => SignerIdentifier::from(cert) == signer.sid,
+        };
+        // webpki checks basic constraints and EKU but ignores KeyUsage for both roles.
+        let usage = tbs.get_extension::<KeyUsage>()?.map(|(_, usage)| usage);
+        if !matches {
+            if usage.is_none_or(|u| u.key_cert_sign()) {
+                chain.push(CertificateDer::from(cert.to_der()?));
+            }
+            continue;
+        }
+        if usage.is_some_and(|u| !u.digital_signature() && !u.non_repudiation()) {
+            return Err("timestamp certificate key usage excludes signing".into());
+        }
+        let Some((true, usage)) = tbs.get_extension::<ExtendedKeyUsage>()? else {
+            return Err("timestamping must be a critical extended key usage".into());
+        };
+        if usage.0 != [TIME_STAMPING] || leaf.is_some() {
+            return Err("expected a dedicated timestamp certificate".into());
+        }
+        if let Some(name) = &tst.tsa
+            && !matches!(name, GeneralName::DirectoryName(dn) if dn == tbs.subject())
+            && !tbs.get_extension::<SubjectAltName>()?.is_some_and(|(_, names)| names.0.contains(name))
+        {
+            return Err("timestamp authority name mismatch".into());
+        }
+        let der = CertificateDer::from(cert.to_der()?);
+        binding(attrs, der.as_ref())?;
+        leaf = Some(der);
+    }
+    let leaf = leaf.ok_or("timestamp signing certificate not found")?;
+    let cert = webpki::EndEntityCert::try_from(&leaf)?;
+    let anchor = root.map(webpki::anchor_from_trusted_cert).transpose()?;
+    // An old timestamp can outlive the TSA certificate. For a live response also
+    // require the authority to be valid today, even if it reports an earlier time.
+    let check_path = |at| {
+        let check = |roots: &[TrustAnchor<'_>]| {
+            cert.verify_for_usage(
+                webpki::ALL_VERIFICATION_ALGS,
+                roots,
+                &chain,
+                at,
+                webpki::KeyUsage::required_if_present(TIME_STAMPING.as_bytes()),
+                None,
+                None,
+            )
+            .map(drop)
+        };
+        // A saved timestamp carries no server URL. Try the preset's pin on reopen,
+        // but never fall back from an explicitly chosen root.
+        let result = match &anchor {
+            Some(root) => check(std::slice::from_ref(root)),
+            None => check(webpki_roots::TLS_SERVER_ROOTS).or_else(|err| match err {
+                webpki::Error::UnknownIssuer if matches!(expected, Expected::Signature(_)) => {
+                    check(&[webpki::anchor_from_trusted_cert(&DIGICERT_G4)?])
+                }
+                _ => Err(err),
+            }),
+        };
+        result.map_err(|e| format!("untrusted timestamp certificate ({e}), check the timestamp authority root"))
+    };
+    let now = UnixTime::now();
+    // Allow five minutes of clock skew, including the network round trip.
+    // A saved timestamp can be old, but it cannot establish a future signing time.
+    let live = matches!(expected, Expected::Request(_));
+    if issued.as_secs() > now.as_secs() + 300 || (live && issued.as_secs() + 300 < now.as_secs()) {
+        return Err("timestamp is inconsistent with the system clock".into());
+    }
+    check_path(issued)?;
+    if live && now != issued {
+        check_path(now)?;
+    }
+    verify_signature(&cert, signer, &attrs.to_der()?)?;
+    Ok(issued)
+}
+
+pub(crate) fn verify_signature(cert: &webpki::EndEntityCert<'_>, signer: &SignerInfo, attrs: &[u8]) -> Result<()> {
     use webpki::aws_lc_rs::*;
     let alg = signer.signature_algorithm.oid.to_string();
     let algorithms = match (signer.digest_alg.oid, alg.as_str()) {
@@ -240,10 +388,10 @@ fn verify_signature(cert: &webpki::EndEntityCert<'_>, signer: &SignerInfo, attrs
         (SHA512, "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.13") => &[RSA_PKCS1_2048_8192_SHA512][..],
         (SHA256, "1.2.840.10045.4.3.2") => &[ECDSA_P256_SHA256, ECDSA_P384_SHA256][..],
         (SHA384, "1.2.840.10045.4.3.3") => &[ECDSA_P256_SHA384, ECDSA_P384_SHA384][..],
-        _ => return Err("unsupported timestamp signature algorithm".into()),
+        _ => return Err("unsupported CMS signature algorithm".into()),
     };
     if !algorithms.iter().any(|a| cert.verify_signature(*a, attrs, signer.signature.as_bytes()).is_ok()) {
-        return Err("invalid timestamp signature".into());
+        return Err("invalid CMS signature".into());
     }
     Ok(())
 }

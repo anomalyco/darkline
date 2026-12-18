@@ -13,6 +13,10 @@
 
 use crate::app::App;
 use reader_core::LinkTarget;
+#[cfg(feature = "fs")]
+pub(crate) use reader_ops::edit::certificate::fields_with_signatures as fields;
+#[cfg(not(feature = "fs"))]
+pub(crate) use reader_ops::edit::forms::fields;
 use reader_ops::edit::forms::{self, FormField, Kind, Value};
 use reader_ops::edit::Op;
 use rune::{Color, Cursor, El, TextEdit, Tx, el, text_input};
@@ -64,18 +68,14 @@ pub fn load(path: &std::path::Path) -> (Vec<FormField>, bool) {
     if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {
         eprintln!("trace: form: scripts {} ({} found) in {:.1} ms", if scripts { "present" } else { "none" }, actions.names.len() + actions.scripts.len(), t0.elapsed().as_secs_f32() * 1000.0);
     }
-    (forms::fields(&d), scripts)
-}
-
-fn fillable(f: &FormField) -> bool {
-    !f.read_only && f.kind.is_fillable() && !f.widgets.is_empty()
+    (fields(&d), scripts)
 }
 
 /// Widget `wi` of field `fi` takes input: its field is filled here, and the widget itself isn't
 /// locked (a widget's own `/Ff` bit 1 leaves its field's other widgets editable), hidden or left
 /// out of the view (a script can hide a field: then it's out of the way).
 fn editable(s: &App, fi: usize, wi: usize) -> bool {
-    field(s, fi).is_some_and(|f| fillable(f) && f.widgets.get(wi).is_some_and(|w| !w.read_only && w.is_visible()))
+    field(s, fi).is_some_and(|f| f.widgets.get(wi).is_some_and(|w| f.accepts_input(w)))
 }
 
 fn focused(s: &App) -> Option<(usize, usize)> {
@@ -91,7 +91,9 @@ fn in_view(s: &App, f: Option<(u64, usize, usize)>) -> Option<(usize, usize)> {
 /// A field to fill in the document in view, drawn where it takes the keyboard (not under a tool
 /// putting something on the page, nor while reading): Next form field and Previous form field.
 pub fn has_fillable(s: &App) -> bool {
-    s.tab().is_some_and(|t| t.edit.fields.iter().any(fillable)) && !super::markup::busy(s) && !crate::reading::active(s)
+    s.tab().is_some_and(|t| t.edit.fields.iter().any(|f| f.widgets.iter().any(|w| f.accepts_input(w))))
+        && !super::markup::busy(s)
+        && !crate::reading::active(s)
 }
 
 /// The keyboard is on the field being filled, its editor or its widget: the form's keys come
@@ -111,6 +113,26 @@ fn field(s: &App, fi: usize) -> Option<&FormField> {
     s.tab()?.edit.fields.get(fi)
 }
 
+/// The invitation is part of the viewer, never the PDF appearance. At small zooms
+/// keep the pen alone, and leave even that out when the field is too small.
+#[cfg(feature = "fs")]
+fn signing_target(b: El, name: &str, width: f32, height: f32, paper: &Kit) -> El {
+    let words = reader_i18n::t::sign_here();
+    let label = if name.is_empty() { words.to_owned() } else { format!("{words} · {name}") };
+    let mut b = b.label(label.clone()).help(label).center().hover_fill(paper.c.bg_accent.alpha(0.18));
+    let pen = 14.0;
+    if width >= pen + 4.0 && height >= pen + 4.0 {
+        let mut prompt = rune::row().gap(4.0).center_y().a11y_hidden().child(rune::icon(&super::sign::SIGN, pen).color(paper.c.icon_accent));
+        let font = paper.ty.small_medium;
+        let (w, h) = rune::text::measure(words, &[], font, None);
+        if width >= pen + 4.0 + w.ceil() + 8.0 && height >= h.ceil() + 4.0 {
+            prompt = prompt.child(rune::text(words).font(font).color(paper.c.text_accent));
+        }
+        b = b.child(prompt);
+    }
+    b
+}
+
 /// The fields on page `i` at zoom `z`: an accent wash, the focused one ringed; a text field being
 /// filled is typed in where it is. With the document's scripts running, its push buttons take
 /// clicks too.
@@ -124,9 +146,6 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
     let focus = focused(s);
     let buttons = crate::js::active(s);
     for (fi, f) in tab.edit.fields.iter().enumerate() {
-        if !fillable(f) && f.kind != Kind::PushButton {
-            continue;
-        }
         for (wi, w) in f.widgets.iter().enumerate() {
             if w.page != Some(i) || w.read_only || !w.is_visible() {
                 continue;
@@ -136,7 +155,7 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
             // The field's actions include its widgets' `/A` and `/AA`, split fields included.
             let button = f.kind == Kind::PushButton && !f.read_only && (buttons || !f.actions.is_empty());
             // A push button that takes no click is drawn by the page alone, not washed as a field.
-            if f.kind == Kind::PushButton && !button {
+            if !button && !f.accepts_input(w) {
                 continue;
             }
             let r = w.rect;
@@ -215,17 +234,21 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
                 Kind::Text { .. } => ("textbox", Cursor::Text),
                 Kind::Check => ("checkbox", Cursor::Pointer),
                 Kind::Radio => ("radio", Cursor::Pointer),
+                Kind::Signature => ("button", Cursor::Pointer),
                 _ => ("combobox", Cursor::Pointer),
             };
-            let mut b = el()
+            let b = el()
                 .key(format!("form-{fi}-{wi}"))
                 .role(role)
-                .label(label)
                 .absolute(x, y)
                 .size(ww, hh)
                 .fill(wash)
                 .cursor(cursor)
                 .on_press(move |s: &mut App, tx: &mut Tx| press(s, fi, wi, tx));
+            #[cfg(feature = "fs")]
+            let mut b = if w.signable { signing_target(b, &label, ww, hh, paper) } else { b.label(label) };
+            #[cfg(not(feature = "fs"))]
+            let mut b = b.label(label);
             // A text field's focus is its editor's, which takes this one's place.
             if role != "textbox" {
                 b = b
@@ -266,11 +289,8 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         let pt = [pt.x as f64, pt.y as f64];
         for (fi, f) in tab.edit.fields.iter().enumerate() {
             let button = f.kind == Kind::PushButton && !f.read_only;
-            if !fillable(f) && !button {
-                continue;
-            }
             for (wi, w) in f.widgets.iter().enumerate() {
-                if w.page != Some(page) || w.read_only || !w.is_visible() {
+                if w.page != Some(page) || w.read_only || !w.is_visible() || (!button && !f.accepts_input(w)) {
                     continue;
                 }
                 let r = w.rect;
@@ -337,16 +357,21 @@ fn press(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
         refocus(s, tx);
         return;
     }
-    let name = field(s, fi).map(|f| f.name.clone()).unwrap_or_default();
-    let toggle = field(s, fi).is_some_and(|f| matches!(f.kind, Kind::Check | Kind::Radio));
+    let Some(f) = field(s, fi) else { return };
+    let name = f.name.clone();
+    let toggle = matches!(f.kind, Kind::Check | Kind::Radio);
+    let signing = f.kind == Kind::Signature;
     crate::js::pressed(s, &name, true);
-    focus(s, fi, wi, tx);
+    // A click on a signature sends the keys straight to the dialog.
+    focus(s, fi, wi, (!signing).then_some(tx));
     // A check box or radio button lets its toggle run the widget's `/A` (else `/AA /U`) after the
     // new value is in: a Mouse Up here would run it before the value changed, or twice.
     if !toggle {
         crate::js::pressed(s, &name, false);
     }
-    act(s);
+    if focused(s) == Some((fi, wi)) {
+        act(s);
+    }
 }
 
 /// A push button's click: its scripts (down, `/A` else `/AA /U`, up) when they run, then every
@@ -376,7 +401,7 @@ fn click_button(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
     }
 }
 /// Focus widget `wi` of field `fi`: a text field takes its value to type over.
-fn focus(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
+fn focus(s: &mut App, fi: usize, wi: usize, tx: Option<&mut Tx>) {
     if !editable(s, fi, wi) {
         return;
     }
@@ -413,7 +438,9 @@ fn focus(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
     s.edit.fm.last = s.edit.fm.focus;
     s.edit.fm.choosing = false;
     let Some(f) = field(s, fi) else { return };
-    tx.focus_when_shown(key(f, fi, wi), true);
+    if let Some(tx) = tx {
+        tx.focus_when_shown(key(f, fi, wi), true);
+    }
     if !refocused {
         let name = f.name.clone();
         crate::js::focused(s, &name);
@@ -429,7 +456,7 @@ pub fn focus_named(s: &mut App, name: &str, tx: &mut Tx) {
         refocus(s, tx);
         return;
     }
-    focus(s, fi, wi, tx);
+    focus(s, fi, wi, Some(tx));
     reveal(s, fi, wi);
 }
 
@@ -443,10 +470,25 @@ fn refocus(s: &mut App, tx: &mut Tx) {
 }
 
 /// What a click or Space does to the focused field: a check box flips, a radio button is chosen,
-/// a combo or list box opens.
+/// a combo or list box opens, an empty signature field starts signing.
 pub fn act(s: &mut App) {
     let Some((fi, wi)) = focused(s) else { return };
     let Some(f) = field(s, fi) else { return };
+    #[cfg(feature = "fs")]
+    if f.kind == Kind::Signature && editable(s, fi, wi) {
+        // A blur script can change the form. Run it once before the signing
+        // dialog records the document revision and check the target again.
+        let (name, annot) = (f.name.clone(), f.widgets[wi].annot);
+        let target = s.edit.fm.focus.take();
+        blurred(s, fi);
+        if in_view(s, target).is_some()
+            && let Some(f) = field(s, fi)
+            && f.name == name && f.widgets[wi].annot == annot && f.widgets[wi].signable
+        {
+            super::sign::certificate::open_field(s, name);
+        }
+        return;
+    }
     let on = f.widgets[wi].on.clone();
     let v = match (&f.kind, &f.value) {
         (Kind::Check, Value::On(Some(_))) => Value::On(None),
@@ -620,7 +662,7 @@ pub fn step(s: &mut App, forward: bool, tx: &mut Tx) {
         None => n - 1,
     };
     let (fi, wi) = order[next];
-    focus(s, fi, wi, tx);
+    focus(s, fi, wi, Some(tx));
     reveal(s, fi, wi);
 }
 
@@ -646,10 +688,9 @@ fn reveal(s: &mut App, fi: usize, wi: usize) {
     crate::tiles::sync(s);
 }
 
-/// The keyboard is on a check box, radio button or choice (not a text field): Return and Space
-/// act on it.
+/// Return and Space activate a check box, radio button, choice or empty signature field.
 pub fn on_widget(s: &App) -> bool {
-    focused(s).and_then(|(fi, _)| field(s, fi)).is_some_and(|f| !matches!(f.kind, Kind::Text { .. }))
+    focused(s).is_some_and(|(fi, wi)| editable(s, fi, wi) && field(s, fi).is_some_and(|f| !matches!(f.kind, Kind::Text { .. })))
 }
 
 #[cfg(test)]

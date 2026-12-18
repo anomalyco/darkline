@@ -343,7 +343,10 @@ pub(crate) fn content(sig: &Signature) -> Result<(String, Option<Obj>)> {
 /// stands upright as the page is shown.
 pub(super) fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Result<Obj> {
     let (body, image) = content(sig)?;
-    let (w, h) = (sig.size[0] as f64, sig.size[1] as f64);
+    Ok(appearance_stream(d, sig.size.map(f64::from), rotate, body, image, Dict::new()))
+}
+
+pub(super) fn appearance_stream(d: &mut EditDoc, [w, h]: [f64; 2], rotate: i32, body: String, image: Option<Obj>, mut res: Dict) -> Obj {
     let mut f = Dict::new();
     f.set("Type", Obj::name(b"XObject"));
     f.set("Subtype", Obj::name(b"Form"));
@@ -357,7 +360,6 @@ pub(super) fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Resul
     if let Some(m) = m {
         f.set("Matrix", Obj::Array(m.iter().map(|v| real(*v)).collect()));
     }
-    let mut res = Dict::new();
     if let Some(im) = image {
         // The image (and its mask) as objects of their own.
         let Obj::Stream(mut s) = im else { unreachable!() };
@@ -378,7 +380,7 @@ pub(super) fn appearance(d: &mut EditDoc, sig: &Signature, rotate: i32) -> Resul
     } else {
         data
     };
-    Ok(Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data.into()) })))
+    Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(data.into()) }))
 }
 
 /// Put `sig` on page `page` (0-based) filling `rect` (page space). Returns the annotation.

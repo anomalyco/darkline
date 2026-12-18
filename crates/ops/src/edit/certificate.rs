@@ -5,11 +5,17 @@ use super::{EditDoc, PageGeom, SaveMode, SaveOptions, SaveReport, annots, catalo
 use crate::pdf::{Dict, Obj, Ref, durable};
 use crate::util::{Bytes, encode_text, invalid};
 use reader_core::{Error, ErrorKind, Result};
-pub use reader_sign::{Identity, Source, TimestampServer};
+pub use reader_sign::{Identity, NoIdentities, Source, TimestampServer, Token, Trust, Verification, tokens};
 use std::{
+    collections::{HashMap, HashSet},
     io::{Seek, SeekFrom, Write},
     path::Path,
 };
+
+mod appearance;
+
+mod verify;
+pub use verify::{SignatureReport, verify};
 
 #[derive(Clone)]
 pub enum Placement {
@@ -24,20 +30,108 @@ pub struct Options<'a> {
     pub timestamp: Option<&'a TimestampServer>,
     pub placement: Placement,
     pub appearance: Option<&'a sign::Signature>,
+    pub reason: &'a str,
+    pub location: &'a str,
+    pub contact: &'a str,
+    /// Draw the signer, signing time, reason and location. Contact stays in the dictionary.
+    pub show_details: bool,
 }
 
 pub fn unsigned_fields(doc: &EditDoc) -> Vec<String> {
-    forms::fields(doc).into_iter().filter(|f| available(doc, f)).map(|f| f.name).collect()
+    let fields = forms::fields(doc);
+    unsigned_indices(doc, &fields).into_iter().map(|i| fields[i].name.clone()).collect()
 }
 
-fn available(doc: &EditDoc, f: &forms::FormField) -> bool {
-    f.kind == forms::Kind::Signature
-        && !f.read_only
-        && !f.widgets.iter().any(|w| w.read_only)
-        && forms::inherited(doc, f.field, b"V").is_none_or(|v| matches!(v, Obj::Null))
+/// Check field locks once when loading a form or changing its revision. A field can
+/// accept an invisible signature without offering an on-page target.
+pub fn fields_with_signatures(doc: &EditDoc) -> Vec<forms::FormField> {
+    let mut fields = forms::fields(doc);
+    for i in unsigned_indices(doc, &fields) {
+        for widget in &mut fields[i].widgets {
+            widget.signable = visible_widget(doc, widget);
+        }
+    }
+    fields
 }
 
-fn widget(doc: &mut EditDoc, page: usize, rect: [f64; 4], signature: Option<&sign::Signature>) -> Result<Ref> {
+fn unsigned_indices(doc: &EditDoc, fields: &[forms::FormField]) -> Vec<usize> {
+    if !fields.iter().any(|f| f.kind == forms::Kind::Signature)
+        || doc.st.images_changed
+        || doc.st.text_changed
+        || !doc.decide(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() }).0
+        || check_pending(doc).is_err()
+        || doc.catalog().and_then(|c| doc.dget(&c, b"AcroForm")).is_some_and(|af| af.as_dict().is_some_and(|a| a.has(b"XFA")))
+    {
+        return vec![];
+    }
+    let Ok(locks) = field_locks(doc, fields, false) else { return vec![] };
+    let uses = widget_uses(fields);
+    let mut counts = HashMap::new();
+    for f in fields {
+        *counts.entry(f.name.as_str()).or_insert(0) += 1;
+    }
+    fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            counts[f.name.as_str()] == 1 && available(doc, f, &uses) && !has_requirements(doc, f) && !locks.iter().any(|l| l.locks(&f.name))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn widget_uses(fields: &[forms::FormField]) -> HashMap<Ref, usize> {
+    let mut uses = HashMap::new();
+    for w in fields.iter().flat_map(|f| &f.widgets) {
+        *uses.entry(w.annot).or_default() += 1;
+    }
+    uses
+}
+
+fn available(doc: &EditDoc, f: &forms::FormField, uses: &HashMap<Ref, usize>) -> bool {
+    if f.kind != forms::Kind::Signature || f.read_only || forms::inherited(doc, f.field, b"V").is_some_and(|v| !matches!(v, Obj::Null)) {
+        return false;
+    }
+    // Even an invisible signature replaces every widget's appearance. A malformed
+    // /Kids array must never let it erase another field's ink or an unrelated annotation.
+    f.widgets.iter().all(|w| {
+        if w.read_only || uses.get(&w.annot) != Some(&1) {
+            return false;
+        }
+        if w.annot == f.field {
+            return true;
+        }
+        let Some(Obj::Dict(child)) = doc.get(w.annot) else { return false };
+        child.name(b"Subtype") == Some(b"Widget")
+            && child.get(b"Parent").and_then(Obj::as_ref) == Some(f.field)
+            && child.get(b"V").is_none_or(|v| matches!(v, Obj::Null))
+    })
+}
+
+fn has_requirements(doc: &EditDoc, f: &forms::FormField) -> bool {
+    [b"SV".as_slice(), b"Lock"].iter().any(|key| forms::inherited(doc, f.field, key).is_some_and(|v| !matches!(v, Obj::Null)))
+}
+
+// An incremental save writes every pending change. Checking just the selected
+// signature field cannot establish that unrelated edits respect earlier locks.
+pub(super) fn check_pending(doc: &EditDoc) -> Result<()> {
+    if (!doc.st.objs.is_empty() || doc.st.info.is_some())
+        && let Some(base) = doc.sources.first()
+        && EditDoc::open(base.clone()).signatures() > 0
+    {
+        return Err(invalid("save and reopen the edited PDF before adding another signature"));
+    }
+    Ok(())
+}
+
+fn visible_widget(doc: &EditDoc, w: &forms::Widget) -> bool {
+    let Some(page) = w.page.and_then(|i| doc.page(i).ok()) else { return false };
+    let (width, height) = PageGeom::of(doc, page).size();
+    let [x, y, right, bottom] = w.rect;
+    w.in_annots && w.is_visible() && x.max(0.0) < right.min(width) && y.max(0.0) < bottom.min(height)
+}
+
+fn widget(doc: &mut EditDoc, page: usize, rect: [f64; 4]) -> Result<Ref> {
     let pr = doc.page(page)?;
     let geom = PageGeom::of(doc, pr);
     let mut a = Dict::new();
@@ -48,17 +142,19 @@ fn widget(doc: &mut EditDoc, page: usize, rect: [f64; 4], signature: Option<&sig
     a.set("P", pr);
     let r = doc.add(Obj::Dict(a));
     annots::append(doc, pr, r)?;
-    if let Some(sig) = signature {
-        set_appearance(doc, r, page, rect, sig)?;
-    }
     Ok(r)
 }
 
-fn set_appearance(doc: &mut EditDoc, widget: Ref, page: usize, rect: [f64; 4], sig: &sign::Signature) -> Result<()> {
+fn set_appearance(doc: &mut EditDoc, widget: Ref, page: usize, rect: [f64; 4], options: &Options<'_>, date: &str) -> Result<()> {
     let rotate = PageGeom::of(doc, doc.page(page)?).rotate;
+    let [x, y, right, bottom] = rect;
+    if options.show_details {
+        let stream = appearance::details(doc, options, date, [right - x, bottom - y], rotate)?;
+        return set_normal(doc, widget, stream);
+    }
+    let sig = options.appearance.ok_or_else(|| invalid("choose a visual signature or show signing details"))?;
     let mut stream = sign::appearance(doc, sig, rotate)?;
     // Fit the artwork without changing an existing field's rectangle or stretching the ink.
-    let [x, y, right, bottom] = rect;
     let (w, h) = (sig.size[0] as f64, sig.size[1] as f64);
     let scale = ((right - x) / w).min((bottom - y) / h);
     if !scale.is_finite() || scale <= 0.0 {
@@ -82,66 +178,108 @@ fn set_normal(doc: &mut EditDoc, widget: Ref, stream: Obj) -> Result<()> {
     Ok(())
 }
 
-// A previous signature can lock a field or a whole subtree without the field's
-// own read-only flag being set. Respect those restrictions even on a new field.
-fn check_locks(doc: &EditDoc, fields: &[forms::FormField], target: &str) -> Result<()> {
+// Locks on a parent field also cover its descendants. Decode each list only
+// once even when the picker has many potential targets.
+struct FieldLock {
+    include: bool,
+    names: HashSet<String>,
+}
+
+impl FieldLock {
+    fn read(doc: &EditDoc, params: &Dict) -> Result<Self> {
+        let action = doc.dget(params, b"Action");
+        let include = match action.as_ref().and_then(Obj::as_name) {
+            Some(b"Include") => true,
+            Some(b"Exclude") => false,
+            Some(b"All") => return Err(invalid("a previous signature locks all fields")),
+            _ => return Err(invalid("invalid signature field lock")),
+        };
+        let Some(Obj::Array(fields)) = doc.dget(params, b"Fields") else {
+            return Err(invalid("invalid signature field lock"));
+        };
+        let mut names = HashSet::new();
+        for name in fields {
+            names.insert(forms::text_of(doc, &name).ok_or_else(|| invalid("invalid locked field name"))?);
+        }
+        Ok(Self { include, names })
+    }
+
+    fn locks(&self, target: &str) -> bool {
+        let listed = self.names.contains(target) || target.match_indices('.').any(|(i, _)| self.names.contains(&target[..i]));
+        listed == self.include
+    }
+}
+
+fn check_permission(level: Option<u8>, create: bool) -> Result<()> {
+    match level {
+        Some(1) => Err(invalid("a previous signature forbids changes")),
+        Some(0 | 4..) => Err(invalid("invalid signature permissions")),
+        Some(_) if create => Err(invalid("choose an existing field on a restricted document")),
+        _ => Ok(()),
+    }
+}
+
+fn field_locks(doc: &EditDoc, fields: &[forms::FormField], create: bool) -> Result<Vec<FieldLock>> {
+    check_permission(forms::certification(doc), create)?;
+    let mut locks = vec![];
     for field in fields.iter().filter(|f| f.kind == forms::Kind::Signature) {
         let Some(Obj::Dict(value)) = forms::inherited(doc, field.field, b"V") else { continue };
+        // A PDF 2.0 approval signature can tighten the document permissions
+        // through its field's /Lock /P even without a catalog certification.
+        if let Some(Obj::Dict(lock)) = forms::inherited(doc, field.field, b"Lock") {
+            check_permission(doc.dget(&lock, b"P").and_then(|p| p.as_f64()).map(|p| p as u8), create)?;
+            locks.push(FieldLock::read(doc, &lock)?);
+        }
         let Some(Obj::Array(refs)) = doc.dget(&value, b"Reference") else { continue };
         for r in refs {
             let Obj::Dict(reference) = doc.resolve(&r) else { continue };
-            if reference.name(b"TransformMethod") != Some(b"FieldMDP") {
-                continue;
-            }
+            let method = doc.dget(&reference, b"TransformMethod");
+            let Some(method @ (b"FieldMDP" | b"DocMDP")) = method.as_ref().and_then(Obj::as_name) else { continue };
             let Some(Obj::Dict(params)) = doc.dget(&reference, b"TransformParams") else {
                 return Err(invalid("invalid signature field lock"));
             };
-            let locked = match (params.name(b"Action"), doc.dget(&params, b"Fields")) {
-                (Some(action @ (b"Include" | b"Exclude")), Some(Obj::Array(names))) => {
-                    let mut listed = false;
-                    for name in names {
-                        let name = forms::text_of(doc, &name).ok_or_else(|| invalid("invalid locked field name"))?;
-                        listed |= target == name || target.strip_prefix(&name).is_some_and(|s| s.starts_with('.'));
-                    }
-                    listed == (action == b"Include")
-                }
-                _ => true,
-            };
-            if locked {
-                return Err(invalid("a previous signature locks this field"));
+            let level = doc.dget(&params, b"P").and_then(|p| p.as_f64()).map(|p| p as u8);
+            if method == b"FieldMDP" {
+                check_permission(level, create)?;
+                locks.push(FieldLock::read(doc, &params)?);
+            } else {
+                check_permission(level.or(Some(2)), create)?;
             }
         }
     }
-    Ok(())
+    Ok(locks)
 }
 
-fn attach(doc: &mut EditDoc, options: &Options<'_>, value: Ref) -> Result<String> {
+fn attach(doc: &mut EditDoc, options: &Options<'_>, value: Ref, date: &str) -> Result<String> {
     let (root, mut catalog) = catalog_of(doc)?;
     let (af, mut form) = sub_dict(doc, &catalog, b"AcroForm");
     if form.has(b"XFA") {
         return Err(invalid("signing an XFA form is unsupported"));
     }
-    match forms::certification(doc) {
-        Some(1) => return Err(invalid("the document certification forbids changes")),
-        Some(_) if !matches!(options.placement, Placement::Field(_)) => {
-            return Err(invalid("choose an existing field on a certified document"));
-        }
-        _ => {}
-    }
     let fields = forms::fields(doc);
+    let locks = field_locks(doc, &fields, !matches!(options.placement, Placement::Field(_)))?;
+    let visible = options.show_details || options.appearance.is_some();
     let (field, name) = match &options.placement {
         Placement::Field(name) => {
             let mut matches = fields.iter().filter(|f| &f.name == name);
             let f = matches.next().ok_or_else(|| invalid("signature field not found"))?;
-            if matches.next().is_some() || !available(doc, f) {
+            if matches.next().is_some() || !available(doc, f, &widget_uses(&fields)) {
                 return Err(invalid("choose a unique, empty, writable signature field"));
             }
-            if [b"SV".as_slice(), b"Lock"].iter().any(|key| forms::inherited(doc, f.field, key).is_some()) {
+            if has_requirements(doc, f) {
                 return Err(invalid("this signature field specifies unsupported signing or locking requirements"));
             }
+            if visible && !f.widgets.iter().any(|w| visible_widget(doc, w)) {
+                return Err(invalid("choose a visible signature field"));
+            }
             for w in &f.widgets {
-                if let Some(sig) = options.appearance {
-                    set_appearance(doc, w.annot, w.page.ok_or_else(|| invalid("signature widget has no page"))?, w.rect, sig)?;
+                // A visible field can also have an unplaced or zero-area widget.
+                if visible
+                    && let Some(page) = w.page
+                    && w.rect[2] > w.rect[0]
+                    && w.rect[3] > w.rect[1]
+                {
+                    set_appearance(doc, w.annot, page, w.rect, options, date)?;
                 } else {
                     // Never leave the empty field's invitation to sign as the signed appearance.
                     set_normal(doc, w.annot, forms::form_xobject(1.0, 1.0, String::new(), None, &[]))?;
@@ -151,22 +289,26 @@ fn attach(doc: &mut EditDoc, options: &Options<'_>, value: Ref) -> Result<String
         }
         placement => {
             let r = if let Placement::New { page, rect } = *placement {
-                let sig = options.appearance.ok_or_else(|| invalid("choose a visual signature"))?;
                 let (width, height) = PageGeom::of(doc, doc.page(page)?).size();
                 let [x, y, right, bottom] = rect;
+                // The viewer rounds the page dimensions to f32. Snap that last fraction of a point back inside.
+                const EDGE: f64 = 0.0001;
+                let clipped = [x.max(0.0), y.max(0.0), right.min(width), bottom.min(height)];
                 if !rect.iter().all(|v| v.is_finite())
-                    || x < 0.0
-                    || y < 0.0
-                    || right > width
-                    || bottom > height
-                    || right <= x
-                    || bottom <= y
+                    || x < -EDGE
+                    || y < -EDGE
+                    || right > width + EDGE
+                    || bottom > height + EDGE
+                    || clipped[2] <= clipped[0]
+                    || clipped[3] <= clipped[1]
                 {
                     return Err(invalid("place the signature inside the page"));
                 }
-                widget(doc, page, rect, Some(sig))?
+                let r = widget(doc, page, clipped)?;
+                set_appearance(doc, r, page, clipped, options, date)?;
+                r
             } else {
-                widget(doc, 0, [0.0; 4], None)?
+                widget(doc, 0, [0.0; 4])?
             };
             let mut top = match doc.dget(&form, b"Fields") {
                 None => vec![],
@@ -175,7 +317,7 @@ fn attach(doc: &mut EditDoc, options: &Options<'_>, value: Ref) -> Result<String
             };
             top.push(Obj::Ref(r));
             form.set("Fields", Obj::Array(top));
-            let names: std::collections::HashSet<_> = fields.iter().map(|f| f.name.split('.').next().unwrap_or_default()).collect();
+            let names: HashSet<_> = fields.iter().map(|f| f.name.split('.').next().unwrap_or_default()).collect();
             let mut n = 1;
             while names.contains(format!("Signature{n}").as_str()) {
                 n += 1;
@@ -188,7 +330,9 @@ fn attach(doc: &mut EditDoc, options: &Options<'_>, value: Ref) -> Result<String
             (r, name)
         }
     };
-    check_locks(doc, &fields, &name)?;
+    if locks.iter().any(|l| l.locks(&name)) {
+        return Err(invalid("a previous signature locks this field"));
+    }
     let mut f = doc.get_dict(field).ok_or_else(|| invalid("missing signature field"))?;
     f.set("V", value);
     doc.set(field, Obj::Dict(f));
@@ -213,14 +357,23 @@ pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<
     if doc.st.images_changed || doc.st.text_changed {
         return Err(invalid("save and reopen the edited PDF first so replaced content is removed"));
     }
+    check_pending(&doc)?;
     let value = doc.add(Obj::Null);
-    let name = attach(&mut doc, &options, value)?;
+    let date = pages::now_pdf_date();
+    let name = attach(&mut doc, &options, value, &date)?;
     let base = doc.sources[0].data();
     // Reserve enough for a chain and, optionally, a whole timestamp response. Never retry
     // a hardware operation to grow it: a second PIN prompt could authorize a second signature.
     let capacity = if options.timestamp.is_some() { 160 << 10 } else { 32 << 10 };
-    let mut body =
-        format!("<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/ETSI.CAdES.detached/M({})/ByteRange[", pages::now_pdf_date()).into_bytes();
+    let mut body = format!("<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/ETSI.CAdES.detached/M({date})").into_bytes();
+    for (key, text) in [("/Reason", options.reason), ("/Location", options.location), ("/ContactInfo", options.contact)] {
+        let text = text.trim();
+        if !text.is_empty() {
+            body.extend_from_slice(key.as_bytes());
+            crate::pdf::obj::write_string(&mut body, &encode_text(text));
+        }
+    }
+    body.extend_from_slice(b"/ByteRange[");
     let ranges = body.len();
     const WIDTH: usize = 64; // 0 and three decimal u64 values, with spaces
     body.resize(ranges + WIDTH, b' ');
@@ -266,6 +419,7 @@ pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<
         file.seek(SeekFrom::Start(left as u64 + 1)).map_err(io)?;
         file.write_all(&hex).and_then(|_| file.sync_all()).map_err(io)?;
         drop(file);
+        verify::check_copy(&tmp, &name, end, &options)?;
         durable::publish_new(&tmp, path).map_err(io)
     })();
     if result.is_err() {

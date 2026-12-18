@@ -132,6 +132,8 @@ pub struct Widget {
     pub annot: Ref,
     /// 0-based page, when the widget is on one.
     pub page: Option<usize>,
+    /// The page actually lists this widget in /Annots, rather than only a /P pointing to it.
+    pub in_annots: bool,
     /// Page space.
     pub rect: [f64; 4],
     /// The on-state this widget sets (check boxes, radio buttons).
@@ -139,6 +141,8 @@ pub struct Widget {
     /// Not editable: the field's `/Ff` bit 1, or the widget's own (a widget can be locked while the
     /// rest of its field isn't). Tab skips it, and the apps don't type in or toggle it.
     pub read_only: bool,
+    /// A visible target for a certificate signature, set by `certificate::fields_with_signatures`.
+    pub signable: bool,
     /// `/F`: the annotation flags.
     pub annot_flags: u32,
     /// `/AS`: the appearance state this widget shows.
@@ -197,6 +201,14 @@ pub struct FormField {
     /// `/AA`, inherited: its triggers and action chains.
     pub actions: Vec<(String, ActionChain)>,
     pub widgets: Vec<Widget>,
+}
+
+impl FormField {
+    /// Pointer and keyboard input use the same set of widgets. A signature starts a
+    /// signing operation, so it must never become writable by a regular form fill.
+    pub fn accepts_input(&self, widget: &Widget) -> bool {
+        !self.read_only && !widget.read_only && widget.is_visible() && (self.kind.is_fillable() || widget.signable)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -390,7 +402,8 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
         .into_iter()
         .filter_map(|w| {
             let wd = d.get_dict(w)?;
-            let page = pages.annot.get(&w).copied().or_else(|| wd.get(b"P").and_then(|p| p.as_ref()).and_then(|p| pages.page.get(&p).copied()));
+            let listed = pages.annot.get(&w).copied();
+            let page = listed.or_else(|| wd.get(b"P").and_then(|p| p.as_ref()).and_then(|p| pages.page.get(&p).copied()));
             let user = rect_of(d, wd.get(b"Rect")?)?;
             let rect = match page.and_then(|p| d.page(p).ok()) {
                 Some(pr) => super::annots::page_rect(&PageGeom::of(d, pr), user),
@@ -412,9 +425,11 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
             Some(Widget {
                 annot: w,
                 page,
+                in_annots: listed.is_some() && wd.name(b"Subtype") == Some(b"Widget"),
                 rect,
                 on,
                 read_only,
+                signable: false,
                 annot_flags,
                 state,
                 background: mk.get(b"BG").and_then(|o| color_arr(d, o)),
@@ -463,11 +478,8 @@ fn walk(d: &EditDoc, r: Ref, parent: &Inherit, pages: &PageMap, seen: &mut HashS
 pub fn tab_order(fields: &[FormField]) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (fi, f) in fields.iter().enumerate() {
-        if f.read_only || !f.kind.is_fillable() {
-            continue;
-        }
         for (wi, w) in f.widgets.iter().enumerate() {
-            if w.read_only || !w.is_visible() {
+            if !f.accepts_input(w) {
                 continue;
             }
             if f.kind == Kind::Radio && order.iter().any(|o| o.2 == fi) {

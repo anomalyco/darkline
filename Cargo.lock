@@ -3011,6 +3011,7 @@ dependencies = [
  "cbc",
  "der",
  "pbkdf2",
+ "rand_core",
  "scrypt",
  "sha1",
  "sha2",
@@ -3024,6 +3025,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
  "der",
+ "pkcs5",
+ "rand_core",
  "spki",
 ]
 
@@ -3692,13 +3695,18 @@ dependencies = [
  "p12-keystore",
  "p256",
  "p384",
+ "pem-rfc7468",
+ "pkcs8",
  "rsa",
  "rustls-pki-types",
  "rustls-webpki",
+ "schemars",
  "security-framework",
+ "serde",
  "sha1",
  "sha2",
  "signature",
+ "time",
  "ureq",
  "webpki-roots",
  "windows-sys 0.61.2",
