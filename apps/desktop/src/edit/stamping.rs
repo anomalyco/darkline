@@ -598,15 +598,15 @@ fn open_menu(s: &mut App) {
     s.edit.sp.menu_open = true;
 }
 
-fn popover(s: &App, k: &Kit) -> Popover {
+fn popover(s: &App, k: &Kit, joined: bool) -> Popover {
     let open = s.edit.sp.menu_open;
-    let trigger = crate::tools::arrow_button(k, "stamps-arrow", t::stamps_help(), open, open_menu);
+    let trigger = crate::tools::arrow_button(k, "stamps-arrow", t::stamps_help(), open, joined, open_menu);
     Popover::new("stamps-menu").label(t::stamps_library()).trigger(trigger).open(open).placement(Placement::BottomStart).on_close(|s: &mut App| s.edit.sp.menu_open = false)
 }
 
 /// Stamp's ▾ in the toolbar.
-pub fn arrow(s: &App, k: &Kit) -> El {
-    popover(s, k).build(k, &mut Vec::new())
+pub fn arrow(s: &App, k: &Kit, joined: bool) -> El {
+    popover(s, k, joined).build(k, &mut Vec::new())
 }
 
 fn paper_box(key: String, k: &Kit) -> El {
@@ -682,7 +682,7 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).child(list);
     let new = Button::new(t::stamps_new()).variant(ButtonVariant::Ghost).icon(&ic::PLUS).on_press(open_create).build(k).key("stamps-new");
-    let _ = popover(s, k).padding(10.0).child(col().gap(8.0).child(list).child(new)).build(k, layer);
+    let _ = popover(s, k, crate::tools::joined_pill(s, k, "stamps")).padding(10.0).child(col().gap(8.0).child(list).child(new)).build(k, layer);
 }
 
 // ---- The New Stamp dialog ----

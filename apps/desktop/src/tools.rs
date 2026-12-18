@@ -184,38 +184,67 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     let on = markup::pressed(s, id);
     let keys = crate::keymap::label(id);
     let k = if on { crate::chrome::on_kit(k.dark) } else { k };
+    // One control, two targets: the words give up their trailing padding to the ▾ beside them,
+    // keeping one inset (4), so the two read as one. When the tool is on, one pressed capsule
+    // spans both (the row paints it; the two buttons paint nothing of their own), so the pill
+    // keeps the ▾'s inset on the right instead of ending 4 pt after the words.
+    let joined = joined_pill(s, k, id);
     let main = if labels {
-        Button::new(label(e)).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).icon(glyph).pressed(on).help(e.name()).shortcut(keys).on_press(move |s: &mut App, tx: &mut Tx| run(s, e, tx)).build(k)
+        let b = Button::new(label(e)).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).icon(glyph).pressed(on).help(e.name()).shortcut(keys).on_press(move |s: &mut App, tx: &mut Tx| run(s, e, tx));
+        let b = if joined { b.skin_with(quiet) } else { b };
+        b.build(k)
     } else {
         IconButton::new(glyph).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).pressed(on).help(e.name()).shortcut(keys).on_press(move |s: &mut App, tx: &mut Tx| run(s, e, tx)).build(k)
     };
     let main = main.key(format!("tool-{id}")).preserve_focus_on_press(true);
     let arrow = match id {
-        "sign" => Some(crate::edit::sign::arrow(s, k)),
-        "stamps" => Some(crate::edit::stamping::arrow(s, k)),
-        "highlight" | "draw" => Some(options(s, k, id).build(k, &mut Vec::new())),
+        "sign" => Some(crate::edit::sign::arrow(s, k, joined)),
+        "stamps" => Some(crate::edit::stamping::arrow(s, k, joined)),
+        "highlight" | "draw" => Some(options(s, k, id, joined).build(k, &mut Vec::new())),
         _ => None,
     };
     match arrow {
-        // One control, two targets: the words give up their trailing padding to the ▾ beside them,
-        // keeping one inset (4), so the two read as one.
-        Some(a) => row().center_y().child(if labels { main.pr(4.0) } else { main }).child(a),
+        Some(a) => {
+            let r = row().center_y().child(if labels { main.pr(4.0) } else { main }).child(a);
+            if joined {
+                let radius = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(k)).get(ControlSize::Large).radius;
+                r.radius(radius).fill(k.c.pressed)
+            } else {
+                r
+            }
+        }
         None => main,
     }
 }
 
-/// A tool's ▾: its options' trigger, as large a target as the toolbar's other buttons.
-pub fn arrow_button(k: &Kit, key: &str, name: &str, open: bool, f: impl Fn(&mut App) + 'static) -> El {
-    IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::tool_options(name)).expanded(open).on_press(f).build(k).key(key.to_string()).preserve_focus_on_press(true)
+/// A labelled dropdown tool that is on: its pressed capsule spans the tool and its ▾ together.
+pub(crate) fn joined_pill(s: &App, k: &Kit, id: &str) -> bool {
+    matches!(id, "sign" | "stamps" | "highlight" | "draw") && markup::pressed(s, id) && labels(s, k)
+}
+
+/// A button in a joined pill paints no surface of its own: the row's capsule is the only fill,
+/// and the buttons drop their hover and press washes so the capsule keeps one shape.
+fn quiet(mut s: rune_kit::ButtonSkin) -> rune_kit::ButtonSkin {
+    s.fill = rune::Color::TRANSPARENT;
+    (s.hover, s.pressed) = (rune::Color::TRANSPARENT, rune::Color::TRANSPARENT);
+    s
+}
+
+/// A tool's ▾: its options' trigger, as large a target as the toolbar's other buttons. `joined`
+/// when the tool's row already paints the pressed capsule across both targets (`tool_button`).
+pub fn arrow_button(k: &Kit, key: &str, name: &str, open: bool, joined: bool, f: impl Fn(&mut App) + 'static) -> El {
+    let b = IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::tool_options(name)).expanded(open).on_press(f);
+    let b = if joined { b.skin_with(quiet) } else { b };
+    b.build(k).key(key.to_string()).preserve_focus_on_press(true)
 }
 
 /// Highlight's and Draw's ▾ menus: the mark or the drawing tool, and the colour; with Rectangle,
 /// its fill too. Picking one turns the tool on with it.
-fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
+fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
     let key = format!("{id}-options");
     let open = s.custom.menu == Some(id);
     let name = crate::commands::tool(id).map_or("", label);
-    let trigger = arrow_button(k, &format!("{id}-arrow"), name, open, move |s: &mut App| s.custom.menu = if s.custom.menu == Some(id) { None } else { Some(id) });
+    let trigger = arrow_button(k, &format!("{id}-arrow"), name, open, joined, move |s: &mut App| s.custom.menu = if s.custom.menu == Some(id) { None } else { Some(id) });
     let mk = &s.edit.mk;
     let draw = id == "draw";
     let kinds: Vec<(Tool, &'static str)> = if draw {
@@ -377,7 +406,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             let _ = more(s, k, &rest).build(k, layer);
         }
         Some(id @ ("highlight" | "draw")) => {
-            let _ = options(s, k, id).build(k, layer);
+            let _ = options(s, k, id, joined_pill(s, k, id)).build(k, layer);
         }
         _ => {}
     }
