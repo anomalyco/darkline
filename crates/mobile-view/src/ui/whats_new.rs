@@ -135,6 +135,7 @@ impl<H: Host> Ui<'_, H> {
                     .min_w(0.)
                     .px(8.),
             )
+            .child(self.glyph(t::close(), &ic::CLOSE, |s| s.whats_new.notice = false).key("dismiss-whats-new"))
             .child(
                 self.primary(t::see_whats_new(), |s| {
                     s.show(None);
@@ -142,8 +143,7 @@ impl<H: Host> Ui<'_, H> {
                 })
                 .key("see-whats-new")
                 .shrink(),
-            )
-            .child(self.glyph(t::close(), &ic::CLOSE, |s| s.whats_new.notice = false).key("dismiss-whats-new"));
+            );
         root.child(toast)
     }
 }

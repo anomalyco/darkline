@@ -174,9 +174,7 @@ pub fn toast(s: &App, k: &Kit, width: Option<f32>) -> Option<El> {
         .on_press(|s: &mut App, _: &mut Tx| s.whats_new.notice = false)
         .build(k)
         .key("dismiss-whats-new");
-    // Aligned with the title (16 pt icon + 12 pt gap) as the kit's own actions are, wrapping when
-    // a translation needs the width.
-    let actions = row().key("whats-new-actions").w_full().pl(28.0).gap(8.0).flex_wrap().children([see, dismiss]);
+    let actions = row().key("whats-new-actions").w_full().justify_end().gap(8.0).flex_wrap().children([dismiss, see]);
     let toast = Toast::new("whats-new-toast", t::now_using(version))
         .wrap_title(true)
         .lead(rune::icon(&ic::OUTLINE_LIST_CHANGELOG, 16.0).color(c.icon_accent))
