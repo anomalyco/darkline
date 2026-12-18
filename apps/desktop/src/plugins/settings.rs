@@ -1,0 +1,370 @@
+//! Settings ▸ Plugins: the bundled and imported plugins, what each one asks for before it may run,
+//! its health, contributions and scoped controls, and the ink preview for a signature style.
+
+use super::Entry;
+use crate::app::App;
+use crate::settings::Page;
+use reader_i18n::t;
+use reader_plugins::Capability;
+use rune::shape::Shape as Drawn;
+use rune::{Cursor, Drag, El, LineCap, Phase, Tx, canvas, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
+use rune_theme_opencode::icons as ic;
+
+pub const PAGE: Page = Page {
+    id: "plugins",
+    title: t::plugins_title,
+    icon: &ic::EXTENSIONS,
+    shown: |_| true,
+    view: plugins,
+};
+
+/// The signature pad's measure, as the signing dialog draws it: the renderer's 896 × 320 texture at 2x.
+const PAD_W: f32 = 448.0;
+const PAD_H: f32 = 160.0;
+const STROKE: f32 = 2.5;
+
+fn plugins(s: &App, k: &Kit) -> El {
+    let import = Button::new(t::plugins_import())
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .on_press(super::import)
+        .build(k)
+        .key("plugins-import");
+    let mut top = col().key("plugins-top").w_full().gap(12.0).child(
+        row()
+            .w_full()
+            .gap(16.0)
+            .center_y()
+            .child(
+                text(t::plugins_about())
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(import),
+    );
+    if let Some(error) = &s.plugins.error {
+        top = top.child(crate::chrome::inline_error("plugins-import-error", error.clone(), k));
+    }
+    let mut list = col().key("plugins-list").w_full().gap(16.0);
+    for i in 0..s.plugins.entries.len() {
+        list = list.child(plugin_card(s, i, k));
+    }
+    col().key("plugins-page").w_full().gap(24.0).child(top).child(list)
+}
+
+fn permission(capability: Capability) -> &'static str {
+    match capability {
+        Capability::DocumentRead => t::plugins_read(),
+        Capability::DocumentEdit => t::plugins_edit(),
+        Capability::UiSurface => t::plugins_ui(),
+        Capability::CanvasShader => t::plugins_shader(),
+        Capability::GpuOffscreen => t::plugins_gpu(),
+        Capability::StorageLocal => t::plugins_storage(),
+    }
+}
+
+fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
+    let entry = &s.plugins.entries[i];
+    let manifest = &entry.package.manifest;
+    let name = manifest.name.clone();
+    let enabled = entry.enabled;
+    let identity = manifest.clone();
+    let switch = Switch::new(enabled)
+        .label(name.clone())
+        .hide_label()
+        .on_toggle(move |s: &mut App| {
+            if !s
+                .plugins
+                .entries
+                .get(i)
+                .is_some_and(|entry| entry.package.manifest == identity)
+            {
+                return;
+            }
+            if enabled {
+                super::disable(s, i);
+            } else {
+                super::enable(s, i);
+            }
+        })
+        .build(crate::chrome::switch_kit(k.dark))
+        .key(format!("plugins-toggle-{i}"));
+
+    let (status, status_color) = if entry.enabled {
+        if entry.busy() {
+            (t::plugins_running(), k.c.text_accent)
+        } else {
+            (t::plugins_enabled(), k.c.text_muted)
+        }
+    } else {
+        (t::plugins_disabled(), k.c.text_muted)
+    };
+
+    let header = row()
+        .key(format!("plugins-header-{i}"))
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(
+                    text(manifest.name.clone())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{} · {}", manifest.id, manifest.version))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                ),
+        )
+        .child(text(status.to_owned()).font(k.ty.small).color(status_color))
+        .child(switch);
+
+    let mut card = col()
+        .key(format!("plugins-card-{i}"))
+        .w_full()
+        .gap(12.0)
+        .padding(16.0)
+        .radius(8.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_muted)
+        .child(header);
+
+    let mut body = col().key(format!("plugins-body-{i}")).w_full().gap(12.0);
+    let mut has_body = false;
+
+    if entry.fault.is_some() {
+        body = body.child(crate::chrome::inline_error(
+            &format!("plugins-fault-{i}"),
+            t::plugins_fault().to_owned(),
+            k,
+        ));
+        has_body = true;
+    }
+
+    if !manifest.capabilities.is_empty() {
+        let mut permissions = col().key(format!("plugins-permissions-{i}")).w_full().gap(6.0);
+        for capability in &manifest.capabilities {
+            permissions = permissions.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(icon(&ic::CHECK, 14.0).color(k.c.icon_muted).mt(1.0))
+                    .child(
+                        text(permission(*capability).to_owned())
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    ),
+            );
+        }
+        body = body.child(permissions);
+        has_body = true;
+    }
+
+    if let Some(actions) = actions(i, entry, k) {
+        body = body.child(actions);
+        has_body = true;
+    }
+
+    if entry.enabled && entry.fault.is_none() && entry.frame.as_ref().is_some_and(|frame| !frame.controls.is_empty()) {
+        body = body.child(super::controls(s, i, k));
+        has_body = true;
+    }
+
+    if let Some(preview) = preview(i, entry, k) {
+        body = body.child(preview);
+        has_body = true;
+    }
+
+    if has_body {
+        card = card.child(el().w_full().h(1.0).fill(k.c.border_muted)).child(body);
+    }
+
+    let mut footer = Vec::new();
+    if entry.enabled || entry.fault.is_some() {
+        footer.push(
+            Button::new(t::plugins_reload())
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Regular)
+                .icon(&ic::REFRESH)
+                .on_press(move |s: &mut App| super::reload(s, i))
+                .build(k)
+                .key(format!("plugins-reload-{i}")),
+        );
+    }
+    if i >= 2 {
+        footer.push(
+            Button::new(t::plugins_remove())
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut App| super::remove(s, i))
+                .build(k)
+                .key(format!("plugins-remove-{i}")),
+        );
+    }
+    if !footer.is_empty() {
+        card = card.child(
+            row()
+                .key(format!("plugins-footer-{i}"))
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .center_y()
+                .children(footer),
+        );
+    }
+    card
+}
+
+/// The contributions an enabled plugin offers, as buttons that run each one through the host.
+fn actions(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
+    if !entry.enabled || entry.fault.is_some() {
+        return None;
+    }
+    let contributes = &entry.package.manifest.contributes;
+    let groups: [(&str, &[String]); 4] = [
+        ("command", contributes.commands.as_slice()),
+        ("tool", contributes.tools.as_slice()),
+        ("panel", contributes.panels.as_slice()),
+        ("export", contributes.export_actions.as_slice()),
+    ];
+    let mut buttons = Vec::new();
+    for (kind, ids) in groups {
+        for (n, id) in ids.iter().enumerate() {
+            let action = id.clone();
+            buttons.push(
+                Button::new(id.clone())
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Regular)
+                    .help(t::plugins_run())
+                    .on_press(move |s: &mut App| super::run(s, i, &action))
+                    .build(k)
+                    .key(format!("plugins-{kind}-{i}-{n}")),
+            );
+        }
+    }
+    if buttons.is_empty() {
+        None
+    } else {
+        Some(
+            row()
+                .key(format!("plugins-actions-{i}"))
+                .w_full()
+                .gap(8.0)
+                .flex_wrap()
+                .children(buttons),
+        )
+    }
+}
+
+/// A canvas shader with a signature style contribution gets the ink preview pad.
+fn is_signature_entry(entry: &Entry) -> bool {
+    let manifest = &entry.package.manifest;
+    manifest.has(Capability::CanvasShader)
+        && manifest.has(Capability::DocumentEdit)
+        && !manifest.contributes.signature_styles.is_empty()
+}
+
+fn preview(i: usize, entry: &Entry, k: &Kit) -> Option<El> {
+    if !entry.enabled || !is_signature_entry(entry) {
+        return None;
+    }
+    let manifest = &entry.package.manifest;
+    let style = manifest.name.clone();
+    let header = row()
+        .key(format!("plugins-style-{i}"))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(t::plugins_style())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_strong)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(text(style).font(k.ty.small).color(k.c.text_muted).truncate());
+    let clear = Button::new(t::clear())
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .help(t::clear())
+        .on_press(move |s: &mut App| super::clear(s, i))
+        .build(k)
+        .key(format!("plugins-clear-{i}"));
+    let mut block = col()
+        .key(format!("plugins-preview-{i}-field"))
+        .w_full()
+        .gap(10.0)
+        .child(header);
+    block = block.child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .items_start()
+            .flex_wrap()
+            .child(pad(i, entry, k))
+            .child(clear),
+    );
+    Some(block)
+}
+
+fn pad(i: usize, entry: &Entry, k: &Kit) -> El {
+    let paper = crate::chrome::kit(false);
+    let interactive = entry.enabled && entry.fault.is_none();
+    let mut pad = el()
+        .key(format!("plugins-preview-{i}"))
+        .label(t::plugins_preview())
+        .help(t::plugins_preview())
+        .size(PAD_W, PAD_H)
+        .radius(k.radius.md)
+        .fill(paper.c.bg_base)
+        .border(1.0, k.c.border_base)
+        .center()
+        .cursor(if interactive {
+            Cursor::Crosshair
+        } else {
+            Cursor::Default
+        })
+        .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| {
+            if d.phase == Phase::Up {
+                return;
+            }
+            let point = [(d.x / PAD_W).clamp(0.0, 1.0), (d.y / PAD_H).clamp(0.0, 1.0)];
+            super::draw(s, i, point, d.phase == Phase::Down);
+        });
+    if let Some(pixels) = &entry.pixels {
+        pad = pad.pixels(pixels);
+    } else if !entry.strokes.is_empty() {
+        let ink = paper.c.text_base;
+        let mut shape = Drawn::new();
+        for stroke in &entry.strokes {
+            let points: Vec<[f32; 2]> = stroke.iter().map(|p| [p[0] * PAD_W, p[1] * PAD_H]).collect();
+            shape = match points.as_slice() {
+                [] => shape,
+                [only] => shape.line(*only, *only, STROKE, LineCap::Round, ink),
+                _ => shape.stroke(points, STROKE, ink),
+            };
+        }
+        pad = pad.child(canvas(shape).size(PAD_W, PAD_H));
+    } else {
+        pad = pad.child(text(t::plugins_preview()).font(k.ty.small).color(paper.c.text_faint));
+    }
+    pad
+}

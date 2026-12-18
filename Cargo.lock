@@ -2807,6 +2807,7 @@ dependencies = [
  "reader-log",
  "reader-mcp",
  "reader-ops",
+ "reader-plugins",
  "reader-scan",
  "regex",
  "schemars",
@@ -2875,6 +2876,7 @@ dependencies = [
  "reader-mobile-view",
  "reader-ocr",
  "reader-ops",
+ "reader-plugins",
  "reader-render-3d",
  "reader-rune-view",
  "reader-scan",
@@ -3068,6 +3070,34 @@ dependencies = [
  "usvg",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "reader-plugins"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "crossbeam-channel",
+ "js-sys",
+ "naga",
+ "png",
+ "reader-js",
+ "rune-gpu",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "reader-plugins-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "reader-plugins",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

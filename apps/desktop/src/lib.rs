@@ -44,6 +44,7 @@ pub mod rail;
 pub mod i18n;
 pub mod image_export;
 pub mod js;
+pub mod plugins;
 pub mod keymap;
 pub mod launch;
 pub mod layers;

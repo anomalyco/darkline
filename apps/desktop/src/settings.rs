@@ -38,7 +38,7 @@ static GROUPS: &[&[Page]] = &[
     &[pages::GENERAL, pages::APPEARANCE, #[cfg(feature = "agents")] crate::sounds::SETTINGS, keys::PAGE],
     #[cfg(feature = "agents")]
     &[crate::agents::SETTINGS],
-    &[pages::TEXT_RECOGNITION, pages::TROUBLESHOOTING],
+    &[crate::plugins::settings::PAGE, pages::TEXT_RECOGNITION, pages::TROUBLESHOOTING],
     &[pages::ABOUT],
 ];
 
