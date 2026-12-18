@@ -62,6 +62,8 @@ fn main(
         let path_bbox = path_bboxes[path_ix];
         let parent_ix = sh_parent[local_id.x] + wg_id.x * WG_SIZE;
         let bbox = vec4(f32(path_bbox.x0), f32(path_bbox.y0), f32(path_bbox.x1), f32(path_bbox.y1));
-        clip_out[global_id.x] = ClipEl(parent_ix, bbox);
+        // A positional initializer would also initialize Metal's padding.
+        clip_out[global_id.x].parent_ix = parent_ix;
+        clip_out[global_id.x].bbox = bbox;
     }
 }

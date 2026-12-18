@@ -47,6 +47,22 @@ fn main() {
         }
     };
 
+    if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
+        for shader in shaders.values_mut() {
+            let source = shader.source
+                .replace("countOneBits(", "bit_count(")
+                .replace("countTrailingZeros(", "trailing_zeros(")
+                .replace("firstTrailingBit(", "lowest_bit(")
+                .replace("firstLeadingBit(", "highest_bit(")
+                .replace("unpack4x8unorm(", "decode_rgba(")
+                .replace("pack4x8unorm(", "encode_rgba(")
+                .replace("unpack2x16float(style_flags & STYLE_MITER_LIMIT_MASK)[0]", "decode_half(style_flags)");
+            if source != shader.source {
+                shader.source = format!("{}\n{source}", include_str!("shader/shared/metal.wgsl"));
+            }
+        }
+    }
+
     // Drop the HashMap and sort by name so that we get deterministic order.
     let mut shaders = shaders.drain().collect::<Vec<_>>();
     shaders.sort_by(|x, y| x.0.cmp(&y.0));

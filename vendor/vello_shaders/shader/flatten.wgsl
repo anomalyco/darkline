@@ -769,7 +769,10 @@ fn read_path_segment(tag: PathTagData, is_stroke: bool) -> CubicPoints {
 fn write_line(line_ix: u32, path_ix: u32, p0: vec2f, p1: vec2f) {
     bbox = vec4(min(bbox.xy, min(p0, p1)), max(bbox.zw, max(p0, p1)));
     if line_ix < config.lines_size {
-        lines[line_ix] = LineSoup(path_ix, p0, p1);
+        // Metal inserts explicit padding between the index and vectors.
+        lines[line_ix].path_ix = path_ix;
+        lines[line_ix].p0 = p0;
+        lines[line_ix].p1 = p1;
     }
 }
 

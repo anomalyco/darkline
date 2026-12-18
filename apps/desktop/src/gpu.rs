@@ -780,7 +780,17 @@ mod imp {
                 let t = rune::time::now();
                 let Some((built, cache)) = handle.with(|device, _| {
                     let cache = reader_render_gpu::pipeline_cache(device, bytes.as_deref());
-                    (Renderer::with_cache(device, cache.clone()).map(|r| (r, Presenter::new(device))), cache)
+                    // Rune can report a shader rejection through the device while returning a
+                    // placeholder pipeline. Never replace sharp CPU tiles with its blank output.
+                    let errors = device.error_gen();
+                    let built = Renderer::with_cache(device, cache.clone()).and_then(|r| {
+                        let presenter = Presenter::new(device);
+                        if device.error_gen() != errors {
+                            return Err(reader_core::Error::new(reader_core::ErrorKind::Render, "GPU page pipeline rejected"));
+                        }
+                        Ok((r, presenter))
+                    });
+                    (built, cache)
                 }) else {
                     return;
                 };
