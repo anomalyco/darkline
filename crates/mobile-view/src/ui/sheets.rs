@@ -134,7 +134,7 @@ impl<H: Host> Ui<'_, H> {
         // focused field, with its actions beside it rather than under the keyboard.
         if available < 186. && (sheet == Input || (sheet == Sign && s.sign.mode == 1 && s.sign.creating)) {
             let input = if sheet == Sign {
-                self.sign_text_field().w((width - 172.).max(48.))
+                self.sign_text_field().w(48.).grow(1.)
             } else {
                 let title = s.field.as_deref().unwrap_or_else(|| s.tool.map_or(t::menu_edit(), tool_name));
                 self.field(title).min_h(0.).h(48.)
@@ -153,12 +153,13 @@ impl<H: Host> Ui<'_, H> {
             return root.child(
                 row()
                     .key("mobile-sheet")
-                    .absolute(x, top)
-                    .size(width, available.clamp(1., 56.))
+                    .absolute(0., top)
+                    .size(w, available.clamp(1., 56.))
                     .center_y()
                     .fill(k.c.bg_base)
                     .gap(4.)
-                    .px(4.)
+                    .pl(left + 4.)
+                    .pr(right + 4.)
                     .role("dialog")
                     .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back))
                     .child(input)

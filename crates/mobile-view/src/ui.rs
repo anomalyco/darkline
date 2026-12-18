@@ -67,7 +67,8 @@ impl<H: Host> Ui<'_, H> {
             root = root.child(if s.reading { self.read(doc) } else { self.canvas(doc) });
             if s.chrome {
                 root = match s.sheet {
-                    Some(Sheet::Find) if h - s.insets[0] - s.insets[2] < 240. => root,
+                    // A compact IME editor owns the top row, including its own Close action.
+                    Some(Sheet::Find | Sheet::Input | Sheet::Sign) if h - s.insets[0] - s.insets[2] < 240. => root,
                     Some(Sheet::Find | Sheet::Input) => root.child(self.top_bar(false, false)),
                     _ => self.bars(root, doc.page_count()),
                 };
