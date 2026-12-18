@@ -22,6 +22,7 @@ pub(super) struct State {
     revision: u64,
     target: Option<String>,
     source: usize,
+    store: Store,
     file: Option<PathBuf>,
     secret: TextEdit,
     tokens: Vec<certificate::Token>,
@@ -48,6 +49,14 @@ pub(super) struct State {
     job: Option<Receiver<Result<Outcome, String>>>,
 }
 
+#[derive(Default, PartialEq)]
+enum Store {
+    #[default]
+    Unchecked,
+    Empty,
+    Opening,
+}
+
 struct Choice {
     name: String,
     needs_pin: bool,
@@ -60,6 +69,8 @@ enum Outcome {
     Tokens(Vec<certificate::Token>),
     Loaded(Vec<Choice>, Vec<String>),
     NoIdentities,
+    #[cfg(any(windows, target_os = "macos"))]
+    StoreOpened(bool),
     Signed(PathBuf),
 }
 
@@ -157,6 +168,7 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
         Err(e) => Err(e.to_string()),
     };
     st.job = None;
+    st.store = Store::Unchecked;
     match result {
         Ok(Outcome::Tokens(tokens)) => {
             st.tokens = tokens;
@@ -174,7 +186,15 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
             st.fields = fields;
             st.clear_secret();
         }
+        Ok(Outcome::NoIdentities) if st.source == 2 => st.store = Store::Empty,
         Ok(Outcome::NoIdentities) => st.error = Some(t::cert_no_eligible().to_string()),
+        #[cfg(any(windows, target_os = "macos"))]
+        Ok(Outcome::StoreOpened(opened)) => {
+            st.store = Store::Empty;
+            if !opened {
+                st.error = Some(t::cert_store_failed().to_owned());
+            }
+        }
         Ok(Outcome::Signed(path)) => {
             let foreground = st.tab == tab;
             close(s);
@@ -451,6 +471,51 @@ fn unlock(st: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     body
 }
 
+#[cfg(target_os = "macos")]
+fn open_store() -> bool {
+    std::process::Command::new("/usr/bin/open").args(["-b", "com.apple.keychainaccess"]).status().is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+fn open_store() -> bool {
+    // certmgr opens the current user's store, the same scope as the signing provider.
+    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("System32");
+    let console = system.join("certmgr.msc");
+    system.is_absolute() && console.is_file() && std::process::Command::new(system.join("mmc.exe")).arg(console).spawn().is_ok()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn empty_store(st: &State, k: &Kit) -> El {
+    #[cfg(target_os = "macos")]
+    let (about, open) = (t::cert_keychain_hint(), t::cert_open_keychain());
+    #[cfg(windows)]
+    let (about, open) = (t::cert_windows_hint(), t::cert_open_windows());
+    let icon = if st.store == Store::Opening {
+        rune_kit::Spinner::new().size(12.0).color(crate::chrome::progress(k, k.c.text_muted)).build(k)
+    } else {
+        rune::icon(&ic::ARROW_UP_RIGHT, 12.0).color(k.c.icon_faint)
+    };
+    let action = Button::new(open)
+        .variant(ButtonVariant::Outline)
+        .trailing(icon)
+        .on_press(|s: &mut App| {
+            let st = &mut s.edit.sg.cert;
+            st.work(|| Ok(Outcome::StoreOpened(open_store())));
+            if st.job.is_some() {
+                st.store = Store::Opening;
+            }
+        })
+        .build(k)
+        .key("cert-open-store");
+    col()
+        .key("cert-empty-store")
+        .w_full()
+        .gap(4.0)
+        .child(text(t::cert_store_empty()).font(k.ty.ui_medium).color(k.c.text_strong).wrap().w_full())
+        .child(hint(about, k))
+        .child(row().mt(4.0).child(action))
+}
+
 fn source(st: &State, k: &Kit) -> El {
     let names = [
         t::cert_file(),
@@ -465,6 +530,7 @@ fn source(st: &State, k: &Kit) -> El {
             let st = &mut s.edit.sg.cert;
             if st.source != i {
                 st.source = i;
+                st.store = Store::Unchecked;
                 st.error = None;
                 st.file = None;
                 st.bad_password = false;
@@ -472,6 +538,10 @@ fn source(st: &State, k: &Kit) -> El {
             }
         });
     let mut body = col().key("cert-source-body").w_full().gap(12.0).child(pick.build(k).key("cert-source"));
+    #[cfg(any(windows, target_os = "macos"))]
+    if st.store != Store::Unchecked {
+        body = body.child(empty_store(st, k));
+    }
     if st.source == 1 {
         body = body.child(hint(t::cert_module(), k).key("cert-module"));
     }
@@ -711,10 +781,13 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         (if st.needs_position() { t::sign_place() } else { t::cert_save() }, save)
     } else if unlocking {
         (t::password_unlock(), load)
+    } else if st.store != Store::Unchecked {
+        (t::cert_check_again(), load)
     } else {
         (if st.source != 2 && st.file.is_none() { t::stamps_choose_file() } else { t::scan_continue() }, load)
     };
-    actions = actions.child(crate::chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(act).build(k).key("cert-ok"));
+    let working = busy && st.store != Store::Opening;
+    actions = actions.child(crate::chrome::busy_button(label, working, ButtonVariant::Submit, k).on_press(act).build(k).key("cert-ok"));
     Dialog::new("certificate", t::cert_title())
         .description(match &st.target {
             Some(name) => t::cert_about_field(name, &tab.title),
