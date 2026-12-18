@@ -1,12 +1,31 @@
 # Darkline
 
-> A free, open source PDF viewer and editor for macOS, Windows, Linux and the web, by Anomaly. It can mark up, fill forms, sign, edit pages and OCR scans. Everything it does is also a `darkline` command, and agents can use it through `darkline mcp`. No account, no ads and no AI features.
+> Darkline is a free, open source (MIT / Apache-2.0), local-first PDF viewer, editor, CLI, and MCP server built in Rust by Anomaly. It runs on macOS, Windows, Linux, and in the browser via WebAssembly with zero document uploads, zero accounts, zero ads, and no built-in AI features.
 
-## Docs
+Darkline is engineered headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`). Every interactive capability in the desktop and web app—including in-place content-stream text editing, permanent verified redaction, offline on-device OCR, annotations, AcroForms, signatures, page assembly, document comparison, and structured export to Markdown, Word, and Excel—is also exposed through 66 `darkline` CLI subcommands and a built-in local Model Context Protocol (MCP) server.
 
-- [Downloads as Markdown](%SITE_URL%/index.md): every desktop download and the install commands
+## Product & Feature Guides
+
+- [Darkline Home & Downloads](%SITE_URL%/): desktop downloads for macOS, Windows, and Linux, terminal install scripts, and platform overview
 <!--app-->
-- [Browser app](%SITE_URL%/app/): Darkline itself, running locally in the browser
+- [Darkline Web App](%SITE_URL%/app/): run Darkline locally in your browser via WebAssembly with zero uploads
 <!--/app-->
-- [Privacy policy](%SITE_URL%/privacy/): what stays on your device and what connects to the internet
-- [Source on GitHub](https://github.com/anomalyco/darkline): the code, issues and pull requests
+- [Complete Feature Hub](%SITE_URL%/features/): full breakdown of rendering, Read Mode, editing, markup, forms, redaction, OCR, export, 3D models, compare, CLI, MCP, and platform support
+- [Edit PDF Locally](%SITE_URL%/edit-pdf/): direct PDF content-stream text editing preserving embedded fonts, forms, signatures, annotations, and page organization
+- [Permanent PDF Redaction](%SITE_URL%/redact-pdf/): verified glyph-level content-stream removal, vector path clipping, image pixel overwrite, hidden metadata scrubbing, and full file rewrite
+- [Offline On-Device OCR](%SITE_URL%/ocr-pdf/): Apple Vision on macOS/iOS, Windows OCR and local PP-OCR via pure-Rust `rten`, and on-demand SIMD128 WebAssembly OCR in the browser
+- [Headless CLI & MCP Server](%SITE_URL%/cli-mcp/): all 66 `darkline` CLI subcommands, versioned JSON schemas, parallel JSONL `batch` pipelines, `darkline mcp`, and desktop `--mcp` bridge
+- [Security Architecture](%SITE_URL%/security/): zero-upload execution, strict CSP, sandboxed PDF scripts/media/forms, memory-only optional Google Drive token, and root-confined MCP
+- [Privacy Policy](%SITE_URL%/privacy/): legal disclosure of what stays on device and every optional network connection
+
+## Full Documentation & Machine-Readable Index
+
+- [Complete Plain-Text Reference (llms-full.txt)](%SITE_URL%/llms-full.txt): self-contained documentation of Darkline's capabilities, platforms, CLI commands, MCP setup, security model, and install links
+- [Downloads & Guides as Markdown (index.md)](%SITE_URL%/index.md): clean Markdown companion listing all desktop downloads, install commands, and page links
+- [XML Sitemap](%SITE_URL%/sitemap.xml): canonical URL index for search and indexing engines
+- [Source Code on GitHub](https://github.com/anomalyco/darkline): Rust workspace source code, issues, releases, and MIT / Apache-2.0 licensing
+
+## Optional
+
+- [Anomaly](https://anoma.ly): maker of Darkline (Anomaly Innovations, Inc.)
+- [Contact](mailto:help@anoma.ly): support and privacy inquiries

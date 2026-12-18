@@ -17,7 +17,14 @@ for a in "$@"; do
   fi
 done
 rm -rf dist
-mkdir -p "$OUT/privacy"
+mkdir -p \
+  "$OUT/features" \
+  "$OUT/edit-pdf" \
+  "$OUT/redact-pdf" \
+  "$OUT/ocr-pdf" \
+  "$OUT/cli-mcp" \
+  "$OUT/security" \
+  "$OUT/privacy"
 
 # Real brand icons from apps/desktop/assets/icon (one source of truth)
 cp ../apps/desktop/assets/icon/icon.svg "$OUT/icon.svg"
@@ -42,9 +49,16 @@ render() {
 
 render index.html "$OUT/index.html"
 render 404.html "$OUT/404.html"
+render features.html "$OUT/features/index.html"
+render edit-pdf.html "$OUT/edit-pdf/index.html"
+render redact-pdf.html "$OUT/redact-pdf/index.html"
+render ocr-pdf.html "$OUT/ocr-pdf/index.html"
+render cli-mcp.html "$OUT/cli-mcp/index.html"
+render security.html "$OUT/security/index.html"
 render privacy.html "$OUT/privacy/index.html"
 render index.md "$OUT/index.md"
 render llms.txt "$OUT/llms.txt"
+render llms-full.txt "$OUT/llms-full.txt"
 render site.webmanifest "$OUT/site.webmanifest"
 
 # The sizes of the downloads the page offers first, and the dev build they're from, as the release
@@ -112,13 +126,29 @@ if [ -n "$APP" ]; then
   } >> "$OUT/_headers"
 fi
 
+LASTMOD="${SITE_LASTMOD:-$(git -C .. log -1 --format=%cs -- site 2>/dev/null || true)}"
+[ -n "$LASTMOD" ] || LASTMOD="$(date -u +%Y-%m-%d)"
+
 {
   echo '<?xml version="1.0" encoding="UTF-8"?>'
   echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-  echo "  <url><loc>$SITE_URL/</loc></url>"
-  [ -z "$APP" ] || echo "  <url><loc>$SITE_URL/app/</loc></url>"
-  echo "  <url><loc>$SITE_URL/privacy/</loc></url>"
+  echo "  <url><loc>$SITE_URL/</loc><lastmod>$LASTMOD</lastmod></url>"
+  [ -z "$APP" ] || echo "  <url><loc>$SITE_URL/app/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/features/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/edit-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/redact-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/ocr-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/cli-mcp/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/security/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/privacy/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo '</urlset>'
 } > "$OUT/sitemap.xml"
+
+{
+  echo 'User-agent: *'
+  echo 'Allow: /'
+  echo ''
+  echo "Sitemap: $SITE_URL/sitemap.xml"
+} > "$OUT/robots.txt"
 
 grep -q "frame-ancestors 'none'" "$OUT/_headers" || { echo "no CSP in $OUT/_headers" >&2; exit 1; }
