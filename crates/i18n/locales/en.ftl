@@ -968,6 +968,24 @@ sign-here = Sign here
 sign-pad = Signature pad
 sign-typed-empty = Your name, as a signature
 sign-image-empty = A photo or scan of your signature on light paper
+# Type's ink material (a row of choices): ordinary vector ink, or a live effect painted as fountain pen, ballpoint, watercolour or liquid blood.
+sign-material = Material
+sign-plain = Plain
+sign-blood = Liquid blood
+sign-watercolor = Watercolor
+sign-fountain = Fountain pen
+sign-ballpoint = Ballpoint
+# Type's handwriting style (a row of choices): slashing calligraphy, connected cursive, drafting print, relaxed, or vintage script.
+sign-handwriting = Handwriting
+sign-slash = Slash
+sign-cursive = Executive
+sign-print = Architectural
+sign-loose = Loose
+sign-vintage = Vintage
+# Button beside the pad: plays the typed signature's ink animation again.
+sign-replay = Replay
+# Under the pad when the live ink effect couldn't be made; Plain is one of the material choices.
+sign-ink-error = Couldn’t create the ink effect. Choose Plain instead.
 # The ink colour choice, as the screen reader names it.
 sign-ink = Ink
 sign-name = Name

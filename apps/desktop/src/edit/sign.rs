@@ -5,6 +5,7 @@
 //! edit, undone like the others. Sign is in the toolbar, with its ▾ listing the signatures.
 
 use reader_i18n::{Msg, msg, t};
+use reader_ink::{Material, Style};
 use super::markup::Tool;
 use crate::app::App;
 use reader_ops::edit::annots;
@@ -13,8 +14,11 @@ use reader_ops::edit::{Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, FileDialogOptions, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Select, SelectOption, TextInput};
 use rune_theme_opencode::icons as ic;
+
+pub(crate) mod ink;
+pub(crate) use ink::{MARK_INK, prepare_ink, finish_ink};
 
 /// Dancing Script (SIL Open Font License 1.1, assets/DancingScript-OFL.txt): typed signatures'
 /// outlines. Only the outlines go into a document, never the font. The browser fetches it beside
@@ -63,7 +67,7 @@ pub fn sync_font(s: &mut App) -> bool {
     if !FONT_READY.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return false;
     }
-    if s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 1 && c.preview.is_none())
+    if s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 1 && c.material.is_none() && c.preview.is_none())
         && !s.edit.sg.text.text.trim().is_empty()
     {
         refresh(s);
@@ -78,11 +82,18 @@ pub fn sync_font(_s: &mut App) -> bool {
 }
 pub use reader_view_core::icons::SIGN;
 
-/// The inks: the theme's light scales (signatures sit on paper), black at step 12 (the darkest,
-/// since ink's 11 is a mid grey) and blue at step 11 (`#0069db`, as markup's pen uses — step 12
-/// is `#00254d`, which reads as black at a signature's stroke width).
-/// Each ink's name (in the current language when asked), its theme scale, and its step.
-const INKS: [(Msg, &str, u8); 2] = [(msg::COLOUR_BLACK, "ink", 12), (msg::COLOUR_BLUE, "blue", 11)];
+/// The six inks, as straight sRGB 0..1 (signatures sit on paper). Black and blue keep the
+/// values of the theme's light scales (#1e2121, #0069db); crimson is exact, the blood default,
+/// with its swatch matching the pigment the shaders preserve.
+const INKS: [(Msg, [f32; 3]); 6] = [
+    (msg::COLOUR_BLACK, [30.0 / 255.0, 33.0 / 255.0, 33.0 / 255.0]),
+    (msg::COLOUR_BLUE, [0.0, 105.0 / 255.0, 219.0 / 255.0]),
+    (msg::COLOUR_RED, [0.78, 0.008, 0.093]),
+    (msg::COLOUR_GREEN, [117.0 / 255.0, 1.0, 16.0 / 255.0]),
+    (msg::COLOUR_PURPLE, [127.0 / 255.0, 19.0 / 255.0, 228.0 / 255.0]),
+    (msg::COLOUR_YELLOW, [235.0 / 255.0, 175.0 / 255.0, 17.0 / 255.0]),
+];
+const CRIMSON: usize = 2;
 /// The drawing pad, in points, and where its line is.
 const PAD: [f32; 2] = [448.0, 160.0];
 const BASELINE: f32 = 124.0;
@@ -110,8 +121,14 @@ pub struct Create {
     pub strokes: Vec<Vec<[f32; 2]>>,
     image: Option<Signature>,
     pub ink: usize,
+    /// None is the ordinary vector signature.
+    pub material: Option<Material>,
+    pub style: Style,
+    anim: ink::Animation,
     preview: Option<Thumb>,
     error: Option<String>,
+    material_open: bool,
+    style_open: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -143,19 +160,13 @@ pub struct State {
 }
 
 pub fn ink_color(i: usize) -> Color {
-    let (_, scale, step) = INKS[i % INKS.len()];
-    rune_theme_opencode::scale(scale, false, step)
+    let [r, g, b] = INKS[i % INKS.len()].1;
+    Color { r: rune::color::srgb_decode(r), g: rune::color::srgb_decode(g), b: rune::color::srgb_decode(b), a: 1.0 }
 }
 
-/// Ink `i` as sRGB 0..1 for PDF DeviceRGB (`RG` / `rg`), matching the live pad's strokes.
+/// Ink `i` as straight sRGB 0..1 for PDF DeviceRGB (`RG` / `rg`) and the live shaders.
 pub fn ink_rgb(i: usize) -> [f32; 3] {
-    rgb(ink_color(i))
-}
-
-/// Linear Rune colour encoded back to sRGB 0..1 for PDF DeviceRGB (`RG` / `rg`); writing linear
-/// components raw darkens mid/dark inks toward black when rendered in PDFs and thumbnails.
-fn rgb(c: Color) -> [f32; 3] {
-    [c.r, c.g, c.b].map(rune::color::srgb_encode)
+    INKS[i % INKS.len()].1
 }
 
 fn thumb(sig: &Signature, height: f32, scale: f32) -> Option<Thumb> {
@@ -223,7 +234,15 @@ fn save(s: &mut App) {
         set_error(s, why.into());
         return;
     }
+    if ink::save(s) {
+        return;
+    }
     let Some(sig) = s.edit.sg.create.as_ref().and_then(|c| current(c, &s.edit.sg.text)) else { return };
+    store(s, sig);
+}
+
+/// Keep the finished signature in the person's library and start placing it.
+fn store(s: &mut App, sig: Signature) {
     if s.dirs.is_none() && cfg!(feature = "fs") {
         set_error(s, t::sign_no_folder().into());
         return;
@@ -264,7 +283,7 @@ fn remove(s: &mut App, i: usize) {
 // ---- Making one ----
 
 fn current(c: &Create, typed: &TextEdit) -> Option<Signature> {
-    let ink = rgb(ink_color(c.ink));
+    let ink = ink_rgb(c.ink);
     match c.mode {
         0 => engine::drawn(&c.strokes, STROKE, ink).ok(),
         1 => engine::typed(&typed.text, font()?, ink).ok(),
@@ -288,8 +307,21 @@ fn set_error(s: &mut App, e: String) {
 
 /// The typed or imported signature, drawn as it will look.
 fn refresh(s: &mut App) {
-    let scale = s.scale.max(1.0);
+    refresh_ink(s, false);
+}
+
+/// Refresh after an edit; live ink replays from the nib when `replay` is set.
+fn refresh_ink(s: &mut App, replay: bool) {
+    ink::refresh(s, replay);
     let Some(c) = s.edit.sg.create.as_ref() else { return };
+    // Live ink owns the pad (`ink::layer`); the vector preview and font paths never run for it.
+    if c.material.is_some() && c.mode != 2 {
+        if let Some(c) = s.edit.sg.create.as_mut() {
+            c.preview = None;
+        }
+        return;
+    }
+    let scale = s.scale.max(1.0);
     let preview = if c.mode == 0 { None } else { current(c, &s.edit.sg.text).and_then(|sig| thumb(&sig, 96.0, scale)) };
     if let Some(c) = s.edit.sg.create.as_mut() {
         c.preview = preview;
@@ -303,22 +335,25 @@ fn open_create(s: &mut App) {
     s.edit.sg.placing = None;
     s.edit.sg.create = Some(Create::default());
     s.edit.sg.text = TextEdit::new("");
+    refresh(s);
 }
 
 fn draw(s: &mut App, d: &Drag) {
-    let Some(c) = s.edit.sg.create.as_mut() else { return };
-    let p = [d.x.clamp(1.0, PAD[0] - 1.0), d.y.clamp(1.0, PAD[1] - 1.0)];
-    match d.phase {
-        Phase::Down => c.strokes.push(vec![p]),
-        Phase::Move => {
-            if let Some(st) = c.strokes.last_mut()
-                && st.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) > 1.5)
-            {
-                st.push(p);
+    if let Some(c) = s.edit.sg.create.as_mut() {
+        let p = [d.x.clamp(1.0, PAD[0] - 1.0), d.y.clamp(1.0, PAD[1] - 1.0)];
+        match d.phase {
+            Phase::Down => c.strokes.push(vec![p]),
+            Phase::Move => {
+                if let Some(st) = c.strokes.last_mut()
+                    && st.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) > 1.5)
+                {
+                    st.push(p);
+                }
             }
+            Phase::Up => {}
         }
-        Phase::Up => {}
     }
+    refresh(s);
 }
 
 fn choose_image(_s: &mut App, tx: &mut Tx) {
@@ -593,11 +628,27 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let _ = popover(s, k, crate::tools::joined_pill(s, k, "sign")).padding(8.0).child(list).build(k, layer);
 }
 
-fn pad(c: &Create, k: &Kit) -> El {
+fn pad(c: &Create, typed: &TextEdit, k: &Kit) -> El {
     let paper = crate::chrome::kit(false);
     let mut p = paper_box("sign-pad", k).size(PAD[0], PAD[1]);
+    if c.mode == 2 {
+        return match &c.preview {
+            Some(t) => {
+                let [w, h] = fit(t, [PAD[0] - 32.0, PAD[1] - 24.0]);
+                p.center().child(el().key("sign-preview").size(w, h).pixels(&t.0).label(t::stamp_preview()))
+            }
+            None => p.center().child(text(t::sign_image_empty()).font(k.ty.small).color(paper.c.text_faint)),
+        };
+    }
     if c.mode == 0 {
         p = p.child(el().absolute(24.0, BASELINE).size(PAD[0] - 48.0, 1.0).fill(paper.c.border_base));
+        if c.material.is_some() {
+            if c.strokes.is_empty() {
+                p = p.child(text(t::sign_here()).font(k.ty.small).color(paper.c.text_faint).absolute(24.0, BASELINE + 6.0));
+            }
+            p = p.child(ink::layer(c));
+            return p.label(t::sign_pad()).cursor(Cursor::Crosshair).on_drag(|s: &mut App, d: &mut Drag, _tx: &mut Tx| draw(s, d));
+        }
         let color = ink_color(c.ink);
         let mut shape = Drawn::new();
         for st in &c.strokes {
@@ -609,20 +660,23 @@ fn pad(c: &Create, k: &Kit) -> El {
         }
         return p.label(t::sign_pad()).cursor(Cursor::Crosshair).on_drag(|s: &mut App, d: &mut Drag, _tx: &mut Tx| draw(s, d));
     }
+    if c.material.is_some() {
+        if typed.text.trim().is_empty() {
+            p = p.center().child(text(t::sign_typed_empty()).font(k.ty.small).color(paper.c.text_faint));
+        }
+        return p.child(ink::layer(c)).label(t::sign_pad());
+    }
     match &c.preview {
         Some(t) => {
             let [w, h] = fit(t, [PAD[0] - 32.0, PAD[1] - 24.0]);
             p.center().child(el().key("sign-preview").size(w, h).pixels(&t.0).label(t::stamp_preview()))
         }
-        None => {
-            let empty = if c.mode == 1 { t::sign_typed_empty() } else { t::sign_image_empty() };
-            p.center().child(text(empty).font(k.ty.small).color(paper.c.text_faint))
-        }
+        None => p.center().child(text(t::sign_typed_empty()).font(k.ty.small).color(paper.c.text_faint)),
     }
 }
 
 fn inks(c: &Create, k: &Kit) -> El {
-    row().gap(6.0).role("radiogroup").label(t::sign_ink()).children((0..INKS.len()).map(|i| {
+    row().gap(6.0).role("radiogroup").label(t::sign_ink()).focus_group().children((0..INKS.len()).map(|i| {
         let on = i == c.ink;
         let ring = if on { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
         el().key(format!("sign-ink-{i}"))
@@ -632,6 +686,7 @@ fn inks(c: &Create, k: &Kit) -> El {
             .checked(on)
             .focusable(true)
             .press_on_return()
+            .focus_selected(on)
             .cursor(Cursor::Pointer)
             .padding(2.0)
             .radius(12.0)
@@ -641,9 +696,146 @@ fn inks(c: &Create, k: &Kit) -> El {
                 if let Some(c) = s.edit.sg.create.as_mut() {
                     c.ink = i;
                 }
-                refresh(s);
+                refresh_ink(s, true);
             })
     }))
+}
+
+fn material_key(m: Option<Material>) -> &'static str {
+    match m {
+        None => "plain",
+        Some(Material::Blood) => "blood",
+        Some(Material::Watercolor) => "watercolor",
+        Some(Material::Fountain) => "fountain",
+        Some(Material::Ballpoint) => "ballpoint",
+    }
+}
+
+fn material_label(m: Option<Material>) -> &'static str {
+    match m {
+        None => t::sign_plain(),
+        Some(Material::Blood) => t::sign_blood(),
+        Some(Material::Watercolor) => t::sign_watercolor(),
+        Some(Material::Fountain) => t::sign_fountain(),
+        Some(Material::Ballpoint) => t::sign_ballpoint(),
+    }
+}
+
+fn style_key(style: Style) -> &'static str {
+    match style {
+        Style::Slash => "slash",
+        Style::Cursive => "cursive",
+        Style::Print => "print",
+        Style::Loose => "loose",
+        Style::Vintage => "vintage",
+    }
+}
+
+fn style_label(style: Style) -> &'static str {
+    match style {
+        Style::Slash => crate::brand::MAKER,
+        Style::Cursive => t::sign_cursive(),
+        Style::Print => t::sign_print(),
+        Style::Loose => t::sign_loose(),
+        Style::Vintage => t::sign_vintage(),
+    }
+}
+
+fn labelled_select(label: &str, select: El, k: &Kit) -> El {
+    row().shrink().min_w(0.0).gap(4.0).center_y().child(text(label).font(k.ty.small).color(k.c.text_muted).shrink().a11y_hidden()).child(select.shrink().min_w(0.0))
+}
+
+fn selectors(c: &Create, k: &Kit, layer: &mut Vec<El>) -> El {
+    let material_options: Vec<SelectOption> = std::iter::once(None).chain(Material::ALL.into_iter().map(Some)).map(|m| SelectOption::new(material_key(m), material_label(m))).collect();
+    let material = Select::options("sign-material", material_options)
+        .current(Some(material_key(c.material)))
+        .label(t::sign_material())
+        .help(t::sign_material())
+        .open(c.material_open)
+        .on_toggle(|s: &mut App| {
+            if let Some(c) = s.edit.sg.create.as_mut() {
+                c.material_open = !c.material_open;
+            }
+        })
+        .on_close(|s: &mut App| {
+            if let Some(c) = s.edit.sg.create.as_mut() {
+                c.material_open = false;
+            }
+        })
+        .on_choose(|s: &mut App, v: &str, _tx: &mut Tx| {
+            let next = match v {
+                "blood" => Some(Material::Blood),
+                "watercolor" => Some(Material::Watercolor),
+                "fountain" => Some(Material::Fountain),
+                "ballpoint" => Some(Material::Ballpoint),
+                _ => None,
+            };
+            if let Some(c) = s.edit.sg.create.as_mut() {
+                let first_blood = next == Some(Material::Blood) && c.material != Some(Material::Blood);
+                c.material = next;
+                if first_blood {
+                    c.ink = CRIMSON;
+                }
+                c.material_open = false;
+            }
+            refresh_ink(s, true);
+        })
+        .build(k, layer);
+    let mut r = row().w_full().gap(12.0).center_y().child(labelled_select(t::sign_material(), material, k));
+    if c.mode == 1 && c.material.is_some() {
+        let style_options: Vec<SelectOption> = Style::ALL.into_iter().map(|st| SelectOption::new(style_key(st), style_label(st))).collect();
+        let style = Select::options("sign-style", style_options)
+            .current(Some(style_key(c.style)))
+            .label(t::sign_handwriting())
+            .help(t::sign_handwriting())
+            .open(c.style_open)
+            .on_toggle(|s: &mut App| {
+                if let Some(c) = s.edit.sg.create.as_mut() {
+                    c.style_open = !c.style_open;
+                }
+            })
+            .on_close(|s: &mut App| {
+                if let Some(c) = s.edit.sg.create.as_mut() {
+                    c.style_open = false;
+                }
+            })
+            .on_choose(|s: &mut App, v: &str, _tx: &mut Tx| {
+                if let Some(c) = s.edit.sg.create.as_mut() {
+                    c.style = Style::ALL.into_iter().find(|st| style_key(*st) == v).unwrap_or_default();
+                    c.style_open = false;
+                }
+                refresh_ink(s, true);
+            })
+            .build(k, layer);
+        r = r.child(labelled_select(t::sign_handwriting(), style, k));
+    }
+    r
+}
+
+fn clear(s: &mut App) {
+    if let Some(c) = s.edit.sg.create.as_mut() {
+        c.strokes.clear();
+    }
+    refresh(s);
+}
+
+fn actions(c: &Create, k: &Kit) -> El {
+    let mut r = row().w_full().gap(6.0).center_y().child(inks(c, k)).child(el().grow(1.0));
+    if c.material.is_some() {
+        r = r.child(
+            IconButton::new(&ic::REFRESH)
+                .variant(IconButtonVariant::GhostMuted)
+                .label(t::sign_replay())
+                .help(t::sign_replay())
+                .on_press(|s: &mut App| refresh_ink(s, true))
+                .build(k)
+                .key("sign-replay"),
+        );
+    }
+    if c.mode == 0 && !c.strokes.is_empty() {
+        r = r.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(clear).build(k).key("sign-clear"));
+    }
+    r
 }
 
 fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -657,22 +849,21 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             tx.focus_when_shown("sign-text", false);
         }
     });
-    let mut body = col().w_full().px(16.0).gap(12.0).child(modes.build(k).key("sign-mode"));
+    let mut body = col().w_full().px(16.0).gap(10.0).child(modes.build(k).key("sign-mode"));
     if c.mode == 1 {
         let input = TextInput::new(&s.edit.sg.text).label(t::sign_name()).placeholder(t::sign_your_name()).width(None).on_edit(|s: &mut App| &mut s.edit.sg.text).on_change(|s: &mut App, _tx: &mut Tx| refresh(s)).on_submit(|s: &mut App, _tx: &mut Tx| save(s));
         body = body.child(input.build(k).key("sign-text"));
     }
-    body = body.child(pad(c, k));
-    let mut tools = row().w_full().center_y().justify_between();
-    tools = if c.mode == 2 { tools.child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted)) } else { tools.child(inks(c, k)) };
-    tools = match c.mode {
-        0 if !c.strokes.is_empty() => tools.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
-            if let Some(c) = s.edit.sg.create.as_mut() {
-                c.strokes.clear();
-            }
-        }).build(k).key("sign-clear")),
-        2 => tools.child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image")),
-        _ => tools,
+    body = body.child(pad(c, &s.edit.sg.text, k));
+    let tools = if c.mode == 2 {
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted))
+            .child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image"))
+    } else {
+        col().w_full().gap(8.0).child(selectors(c, k, layer)).child(actions(c, k))
     };
     body = body.child(tools);
     if let Some(e) = &c.error {
@@ -680,7 +871,8 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let foot = row()
         .w_full()
-        .padding(16.0)
+        .px(16.0)
+        .py(12.0)
         .gap(8.0)
         .center_y()
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
@@ -690,6 +882,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .description(t::sign_new_about())
         .width(PAD[0] + 32.0)
         .fit()
+        .body_scrollable(true)
         .open(true)
         .on_close(|s: &mut App| s.edit.sg.create = None)
         .child(body)

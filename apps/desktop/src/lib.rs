@@ -137,6 +137,7 @@ use rune::{AppSpec, Cx, El, PopupMenuRequest, Tx, col};
 pub const WINDOW: (f32, f32) = (1180.0, 860.0);
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    edit::sign::ink::motion(s, cx.is_reduced_motion());
     launch::mark("app.view.first");
     let dark = cx.system_dark();
     let insets = cx.chrome_insets();

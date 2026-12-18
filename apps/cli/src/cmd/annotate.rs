@@ -731,6 +731,12 @@ pub struct AnnotateSignArgs {
     /// A signature image (PNG or JPEG), its paper taken out.
     #[arg(long, value_name = "FILE")]
     pub image: Option<String>,
+    /// Render material ink instead of plain vectors. Strokes use the 448 by 160 point pad.
+    #[arg(long, value_parser = ["blood", "watercolor", "fountain", "ballpoint"], conflicts_with_all = ["image", "font_file"])]
+    pub material: Option<String>,
+    /// The hand to write a typed material signature with.
+    #[arg(long, value_parser = ["slash", "cursive", "print", "loose", "vintage"], requires_all = ["typed", "material"])]
+    pub style: Option<String>,
     /// The font a typed signature is set in.
     #[arg(long, value_name = "PATH")]
     pub font_file: Option<String>,
@@ -821,7 +827,37 @@ fn annotate_sign(a: &AnnotateSignArgs, g: &Global) -> Result<(), Fail> {
         return Err(Fail::usage("say what the signature is: --typed NAME, --strokes X,Y;X,Y or --image FILE"));
     }
     let color = a.color.as_deref().map(rgb).transpose()?.flatten().unwrap_or([0.05, 0.1, 0.35]).map(|c| c as f32);
-    let sig = if let Some(name) = &a.typed {
+    let sig = if let Some(material) = a.material.as_deref() {
+        use reader_ink::{Material, Style};
+        let material = match material {
+            "blood" => Material::Blood,
+            "watercolor" => Material::Watercolor,
+            "fountain" => Material::Fountain,
+            _ => Material::Ballpoint,
+        };
+        let drawing = if let Some(name) = &a.typed {
+            let style = match a.style.as_deref() {
+                Some("cursive") => Style::Cursive,
+                Some("print") => Style::Print,
+                Some("loose") => Style::Loose,
+                Some("vintage") => Style::Vintage,
+                _ => Style::Slash,
+            };
+            if !reader_ink::supported(name) {
+                return Err(Fail::usage("the handwriting cannot represent this name; omit --material to use the signature font"));
+            }
+            reader_ink::typed(name, style)
+        } else {
+            let strokes = strokes_of(a.strokes.as_deref().unwrap_or_default())?;
+            if strokes.iter().flatten().any(|p| !(0.0..=448.0).contains(&p[0]) || !(0.0..=160.0).contains(&p[1])) {
+                return Err(Fail::usage("material strokes must be inside the 448 by 160 point pad"));
+            }
+            reader_ink::drawn(&strokes)
+        };
+        let ink = if material == Material::Blood && a.color.is_none() { [0.78, 0.008, 0.093] } else { color };
+        let frame = drawing.frame(material, ink, drawing.duration + reader_ink::SETTLE);
+        sign::texture(1792, 640, &reader_ink::raster(&frame, 1792, 640)).map_err(Fail::from)?
+    } else if let Some(name) = &a.typed {
         let font: std::borrow::Cow<'_, [u8]> = match &a.font_file {
             Some(path) => {
                 crate::confine::read(path)?;

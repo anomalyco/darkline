@@ -214,6 +214,56 @@ pub fn image(name: &str, bytes: &[u8]) -> Result<Signature> {
     Ok(Signature { ink: Ink::Image { png }, size: [cw as f32 * k, ch as f32 * k], color: [0.0; 3] })
 }
 
+/// A GPU-rendered signature: `rgba` straight-alpha sRGB pixels, `width` x `height` (rows top
+/// first), cropped to the ink with a thin transparent margin and stored as a PNG.
+pub fn texture(width: u32, height: u32, rgba: &[u8]) -> Result<Signature> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return Err(invalid("the rendered signature is empty"));
+    }
+    let Some(row_len) = w.checked_mul(4) else {
+        return Err(invalid("the rendered signature is too large"));
+    };
+    let Some(len) = row_len.checked_mul(h) else {
+        return Err(invalid("the rendered signature is too large"));
+    };
+    if rgba.len() != len {
+        return Err(invalid("the rendered signature has the wrong number of pixels"));
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (y, row) in rgba.chunks_exact(row_len).enumerate() {
+        for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] != 0 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return Err(invalid("the rendered signature has no ink"));
+    }
+    let m = 4;
+    let (x0, y0, x1, y1) = (x0.saturating_sub(m), y0.saturating_sub(m), (x1 + m).min(w), (y1 + m).min(h));
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    let mut crop = Vec::with_capacity(cw * ch * 4);
+    for y in y0..y1 {
+        crop.extend_from_slice(&rgba[(y * w + x0) * 4..(y * w + x1) * 4]);
+    }
+    let mut png = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut png, cw as u32, ch as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let mut wr = e.write_header().map_err(|e| invalid(e.to_string()))?;
+        wr.write_image_data(&crop).map_err(|e| invalid(e.to_string()))?;
+    }
+    // At 150 dpi, as an imported signature image starts.
+    let k = 72.0 / 150.0;
+    Ok(Signature { ink: Ink::Image { png }, size: [cw as f32 * k, ch as f32 * k], color: [0.0; 3] })
+}
+
 /// The paper's colour under each pixel: in 32-pixel blocks, the mean of the lightest fifth (ink
 /// rarely covers more of a block), each block the median of it and its neighbours (for the few
 /// it does), blended between blocks' centres.
