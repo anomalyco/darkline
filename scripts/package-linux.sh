@@ -146,13 +146,13 @@ EOF
       case "$f" in ./usr/bin/*) mode=0755 ;; esac
       printf '  - src: root/%s\n    dst: /%s\n    file_info:\n      mode: %s\n' "${f#./}" "${f#./}" "$mode"
     done
-    # The binaries link only glibc and libgcc_s (glibc 2.28, scripts/release-linux.sh); Rune loads
+    # The binaries link only glibc and libgcc_s (glibc 2.34, scripts/release-linux.sh); Rune loads
     # Wayland, X11, xkbcommon, Vulkan and fontconfig at run time.
     cat <<EOF
 overrides:
   deb:
     depends:
-      - libc6 (>= 2.28)
+      - libc6 (>= 2.34)
       - libgcc-s1
     recommends:
       - libvulkan1
